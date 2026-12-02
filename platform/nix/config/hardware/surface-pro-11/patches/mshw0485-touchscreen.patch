@@ -4868,8 +4868,8 @@ diff --git a/drivers/spi/spi-geni-qcom.c b/drivers/spi/spi-geni-qcom.c
 index 23c6d3a..2db9cc5 100644
 --- a/drivers/spi/spi-geni-qcom.c
 +++ b/drivers/spi/spi-geni-qcom.c
-@@ -2,6 +2,7 @@
- // Copyright (c) 2017-2018, The Linux foundation. All rights reserved.
+@@ -7,6 +7,7 @@
+ #include <trace/events/qcom_geni_spi.h>
  
  #include <linux/clk.h>
 +#include <linux/delay.h>
@@ -4927,7 +4927,7 @@ index 23c6d3a..2db9cc5 100644
  /* M_CMD OP codes for SPI */
  #define SPI_TX_ONLY		1
  #define SPI_RX_ONLY		2
-@@ -99,11 +130,110 @@ struct spi_geni_master {
+@@ -99,12 +130,111 @@ struct spi_geni_master {
  	int irq;
  	bool cs_flag;
  	bool abort_failed;
@@ -4935,6 +4935,7 @@ index 23c6d3a..2db9cc5 100644
  	struct dma_chan *tx;
  	struct dma_chan *rx;
  	int cur_xfer_mode;
+ 	const struct geni_spi_desc *dev_data;
  };
  
 +static bool spi_geni_is_sp11_qspi(struct spi_geni_master *mas)
@@ -5046,16 +5047,15 @@ index 23c6d3a..2db9cc5 100644
  	dmaengine_terminate_sync(mas->tx);
  	dmaengine_terminate_sync(mas->rx);
  }
-@@ -373,6 +504,9 @@ static void
- spi_gsi_callback_result(void *cb, const struct dmaengine_result *result)
- {
+@@ -375,6 +506,8 @@ spi_gsi_callback_result(void *cb, const struct dmaengine_result *result)
  	struct spi_controller *spi = cb;
-+	struct spi_geni_master *mas = spi_controller_get_devdata(spi);
-+
-+	spi_geni_sp11_qspi_restore_rest(mas);
+ 	struct spi_geni_master *mas = spi_controller_get_devdata(spi);
  
++	spi_geni_sp11_qspi_restore_rest(mas);
++
  	spi->cur_msg->status = -EIO;
  	if (result->result != DMA_TRANS_NOERROR) {
+ 		dev_err(&spi->dev, "DMA txn failed: %d\n", result->result);
 @@ -391,6 +525,343 @@ spi_gsi_callback_result(void *cb, const struct dmaengine_result *result)
  	spi_finalize_current_transfer(spi);
  }
@@ -5723,7 +5723,7 @@ index 23c6d3a..2db9cc5 100644
 +	spi_setup_word_len(mas, spi_slv->mode, 8);
 +	mas->cur_bits_per_word = 8;
 +
-+	ret = geni_spi_set_clock_and_bw(mas, speed_hz);
++	ret = mas->dev_data->set_rate(se, speed_hz);
 +	if (ret)
 +		goto out_restore_irq;
 +
@@ -5807,7 +5807,7 @@ index 23c6d3a..2db9cc5 100644
 +}
 +EXPORT_SYMBOL_GPL(qcom_geni_spi_biosref_xfer);
 +
- static int __maybe_unused spi_geni_runtime_suspend(struct device *dev)
+ static int spi_geni_runtime_suspend(struct device *dev)
  {
  	struct spi_controller *spi = dev_get_drvdata(dev);
 diff --git a/include/dt-bindings/dma/qcom-gpi.h b/include/dt-bindings/dma/qcom-gpi.h

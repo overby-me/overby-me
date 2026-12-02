@@ -15,7 +15,7 @@
 # was worked out on the machine; each file names the part it came from.
 #
 # Set expectations before switching: speakers are usable rather than good, and
-# capture is thin even with the 2.4 MHz DMIC clock hardware.nix patches in.  The
+# capture is thin even with the 2.4 MHz DMIC clock mainline sets since 7.3.  The
 # headphone jack and DisplayPort audio are not wired up at all, because mainline's
 # devicetree declares no DAI link for either.
 {
