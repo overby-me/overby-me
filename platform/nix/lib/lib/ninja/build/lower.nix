@@ -75,7 +75,7 @@
   # Turn it into a content-addressed store path so edits re-key only its
   # consumers.
   srcStorePath = rel:
-    lib.path {
+    builtins.path {
       path = src + "/${rel}";
       name = "ninja-src-" + lib.strings.sanitizeDerivationName rel;
     };
@@ -205,7 +205,7 @@ in {
     # An individual content-addressed copy of the file/dir at absolute path `p`,
     # so an edge depends only on the specific inputs it reads.
     indivOf = p:
-      lib.path {
+      builtins.path {
         # The context of the rewrite root this is built from would otherwise ride
         # along into the copy, making the whole source tree an input of every edge
         # and defeating the per-input isolation this exists for. The file is there
@@ -858,7 +858,7 @@ in {
           (lib.concatMapStringsSep "\n" (
               rel: let
                 orig = toString (rootFor p) + "/" + relUnder p + "/" + rel;
-                content = lib.path {
+                content = builtins.path {
                   path = orig;
                   name = "iref-" + lib.strings.sanitizeDerivationName rel;
                 };

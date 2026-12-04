@@ -73,7 +73,7 @@
   cmakeSrcStore =
     if cmakeSource != null
     then
-      lib.path {
+      builtins.path {
         path = cmakeSource;
         name = "cmake-src";
       }
@@ -116,7 +116,7 @@
   configuredCA =
     if cmakeSource != null && !perFileIncremental
     then
-      lib.path {
+      builtins.path {
         path = configured;
         name = "cmake-configured";
       }

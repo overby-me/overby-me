@@ -38,7 +38,7 @@
   # ---- IFD analysis ------------------------------------------------------
   # The buck2 + skylark lib subtrees, so the nested eval can import analyze.nix.
   libRoot = toString ../..;
-  libStore = lib.path {
+  libStore = builtins.path {
     path = ../..;
     name = "buck2-analysis-libs";
     filter = p: _t: let
@@ -79,7 +79,7 @@
   manifest = pkgs.writeText "buck2-file-manifest" (lib.concatStringsSep "\n" allFiles);
   # Real content for each build file (content-addressed, so this input changes
   # only when a build file changes).
-  copyBuild = lib.concatMapStringsSep "\n" (rel: ''cp ${lib.path {
+  copyBuild = lib.concatMapStringsSep "\n" (rel: ''cp ${builtins.path {
       path = src + "/${rel}";
       name = "bf";
     }} "$out/${rel}"'')

@@ -175,7 +175,7 @@
     else [];
 
   srcStorePath = art:
-    lib.path {
+    builtins.path {
       path = root + "/${art.srcRel}";
       inherit (art) name;
     };
