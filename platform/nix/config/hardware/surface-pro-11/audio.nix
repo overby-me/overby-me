@@ -93,10 +93,15 @@ in {
         wants = ["sound.target"];
         before = ["display-manager.service"];
         wantedBy = ["multi-user.target"];
+        # Boot only. After it the sound server holds PCM1 and the script
+        # refuses a route in use, yet a switch restarts a changed unit and
+        # starts every unit multi-user.target wants that is not active.
+        restartIfChanged = false;
         path = [pkgs.alsa-utils pkgs.coreutils];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
+          ExecCondition = "${lib.getExe pkgs.nushell} ${./scripts/wsa-routing.nu} booting";
           # A backstop over the script's own budgets, not the working limit.
           # Ordering the greeter after this means every second spent failing
           # here is a second of black screen.

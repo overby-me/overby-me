@@ -135,6 +135,14 @@ def probe-graph [card: string] {
   }
 }
 
+# What the boot unit's ExecCondition asks: 0 while the system is still booting,
+# 1 once it is up and the sound server may hold PCM1, which skips the unit
+# rather than failing it.
+def "main booting" [] {
+  let state = (^systemctl is-system-running | complete | get stdout | str trim)
+  if $state not-in ["initializing" "starting"] { exit 1 }
+}
+
 # The card is passed in rather than hardcoded so that audio.nix, which also
 # writes it into the PipeWire sink, holds the only copy.
 # Every budget below is generous by an order of magnitude, because the greeter
