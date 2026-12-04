@@ -158,8 +158,10 @@ zero lines of TEST-46-HOMED.sh.
 Fixed by the `expectedSkip` argument. A `/skipped` marker now fails the check unless the
 test opts in, and the opt-in list is the audit surface. 24 tests currently set it: the 17
 carrying a forced `exit 77` override, plus 7 where the upstream script takes its own skip
-path in this VM (06-SELINUX is not on a supported distro ID, 08-INITRD sees
-`InitRDTimestampMonotonic == 0` because `boot.initrd.systemd.enable` is off, 21-DFUZZER
+path in this VM (06-SELINUX is not on a supported distro ID, 08-INITRD saw
+`InitRDTimestampMonotonic == 0` under the bash stage-1 initrd, which nixpkgs 26.11
+removed; it now boots through upstream systemd in the initrd, and whether it still
+skips there is unverified, 21-DFUZZER
 has no `dfuzzer`, 62-RESTRICT-IFACES reports `-BPF_FRAMEWORK`, 72-SYSUPDATE has no
 binary, 75-RESOLVED has no `knotc`, 88-UPGRADE has no `/usr/host-pkgs`).
 

@@ -1,4 +1,13 @@
 {lib, ...}: let
+  # The upstream systemd version the port is audited and its oracles build
+  # against. `pkgs.systemd` (the differential oracles and every c-systemd-* check
+  # use it) must match this, or the comparison runs against a version the port was
+  # never checked against. The `oxidized-systemd-upstream-pin` check below turns a
+  # silent drift here into a failing check (porting rule 8). Bump only after
+  # re-auditing against the new version; docs/ARCHITECTURE, docs/ROADMAP and
+  # docs/TEST-OVERRIDES cite the same number in prose.
+  expectedSystemdVersion = "260.2";
+
   # Add systemd's pam_systemd.so to linux-pam's securedir so the manager's
   # dlopened libpam (see exec_helper.rs PAMName= support) can resolve the bare
   # `pam_systemd.so` the 35-LOGIN PAM stack references. NixOS pam.d files
@@ -230,6 +239,8 @@ in {
 
         passthru = {
           inherit kbd kmod;
+          # The upstream release it stands in for; NixOS modules compare it.
+          version = expectedSystemdVersion;
           util-linux = util-linuxMinimal;
           interfaceVersion = 2;
           withBootloader = false;
@@ -246,6 +257,10 @@ in {
           withNspawn = true;
           withHomed = true;
           withPortabled = true;
+          # Read by nixpkgs 26.11, and off: 26.05 installed none of their units.
+          withRepart = false;
+          withStorage = false;
+          withVmspawn = false;
           withSysupdate = false;
           withTimedated = true;
           withTpm2Tss = false;
@@ -511,15 +526,6 @@ in {
   };
 
   checks = let
-    # The upstream systemd version the port is audited and its oracles build
-    # against. `pkgs.systemd` (the differential oracles and every c-systemd-* check
-    # use it) must match this, or the comparison runs against a version the port was
-    # never checked against. The `oxidized-systemd-upstream-pin` check below turns a
-    # silent drift here into a failing check (porting rule 8). Bump only after
-    # re-auditing against the new version; docs/ARCHITECTURE, docs/ROADMAP and
-    # docs/TEST-OVERRIDES cite the same number in prose.
-    expectedSystemdVersion = "260.2";
-
     # Upstream systemd integration test names (without TEST- prefix).
     # Each corresponds to test/units/TEST-{name}.sh in the systemd source.
     # Run with: nix build .#checks.x86_64-linux.oxidized-systemd-test-{name}

@@ -130,20 +130,18 @@ in
     in {
       system.stateVersion = "25.11";
 
-      # Boot the traditional bash stage-1 initrd rather than systemd-in-initrd.
+      # Run upstream systemd in the initrd, not oxidized-systemd.
       #
-      # Newer nixpkgs flipped `boot.initrd.systemd.enable` to default true, which
-      # makes the *initramfs* PID 1 be the systemd binary (here oxidized-systemd).
-      # oxidized-systemd implements the stage-2 system manager, not the initrd
-      # stage-1 (mount API filesystems, mount /sysroot, switch_root, exec
-      # stage-2), so it cannot yet run as the initrd init. The bash stage-1
-      # initrd mounts the API filesystems and switch_roots into oxidized-systemd as
-      # the stage-2 manager — the role it is designed for, and the setup these
-      # integration tests exercise. Re-enabling systemd-in-initrd is tracked as
-      # future work once oxidized-systemd grows an initrd mode.  This is also why
-      # TEST-08-INITRD is expectedSkip: it bails out when
-      # InitRDTimestampMonotonic is 0.
-      boot.initrd.systemd.enable = lib.mkIf (!useUpstreamSystemd) (lib.mkForce false);
+      # The initrd's systemd defaults to `systemd.package`, which here is
+      # oxidized-systemd. It implements the stage-2 system manager, not the
+      # initrd stage-1 (mount API filesystems, mount /sysroot, switch_root, exec
+      # stage-2), so it cannot yet run as the initrd init. Upstream systemd does
+      # stage 1 and switch_roots into oxidized-systemd as the stage-2 manager,
+      # the role it is designed for and the setup these integration tests
+      # exercise. Until nixpkgs 26.11 this was the bash stage-1 initrd, which
+      # 26.11 removed. Running oxidized-systemd in the initrd is future work
+      # once it grows an initrd mode.
+      boot.initrd.systemd.package = lib.mkIf (!useUpstreamSystemd) pkgs.systemd;
 
       # Use oxidized-systemd as the systemd package (or upstream C systemd for baseline)
       systemd.package =
