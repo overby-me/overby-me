@@ -603,6 +603,8 @@ in
             }
             // rootAttrs);
     }
+    # lazyDerivation exposes no version; a caller that gave one reads it back.
+    // lib.optionalAttrs (version != null) {inherit version;}
     // rec {
       passthru = {
         crates = drvs;
