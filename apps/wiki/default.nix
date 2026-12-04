@@ -27,7 +27,7 @@
         jq
       ]
       # Servo is broken on Darwin in nixpkgs; browser tests are Linux-only.
-      ++ lib.optionals stdenv.isLinux [
+      ++ lib.optionals stdenv.hostPlatform.isLinux [
         servo
       ];
   };
