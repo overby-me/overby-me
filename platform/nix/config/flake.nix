@@ -20,8 +20,8 @@
     workspace = {
       url = "git+https://tangled.org/overby.me/nix-workspace";
       inputs = {
-        home-manager.url = "github:nix-community/home-manager/release-26.05";
-        nix-darwin.url = "github:nix-darwin/nix-darwin/nix-darwin-26.05";
+        home-manager.url = "github:nix-community/home-manager/release-26.11";
+        nix-darwin.url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
         system-manager.url = "github:numtide/system-manager";
       };
     };
@@ -33,8 +33,7 @@
     };
     nixos-hardware.url = "github:NixOS/nixos-hardware/master";
     zen-browser = {
-      # Pinned as in the monorepo root: HEAD wants ffmpeg_9, absent from 26.05.
-      url = "github:0xc000022070/zen-browser-flake/945efbc704b7f8c1731a922aabbc5d95edc9eb74";
+      url = "github:0xc000022070/zen-browser-flake";
       inputs.nixpkgs.follows = "workspace/nixpkgs";
       inputs.home-manager.follows = "workspace/home-manager";
     };

@@ -141,7 +141,11 @@ in
       with pkgs; [
         alsa-lib
         cups
-        gtk2
+        # The client still links GTK 2, which nixpkgs 26.11 marks broken
+        # ahead of removing it in 27.05. Allowed here and nowhere else.
+        (gtk2.overrideAttrs (old: {
+          meta = old.meta // {problems = lib.removeAttrs old.meta.problems ["broken"];};
+        }))
         ibus
         libasyncns
         libice

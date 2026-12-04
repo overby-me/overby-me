@@ -46,6 +46,8 @@ in {
   programs.nushell = {
     enable = true;
     package = nushell;
+    # sessionVars above already does this, in a form macOS's login shell gets.
+    loadSessionVariables = false;
     configFile.source = ./config.nu;
     envFile.text = ''
       $env.SHELL = "${nushell}/bin/nu"

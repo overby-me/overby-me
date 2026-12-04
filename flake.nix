@@ -2,7 +2,7 @@
   description = "Monorepo";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
     # The framework this flake calls. The integrations are optional inputs on
     # it, so overriding one here is what enables it.
@@ -12,11 +12,11 @@
         nixpkgs.follows = "nixpkgs";
 
         nix-darwin = {
-          url = "github:nix-darwin/nix-darwin/nix-darwin-26.05";
+          url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
           inputs.nixpkgs.follows = "nixpkgs";
         };
         home-manager = {
-          url = "github:nix-community/home-manager/release-26.05";
+          url = "github:nix-community/home-manager/release-26.11";
           inputs.nixpkgs.follows = "nixpkgs";
         };
         system-manager = {

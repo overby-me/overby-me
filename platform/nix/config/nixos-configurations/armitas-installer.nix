@@ -45,7 +45,7 @@ inputs.nixpkgs.lib.nixosSystem {
       imports = [
         # The minimal installer plus linuxPackages_latest.  The `latest` part
         # matters: the Surface Pro 11 devicetrees only exist from Linux 7.0,
-        # and 26.05's default kernel is 6.18.  The -no-zfs variant, because
+        # and 26.11's default kernel is still 6.18.  The -no-zfs variant, because
         # the installer profiles turn ZFS on and openzfs 2.4.2 does not build
         # against 7.1.
         (modulesPath + "/installer/cd-dvd/installation-cd-minimal-new-kernel-no-zfs.nix")
@@ -86,7 +86,7 @@ inputs.nixpkgs.lib.nixosSystem {
         }
       ];
 
-      # nixos-minimal-26.05.<rev>-armitas, rather than the default which ends
+      # nixos-minimal-<release>.<rev>-armitas, rather than the default which ends
       # in the bare system name.
       image.baseName = lib.mkForce "nixos${
         lib.optionalString (config.isoImage.edition != "") "-${config.isoImage.edition}"

@@ -19,10 +19,6 @@
     };
     plymouth.enable = true;
     consoleLogLevel = 0;
-    initrd = {
-      verbose = false;
-      systemd.enable = true;
-    };
     kernelParams = [
       "boot.shell_on_fail"
       "loglevel=3"

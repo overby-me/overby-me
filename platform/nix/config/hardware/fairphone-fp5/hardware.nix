@@ -144,7 +144,6 @@ in {
 
         # Disable default modules (like ahci) that don't exist in this kernel.
         includeDefaultModules = false;
-        systemd.enable = false;
       };
 
       # Audio, loaded after boot rather than in the initrd. The device tree

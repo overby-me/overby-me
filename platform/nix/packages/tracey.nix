@@ -7,11 +7,13 @@
   git,
   lib,
   nodejs,
+  pkg-config,
   pnpmConfigHook,
   pnpm,
   rustPlatform,
   stdenv,
   versionCheckHook,
+  zstd,
 }:
 rustPlatform.buildRustPackage rec {
   pname = "tracey";
@@ -31,8 +33,8 @@ rustPlatform.buildRustPackage rec {
   pnpmDeps = fetchPnpmDeps {
     inherit pname src;
     sourceRoot = "${src.name}/crates/tracey/src/bridge/http/dashboard";
-    fetcherVersion = 3;
-    hash = "sha256-VppxlvJGqM+bJHAg/YwDq7/ZrfJt9fp1F9SZPEul0Vg=";
+    fetcherVersion = 5;
+    hash = "sha256-BiBiM2f+HKdamnfNoHLTwdZdCwiYh6JaI/n/BOZ6z+g=";
   };
   pnpmRoot = "crates/tracey/src/bridge/http/dashboard";
 
@@ -43,9 +45,13 @@ rustPlatform.buildRustPackage rec {
 
   nativeBuildInputs = [
     nodejs
+    pkg-config
     pnpmConfigHook
     pnpm
   ];
+
+  # nixpkgs 26.11 builds zstd-sys against the system zstd, found by pkg-config.
+  buildInputs = [zstd];
 
   # The cargo tests fail on darwin; linux still runs them.
   doCheck = !stdenv.hostPlatform.isDarwin;

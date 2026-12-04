@@ -110,8 +110,8 @@
       # boot here is indistinguishable from a hung one: the panel stays black
       # from kernel handoff until the greeter either appears or does not, and
       # there is no plymouth in between.  Once it boots reliably, put back
-      # what platform/nix/config/nixos-modules/core/boot.nix uses: consoleLogLevel = 0,
-      # initrd.verbose = false, and quiet + loglevel=3 + the rd.* params.
+      # what platform/nix/config/nixos-modules/core/boot.nix uses: consoleLogLevel = 0
+      # and quiet + loglevel=3 + the rd.* params.
       #
       # editor stays on for the same reason.  core/boot.nix turns it off so
       # nobody can append init=/bin/sh from the boot menu, which matters for
