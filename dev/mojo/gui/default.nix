@@ -40,8 +40,8 @@ _: {
       #   - GPU/Wayland runtime libs (libGL is null on Darwin; macOS uses the
       #     system OpenGL/Metal frameworks instead).
       #   - Windows cross-compilation toolchain (mojo-windows is platforms.linux,
-      #     pkgsCross.mingwW64 + Wine target x86_64-pc-windows-gnu from Linux).
-      ++ lib.optionals stdenv.isLinux [
+      #     pkgsCross.mingw-msvcrt-x86_64 + Wine target x86_64-pc-windows-gnu from Linux).
+      ++ lib.optionals stdenv.hostPlatform.isLinux [
         mojo-windows
 
         # Desktop renderer (Servo browser engine; broken on Darwin in nixpkgs)
@@ -59,7 +59,7 @@ _: {
         # native builds, and only the binaries are wanted on PATH.
         (symlinkJoin {
           name = "mingw-w64-cc-noenv";
-          paths = [pkgsCross.mingwW64.stdenv.cc];
+          paths = [pkgsCross.mingw-msvcrt-x86_64.stdenv.cc];
           postBuild = "rm -rf $out/nix-support";
         })
 
@@ -75,13 +75,13 @@ _: {
         # Helper: prints the MinGW-w64 library path (contains libpthread.a etc.)
         # Usage in justfile: _mingw-lib-path := `mingw-lib-path`
         (writeShellScriptBin "mingw-lib-path" ''
-          echo -n "${pkgsCross.mingwW64.windows.pthreads}/lib"
+          echo -n "${pkgsCross.mingw-msvcrt-x86_64.windows.pthreads}/lib"
         '')
 
         # Helper: prints the MinGW-w64 mcfgthread library path
         # Usage in justfile: _mingw-mcf-lib-path := `mingw-mcf-lib-path`
         (writeShellScriptBin "mingw-mcf-lib-path" ''
-          echo -n "${pkgsCross.mingwW64.windows.mcfgthreads}/lib"
+          echo -n "${pkgsCross.mingw-msvcrt-x86_64.windows.mcfgthreads}/lib"
         '')
       ];
   };

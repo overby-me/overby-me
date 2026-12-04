@@ -17,7 +17,7 @@ _: {
         psmisc
       ]
       # Servo browser engine is broken on Darwin in nixpkgs.
-      ++ lib.optionals stdenv.isLinux [
+      ++ lib.optionals stdenv.hostPlatform.isLinux [
         servo
       ];
   };
