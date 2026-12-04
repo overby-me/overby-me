@@ -10,7 +10,7 @@
 # Full Disk Access over SSH.
 #
 # Removable once home.stateVersion reaches 25.11, where copyApps is the default.
-lib.mkIf pkgs.stdenv.isDarwin {
+lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
   targets.darwin = {
     linkApps.enable = false;
     copyApps.enable = true;

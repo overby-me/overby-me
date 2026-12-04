@@ -14,7 +14,7 @@
       cryptsetup
     ]
     # wclip is a Wayland clipboard tool (Linux-only).
-    ++ lib.optionals pkgs.stdenv.isLinux [
+    ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
       wclip
     ];
 }

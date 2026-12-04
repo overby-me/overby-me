@@ -56,7 +56,7 @@ in {
     };
     shellAliases = {
       xopen =
-        if pkgs.stdenv.isDarwin
+        if pkgs.stdenv.hostPlatform.isDarwin
         then "open"
         else "xdg-open";
       diff = "batdiff";
@@ -111,9 +111,9 @@ in {
         GRANTED_ALIAS_CONFIGURED = "true";
         RTK_TELEMETRY_DISABLED = "1";
       }
-      // lib.optionalAttrs pkgs.stdenv.isLinux {
+      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         PROTON_ENABLE_WAYLAND = "1";
       };
-    file = commonFiles // lib.optionalAttrs pkgs.stdenv.isLinux linuxFiles;
+    file = commonFiles // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux linuxFiles;
   };
 }

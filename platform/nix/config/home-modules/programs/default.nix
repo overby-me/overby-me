@@ -32,10 +32,10 @@
     # Linux-only programs: obs-studio's plugin set is Linux-only, and Zen
     # Browser has no aarch64-darwin build. Its config module only makes
     # sense once the upstream input's home module declares the options.
-    ++ lib.optionals pkgs.stdenv.isLinux [
+    ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
       ./obs-studio.nix
     ]
-    ++ lib.optionals (pkgs.stdenv.isLinux && inputs ? zen-browser) [
+    ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && inputs ? zen-browser) [
       ./zen-browser
     ];
 

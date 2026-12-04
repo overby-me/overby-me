@@ -13,7 +13,7 @@
       spotify-player
     ]
     # gimp3 is marked Linux-only in nixpkgs (not available on aarch64-darwin).
-    ++ lib.optionals pkgs.stdenv.isLinux [
+    ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
       gimp3
     ];
 }

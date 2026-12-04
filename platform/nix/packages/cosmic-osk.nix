@@ -36,7 +36,7 @@ rustPlatform.buildRustPackage {
       udev
       vulkan-loader
     ]
-    ++ lib.optionals stdenv.isLinux [
+    ++ lib.optionals stdenv.hostPlatform.isLinux [
       wayland
     ];
 
@@ -55,7 +55,7 @@ rustPlatform.buildRustPackage {
           libxkbcommon
           vulkan-loader
         ]
-        ++ lib.optionals stdenv.isLinux [wayland]
+        ++ lib.optionals stdenv.hostPlatform.isLinux [wayland]
       )
     }
 

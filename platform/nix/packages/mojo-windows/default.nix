@@ -24,9 +24,9 @@
   symlinkJoin,
   pkgsCross,
 }: let
-  mingwGcc = pkgsCross.mingwW64.stdenv.cc;
-  mingwPthreads = pkgsCross.mingwW64.windows.pthreads;
-  mingwMcfgthreads = pkgsCross.mingwW64.windows.mcfgthreads;
+  mingwGcc = pkgsCross.mingw-msvcrt-x86_64.stdenv.cc;
+  mingwPthreads = pkgsCross.mingw-msvcrt-x86_64.windows.pthreads;
+  mingwMcfgthreads = pkgsCross.mingw-msvcrt-x86_64.windows.mcfgthreads;
 
   kgenRtLib = stdenv.mkDerivation {
     pname = "mojo-windows-lib";

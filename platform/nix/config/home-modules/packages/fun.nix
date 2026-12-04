@@ -9,7 +9,7 @@
       genact
     ]
     # microfetch is Linux-only in nixpkgs.
-    ++ lib.optionals pkgs.stdenv.isLinux [
+    ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
       microfetch
     ];
 }

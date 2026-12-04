@@ -35,7 +35,7 @@
       nurl
       nxv
     ]
-    ++ lib.optionals pkgs.stdenv.isLinux [
+    ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
       # Tangled (server/CI tooling, not needed on Darwin workstations).
       #tangled-cli
       #tangled-spindle-nix-engine # spindle-run

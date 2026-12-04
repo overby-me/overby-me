@@ -219,7 +219,7 @@
     ```
   '';
 
-  inherit (pkgs.stdenv) isDarwin;
+  inherit (pkgs.stdenv.hostPlatform) isDarwin;
 
   # Desktop notification, platform-appropriate: notify-send needs a Linux
   # notification daemon; darwin uses the built-in osascript.

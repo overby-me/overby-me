@@ -3,7 +3,7 @@
   pkgs,
   ...
 }: {
-  xdg = lib.mkIf pkgs.stdenv.isLinux {
+  xdg = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     enable = true;
     # xdg.mimeApps writes .desktop association files, which only exist on
     # Linux desktops. On Darwin, default-app handling is managed by
