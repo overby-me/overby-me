@@ -15,7 +15,9 @@
         rustc
         rust-analyzer
         dioxus-cli
-        wasm-bindgen-cli
+        # The version Cargo.toml pins the crate to: dx takes no other, and
+        # nixpkgs' unversioned one moves with every update.
+        wasm-bindgen-cli_0_2_121
         binaryen
         # Splits the DWARF out of the built wasm into a sidecar, so a crash can
         # be traced to a source line without shipping ~20 MB to every visitor
@@ -38,7 +40,7 @@
     just,
     which,
     dioxus-cli,
-    wasm-bindgen-cli,
+    wasm-bindgen-cli_0_2_121,
     binaryen,
     lld,
     nushell,
@@ -103,7 +105,7 @@
         just
         which
         dioxus-cli
-        wasm-bindgen-cli
+        wasm-bindgen-cli_0_2_121
         binaryen
         # dx links the wasm with lld.
         lld

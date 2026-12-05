@@ -62,6 +62,10 @@ in {
       cargoBuildFlags = ["--package" "appview"];
       buildAndTestSubdir = null;
 
+      # nixpkgs' cargo hook otherwise sends every `-sys` crate to pkg-config, and
+      # there is none here: Turso's zstd builds from the source its crate carries.
+      dontCargoUseSystemLibs = true;
+
       # The workspace unit tests run locally and in the migration crates' own
       # checks; the deploy build only produces the serving binary (some workspace
       # tests spawn processes / SIGKILL, which do not belong in a package build).
