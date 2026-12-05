@@ -169,7 +169,8 @@ def main [
     js $sid $TYPE ["#auth-handle" $did] | ignore
     js $sid 'document.querySelector("form.auth-form button[type=submit]").click(); return true;' | ignore
     let at_the_provider = (wait-for $sid 'return location.host === "localhost:2583" && !!document.querySelector("input[name=password]")' 60)
-    let named = (js $sid 'return (document.querySelector("input[name=username]") || {}).value || ""')
+    # `username` until the provider renamed the field.
+    let named = (js $sid 'return (document.querySelector("input[name=identifier], input[name=username]") || {}).value || ""')
     if $at_the_provider and $named == "alice.test" {
         $passed = $passed + 1
         log-ok "the wiki's form hands the browser to the account's own provider, which knows who is asking"
