@@ -94,9 +94,12 @@ For the Mojo rules, add the `customLanguages` block above with a built
 grammar; this repo's own [`flake.nix`](flake.nix) is the worked example of
 wiring `tree-sitter-mojo` in from
 [nix-packages](https://tangled.org/overby.me/nix-packages) via an overlay.
+ast-grep, as of 0.51, ignores a native grammar unless it is told to load it,
+so pass `--custom-languages allow` to `scan` and `test` wherever the Mojo
+rules are in play: without it they fail to parse.
 
 ## Running the tests
 
 ```sh
-ast-grep test -t tests --skip-snapshot-tests
+ast-grep test --custom-languages allow -t tests --skip-snapshot-tests
 ```

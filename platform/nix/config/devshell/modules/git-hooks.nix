@@ -61,7 +61,11 @@
         # A rule with zero findings and a broken rule are indistinguishable
         # from scan output alone; the fixture tests are what tell them apart,
         # so they run whenever a rule changes.
-        entry = "${pkgs.ast-grep}/bin/ast-grep test -t dev/ast-grep-rules/tests --skip-snapshot-tests";
+        #
+        # `--custom-languages allow`: ast-grep, as of 0.51, ignores a native
+        # grammar unless told to load it, and without the Mojo one every Mojo
+        # rule fails to parse. The library is this tree's own, by store path.
+        entry = "${pkgs.ast-grep}/bin/ast-grep test --custom-languages allow -t dev/ast-grep-rules/tests --skip-snapshot-tests";
         files = "^dev/ast-grep-rules/";
         pass_filenames = false;
       };
@@ -78,7 +82,7 @@
         # dev/ast-grep-rules/rules. Scans whole files rather than the changed hunk,
         # because a rule's ignore globs are how its exceptions are recorded and
         # those are path-based.
-        entry = "${pkgs.ast-grep}/bin/ast-grep scan";
+        entry = "${pkgs.ast-grep}/bin/ast-grep scan --custom-languages allow";
         # .mojo is here because ast-grep has no Mojo built in and this tree
         # builds a grammar for it; the 260 .mojo files are otherwise reachable
         # by no linter, since clippy is Rust-only and statix is Nix-only.

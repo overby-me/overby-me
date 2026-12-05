@@ -36,11 +36,12 @@
             expandoChar: _
         EOF
 
+        # ast-grep, as of 0.51, ignores a native grammar unless told to load it.
         echo "==> Rule fixture tests"
-        ast-grep test -t $here/tests --skip-snapshot-tests
+        ast-grep test --custom-languages allow -t $here/tests --skip-snapshot-tests
 
         echo "==> Full-tree scan"
-        ast-grep scan .
+        ast-grep scan --custom-languages allow .
       '';
 
       installPhase = "touch $out";
