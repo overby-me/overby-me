@@ -1,5 +1,4 @@
 use crate::model;
-use dioxus::prelude::*;
 
 use crate::graphql::{self};
 use crate::i18n::t;

@@ -1,5 +1,3 @@
-use dioxus::prelude::*;
-
 use crate::i18n::t;
 use crate::model::NodeWithChildren;
 use crate::route::Route;

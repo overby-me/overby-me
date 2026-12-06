@@ -1,5 +1,3 @@
-use dioxus::prelude::*;
-
 use super::*;
 use crate::i18n::t;
 use crate::route::Route;

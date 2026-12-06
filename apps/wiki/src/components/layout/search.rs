@@ -1,5 +1,3 @@
-use dioxus::prelude::*;
-
 use super::*;
 use crate::graphql::{self};
 use crate::i18n::t;
