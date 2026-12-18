@@ -3,7 +3,7 @@
 # Open the Surface Pro 11 speaker path before anything else can.
 #
 # AudioReach builds its graph lazily, when a PCM is first opened, and fixes the
-# front-end to back-end connection at that moment.  Whoever opens PCM1 first
+# front-end to back-end connection at that moment.  Whoever opens PCM0 first
 # decides what the machine sounds like for the rest of the boot: get there
 # after the desktop's sound server, with the WSA route still half written, and
 # the amplifiers spend the session on a bus the DSP never configured, which is
@@ -49,7 +49,7 @@ def card-registered [card: string] {
 
 # The controls arrive with the topology, well after the card itself.
 def topology-loaded [card: string] {
-  (^amixer -c $card cget "name='WSA_CODEC_DMA_RX_0 Audio Mixer MultiMedia2'"
+  (^amixer -c $card cget "name='WSA_CODEC_DMA_RX_0 Audio Mixer MultiMedia1'"
     | complete | get exit_code) == 0
 }
 
@@ -61,7 +61,7 @@ def amplifiers-attached [] {
 
 # ALSA writes the single word "closed" here when no substream owns the PCM.
 def pcm-closed [card: string] {
-  let status = $"/proc/asound/($card)/pcm1p/sub0/status"
+  let status = $"/proc/asound/($card)/pcm0p/sub0/status"
   (not ($status | path exists)) or ((open $status | str trim) == "closed")
 }
 
@@ -75,7 +75,7 @@ def cset [card: string, control: string, value: string] {
 def apply-route [card: string] {
   # Cleared first, so the mixer connects once, at the end, rather than part-way
   # through the route being written.
-  cset $card "WSA_CODEC_DMA_RX_0 Audio Mixer MultiMedia2" "0"
+  cset $card "WSA_CODEC_DMA_RX_0 Audio Mixer MultiMedia1" "0"
 
   cset $card "WSA WSA RX0 MUX" "AIF1_PB"
   cset $card "WSA WSA RX1 MUX" "AIF1_PB"
@@ -98,7 +98,7 @@ def apply-route [card: string] {
     cset $card $"($amplifier) PA Volume" $PA_VOLUME
   }
 
-  cset $card "WSA_CODEC_DMA_RX_0 Audio Mixer MultiMedia2" "1"
+  cset $card "WSA_CODEC_DMA_RX_0 Audio Mixer MultiMedia1" "1"
 }
 
 # Bounded because a graph that fails to open takes aplay down with it, and this
@@ -114,7 +114,7 @@ def probe-graph [card: string] {
   # blocks nushell's job threads, so a reader spawned beside it only gets to
   # look once the PCM is already closed. Measured both ways on the machine.
   job spawn {
-    (^timeout 15 aplay -q -D $"hw:($card),1" -t raw -f S16_LE -r 48000 -c 4 -d 4 /dev/zero
+    (^timeout 15 aplay -q -D $"hw:($card),0" -t raw -f S16_LE -r 48000 -c 2 -d 4 /dev/zero
       | complete)
     | job send 0
   }
@@ -136,7 +136,7 @@ def probe-graph [card: string] {
 }
 
 # What the boot unit's ExecCondition asks: 0 while the system is still booting,
-# 1 once it is up and the sound server may hold PCM1, which skips the unit
+# 1 once it is up and the sound server may hold PCM0, which skips the unit
 # rather than failing it.
 def "main booting" [] {
   let state = (^systemctl is-system-running | complete | get stdout | str trim)
@@ -155,7 +155,7 @@ def main [card: string] {
   poll "amplifiers never attached to SoundWire" 10sec { amplifiers-attached }
 
   for attempt in 1..2 {
-    poll $"PCM1 still held on attempt ($attempt)" 5sec { pcm-closed $card }
+    poll $"PCM0 still held on attempt ($attempt)" 5sec { pcm-closed $card }
     apply-route $card
 
     if (probe-graph $card) {

@@ -5,8 +5,9 @@
 # that bites, being what moves the GPU out of its secure boot state: without it
 # the GPU's SMMU probe times out (-110), msm_dpu never binds, simpledrm keeps
 # /dev/dri/card0 with no render node, and the first compositor to start spins
-# on it at 100% CPU against a black screen. Redistributable, so not gated
-# behind the option below.
+# on it at 100% CPU against a black screen. The sound card's AudioReach
+# topology comes from there as well. Redistributable, so not gated behind the
+# option below.
 #
 # The Microsoft blobs, opt-in: unfree, fetched from a mirror of the Windows
 # driver packages, and covering the DSPs, display microcode and Wi-Fi board
@@ -31,7 +32,7 @@ in {
 
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
-      # 1.7 GiB of linux-firmware for three files is poor value, but the
+      # 1.7 GiB of linux-firmware for four files is poor value, but the
       # alternative is copying them out by hand and rediscovering the next
       # missing one the same slow way.
       hardware.enableRedistributableFirmware = true;

@@ -25,7 +25,6 @@
         # Not in 26.11, and not via pkgsUnstable, whose overlay the installer lacks.
         inherit (import inputs.nixpkgs-unstable {inherit (final.stdenv.hostPlatform) system;}) qca-swiss-army-knife;
       };
-      audio-topology-surface-pro-11 = final.callPackage ./pkgs/audio-topology-surface-pro-11.nix {};
       alsa-ucm-conf-surface-pro-11 = final.callPackage ./pkgs/alsa-ucm-conf-surface-pro-11.nix {};
     })
   ];
