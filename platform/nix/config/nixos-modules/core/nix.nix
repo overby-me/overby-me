@@ -21,7 +21,8 @@
       # it is needed again.
       keep-derivations = false;
       connect-timeout = 10;
-      stalled-download-timeout = 10;
+      # No stalled-download-timeout: at 10, one stream starved by its neighbours
+      # on a slow link disables the cache for a minute and fails all it queued.
       trusted-users = ["root" "overby.me"];
       experimental-features = ["nix-command" "flakes" "ca-derivations" "dynamic-derivations" "recursive-nix"];
       system-features = ["benchmark" "big-parallel" "kvm" "nixos-test" "recursive-nix"];

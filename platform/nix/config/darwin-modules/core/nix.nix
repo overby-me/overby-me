@@ -5,7 +5,7 @@
       max-jobs = "auto";
       keep-going = true;
       connect-timeout = 10;
-      stalled-download-timeout = 10;
+      # No stalled-download-timeout: see nixos-modules/core/nix.nix.
       trusted-users = [
         "root"
         "@admin"
