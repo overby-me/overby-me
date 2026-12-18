@@ -11,6 +11,18 @@
     substituteInPlace $out --replace-fail '"cosmic-term"' '"wezterm"'
   '';
 
+  # cosmic-osk installs only its binary, upstream shipping no desktop entry, and
+  # a machine with no hardware keyboard then has nothing to raise it from.
+  oskLauncher = pkgs.makeDesktopItem {
+    name = "com.system76.CosmicOSK";
+    desktopName = "COSMIC On-Screen Keyboard";
+    comment = "On-screen keyboard for COSMIC";
+    exec = "cosmic-osk";
+    icon = "input-keyboard";
+    categories = ["Utility" "Accessibility"];
+    extraConfig.X-COSMIC-AppId = "com.system76.CosmicOSK";
+  };
+
   # One file per key, under the app id. See the data-dir note below.
   defaults = app:
     lib.mapAttrs' (key: text: {
@@ -34,6 +46,7 @@ in {
       cosmic-player
       #cosmic-reader
       #stellarshot
+      oskLauncher
     ];
     sessionVariables = {
       COSMIC_DATA_CONTROL_ENABLED = 1;

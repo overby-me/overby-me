@@ -2,6 +2,8 @@
 # its GitHub release ships: the Linux tarball, or on macOS the DMG plus the CLI
 # zip, because the DMG holds only the GUI. Each `<app>.nix` beside this
 # directory calls it with a name; update.nu keeps sources.json current.
+#
+# Only for the apps nixpkgs lacks: it builds the others from source.
 {
   pname,
   description,
