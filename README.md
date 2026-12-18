@@ -870,7 +870,7 @@ The toolchains everything else is built with: general tooling and version contro
 
 | Status | Component | Current | Research & Development | Compatibility | Legacy |
 |:-:|-|-|-|-|-|
-| 🚧 | Package Manager | [Nix 🌐💣](https://github.com/NixOS/nix) | [Snix 🦀](https://git.snix.dev/snix/snix) | ⬅️ | |
+| 🚧 | Package Manager | [Nix 🌐💣](https://github.com/NixOS/nix) | [Snix 🦀](https://git.snix.dev/snix/snix), [Brix 🦀](https://github.com/j-baker/brix) | ⬅️ | |
 | 🚧 | Language | [Nix 🌐💣](https://github.com/NixOS/nix) | [Nickel 🦀](https://github.com/tweag/nickel), [Glistix 🦀](https://github.com/Glistix/glistix) | 🆗 | |
 | ✅ | Formatter | [Alejandra 🦀](https://github.com/kamadorueda/alejandra) | | 🆗 | [Nixfmt λ](https://github.com/NixOS/nixfmt) |
 | ✅ | Static Analyzer | [Statix 🦀](https://github.com/oppiliappan/statix), [Deadnix 🦀](https://github.com/astro/deadnix), [Nixpkgs-Lint 🦀](https://github.com/nix-community/nixpkgs-lint) | | 🆗 | |
