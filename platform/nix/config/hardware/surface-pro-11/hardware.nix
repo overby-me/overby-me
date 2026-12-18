@@ -30,7 +30,7 @@ in {
     # userspace able to clear it. The chip is otherwise fine: firmware loads and
     # the radio is detected. Two commits from dwhinham's tree fix it, five lines
     # them: one adds a `disable-rfkill` devicetree property to the driver, the
-    # other sets it on this board.  Neither is upstream as of 7.1, and
+    # other sets it on this board.  Neither is upstream as of 7.3, and
     # mainline still only has ath12k_acpi_get_disable_rfkill.
     #
     # This costs a full kernel build on every nixpkgs bump, since
@@ -87,15 +87,8 @@ in {
       }
     ];
 
-    # Two further patches from that tree are deliberately not taken.
-    #
-    # The Wi-Fi MAC one is redundant: networking.nix sets it from userspace, and
-    # the patch reads a local-mac-address property mainline does not set.
-    #
-    # The eDP v1.4+ link rates one fixes a panel probe failure this machine does
-    # not have - the Samsung ATNA30DW01-1 probes fine and offers two modes - and
-    # is 120 lines rewriting DP link training. Revisit only if the display turns
-    # out capped below its native 120 Hz.
+    # That tree's Wi-Fi MAC patch is not taken: networking.nix sets the address
+    # from userspace, and it reads a local-mac-address property mainline lacks.
 
     assertions = [
       {

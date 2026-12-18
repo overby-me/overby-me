@@ -1,10 +1,10 @@
 # Proprietary firmware for the Surface Pro 11 (Qualcomm X1E80100 "Denali").
 #
-# linux-firmware does not carry it: as of 20260622 the tree has
-# qcom/x1e80100/{ASUSTeK,LENOVO,dell,hp} but no `microsoft` vendor directory
-# and no Denali topology file, so the blobs have to come from the Windows
-# driver CABs that the WOA-Project mirrors.  Only the pieces mainline Linux
-# actually loads are extracted; the CABs contain a great deal more.
+# linux-firmware does not carry it: as of 20261124 the tree has
+# qcom/x1e80100/{ASUSTeK,LENOVO,dell,hp} but no `microsoft` vendor directory,
+# so the blobs have to come from the Windows driver CABs that the WOA-Project
+# mirrors.  Only the pieces mainline Linux actually loads are extracted; the
+# CABs contain a great deal more.
 #
 #   qcdxkmsuc8380.mbn  GPU/display microcode, loaded by drm/msm
 #   adsp_dtb.mbn       audio DSP devicetree
@@ -28,7 +28,7 @@
   fetchurl,
   lib,
   linux-firmware,
-  python3,
+  qca-swiss-army-knife,
   rsync,
   stdenv,
 }:
@@ -54,15 +54,10 @@ stdenv.mkDerivation (finalAttrs: {
 
   board-2 = "${linux-firmware}/lib/firmware/ath12k/WCN7850/hw2.0/board-2.bin";
 
-  bdencoder = fetchurl {
-    url = "https://raw.githubusercontent.com/qca/qca-swiss-army-knife/f2164085920540f4ecbfa0b12959918c601724b6/tools/scripts/ath12k/ath12k-bdencoder";
-    hash = "sha256-hzn/GVo7nZmuBpuBsEZUcf928w03cgANq+kaUlGmeYA=";
-  };
-
   nativeBuildInputs = [
     cabextract
     rsync
-    python3
+    qca-swiss-army-knife
   ];
 
   buildCommand = ''
@@ -80,7 +75,7 @@ stdenv.mkDerivation (finalAttrs: {
     cabextract -F qcadsp8380.mbn -d $out/lib/firmware/qcom/x1e80100/microsoft/Denali/ $adsp8380
     cabextract -F qccdsp8380.mbn -d $out/lib/firmware/qcom/x1e80100/microsoft/Denali/ $cdsp8380
 
-    python3 ${finalAttrs.bdencoder} --extract ${finalAttrs.board-2}
+    ath12k-bdencoder --extract ${finalAttrs.board-2}
     mv "bus=pci,vendor=17cb,device=1107,subsystem-vendor=17cb,subsystem-device=3378,qmi-chip-id=2,qmi-board-id=255.bin" \
       $out/lib/firmware/ath12k/WCN7850/hw2.0/board.bin
 
