@@ -14,6 +14,8 @@ use crate::signal_handler;
 use crate::socket_activation;
 use crate::units;
 
+use super::manager_args::{Action, ManagerArgs};
+
 /// Emit an early-boot progress line to `/dev/kmsg`, the way upstream systemd
 /// logs before journald/console are up. Invaluable in the initrd, where normal
 /// logging has nowhere to go yet — these lines show up in `dmesg`/console.
@@ -21,7 +23,8 @@ use crate::units;
 pub fn kmsg(msg: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
-        let _ = writeln!(f, "<6>rust-systemd[1]: {msg}");
+        // One write(2) is one record, so format before writing.
+        let _ = f.write_all(format!("<6>rust-systemd[1]: {msg}\n").as_bytes());
     }
 }
 
@@ -40,12 +43,14 @@ fn install_kmsg_panic_hook() {
 }
 
 pub fn run_service_manager() {
+    let args = manager_args();
     install_kmsg_panic_hook();
     pid1_specific_setup();
     let in_initrd = config::in_initrd();
     kmsg(&format!(
-        "service manager starting (pid={}, in_initrd={in_initrd})",
+        "service manager starting (pid={}, in_initrd={in_initrd}, switched_root={})",
         std::process::id(),
+        args.switched_root,
     ));
 
     // Put SYSTEMD_IN_INITRD in PID 1's own environment, like upstream systemd,
@@ -71,10 +76,12 @@ pub fn run_service_manager() {
         ));
     }
 
-    let cli_args = CliArgs::try_parse().unwrap_or_else(|e| {
-        unrecoverable_error(e.to_string());
-        unreachable!();
-    });
+    // The manager we replace leaves its serialization and every descriptor it
+    // recorded there open across the exec. The state is in upstream's private
+    // format, so drop them all rather than leak them into services.
+    if args.deserialize_fd.is_some() {
+        unsafe { libc::syscall(libc::SYS_close_range, 3, u32::MAX, 0) };
+    }
 
     // Ensure runtime unit directories exist so they appear in the unit search
     // path (config filters directories by existence at load time).
@@ -86,6 +93,9 @@ pub fn run_service_manager() {
     let _ = std::fs::create_dir_all("/run/systemd/userdb");
 
     let (log_conf, mut conf) = config::load_config();
+    if let Some(unit) = &args.unit {
+        conf.target_unit.clone_from(unit);
+    }
     kmsg(&format!(
         "config loaded: target={}, {} unit dir(s)",
         conf.target_unit,
@@ -93,6 +103,9 @@ pub fn run_service_manager() {
     ));
 
     logging::setup_logging(&log_conf).unwrap();
+    if let Some(level) = args.log_level {
+        log::set_max_level(level);
+    }
 
     // Apply PID 1's own NUMA memory policy from [Manager] NUMAPolicy= now, on
     // TID 1 while still single-threaded (set_mempolicy(2) affects the calling
@@ -160,7 +173,7 @@ pub fn run_service_manager() {
 
     crate::platform::become_subreaper(true);
 
-    let run_info = prepare_runtimeinfo(&conf, cli_args.dry_run);
+    let run_info = prepare_runtimeinfo(&conf, args.action == Action::Test);
 
     // After daemon-reexec (execve), the process inherits the signal mask from
     // the previous instance.  signal_hook blocks SIGCHLD/etc in all threads so
@@ -355,8 +368,12 @@ pub fn run_user_manager() {
     // base directories ($HOME/.local/state, $HOME/.config, …) instead of the
     // system /var/lib, /etc, … Set while still single-threaded, since
     // std::env::set_var is not thread-safe.
+    let args = manager_args();
     unsafe { std::env::set_var("SYSTEMD_USER_MANAGER", "1") };
-    let conf = build_user_config();
+    let mut conf = build_user_config();
+    if let Some(unit) = args.unit {
+        conf.target_unit = unit;
+    }
 
     // A user manager logs to stderr; the journal captures it via user@.service.
     let log_conf = config::LoggingConfig {
@@ -365,6 +382,9 @@ pub fn run_user_manager() {
         log_dir: std::path::PathBuf::from("/dev/null"),
     };
     let _ = logging::setup_logging(&log_conf);
+    if let Some(level) = args.log_level {
+        log::set_max_level(level);
+    }
 
     info!(
         "systemd --user starting (uid={}, {} unit dir(s), runtime={})",
@@ -1266,8 +1286,13 @@ fn prepare_runtimeinfo(conf: &config::Config, dry_run: bool) -> runtime_info::Ar
     let unit_table = unit_table;
 
     if dry_run {
-        warn!("Exit after loading because --dry-run was passed");
-        unrecoverable_error("Started as dry-run".into());
+        let mut names: Vec<&str> = unit_table.keys().map(|id| id.name.as_str()).collect();
+        names.sort_unstable();
+        println!("-> By units:");
+        for name in names {
+            println!("\t-> Unit {name}:");
+        }
+        std::process::exit(0);
     }
 
     let pid_table = Arc::new(Mutex::new(std::collections::HashMap::new()));
@@ -1380,12 +1405,25 @@ fn start_signal_handler_thread(
     })
 }
 
-use clap::Parser;
-
-#[derive(Parser, Debug)]
-struct CliArgs {
-    #[arg(short, long)]
-    dry_run: bool,
+/// Parse the command line and handle the actions that do not run a manager.
+fn manager_args() -> ManagerArgs {
+    match ManagerArgs::from_env() {
+        Ok(args) => match args.action {
+            Action::Help => {
+                print!("{}", super::manager_args::HELP);
+                std::process::exit(0);
+            }
+            Action::Version => {
+                println!("systemd {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            Action::Run | Action::Test => args,
+        },
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// Register `init.scope` (the scope PID 1 lives in) as a unit in the table,
