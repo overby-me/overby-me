@@ -307,8 +307,12 @@ pub fn unstarted_deps(
             };
 
             let ready = if required {
-                // Hard dependency: must be fully started
+                // A dependency skipped by a failed condition finished its start
+                // job successfully, which is all Requires= asks for. BindsTo=
+                // needs the unit to actually be active.
                 status_locked.is_started()
+                    || (matches!(&*status_locked, UnitStatus::Stopped(_, errors) if errors.is_empty())
+                        && !unit.common.dependencies.binds_to.contains(elem))
             } else if is_pull_dep {
                 // Soft pull dependency (Wants=/Upholds=): the dep must have
                 // completed (Started or Stopped) before we proceed.  After=
