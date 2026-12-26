@@ -107,10 +107,39 @@ flag these intentional differences:
   and the merged `vlan=`/`bond=`/`bridge=` `70-<ifname>.netdev`/`.network` files — is
   byte-faithful.
 
-## Integration tests
+## Upstream's integration suite
 
-Boots a NixOS VM with oxidized-systemd as PID 1, installs the upstream systemd test scripts
-and testdata, runs one test, and checks for the `/testok` marker.
+`upstream/` runs the integration tests of the pinned systemd release exactly as upstream
+ships them: no test script or unit is patched, skipped or replaced.
+
+```sh
+nix build .#checks.x86_64-linux.oxidized-systemd-upstream-TEST-07-PID1 -L    # our binaries
+nix build .#checks.x86_64-linux.c-systemd-upstream-TEST-07-PID1 -L           # the C oracle
+```
+
+| File | Role |
+|------|------|
+| `systemd.nix` | Upstream's tree, unpatched, with prefix `/usr` and its tests installed. |
+| `tree.nix`, `image.nix`, `initrd.nix`, `fixtures.nix`, `files/` | A distribution-like image, following upstream's `mkosi/` configuration, made of Nix packages. Our binaries replace upstream's of the same name. |
+| `run.nix`, `run.nu` | Boot the image into one `TEST-*.service`. |
+| `tests.txt` | Every test upstream registers. The `upstream-registry` check fails when it is stale. |
+
+The registration (storage, firmware, kernel command line, credentials, qemu arguments) is
+what `meson introspect` reports, so nothing about a test is transcribed by hand. The
+verdict is upstream's as well: the guest's `EXIT_STATUS=`, sent over `AF_VSOCK`, has to
+match the registered exit code.
+
+When a test fails, run it against the oracle first. A failure there is a gap in the image;
+anything else is ours.
+
+Differences from upstream's own runs: the image is direct-booted even for tests registered
+with UEFI firmware, and `/nix/store` is present as an additional read-only mount.
+
+## NixOS integration tests
+
+The older harness. It boots a NixOS VM with oxidized-systemd as PID 1, installs the upstream
+systemd test scripts and testdata, runs one test, and checks for the `/testok` marker. Many
+of its wrappers patch the scripts, which [TEST-OVERRIDES.md](TEST-OVERRIDES.md) accounts for.
 
 ```sh
 nix build .#checks.x86_64-linux.oxidized-systemd-test-01-basic -L

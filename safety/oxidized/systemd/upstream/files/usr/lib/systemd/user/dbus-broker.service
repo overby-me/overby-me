@@ -1,0 +1,16 @@
+[Unit]
+Description=D-Bus User Message Bus
+DefaultDependencies=false
+After=dbus.socket
+Before=basic.target shutdown.target
+Requires=dbus.socket
+Conflicts=shutdown.target
+
+[Service]
+Type=notify-reload
+Sockets=dbus.socket
+ExecStart=/usr/bin/dbus-broker-launch --scope user --config-file=/usr/share/dbus-1/session.conf
+Slice=session.slice
+
+[Install]
+Alias=dbus.service

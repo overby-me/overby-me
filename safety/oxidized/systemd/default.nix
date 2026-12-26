@@ -560,9 +560,33 @@ in {
       jobGraph = t.jobGraph or false;
       initScope = t.initScope or false;
     };
+    # Upstream's own integration tests in a distribution-like image.
+    # Run with: nix build .#checks.x86_64-linux.oxidized-systemd-upstream-TEST-01-BASIC
+    upstream = pkgs:
+      import ./upstream {
+        inherit pkgs;
+        oxidized-systemd = pkgs.oxidized-systemd-dev;
+      };
+    upstreamTests = lib.filter (t: t != "") (lib.splitString "\n" (lib.readFile ./upstream/tests.txt));
   in
     lib.listToAttrs (
-      (map (t: {
+      (map (name: {
+          name = "upstream-${name}";
+          value = pkgs: (upstream pkgs).ours.check {inherit name;};
+        })
+        upstreamTests)
+      ++ (map (name: {
+          name = "/c-systemd-upstream-${name}";
+          value = pkgs: (upstream pkgs).upstream.check {inherit name;};
+        })
+        upstreamTests)
+      ++ [
+        {
+          name = "upstream-registry";
+          value = pkgs: (upstream pkgs).registry;
+        }
+      ]
+      ++ (map (t: {
           name = "test-${t._checkName}";
           value = pkgs: import ./testsuite.nix (testArgs t pkgs);
         })
