@@ -1,5 +1,5 @@
 # Shell fragments that lay out a distribution-style root in $root. The system
-# image and the initrd are both made from them.
+# image, the initrd and the small containers are all made from them.
 {
   pkgs,
   pristine,
@@ -18,44 +18,65 @@ in rec {
       };
   });
 
+  # As distributions build it. nixpkgs leaves out the weak hashes.
+  libxcrypt = (pkgs.libxcrypt.override {enableHashes = "strong,glibc";}).overrideAttrs (old: {
+    configureFlags = old.configureFlags ++ ["--enable-obsolete-api=no"];
+  });
+
+  # Loads token plugins from where systemd installs them. nixpkgs patches it to
+  # search the library path instead.
+  cryptsetup = pkgs.cryptsetup.overrideAttrs (old: {
+    patches = builtins.filter (p: baseNameOf (toString p) != "relative-token-path.patch") old.patches;
+    doCheck = false;
+    configureFlags = old.configureFlags ++ ["--with-luks2-external-tokens-path=/usr/lib/cryptsetup"];
+    installFlags = ["EXTERNAL_LUKS2_TOKENS_PATH=${placeholder "out"}/lib/cryptsetup"];
+  });
+
+  # Finds its configuration and openssl(1) in an initrd without /nix/store too.
+  swtpm = pkgs.swtpm.overrideAttrs (old: {
+    postPatch =
+      old.postPatch
+      + ''
+        substituteInPlace src/swtpm_localca/swtpm_localca.c --replace-fail '"${lib.getExe pkgs.openssl}"' '"openssl"'
+      '';
+    configureFlags = old.configureFlags ++ ["--sysconfdir=/etc"];
+    installFlags = ["sysconfdir=${placeholder "out"}/etc"];
+    postFixup = "";
+    doCheck = false;
+  });
+
   # Every output that can hold programs or configuration.
   runtimeOutputs =
     lib.concatMap (pkg:
       map (o: pkg.${o}) (lib.subtractLists ["dev" "devdoc" "doc" "man" "info" "debug" "static" "python"] (pkg.outputs or ["out"])));
 
   # The store paths something needs. Upstream's own systemd is left out: the
-  # tree carries it at /usr, and `storeLinks` leads its store path there, so
-  # that the overlay cannot be bypassed.
+  # tree carries it at /usr, and `store` leads its store path there, so that the
+  # overlay cannot be bypassed.
   closure = roots:
     pkgs.runCommand "store-paths" {} ''
-      grep -vxF ${pristine} ${pkgs.closureInfo {rootPaths = roots ++ [pristine pkgs.stdenv.cc.cc.lib pkgs.acl];}}/store-paths >$out
+      grep -vxF ${pristine} ${pkgs.closureInfo {rootPaths = roots ++ [pkgs.stdenv.cc.cc.lib];}}/store-paths >$out
     '';
 
-  # libpam and libc look for modules in their own store path only.
-  storeLinks = pkgs.runCommand "store-links" {} ''
-    mkdir -p $out/$(basename ${pristine}) $out/$(basename ${pkgs.linux-pam})/lib/security $out/$(basename ${pkgs.glibc})/lib
-    ln -s /usr $out/$(basename ${pristine})/usr
-    for m in ${pristine}/usr/lib/security/*.so; do
-      ln -s /usr/lib/security/$(basename $m) $out/$(basename ${pkgs.linux-pam})/lib/security/
-    done
-    for m in ${pristine}/usr/lib/libnss_*.so.2; do
-      ln -s /usr/lib/$(basename $m) $out/$(basename ${pkgs.glibc})/lib/
-    done
-  '';
-
-  # A merged /usr with systemd in it, as every distribution upstream tests on.
-  base = ''
-    mkdir -p $root/{dev,etc,nix/store,proc,root,run,sys,tmp,usr,var}
-    chmod 1777 $root/tmp
+  # The usual directories, with a merged /usr as on every distribution upstream
+  # tests on.
+  skeleton = ''
+    mkdir -p $root/{dev,etc,home,mnt,opt,proc,root,run,srv,sys,tmp,usr/{bin,lib},var/{cache,lib,log,tmp}}
+    chmod 1777 $root/tmp $root/var/tmp
     chmod 0700 $root/root
     chmod 0555 $root/proc $root/sys
-    cp -r --no-preserve=ownership ${pristine}/usr ${pristine}/etc $root/
-    chmod -R u+w $root/usr $root/etc
-    ln -sfn bin $root/usr/sbin
-    ln -sfn lib $root/usr/lib64
+    ln -s bin $root/usr/sbin
+    ln -s lib $root/usr/lib64
     for dir in bin lib; do ln -s usr/$dir $root/$dir; done
     ln -s usr/bin $root/sbin
     ln -s usr/lib $root/lib64
+  '';
+
+  # The skeleton with systemd in it.
+  base = ''
+    ${skeleton}
+    cp -r --no-preserve=ownership ${pristine}/usr ${pristine}/etc $root/
+    chmod -R u+w $root/usr $root/etc
     ${lib.optionalString (overlay != null) ''
       for bin in ${overlay}/bin/*; do
         name=$(basename $bin)
@@ -78,16 +99,24 @@ in rec {
 
   # Install packages the way a distribution would: programs and libraries go
   # into /usr and work without /nix/store, since many tests build a small root
-  # out of /usr alone. The store remains for the paths compiled into them.
-  install = tools: ''
+  # out of /usr alone. The first package to bring a file wins. `roots` are the
+  # packages whose libraries, including those they depend on, have to be there.
+  install = tools: roots: ''
     while read -r pkg; do
-      for lib in $pkg/lib/*.so $pkg/lib/*.so.*; do
-        [ -e $root/usr/lib/$(basename $lib) ] || cp -L --no-preserve=ownership $lib $root/usr/lib/
+      for lib in $pkg/lib/*.so $pkg/lib/*.so.* $pkg/lib/swtpm/*.so.*; do
+        to=$root/usr/lib/$(basename $lib)
+        if [ -e $to ] || [ -L $to ]; then continue; fi
+        case $(readlink $lib) in
+          "" | */*) cp -L --no-preserve=ownership $lib $to ;;
+          *) cp -P --no-preserve=ownership $lib $to ;;
+        esac
       done
-    done <${closure tools}
+    done < <(printf '%s\n' ${toString ([libxcrypt] ++ tools)}; cat ${closure roots})
+    # Units and rules come with store paths in them.
+    unstore='s,(/nix/store/[^/ ]+|/run/current-system/(sw|systemd))/s?bin/,/usr/bin/,g'
     for pkg in ${toString tools}; do
       for dir in $pkg/bin $pkg/sbin; do
-        for bin in $dir/*; do
+        for bin in $dir/* $dir/.*-wrapped; do
           [ -e $root/usr/bin/$(basename $bin) ] || cp --no-dereference --no-preserve=ownership $bin $root/usr/bin/
         done
       done
@@ -95,16 +124,25 @@ in rec {
         case $dir in etc/*) to=usr/lib/udev/rules.d ;; *) to=usr/$dir ;; esac
         for f in $pkg/$dir/*; do
           mkdir -p $root/$to
-          [ -e $root/$to/$(basename $f) ] || cp -L --no-preserve=mode $f $root/$to/
+          [ -e $root/$to/$(basename $f) ] || sed -E "$unstore" $f >$root/$to/$(basename $f)
         done
       done
-    done
-    # Units come with store paths in them.
-    for pkg in ${toString tools}; do
+      for f in $pkg/etc/swtpm*; do
+        sed -E "$unstore" $f >$root/etc/$(basename $f)
+      done
+      # stdbuf looks for it next to itself first.
+      for f in $pkg/libexec/coreutils/libstdbuf.so*; do
+        cp --no-preserve=ownership $f $root/usr/bin/
+      done
+      # Helpers that rules call by name.
+      for f in $pkg/lib/udev/*; do
+        if [ -f $f ]; then cp --no-preserve=ownership $f $root/usr/lib/udev/; fi
+      done
       for unit in $pkg/{lib,etc}/systemd/system/*.*; do
         name=$(basename $unit)
         [ -f $unit ] && [ ! -e $root/usr/lib/systemd/system/$name ] || continue
-        sed -E 's,/nix/store/[^/ ]+/s?bin/,/usr/bin/,g' $unit >$root/usr/lib/systemd/system/$name
+        mkdir -p $root/usr/lib/systemd/system
+        sed -E "$unstore" $unit >$root/usr/lib/systemd/system/$name
       done
     done
     # Links that lead out of the package.
@@ -118,27 +156,64 @@ in rec {
     ln -sfn bash $root/usr/bin/sh
   '';
 
-  # Make programs find their interpreter and libraries below /usr.
+  # Make programs find their interpreter, libraries and each other below /usr.
   relocate = ''
+    export root
     find $root/usr/bin $root/usr/lib -xdev -type f \( -perm -u+x -o -name '*.so*' \) -print0 |
       xargs -0 -P $NIX_BUILD_CORES -n 16 bash ${pkgs.writeText "relocate.sh" ''
+      ld=/usr/lib/ld-linux-x86-64.so.2
+      # The ELF specification wants PT_INTERP before all segments, and systemd
+      # relies on it, but nixpkgs' patchelf has sorted the headers by address.
+      interp_first() {
+        local n i table
+        n=$(od -An -tu2 -j 56 -N 2 "$1")
+        i=$(od -An -v -tu4 -w56 -j 64 -N $((56 * n)) "$1" | awk '$1 == 3 { print NR - 1 }')
+        [ "''${i:-0}" -gt 1 ] || return 0
+        table=$(mktemp)
+        dd if="$1" of="$table" bs=8 skip=8 count=$((7 * n)) status=none
+        for part in "0 1" "$i 1" "1 $((i - 1))" "$((i + 1)) $((n - i - 1))"; do
+          dd if="$table" bs=56 skip=''${part% *} count=''${part#* } status=none
+        done | dd of="$1" bs=8 seek=8 conv=notrunc iflag=fullblock status=none
+        rm "$table"
+      }
       for f; do
         case $(basename "$f") in
           ld-linux*|libc.so*|libc-*) continue ;;
         esac
         read -r -n 4 magic <"$f" 2>/dev/null || true
         if [ "$magic" = $'\x7fELF' ]; then
-          rpath=/usr/lib/systemd:/usr/lib
-          if patchelf --print-interpreter "$f" >/dev/null 2>&1; then
-            patchelf --set-interpreter /usr/lib/ld-linux-x86-64.so.2 --set-rpath $rpath "$f"
-          else
-            patchelf --set-rpath $rpath "$f" 2>/dev/null || true
+          old=$(patchelf --print-interpreter "$f" 2>/dev/null)
+          patchelf --set-rpath /usr/lib/systemd:/usr/lib "$f" 2>/dev/null
+          # The path is shorter than the old one, so there is no need for
+          # patchelf to rearrange the file.
+          if [ "''${old:0:11}" = /nix/store/ ]; then
+            offset=$(LC_ALL=C grep -obUaF -m 1 "$old" "$f" | head -n 1 | cut -d : -f 1)
+            { printf %s $ld; head -c $((''${#old} - ''${#ld})) /dev/zero; } |
+              dd of="$f" bs=1 seek=$offset conv=notrunc status=none || exit 255
           fi
+          interp_first "$f"
         elif [ "''${magic:0:2}" = '#!' ]; then
-          sed -i -e '1s,^#! */nix/store/[^ ]*/bin/\([^/ ]*\),#!/usr/bin/\1,' "$f"
+          grep -oE '/nix/store/[^/ ]+/s?bin/[][A-Za-z0-9._-]+' "$f" | sort -u | while read -r path; do
+            to=/usr/bin/$(basename "$path")
+            if [ -e "$root$to" ]; then sed -i "s,$path\\b,$to,g" "$f"; fi
+          done
         fi
       done
     ''}
+  '';
+
+  # The store below $root, for the paths compiled into programs.
+  store = roots: ''
+    mkdir -p $root/nix/store/$(basename ${pristine})
+    xargs -a ${closure roots} cp -a --no-preserve=ownership -t $root/nix/store
+    ln -s /usr $root/nix/store/$(basename ${pristine})/usr
+    # libpam and libc look for modules in their own store path only.
+    pam=$root/nix/store/$(basename ${pkgs.linux-pam})/lib/security
+    libc=$root/nix/store/$(basename ${pkgs.glibc})/lib
+    chmod u+w $pam $libc
+    for m in ${pristine}/usr/lib/security/*.so; do ln -s /usr/lib/security/$(basename $m) $pam/; done
+    for m in ${pristine}/usr/lib/libnss_*.so.2; do ln -s /usr/lib/$(basename $m) $libc/; done
+    chmod u-w $pam $libc
   '';
 
   osRelease = pkgs.writeText "os-release" ''

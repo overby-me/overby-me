@@ -121,19 +121,74 @@ nix build .#checks.x86_64-linux.c-systemd-upstream-TEST-07-PID1 -L           # t
 |------|------|
 | `systemd.nix` | Upstream's tree, unpatched, with prefix `/usr` and its tests installed. |
 | `tree.nix`, `image.nix`, `initrd.nix`, `fixtures.nix`, `files/` | A distribution-like image, following upstream's `mkosi/` configuration, made of Nix packages. Our binaries replace upstream's of the same name. |
+| `esp.nix` | Its EFI system partition: systemd-boot and a unified kernel image, signed for Secure Boot and with expected PCR values by upstream's `ukify`. |
+| `kernel.nix` | nixpkgs' latest kernel, configured as the tests expect it. |
+| `programs.nix` | Programs the tests use that nixpkgs does not have: dfuzzer and ISC's `dhcpd`. |
 | `run.nix`, `run.nu` | Boot the image into one `TEST-*.service`. |
+| `patch/` | The unit with which the guest confirms `--patch`. |
 | `tests.txt` | Every test upstream registers. The `upstream-registry` check fails when it is stale. |
 
 The registration (storage, firmware, kernel command line, credentials, qemu arguments) is
 what `meson introspect` reports, so nothing about a test is transcribed by hand. The
 verdict is upstream's as well: the guest's `EXIT_STATUS=`, sent over `AF_VSOCK`, has to
-match the registered exit code.
+match the registered exit code, and the journal, which the guest forwards the same way,
+must not contain a core dump the registration does not allow for.
+
+As with mkosi, `firmware: auto` means a boot through OVMF and systemd-boot with Secure
+Boot on, and the keys of the image enrolled. `linux` boots the kernel directly with the
+initrd, and `linux-noinitrd` without one.
+
+That last one is why the kernel is not nixpkgs' own: the drivers for the root file system
+have to be built in. It also creates loop devices on demand only and supports 6rd tunnels,
+as the kernels of the distributions do that upstream tests on. Drivers for hardware that
+QEMU does not have are off, which keeps the image small. No binary cache has this kernel, so
+a new version of nixpkgs costs a kernel build of about half an hour.
+
+`boot` of `run.nix` is a script that runs a test outside of a Nix build:
+
+```sh
+boot TEST-07-PID1 OUTPUT-DIRECTORY --match-subtest '[.]exec-context[.]sh$' --timeout 120
+```
+
+`--patch TREE` tries out programs without a new image. The tree goes over the root file
+system and, for tests that boot with one, over the initrd as well, whose unified kernel
+image is rebuilt and signed for that. `--patch-root-only` and `--patch-initrd-only` tell the
+two apart when something fails. Every system that boots, the initrd included, then compares
+the checksums of the files, and of the running PID 1 if the tree has one. Unless all of them
+confirm the tree, the result is `patch-missing`, whatever the test says, and the lines
+starting with `patch:` tell why. A system that hangs before `basic.target` counts as well.
+
+`--keep-journal` leaves the guest's journal in the output directory even if the test passes.
+`serial.txt` has what the firmware and the kernel print before the console is up.
 
 When a test fails, run it against the oracle first. A failure there is a gap in the image;
 anything else is ours.
 
-Differences from upstream's own runs: the image is direct-booted even for tests registered
-with UEFI firmware, and `/nix/store` is present as an additional read-only mount.
+The whole suite is about three and a half hours of VM time on a busy machine with 20
+threads, so under two hours with two VMs at a time. The longest tests are TEST-21-DFUZZER
+(half an hour) and TEST-07-PID1 and TEST-85-NETWORK-NetworkdDHCPClientTests (12 minutes
+each). A boot through UEFI adds 10 to 20 seconds, and minutes if the host is busy and the
+test has a TPM, because the firmware then measures the kernel image into it.
+
+Three tests skip themselves (exit status 77, result `skipped`), as they do in upstream's
+own runs on a machine and a distribution like this one. Their checks do not build, so that
+a skip never counts as a pass.
+
+| Test | Why |
+|------|-----|
+| TEST-06-SELINUX | Wants the policy of CentOS, Fedora or openSUSE. Upstream's wrapper skips it on all others. |
+| TEST-88-UPGRADE | Wants two sets of the distribution's rpm or deb packages to upgrade between. |
+| TEST-94-COCO | Wants a host with confidential computing (SEV-SNP or TDX), and `systemd-vmspawn`. |
+
+TEST-87-AUX-UTILS-VM passes, but its subtests `bind-volume`, `replace-storage` and
+`vmspawn*` skip themselves: they need `systemd-vmspawn`, which upstream does not build in
+release mode. TEST-21-DFUZZER only does something with a sanitizer or with
+`TEST_RUN_DFUZZER=1`, which the runner sets, and then takes half an hour.
+
+Differences from upstream's own runs: every test runs in a VM, as upstream's do when they
+are not started by root, and the image has a `/nix/store` for the paths that are compiled
+into nixpkgs' programs. The programs and libraries themselves are in `/usr` and work
+without it, because many tests copy parts of `/usr` into a container.
 
 ## NixOS integration tests
 

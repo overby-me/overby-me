@@ -6,9 +6,8 @@
   oxidized-systemd,
 }: let
   inherit (pkgs) lib;
-  # TEST-90 and TEST-91 want a recent kernel.
-  kernelPackages = pkgs.linuxPackages_latest;
-  pristine = import ./systemd.nix {inherit pkgs kernelPackages;};
+  kernelPackages = import ./kernel.nix {inherit pkgs;};
+  pristine = import ./systemd.nix {inherit pkgs;};
 
   # Debug information would dominate the size of the image.
   binaries = pkgs.runCommand "oxidized-systemd-stripped" {nativeBuildInputs = [pkgs.binutils];} ''
@@ -27,7 +26,7 @@
 
   runner = overlay:
     import ./run.nix {
-      inherit pkgs kernelPackages pristine;
+      inherit pkgs pristine;
       image = import ./image.nix {inherit pkgs kernelPackages pristine overlay;};
     };
 in {

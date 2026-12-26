@@ -1,0 +1,9 @@
+[Unit]
+Description=Check that the files to try out are in place
+DefaultDependencies=no
+ConditionVirtualization=!container
+Before=basic.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/systemd/patch-check.sh

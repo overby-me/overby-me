@@ -2,11 +2,7 @@
 # prefix /usr, and with its own tests. nixpkgs' package moves units, patches
 # search paths and compiles store paths in, so upstream's test scripts cannot
 # run against it unmodified.
-{
-  pkgs,
-  # Built against the kernel the image boots, for its BTF.
-  kernelPackages,
-}: let
+{pkgs}: let
   inherit (pkgs) lib systemd;
 in
   pkgs.stdenv.mkDerivation {
@@ -57,7 +53,7 @@ in
         "-Dxenctrl=disabled"
         "-Dbpf-framework=enabled"
         "-Dvmlinux-h=provided"
-        "-Dvmlinux-h-path=${kernelPackages.ebpf-headers}/vmlinux.h"
+        "-Dvmlinux-h-path=${pkgs.linuxPackages_latest.ebpf-headers}/vmlinux.h"
         "-Dukify=enabled"
         "-Dbootloader=enabled"
         "-Defi=true"
