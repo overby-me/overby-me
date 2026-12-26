@@ -1,0 +1,169 @@
+use super::*;
+use nix::sys::stat::makedev;
+
+#[test]
+fn libmount_unescaping() {
+    for (line, source, target) in [
+        (
+            "729 38 0:59 / /tmp/„zupa\\040zębowa” rw,relatime shared:395 - tmpfs die\\040Brühe rw,seclabel",
+            "die Brühe",
+            "/tmp/„zupa zębowa”",
+        ),
+        (
+            "729 38 0:59 / /tmp/x\\012y rw,relatime shared:395 - tmpfs newline rw,seclabel",
+            "newline",
+            "/tmp/x\ny",
+        ),
+        // "mount -t tmpfs '' /tmp/emptysource"
+        (
+            "760 38 0:60 / /tmp/emptysource rw,relatime shared:410 - tmpfs  rw,seclabel",
+            "",
+            "/tmp/emptysource",
+        ),
+        // The kernel leaves this one as it is.
+        (
+            "790 38 0:61 / /tmp/foo\rbar rw,relatime shared:425 - tmpfs tmpfs rw,seclabel",
+            "tmpfs",
+            "/tmp/foo\rbar",
+        ),
+    ] {
+        let l = parse_mountinfo_data(line.as_bytes());
+        assert_eq!(l.len(), 1, "{line}");
+        assert_eq!(
+            (l[0].source.as_str(), l[0].target.as_str()),
+            (source, target)
+        );
+        assert_eq!(l[0].options(), "rw,relatime,seclabel");
+    }
+}
+
+/// What is expected is what findmnt of util-linux 2.42.4 says about the same lines.
+#[test]
+fn mountinfo_fields() {
+    let l = parse_mountinfo_data(
+        b"21 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\n\
+        22 21 0:5 / /a\\040b\\134c rw,nosuid master:2 shared:4 - tmpfs  ro,size=4m\n\
+        not a mount\n\
+        23 21 0:6 / /x\\040(deleted) ro,nosuid - tmpfs none rw\n\
+        24 21 0:7 / /y//deleted rw - tmpfs t rw,ro,foo\n\
+        25 21 0:8 / /z ro - tmpfs t ro\n\
+        27 21 0:9 /sub /v rw - nfs4 a:/b rw\n",
+    );
+    let fields: Vec<_> = l
+        .iter()
+        .map(|m| {
+            (
+                m.id,
+                m.target.as_str(),
+                m.optional_fields.as_str(),
+                m.source.as_str(),
+                m.options(),
+            )
+        })
+        .collect();
+    let row = |id, target, optional, source, options: &str| {
+        (id, target, optional, source, options.to_owned())
+    };
+    assert_eq!(
+        fields,
+        [
+            row(
+                21,
+                "/",
+                "shared:1",
+                "/dev/sda1",
+                "rw,relatime,errors=remount-ro"
+            ),
+            row(22, "/a b\\c", "master:2 shared:4", "", "ro,nosuid,size=4m"),
+            row(23, "/x (deleted)", "", "none", "ro,nosuid"),
+            row(24, "/y//deleted", "", "t", "rw,ro,foo"),
+            row(25, "/z", "", "t", "ro"),
+            row(27, "/v", "", "a:/b", "rw"),
+        ]
+    );
+    assert_eq!(
+        (l[0].parent, l[0].devno, l[0].fstype.as_str()),
+        (1, makedev(8, 1), "ext4")
+    );
+    assert_eq!((l[5].root.as_str(), l[5].fstype.as_str()), ("/sub", "nfs4"));
+}
+
+#[test]
+fn options_are_merged_like_libmount_does() {
+    for (vfs, fs, expected) in [
+        ("rw", "rw", "rw"),
+        ("rw", "ro", "ro"),
+        ("ro", "rw", "ro"),
+        ("ro", "ro", "ro"),
+        ("a", "b", "rw,a,b"),
+        ("rw,a", "b", "rw,a,b"),
+        ("a", "rw,b", "rw,a,b"),
+        ("a", "ro,b", "ro,a,b"),
+        ("ro,a", "b", "ro,a,b"),
+        ("rw,a", "rw,a", "rw,a"),
+        ("ro,a", "ro,b", "ro,a,b"),
+        // The kernel does not write these.
+        ("rw,a", "rw,ro", "rw,a,ro"),
+        ("ro,a", "rw,ro,b", "ro,a,ro,b"),
+        ("rw,ro", "rw", "rw,ro"),
+        ("rw,rw", "a", "rw,a"),
+        ("ro,ro", "a", "ro,a"),
+        ("ro,a", "ro,ro,b", "ro,a,ro,b"),
+    ] {
+        assert_eq!(merge_options(vfs, fs), expected, "{vfs} {fs}");
+    }
+}
+
+/// The same for fstab, of which it ignores the last line because of a parse error.
+#[test]
+fn fstab_fields() {
+    let l = parse_fstab_data(
+        b"# c\n/dev/sda1 /  ext4 defaults,ro 1 2\nLABEL=a\\040b\t/mnt\tauto\n/dev/sdb none swap sw\n\
+        UUID=\"x\" /q ext4 a 0 #foo\n",
+    );
+    let fields: Vec<_> = l
+        .iter()
+        .map(|m| {
+            (
+                &*m.source,
+                &*m.target,
+                &*m.fstype,
+                &*m.user_options,
+                m.freq,
+                m.passno,
+            )
+        })
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("/dev/sda1", "/", "ext4", "defaults,ro", 1, 2),
+            ("LABEL=a b", "/mnt", "auto", "", 0, 0),
+            ("/dev/sdb", "none", "swap", "sw", 0, 0),
+        ]
+    );
+}
+
+#[test]
+fn options_of_utab_are_merged() {
+    let mut l = parse_mountinfo_data(
+        b"1 0 0:1 / / rw - tmpfs a rw\n2 1 0:2 / /m rw - tmpfs b rw\n3 2 0:3 / /m rw - tmpfs b rw\n",
+    );
+    merge_utab(
+        &mut l,
+        b"SRC=b TARGET=/m ROOT=/ OPTS=_netdev\nID=1 SRC=x TARGET=/moved ROOT=/ OPTS=x-foo\\040bar\n\
+        SRC=other TARGET=/m ROOT=/ OPTS=nobody\n",
+    );
+    let options: Vec<_> = l.iter().map(|m| m.options()).collect();
+    // Without an ID it is the one on top.
+    assert_eq!(options, ["rw,x-foo bar", "rw", "rw,_netdev"]);
+}
+
+#[test]
+fn our_own_mounts_can_be_parsed() {
+    let l = libmount_parse_mountinfo().unwrap();
+    let text = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+    // Something may be mounted meanwhile, but hardly that much.
+    assert!(l.len().abs_diff(text.lines().count()) < 5);
+    assert!(l.iter().any(|m| m.target == "/proc" && m.fstype == "proc"));
+}

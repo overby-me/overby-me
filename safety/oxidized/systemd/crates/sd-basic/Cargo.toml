@@ -1,0 +1,16 @@
+[package]
+name = "sd-basic"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
+bitflags = "2"
+indexmap = "2"
+libc = "0.2"
+lz4_flex = "0.11"
+lzma-rs = "0.3"
+nix = { version = "0.31", features = ["dir", "event", "fs", "hostname", "inotify", "ioctl", "mount", "net", "poll", "process", "reboot", "resource", "sched", "signal", "socket", "term", "time", "uio", "user"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+zstd = "0.13"

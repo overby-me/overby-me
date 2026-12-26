@@ -1460,6 +1460,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-basic"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "bitflags",
+ "indexmap",
+ "libc",
+ "lz4_flex",
+ "lzma-rs",
+ "nix",
+ "serde_json",
+ "zstd",
+]
+
+[[package]]
+name = "sd-event"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -67,6 +67,8 @@ members = [
   "crates/resolved",
   "crates/rfkill",
   "crates/run",
+  "crates/sd-basic",
+  "crates/sd-event",
   "crates/shutdown",
   "crates/sleep",
   "crates/socket-activate",
