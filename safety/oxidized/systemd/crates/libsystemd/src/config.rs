@@ -45,6 +45,22 @@ const SYSTEM_UNIT_DIRS: &[&str] = &[
     "/lib/systemd/system",
 ];
 
+/// The directories `$SYSTEMD_UNIT_PATH` names, and whether the built-in ones
+/// follow them: they do if it is unset or ends in a colon.
+fn unit_path_from_environment() -> (Vec<PathBuf>, bool) {
+    match std::env::var("SYSTEMD_UNIT_PATH") {
+        Ok(path) if !path.is_empty() => (
+            path.split(':')
+                .filter(|p| p.starts_with('/'))
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .collect(),
+            path.ends_with(':'),
+        ),
+        _ => (Vec::new(), true),
+    }
+}
+
 /// Try to find a `lib/systemd/system/` directory that belongs to the same
 /// package / prefix as the running executable.  This mirrors systemd's
 /// compile-time `rootlibdir` — on NixOS the systemd package includes its
@@ -244,20 +260,24 @@ fn target_unit_from_cmdline_str_impl(cmdline: &str, in_initrd: bool) -> Option<S
 pub fn load_config() -> (LoggingConfig, Config) {
     // Collect unit directories: standard system paths + package-local dir.
     // Only include directories that actually exist on this system.
-    let mut unit_dirs: Vec<PathBuf> = SYSTEM_UNIT_DIRS
-        .iter()
-        .map(PathBuf::from)
-        // The system.control dirs are created at runtime by `systemctl
-        // set-property`, so they may not exist at boot; keep them on the search
-        // path unconditionally so a later daemon-reload re-applies those
-        // overrides (the loader skips them while they are absent).
-        .filter(|p| p.is_dir() || p.ends_with("system.control"))
-        .collect();
+    let (mut unit_dirs, defaults) = unit_path_from_environment();
+    if defaults {
+        unit_dirs.extend(
+            SYSTEM_UNIT_DIRS
+                .iter()
+                .map(PathBuf::from)
+                // The system.control dirs are created at runtime by `systemctl
+                // set-property`, so they may not exist at boot; keep them on the search
+                // path unconditionally so a later daemon-reload re-applies those
+                // overrides (the loader skips them while they are absent).
+                .filter(|p| p.is_dir() || p.ends_with("system.control")),
+        );
 
-    if let Some(pkg_dir) = package_unit_dir()
-        && !unit_dirs.contains(&pkg_dir)
-    {
-        unit_dirs.push(pkg_dir);
+        if let Some(pkg_dir) = package_unit_dir()
+            && !unit_dirs.contains(&pkg_dir)
+        {
+            unit_dirs.push(pkg_dir);
+        }
     }
 
     let self_path = std::env::current_exe().expect("Could not determine own executable path");

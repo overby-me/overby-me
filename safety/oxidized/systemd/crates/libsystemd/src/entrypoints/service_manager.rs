@@ -62,6 +62,9 @@ pub fn run_service_manager() {
         unsafe { std::env::set_var("SYSTEMD_IN_INITRD", "1") };
     }
 
+    // Generators and the configuration below can already use credentials.
+    crate::import_creds::import();
+
     // Apply ManagerEnvironment= from system.conf to PID 1's own environment,
     // like upstream systemd, so generators and services inherit it. NixOS's
     // systemd-initrd passes SYSTEMD_SYSROOT_FSTAB (the real root's fstab) to the
