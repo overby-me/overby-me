@@ -68,8 +68,10 @@ in rec {
       for m in ${overlay}/lib/security/*.so; do
         cp -L --remove-destination $m $root/usr/lib/security/
       done
-      # Nothing of upstream's service manager may remain.
-      rm -f $root/usr/lib/systemd/libsystemd-core-*.so $root/usr/lib/systemd/systemd-executor
+      # Our service manager must not fall back to upstream's executor.
+      if [ -e ${overlay}/bin/systemd ]; then
+        rm -f $root/usr/lib/systemd/systemd-executor
+      fi
     ''}
     ln -sfn ../lib/systemd/systemd $root/usr/bin/init
   '';

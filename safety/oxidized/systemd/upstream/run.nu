@@ -44,6 +44,7 @@ def main [
     --kernel: path
     --initrd: path      # with systemd in it, for tests that ask for one
     --mount-initrd: path  # that only mounts the root file system
+    --patch: path       # a tree to copy over the root file system first
     --match-subtest: string = ""
     --match-testcase: string = ""
     --timeout: int = 0  # seconds, instead of upstream's
@@ -155,6 +156,11 @@ def main [
     let notify = job spawn { ^socat -u -T 0.02 UNIX-LISTEN:vsock_1234,fork OPEN:notify.txt,creat,append out+err> /dev/null }
     while not (["vhost.sock" "vsock_1234"] | all {|s| $s | path exists }) { sleep 50ms }
 
+    let patch_drive = (if $patch != null {
+        ^mkfs.erofs --quiet --all-root patch.erofs $patch
+        ["-drive" "file=patch.erofs,if=none,id=patch,format=raw,readonly=on" "-device" "virtio-blk-pci,drive=patch,serial=patch"]
+    } else { [] })
+
     let qemu = ([
         "-nodefaults" "-no-user-config" "-display" "none"
         "-machine" "q35,accel=kvm,smm=off,memory-backend=ram" "-cpu" "host" "-smp" "2" "-m" $memory
@@ -168,7 +174,7 @@ def main [
         "-device" "virtio-serial"
         "-chardev" "stdio,id=console,signal=off" "-device" "virtconsole,chardev=console"
         "-chardev" $"file,id=journal,path=($out)/journal.txt" "-device" "virtconsole,chardev=journal"
-    ] ++ $smbios ++ $drives ++ $extra ++ $tpm)
+    ] ++ $smbios ++ $patch_drive ++ $drives ++ $extra ++ $tpm)
 
     # The guest powers itself off once the unit finishes, so running into the
     # timeout means that it hung. A panicking kernel would reboot forever.

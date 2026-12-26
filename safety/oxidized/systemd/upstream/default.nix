@@ -11,12 +11,19 @@
   pristine = import ./systemd.nix {inherit pkgs kernelPackages;};
 
   # Debug information would dominate the size of the image.
-  overlay = pkgs.runCommand "oxidized-systemd-stripped" {nativeBuildInputs = [pkgs.binutils];} ''
+  binaries = pkgs.runCommand "oxidized-systemd-stripped" {nativeBuildInputs = [pkgs.binutils];} ''
     mkdir -p $out/bin
     cp -L --no-preserve=mode ${oxidized-systemd}/bin/* $out/bin/
     find $out/bin -type f -print0 | xargs -0 -P $NIX_BUILD_CORES -n 4 strip --strip-debug
     chmod +x $out/bin/*
   '';
+
+  # Only some of our programs, to tell their faults from each other's.
+  pick = names:
+    pkgs.runCommand "oxidized-systemd-parts" {} ''
+      mkdir -p $out/bin
+      ln -s ${lib.concatMapStringsSep " " (n: "${binaries}/bin/${n}") names} $out/bin/
+    '';
 
   runner = overlay:
     import ./run.nix {
@@ -26,7 +33,9 @@
 in {
   inherit pristine;
   upstream = runner null;
-  ours = runner overlay;
+  ours = runner binaries;
+  # Upstream's systemd with the named programs of ours in it.
+  mixed = names: runner (pick names);
 
   # Every test upstream registers. `registry` fails when this list is stale.
   tests = lib.filter (t: t != "") (lib.splitString "\n" (lib.readFile ./tests.txt));

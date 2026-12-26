@@ -32,6 +32,13 @@
           while [ ! -e /dev/vda3 ] || [ ! -e /dev/vdb ]; do sleep 0.1; done
           mount -t ext4 /dev/vda3 /sysroot
           mount -t erofs -o ro /dev/vdb /sysroot/nix/store
+          # Freshly built programs, for trying out a change without a new image.
+          for disk in /sys/block/vd*; do
+            [ "$(cat $disk/serial)" = patch ] || continue
+            mkdir -p /patch
+            mount -t erofs -o ro /dev/$(basename $disk) /patch
+            cp -a /patch/. /sysroot/
+          done
           umount /proc /sys
           mount --move /dev /sysroot/dev
           exec switch_root /sysroot /usr/lib/systemd/systemd
@@ -40,7 +47,7 @@
       }
     ];
   };
-  path = with pkgs; [bash coreutils gawk nushell procps qemu_kvm socat swtpm vhost-device-vsock];
+  path = with pkgs; [erofs-utils bash coreutils gawk nushell procps qemu_kvm socat swtpm vhost-device-vsock];
 in rec {
   # boot NAME OUTPUT-DIRECTORY [--match-subtest RE] [--match-testcase RE] [--timeout SECONDS]
   boot = pkgs.writeShellScript "boot-systemd-test" ''
