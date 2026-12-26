@@ -2959,6 +2959,9 @@ pub struct ParsedServiceSection {
     /// See systemd.service(5).
     pub restart_max_delay_sec: Option<Timeout>,
 
+    /// RestartRandomizedDelaySec=
+    pub restart_randomized_delay: std::time::Duration,
+
     /// ExecCondition= — commands to execute before ExecStartPre=. If any
     /// command exits with a non-zero status (and without the `-` prefix),
     /// the rest of the commands are skipped and the unit is not started,

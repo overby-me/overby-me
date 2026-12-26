@@ -172,6 +172,8 @@ pub enum Command {
     ListPaths,
     /// `list-jobs` — list currently running/waiting jobs.
     ListJobs,
+    /// `cancel [JOB...]`: cancel the given jobs, or all of them.
+    Cancel(Vec<u32>),
     /// `set-property <unit> <property>=<value>...` — set runtime properties on a unit.
     /// Creates one drop-in file per property under
     /// `/etc/systemd/system.control/<unit>.d/50-<Property>.conf` (or
@@ -1102,6 +1104,18 @@ fn parse_command(call: &super::jsonrpc2::Call) -> Result<Command, ParseError> {
         "list-sockets" => Command::ListSockets,
         "list-paths" => Command::ListPaths,
         "list-jobs" => Command::ListJobs,
+        "cancel" => Command::Cancel(
+            call.params
+                .iter()
+                .filter_map(Value::as_array)
+                .flatten()
+                .map(|id| {
+                    id.as_u64()
+                        .and_then(|id| u32::try_from(id).ok())
+                        .ok_or_else(|| ParseError::ParamsInvalid(format!("Not a job ID: {id}")))
+                })
+                .collect::<Result<_, _>>()?,
+        ),
         "set-property" => {
             // set-property <unit> <prop=val>...
             match &call.params {
@@ -3799,6 +3813,7 @@ fn create_transient_unit(
         restart_mode: crate::units::RestartMode::Direct,
         restart_steps: 0,
         restart_max_delay_sec: None,
+        restart_randomized_delay: std::time::Duration::ZERO,
         exec_condition: vec![],
         guess_main_pid: true,
         timeout_start_failure_mode: crate::units::TimeoutFailureMode::Terminate,
@@ -8173,6 +8188,32 @@ pub fn execute_command(
                 .collect();
             return Ok(Value::Array(rows));
         }
+        Command::Cancel(ids) => {
+            let ri = run_info.read_poisoned();
+            let required_by = |id: &crate::units::UnitId| {
+                ri.unit_table.get(id).map_or_else(Vec::new, |unit| {
+                    let deps = &unit.common.dependencies;
+                    deps.required_by
+                        .iter()
+                        .chain(&deps.bound_by)
+                        .cloned()
+                        .collect()
+                })
+            };
+            let mut registry = ri.jobs.lock().unwrap();
+            let ids = if ids.is_empty() {
+                registry.iter().map(|job| job.id).collect()
+            } else {
+                ids
+            };
+            for id in ids {
+                if !registry.cancel(id, required_by) {
+                    return Err(format!(
+                        "Failed to cancel job {id}: Job {id} does not exist."
+                    ));
+                }
+            }
+        }
         Command::ResetFailed(unit_name) => {
             // Reset statuses under the read guard, and collect inactive
             // transient units on the way: upstream's reset-failed triggers a
@@ -8757,6 +8798,15 @@ pub fn execute_command(
                 let markers_val = unit_markers.map(|m| m.join(" ")).unwrap_or_default();
                 props.insert("Markers".to_string(), markers_val);
             }
+
+            props.insert(
+                "Job".to_string(),
+                ri.jobs
+                    .lock()
+                    .unwrap()
+                    .job_for_unit(&unit.id)
+                    .map_or_else(String::new, |job| job.id.to_string()),
+            );
 
             // TriggeredBy — the reverse of the trigger relationship. The property
             // builder only sees this unit's own config, so scan the unit table
@@ -10862,6 +10912,8 @@ pub fn execute_command(
                             }
                         }
                         if remaining == 0 {
+                            let ri = run_info_clone.read_poisoned();
+                            ri.jobs.lock().unwrap().forget_cancelled(&subgraph);
                             break;
                         }
                         if std::time::Instant::now() > deadline {

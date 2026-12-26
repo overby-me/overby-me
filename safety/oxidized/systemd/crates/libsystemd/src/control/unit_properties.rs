@@ -7,6 +7,7 @@
 
 use crate::calendar_spec::CalendarSpec;
 use crate::lock_ext::RwLockExt;
+use crate::time_util::format_timespan;
 use crate::units::{
     Commandline, CommandlinePrefix, ExecConfig, FreezerState, KillMode, MountConfig, NotifyKind,
     ServiceConfig, ServiceRestart, ServiceType, SliceConfig, SocketConfig, Specific, SwapConfig,
@@ -631,7 +632,7 @@ pub fn collect_properties(unit: &Unit) -> PropertyMap {
                     insert(&mut props, "InvocationID", invocation_id);
                 }
                 if let Some(usec) = state.srvc.watchdog_usec_override {
-                    insert(&mut props, "WatchdogUSec", &usec.to_string());
+                    insert(&mut props, "WatchdogUSec", &format_timespan(usec, 0));
                 }
                 insert(
                     &mut props,
@@ -1208,13 +1209,22 @@ fn insert_string_list(props: &mut PropertyMap, key: &str, items: &[String]) {
     props.insert(key.to_string(), items.join(" "));
 }
 
+fn insert_duration(props: &mut PropertyMap, key: &str, d: std::time::Duration) {
+    insert(props, key, &format_timespan(d.as_micros() as u64, 0));
+}
+
 fn insert_timeout(props: &mut PropertyMap, key: &str, timeout: &Option<Timeout>) {
-    let value = match timeout {
-        Some(Timeout::Duration(d)) => format!("{}us", d.as_micros()),
-        Some(Timeout::Infinity) => "infinity".to_string(),
-        None => "infinity".to_string(),
-    };
-    props.insert(key.to_string(), value);
+    match timeout {
+        Some(Timeout::Duration(d)) => insert_duration(props, key, *d),
+        Some(Timeout::Infinity) | None => insert(props, key, "infinity"),
+    }
+}
+
+fn insert_timeout_secs(props: &mut PropertyMap, key: &str, secs: Option<u64>) {
+    match secs {
+        Some(secs) => insert_duration(props, key, std::time::Duration::from_secs(secs)),
+        None => insert(props, key, "infinity"),
+    }
 }
 
 fn insert_commandlines(props: &mut PropertyMap, key: &str, cmds: &[Commandline]) {
@@ -1462,10 +1472,16 @@ fn insert_service_config(props: &mut PropertyMap, conf: &ServiceConfig) {
     // Restart policy
     insert(props, "Restart", &format_restart(&conf.restart));
     match &conf.restart_sec {
-        Some(Timeout::Duration(d)) => insert(props, "RestartUSec", &format!("{}us", d.as_micros())),
-        Some(Timeout::Infinity) => insert(props, "RestartUSec", "infinity"),
-        None => insert(props, "RestartUSec", "100000us"),
+        None => insert_duration(props, "RestartUSec", crate::units::DEFAULT_RESTART_SEC),
+        some => insert_timeout(props, "RestartUSec", some),
     }
+    insert(props, "RestartSteps", &conf.restart_steps.to_string());
+    insert_timeout(props, "RestartMaxDelayUSec", &conf.restart_max_delay_sec);
+    insert_duration(
+        props,
+        "RestartRandomizedDelayUSec",
+        conf.restart_randomized_delay,
+    );
 
     // Exec lines
     insert_commandlines(props, "ExecStart", &conf.exec);
@@ -1529,12 +1545,10 @@ fn insert_service_config(props: &mut PropertyMap, conf: &ServiceConfig) {
     // Unlike RuntimeMaxUSec (where None means "no limit" = infinity), an
     // absent WatchdogSec means the watchdog is disabled, which systemd
     // reports as WatchdogUSec=0.
-    let watchdog_usec = match &conf.watchdog_sec {
-        Some(Timeout::Duration(d)) => format!("{}us", d.as_micros()),
-        Some(Timeout::Infinity) => "infinity".to_string(),
-        None => "0".to_string(),
-    };
-    insert(props, "WatchdogUSec", &watchdog_usec);
+    match &conf.watchdog_sec {
+        None => insert(props, "WatchdogUSec", "0"),
+        some => insert_timeout(props, "WatchdogUSec", some),
+    }
 
     // RuntimeMaxUSec
     insert_timeout(props, "RuntimeMaxUSec", &conf.runtime_max_sec);
@@ -1966,14 +1980,8 @@ fn insert_socket_config(props: &mut PropertyMap, conf: &SocketConfig) {
         let cmds: Vec<String> = conf.exec_stop_post.iter().map(format_commandline).collect();
         insert(props, "ExecStopPost", &cmds.join(" ; "));
     }
-    match &conf.timeout_sec {
-        Some(crate::units::Timeout::Duration(d)) => {
-            insert(props, "TimeoutUSec", &format!("{}us", d.as_micros()));
-        }
-        Some(crate::units::Timeout::Infinity) => {
-            insert(props, "TimeoutUSec", "infinity");
-        }
-        None => {}
+    if conf.timeout_sec.is_some() {
+        insert_timeout(props, "TimeoutUSec", &conf.timeout_sec);
     }
     insert_bool(
         props,
@@ -1981,15 +1989,10 @@ fn insert_socket_config(props: &mut PropertyMap, conf: &SocketConfig) {
         conf.pass_file_descriptors_to_exec,
     );
     // TriggerLimit properties
-    insert(
+    insert_timeout_secs(
         props,
         "TriggerLimitIntervalUSec",
-        &format!(
-            "{}us",
-            conf.trigger_limit_interval_sec
-                .unwrap_or(2)
-                .saturating_mul(1_000_000)
-        ),
+        Some(conf.trigger_limit_interval_sec.unwrap_or(2)),
     );
     insert(
         props,
@@ -1997,15 +2000,10 @@ fn insert_socket_config(props: &mut PropertyMap, conf: &SocketConfig) {
         &conf.trigger_limit_burst.unwrap_or(200).to_string(),
     );
     // PollLimit properties
-    insert(
+    insert_timeout_secs(
         props,
         "PollLimitIntervalUSec",
-        &format!(
-            "{}us",
-            conf.poll_limit_interval_sec
-                .unwrap_or(0)
-                .saturating_mul(1_000_000)
-        ),
+        Some(conf.poll_limit_interval_sec.unwrap_or(0)),
     );
     insert(
         props,
@@ -2305,10 +2303,7 @@ fn insert_swap_config(props: &mut PropertyMap, conf: &SwapConfig) {
         None => insert(props, "Priority", "-1"),
     }
     insert_optional(props, "Options", &conf.options);
-    match conf.timeout_sec {
-        Some(secs) => insert(props, "TimeoutUSec", &format!("{}us", secs * 1_000_000)),
-        None => insert(props, "TimeoutUSec", "infinity"),
-    }
+    insert_timeout_secs(props, "TimeoutUSec", conf.timeout_sec);
 }
 
 fn insert_mount_config(props: &mut PropertyMap, conf: &MountConfig) {
@@ -2325,10 +2320,7 @@ fn insert_mount_config(props: &mut PropertyMap, conf: &MountConfig) {
         "DirectoryMode",
         &format!("{:04o}", conf.directory_mode),
     );
-    match conf.timeout_sec {
-        Some(secs) => insert(props, "TimeoutUSec", &format!("{}us", secs * 1_000_000)),
-        None => insert(props, "TimeoutUSec", "infinity"),
-    }
+    insert_timeout_secs(props, "TimeoutUSec", conf.timeout_sec);
 }
 
 // ── Enum formatters ──────────────────────────────────────────────────────
@@ -2546,7 +2538,7 @@ mod tests {
             "TestTimeout",
             &Some(Timeout::Duration(std::time::Duration::from_secs(30))),
         );
-        assert_eq!(props.get("TestTimeout").unwrap(), "30000000us");
+        assert_eq!(props.get("TestTimeout").unwrap(), "30s");
     }
 
     #[test]
@@ -2835,7 +2827,7 @@ mod tests {
         insert_slice_config(&mut props, &conf);
 
         assert_eq!(props.get("CPUQuota").unwrap(), "200%");
-        assert_eq!(props.get("CPUQuotaPeriodUSec").unwrap(), "100000us");
+        assert_eq!(props.get("CPUQuotaPeriodUSec").unwrap(), "100ms");
     }
 
     #[test]
@@ -3089,10 +3081,7 @@ mod tests {
         insert_slice_config(&mut props, &conf);
 
         assert_eq!(props.get("MemoryPressureWatch").unwrap(), "on");
-        assert_eq!(
-            props.get("MemoryPressureThresholdUSec").unwrap(),
-            "2000000us"
-        );
+        assert_eq!(props.get("MemoryPressureThresholdUSec").unwrap(), "2s");
     }
 
     #[test]

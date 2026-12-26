@@ -293,6 +293,13 @@ pub fn journal_log_unit_lifecycle(message: &str, unit_name: &str, log_level_max:
     journal_log_with_fields(message, LIFECYCLE_PRIORITY, &[("UNIT", unit_name)]);
 }
 
+/// Log a debug message about a unit, if the manager logs at debug level.
+pub fn journal_log_unit_debug(message: &str, unit_name: &str) {
+    if log::max_level() >= log::LevelFilter::Debug {
+        journal_log_with_fields(message, 7, &[("UNIT", unit_name)]);
+    }
+}
+
 /// Build the response for `io.systemd.Manager.Describe`.
 fn build_describe_response(run_info: &ArcMutRuntimeInfo) -> serde_json::Value {
     let ri = run_info.read().unwrap();

@@ -3823,6 +3823,9 @@ impl SuccessExitStatus {
     }
 }
 
+/// `DefaultRestartSec=` as compiled into upstream.
+pub const DEFAULT_RESTART_SEC: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[derive(Clone, Eq, PartialEq, Debug)]
 /// The immutable config of a service unit
 pub struct ServiceConfig {
@@ -4130,6 +4133,9 @@ pub struct ServiceConfig {
     /// or set to `infinity`, no upper bound is imposed.
     /// See systemd.service(5).
     pub restart_max_delay_sec: Option<Timeout>,
+
+    /// RestartRandomizedDelaySec=
+    pub restart_randomized_delay: std::time::Duration,
 
     /// ExecCondition= — commands to execute before ExecStartPre=. If any
     /// command exits with a non-zero status (and without the `-` prefix),

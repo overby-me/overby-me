@@ -8,41 +8,74 @@ use crate::units::{
     UnitAction, UnitId, UnitOperationErrorReason, UnitStatus,
 };
 
-/// Compute a graduated restart delay that ramps from `base_sec` to
-/// `max_delay_sec` over `steps` restarts. Returns the delay to use for the
-/// given `restart_count`.
-///
-/// The delay for step *i* (0-indexed) is:
-///   base + (max - base) * min(i, steps) / steps
-///
-/// If `max_delay_sec` is `None`, only `base_sec` is used.
+/// The delay before the next automatic restart, growing from `base` to `max`
+/// over `steps` restarts: `service_restart_usec_next()` upstream.
 fn compute_graduated_restart_delay(
-    base_sec: &Option<Timeout>,
-    max_delay_sec: &Option<Timeout>,
+    base: std::time::Duration,
+    max: Option<std::time::Duration>,
     steps: u32,
-    restart_count: u64,
-) -> Option<Timeout> {
-    let base_dur = match base_sec {
-        Some(Timeout::Duration(d)) => *d,
-        _ => std::time::Duration::from_secs(0),
-    };
-
-    let max_dur = match max_delay_sec {
-        Some(Timeout::Duration(d)) => *d,
-        // No max configured — just use the base delay.
-        _ => return base_sec.clone(),
-    };
-
-    if steps == 0 || max_dur <= base_dur {
-        return base_sec.clone();
+    restarts_so_far: u64,
+) -> std::time::Duration {
+    let Some(max) = max else { return base };
+    if restarts_so_far == 0 || steps == 0 || base.is_zero() || base >= max {
+        return base;
     }
+    if restarts_so_far >= u64::from(steps) {
+        return max;
+    }
+    // r_i / r_0 = (r_n / r_0) ^ (i / n)
+    let growth =
+        (max.as_secs_f64() / base.as_secs_f64()).powf(restarts_so_far as f64 / f64::from(steps));
+    std::time::Duration::from_micros((base.as_micros() as f64 * growth).round() as u64)
+}
 
-    // Clamp the step index to [0, steps].
-    let step_idx = std::cmp::min(restart_count, steps as u64) as u128;
-    let range = max_dur.saturating_sub(base_dur);
-    let increment = range.as_millis() * step_idx / (steps as u128);
-    let delay = base_dur + std::time::Duration::from_millis(increment as u64);
+/// A uniformly random duration below `bound`.
+fn random_delay(bound: std::time::Duration) -> std::time::Duration {
+    let bound = bound.as_micros() as u64;
+    if bound == 0 {
+        return std::time::Duration::ZERO;
+    }
+    let mut raw = [0u8; 8];
+    // SAFETY: the buffer is valid for its whole length.
+    let n = unsafe { libc::getrandom(raw.as_mut_ptr().cast(), raw.len(), 0) };
+    if n != raw.len() as isize {
+        return std::time::Duration::ZERO;
+    }
+    std::time::Duration::from_micros(u64::from_ne_bytes(raw) % bound)
+}
 
+/// How long to wait before restarting `unit`, with `RestartSteps=` and
+/// `RestartRandomizedDelaySec=` applied.
+fn next_restart_delay(unit: &crate::units::Unit) -> Option<Timeout> {
+    let Specific::Service(srvc) = &unit.specific else {
+        return None;
+    };
+    let base = match &srvc.conf.restart_sec {
+        Some(Timeout::Infinity) => return Some(Timeout::Infinity),
+        Some(Timeout::Duration(d)) => *d,
+        None => crate::units::DEFAULT_RESTART_SEC,
+    };
+    let max = match &srvc.conf.restart_max_delay_sec {
+        Some(Timeout::Duration(d)) => Some(*d),
+        _ => None,
+    };
+    let jitter = random_delay(srvc.conf.restart_randomized_delay);
+    let delay = compute_graduated_restart_delay(
+        base,
+        max,
+        srvc.conf.restart_steps,
+        srvc.state.read_poisoned().common.restart_count,
+    ) + jitter;
+
+    let show = |d: std::time::Duration| crate::time_util::format_timespan(d.as_micros() as u64, 0);
+    crate::control::varlink::journal_log_unit_debug(
+        &format!(
+            "Next restart interval calculated as: {} (randomized delay: {})",
+            show(delay),
+            show(jitter)
+        ),
+        &unit.id.name,
+    );
     Some(Timeout::Duration(delay))
 }
 
@@ -93,8 +126,6 @@ pub(crate) struct PendingRestart {
     srvc_id: UnitId,
     name: String,
     restart_sec: Option<Timeout>,
-    /// For non-oneshot RestartMode=normal: deps to RE-ACTIVATE after restart.
-    reactivate_deps: Vec<UnitId>,
     /// For oneshot RestartMode=normal: deps to DEACTIVATE before restart.
     deactivate_deps: Vec<UnitId>,
     /// Whether the service is oneshot (reactivation runs on a separate thread
@@ -437,17 +468,7 @@ pub(crate) fn on_service_start_failed(
         return;
     }
 
-    let restart_sec = if svc.conf.restart_steps > 0 {
-        let restart_count = svc.state.read_poisoned().common.restart_count;
-        compute_graduated_restart_delay(
-            &svc.conf.restart_sec,
-            &svc.conf.restart_max_delay_sec,
-            svc.conf.restart_steps,
-            restart_count,
-        )
-    } else {
-        svc.conf.restart_sec.clone()
-    };
+    let restart_sec = next_restart_delay(unit);
 
     // Flip to Restarting so SubState shows "auto-restart", `systemctl start`
     // can shortcut the pending restart, and handle_pending_restart proceeds.
@@ -461,7 +482,6 @@ pub(crate) fn on_service_start_failed(
         srvc_id: srvc_id.clone(),
         name: srvc_id.name.clone(),
         restart_sec,
-        reactivate_deps: Vec::new(),
         deactivate_deps: Vec::new(),
         is_oneshot: false,
         required_by_deps: Vec::new(),
@@ -488,7 +508,6 @@ fn handle_pending_restart(restart: PendingRestart, arc_run_info: &ArcMutRuntimeI
         srvc_id,
         name,
         restart_sec,
-        reactivate_deps,
         deactivate_deps,
         is_oneshot,
         required_by_deps,
@@ -658,48 +677,6 @@ fn handle_pending_restart(restart: PendingRestart, arc_run_info: &ArcMutRuntimeI
             if let Err(e) = crate::units::reactivate_unit(srvc_id.clone(), &run_info) {
                 error!("Failed to reactivate {name}: {e}");
                 return;
-            }
-        }
-        // Drop the RuntimeInfo read lock before dep reactivation.
-        drop(run_info);
-
-        // For RestartMode=normal, re-activate only the BindsTo= deps that
-        // were stopped. Each dep re-acquires the read lock briefly to
-        // avoid holding it across the entire loop (which would starve
-        // find_or_load_unit's write lock requests).
-        for dep_id in &reactivate_deps {
-            let ri = loop {
-                match arc_run_info.try_read() {
-                    Ok(g) => break g,
-                    Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
-                    Err(std::sync::TryLockError::WouldBlock) => {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                    }
-                }
-            };
-            if let Some(dep_unit) = ri.unit_table.get(dep_id) {
-                let dep_status = dep_unit.common.status.read_poisoned().clone();
-                if matches!(
-                    dep_status,
-                    UnitStatus::Stopped(..) | UnitStatus::NeverStarted
-                ) {
-                    {
-                        let mut status = dep_unit.common.status.write_poisoned();
-                        if status.is_stopped() {
-                            *status = UnitStatus::NeverStarted;
-                        }
-                    }
-                    if let Err(e) = crate::units::activate_unit(
-                        dep_id.clone(),
-                        &ri,
-                        crate::units::ActivationSource::NonBlocking,
-                    ) {
-                        trace!(
-                            "Failed to re-activate {} after RestartMode=normal restart of {name}: {e}",
-                            dep_id.name
-                        );
-                    }
-                }
             }
         }
     }
@@ -1188,18 +1165,10 @@ pub(crate) fn service_exit_handler(
             };
 
             if oneshot_should_restart {
-                // Compute restart delay
-                let restart_sec = if srvc.conf.restart_steps > 0 {
-                    let restart_count = srvc.state.read_poisoned().common.restart_count;
-                    compute_graduated_restart_delay(
-                        &srvc.conf.restart_sec,
-                        &srvc.conf.restart_max_delay_sec,
-                        srvc.conf.restart_steps,
-                        restart_count,
-                    )
-                } else {
-                    srvc.conf.restart_sec.clone()
-                };
+                let restart_sec = run_info
+                    .unit_table
+                    .get(&srvc_id)
+                    .and_then(next_restart_delay);
 
                 // Mark as Restarting so SubState shows "auto-restart"
                 if let Some(unit) = run_info.unit_table.get(&srvc_id) {
@@ -1253,7 +1222,6 @@ pub(crate) fn service_exit_handler(
                         srvc_id,
                         name: name.to_string(),
                         restart_sec,
-                        reactivate_deps: Vec::new(),
                         deactivate_deps,
                         is_oneshot: true,
                         required_by_deps,
@@ -1477,20 +1445,10 @@ pub(crate) fn service_exit_handler(
                         timeout_fired,
                     );
 
-                // Graduated restart delay: if RestartSteps= > 0 and
-                // RestartMaxDelaySec= is set, compute an increasing delay
-                // that ramps up from RestartSec= to RestartMaxDelaySec= over
-                // the configured number of steps based on the restart count.
-                let restart_sec = if do_restart && srvc.conf.restart_steps > 0 {
-                    let restart_count = srvc.state.read_poisoned().common.restart_count;
-                    compute_graduated_restart_delay(
-                        &srvc.conf.restart_sec,
-                        &srvc.conf.restart_max_delay_sec,
-                        srvc.conf.restart_steps,
-                        restart_count,
-                    )
+                let restart_sec = if do_restart {
+                    next_restart_delay(unit)
                 } else {
-                    srvc.conf.restart_sec.clone()
+                    None
                 };
 
                 (do_restart, restart_sec, restart_mode)
@@ -1577,38 +1535,19 @@ pub(crate) fn service_exit_handler(
             }
         }
 
-        // With RestartMode=normal, propagate the stop to bound/required_by
-        // units before restarting. This matches real systemd: the service goes
-        // through the full deactivation path, so BindsTo= deps are stopped.
-        // With RestartMode=direct, skip this — deps don't see the restart.
-        //
-        // We track which deps to RE-ACTIVATE after restart separately:
-        // only bound_by gets re-activated (BindsTo= semantics). required_by
-        // and part_of_by deps are NOT re-activated because their start jobs
-        // already completed/failed — re-activating them would differ from
-        // real systemd where the job queue doesn't re-enqueue them.
-        let stopped_deps = if restart_mode == RestartMode::Normal {
-            // Only BindsTo= units (bound_by) propagate stops on restart.
-            // Requires= does NOT propagate stops on the reverse side
-            // (required_by units are not deactivated when their requirement
-            // restarts). PartOf= units would restart with the parent but
-            // that's a separate semantic from stop propagation here.
-            let mut reactivate_deps = Vec::new();
-            if let Some(unit) = run_info.unit_table.get(&srvc_id) {
-                reactivate_deps.extend(unit.common.dependencies.bound_by.clone());
-            }
-            for dep_id in &reactivate_deps {
+        // With RestartMode=normal the unit passes through inactive, so what
+        // binds to it stops for good. The restart then only propagates as
+        // try-restart, which does nothing for a unit already on its way down.
+        // With RestartMode=direct, dependents never see the restart.
+        if restart_mode == RestartMode::Normal
+            && let Some(unit) = run_info.unit_table.get(&srvc_id)
+        {
+            for dep_id in &unit.common.dependencies.bound_by {
                 if let Err(e) = crate::units::deactivate_unit_recursive(dep_id, run_info) {
-                    trace!(
-                        "Failed to propagate stop to {} during RestartMode=normal restart of {name}: {e}",
-                        dep_id.name
-                    );
+                    trace!("Failed to stop {}, bound to {name}: {e}", dep_id.name);
                 }
             }
-            reactivate_deps
-        } else {
-            Vec::new()
-        };
+        }
 
         // Mark the unit as Restarting so that SubState shows "auto-restart"
         // and `systemctl start` can shortcut the pending restart.
@@ -1640,7 +1579,6 @@ pub(crate) fn service_exit_handler(
                 srvc_id,
                 name: name.to_string(),
                 restart_sec,
-                reactivate_deps: stopped_deps,
                 deactivate_deps: Vec::new(),
                 is_oneshot: false,
                 required_by_deps: Vec::new(),
@@ -1931,102 +1869,52 @@ pub(crate) fn service_exit_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::units::{ServiceRestart, SuccessExitStatus, Timeout};
+    use crate::units::{ServiceRestart, SuccessExitStatus};
     use nix::sys::signal::Signal;
     use std::time::Duration;
 
     // --- compute_graduated_restart_delay ---
 
-    #[test]
-    fn test_graduated_delay_no_steps() {
-        // steps=0 should just return the base delay
-        let base = Some(Timeout::Duration(Duration::from_secs(1)));
-        let max = Some(Timeout::Duration(Duration::from_secs(60)));
-        let result = compute_graduated_restart_delay(&base, &max, 0, 5);
-        assert_eq!(result, base);
+    fn secs(s: u64) -> Duration {
+        Duration::from_secs(s)
     }
 
     #[test]
-    fn test_graduated_delay_no_max() {
-        // No max configured — just use the base delay
-        let base = Some(Timeout::Duration(Duration::from_secs(1)));
-        let result = compute_graduated_restart_delay(&base, &None, 5, 3);
-        assert_eq!(result, base);
+    fn test_graduated_delay_falls_back_to_the_base() {
+        // No steps, no maximum, the first restart, a zero base, and a maximum
+        // that is not above the base.
+        for (base, max, steps, restarts) in [
+            (secs(1), Some(secs(60)), 0, 5),
+            (secs(1), None, 5, 3),
+            (secs(1), Some(secs(60)), 5, 0),
+            (secs(0), Some(secs(60)), 5, 3),
+            (secs(60), Some(secs(10)), 5, 3),
+        ] {
+            assert_eq!(
+                compute_graduated_restart_delay(base, max, steps, restarts),
+                base
+            );
+        }
     }
 
     #[test]
-    fn test_graduated_delay_step_zero() {
-        // First restart (restart_count=0) should return base delay
-        let base = Some(Timeout::Duration(Duration::from_secs(1)));
-        let max = Some(Timeout::Duration(Duration::from_secs(60)));
-        let result = compute_graduated_restart_delay(&base, &max, 5, 0);
-        assert_eq!(result, Some(Timeout::Duration(Duration::from_secs(1))));
+    fn test_graduated_delay_grows_exponentially() {
+        // 1s to 16s over 4 steps doubles each time.
+        for (restarts, expected) in [(1, 2), (2, 4), (3, 8), (4, 16), (100, 16)] {
+            assert_eq!(
+                compute_graduated_restart_delay(secs(1), Some(secs(16)), 4, restarts),
+                secs(expected)
+            );
+        }
     }
 
     #[test]
-    fn test_graduated_delay_midpoint() {
-        // Halfway through steps: base=0s, max=10s, steps=10, restart_count=5
-        // delay = 0 + (10000ms * 5 / 10) = 5000ms = 5s
-        let base = Some(Timeout::Duration(Duration::from_secs(0)));
-        let max = Some(Timeout::Duration(Duration::from_secs(10)));
-        let result = compute_graduated_restart_delay(&base, &max, 10, 5);
-        assert_eq!(result, Some(Timeout::Duration(Duration::from_secs(5))));
+    fn test_randomized_delay_stays_below_its_bound() {
+        assert_eq!(random_delay(Duration::ZERO), Duration::ZERO);
+        for _ in 0..100 {
+            assert!(random_delay(secs(1)) < secs(1));
+        }
     }
-
-    #[test]
-    fn test_graduated_delay_full_steps() {
-        // At max steps: base=1s, max=60s, steps=5, restart_count=5
-        // delay = 1s + (59000ms * 5 / 5) = 1s + 59s = 60s
-        let base = Some(Timeout::Duration(Duration::from_secs(1)));
-        let max = Some(Timeout::Duration(Duration::from_secs(60)));
-        let result = compute_graduated_restart_delay(&base, &max, 5, 5);
-        assert_eq!(result, Some(Timeout::Duration(Duration::from_secs(60))));
-    }
-
-    #[test]
-    fn test_graduated_delay_beyond_steps_clamped() {
-        // restart_count exceeds steps — should be clamped to steps
-        let base = Some(Timeout::Duration(Duration::from_secs(1)));
-        let max = Some(Timeout::Duration(Duration::from_secs(60)));
-        let result = compute_graduated_restart_delay(&base, &max, 5, 100);
-        assert_eq!(result, Some(Timeout::Duration(Duration::from_secs(60))));
-    }
-
-    #[test]
-    fn test_graduated_delay_max_less_than_base() {
-        // max <= base — just return base
-        let base = Some(Timeout::Duration(Duration::from_secs(60)));
-        let max = Some(Timeout::Duration(Duration::from_secs(10)));
-        let result = compute_graduated_restart_delay(&base, &max, 5, 3);
-        assert_eq!(result, base);
-    }
-
-    #[test]
-    fn test_graduated_delay_base_none() {
-        // No base — base_dur defaults to 0
-        let max = Some(Timeout::Duration(Duration::from_secs(10)));
-        let result = compute_graduated_restart_delay(&None, &max, 10, 10);
-        assert_eq!(result, Some(Timeout::Duration(Duration::from_secs(10))));
-    }
-
-    #[test]
-    fn test_graduated_delay_base_infinity() {
-        // Base is infinity — base_dur defaults to 0
-        let base = Some(Timeout::Infinity);
-        let max = Some(Timeout::Duration(Duration::from_secs(10)));
-        let result = compute_graduated_restart_delay(&base, &max, 10, 5);
-        assert_eq!(result, Some(Timeout::Duration(Duration::from_secs(5))));
-    }
-
-    #[test]
-    fn test_graduated_delay_max_infinity() {
-        // Max is infinity — returns base (no max configured path)
-        let base = Some(Timeout::Duration(Duration::from_secs(5)));
-        let max = Some(Timeout::Infinity);
-        let result = compute_graduated_restart_delay(&base, &max, 10, 5);
-        assert_eq!(result, base);
-    }
-
     // --- should_restart ---
 
     #[test]
@@ -2425,23 +2313,14 @@ mod tests {
 
     #[test]
     fn test_graduated_delay_incremental_ramp() {
-        // Verify that each step increases the delay
-        let base = Some(Timeout::Duration(Duration::from_secs(1)));
-        let max = Some(Timeout::Duration(Duration::from_secs(11)));
-        let steps = 5;
-
-        let mut prev_ms = 0u128;
-        for i in 0..=5 {
-            let result = compute_graduated_restart_delay(&base, &max, steps, i);
-            if let Some(Timeout::Duration(d)) = result {
-                let ms = d.as_millis();
-                assert!(ms >= prev_ms, "step {i}: {ms}ms should be >= {prev_ms}ms");
-                prev_ms = ms;
-            } else {
-                panic!("Expected Duration at step {i}");
-            }
+        let base = secs(1);
+        let max = secs(11);
+        let mut previous = Duration::ZERO;
+        for restarts in 0..=5 {
+            let delay = compute_graduated_restart_delay(base, Some(max), 5, restarts);
+            assert!(delay >= previous, "{restarts}: {delay:?} < {previous:?}");
+            previous = delay;
         }
-        // Final step should be exactly max
-        assert_eq!(prev_ms, 11_000);
+        assert_eq!(previous, max);
     }
 }

@@ -118,6 +118,9 @@ pub struct JobRegistry {
     /// Ready-to-dispatch jobs. Unused until the dispatcher increments; kept
     /// here so the registry's shape matches the design from the start.
     pub run_queue: VecDeque<JobId>,
+    /// Units whose waiting start job was cancelled. The activation walk that
+    /// installed the job is still running and must pass them over.
+    cancelled_starts: std::collections::HashSet<UnitId>,
 }
 
 impl Default for JobRegistry {
@@ -134,6 +137,47 @@ impl JobRegistry {
             jobs: HashMap::new(),
             by_unit: HashMap::new(),
             run_queue: VecDeque::new(),
+            cancelled_starts: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Cancel an installed job, as `systemctl cancel` does. The start jobs of
+    /// units that require this one, as reported by `required_by`, fail with it.
+    /// Returns false when there is no such job.
+    pub fn cancel(&mut self, id: JobId, required_by: impl Fn(&UnitId) -> Vec<UnitId>) -> bool {
+        if !self.jobs.contains_key(&id) {
+            return false;
+        }
+        let mut pending = vec![(id, JobResult::Canceled)];
+        while let Some((id, result)) = pending.pop() {
+            let Some(job) = self.finish(id, result) else {
+                continue;
+            };
+            if job.kind != JobKind::Start || job.state != JobState::Waiting {
+                continue;
+            }
+            for unit in required_by(&job.unit) {
+                if let Some(dependent) = self.job_for_unit(&unit)
+                    && dependent.kind == JobKind::Start
+                {
+                    pending.push((dependent.id, JobResult::Dependency));
+                }
+            }
+            self.cancelled_starts.insert(job.unit);
+        }
+        true
+    }
+
+    /// Whether `unit` must be passed over because its start was cancelled.
+    #[must_use]
+    pub fn is_start_cancelled(&self, unit: &UnitId) -> bool {
+        self.cancelled_starts.contains(unit)
+    }
+
+    /// Forget cancellations once the walk that could act on them has ended.
+    pub fn forget_cancelled(&mut self, units: &[UnitId]) {
+        for unit in units {
+            self.cancelled_starts.remove(unit);
         }
     }
 
@@ -171,6 +215,7 @@ impl JobRegistry {
             self.finish(existing_id, JobResult::Canceled);
         }
 
+        self.cancelled_starts.remove(&unit);
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         let job = Job {
@@ -536,6 +581,49 @@ mod tests {
         mode: JobMode,
     ) -> Result<u32, String> {
         reg.create(uid(name), kind, ActivationSource::Regular, mode)
+    }
+
+    #[test]
+    fn cancelling_a_waiting_start_fails_what_requires_it() {
+        let mut reg = JobRegistry::new();
+        let mut start = |name: &str| {
+            reg.create(
+                uid(name),
+                JobKind::Start,
+                ActivationSource::Regular,
+                JobMode::Replace,
+            )
+            .unwrap()
+        };
+        let a = start("a.service");
+        let b = start("b.service");
+        let c = start("c.service");
+        let (tx, rx) = std::sync::mpsc::channel();
+        reg.add_waiter(b, tx);
+
+        let required_by = |id: &UnitId| {
+            if id.name == "a.service" {
+                vec![uid("b.service")]
+            } else {
+                Vec::new()
+            }
+        };
+        assert!(reg.cancel(a, required_by));
+        assert_eq!(rx.recv().unwrap(), JobResult::Dependency);
+        assert!(reg.is_start_cancelled(&uid("a.service")));
+        assert!(reg.is_start_cancelled(&uid("b.service")));
+        assert!(reg.get(c).is_some());
+        assert!(!reg.cancel(a, required_by));
+
+        // A new request supersedes the cancellation.
+        reg.create(
+            uid("a.service"),
+            JobKind::Start,
+            ActivationSource::Regular,
+            JobMode::Replace,
+        )
+        .unwrap();
+        assert!(!reg.is_start_cancelled(&uid("a.service")));
     }
 
     #[test]

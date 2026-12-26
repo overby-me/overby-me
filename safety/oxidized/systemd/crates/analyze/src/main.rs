@@ -6009,6 +6009,7 @@ const TRANSIENT_SETTINGS: &[(&str, &[&str])] = &[
             "GuessMainPID",
             "RestartSec",
             "RestartMaxDelaySec",
+            "RestartRandomizedDelaySec",
             "TimeoutStartSec",
             "TimeoutStopSec",
             "TimeoutAbortSec",

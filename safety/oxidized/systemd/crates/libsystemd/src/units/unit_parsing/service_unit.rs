@@ -1,4 +1,4 @@
-use log::trace;
+use log::{trace, warn};
 
 use crate::units::{
     Commandline, CommandlinePrefix, Delegate, KeyringMode, KillMode, MemoryPressureWatch,
@@ -475,6 +475,7 @@ fn parse_service_section(
     let restart_mode = section.remove("RESTARTMODE");
     let restart_steps = section.remove("RESTARTSTEPS");
     let restart_max_delay_sec = section.remove("RESTARTMAXDELAYSEC");
+    let restart_randomized_delay_sec = section.remove("RESTARTRANDOMIZEDDELAYSEC");
     let exec_condition = section.remove("EXECCONDITION");
 
     // 9 missing service directives
@@ -1724,6 +1725,16 @@ fn parse_service_section(
                 }
             }
             None => None,
+        },
+        restart_randomized_delay: match restart_randomized_delay_sec
+            .and_then(|vec| vec.last().map(|(_, value)| parse_timeout(value)))
+        {
+            Some(Timeout::Duration(d)) => d,
+            Some(Timeout::Infinity) => {
+                warn!("RestartRandomizedDelaySec= cannot be infinity, ignoring.");
+                std::time::Duration::ZERO
+            }
+            None => std::time::Duration::ZERO,
         },
         exec_condition: match exec_condition {
             Some(vec) => parse_cmdlines(&vec)?,

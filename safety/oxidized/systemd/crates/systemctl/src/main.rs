@@ -1032,8 +1032,8 @@ fn main() {
         // Sleep commands — pass through as-is to PID 1
         "suspend" | "hibernate" | "hybrid-sleep" | "suspend-then-hibernate" => &positional[0],
         // Timer, property, edit, revert, clean commands — pass through
-        "list-timers" | "list-sockets" | "list-paths" | "list-jobs" | "set-property" | "edit"
-        | "revert" | "clean" | "bind" | "switch-root" | "isolate" => &positional[0],
+        "list-timers" | "list-sockets" | "list-paths" | "list-jobs" | "cancel" | "set-property"
+        | "edit" | "revert" | "clean" | "bind" | "switch-root" | "isolate" => &positional[0],
         // log-level, log-target, service-watchdogs — get or set manager properties
         "log-level" | "log-target" | "service-watchdogs" => &positional[0],
         // is-failed with no unit = is-system-running (system state check)
@@ -1561,6 +1561,18 @@ fn main() {
     {
         // These commands take no parameters
         None
+    } else if method == "cancel" {
+        let ids: Result<Vec<Value>, _> = positional[1..]
+            .iter()
+            .map(|id| id.parse::<u32>().map(Value::from).map_err(|_| id))
+            .collect();
+        match ids {
+            Ok(ids) => Some(Value::Array(ids)),
+            Err(id) => {
+                eprintln!("Failed to parse job id \"{id}\": Invalid argument");
+                std::process::exit(1);
+            }
+        }
     } else if method == "set-environment" || method == "unset-environment" {
         // set-environment KEY=VALUE... / unset-environment KEY...
         if positional.len() < 2 {

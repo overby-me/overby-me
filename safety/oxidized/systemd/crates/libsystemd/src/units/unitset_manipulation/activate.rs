@@ -423,6 +423,15 @@ pub fn activate_unit(
         });
     };
 
+    if run_info
+        .jobs
+        .lock()
+        .unwrap()
+        .is_start_cancelled(&id_to_start)
+    {
+        return Ok(StartResult::Started(vec![]));
+    }
+
     // Early return if the unit has already been activated (or skipped/failed).
     // This prevents duplicate condition-check logs and redundant work when the
     // same unit appears in multiple before-chains.

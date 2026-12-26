@@ -190,6 +190,7 @@ pub fn unit_from_parsed_service(conf: ParsedServiceConfig) -> Result<Unit, Strin
                 restart_mode: conf.srvc.restart_mode,
                 restart_steps: conf.srvc.restart_steps,
                 restart_max_delay_sec: conf.srvc.restart_max_delay_sec,
+                restart_randomized_delay: conf.srvc.restart_randomized_delay,
                 exec_condition: conf.srvc.exec_condition,
                 // New service directives
                 guess_main_pid: conf.srvc.guess_main_pid,
