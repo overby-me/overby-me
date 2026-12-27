@@ -6,12 +6,19 @@ edition = "2024"
 
 [[bin]]
 name = "networkctl"
-path = "src/main.rs"
+path = "src/networkctl.rs"
 
 [dependencies]
+bitflags = "2"
+indexmap = "2"
 libc = "0.2"
-log = "0.4"
-nix = { version = "0.31", features = ["net", "socket"] }
-
-[dev-dependencies]
-tempfile = "3"
+libsystemd-network = { path = "../libsystemd-network" }
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-device = { path = "../sd-device" }
+sd-hwdb = { path = "../sd-hwdb" }
+sd-journal = { path = "../sd-journal" }
+sd-net-shared = { path = "../sd-net-shared" }
+sd-netlink = { path = "../sd-netlink" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

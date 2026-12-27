@@ -1,0 +1,62 @@
+//! `src/libsystemd-network`: DHCPv4 and DHCPv6, router discovery and advertisement, LLDP, and the detection of address conflicts, as state
+//! machines on an event loop whose state is up to the program.
+
+pub mod arp_util;
+pub mod dhcp6_network;
+pub mod dhcp6_option;
+pub mod dhcp6_protocol;
+pub mod dhcp_client_send;
+pub mod dhcp_message;
+pub mod dhcp_message_dump;
+pub mod dhcp_protocol;
+pub mod dhcp_relay_downstream;
+pub mod dhcp_relay_interface;
+pub mod dhcp_relay_upstream;
+pub mod dhcp_route;
+pub mod dhcp_server_request;
+pub mod dhcp_server_send;
+pub mod dns_configuration;
+pub mod dns_domain;
+pub mod event_util;
+pub mod icmp6_packet;
+pub mod icmp6_util;
+pub mod idn_util;
+pub mod iovec_util;
+pub mod ip_util;
+pub mod lldp_neighbor;
+pub mod lldp_network;
+pub mod ndisc_option;
+pub mod network_common;
+pub mod network_internal;
+pub mod network_util;
+pub mod sd_dhcp6_client;
+pub mod sd_dhcp6_lease;
+pub mod sd_dhcp6_option;
+pub mod sd_dhcp6_protocol;
+pub mod sd_dhcp_client;
+pub mod sd_dhcp_client_id;
+pub mod sd_dhcp_duid;
+pub mod sd_dhcp_lease;
+pub mod sd_dhcp_protocol;
+pub mod sd_dhcp_relay;
+pub mod sd_dhcp_server;
+pub mod sd_dhcp_server_lease;
+pub mod sd_dns_resolver;
+pub mod sd_ipv4acd;
+pub mod sd_ipv4ll;
+pub mod sd_lldp;
+pub mod sd_lldp_rx;
+pub mod sd_lldp_tx;
+pub mod sd_ndisc;
+pub mod sd_ndisc_neighbor;
+pub mod sd_ndisc_protocol;
+pub mod sd_ndisc_redirect;
+pub mod sd_ndisc_router;
+pub mod sd_ndisc_router_solicit;
+pub mod sd_network;
+pub mod sd_radv;
+pub mod socket_util;
+pub mod tlv_util;
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,14 @@
+google.com IN A 216.58.217.142
+google.com IN AAAA 2607:f8b0:4004:80d::200e
+google.com IN SOA ns1.google.com dns-admin.google.com 113456877 900 900 1800 60
+google.com IN MX 40 alt3.aspmx.l.google.com
+google.com IN MX 20 alt1.aspmx.l.google.com
+google.com IN MX 50 alt4.aspmx.l.google.com
+google.com IN MX 30 alt2.aspmx.l.google.com
+google.com IN MX 10 aspmx.l.google.com
+google.com IN TXT "v=spf1 include:_spf.google.com ~all"
+google.com IN NS ns1.google.com
+google.com IN NS ns2.google.com
+google.com IN NS ns4.google.com
+google.com IN NS ns3.google.com
+google.com IN CAA 0 issue "symantec.com"

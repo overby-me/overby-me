@@ -846,10 +846,17 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 name = "homectl"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "libc",
- "log",
  "nix",
- "tempfile",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-cryptsetup",
+ "sd-home-shared",
+ "sd-shared",
+ "sd-userdb",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -1012,6 +1019,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "libsystemd-network"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-event",
+ "sd-net-shared",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1089,10 +1112,19 @@ dependencies = [
 name = "networkctl"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
+ "indexmap",
  "libc",
- "log",
+ "libsystemd-network",
  "nix",
- "tempfile",
+ "sd-basic",
+ "sd-device",
+ "sd-hwdb",
+ "sd-journal",
+ "sd-net-shared",
+ "sd-netlink",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -1106,6 +1138,27 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "memoffset",
+]
+
+[[package]]
+name = "nss-myhostname"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-dns",
+]
+
+[[package]]
+name = "nss-resolve"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sd-basic",
+ "sd-dns",
+ "sd-netlink",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -1169,6 +1222,20 @@ dependencies = [
  "libc",
  "log",
  "tempfile",
+]
+
+[[package]]
+name = "pam-systemd-home"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "libc",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-home-shared",
+ "sd-userdb",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -1374,9 +1441,16 @@ name = "resolvectl"
 version = "0.1.0"
 dependencies = [
  "libc",
- "log",
- "nix",
- "tempfile",
+ "libsystemd-network",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-dns",
+ "sd-event",
+ "sd-netlink",
+ "sd-shared",
+ "sd-varlink",
+ "systemd-resolved",
 ]
 
 [[package]]
@@ -1620,12 +1694,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-dns"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "libsystemd-network",
+ "nix",
+ "sd-basic",
+ "sd-netlink",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
 name = "sd-event"
 version = "0.1.0"
 dependencies = [
  "libc",
  "nix",
  "sd-basic",
+]
+
+[[package]]
+name = "sd-home-shared"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-shared",
+ "sd-userdb",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2111,11 +2214,39 @@ dependencies = [
 name = "systemd-homed"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "libc",
- "log",
  "nix",
- "tempfile",
- "zbus",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-event",
+ "sd-home-shared",
+ "sd-shared",
+ "sd-userdb",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-homework"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus-shared",
+ "sd-cryptsetup",
+ "sd-device",
+ "sd-dissect",
+ "sd-home-shared",
+ "sd-shared",
+ "sd-userdb",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2292,25 +2423,40 @@ dependencies = [
 name = "systemd-networkd"
 version = "0.1.0"
 dependencies = [
- "chrono",
- "fern",
+ "bitflags",
+ "indexmap",
  "libc",
- "libsystemd",
- "log",
+ "libsystemd-network",
  "nix",
- "serde_json",
- "sha2",
- "signal-hook",
- "tempfile",
- "zbus",
+ "sd-basic",
+ "sd-bpf",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-event",
+ "sd-net-shared",
+ "sd-netlink",
+ "sd-shared",
+ "sd-userdb",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-networkd-wait-online"
 version = "0.1.0"
 dependencies = [
- "log",
- "tempfile",
+ "indexmap",
+ "libc",
+ "libsystemd-network",
+ "nix",
+ "sd-basic",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-net-shared",
+ "sd-netlink",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2395,14 +2541,21 @@ dependencies = [
 name = "systemd-resolved"
 version = "0.1.0"
 dependencies = [
- "chrono",
- "fern",
+ "bitflags",
+ "indexmap",
  "libc",
- "log",
+ "libsystemd-network",
  "nix",
- "signal-hook",
- "tempfile",
- "zbus",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-dns",
+ "sd-event",
+ "sd-net-shared",
+ "sd-netlink",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]

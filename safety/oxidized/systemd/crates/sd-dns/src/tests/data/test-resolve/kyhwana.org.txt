@@ -1,0 +1,43 @@
+kyhwana.org IN DNSKEY 256 3 RSASHA512 AwEAAd94QUYhtdH3FyT0FlxaV1Og2Fb3ZiWaHQeNfS
+                                      snYG2/LYElI0jtIife093V36VsXJZ/8itbnDu8Zww6
+                                      jHLMfSvnTQhVjBvcPgAM/Feh/Oyo0/KsYyahEL1Faz
+                                      joeNlniHoq6DvUoavMaDa8wlyZaLhlBZysJLASSL4n
+                                      aP8zXW4DeWL5ikFxtK3A2efzlBWfcYPkzrE8OC+zNj
+                                      MFnTIXMtZLaldAbRwRfwHyA6Ssh2ZnBHxxZfJ6149s
+                                      aYpvV4qYKUhN+kBkrzapFURAkMlenmwnppY4cZFXVi
+                                      ryPSgdjVWSFqP1fLF5JqRe4ME5trMalmLJ139C2ruB
+                                      yQFiR8fdHUs=
+        -- Flags: ZONE_KEY
+        -- Key tag: 19757
+kyhwana.org IN DNSKEY 257 3 RSASHA512 AwEAAb8hxYhZEa27FK2lBMpqJd7MmdQufFQEVlVwKY
+                                      xvMcjSqJuX3jc6WqvyRbfeYh50LE+AmEvRN+j52EDX
+                                      bYqNsiWKxy2q8xl+ks+CnM9HoZR+qzHdXxpJ8WffMR
+                                      g//3bQ/kyEZy456HVM5oW071hJ85N8b0dTKDOsJDgi
+                                      oxKhbhdLgp9cplw7yr/JEh0BRKS2qKOq0yDEtVMKah
+                                      kj+Zbvk9lL6ZEgI/aRbismzkADjsmA9q7ott0g+Tuk
+                                      ctdMbZnQX0UzbgNGomwaHJMPoXUO6Ga3TnnuYgKQcq
+                                      V1POs4CVOxJ977OO221seYd1CbRW5ynLdOr9/FatHs
+                                      0mo/wBBQ3X0=
+        -- Flags: SEP ZONE_KEY
+        -- Key tag: 15141
+kyhwana.org IN NSEC 2013.leopard._domainkey.kyhwana.org ( A NS SOA MX TXT AAAA SSHFP RRSIG NSEC DNSKEY SPF )
+kyhwana.org IN SOA ns1.kyhwana.org kyhwana.kyhwana.org 2022012206 172800 180 2419200 60
+kyhwana.org IN NS ns1.linode.com
+kyhwana.org IN NS ns2.kyhwana.nz
+kyhwana.org IN NS ns2.linode.com
+kyhwana.org IN NS ns3.linode.com
+kyhwana.org IN NS ns1.kyhwana.org
+kyhwana.org IN NS ns4.linode.com
+kyhwana.org IN NS ns5.linode.com
+kyhwana.org IN A 173.255.206.137
+kyhwana.org IN MX 1 kyhwana.org
+kyhwana.org IN TXT "v=spf1 mx a:ttr.kyhwana.org -all"
+kyhwana.org IN TXT "keybase-site-verification=JxTlr_mCOdD6pInpVJ5FMN9VYwloExaEoUUTNUuPxhk"
+kyhwana.org IN AAAA 2600:3c00::f03c:91ff:fe96:2426
+kyhwana.org IN SSHFP RSA     SHA-256 909e1584a4c817bffb78fd1a574fc2080bfc4ccff28848ce798e544cd7a59aad
+kyhwana.org IN SSHFP DSA     SHA-1   4e83725f236f919529a97ef3669306fdb667ee7a
+kyhwana.org IN SSHFP DSA     SHA-256 ff9c6fea1b73525fbbe91a2311dd7ca43dc7ace8903bc63e7429de98be5bc242
+kyhwana.org IN SSHFP ECDSA   SHA-1   957cae0cf455661662a674cdafb0dcb3c4ddfaeb
+kyhwana.org IN SSHFP ECDSA   SHA-256 f250075c0e29c3871e7b3adaddf03c98beb68329e35c8724a45ec2319eff49fe
+kyhwana.org IN SSHFP RSA     SHA-1   7694cea4b089859d68ed84abe3517e37833f0545
+kyhwana.org IN SPF "v=spf1 mx a:ttr.kyhwana.org -all"

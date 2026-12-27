@@ -1,0 +1,19 @@
+[package]
+name = "nss-resolve"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[lib]
+# Cargo builds it for the tests only if it could be linked to them as well.
+crate-type = ["cdylib", "rlib"]
+# To be installed as libnss_resolve.so.2, which is also its SONAME.
+name = "nss_resolve"
+path = "src/lib.rs"
+
+[dependencies]
+libc = "0.2"
+sd-basic = { path = "../sd-basic" }
+sd-dns = { path = "../sd-dns" }
+sd-netlink = { path = "../sd-netlink" }
+sd-varlink = { path = "../sd-varlink" }

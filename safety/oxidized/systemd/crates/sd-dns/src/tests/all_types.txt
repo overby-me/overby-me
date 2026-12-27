@@ -1,0 +1,232 @@
+loc.example.com IN LOC 51 30 3.637 N 0 8 29.624 W 0.00m 20000000.00m 300.00m 50.00m
+loc.example.com IN LOC -596 -31 -23.648 S -596 -31 -23.648 W -100000.00m 0.00m 0.00m 0.00m
+loc.example.com IN LOC 596 31 23.647 N 596 31 23.647 E 42849672.95m 90000000.00m 90000000.00m 90000000.00m
+loc.example.com IN LOC 0 0 0.000 N 0 0 0.000 E -0.01m 1.00m 10.00m 10000.00m
+loc.example.com IN LOC 3 25 1.234 N 179 59 59.999 W -100.00m 3000.00m 3000.00m 3000.00m
+Host.example.com IN SSHFP RSA     SHA-1   0101010101010101010101010101010101010101
+Host.example.com IN SSHFP DSA     SHA-256 0202020202020202020202020202020202020202
+Host.example.com IN SSHFP ECDSA   3       0303030303030303030303030303030303030303
+Host.example.com IN SSHFP Ed25519 SHA-1   0404040404040404040404040404040404040404
+Host.example.com IN SSHFP 5       0       0505050505050505050505050505050505050505
+Host.example.com IN SSHFP Ed448   SHA-256 0606060606060606060606060606060606060606
+Host.example.com IN SSHFP 255     255     ffffffffffffffffffffffffffffffffffffffff
+example.com IN DNSKEY 0 3 RSAMD5 AAcO
+        -- Flags:
+        -- Key tag: 4360
+www.example.com IN RRSIG A RSAMD5 3 3600 21060207062812 20231114221323 12345 Example.com
+        AAUK
+example.com IN DS 0 1 3 000102
+_443._tcp.example.com IN TLSA 1 3 0 000102
+        -- Cert. usage: Service certificate constraint
+        -- Selector: Unassigned
+        -- Matching type: No hash used
+abc._openpgpkey.example.com IN OPENPGPKEY
+        AAMG
+x.example.com IN TYPE4711 \# 3 000306
+example.com IN CAA 1 issue "a;\042b\134c\377\001 d"
+        -- Flags: 1
+example.com IN DNSKEY 1 3 RSASHA1 AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+
+                                  71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyuQ==
+        -- Flags: SEP
+        -- Key tag: 12564
+www.example.com IN RRSIG TYPE1234 RSASHA1 3 3600 21060207062711 20231114221424 12345 Example.com
+        AAUKDxQZHiMoLTI3PEFGS1BVWl9kaW5zeH2Ch4yRlpugpaqvtLm+w8jN0tfc4ebr8PX6/wQJ
+        DhMYHSInLDE2Ow==
+example.com IN DS 1 5 4 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+_443._tcp.example.com IN TLSA 5 64 1 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+        -- Cert. usage: Unassigned
+        -- Selector: Unassigned
+        -- Matching type: SHA-256
+abc._openpgpkey.example.com IN OPENPGPKEY
+        AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEh4qNkJOWmZyf
+        oqWoq66xtLe6vQ==
+x.example.com IN TYPE4711 \# 64 000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d606366696c6f7275787b7e8184878a8d909396999c9fa2a5a8abaeb1b4b7babd
+example.com IN CAA 5 issue "a;\042b\134c\377\001 d"
+        -- Flags: 5
+example.com IN DNSKEY 257 3 RSASHA256 AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0t
+                                      ng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuy
+                                      ucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5
+                                      KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRr
+                                      cnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9RE
+                                      tSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0k
+                                      KzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/Q
+                                      QLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd
+                                      5Ovy+QAHDhU=
+        -- Flags: SEP ZONE_KEY
+        -- Key tag: 53860
+www.example.com IN RRSIG MG RSASHA256 3 3600 21060207062355 20231114221740 12345 Example.com
+        AAUKDxQZHiMoLTI3PEFGS1BVWl9kaW5zeH2Ch4yRlpugpaqvtLm+w8jN0tfc4ebr8PX6/wQJ
+        DhMYHSInLDE2O0BFSk9UWV5jaG1yd3yBhouQlZqfpKmus7i9wsfM0dbb4OXq7/T5/gMIDRIX
+        HCEmKzA1Oj9ESU5TWF1iZ2xxdnuAhYqPlJmeo6itsre8wcbL0NXa3+Tp7vP4/QIHDBEWGyAl
+        Ki80OT5DSE1SV1xhZmtwdXp/hImOk5idoqessba7wMXKz9TZ3uPo7fL3/AEGCxAVGh8kKS4z
+        OD1CR0xRVltgZWpvdHl+g4iNkpecoaarsLW6v8TJztPY3eLn7PH2+wAFCg8=
+example.com IN DS 257 8 2 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff00010203
+_443._tcp.example.com IN TLSA 8 4 1 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff00010203
+        -- Cert. usage: Unassigned
+        -- Selector: Unassigned
+        -- Matching type: SHA-256
+abc._openpgpkey.example.com IN OPENPGPKEY
+        AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEh4qNkJOWmZyf
+        oqWoq66xtLe6vcDDxsnMz9LV2Nve4eTn6u3w8/b5/P8CBQgLDhEUFxodICMmKSwvMjU4Oz5B
+        REdKTVBTVllcX2JlaGtucXR3en2Ag4aJjI+SlZibnqGkp6qtsLO2uby/wsXIy87R1Nfa3eDj
+        5uns7/L1+Pv+AQQHCg0QExYZHB8iJSgrLjE0Nzo9QENGSUxPUlVYW15hZGdqbXBzdnl8f4KF
+        iIuOkZSXmp2go6aprK+ytbi7vsHEx8rN0NPW2dzf4uXo6+7x9Pf6/QADBgk=
+x.example.com IN TYPE4711 \# 260 000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d606366696c6f7275787b7e8184878a8d909396999c9fa2a5a8abaeb1b4b7babdc0c3c6c9cccfd2d5d8dbdee1e4e7eaedf0f3f6f9fcff0205080b0e1114171a1d202326292c2f3235383b3e4144474a4d505356595c5f6265686b6e7174777a7d808386898c8f9295989b9ea1a4a7aaadb0b3b6b9bcbfc2c5c8cbced1d4d7dadde0e3e6e9eceff2f5f8fbfe0104070a0d101316191c1f2225282b2e3134373a3d404346494c4f5255585b5e6164676a6d707376797c7f8285888b8e9194979a9da0a3a6a9acafb2b5b8bbbec1c4c7cacdd0d3d6d9dcdfe2e5e8ebeef1f4f7fafd00030609
+example.com IN CAA 8 issue "a;\042b\134c\377\001 d"
+        -- Flags: 8
+example.com IN DNSKEY 385 3 ECDSAP256SHA256
+        AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxz
+        eoGIj5adpKuyuQ==
+        -- Flags: SEP REVOKE ZONE_KEY
+        -- Key tag: 12828
+www.example.com IN RRSIG HINFO ECDSAP256SHA256 3 3600 21060207062711 20231114221424 12345 Example.com
+        AAUKDxQZHiMoLTI3PEFGS1BVWl9kaW5zeH2Ch4yRlpugpaqvtLm+w8jN0tfc4ebr8PX6/wQJ
+        DhMYHSInLDE2Ow==
+example.com IN DS 385 13 4 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+_443._tcp.example.com IN TLSA 13 64 2 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+        -- Cert. usage: Unassigned
+        -- Selector: Unassigned
+        -- Matching type: SHA-512
+abc._openpgpkey.example.com IN OPENPGPKEY
+        AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEh4qNkJOWmZyf
+        oqWoq66xtLe6vQ==
+x.example.com IN TYPE4711 \# 64 000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d606366696c6f7275787b7e8184878a8d909396999c9fa2a5a8abaeb1b4b7babd
+example.com IN CAA 13 issue "a;\042b\134c\377\001 d"
+        -- Flags: 13
+example.com IN DNSKEY 385 3 ED25519 AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tk=
+        -- Flags: SEP REVOKE ZONE_KEY
+        -- Key tag: 39702
+www.example.com IN RRSIG MX ED25519 3 3600 21060207062743 20231114221352 12345 Example.com
+        AAUKDxQZHiMoLTI3PEFGS1BVWl9kaW5zeH2Ch4yRlps=
+example.com IN DS 385 15 2 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+_443._tcp.example.com IN TLSA 15 32 3 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+        -- Cert. usage: Unassigned
+        -- Selector: Unassigned
+        -- Matching type: Unassigned
+abc._openpgpkey.example.com IN OPENPGPKEY
+        AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl0=
+x.example.com IN TYPE4711 \# 32 000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d
+example.com IN CAA 15 issue "a;\042b\134c\377\001 d"
+        -- Flags: 15
+example.com IN DNSKEY 65535 3 17 AA==
+        -- Flags: SEP REVOKE ZONE_KEY
+        -- Key tag: 657
+www.example.com IN RRSIG RP 17 3 3600 21060207062814 20231114221321 12345 Example.com
+        AA==
+example.com IN DS 65535 17 1 00
+_443._tcp.example.com IN TLSA 17 1 3 00
+        -- Cert. usage: Unassigned
+        -- Selector: SubjectPublicKeyInfo
+        -- Matching type: Unassigned
+abc._openpgpkey.example.com IN OPENPGPKEY
+        AA==
+x.example.com IN TYPE4711 \# 1 00
+example.com IN CAA 17 issue "a;\042b\134c\377\001 d"
+        -- Flags: 17
+example.com IN DNSKEY 256 3 INDIRECT AAcOFRwjKjE4
+        -- Flags: ZONE_KEY
+        -- Key tag: 37228
+www.example.com IN RRSIG AXFR INDIRECT 3 3600 21060207062806 20231114221329 12345 Example.com
+        AAUKDxQZHiMo
+example.com IN DS 256 252 3 000102030405060708
+_443._tcp.example.com IN TLSA 252 9 50 000102030405060708
+        -- Cert. usage: Unassigned
+        -- Selector: Unassigned
+        -- Matching type: Unassigned
+abc._openpgpkey.example.com IN OPENPGPKEY
+        AAMGCQwPEhUY
+x.example.com IN TYPE4711 \# 9 000306090c0f121518
+example.com IN CAA 252 issue "a;\042b\134c\377\001 d"
+        -- Flags: critical 124
+example.com IN DNSKEY 1 3 PRIVATEDNS AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL
+        -- Flags: SEP
+        -- Key tag: 51242
+www.example.com IN RRSIG MAILB PRIVATEDNS 3 3600 21060207062745 20231114221350 12345 Example.com
+        AAUKDxQZHiMoLTI3PEFGS1BVWl9kaW5zeH2Ch4yR
+example.com IN DS 1 253 0 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d
+_443._tcp.example.com IN TLSA 253 30 50 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d
+        -- Cert. usage: Unassigned
+        -- Selector: Unassigned
+        -- Matching type: Unassigned
+abc._openpgpkey.example.com IN OPENPGPKEY
+        AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRX
+x.example.com IN TYPE4711 \# 30 000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e515457
+example.com IN CAA 253 issue "a;\042b\134c\377\001 d"
+        -- Flags: critical 125
+example.com IN DNSKEY 128 3 PRIVATEOID AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0
+                                       tng5+71/AMKEQ==
+        -- Flags: REVOKE
+        -- Key tag: 28919
+www.example.com IN RRSIG MAILA PRIVATEOID 3 3600 21060207062735 20231114221400 12345 Example.com
+        AAUKDxQZHiMoLTI3PEFGS1BVWl9kaW5zeH2Ch4yRlpugpaqvtLm+ww==
+example.com IN DS 128 254 4 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627
+_443._tcp.example.com IN TLSA 254 40 50 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627
+        -- Cert. usage: Unassigned
+        -- Selector: Unassigned
+        -- Matching type: Unassigned
+abc._openpgpkey.example.com IN OPENPGPKEY
+        AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydQ==
+x.example.com IN TYPE4711 \# 40 000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d606366696c6f7275
+example.com IN CAA 254 issue "a;\042b\134c\377\001 d"
+        -- Flags: critical 126
+example.com IN DNSKEY 0 3 255 AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/A
+                              MKERgfJi00
+        -- Flags:
+        -- Key tag: 58180
+www.example.com IN RRSIG ANY 255 3 3600 21060207062730 20231114221405 12345 Example.com
+        AAUKDxQZHiMoLTI3PEFGS1BVWl9kaW5zeH2Ch4yRlpugpaqvtLm+w8jN0tfc
+example.com IN DS 0 255 3 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c
+_443._tcp.example.com IN TLSA 255 45 51 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c
+        -- Cert. usage: Private use
+        -- Selector: Unassigned
+        -- Matching type: Unassigned
+abc._openpgpkey.example.com IN OPENPGPKEY
+        AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGE
+x.example.com IN TYPE4711 \# 45 000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d606366696c6f7275787b7e8184
+example.com IN CAA 255 issue "a;\042b\134c\377\001 d"
+        -- Flags: critical 127
+example.com IN DNSKEY 0 3 0 AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMK
+                            ERgfJi00Ow==
+        -- Flags:
+        -- Key tag: 57984
+www.example.com IN RRSIG TYPE0 0 3 3600 21060207062729 20231114221406 12345 Example.com
+        AAUKDxQZHiMoLTI3PEFGS1BVWl9kaW5zeH2Ch4yRlpugpaqvtLm+w8jN0tfc4Q==
+example.com IN DS 0 0 4 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d
+_443._tcp.example.com IN TLSA 0 46 0 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d
+        -- Cert. usage: CA constraint
+        -- Selector: Unassigned
+        -- Matching type: No hash used
+abc._openpgpkey.example.com IN OPENPGPKEY
+        AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEhw==
+x.example.com IN TYPE4711 \# 46 000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d606366696c6f7275787b7e818487
+example.com IN CAA 0 issue "a;\042b\134c\377\001 d"
+example.com IN CAA 128 issue "x"
+        -- Flags: critical
+x.example.com IN TYPE4711 \# 0
+x.example.com IN OPENPGPKEY AQ==
+a.example.com IN NSEC B.example.com ( A NS MX RRSIG NSEC CAA TYPE1234 TYPE65280 )
+\000.example.com IN NSEC  ( A )
+0123.example.com IN NSEC3 1 1 12 aabb 000G40O40K30E209185GO38E1S8124GJ ( A NS NSEC )
+0123.example.com IN NSEC3 1 0 0 - 000G40O40K30E209185GO38E1S8124GJ2G (  )
+h.example.com IN HINFO Intel "x" Linüx
+t.example.com IN TXT "hello world" "" "a\034b\c\000\127\255\031~"
+t.example.com IN TXT ""
+t.example.com IN SPF "hello world" "" "a\034b\c\000\127\255\031~"
+t.example.com IN SPF ""
+102 10 "U" "E2U+sip" "!^.*$!sip:a\042b\134\303\274@example.com!" .
+0 0 "" "" "" _sip._udp.Example.com.
+. IN SOA a.root-servers.net nstld.verisign-grs.com 1 2 3 4 4294967295
+_x._tcp.Example.com IN SRV 1 2 65535 
+EXAMPLE.com IN MX 0 Mail.EXAMPLE.com
+\032\.\\\255x.LOCAL IN PTR Foo\032bar.Example.com
+d.example IN DNAME Foo\032bar.Example.com
+. IN NS Foo\032bar.Example.com
+\042.example.com IN CNAME Foo\032bar.Example.com
+s.example.com IN SVCB 0 other.example.com 
+s.example.com IN SVCB 1 . mandatory="\000\001\000\004" alpn="h2,h3-29,a,\"\\" no-default-alpn port=8443 ipv4hint=1.2.3.4,5.6.7.8 ech="\001\255\032\044\034\092abc" ipv6hint=2001:db8::1,::ffff:1.2.3.4 dohpath="/dns-query{?dns}" ohttp key667="hello" key65280
+s.example.com IN HTTPS 0 other.example.com 
+s.example.com IN HTTPS 1 . mandatory="\000\001\000\004" alpn="h2,h3-29,a,\"\\" no-default-alpn port=8443 ipv4hint=1.2.3.4,5.6.7.8 ech="\001\255\032\044\034\092abc" ipv6hint=2001:db8::1,::ffff:1.2.3.4 dohpath="/dns-query{?dns}" ohttp key667="hello" key65280
+v6.example.com IN AAAA ::ffff:1.2.3.4
+v6.example.com IN AAAA ::1.2.3.4
+v6.example.com IN AAAA 1:0:0:2::3
+v6.example.com IN AAAA 1:0:2:3:4:5:6:7

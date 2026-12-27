@@ -1,0 +1,19 @@
+_openpgpkey.fedoraproject.org IN DNSKEY 256 3 RSASHA256
+        AwEAAb8dZXiSuAbPIeORXxww5EpZskSZ51Oa/PVXITRe0TEa2TPrTHvCYqSPueyu5wRkvb4h
+        3SmGEnxuTSHt6QWXuzClVZu2RlFXox6TeA5i2ROZ/x23ZbhzltVsJT/az9dfRQfqEm6i/R5K
+        ynmqiNSkHjNx4ZHxIHVQMxQyNnX1Rtaj
+        -- Flags: ZONE_KEY
+        -- Key tag: 57393
+_openpgpkey.fedoraproject.org IN DNSKEY 257 3 RSASHA256
+        AwEAAbefc+A9YYatutJfTumh6xQ6pYTv1Jq8K7NXyaoOZx5wlm4iuLNyGO+w1zNrIpvnXKIv
+        tR9EllfH/yJHiOa8j5UgQH68Hb8ah8oMQyS09DHlA6IRkhbwBRnbJ8yPrlsNtSANt0HALoDK
+        YUKdfxMsNo7oOHgYvxmdk1V/yFGWLSWhn49918wNKR9hDvDoMcR/frK9wL42a1aIgctEe636
+        jssyKoUKVD+smQjQV+6ROKfIhxX0/GloiBy5qtoHuAoKEbHOymJu9k1gLC/QJVLgzlIp0w09
+        6X+7PRQbyuIMtA1HQxS0qFbNn68PuGfPbynLZ3knvs+9TJDdaXGG6sw4VMM=
+        -- Flags: SEP ZONE_KEY
+        -- Key tag: 60652
+_openpgpkey.fedoraproject.org IN NSEC 003f3864469387b3508aa84b5997efc1d494d2529c63d67dbd6208f3._openpgpkey.fedoraproject.org ( NS SOA RRSIG NSEC DNSKEY )
+_openpgpkey.fedoraproject.org IN SOA ns04.fedoraproject.org hostmaster.fedoraproject.org 2015082100 3600 600 1000000 10800
+_openpgpkey.fedoraproject.org IN NS ns02.fedoraproject.org
+_openpgpkey.fedoraproject.org IN NS ns05.fedoraproject.org
+_openpgpkey.fedoraproject.org IN NS ns04.fedoraproject.org

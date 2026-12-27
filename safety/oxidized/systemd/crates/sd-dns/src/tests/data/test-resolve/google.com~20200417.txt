@@ -1,0 +1,7 @@
+google.com IN AAAA 2a00:1450:4001:808::200e
+google.com IN NS ns4.google.com
+google.com IN NS ns1.google.com
+google.com IN NS ns2.google.com
+google.com IN NS ns3.google.com
+google.com IN SOA ns1.google.com dns-admin.google.com 307012551 900 900 1800 60
+google.com IN A 172.217.16.142

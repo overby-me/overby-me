@@ -1,0 +1,31 @@
+vdwaa.nl IN DNSKEY 256 3 RSASHA256 AwEAAa4QEzj6tmL9fdxHCqT7THwjHXmKRJSrmpk7QapVg
+                                   YvT2Bapl+Ay9NsqNslAAQilvmX4eO9K8xrPNmuYu+3+Ok
+                                   iz2WcifKgQq6w2B2SeKvMhGn9MfS6FA4ezfXjc+hXq/8U
+                                   B0NnvmUUv3MXGPwa4j6S6F6ZeUwWSon2MVs9wewAj
+        -- Flags: ZONE_KEY
+        -- Key tag: 31065
+vdwaa.nl IN DNSKEY 257 3 RSASHA256 AwEAAYUtMflxncVHVctblBCW5Y16YXydP2D5hZ1iLmcbg
+                                   ZUapK2vq4J+RvnLclRXu96xqBd/OIfqSG84N4zljUF0mG
+                                   XTjQF7mH+P0bWsq35hGOm4AYddjxdYFtrpFlHi4JYyjZw
+                                   aut6HpTZqvykZIuVQ9DlG7yCA5zl/0J4YlgGchpMBfq+d
+                                   HmC9DolWXVI3I59VxhBZxbKAjn8BcqfX4payOfkFsD5kG
+                                   ExGUF9nPIUQ1dG1CU5k5eyxRuMRp8IsHhTQrcoMKpySlx
+                                   ZyKtiUN0CLXMe5U2wSGTLIVSG2sp8gZlx8dJq519mny3z
+                                   qULSs726PJZLa4ID0lgz/+w1gb0U8DK0=
+        -- Flags: SEP ZONE_KEY
+        -- Key tag: 39775
+vdwaa.nl IN NSEC vdwaa.nl ( A NS SOA MX TXT RRSIG NSEC DNSKEY CAA )
+vdwaa.nl IN TXT "google-site-verification=IKMuXyhaByD9wnDrOEtMPf4VHQFU29f991XyInlWkRU"
+vdwaa.nl IN NS nszero1.axc.nl
+vdwaa.nl IN NS nszero2.axc.nl
+vdwaa.nl IN SOA nszero1.axc.nl hostmaster.vdwaa.nl 2020041601 14400 3600 1209600 86400
+vdwaa.nl IN A 95.216.147.220
+vdwaa.nl IN CAA 128 issue "letsencrypt.org"
+        -- Flags: critical
+vdwaa.nl IN MX 10 ASPMX.L.GOOGLE.COM
+vdwaa.nl IN MX 30 ASPMX5.GOOGLEMAIL.COM
+vdwaa.nl IN MX 30 ASPMX4.GOOGLEMAIL.COM
+vdwaa.nl IN MX 30 ASPMX3.GOOGLEMAIL.COM
+vdwaa.nl IN MX 30 ASPMX2.GOOGLEMAIL.COM
+vdwaa.nl IN MX 20 ALT2.ASPMX.L.GOOGLE.COM
+vdwaa.nl IN MX 20 ALT1.ASPMX.L.GOOGLE.COM

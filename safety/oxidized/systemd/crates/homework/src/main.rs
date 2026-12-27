@@ -1,0 +1,19 @@
+//! systemd-homework: does the work on one home directory for systemd-homed, in a process of its own. The record
+//! comes in through standard input, and the new one goes out through standard output.
+
+mod homework;
+mod homework_blob;
+mod homework_cifs;
+mod homework_directory;
+mod homework_fido2;
+mod homework_fscrypt;
+mod homework_luks;
+mod homework_mount;
+mod homework_password_cache;
+mod homework_pkcs11;
+mod homework_quota;
+mod keyring_util;
+
+fn main() -> std::process::ExitCode {
+    sd_shared::main_func::main_function(|args| homework::run(&args))
+}

@@ -1,0 +1,7 @@
+google.com IN CAA 0 issue "symantec.com"
+google.com IN CAA 128 issue "symantec.com"
+        -- Flags: critical
+google.com IN CAA 129 issue "symantec.com"
+        -- Flags: critical 1
+google.com IN CAA 22 issue "symantec.com"
+        -- Flags: 22

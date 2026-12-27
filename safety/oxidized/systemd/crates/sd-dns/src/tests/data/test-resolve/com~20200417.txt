@@ -1,0 +1,24 @@
+com IN DNSKEY 256 3 RSASHA256 AwEAAcpiOic4s641IPlBcMlBWA0FFomUWuKDWN5CzId/la4aA6
+                              9RFpakRxPSZM8fegOQ+nYDrUY6UZkQRsowPr18b+MqyvHBUaT6
+                              CJUBkdRwlVcD/ikpcjvfGEiH5ttpDdZdS/YKZLBedh/uMCDLNS
+                              0baJ+nfkmMZGkYGgnK9K8peU9unWbwAOrJlrK60flM84EUolII
+                              YD6s9g/FfyVB0tE86fE=
+        -- Flags: ZONE_KEY
+        -- Key tag: 56311
+com IN DNSKEY 256 3 RSASHA256 AwEAAbbFc1fjkBCSycht7ah9eeRaltnLDK2sVyoxkjC6zBzm/5
+                              SGgfDG/H6XEupT7ctgCvnqexainTIfa8nnBYCOtAec7Gd1vb6E
+                              /3SXkgiDaMUJXmdt8E7obtVZqjFlN2QNnTljfMiECn16rZXlvX
+                              Ii255T1wFkWtp5+LUCiufsLTeKc9xbQw7y0ucsR+GKz4yEStbY
+                              i98fnB5nOzzWhRUclf0=
+        -- Flags: ZONE_KEY
+        -- Key tag: 39844
+com IN DNSKEY 257 3 RSASHA256 AQPDzldNmMvZFX4NcNJ0uEnKDg7tmv/F3MyQR0lpBmVcNcsIsz
+                              xNFxsBfKNW9JYCYqpik8366LE7VbIcNRzfp2h9OO8HRl+H+E08
+                              zauK8k7evWEmu/6od+2boggPoiEfGNyvNPaSI7FOIroDsnw/ta
+                              ggzHRX1Z7SOiOiPWPNIwSUyWOZ79VmcQ1GLkC6NlYvG3HwYmyn
+                              Qv6oFwGv/KELSw7ZSdrbTQ0HXvZbqMUI7BaMskmvgm1G7oKZ1Y
+                              iF7O9ioVNc0+7ASbqmZN7Z98EGU/Qh2K/BgUe8Hs0XVcdPKrty
+                              YnoQHd2ynKPcMMlTEih2/2HDHjRPJ2aywIpKNnv4oPo/
+        -- Flags: SEP ZONE_KEY
+        -- Key tag: 30909
+com IN DS 30909 8 2 e2d3c916f6deeac73294e8268fb5885044a833fc5459588f4a9184cfc41a5766

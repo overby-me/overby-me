@@ -4,24 +4,35 @@ version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 
+[lib]
+name = "resolved"
+path = "src/lib.rs"
+
 [[bin]]
 name = "systemd-resolved"
-path = "src/main.rs"
+path = "src/resolved.rs"
+
+[[test]]
+harness = false
+name = "test_resolved_stream"
+
+[[test]]
+harness = false
+name = "test_resolved_transaction"
 
 [dependencies]
-chrono = "0.4"
-fern = "0.7"
+bitflags = "2"
+indexmap = "2"
 libc = "0.2"
-log = "0.4"
-nix = { version = "0.31", features = [
-  "net",
-  "poll",
-  "process",
-  "signal",
-  "socket",
-] }
-signal-hook = "0.4"
-zbus = "5"
-
-[dev-dependencies]
-tempfile = "3"
+libsystemd-network = { path = "../libsystemd-network" }
+nix = { version = "0.31", features = ["fs", "hostname", "net", "socket", "uio", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-dns = { path = "../sd-dns" }
+sd-event = { path = "../sd-event" }
+sd-net-shared = { path = "../sd-net-shared" }
+sd-netlink = { path = "../sd-netlink" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

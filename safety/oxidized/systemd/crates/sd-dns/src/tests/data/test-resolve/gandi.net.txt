@@ -1,0 +1,12 @@
+gandi.net IN SOA dns0.gandi.net hostmaster.gandi.net 2016012901 900 900 1209600 1200
+gandi.net IN SPF "v=spf1 ip4:217.70.176.0/21 ip4:217.70.186.186/32 ip4:217.70.186.187/32 ip6:2001:4b98:c::/48 ip6:2001:4b98:dc2:43:216:3eff:fe69:f13/128 ip4:217.70.186.186/32 ip6:2001:4b98:dc2:90:217:70:186:186/128 ptr ?all"
+gandi.net IN TXT "google-site-verification: OyQ-vUKOBlZ2onEvCpyG7UGmQC1_tahPOUSNqCWYruo"
+gandi.net IN TXT "v=spf1 ip4:217.70.176.0/21 ip4:217.70.186.186/32 ip4:217.70.186.187/32 ip6:2001:4b98:c::/48 ip6:2001:4b98:dc2:43:216:3eff:fe69:f13/128 ip4:217.70.186.186/32 ip6:2001:4b98:dc2:90:217:70:186:186/128 ptr ?all"
+gandi.net IN MX 10 mail4.gandi.net
+gandi.net IN MX 30 mail8.gandi.net
+gandi.net IN A 217.70.184.1
+gandi.net IN NS dns1.gandi.net
+gandi.net IN NS dns4.gandi.net
+gandi.net IN NS dns0.gandi.net
+gandi.net IN NS dns2.gandi.net
+gandi.net IN NS dns3.gandi.net

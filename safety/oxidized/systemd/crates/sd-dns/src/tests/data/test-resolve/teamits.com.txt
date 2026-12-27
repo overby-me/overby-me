@@ -1,0 +1,11 @@
+teamits.com IN TXT "v=spf1 ip4:173.165.105.42 ip4:74.122.194.17 ip4:74.122.194.11 ip4:74.122.194.15 ip6:2607:ff50:0:4c::2:1 ?ip4:192.67.9.0/24 ?ip4:208.65.144.0/21 ?ip4:208.81.64.0/21 ?include:mxlogic.net ?include:spf.myconnectwise.net -all"
+teamits.com IN TXT "spf2.0/mfrom ip4:173.165.105.42 ip4:74.122.194.17 ip4:74.122.194.11 ip4:74.122.194.15 ip6:2607:ff50:0:4c::2:1 ?ip4:192.67.9.0/24 ?ip4:208.65.144.0/21 ?ip4:208.81.64.0/21 ?include:mxlogic.net ?include:spf.myconnectwise.net -all"
+teamits.com IN A 74.122.194.100
+teamits.com IN MX 20 itsmailguard.mx2.fusemail.net
+teamits.com IN MX 30 itsmailguard.mx3.fusemail.net
+teamits.com IN MX 10 itsmailguard.mx1.fusemail.net
+teamits.com IN AAAA 2607:ff50:0:4c::2:1
+teamits.com IN SOA ns10.teamits.net support.teamits.com 4204 43200 600 2419200 3600
+teamits.com IN NS ns12.teamits.net
+teamits.com IN NS ns11.teamits.net
+teamits.com IN NS ns10.teamits.net

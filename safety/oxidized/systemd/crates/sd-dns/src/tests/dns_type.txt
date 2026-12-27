@@ -1,0 +1,90 @@
+A           valid_query is_valid_rr may_redirect wildcard
+NS          valid_query is_valid_rr may_redirect wildcard apex_only
+MD          valid_query is_valid_rr may_redirect obsolete wildcard
+MF          valid_query is_valid_rr may_redirect obsolete wildcard
+CNAME       valid_query is_valid_rr wildcard
+SOA         valid_query is_valid_rr may_redirect apex_only
+MB          valid_query is_valid_rr may_redirect obsolete wildcard
+MG          valid_query is_valid_rr may_redirect obsolete wildcard
+MR          valid_query is_valid_rr may_redirect obsolete wildcard
+NULL        valid_query is_valid_rr may_redirect obsolete wildcard
+WKS         valid_query is_valid_rr may_redirect obsolete wildcard
+PTR         valid_query is_valid_rr may_redirect wildcard
+HINFO       valid_query is_valid_rr may_redirect wildcard
+MINFO       valid_query is_valid_rr may_redirect obsolete wildcard
+MX          valid_query is_valid_rr may_redirect wildcard
+TXT         valid_query is_valid_rr may_redirect wildcard
+RP          valid_query is_valid_rr may_redirect wildcard
+AFSDB       valid_query is_valid_rr may_redirect wildcard
+X25         valid_query is_valid_rr may_redirect wildcard
+ISDN        valid_query is_valid_rr may_redirect wildcard
+RT          valid_query is_valid_rr may_redirect wildcard
+NSAP        valid_query is_valid_rr may_redirect wildcard
+NSAP-PTR    valid_query is_valid_rr may_redirect wildcard
+SIG         valid_query is_valid_rr wildcard
+KEY         valid_query is_valid_rr wildcard
+PX          valid_query is_valid_rr may_redirect wildcard
+GPOS        valid_query is_valid_rr may_redirect wildcard
+AAAA        valid_query is_valid_rr may_redirect wildcard
+LOC         valid_query is_valid_rr may_redirect wildcard
+NXT         valid_query is_valid_rr obsolete wildcard
+EID         valid_query is_valid_rr may_redirect wildcard
+NIMLOC      valid_query is_valid_rr may_redirect wildcard
+SRV         valid_query is_valid_rr may_redirect wildcard
+ATMA        valid_query is_valid_rr may_redirect wildcard
+NAPTR       valid_query is_valid_rr may_redirect wildcard
+KX          valid_query is_valid_rr may_redirect wildcard
+CERT        valid_query is_valid_rr may_redirect wildcard needs_authentication
+A6          valid_query is_valid_rr may_redirect obsolete wildcard
+DNAME       valid_query is_valid_rr
+SINK        valid_query is_valid_rr may_redirect wildcard
+OPT         pseudo is_valid_rr
+APL         valid_query is_valid_rr may_redirect wildcard
+DS          valid_query is_valid_rr may_redirect dnssec wildcard needs_authentication
+SSHFP       valid_query is_valid_rr may_redirect wildcard needs_authentication
+IPSECKEY    valid_query is_valid_rr may_redirect wildcard needs_authentication
+RRSIG       is_valid_rr dnssec wildcard
+NSEC        valid_query is_valid_rr dnssec wildcard
+DNSKEY      valid_query is_valid_rr may_redirect dnssec wildcard apex_only needs_authentication
+DHCID       valid_query is_valid_rr may_redirect wildcard
+NSEC3       valid_query is_valid_rr dnssec
+NSEC3PARAM  valid_query is_valid_rr may_redirect dnssec wildcard apex_only
+TLSA        valid_query is_valid_rr may_redirect wildcard needs_authentication
+SMIMEA      valid_query is_valid_rr may_redirect wildcard
+HIP         valid_query is_valid_rr may_redirect wildcard
+NINFO       valid_query is_valid_rr may_redirect wildcard
+RKEY        valid_query is_valid_rr may_redirect wildcard
+TALINK      valid_query is_valid_rr may_redirect wildcard
+CDS         valid_query is_valid_rr may_redirect wildcard
+CDNSKEY     valid_query is_valid_rr may_redirect wildcard needs_authentication
+OPENPGPKEY  valid_query is_valid_rr may_redirect wildcard needs_authentication
+CSYNC       valid_query is_valid_rr may_redirect wildcard
+ZONEMD      valid_query is_valid_rr may_redirect wildcard
+SVCB        valid_query is_valid_rr may_redirect wildcard
+HTTPS       valid_query is_valid_rr may_redirect wildcard
+SPF         valid_query is_valid_rr may_redirect wildcard
+UINFO       valid_query is_valid_rr may_redirect wildcard
+UID         valid_query is_valid_rr may_redirect wildcard
+GID         valid_query is_valid_rr may_redirect wildcard
+UNSPEC      valid_query is_valid_rr may_redirect wildcard
+NID         valid_query is_valid_rr may_redirect wildcard
+L32         valid_query is_valid_rr may_redirect wildcard
+L64         valid_query is_valid_rr may_redirect wildcard
+LP          valid_query is_valid_rr may_redirect wildcard
+EUI48       valid_query is_valid_rr may_redirect wildcard
+EUI64       valid_query is_valid_rr may_redirect wildcard
+TKEY        pseudo is_valid_rr
+TSIG        pseudo is_valid_rr
+IXFR        pseudo valid_query
+AXFR        pseudo valid_query
+MAILB       valid_query is_valid_rr may_redirect obsolete wildcard
+MAILA       valid_query is_valid_rr may_redirect obsolete wildcard
+ANY         pseudo valid_query
+URI         valid_query is_valid_rr may_redirect wildcard
+CAA         valid_query is_valid_rr may_redirect wildcard needs_authentication
+AVC         valid_query is_valid_rr may_redirect wildcard
+DOA         valid_query is_valid_rr may_redirect wildcard
+AMTRELAY    valid_query is_valid_rr may_redirect wildcard
+RESINFO     valid_query is_valid_rr may_redirect wildcard
+TA          valid_query is_valid_rr may_redirect wildcard
+DLV         valid_query is_valid_rr may_redirect wildcard

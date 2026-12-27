@@ -6,27 +6,23 @@ edition = "2024"
 
 [[bin]]
 name = "systemd-networkd"
-path = "src/main.rs"
+path = "src/networkd.rs"
 
 [dependencies]
-chrono = "0.4"
-fern = "0.7"
+bitflags = "2"
+indexmap = "2"
 libc = "0.2"
-libsystemd = { path = "../libsystemd" }
-log = "0.4"
-nix = { version = "0.31", features = [
-  "hostname",
-  "ioctl",
-  "net",
-  "poll",
-  "process",
-  "signal",
-  "socket",
-] }
-serde_json = "1"
-sha2 = "0.10"
-signal-hook = "0.4"
-zbus = "5"
-
-[dev-dependencies]
-tempfile = "3"
+libsystemd-network = { path = "../libsystemd-network" }
+nix = { version = "0.31", features = ["fs", "hostname", "ioctl", "net", "socket", "uio", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-bpf = { path = "../sd-bpf" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-device = { path = "../sd-device" }
+sd-event = { path = "../sd-event" }
+sd-net-shared = { path = "../sd-net-shared" }
+sd-netlink = { path = "../sd-netlink" }
+sd-shared = { path = "../sd-shared" }
+sd-userdb = { path = "../sd-userdb" }
+sd-varlink = { path = "../sd-varlink" }

@@ -1,0 +1,2 @@
+michigan.gov IN SOA a1-35.akam.net administrator.state.mi.us 1562011586 14400 3600 32400 3600
+michigan.gov IN A 92.123.252.218

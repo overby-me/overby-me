@@ -1,0 +1,33 @@
+fedoraproject.org IN DNSKEY 256 3 RSASHA1
+        AwEAAcCWNQWl5pCI3iOOP2r8nStL60Zjb/2JQLQytamVap0L44z0YWftu7pu0hx3cnIM1ejQ
+        OsEwbg2/10IyC+38cYqJDXbSdFg1zGztOS5xNz7r9hzSRK5N2jkycdJ/BoByJ4Y+XGpDqfG4
+        I97++8sIzSrw60TmGAKTvM9viL3ByeCN
+        -- Flags: ZONE_KEY
+        -- Key tag: 7725
+fedoraproject.org IN DNSKEY 257 3 RSASHA1
+        AwEAAdTXJc0joiKGfTvLXi+LXxGpKvPvOoJEst9PR8TCCvXGVp7h3BY3uXLkjckuT0aopCp2
+        KF8zHgNgpMK03p1fd94pn9JZSuxfqvKsiYH2KvNOa/655oPj06jRhqAP5grX01Iz4BH411Zh
+        GxIQ1BzZtOr1wAazojMJzLUgChRJs8GVt3LU0e6T8z1RQF33Dt9UMHIR5EAsFAqfZ/tsbfJD
+        YktGoZi3nFlW7A745+ObM1LNXOWq3FcYPVzhH08Q7/7WpxmzM6/ET8VeqWIsvh8EnZNDNMfJ
+        yPbY9B1BOIrFCpE03ALgFMejaBZwmeQaX+D4Duup5xGOmdtCO4GSpM1YH6c=
+        -- Flags: SEP ZONE_KEY
+        -- Key tag: 16207
+fedoraproject.org IN NSEC _openpgpkey.fedoraproject.org ( A NS SOA MX AAAA RRSIG NSEC DNSKEY )
+fedoraproject.org IN SOA ns04.fedoraproject.org hostmaster.fedoraproject.org 2454090400 3600 600 2419200 86400
+fedoraproject.org IN NS ns04.fedoraproject.org
+fedoraproject.org IN NS ns05.fedoraproject.org
+fedoraproject.org IN NS ns02.fedoraproject.org
+fedoraproject.org IN A 152.19.134.198
+fedoraproject.org IN A 209.132.181.15
+fedoraproject.org IN A 152.19.134.142
+fedoraproject.org IN A 66.35.62.162
+fedoraproject.org IN A 67.219.144.68
+fedoraproject.org IN A 209.132.181.16
+fedoraproject.org IN A 140.211.169.206
+fedoraproject.org IN A 67.203.2.67
+fedoraproject.org IN A 140.211.169.196
+fedoraproject.org IN MX 10 mx1.redhat.com
+fedoraproject.org IN MX 20 mx2.redhat.com
+fedoraproject.org IN AAAA 2607:f188::dead:beef:cafe:fed1
+fedoraproject.org IN AAAA 2610:28:3090:3001:dead:beef:cafe:fed3
+fedoraproject.org IN AAAA 2604:1580:fe00:0:dead:beef:cafe:fed1

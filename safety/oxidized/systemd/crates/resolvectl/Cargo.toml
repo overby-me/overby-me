@@ -5,13 +5,19 @@ authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 
 [[bin]]
+# To be installed with two links to it in the same directory: resolvconf and systemd-resolve.
 name = "resolvectl"
-path = "src/main.rs"
+path = "src/resolvectl.rs"
 
 [dependencies]
 libc = "0.2"
-log = "0.4"
-nix = { version = "0.31", features = ["net", "socket"] }
-
-[dev-dependencies]
-tempfile = "3"
+libsystemd-network = { path = "../libsystemd-network" }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-dns = { path = "../sd-dns" }
+sd-event = { path = "../sd-event" }
+sd-netlink = { path = "../sd-netlink" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }
+systemd-resolved = { path = "../resolved" }

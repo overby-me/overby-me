@@ -1,0 +1,25 @@
+bond_ad_select: stable,bandwidth,count
+bond_arp_all_targets: any,all
+bond_arp_validate: none,active,backup,all
+bond_fail_over_mac: none,active,follow
+bond_lacp_rate: slow,fast
+bond_mode: balance-rr,active-backup,balance-xor,broadcast,802.3ad,balance-tlb,balance-alb
+bond_primary_reselect: always,better,failure
+bond_xmit_hash_policy: layer2,layer3+4,layer2+3,encap2+3,encap3+4
+dhcp6_message_status: Success,Unspecified failure,No addresses available,Binding unavailable,Not on link,Use multicast,No prefix available,Unknown query type,Malformed query,Not configured,Not allowed,Query terminated,Data missing,Catch up complete,Not supported,TLS connection refused,Address in use,Configuration conflict,Missing binding information,Outdated binding information,Server shutting down,DNS update not supported,Excessive time skew
+dhcp6_message_type: Solicit,Advertise,Request,Confirm,Renew,Rebind,Reply,Release,Decline,Reconfigure,Information Request,Relay Forward,Relay Reply,Lease Query,Lease Query Reply,Lease Query Done,Lease Query Data,Reconfigure Request,Reconfigure Reply,DHCPv4 Query,DHCPv4 Response,Active Lease Query,Start TLS,Binding Update,Binding Reply,Pool Request,Pool Response,Update Request,Update Request All,Update Done,Connect,Connect Reply,Disconnect,State,Contact,Address Registration Inform,Address Registration Reply
+use_domains: no,yes,route
+duplex: half,full
+tunnel_mode: any,ipip,ip6ip,ipip6,ip6ip6
+ipv6_privacy_extensions: no,prefer-public,yes,kernel
+ipvlan_flags: bridge,private,vepa
+link_operstate: missing,off,no-carrier,dormant,degraded-carrier,carrier,degraded,enslaved,routable
+lldp_mode: no,yes,routers-only
+netdev_kind: bareudp,batadv,bond,bridge,dummy,erspan,fou,geneve,gre,gretap,hsr,ifb,ip6gre,ip6gretap,ip6tnl,ipip,ipoib,ipvlan,ipvtap,l2tp,macsec,macvlan,macvtap,nlmon,sit,tap,tun,vcan,veth,vlan,vrf,vti,vti6,vxcan,vxlan,wireguard,wlan,xfrm
+radv_prefix_delegation: no,static,dhcpv6,yes
+lldp_rx_event: added,removed,updated,refreshed
+ndisc_event: timeout,router,neighbor,redirect
+dhcp_lease_server_type: DNS servers,NTP servers,SIP servers,POP3 servers,SMTP servers,LPR servers
+ipvlan_mode: L2,L3,L3S
+macvlan_mode: private,vepa,bridge,passthru,source
+address_family: no,ipv4,ipv6,yes

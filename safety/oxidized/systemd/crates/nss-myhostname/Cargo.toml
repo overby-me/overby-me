@@ -1,0 +1,20 @@
+[package]
+name = "nss-myhostname"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[lib]
+# Cargo builds it for the tests only if it could be linked to them as well.
+crate-type = ["cdylib", "rlib"]
+# To be installed as libnss_myhostname.so.2, which is also its SONAME.
+name = "nss_myhostname"
+path = "src/lib.rs"
+
+[dependencies]
+libc = "0.2"
+sd-basic = { path = "../sd-basic" }
+sd-dns = { path = "../sd-dns" }
+
+[dev-dependencies]
+nix = { version = "0.31", features = ["feature"] }

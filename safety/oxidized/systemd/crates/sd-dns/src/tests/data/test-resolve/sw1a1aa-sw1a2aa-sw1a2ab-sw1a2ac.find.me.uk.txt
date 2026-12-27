@@ -1,0 +1,6 @@
+SW1A1AA.find.me.uk IN LOC 51 30 3.637 N 0 8 29.624 W 0.00m 0.00m 0.00m 0.00m
+SW1A2AA.find.me.uk IN LOC 51 30 12.748 N 0 7 39.611 W 0.00m 0.00m 0.00m 0.00m
+SW1A2AB.find.me.uk IN LOC 51 30 12.240 N 0 7 40.254 W 0.00m 0.00m 0.00m 0.00m
+SW1A2AC.find.me.uk IN AAAA 2001:8b0:0:30::51bb:1e51
+SW1A2AC.find.me.uk IN MX 20 find.me.uk.incoming-mail.co.uk
+SW1A2AC.find.me.uk IN A 81.187.30.81

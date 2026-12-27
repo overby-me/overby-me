@@ -6,10 +6,17 @@ edition = "2024"
 
 [[bin]]
 name = "systemd-networkd-wait-online"
-path = "src/main.rs"
+path = "src/wait_online.rs"
 
 [dependencies]
-log = "0.4"
-
-[dev-dependencies]
-tempfile = "3"
+indexmap = "2"
+libc = "0.2"
+libsystemd-network = { path = "../libsystemd-network" }
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-event = { path = "../sd-event" }
+sd-net-shared = { path = "../sd-net-shared" }
+sd-netlink = { path = "../sd-netlink" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }
