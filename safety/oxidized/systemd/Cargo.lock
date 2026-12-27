@@ -1464,6 +1464,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
+name = "repart"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-event",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
+ "serde_json",
+]
+
+[[package]]
 name = "resolvectl"
 version = "0.1.0"
 dependencies = [
@@ -2299,9 +2318,16 @@ dependencies = [
 name = "systemd-dissect"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "libc",
- "tempfile",
- "vpick-core",
+ "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-dissect",
+ "sd-machine-shared",
+ "sd-shared",
+ "sd-varlink",
+ "serde_json",
 ]
 
 [[package]]
@@ -2479,6 +2505,25 @@ version = "0.1.0"
 dependencies = [
  "sd-basic",
  "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-imds"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-dns",
+ "sd-event",
+ "sd-hwdb",
+ "sd-netlink",
+ "sd-shared",
+ "sd-tpm2",
  "sd-varlink",
 ]
 
@@ -2959,6 +3004,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-pull"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-daemon-shared",
+ "sd-dissect",
+ "sd-event",
+ "sd-machine-shared",
+ "sd-shared",
+ "sd-varlink",
+ "serde_json",
+ "systemd-import",
+]
+
+[[package]]
 name = "systemd-quotacheck"
 version = "0.1.0"
 dependencies = [
@@ -2987,15 +3050,6 @@ dependencies = [
  "nix",
  "sd-basic",
  "sd-shared",
-]
-
-[[package]]
-name = "systemd-repart"
-version = "0.1.0"
-dependencies = [
- "libc",
- "sha2",
- "tempfile",
 ]
 
 [[package]]
@@ -3224,8 +3278,19 @@ dependencies = [
 name = "systemd-sysext"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "libc",
- "tempfile",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-dissect",
+ "sd-event",
+ "sd-machine-shared",
+ "sd-shared",
+ "sd-varlink",
+ "serde_json",
 ]
 
 [[package]]
@@ -3251,6 +3316,28 @@ dependencies = [
  "nix",
  "sd-basic",
  "sd-shared",
+]
+
+[[package]]
+name = "systemd-sysupdate"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-event",
+ "sd-machine-shared",
+ "sd-shared",
+ "sd-varlink",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,36 @@
+[package]
+name = "systemd-imds"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[lib]
+name = "systemd_imds"
+path = "src/lib.rs"
+
+[[bin]]
+name = "systemd-imdsd"
+path = "src/imdsd.rs"
+
+[[bin]]
+name = "systemd-imds"
+path = "src/imds_tool.rs"
+
+[[bin]]
+name = "systemd-imds-generator"
+path = "src/imds_generator.rs"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["fs", "socket", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-device = { path = "../sd-device" }
+sd-dns = { path = "../sd-dns" }
+sd-event = { path = "../sd-event" }
+sd-hwdb = { path = "../sd-hwdb" }
+sd-netlink = { path = "../sd-netlink" }
+sd-shared = { path = "../sd-shared" }
+sd-tpm2 = { path = "../sd-tpm2" }
+sd-varlink = { path = "../sd-varlink" }

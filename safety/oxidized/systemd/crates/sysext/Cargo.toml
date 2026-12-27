@@ -9,7 +9,16 @@ name = "systemd-sysext"
 path = "src/main.rs"
 
 [dependencies]
+indexmap = "2"
 libc = "0.2"
-
-[dev-dependencies]
-tempfile = "3"
+nix = { version = "0.31", features = ["dir", "fs", "mount", "process", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-dissect = { path = "../sd-dissect" }
+sd-event = { path = "../sd-event" }
+sd-machine-shared = { path = "../sd-machine-shared" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }
+serde_json = { version = "1.0", features = ["preserve_order"] }
