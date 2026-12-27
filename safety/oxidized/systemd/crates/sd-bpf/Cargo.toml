@@ -1,0 +1,10 @@
+[package]
+name = "sd-bpf"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }

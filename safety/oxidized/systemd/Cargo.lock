@@ -1475,6 +1475,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-bpf"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+]
+
+[[package]]
 name = "sd-bus"
 version = "0.1.0"
 dependencies = [
@@ -1487,12 +1496,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-device"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-netlink",
+]
+
+[[package]]
 name = "sd-event"
 version = "0.1.0"
 dependencies = [
  "libc",
  "nix",
  "sd-basic",
+]
+
+[[package]]
+name = "sd-netlink"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-event",
 ]
 
 [[package]]
