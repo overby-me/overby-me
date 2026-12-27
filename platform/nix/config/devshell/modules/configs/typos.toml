@@ -91,6 +91,8 @@ extend-ignore-re = [
   "bar Bar bAr baR BAr",
   "bAr baR",
   "BAR BARwaldo",
+  # A letter of the Latin-1 supplement in systemd's table of word characters.
+  "u\\{ba\\}",
 ]
 
 [default.extend-words]
@@ -208,6 +210,19 @@ SME = "SME"
 Sme = "Sme"
 Olt = "Olt"
 
+# Abbreviations of the standards that safety/oxidized/systemd implements: extended
+# DNS errors, COSE keys, the input interface and the retransmission timeout of a
+# route, a DHCPv6 option for the authentication domain name.
+ede = "ede"
+EDE = "EDE"
+COSE = "COSE"
+iif = "iif"
+IIF = "IIF"
+rto = "rto"
+RTO = "RTO"
+adn = "adn"
+ADN = "ADN"
+
 [default.extend-identifiers]
 # GNU tar upstream test names (tests/extrac*.at in tar-1.35) — not typos.
 extrac01 = "extrac01"
@@ -252,6 +267,47 @@ ba1 = "ba1"
 ba2 = "ba2"
 fooBARfoobar = "fooBARfoobar"
 BARwaldowaldo = "BARwaldowaldo"
+kookoo = "kookoo"
+aas = "aas"
+# Settings, D-Bus names and messages that systemd has misspelled, and that have
+# to stay the same.
+delegate_attachs = "delegate_attachs"
+GatewayBandwithDown = "GatewayBandwithDown"
+GatewayBandwithUp = "GatewayBandwithUp"
+OnSuccesJobMode = "OnSuccesJobMode"
+LsitNames = "LsitNames"
+swapiness = "swapiness"
+ReattacheWithExtensions = "ReattacheWithExtensions"
+txt_datas = "txt_datas"
+TxtDatas = "TxtDatas"
+mandatory_mount_drop_unapplicable_options = "mandatory_mount_drop_unapplicable_options"
+since_seeked = "since_seeked"
+until_seeked = "until_seeked"
+# Constants of the kernel, of DHCPv6 and of WPA: energy-efficient ethernet, home
+# agents, softwires, fast initial link setup, what a SCSI command transfers.
+ETHTOOL_SEEE = "ETHTOOL_SEEE"
+SD_DHCP6_OPTION_MIP6_HAA = "SD_DHCP6_OPTION_MIP6_HAA"
+SD_DHCP6_OPTION_S46_CONT_MAPE = "SD_DHCP6_OPTION_S46_CONT_MAPE"
+set_fils_aad = "set_fils_aad"
+BYT_BLOK = "BYT_BLOK"
+MACSEC_SA_ATTR_PN = "MACSEC_SA_ATTR_PN"
+dout_iovec_count = "dout_iovec_count"
+dout_xfer_len = "dout_xfer_len"
+dout_xferp = "dout_xferp"
+dout_resid = "dout_resid"
+# mke2fs's environment, a program of shadow, an attribute of X.509, a DMI string.
+MKE2FS_DEVICE_SECTSIZE = "MKE2FS_DEVICE_SECTSIZE"
+chage = "chage"
+surName = "surName"
+pnYYY = "pnYYY"
+# Local names in the same port, and values of its tests.
+read_txt_datas = "read_txt_datas"
+unapplicable = "unapplicable"
+pn = "pn"
+ba = "ba"
+d2aeef94d7ba2a = "d2aeef94d7ba2a"
+yPN4N0fYNKUkOq = "yPN4N0fYNKUkOq"
+ANDed = "ANDed"
 
 # The binary StardustXR's non-spatial-input ships under this name, which the
 # stardust-xr session runs by path.
@@ -303,5 +359,9 @@ extend-exclude = [
   # Interactive Entertainment, and i386-unknow-linux and x86_64-unknown-unkown
   # are malformed on purpose, being the inputs that prove a bad triple parses.
   "safety/oxidized/llvm/crates/llvm-ir/src/target_layout.rs",
+  # DNS packets, keys and signatures, from systemd's tests of resolved.
+  "safety/oxidized/systemd/crates/sd-dns/src/tests/",
+  # A certificate and its key.
+  "safety/oxidized/systemd/crates/sd-dissect/src/tests/crypto_util.rs",
 ]
 ignore-hidden = false
