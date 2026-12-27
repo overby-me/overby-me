@@ -85,6 +85,12 @@ extend-ignore-re = [
   # Hexadecimal addresses in the crash dumps bsod transcribes: 28BA568C and
   # the like, where the checker reads BA as a misspelling.
   "\\b[0-9A-F]{8}\\b",
+  # systemd's own test strings, kept as its tests have them.
+  "x02 bage",
+  "foo ba…",
+  "bar Bar bAr baR BAr",
+  "bAr baR",
+  "BAR BARwaldo",
 ]
 
 [default.extend-words]
@@ -229,6 +235,23 @@ extrac22 = "extrac22"
 extrac23 = "extrac23"
 extrac24 = "extrac24"
 extrac25 = "extrac25"
+
+# Names that safety/oxidized/systemd shares with C: glibc's glob_t, the kernel's
+# /proc/PID/status, libkmod's index format, and a time zone.
+gl_pathc = "gl_pathc"
+CapInh = "CapInh"
+INDEX_NODE_CHILDS = "INDEX_NODE_CHILDS"
+IST = "IST"
+# A misspelling that systemd's calendar expressions accept for compatibility.
+anually = "anually"
+# Foo and bar in every mixture of cases, from systemd's tests of strings.
+BAr = "BAr"
+bAr = "bAr"
+bAR = "bAR"
+ba1 = "ba1"
+ba2 = "ba2"
+fooBARfoobar = "fooBARfoobar"
+BARwaldowaldo = "BARwaldowaldo"
 
 # The binary StardustXR's non-spatial-input ships under this name, which the
 # stardust-xr session runs by path.

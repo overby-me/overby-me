@@ -97,6 +97,9 @@ exclude = [
   # citations are Inigo Quilez articles under the /www/ path he has since
   # dropped. The programs are vendored verbatim, comments and all.
   'iquilezles\.org/www/',
+  # A link in the escape sequence of a terminal, which systemd's tests of
+  # strings take apart.
+  "^file:///etc/fstab",
   # Another of those citations: a graph plotted by putting the formula in the
   # URL, which the site no longer answers to.
   'thetamath\.com/',
