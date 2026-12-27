@@ -1475,6 +1475,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-boot-shared"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-dissect",
+ "sd-shared",
+ "sd-varlink",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "sd-bpf"
 version = "0.1.0"
 dependencies = [
@@ -1496,6 +1511,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-bus-shared"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-event",
+ "sd-shared",
+ "sd-varlink",
+ "serde_json",
+]
+
+[[package]]
+name = "sd-daemon-shared"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-event",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
 name = "sd-device"
 version = "0.1.0"
 dependencies = [
@@ -1507,12 +1552,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-dissect"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-shared",
+ "sd-varlink",
+ "serde_json",
+]
+
+[[package]]
 name = "sd-event"
 version = "0.1.0"
 dependencies = [
  "libc",
  "nix",
  "sd-basic",
+]
+
+[[package]]
+name = "sd-hwdb"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+]
+
+[[package]]
+name = "sd-net-shared"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "sd-basic",
+ "sd-device",
+ "sd-netlink",
 ]
 
 [[package]]
@@ -1537,6 +1619,19 @@ dependencies = [
  "sd-event",
  "sd-varlink",
  "serde_json",
+]
+
+[[package]]
+name = "sd-userdb"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
