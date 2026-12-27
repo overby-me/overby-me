@@ -40,7 +40,7 @@ fn context_show_table(c: &Context, args: &Arguments) -> Result {
             &us.version,
             mark(F::INSTALLED),
             mark(F::AVAILABLE),
-            update_set_flags_to_string(us.flags),
+            update_set_flags_to_string(us.flags, &us.version)?,
         ];
         t.add_many(cells.map(|s| {
             let cell = Cell::string(s);
@@ -178,6 +178,7 @@ fn context_show_version(c: &Context, args: &Arguments, version: &str) -> Result 
         );
     }
 
+    let state = update_set_flags_to_string(flags, &us.version)?;
     let color = update_set_flags_to_color(flags).unwrap_or_default();
     let normal = ansi_normal();
     let when = |condition: bool, s: &'static str| if condition { s } else { "" };
@@ -189,10 +190,7 @@ fn context_show_version(c: &Context, args: &Arguments, version: &str) -> Result 
         update_set_flags_to_glyph(flags),
         us.version
     );
-    println!(
-        "    State: {color}{}{normal}",
-        update_set_flags_to_string(flags)
-    );
+    println!("    State: {color}{state}{normal}");
     println!(
         "Installed: {}{}{}{}{normal}{}{}",
         yes_no(flags.contains(F::INSTALLED)),

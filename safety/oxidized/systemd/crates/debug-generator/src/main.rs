@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use sd_basic::creds_util::{
-    get_credentials_dir, get_encrypted_credentials_dir, read_credential_with_decryption,
+    get_credentials_dir, get_encrypted_credentials_dir, read_credential_with_decryption_string,
 };
 use sd_basic::dropin::write_drop_in;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
@@ -24,9 +24,7 @@ use sd_basic::recurse_dir::{RecurseDirFlags, readdir_all_at};
 use sd_basic::special::{SPECIAL_DEFAULT_TARGET, SPECIAL_INITRD_TARGET};
 use sd_basic::unit_file::runlevel_to_target;
 use sd_basic::unit_name::{UnitNameFlags, UnitNameMangle, unit_name_is_valid, unit_name_mangle};
-use sd_basic::{
-    Errno, Result, log_debug, log_error_errno, log_full, log_warning, log_warning_errno,
-};
+use sd_basic::{Result, log_debug, log_error_errno, log_full, log_warning, log_warning_errno};
 use sd_shared::generator::{SYSTEM_DATA_UNIT_DIR, generator_add_symlink, generator_setup};
 use sd_shared::main_func::main_function;
 
@@ -298,21 +296,14 @@ fn process_unit_credentials(dest: &str, credentials_dir: &str) -> Result {
             continue;
         }
 
-        let data = match read_credential_with_decryption(name) {
+        let data = match read_credential_with_decryption_string(name) {
             Ok(data) => data.unwrap_or_default(),
             Err(e) => {
                 log_warning_errno!(e, "Failed to read credential '{name}', ignoring");
                 continue;
             }
         };
-        if data.contains(&0) {
-            log_warning_errno!(
-                Errno::EBADMSG,
-                "Failed to read credential '{name}', ignoring"
-            );
-            continue;
-        }
-        let data = String::from_utf8_lossy(&data);
+
         if let Some(unit) = unit {
             write_unit(dest, unit, &data, name);
         } else if let Some(dropin) = dropin {
@@ -390,7 +381,7 @@ mod tests {
         assert_eq!(args.mask, ["a.service", "dev-sda.device"]);
         assert_eq!(args.wants, ["b.mount"]);
         let empty = Args::default().parse_proc_cmdline_item("systemd.mask", Some(""));
-        assert_eq!(empty, Err(Errno::EINVAL));
+        assert_eq!(empty, Err(sd_basic::Errno::EINVAL));
     }
 
     #[test]

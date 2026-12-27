@@ -23,7 +23,7 @@ use sd_journal::fsprg::{
     FSPRG_RECOMMENDED_SECPAR, FSPRG_RECOMMENDED_SEEDLEN, fsprg_generate_state, fsprg_state_size,
 };
 use sd_journal::journal_authenticate::{FSS_HEADER_SIGNATURE, FSS_HEADER_SIZE, FssHeader};
-use sd_varlink::json::{Builder, FormatFlags, dump};
+use sd_varlink::json::{Builder, FormatFlags, dump_stdout};
 
 use crate::journalctl::Args;
 
@@ -190,7 +190,7 @@ fn show_key(args: &Args, path: &str, machine: &str, key: &str) -> Result {
             .string("path", path)
             .string("key", key)
             .build();
-        return dump(Some(&v), format, &mut std::io::stdout())
+        return dump_stdout(Some(&v), format)
             .map_err(|e| log_error_errno!(e, "Failed to dump json object"));
     }
 

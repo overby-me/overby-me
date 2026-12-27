@@ -37,7 +37,6 @@ use sd_basic::string_util::{StringSafeFlags, string_is_safe};
 use sd_basic::strv::strv_sort_uniq;
 use sd_basic::time::{USEC_INFINITY, Usec, mktime_or_timegm_usec};
 use sd_basic::virt::{Virtualization, detect_container, detect_virtualization};
-use sd_basic::vsock_util::vsock_get_local_cid;
 use sd_basic::{
     Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno, log_info,
     log_warning, log_warning_errno,
@@ -70,6 +69,7 @@ use sd_daemon_shared::service_util::{
 };
 use sd_daemon_shared::{AttachedServer, Daemon, VarlinkLink, application};
 use sd_device::{Device, log_device_debug, log_device_debug_errno};
+use sd_hwdb::vsock_util::vsock_get_local_cid;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::verbs::{Cli, Item};
 use sd_varlink::interfaces::varlink_io_systemd_hostname::VL_INTERFACE_IO_SYSTEMD_HOSTNAME;

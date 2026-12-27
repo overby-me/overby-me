@@ -16,5 +16,6 @@ sd-bus = { path = "../sd-bus" }
 sd-daemon-shared = { path = "../sd-daemon-shared" }
 sd-device = { path = "../sd-device" }
 sd-event = { path = "../sd-event" }
+sd-hwdb = { path = "../sd-hwdb" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }

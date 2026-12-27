@@ -1,0 +1,18 @@
+[package]
+name = "nss-systemd"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[lib]
+# Cargo builds it for the tests only if it could be linked to them as well.
+crate-type = ["cdylib", "rlib"]
+# To be installed as libnss_systemd.so.2, which is also its SONAME.
+name = "nss_systemd"
+path = "src/lib.rs"
+
+[dependencies]
+libc = "0.2"
+sd-basic = { path = "../sd-basic" }
+sd-shared = { path = "../sd-shared" }
+sd-userdb = { path = "../sd-userdb" }

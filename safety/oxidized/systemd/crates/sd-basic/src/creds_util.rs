@@ -140,11 +140,27 @@ pub fn read_credential_string(name: &str) -> Result<String> {
 /// For generators and PID 1, i.e. what does not get its credentials decrypted by somebody else.
 /// Unlike [`read_credential`] it logs errors, and returns `None` if there is no such credential.
 pub fn read_credential_with_decryption(name: &str) -> Result<Option<Vec<u8>>> {
+    read_credential_with_decryption_full(name, false)
+}
+
+/// The same with a string as the result, in which a NUL byte is `EBADMSG`. What is not UTF-8 is
+/// replaced, so that it does not pass for something valid.
+pub fn read_credential_with_decryption_string(name: &str) -> Result<Option<String>> {
+    Ok(read_credential_with_decryption_full(name, true)?
+        .map(|data| String::from_utf8_lossy(&data).into_owned()))
+}
+
+fn read_credential_with_decryption_full(name: &str, is_string: bool) -> Result<Option<Vec<u8>>> {
+    let refuse = |data: &[u8]| is_string && data.contains(&0);
     if !credential_name_valid(name) {
         crate::log_error!("Invalid credential name: {name}");
         return Err(Errno::EINVAL);
     }
-    match read_credential(name) {
+    let unencrypted = match read_credential(name) {
+        Ok(data) if refuse(&data) => Err(Errno::EBADMSG),
+        r => r,
+    };
+    match unencrypted {
         Ok(data) => return Ok(Some(data)),
         Err(Errno::ENXIO | Errno::ENOENT) => {}
         Err(e) => {
@@ -195,24 +211,21 @@ pub fn read_credential_with_decryption(name: &str) -> Result<Option<Vec<u8>>> {
     } else {
         ipc_decrypt_credential
     };
-    decrypt(
+    let decrypted = decrypt(
         Some(name),
         now(libc::CLOCK_REALTIME),
         uid,
         &data,
         CredentialFlags::ANY_SCOPE,
-    )
-    .map(Some)
-}
-
-/// `EBADMSG` for a credential that is not text.
-pub fn read_credential_with_decryption_string(name: &str) -> Result<Option<String>> {
-    let Some(data) = read_credential_with_decryption(name)? else {
-        return Ok(None);
-    };
-    credential_to_string(data).map(Some).inspect_err(|_| {
-        crate::log_error!("Decrypted credential '{name}' contains embedded NUL bytes, refusing.");
-    })
+    )?;
+    if refuse(&decrypted) {
+        return Err(crate::log_full_errno_field!(
+            crate::log::LOG_ERR,
+            Errno::EBADMSG,
+            "Decrypted credential '{name}' contains embedded NUL bytes, refusing."
+        ));
+    }
+    Ok(Some(decrypted))
 }
 
 /// Replaces the values for which there is a credential. Returns whether there is one for all of

@@ -296,7 +296,7 @@ impl Context {
     }
 
     fn dump_json(&self, v: Option<&Value>) -> Result {
-        json::dump(v, self.json_format_flags, &mut std::io::stdout())
+        json::dump_stdout(v, self.json_format_flags)
     }
 }
 
@@ -1783,11 +1783,7 @@ fn monitor_reply(m: &mut Monitor, reply: &Reply) {
     }
 
     if m.json_format_flags.enabled() {
-        let _ = json::dump(
-            Some(&reply.parameters),
-            m.json_format_flags,
-            &mut std::io::stdout(),
-        );
+        let _ = json::dump_stdout(Some(&reply.parameters), m.json_format_flags);
     } else {
         monitor_query_dump(&reply.parameters);
         println!();

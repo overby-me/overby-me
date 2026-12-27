@@ -84,6 +84,7 @@ members = [
   "crates/nss-myhostname",
   "crates/nss-mymachines",
   "crates/nss-resolve",
+  "crates/nss-systemd",
   "crates/oomctl",
   "crates/oomd",
   "crates/pam-systemd",

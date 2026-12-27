@@ -135,7 +135,7 @@ fn list_versions_finished(c: &mut Client, _: usize, reply: &Message) -> Result<N
     let cells = [
         Cell::string(update_set_flags_to_glyph(flags)),
         v.linked_cell(format!("{}{}", v.version(), v.link_mark())),
-        Cell::string(update_set_flags_to_string(flags)),
+        Cell::string(update_set_flags_to_string(flags, v.version())?),
     ];
     let color = update_set_flags_to_color(flags);
     c.table.add_many(cells.map(|cell| match color {
@@ -192,6 +192,7 @@ fn describe(args: &Arguments, target_path: &str, version: &str) -> Result {
         .map_err(|e| log_error_errno!(e, "Failed to parse Describe output"))?;
 
     let flags = v.flags();
+    let state = update_set_flags_to_string(flags, v.version())?;
     let color = update_set_flags_to_color(flags).unwrap_or_default();
     let normal = ansi_normal();
     println!(
@@ -199,10 +200,7 @@ fn describe(args: &Arguments, target_path: &str, version: &str) -> Result {
         update_set_flags_to_glyph(flags),
         v.version()
     );
-    println!(
-        "    State: {color}{}{normal}",
-        update_set_flags_to_string(flags)
-    );
+    println!("    State: {color}{state}{normal}");
     for url in &v.changelog {
         println!("ChangeLog: {}", terminal_urlify(url, url));
     }

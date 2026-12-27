@@ -242,25 +242,39 @@ pub fn libmount_parse_fstab() -> Result<Vec<MountFs>> {
 }
 
 pub fn parse_fstab_data(data: &[u8]) -> Vec<MountFs> {
-    data.split(|b| *b == b'\n')
-        .filter_map(parse_fstab_line)
+    data.split_inclusive(|b| *b == b'\n')
+        .filter_map(|line| {
+            let nul = line.iter().position(|b| *b == 0);
+            let line = match (line.strip_suffix(b"\n"), nul) {
+                // libmount takes a line for corrupted if the line break is not in the C string...
+                (Some(_), Some(_)) => return None,
+                (Some(line), None) => line,
+                // ... unless it is the last one, which need not have any.
+                (None, nul) => &line[..nul.unwrap_or(line.len())],
+            };
+            parse_fstab_line(line.strip_suffix(b"\r").unwrap_or(line))
+        })
         .collect()
 }
 
 fn parse_fstab_line(line: &[u8]) -> Option<MountFs> {
     let blank = |b: &u8| matches!(b, b' ' | b'\t');
-    let line = line.trim_ascii();
-    if line.starts_with(b"#") {
+    let mut fields = line.split(blank).filter(|f| !f.is_empty()).peekable();
+    if fields.peek()?.starts_with(b"#") {
         return None;
     }
-    let mut fields = line.split(blank).filter(|f| !f.is_empty());
     let source = unmangle(fields.next()?);
     let target = unmangle(fields.next()?);
     let fstype = unmangle(fields.next()?);
     let user_options = fields.next().map(unmangle).unwrap_or_default();
     let mut number = || match fields.next() {
         None => Some(0),
-        Some(f) => str::from_utf8(f).ok()?.parse().ok(),
+        // strtol(), of which libmount keeps the lower half.
+        Some(f) => str::from_utf8(f)
+            .ok()?
+            .parse::<i64>()
+            .ok()
+            .map(|n| n as i32),
     };
     let (freq, passno) = (number()?, number()?);
     Some(MountFs {

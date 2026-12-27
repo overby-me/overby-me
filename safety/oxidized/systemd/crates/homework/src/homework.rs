@@ -1824,11 +1824,7 @@ pub fn run(args: &[OsString]) -> Result<i32> {
 
     // Our caller only uses the record if everything worked, so it does not have to keep a copy.
     if let Some(new_home) = r? {
-        json::dump(
-            Some(&new_home.json),
-            FormatFlags::NEWLINE,
-            &mut std::io::stdout(),
-        )?;
+        json::dump_stdout(Some(&new_home.json), FormatFlags::NEWLINE)?;
     }
     Ok(0)
 }

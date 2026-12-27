@@ -144,6 +144,47 @@ fn fstab_fields() {
     );
 }
 
+/// As findmnt of util-linux 2.42 shows them.
+#[test]
+fn fstab_lines_that_are_odd() {
+    let l = |data: &[u8]| {
+        parse_fstab_data(data)
+            .iter()
+            .map(|m| format!("{} {} {}", m.source, m.freq, m.passno))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        l(b"a / x o 99999999999 99999999999\n\
+            b / x o 99999999999999999999999 0\n\
+            c / x o 1x 0\n\
+            d / x o 1 0x\n\
+            e / x o +1 -2\n\
+            f / x o  1\t2 rest\n\
+            g / x o 1 2\r\n\
+            h / x o abc\n\
+            i / x o 2147483647 2147483648\n\
+            j / x o 1 2\r\r\n\
+            k / x o 1 2\x0b\n\
+            \x0cl / x o 1 2\n"),
+        [
+            "a 1215752191 1215752191",
+            "e 1 -2",
+            "f 1 2",
+            "g 1 2",
+            "i 2147483647 -2147483648",
+            "\x0cl 1 2"
+        ]
+    );
+    // A NUL byte
+    assert_eq!(
+        l(b"a / x o 1 2\nb /\0b x o 1 2\n# c\0c\nd / x o 1 2\n"),
+        ["a 1 2", "d 1 2"]
+    );
+    assert_eq!(l(b"a / x o 1 2\nb / x o 1 2\0rest\n"), ["a 1 2"]);
+    assert_eq!(l(b"a / x o 1 2\nb / x o 1 2\0rest"), ["a 1 2", "b 1 2"]);
+    assert_eq!(l(b"a / x o 1 2\nb /\0b x o 1 2"), ["a 1 2"]);
+}
+
 #[test]
 fn options_of_utab_are_merged() {
     let mut l = parse_mountinfo_data(

@@ -44,7 +44,7 @@ use sd_basic::{
 };
 use sd_shared::log_error_synthetic;
 use sd_shared::pretty_print::terminal_urlify_path;
-use sd_varlink::json::{Builder, FormatFlags, dump};
+use sd_varlink::json::{Builder, FormatFlags, dump_stdout};
 use serde_json::{Value, json};
 
 use crate::find_esp::{find_esp_and_warn, find_xbootldr_and_warn};
@@ -1563,11 +1563,7 @@ pub fn show_boot_entries(config: &BootConfig, json_format: FormatFlags) -> Resul
         let array: Vec<_> = (0..config.entries.len())
             .filter_map(|i| boot_entry_to_json(config, i))
             .collect();
-        return dump(
-            Some(&json!(array)),
-            json_format | FormatFlags::EMPTY_ARRAY,
-            &mut stdout(),
-        );
+        return dump_stdout(Some(&json!(array)), json_format | FormatFlags::EMPTY_ARRAY);
     }
     for (n, e) in config.entries.iter().enumerate() {
         if n > 0 {

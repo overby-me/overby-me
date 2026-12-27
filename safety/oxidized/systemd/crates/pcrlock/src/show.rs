@@ -1,7 +1,5 @@
 //! What is in the event log, as tables and as JSON.
 
-use std::io::stdout;
-
 use sd_basic::ansi_color::{ansi_grey, ansi_highlight_green_red, ansi_highlight_red, ansi_normal};
 use sd_basic::color_util::hsv_to_rgb;
 use sd_basic::glyph_util::{Glyph, emoji_enabled, glyph, glyph_check_mark};
@@ -295,7 +293,7 @@ pub fn verb_show_log(_: &[String], _: usize, args: &mut Args) -> Result<i32> {
             .pair("log", log.to_json())
             .pair("pcrs", pcrs.to_json())
             .build();
-        json::dump(Some(&object), args.json_format_flags, &mut stdout())
+        json::dump_stdout(Some(&object), args.json_format_flags)
             .map_err(|e| log_error_errno!(e, "Failed to dump JSON object"))?;
         return Ok(0);
     }
@@ -369,7 +367,7 @@ pub fn verb_show_cel(_: &[String], _: usize, args: &mut Args) -> Result<i32> {
     {
         pager_open(args.pager_flags);
     }
-    let _ = json::dump(Some(&array), args.json_format_flags, &mut stdout());
+    let _ = json::dump_stdout(Some(&array), args.json_format_flags);
     Ok(0)
 }
 

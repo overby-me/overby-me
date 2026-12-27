@@ -1103,6 +1103,7 @@ pub const CRYPT_ACTIVATE_NO_WRITE_WORKQUEUE: u32 = 1 << 25;
 const CRYPT_ACTIVE: c_int = 2;
 const CRYPT_BUSY: c_int = 3;
 const CRYPT_VERITY_NO_HEADER: u32 = 1 << 0;
+const CRYPT_VERITY_ROOT_HASH_SIGNATURE: u32 = 1 << 3;
 
 /// `CRYPT_TCRYPT_*`, what kinds of volumes to look for
 pub const CRYPT_TCRYPT_LEGACY_MODES: u32 = 1 << 0;
@@ -1399,6 +1400,17 @@ impl CryptDevice {
             )
         })
         .map(drop)
+    }
+
+    /// Whether the kernel was given a signature for this verity volume.
+    pub fn verity_has_signature(&self) -> Result<bool> {
+        // SAFETY: a structure of integers and pointers, for all of which 0 is valid.
+        let mut params: CryptParamsVerity = unsafe { std::mem::zeroed() };
+        // SAFETY: the context is valid, and the structure is the one that the function fills in.
+        check(unsafe {
+            (self.lib.crypt_get_verity_info)(self.cd.as_ptr(), (&raw mut params).cast())
+        })?;
+        Ok(params.flags & CRYPT_VERITY_ROOT_HASH_SIGNATURE != 0)
     }
 
     /// `crypt_load()` for `CRYPT_TCRYPT`: finds the volume key if the passphrase is right, `EPERM` if it is not.

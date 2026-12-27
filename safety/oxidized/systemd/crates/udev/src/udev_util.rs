@@ -226,7 +226,11 @@ fn device_wait_for_initialization_internal(
     }
 
     // Things may have changed. The database is read again if there was no entry before.
-    let device = if device.is_some() { device } else { find()? };
+    let device = match device {
+        // This one remembers what it read before, which may be that udevd is still at it.
+        Some(device) => Some(Device::new_from_syspath(&device.syspath()).unwrap_or(device)),
+        None => find()?,
+    };
     if let Some(device) = device
         && device.is_processed() == Ok(true)
     {

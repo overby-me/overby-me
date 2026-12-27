@@ -125,10 +125,9 @@ pub fn refuse_definitions(c: &Context, verb: &str) -> Result {
 }
 
 pub fn dump_json(args: &Arguments, v: &Value) -> Result {
-    let mut stdout = std::io::stdout();
-    json::dump(Some(v), args.json_format_flags, &mut stdout)
+    json::dump_stdout(Some(v), args.json_format_flags)
         .map_err(|e| log_error_errno!(e, "Failed to print JSON"))?;
-    let _ = stdout.flush();
+    let _ = std::io::stdout().flush();
     Ok(())
 }
 

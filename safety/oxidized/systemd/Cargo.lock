@@ -1198,6 +1198,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nss-systemd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sd-basic",
+ "sd-shared",
+ "sd-userdb",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1583,11 +1593,8 @@ dependencies = [
  "bitflags",
  "indexmap",
  "libc",
- "lz4_flex",
- "lzma-rs",
  "nix",
  "serde_json",
- "zstd",
 ]
 
 [[package]]
@@ -1637,6 +1644,7 @@ dependencies = [
  "sd-basic",
  "sd-bus",
  "sd-event",
+ "sd-netlink",
  "sd-shared",
  "sd-varlink",
  "serde_json",
@@ -2485,6 +2493,7 @@ dependencies = [
  "sd-daemon-shared",
  "sd-device",
  "sd-event",
+ "sd-hwdb",
  "sd-shared",
  "sd-varlink",
 ]

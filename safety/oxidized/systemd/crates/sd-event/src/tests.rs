@@ -222,3 +222,18 @@ fn post_sources_follow_other_sources() {
     drain(&mut m);
     assert_eq!(m.log, ["work", "post"]);
 }
+
+#[test]
+fn post_sources_of_a_handler_follow_that_handler() {
+    let mut m = app();
+    let off = m.event.add_post(log("enabled")).unwrap();
+    m.event.set_enabled(off, Enabled::Off).unwrap();
+    let work: Handler<App> = Rc::new(move |m, _, _| {
+        m.log.push("work");
+        m.event.set_enabled(off, Enabled::On)?;
+        m.event.add_post(log("added")).map(drop)
+    });
+    m.event.add_defer(work).unwrap();
+    drain(&mut m);
+    assert_eq!(m.log, ["work", "enabled", "added"]);
+}

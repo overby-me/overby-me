@@ -1,8 +1,5 @@
 //! `src/report/report-sign.c`: has all services in a directory sign a report.
 
-use std::io::Write;
-
-use sd_basic::errno::errno_of;
 use sd_basic::hexdecoct::hexmem;
 use sd_basic::path_util::path_extract_filename;
 use sd_basic::sha256::sha256_direct;
@@ -118,13 +115,12 @@ fn note_empty(sl: &mut SignatureList, p: &str) {
     log_info!("Mechanism '{p}' succeeded, but returned no signatures.");
 }
 
-/// Writes the report and its signatures as a JSON text sequence. What is signed is the first element, byte by byte.
-pub fn context_sign_report(
+/// The report and its signatures as a JSON text sequence. What is signed is the first element, byte by byte.
+pub fn context_sign_report_as_string(
     report: &Value,
     mode: ReportSignMode,
     format_flags: FormatFlags,
-    output: &mut impl Write,
-) -> Result {
+) -> Result<Vec<u8>> {
     if mode == ReportSignMode::No {
         return Err(log_error_synthetic!(
             Errno::EINVAL,
@@ -184,9 +180,7 @@ pub fn context_sign_report(
         ));
     }
 
-    output
-        .write_all(text.as_bytes())
-        .map_err(|e| log_error_errno!(errno_of(&e), "Failed to write report"))?;
+    let mut output = text.into_bytes();
     let format_flags = (format_flags | FormatFlags::SEQ) - FormatFlags::OFF;
     for s in sl.signatures {
         let sig = Builder::new()
@@ -195,19 +189,9 @@ pub fn context_sign_report(
             .string("sha256", digest.as_str())
             .non_empty("data", s.data)
             .build();
-        json::dump(Some(&sig), format_flags, output)
+        json::dump(Some(&sig), format_flags, &mut output)
             .map_err(|e| log_error_errno!(e, "Failed to dump json object"))?;
     }
     log_debug!("Signing via '{REPORT_SIGN_DIR}' finished successfully.");
-    Ok(())
-}
-
-pub fn context_sign_report_as_string(
-    report: &Value,
-    mode: ReportSignMode,
-    format_flags: FormatFlags,
-) -> Result<Vec<u8>> {
-    let mut s = Vec::new();
-    context_sign_report(report, mode, format_flags, &mut s)?;
-    Ok(s)
+    Ok(output)
 }

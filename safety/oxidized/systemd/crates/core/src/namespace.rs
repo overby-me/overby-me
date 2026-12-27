@@ -90,6 +90,7 @@ use sd_dissect::loop_util::{LO_FLAGS_PARTSCAN, LoopDevice, loop_device_flock, lo
 use sd_dissect::mstack::{
     MStack, MStackFlags, mstack_bind_mounts, mstack_make_mounts, mstack_open_images,
 };
+use sd_shared::cryptsetup_util::dlopen_cryptsetup;
 use sd_varlink::Varlink;
 
 string_table! {
@@ -3180,6 +3181,9 @@ pub fn refresh_extensions_in_namespace(
         log_debug!("Target namespace is not separate, cannot reload extensions");
         return Err(Errno::EINVAL);
     }
+
+    // For the child, which is not going to see our files.
+    let _ = dlopen_cryptsetup(LOG_DEBUG);
 
     let hierarchies = parse_env_extension_hierarchies(hierarchy_env)?;
     let mut ml = MountList::new();

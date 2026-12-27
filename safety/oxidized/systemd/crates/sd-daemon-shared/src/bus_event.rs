@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 
 use sd_basic::time::{USEC_INFINITY, Usec};
 use sd_basic::{Errno, Result, log_debug, log_debug_errno};
-use sd_bus::bus_control::request_name_result;
+use sd_bus::bus_control::default_request_name_handler;
 use sd_bus::{
     Bus, BusState as ConnectionState, EncodeArgs, MatchRule, MatchScope, Message, MessageType,
     ObjectServer, Processed, WeakBus,
@@ -573,14 +573,9 @@ pub fn bus_match_signal_async_floating<M: HasBus>(
 pub fn bus_request_name_async<M: HasBus>(m: &mut M, bus: &Bus, name: &str, flags: u64) -> Result {
     let cookie = bus.request_name_async(name, flags)?;
     let weak = bus.downgrade();
-    let handler: BusReplyHandler<M> = Rc::new(move |_, reply| match request_name_result(reply) {
-        Ok(true) => log_debug!("Successfully acquired requested service name."),
-        Ok(false) => log_debug!("In queue for requested service name."),
-        Err(e) => {
-            log_debug!("Unable to request name, failing connection: {e}");
-            if let Some(bus) = weak.upgrade() {
-                bus.enter_closing(e.errno());
-            }
+    let handler: BusReplyHandler<M> = Rc::new(move |_, reply| {
+        if let Some(bus) = weak.upgrade() {
+            default_request_name_handler(&bus, reply);
         }
     });
     register_reply(m, bus, cookie, handler, true).map(drop)

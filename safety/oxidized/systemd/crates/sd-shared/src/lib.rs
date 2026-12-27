@@ -28,6 +28,7 @@ pub mod metrics;
 pub mod mkfs_util;
 pub mod network_util;
 pub mod notify_recv;
+pub mod nss_util;
 pub mod options;
 pub mod output_mode;
 pub mod pager;

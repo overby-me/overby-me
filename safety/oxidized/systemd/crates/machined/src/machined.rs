@@ -18,7 +18,7 @@ use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::sd_daemon::sd_notify;
 use sd_basic::special::SPECIAL_ROOT_SLICE;
 use sd_basic::time::{DualTimestamp, Usec};
-use sd_basic::vsock_util::vsock_get_local_cid;
+use sd_basic::vsock_util::vsock_check_available;
 use sd_basic::{Errno, Result, log_error_errno, log_full_errno, log_warning_errno};
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::BUS_SYSTEMD_MGR;
@@ -265,7 +265,7 @@ fn manager_add_host_machine(m: &mut Manager) -> Result {
     t.leader = pidref;
     t.id = mid;
     // The CID for loopback instead of the actual one, for the record of the host to be always the same.
-    if vsock_get_local_cid().is_ok() {
+    if vsock_check_available().is_ok() {
         t.vsock_cid = libc::VMADDR_CID_LOCAL;
     }
     t.root_directory = Some("/".into());

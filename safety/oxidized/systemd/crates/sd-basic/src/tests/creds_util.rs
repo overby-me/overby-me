@@ -110,6 +110,11 @@ fn read_with_decryption() {
             read_credential_with_decryption_string("foo"),
             Err(Errno::EBADMSG)
         );
+        plain.write("foo", b"foo\xff");
+        assert_eq!(
+            read_credential_with_decryption_string("foo"),
+            Ok(Some("foo\u{fffd}".to_owned()))
+        );
         assert_eq!(read_credential_with_decryption("a/b"), Err(Errno::EINVAL));
     });
 }

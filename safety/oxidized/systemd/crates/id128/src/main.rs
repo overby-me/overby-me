@@ -120,7 +120,7 @@ fn print_id(args: &Args, id: Id128) -> Result<i32> {
         json::uuid(&id.bytes)
     };
     let v = Builder::new().pair("id", value).build();
-    json::dump(Some(&v), args.json_format_flags, &mut std::io::stdout())
+    json::dump_stdout(Some(&v), args.json_format_flags)
         .map_err(|e| log_error_errno!(e, "Failed to print JSON"))?;
     Ok(0)
 }

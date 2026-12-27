@@ -85,7 +85,6 @@ pub mod fd_util;
 pub mod fdset;
 pub mod fileio;
 pub mod filesystems;
-pub mod firewall_util;
 pub mod firstboot_util;
 pub mod fork_notify;
 pub mod format_ifname;

@@ -988,7 +988,13 @@ pub fn run<M: HasEventLoop>(m: &mut M, timeout: Usec) -> Result<bool> {
     match m.event_loop().take_pending() {
         Next::Nothing => return Ok(false),
         Next::Limited => {}
-        Next::Dispatch(id, handler, fired) => call(m, id, &handler, fired),
+        Next::Dispatch(id, handler, fired) => {
+            call(m, id, &handler, fired);
+            // The handler may have added or enabled some.
+            if fired != Fired::Post {
+                m.event_loop().mark_post_sources();
+            }
+        }
     }
     Ok(true)
 }

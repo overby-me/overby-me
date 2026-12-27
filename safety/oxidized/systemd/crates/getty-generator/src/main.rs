@@ -8,7 +8,9 @@ use std::process::ExitCode;
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
 use nix::unistd::{AccessFlags, access};
-use sd_basic::creds_util::read_credential_with_decryption;
+use sd_basic::creds_util::{
+    read_credential_with_decryption, read_credential_with_decryption_string,
+};
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::fileio::read_stripped_line;
 use sd_basic::initrd_util::in_initrd;
@@ -224,7 +226,7 @@ impl Generator {
     }
 
     fn parse_credentials(&mut self) {
-        let value = match read_credential_with_decryption("getty.auto") {
+        let value = match read_credential_with_decryption_string("getty.auto") {
             Ok(value) => value,
             Err(e) => {
                 log_debug_errno!(e, "Failed to read credential 'getty.auto', ignoring");
@@ -232,7 +234,6 @@ impl Generator {
             }
         };
         let Some(value) = value else { return };
-        let value = String::from_utf8_lossy(&value);
         let p = value.trim_matches([' ', '\t', '\n', '\r']);
         match parse_getty_sources(Some(p)) {
             Ok(sources) => self.sources = sources,

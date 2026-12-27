@@ -1,7 +1,7 @@
 //! The verbs that make .pcrlock files from what is on the system, and those that delete them.
 
 use std::fs::File;
-use std::io::{Read, stdin, stdout};
+use std::io::{Read, stdin};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use nix::fcntl::OFlag;
@@ -147,7 +147,7 @@ fn write_pcrlock(
 ) -> Result<()> {
     let v = Builder::new().pair("records", records).build();
     let dumped = match pcrlock_path(args, default_pcrlock_path) {
-        None => json::dump(Some(&v), args.json_format_flags, &mut stdout()),
+        None => json::dump_stdout(Some(&v), args.json_format_flags),
         Some(p) => {
             let _ = mkdir_parents_label(p, 0o755);
             let mut f = File::create(p)

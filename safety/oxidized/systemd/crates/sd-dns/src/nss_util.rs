@@ -5,25 +5,13 @@
 
 use std::ffi::{CStr, c_char, c_int};
 use std::net::IpAddr;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Once;
 
-use sd_basic::log::{
-    LOG_DEBUG, log_enabled, log_parse_environment_variables, log_set_max_level_from_string,
-};
-use sd_basic::signal_util::BlockSignals;
-use sd_basic::{Errno, log_warning_errno};
+use sd_basic::Errno;
+use sd_basic::log::{LOG_DEBUG, log_enabled};
+use sd_shared::nss_util::nss_protected;
 use sd_varlink::json::DispatchFlags;
 
-/// `enum nss_status`
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NssStatus {
-    TryAgain = -2,
-    Unavail = -1,
-    NotFound = 0,
-    Success = 1,
-}
+pub use sd_shared::nss_util::NssStatus;
 
 /// `struct gaih_addrtuple`
 #[repr(C)]
@@ -65,20 +53,6 @@ pub fn res_use_inet6() -> bool {
     unsafe { (*res).options & RES_USE_INET6 != 0 }
 }
 
-fn log_setup_nss() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // Of our copy of the standard library only.
-        std::panic::set_hook(Box::new(|_| ()));
-        log_parse_environment_variables();
-        if let Ok(level) = std::env::var("SYSTEMD_NSS_LOG_LEVEL")
-            && let Err(e) = log_set_max_level_from_string(&level)
-        {
-            log_warning_errno!(e, "Failed to parse NSS log level '{level}', ignoring");
-        }
-    });
-}
-
 /// `nss_json_dispatch_flags`
 pub fn nss_json_dispatch_flags() -> DispatchFlags {
     if log_enabled(LOG_DEBUG) {
@@ -87,22 +61,6 @@ pub fn nss_json_dispatch_flags() -> DispatchFlags {
         DispatchFlags::ALLOW_EXTENSIONS
     }
 }
-
-/// Handlers of the process shall not run in the middle of this, and children we have are not its.
-const BLOCKED_SIGNALS: [c_int; 12] = [
-    libc::SIGALRM,
-    libc::SIGVTALRM,
-    libc::SIGPIPE,
-    libc::SIGCHLD,
-    libc::SIGTSTP,
-    libc::SIGIO,
-    libc::SIGHUP,
-    libc::SIGUSR1,
-    libc::SIGUSR2,
-    libc::SIGPROF,
-    libc::SIGURG,
-    libc::SIGWINCH,
-];
 
 /// Why there is no result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,18 +109,7 @@ pub unsafe fn nss_entrypoint(
     h_errnop: *mut c_int,
     f: impl FnOnce() -> Result<(), Failure>,
 ) -> NssStatus {
-    // SAFETY: it has no conditions.
-    let errno = unsafe { libc::__errno_location() };
-    // SAFETY: a variable of the calling thread, which is this one.
-    let saved = unsafe { *errno };
-    let r = catch_unwind(AssertUnwindSafe(|| {
-        log_setup_nss();
-        let _blocked = BlockSignals::new(&BLOCKED_SIGNALS).ok();
-        f()
-    }));
-    // SAFETY: as above.
-    unsafe { *errno = saved };
-    match r.unwrap_or(Err(Failure::Unavail(libc::EIO))) {
+    match nss_protected(f).unwrap_or(Err(Failure::Unavail(libc::EIO))) {
         Ok(()) => {
             // Both are set because of https://bugzilla.redhat.com/show_bug.cgi?id=1125975
             // SAFETY: the caller says that it is valid.

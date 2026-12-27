@@ -11,9 +11,10 @@ use crate::error::{BusResult, Error};
 use crate::names;
 use crate::sd_bus::Bus;
 use sd_basic::id128::{Id128, sd_id128_get_machine};
+use sd_basic::log::LOG_DEBUG;
 use sd_basic::pidref::{PidRef, pidref_set_pidfd};
 use sd_basic::time::Usec;
-use sd_basic::{Errno, Result, log_debug};
+use sd_basic::{Errno, Result, log_debug, log_full_errno_field};
 use std::os::fd::AsFd;
 
 /// Takes the name from an owner who said `SD_BUS_NAME_ALLOW_REPLACEMENT`.
@@ -31,26 +32,40 @@ fn driver_method(member: &str) -> Result<Message> {
     )
 }
 
-/// Whether the reply to an asynchronous RequestName means that the name is ours. False if we are
-/// queued for it.
-pub fn request_name_result(reply: &Message) -> BusResult<bool> {
-    let r = read_request_name_result(reply);
-    match &r {
-        Ok(true) => log_debug!("Successfully acquired requested service name."),
-        Ok(false) => log_debug!("In queue for requested service name."),
-        Err(e) if reply.error().is_some() => {
-            log_debug!("Unable to request name: {}", e.bus_error_message());
-        }
-        Err(e) if e.errno() == Errno::EALREADY => {
-            log_debug!("Already owner of requested service name.");
-        }
-        Err(e) if e.errno() == Errno::EEXIST => log_debug!("Requested service name already owned."),
-        Err(_) => log_debug!("Unexpected response from RequestName()."),
+/// What `sd_bus_request_name_async()` does with the reply unless somebody else handles it: gives up
+/// the connection if the name is not to be had.
+pub fn default_request_name_handler(bus: &Bus, reply: &Message) {
+    if let Some(e) = reply.error() {
+        let errno = log_full_errno_field!(
+            LOG_DEBUG,
+            e.errno(),
+            "Unable to request name, failing connection: {}",
+            e.bus_error_message()
+        );
+        bus.enter_closing(errno);
+        return;
     }
-    r
+    match reply.read::<u32>() {
+        Ok(BUS_NAME_ALREADY_OWNER) => {
+            log_debug!("Already owner of requested service name, ignoring.");
+        }
+        Ok(BUS_NAME_IN_QUEUE) => log_debug!("In queue for requested service name."),
+        Ok(BUS_NAME_PRIMARY_OWNER) => log_debug!("Successfully acquired requested service name."),
+        Ok(BUS_NAME_EXISTS) => {
+            log_debug!("Requested service name already owned, failing connection.");
+            bus.enter_closing(Errno::EEXIST);
+        }
+        Ok(_) => {
+            log_debug!("Unexpected response from RequestName(), failing connection.");
+            bus.enter_closing(Errno::EPROTO);
+        }
+        // Not a reply of the bus driver.
+        Err(_) => {}
+    }
 }
 
-fn read_request_name_result(reply: &Message) -> BusResult<bool> {
+/// Whether the reply to RequestName means that the name is ours. False if we are queued for it.
+pub fn request_name_result(reply: &Message) -> BusResult<bool> {
     if let Some(e) = reply.error() {
         return Err(e.clone());
     }
@@ -149,7 +164,7 @@ impl Bus {
     /// Blocks. True if the name is ours, false if we are queued for it.
     pub fn request_name(&self, name: &str, flags: u64) -> BusResult<bool> {
         let m = self.request_name_message(name, flags)?;
-        read_request_name_result(&self.call(m, 0)?)
+        request_name_result(&self.call(m, 0)?)
     }
 
     /// Returns the cookie of the reply, see `request_name_result()`.

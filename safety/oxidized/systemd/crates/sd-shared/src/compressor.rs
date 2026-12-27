@@ -1,6 +1,6 @@
 //! The push interface of `src/basic/compress.c`, on the libraries that upstream loads at run time.
 //!
-//! [`sd_basic::compress`] has implementations of its own, whose output differs from that of these libraries. Images that
+//! `sd_journal::compress` has implementations of its own, whose output differs from that of these libraries. Images that
 //! are exported have to be the same as upstream's.
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_ulong, c_void};

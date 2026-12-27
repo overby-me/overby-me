@@ -12,6 +12,7 @@ nix = { version = "0.31", features = ["dir", "fs", "poll", "process", "signal", 
 sd-basic = { path = "../sd-basic" }
 sd-bus = { path = "../sd-bus" }
 sd-event = { path = "../sd-event" }
+sd-netlink = { path = "../sd-netlink" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
 serde_json = { version = "1.0", features = ["preserve_order"] }
