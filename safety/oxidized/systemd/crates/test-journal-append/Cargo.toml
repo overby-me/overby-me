@@ -9,5 +9,10 @@ name = "test-journal-append"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
-libsystemd = { path = "../libsystemd" }
+libc = "0.2"
+nix = { version = "0.31", features = ["fs", "process", "signal", "socket", "uio", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-event = { path = "../sd-event" }
+sd-journal = { path = "../sd-journal" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

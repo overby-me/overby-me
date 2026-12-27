@@ -1,322 +1,175 @@
-//! systemd-cat — Connect a pipeline or program's output to the journal.
-//!
-//! A drop-in replacement for `systemd-cat(1)`. This tool connects
-//! stdout and stderr of a command (or stdin if no command is given)
-//! to the systemd journal using the journal stdout stream protocol.
-//!
-//! When a command is given, systemd-cat execs it directly with
-//! stdout/stderr connected to the journal socket, so the kernel
-//! attaches each writer's real PID via SCM_CREDENTIALS.
-//!
-//! Supported options:
-//!
-//! - `-t`, `--identifier=ID`  — Set the syslog identifier (default: "unknown")
-//! - `-p`, `--priority=PRIO`  — Set the default log priority for stdout
-//! - `--stderr-priority=PRIO` — Set the log priority for stderr
-//! - `--level-prefix=BOOL`    — Strip kernel-style `<N>` priority prefixes from lines
+//! systemd-cat: `src/journal/cat.c`
 
-use clap::Parser;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::io::AsRawFd;
-use std::os::unix::net::UnixStream;
-use std::process;
+use std::ffi::{CString, OsString};
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::process::ExitCode;
 
-/// The path to the journal stdout stream socket.
-const JOURNAL_STDOUT_SOCKET: &str = "/run/systemd/journal/stdout";
+use sd_basic::fd_util::rearrange_stdio;
+use sd_basic::log::{LOG_EMERG, LOG_INFO, log_level_from_string};
+use sd_basic::{Errno, Result, log_error_errno};
+use sd_shared::journal_send::sd_journal_stream_fd_with_namespace;
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{
+    HELP, INTROSPECT_CLI, Opt, OptionParserMode, VERSION, option, option_long,
+};
+use sd_shared::parse_argument::parse_boolean_argument;
+use sd_shared::verbs::{Cli, CommandDescription, Item, command};
+use sd_varlink::json::FormatFlags;
 
-/// Syslog priority levels (matching <syslog.h> and systemd conventions).
-#[derive(Clone, Copy, Debug)]
-#[repr(u8)]
-enum Priority {
-    Emergency = 0,
-    Alert = 1,
-    Critical = 2,
-    Error = 3,
-    Warning = 4,
-    Notice = 5,
-    Info = 6,
-    Debug = 7,
-}
-
-impl Priority {
-    fn from_str_or_num(s: &str) -> Result<Self, String> {
-        match s.to_lowercase().as_str() {
-            "emerg" | "emergency" | "0" => Ok(Priority::Emergency),
-            "alert" | "1" => Ok(Priority::Alert),
-            "crit" | "critical" | "2" => Ok(Priority::Critical),
-            "err" | "error" | "3" => Ok(Priority::Error),
-            "warning" | "warn" | "4" => Ok(Priority::Warning),
-            "notice" | "5" => Ok(Priority::Notice),
-            "info" | "6" => Ok(Priority::Info),
-            "debug" | "7" => Ok(Priority::Debug),
-            _ => Err(format!("Unknown priority: {s}")),
-        }
-    }
-
-    fn as_u8(self) -> u8 {
-        self as u8
-    }
-}
-
-#[derive(Parser, Debug)]
-#[command(
-    name = "systemd-cat",
-    about = "Connect a pipeline or program's output to the journal",
-    version
-)]
-struct Cli {
-    /// Set the syslog identifier string. Defaults to the name of the
-    /// executed command, or "unknown" if reading from stdin.
-    #[arg(short = 't', long = "identifier", value_name = "ID")]
+struct Args {
     identifier: Option<String>,
-
-    /// Set the default priority for stdout messages.
-    #[arg(short, long, default_value = "info", value_name = "PRIORITY")]
-    priority: String,
-
-    /// Set the priority for stderr messages.
-    #[arg(long, value_name = "PRIORITY")]
-    stderr_priority: Option<String>,
-
-    /// Parse and strip kernel-style priority prefixes (<0> through <7>)
-    /// from input lines.
-    #[arg(long, default_value = "true", value_name = "BOOL")]
-    level_prefix: String,
-
-    /// Write to a journal namespace instead of the default journal.
-    #[arg(long, value_name = "NAMESPACE")]
     namespace: Option<String>,
-
-    /// The command to execute. If omitted, reads from stdin.
-    #[arg(trailing_var_arg = true)]
-    command: Vec<String>,
-}
-
-/// Open a journal stdout stream connection and send the protocol header.
-///
-/// The journal stdout stream protocol (SOCK_STREAM on /run/systemd/journal/stdout)
-/// expects a 7-line header:
-///   1. identifier (syslog tag)
-///   2. unit_id (empty for standalone processes)
-///   3. priority (decimal)
-///   4. level_prefix (0 or 1)
-///   5. forward_to_syslog (0 or 1)
-///   6. forward_to_kmsg (0 or 1)
-///   7. forward_to_console (0 or 1)
-fn open_journal_stream(
-    socket_path: &str,
-    identifier: &str,
-    priority: Priority,
+    priority: i32,
+    stderr_priority: Option<i32>,
     level_prefix: bool,
-) -> Result<UnixStream, std::io::Error> {
-    let mut stream = UnixStream::connect(socket_path)?;
-
-    // Enable SO_PASSCRED on the sender socket so the kernel attaches
-    // per-write credentials (PID/UID/GID) to every message.  This avoids
-    // a race where the receiver hasn't set SO_PASSCRED yet at write time.
-    let enabled: libc::c_int = 1;
-    unsafe {
-        libc::setsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PASSCRED,
-            &enabled as *const _ as *const libc::c_void,
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        );
-    }
-
-    let header = format!(
-        "{}\n\n{}\n{}\n0\n0\n0\n",
-        identifier,
-        priority.as_u8(),
-        if level_prefix { 1 } else { 0 },
-    );
-    stream.write_all(header.as_bytes())?;
-
-    Ok(stream)
+    command: Vec<OsString>,
 }
 
-/// Process lines from a reader and write them to the journal stream.
-fn process_lines<R: Read>(
-    reader: R,
-    stream: &mut UnixStream,
-    identifier: &str,
-    default_priority: Priority,
-    _level_prefix: bool,
-) {
-    let buf_reader = BufReader::new(reader);
-    for line in buf_reader.lines() {
-        match line {
-            Ok(line) => {
-                if let Err(e) = writeln!(stream, "{}", line) {
-                    eprintln!(
-                        "<{}>{}[{}]: {}",
-                        default_priority.as_u8(),
-                        identifier,
-                        process::id(),
-                        line
-                    );
-                    if e.kind() == std::io::ErrorKind::BrokenPipe {
-                        break;
-                    }
-                }
+const ITEMS: &[Item<()>] = &[command(CommandDescription {
+    names: &["systemd-cat"],
+    abstract_: "Execute process with stdout/stderr connected to the journal.",
+    argspec: &["[COMMAND…]"],
+    man_pages: &["systemd-cat(1)"],
+    ..CommandDescription::EMPTY
+})];
+
+const OPTIONS: &[Opt] = &[
+    HELP,
+    VERSION,
+    option("t", "identifier", "STRING", "Set syslog identifier"),
+    option("p", "priority", "PRIORITY", "Set priority value (0..7)"),
+    option_long(
+        "stderr-priority",
+        "PRIORITY",
+        "Set priority value (0..7) used for stderr",
+    ),
+    option_long(
+        "level-prefix",
+        "BOOL",
+        "Control whether level prefix shall be parsed",
+    ),
+    option_long(
+        "namespace",
+        "NAMESPACE",
+        "Connect to specified journal namespace",
+    ),
+    INTROSPECT_CLI,
+];
+
+static CLI: Cli<()> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
+
+fn parse_priority(s: &str, what: &str) -> Result<i32> {
+    log_level_from_string(s)
+        .filter(|l| *l >= LOG_EMERG)
+        .ok_or_else(|| log_error_synthetic!(Errno::EINVAL, "Failed to parse {what}priority value."))
+}
+
+/// None if there is nothing left to do.
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let mut args = Args {
+        identifier: None,
+        namespace: None,
+        priority: LOG_INFO,
+        stderr_priority: None,
+        level_prefix: true,
+        command: Vec::new(),
+    };
+    let mut opts = CLI
+        .option_parser(argv)
+        .mode(OptionParserMode::StopAtFirstNonoption);
+    while let Some(c) = opts.option_parse()? {
+        let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_string());
+        match c {
+            "help" => return CLI.command_print_help(None).map(|_| None),
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
             }
-            Err(e) => {
-                eprintln!("systemd-cat: error reading input: {e}");
-                break;
+            "identifier" => args.identifier = non_empty(opts.arg()),
+            "priority" => args.priority = parse_priority(opts.arg(), "")?,
+            "stderr-priority" => {
+                args.stderr_priority = Some(parse_priority(opts.arg(), "stderr ")?)
             }
+            "level-prefix" => {
+                args.level_prefix = parse_boolean_argument("--level-prefix=", opts.optional_arg())?
+            }
+            "namespace" => args.namespace = non_empty(opts.arg()),
+            "introspect-cli" => return CLI.introspect_cli(FormatFlags::OFF).map(|_| None),
+            // The table has no others.
+            _ => return Err(Errno::EINVAL),
         }
     }
-    let _ = stream.flush();
-    let _ = stream.shutdown(std::net::Shutdown::Write);
+    args.command = opts.args_os().to_vec();
+    Ok(Some(args))
 }
 
-fn parse_bool_string(s: &str) -> bool {
-    matches!(s.to_lowercase().as_str(), "true" | "1" | "yes")
+/// Only returns if it fails.
+fn execvp(command: &[OsString]) -> Errno {
+    let args: Vec<CString> = command
+        .iter()
+        .filter_map(|a| CString::new(a.as_os_str().as_bytes()).ok())
+        .collect();
+    nix::unistd::execvp(&args[0], &args).unwrap_err()
 }
 
-fn main() {
-    let cli = Cli::parse();
-    let level_prefix = parse_bool_string(&cli.level_prefix);
-
-    let stdout_priority = Priority::from_str_or_num(&cli.priority).unwrap_or_else(|e| {
-        eprintln!("systemd-cat: {e}");
-        process::exit(1);
-    });
-
-    let stderr_priority = match &cli.stderr_priority {
-        Some(s) => Priority::from_str_or_num(s).unwrap_or_else(|e| {
-            eprintln!("systemd-cat: {e}");
-            process::exit(1);
-        }),
-        None => stdout_priority,
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    let Some(args) = parse_argv(argv)? else {
+        return Ok(0);
     };
 
-    let journal_socket = match &cli.namespace {
-        Some(ns) => format!("/run/systemd/journal.{ns}/stdout"),
-        None => JOURNAL_STDOUT_SOCKET.to_string(),
+    let stream = |priority| {
+        sd_journal_stream_fd_with_namespace(
+            args.namespace.as_deref(),
+            args.identifier.as_deref(),
+            priority,
+            args.level_prefix,
+        )
+        .map_err(|e| log_error_errno!(e, "Failed to create stream fd"))
     };
+    let out = stream(args.priority)?;
+    let err = args
+        .stderr_priority
+        .filter(|p| *p != args.priority)
+        .map(stream)
+        .transpose()?;
 
-    if cli.command.is_empty() {
-        // No command — read from stdin and relay to journal
-        let identifier = cli.identifier.as_deref().unwrap_or("unknown");
-        let mut stream =
-            match open_journal_stream(&journal_socket, identifier, stdout_priority, level_prefix) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!(
-                        "systemd-cat: failed to connect to journal stream {journal_socket}: {e}"
-                    );
-                    process::exit(1);
-                }
-            };
-        let stdin = std::io::stdin();
-        process_lines(
-            stdin.lock(),
-            &mut stream,
-            identifier,
-            stdout_priority,
-            level_prefix,
-        );
+    // SAFETY: only takes numbers.
+    let saved_stderr = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_DUPFD_CLOEXEC, 3) };
+    // SAFETY: the new descriptor is owned by nobody else.
+    let saved_stderr = (saved_stderr >= 0).then(|| unsafe { OwnedFd::from_raw_fd(saved_stderr) });
+
+    // rearrange_stdio() takes the descriptors over.
+    let out = out.into_raw_fd();
+    let err = err.map_or(out, IntoRawFd::into_raw_fd);
+    rearrange_stdio(libc::STDIN_FILENO, out, err)
+        .map_err(|e| log_error_errno!(e, "Failed to rearrange stdout/stderr"))?;
+
+    let e = if args.command.is_empty() {
+        execvp(&["cat".into()])
     } else {
-        // Command given — exec it with stdout/stderr connected directly to
-        // the journal socket.  This way the kernel's SCM_CREDENTIALS
-        // reflects the real writer PID, not systemd-cat's.
-        let cmd = &cli.command[0];
-        let identifier = cli.identifier.as_deref().unwrap_or(cmd.as_str());
+        let st = nix::sys::stat::fstat(std::io::stderr())
+            .map_err(|e| log_error_errno!(e, "Failed to fstat(/proc/self/fd/2)"))?;
+        // SAFETY: we have a single thread.
+        unsafe { std::env::set_var("JOURNAL_STREAM", format!("{}:{}", st.st_dev, st.st_ino)) };
+        execvp(&args.command)
+    };
 
-        let stdout_stream =
-            match open_journal_stream(&journal_socket, identifier, stdout_priority, level_prefix) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("systemd-cat: failed to connect to journal stream: {e}");
-                    process::exit(1);
-                }
-            };
-        let stdout_fd = stdout_stream.as_raw_fd();
-
-        // Get JOURNAL_STREAM env var (device:inode)
-        let journal_stream_env = {
-            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe { libc::fstat(stdout_fd, &mut stat) } == 0 {
-                Some(format!("{}:{}", stat.st_dev, stat.st_ino))
-            } else {
-                None
-            }
-        };
-
-        // Open separate stderr stream if priority differs, otherwise share stdout's
-        let stderr_fd = if cli.stderr_priority.is_some() {
-            match open_journal_stream(&journal_socket, identifier, stderr_priority, level_prefix) {
-                Ok(s) => {
-                    let fd = s.as_raw_fd();
-                    // Prevent drop from closing the fd — we'll manage it manually
-                    std::mem::forget(s);
-                    fd
-                }
-                Err(_) => stdout_fd,
-            }
-        } else {
-            stdout_fd
-        };
-
-        unsafe {
-            // Wire up stdout → journal socket
-            if stdout_fd != libc::STDOUT_FILENO && libc::dup2(stdout_fd, libc::STDOUT_FILENO) < 0 {
-                eprintln!("systemd-cat: dup2 stdout failed");
-                process::exit(1);
-            }
-
-            // Wire up stderr → journal socket (same or different fd)
-            if stderr_fd != libc::STDERR_FILENO && libc::dup2(stderr_fd, libc::STDERR_FILENO) < 0 {
-                // Can't eprintln here safely, but try anyway
-                libc::_exit(1);
-            }
-
-            // Close originals if they're not stdio fds
-            if stdout_fd > libc::STDERR_FILENO {
-                libc::close(stdout_fd);
-            }
-            if stderr_fd > libc::STDERR_FILENO && stderr_fd != stdout_fd {
-                libc::close(stderr_fd);
-            }
-        }
-
-        // Prevent Rust from closing the fd via Drop
-        std::mem::forget(stdout_stream);
-
-        // Build argv for exec
-        let c_cmd =
-            std::ffi::CString::new(cli.command[0].as_str()).expect("command contains null byte");
-        let c_args: Vec<std::ffi::CString> = cli
-            .command
-            .iter()
-            .map(|a| std::ffi::CString::new(a.as_str()).expect("arg contains null byte"))
-            .collect();
-        let c_argv: Vec<*const libc::c_char> = c_args
-            .iter()
-            .map(|a| a.as_ptr())
-            .chain(std::iter::once(std::ptr::null()))
-            .collect();
-
-        // Set JOURNAL_STREAM env
-        if let Some(val) = journal_stream_env {
-            // Safety: we are about to exec, no other threads are running
-            unsafe { std::env::set_var("JOURNAL_STREAM", val) };
-        }
-
-        unsafe {
-            libc::execvp(c_cmd.as_ptr(), c_argv.as_ptr());
-            // exec failed
-            let err = *libc::__errno_location();
-            eprintln!(
-                "systemd-cat: failed to exec {}: {}",
-                cli.command[0],
-                std::io::Error::from_raw_os_error(err)
-            );
-            libc::_exit(1);
-        }
+    // The message is for the user, not for the log we just set up.
+    if let Some(fd) = saved_stderr {
+        // SAFETY: replaces standard error by the copy of what it was.
+        unsafe { libc::dup3(fd.into_raw_fd(), libc::STDERR_FILENO, 0) };
     }
+    Err(log_error_errno!(e, "Failed to execute process"))
+}
+
+fn main() -> ExitCode {
+    main_function(run)
 }
 
 #[cfg(test)]
@@ -324,27 +177,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_priority_from_str() {
-        assert!(matches!(
-            Priority::from_str_or_num("emerg"),
-            Ok(Priority::Emergency)
-        ));
-        assert!(matches!(
-            Priority::from_str_or_num("0"),
-            Ok(Priority::Emergency)
-        ));
-        assert!(matches!(
-            Priority::from_str_or_num("err"),
-            Ok(Priority::Error)
-        ));
-        assert!(matches!(
-            Priority::from_str_or_num("info"),
-            Ok(Priority::Info)
-        ));
-        assert!(matches!(
-            Priority::from_str_or_num("debug"),
-            Ok(Priority::Debug)
-        ));
-        assert!(Priority::from_str_or_num("unknown").is_err());
+    fn priorities_are_names_or_numbers() {
+        assert_eq!(parse_priority("err", ""), Ok(3));
+        assert_eq!(parse_priority("7", ""), Ok(7));
+        for bad in ["8", "-1", "null", "loud", ""] {
+            assert_eq!(parse_priority(bad, ""), Err(Errno::EINVAL), "{bad}");
+        }
     }
 }

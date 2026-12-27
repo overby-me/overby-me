@@ -9,18 +9,21 @@ name = "systemd-nspawn"
 path = "src/main.rs"
 
 [dependencies]
+bitflags = "2"
+indexmap = "2"
 libc = "0.2"
-log = "0.4"
-nix = { version = "0.31", features = [
-  "fs",
-  "hostname",
-  "mount",
-  "process",
-  "sched",
-  "signal",
-  "socket",
-  "user",
-] }
-
-[dev-dependencies]
-tempfile = "3"
+nix = { version = "0.31", features = ["dir", "fs", "hostname", "ioctl", "mount", "personality", "process", "resource", "sched", "signal", "socket", "term", "uio", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-device = { path = "../sd-device" }
+sd-dissect = { path = "../sd-dissect" }
+sd-event = { path = "../sd-event" }
+sd-machine-shared = { path = "../sd-machine-shared" }
+sd-net-shared = { path = "../sd-net-shared" }
+sd-netlink = { path = "../sd-netlink" }
+sd-shared = { path = "../sd-shared" }
+sd-userdb = { path = "../sd-userdb" }
+sd-varlink = { path = "../sd-varlink" }
+serde_json = { version = "1.0", features = ["preserve_order"] }

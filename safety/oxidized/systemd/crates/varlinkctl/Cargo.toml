@@ -10,4 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 libc = "0.2"
-serde_json = "1.0"
+nix = { version = "0.31", features = ["fs", "poll", "process", "socket", "zerocopy"] }
+sd-basic = { path = "../sd-basic" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

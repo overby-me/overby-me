@@ -4,11 +4,22 @@ version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 
+# What journal-upload and journal-gatewayd need as well.
+[lib]
+name = "journal_remote"
+path = "src/lib.rs"
+
 [[bin]]
 name = "systemd-journal-remote"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
-libsystemd = { path = "../libsystemd" }
-tiny_http = { version = "0.12", features = ["ssl-rustls"] }
+indexmap = "2"
+libc = "0.2"
+nix = { version = "0.31", features = ["fs", "net", "poll", "process", "signal", "socket", "uio", "user"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sd-basic = { path = "../sd-basic" }
+sd-event = { path = "../sd-event" }
+sd-journal = { path = "../sd-journal" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

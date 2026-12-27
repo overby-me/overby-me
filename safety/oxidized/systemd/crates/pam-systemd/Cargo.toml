@@ -3,7 +3,7 @@ name = "pam-systemd"
 version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
-description = "PAM module for systemd-logind session management (pam_systemd equivalent)"
+description = "PAM module that registers sessions with systemd-logind"
 
 [lib]
 crate-type = ["cdylib"]
@@ -11,7 +11,9 @@ name = "pam_systemd"
 
 [dependencies]
 libc = "0.2"
-log = "0.4"
-
-[dev-dependencies]
-tempfile = "3"
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-userdb = { path = "../sd-userdb" }
+sd-varlink = { path = "../sd-varlink" }

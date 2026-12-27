@@ -1,0 +1,32 @@
+[package]
+name = "systemd-nsresourced"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[lib]
+name = "nsresourced"
+path = "src/lib.rs"
+
+[[bin]]
+name = "systemd-nsresourced"
+path = "src/main.rs"
+
+[[bin]]
+name = "systemd-nsresourcework"
+path = "src/nsresourcework.rs"
+
+[dependencies]
+indexmap = "2"
+libc = "0.2"
+nix = { version = "0.31", features = ["event", "fs", "mount", "sched", "signal", "socket", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-bpf = { path = "../sd-bpf" }
+sd-bus = { path = "../sd-bus" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-dissect = { path = "../sd-dissect" }
+sd-event = { path = "../sd-event" }
+sd-netlink = { path = "../sd-netlink" }
+sd-shared = { path = "../sd-shared" }
+sd-userdb = { path = "../sd-userdb" }
+sd-varlink = { path = "../sd-varlink" }

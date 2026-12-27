@@ -1,0 +1,21 @@
+[package]
+name = "sd-machine-shared"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[dependencies]
+bitflags = "2"
+indexmap = "2"
+libc = "0.2"
+nix = { version = "0.31", features = ["dir", "event", "fs", "ioctl", "mount", "net", "process", "sched", "signal", "socket", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-dissect = { path = "../sd-dissect" }
+sd-event = { path = "../sd-event" }
+sd-netlink = { path = "../sd-netlink" }
+sd-shared = { path = "../sd-shared" }
+sd-userdb = { path = "../sd-userdb" }
+sd-varlink = { path = "../sd-varlink" }
+serde_json = { version = "1.0", features = ["preserve_order"] }

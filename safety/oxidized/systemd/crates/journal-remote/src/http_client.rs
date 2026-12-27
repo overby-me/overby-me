@@ -1,0 +1,1040 @@
+//! What systemd-journal-upload uses of libcurl: one POST at a time, with a body that is made up on the way. Like
+//! `curl_easy_perform()` it waits until the server has answered. The messages are curl's.
+
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::io;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::Arc;
+
+use rustls::ClientConnection;
+use rustls::pki_types::ServerName;
+use sd_basic::hexdecoct::base64mem;
+use sd_basic::socket_address::Sockaddr;
+use sd_basic::time::{USEC_INFINITY, USEC_PER_MSEC, USEC_PER_SEC, Usec, now, usec_add};
+use sd_basic::{Errno, log_debug};
+
+use crate::http_proxy::detect_proxy;
+use crate::http_transport::{Progress, Transport, TransportError};
+use crate::tls::{KeyPairError, ServerCertificateError, client_config};
+use crate::x509::TrustStore;
+
+const CONNECT_TIMEOUT_USEC: Usec = 300 * USEC_PER_SEC;
+/// How long to wait for the server to agree to a body before it is sent anyway.
+const EXPECT_100_TIMEOUT_USEC: Usec = USEC_PER_SEC;
+/// Smaller bodies of a known length are sent right away.
+const EXPECT_100_THRESHOLD: usize = 1024 * 1024;
+/// How much the body may write at once, `CURL_CHUNKED_MAXLEN` without the overhead.
+const CHUNK_SIZE: usize = 64 * 1024 - 12;
+const RESPONSE_HEAD_MAX: usize = 300 * 1024;
+/// More of an answer than this nobody wants to see.
+const ANSWER_MAX: usize = 16 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Url {
+    pub tls: bool,
+    /// Without brackets
+    pub host: String,
+    pub port: u16,
+    pub target: String,
+    pub credentials: Option<String>,
+}
+
+impl Url {
+    /// Of an `http://` or `https://` URL.
+    pub fn parse(url: &str) -> Result<Self, String> {
+        let error = |what: &str| Err(format!("URL rejected: {what}"));
+        let (tls, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+            (Some(rest), _) => (true, rest),
+            (_, Some(rest)) => (false, rest),
+            _ => return error("Unsupported URL scheme"),
+        };
+        if url.bytes().any(|c| c < 0x20 || c == 0x7f) {
+            return error("Malformed input to a URL function");
+        }
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, target) = rest.split_at(end);
+        let target = target.split('#').next().unwrap_or_default();
+        let target = if target.starts_with('/') {
+            target.to_owned()
+        } else {
+            format!("/{target}")
+        };
+
+        let (credentials, authority) = match authority.rsplit_once('@') {
+            Some((c, a)) => (Some(percent_decode(c)), a),
+            None => (None, authority),
+        };
+        let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+            let Some((host, port)) = rest.split_once(']') else {
+                return error("Bad IPv6 address");
+            };
+            if host
+                .split('%')
+                .next()
+                .is_none_or(|a| a.parse::<std::net::Ipv6Addr>().is_err())
+            {
+                return error("Bad IPv6 address");
+            }
+            (
+                host,
+                port.strip_prefix(':')
+                    .or(if port.is_empty() { Some("") } else { None }),
+            )
+        } else {
+            match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, Some("")),
+            }
+        };
+        let port = match port {
+            Some("") => Some(if tls { 443 } else { 80 }),
+            Some(p) if p.bytes().all(|c| c.is_ascii_digit()) => p.parse().ok(),
+            _ => None,
+        };
+        let Some(port) = port else {
+            return error("Port number was not a decimal number between 0 and 65535");
+        };
+        if host.is_empty() {
+            return error("No host present");
+        }
+        if host.contains([
+            ' ', '\\', '<', '>', '"', '`', '{', '}', '|', '^', '*', '!', '$', '&', '\'', '(', ')',
+            ',', ';', '=', '+',
+        ]) {
+            return error("Bad hostname");
+        }
+        Ok(Self {
+            tls,
+            host: host.into(),
+            port,
+            target: target.replace(' ', "%20"),
+            credentials,
+        })
+    }
+
+    /// The value of the Host: header.
+    fn host_header(&self) -> String {
+        let host = self.host.split('%').next().unwrap_or_default();
+        let host = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.to_owned()
+        };
+        if self.port == if self.tls { 443 } else { 80 } {
+            host
+        } else {
+            format!("{host}:{}", self.port)
+        }
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let mut out = Vec::new();
+    let mut rest = s.as_bytes();
+    while let [c, tail @ ..] = rest {
+        let hex = tail
+            .get(..2)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(v) if *c == b'%' => {
+                out.push(v);
+                rest = &tail[2..];
+            }
+            _ => {
+                out.push(*c);
+                rest = tail;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Files in PEM format, read when a connection is made.
+#[derive(Clone, Debug, Default)]
+pub struct TlsFiles {
+    /// Key and certificate
+    pub client: Option<(String, String)>,
+    /// Whose certificates to accept, `None` for everybody's.
+    pub trust: Option<String>,
+}
+
+pub struct ClientOptions {
+    pub user_agent: String,
+    pub tls: TlsFiles,
+    /// For the whole request
+    pub timeout: Usec,
+}
+
+/// What the body has to say when it is asked for more.
+pub enum Upload {
+    Data(Vec<u8>),
+    /// The same, in several chunks.
+    Chunks(Vec<Vec<u8>>),
+    End,
+    /// `CURL_READFUNC_ABORT`
+    Abort,
+}
+
+#[derive(Debug, Default)]
+pub struct Response {
+    pub status: u16,
+    headers: Vec<(String, String)>,
+    /// The beginning of what the server had to say.
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    /// The first one of the name.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn has_token(&self, name: &str, token: &str) -> bool {
+        let mut headers = self
+            .headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case(name));
+        headers.any(|(_, v)| v.split(',').any(|t| t.trim().eq_ignore_ascii_case(token)))
+    }
+}
+
+/// A server that we may still be connected to.
+pub struct Client {
+    options: ClientOptions,
+    connection: Option<(Url, Transport)>,
+}
+
+enum Failure {
+    Error(String),
+    /// The server had closed the connection before we used it again.
+    Stale,
+    /// It does not know `Expect:`.
+    ExpectationFailed,
+}
+
+impl From<String> for Failure {
+    fn from(s: String) -> Self {
+        Self::Error(s)
+    }
+}
+
+/// The body of a request.
+enum Body<'a> {
+    /// In chunks
+    Upload(&'a mut dyn FnMut(usize) -> Upload),
+    /// All of it, whose length the header tells, and what takes the answer
+    Data(&'a [u8], WriteFunction<'a>),
+}
+
+/// Gets the answer piece by piece, and returns whether it can take more. `CURLOPT_WRITEFUNCTION`
+pub type WriteFunction<'a> = &'a mut dyn FnMut(&[u8]) -> bool;
+
+/// How the answer ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Length {
+    Known(u64),
+    Chunked,
+    UntilClose,
+}
+
+fn since_ms(start: Usec) -> Usec {
+    now(libc::CLOCK_MONOTONIC).saturating_sub(start) / USEC_PER_MSEC
+}
+
+/// Whether there is anything to do before the deadline.
+fn poll(t: &Transport, events: i16, deadline: Usec) -> bool {
+    let mut fd = libc::pollfd {
+        fd: t.raw_fd(),
+        events,
+        revents: 0,
+    };
+    let left = deadline.saturating_sub(now(libc::CLOCK_MONOTONIC));
+    let timeout = if deadline == USEC_INFINITY {
+        -1
+    } else {
+        left.div_ceil(USEC_PER_MSEC).min(i32::MAX as u64) as i32
+    };
+    // SAFETY: one valid structure.
+    unsafe { libc::poll(&raw mut fd, 1, timeout) != 0 }
+}
+
+impl Client {
+    pub fn new(options: ClientOptions) -> Self {
+        Self {
+            options,
+            connection: None,
+        }
+    }
+
+    /// Sends a request with a body in chunks. `headers` are whole lines.
+    pub fn post(
+        &mut self,
+        url: &str,
+        headers: &[String],
+        body: &mut dyn FnMut(usize) -> Upload,
+    ) -> Result<Response, String> {
+        self.perform(url, headers, &mut Body::Upload(body))
+    }
+
+    /// Sends a request with a body whose length is known, as `CURLOPT_POSTFIELDS` does. The body of the answer goes to
+    /// `write` and is not in the response.
+    pub fn post_data(
+        &mut self,
+        url: &str,
+        headers: &[String],
+        data: &[u8],
+        write: WriteFunction<'_>,
+    ) -> Result<Response, String> {
+        let mut headers = headers.to_vec();
+        headers.push(format!("Content-Length: {}", data.len()));
+        self.perform(url, &headers, &mut Body::Data(data, write))
+    }
+
+    fn perform(
+        &mut self,
+        url: &str,
+        headers: &[String],
+        body: &mut Body<'_>,
+    ) -> Result<Response, String> {
+        let start = now(libc::CLOCK_MONOTONIC);
+        let deadline = if self.options.timeout == USEC_INFINITY {
+            USEC_INFINITY
+        } else {
+            usec_add(start, self.options.timeout)
+        };
+        let url = Url::parse(url)?;
+        let mut expect = match body {
+            Body::Upload(_) => true,
+            Body::Data(d, _) => d.len() > EXPECT_100_THRESHOLD,
+        };
+        loop {
+            let reused = self.connection.take().filter(|(u, t)| {
+                // Closed in the meantime, or it said something we did not ask for.
+                u.host == url.host
+                    && u.port == url.port
+                    && u.tls == url.tls
+                    && !poll(t, libc::POLLIN, 0)
+            });
+            let (mut transport, is_reused) = match reused {
+                Some((_, t)) => (t, true),
+                None => (self.connect(&url, start, deadline)?, false),
+            };
+            let request = self.request(&url, headers, expect)?;
+            match exchange(
+                &mut transport,
+                &request,
+                expect,
+                is_reused,
+                body,
+                start,
+                deadline,
+            ) {
+                Ok((response, keep)) => {
+                    if keep {
+                        self.connection = Some((url, transport));
+                    } else {
+                        transport.shutdown();
+                    }
+                    return Ok(response);
+                }
+                Err(Failure::Error(e)) => return Err(e),
+                Err(Failure::Stale) => log_debug!("Connection died, retrying a fresh connect"),
+                Err(Failure::ExpectationFailed) => expect = false,
+            }
+        }
+    }
+
+    fn request(&self, url: &Url, headers: &[String], expect: bool) -> Result<String, String> {
+        // Through a tunnel the server does not have to know about the proxy.
+        let proxy = if url.tls { None } else { detect_proxy(url)? };
+        let origin = if proxy.is_some() {
+            format!("http://{}", url.host_header())
+        } else {
+            String::new()
+        };
+        let mut r = format!(
+            "POST {origin}{} HTTP/1.1\r\nHost: {}\r\n",
+            url.target,
+            url.host_header()
+        );
+        if let Some(p) = &proxy {
+            r.push_str(&authorization("Proxy-Authorization", p));
+        }
+        r.push_str(&authorization("Authorization", url));
+        let _ = write!(r, "User-Agent: {}\r\n", self.options.user_agent);
+        if proxy.is_some() {
+            r.push_str("Proxy-Connection: Keep-Alive\r\n");
+        }
+        for h in headers {
+            let _ = write!(r, "{h}\r\n");
+        }
+        r.push_str(if expect {
+            "Expect: 100-continue\r\n\r\n"
+        } else {
+            "\r\n"
+        });
+        Ok(r)
+    }
+
+    fn connect(&self, url: &Url, start: Usec, deadline: Usec) -> Result<Transport, String> {
+        let proxy = detect_proxy(url)?;
+        let first = proxy.as_ref().unwrap_or(url);
+        // This may take longer than the timeout, there is no way to interrupt it.
+        let addresses: Vec<SocketAddr> = match (first.host.as_str(), first.port).to_socket_addrs() {
+            Ok(a) => a.collect(),
+            Err(_) => {
+                let what = if proxy.is_some() { "proxy" } else { "host" };
+                return Err(format!("Could not resolve {what}: {}", first.host));
+            }
+        };
+        let connect_deadline = deadline.min(usec_add(start, CONNECT_TIMEOUT_USEC));
+        let mut socket = Err(Errno::ENOENT);
+        for (i, address) in addresses.iter().enumerate() {
+            let t = now(libc::CLOCK_MONOTONIC);
+            let share = connect_deadline.saturating_sub(t) / (addresses.len() - i) as u64;
+            socket = connect_address(address, t + share);
+            match &socket {
+                Ok(_) => {
+                    log_debug!("Established connection to {} ({address})", first.host);
+                    break;
+                }
+                Err(e) => log_debug!("connect to {address} failed: {}", e.desc()),
+            }
+        }
+        let socket = socket.ok().ok_or({
+            if now(libc::CLOCK_MONOTONIC) >= connect_deadline {
+                format!(
+                    "Connection timed out after {} milliseconds",
+                    since_ms(start)
+                )
+            } else {
+                let over = proxy
+                    .as_ref()
+                    .map(|p| format!("over proxy {} ", p.host))
+                    .unwrap_or_default();
+                format!(
+                    "Failed to connect to {}:{} {over}after {} ms: Could not connect to server",
+                    url.host,
+                    url.port,
+                    since_ms(start)
+                )
+            }
+        })?;
+        if !url.tls {
+            return Ok(Transport::new(socket));
+        }
+        let socket = match &proxy {
+            Some(p) => self.tunnel(socket, p, url, start, connect_deadline)?,
+            None => socket,
+        };
+
+        let mut transport = Transport::client(socket, self.tls_connection(url)?);
+        loop {
+            match transport.handshake() {
+                Ok(Progress::Done) => return Ok(transport),
+                Ok(Progress::Blocked) => {
+                    if !poll(
+                        &transport,
+                        transport.events(libc::EPOLLIN as u32) as i16,
+                        connect_deadline,
+                    ) {
+                        return Err(format!(
+                            "SSL connection timed out after {} milliseconds",
+                            since_ms(start)
+                        ));
+                    }
+                }
+                Ok(Progress::End) => return Err(tls_syscall_error(url)),
+                Err(e) => return Err(tls_error(&e, url)),
+            }
+        }
+    }
+
+    /// Has the proxy connect us to the server.
+    fn tunnel(
+        &self,
+        socket: OwnedFd,
+        proxy: &Url,
+        url: &Url,
+        start: Usec,
+        deadline: Usec,
+    ) -> Result<OwnedFd, String> {
+        let host = if url.host.contains(':') {
+            format!("[{}]", url.host)
+        } else {
+            url.host.clone()
+        };
+        let origin = format!("{host}:{}", url.port);
+        let request = format!(
+            "CONNECT {origin} HTTP/1.1\r\nHost: {origin}\r\n{}User-Agent: {}\r\nProxy-Connection: Keep-Alive\r\n\r\n",
+            authorization("Proxy-Authorization", proxy),
+            self.options.user_agent
+        );
+        let mut t = Transport::new(socket);
+        let (mut output, mut input) = (request.into_bytes(), Vec::new());
+        loop {
+            let failed = |e: TransportError| format!("Recv failure: {e}");
+            let events = match t.write(&mut output).map_err(failed)? {
+                Progress::Blocked => libc::POLLIN | libc::POLLOUT,
+                _ => libc::POLLIN,
+            };
+            match t.read(&mut input).map_err(failed)? {
+                Progress::End => return Err("Proxy CONNECT aborted".into()),
+                Progress::Done => {}
+                Progress::Blocked => {
+                    if !poll(&t, events, deadline) {
+                        return Err(format!(
+                            "Proxy CONNECT aborted due to timeout after {} ms",
+                            since_ms(start)
+                        ));
+                    }
+                }
+            }
+            match parse_head(&mut input)? {
+                None => {}
+                Some(r) if r.status < 200 => {}
+                Some(r) if r.status < 300 => return Ok(t.into_socket()),
+                Some(r) => return Err(format!("CONNECT tunnel failed, response {}", r.status)),
+            }
+        }
+    }
+
+    fn tls_connection(&self, url: &Url) -> Result<ClientConnection, String> {
+        let trust = match &self.options.tls.trust {
+            None => None,
+            Some(file) => {
+                let store = std::fs::read(file)
+                    .ok()
+                    .and_then(|pem| TrustStore::from_pem(&pem));
+                Some(store.ok_or_else(|| format!("error adding trust anchors from file: {file}"))?)
+            }
+        };
+        let (key, certificate) = self.options.tls.client.clone().unwrap_or_default();
+        let bad_certificate = |e: &str| {
+            format!(
+                "could not load PEM client certificate from {certificate}, OpenSSL error {e}, (no key found, wrong \
+                 passphrase, or wrong file format?)"
+            )
+        };
+        let bad_key = || format!("unable to set private key file: '{key}' type PEM");
+        let files = match &self.options.tls.client {
+            None => None,
+            Some((key, certificate)) => {
+                let certificate = std::fs::read(certificate).map_err(|e| {
+                    let code = 0x8000_0000 | e.raw_os_error().unwrap_or(0) as u32;
+                    bad_certificate(&format!(
+                        "error:{code:08X}:system library::{}",
+                        io_error(&e)
+                    ))
+                })?;
+                Some((std::fs::read(key).ok().ok_or(bad_key())?, certificate))
+            }
+        };
+        let config = client_config(
+            &url.host,
+            files.as_ref().map(|(k, c)| (&k[..], &c[..])),
+            trust,
+        );
+        let config = config.map_err(|e| match e {
+            KeyPairError::BadCertificate => {
+                bad_certificate("error:0480006C:PEM routines::no start line")
+            }
+            KeyPairError::BadKey => bad_key(),
+            KeyPairError::Mismatch => e.to_string(),
+        })?;
+        // What is not a valid name is not sent. The certificate is compared with the real one.
+        let (config, name) = match ServerName::try_from(url.host.clone()) {
+            Ok(name) => (config, name),
+            Err(_) => {
+                let mut config = (*config).clone();
+                config.enable_sni = false;
+                let any = std::net::IpAddr::from([0, 0, 0, 0]);
+                (Arc::new(config), ServerName::IpAddress(any.into()))
+            }
+        };
+        ClientConnection::new(config, name).map_err(|e| format!("TLS connect error: {e}"))
+    }
+}
+
+/// The header for the credentials that the URL has, if any.
+fn authorization(name: &str, url: &Url) -> String {
+    match &url.credentials {
+        Some(c) if c.contains(':') => format!("{name}: Basic {}\r\n", base64mem(c)),
+        Some(c) => format!("{name}: Basic {}\r\n", base64mem(format!("{c}:"))),
+        None => String::new(),
+    }
+}
+
+fn connect_address(address: &SocketAddr, deadline: Usec) -> Result<OwnedFd, Errno> {
+    let (family, address) = match address {
+        SocketAddr::V4(a) => (libc::AF_INET, Sockaddr::Inet(*a)),
+        SocketAddr::V6(a) => (libc::AF_INET6, Sockaddr::Inet6(*a)),
+    };
+    let raw = address.to_raw();
+    let type_ = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+    // SAFETY: only takes numbers.
+    let fd = Errno::result(unsafe { libc::socket(family, type_, 0) })?;
+    // SAFETY: the new descriptor is owned by nobody else.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: the address goes with its size.
+    let r = unsafe { libc::connect(socket.as_raw_fd(), raw.as_ptr(), raw.len()) };
+    let r = Errno::result(r);
+    let _ = nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::TcpNoDelay, &true);
+    let _ = nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::KeepAlive, &true);
+    match r {
+        Ok(_) => return Ok(socket),
+        Err(Errno::EINPROGRESS) => {}
+        Err(e) => return Err(e),
+    }
+    let transport = Transport::new(socket);
+    if !poll(&transport, libc::POLLOUT, deadline) {
+        return Err(Errno::ETIMEDOUT);
+    }
+    match nix::sys::socket::getsockopt(&transport.fd(), nix::sys::socket::sockopt::SocketError)? {
+        0 => Ok(transport.into_socket()),
+        e => Err(Errno::from_raw(e)),
+    }
+}
+
+fn tls_syscall_error(url: &Url) -> String {
+    format!(
+        "OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to {}:{} ",
+        url.host, url.port
+    )
+}
+
+fn tls_error(e: &TransportError, url: &Url) -> String {
+    match e {
+        TransportError::Io(e) => {
+            format!(
+                "OpenSSL SSL_connect: {} in connection to {}:{} ",
+                io_error(e),
+                url.host,
+                url.port
+            )
+        }
+        TransportError::Tls(rustls::Error::Other(e)) => {
+            match e.0.downcast_ref::<ServerCertificateError>() {
+                Some(e) => e.to_string(),
+                None => format!("TLS connect error: {}", e.0),
+            }
+        }
+        TransportError::Tls(e) => format!("TLS connect error: {e}"),
+    }
+}
+
+fn io_error(e: &io::Error) -> String {
+    sd_basic::errno::strerror(sd_basic::errno::errno_of(e))
+}
+
+/// Takes one head of an answer off the input, `None` if it is not complete.
+fn parse_head(input: &mut Vec<u8>) -> Result<Option<Response>, String> {
+    let prefix = &input[..input.len().min(5)];
+    if !b"HTTP/".starts_with(prefix) {
+        return Err("Received HTTP/0.9 when not allowed".into());
+    }
+    let mut end = 0;
+    let end = loop {
+        let Some(lf) = input[end..].iter().position(|c| *c == b'\n') else {
+            if input.len() > RESPONSE_HEAD_MAX {
+                return Err(format!(
+                    "Too large response headers: {} > {RESPONSE_HEAD_MAX}",
+                    input.len()
+                ));
+            }
+            return Ok(None);
+        };
+        let line = &input[end..end + lf];
+        end += lf + 1;
+        if matches!(line, b"" | b"\r") {
+            break end;
+        }
+    };
+    let head: Vec<u8> = input.drain(..end).collect();
+    let head = String::from_utf8_lossy(&head);
+    let mut lines = head.lines();
+    let status = lines.next().unwrap_or_default().split_whitespace().nth(1);
+    let Some(status) = status.filter(|s| s.len() == 3).and_then(|s| s.parse().ok()) else {
+        return Err("Unsupported HTTP/1 subversion in response".into());
+    };
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
+        .collect();
+    Ok(Some(Response {
+        status,
+        headers,
+        body: Vec::new(),
+    }))
+}
+
+/// The body of the answer.
+struct Answer {
+    length: Length,
+    received: u64,
+    /// Left of the current chunk
+    chunk: u64,
+    after_chunk: bool,
+    trailer: bool,
+    complete: bool,
+}
+
+impl Answer {
+    fn new(r: &Response) -> Result<Self, String> {
+        let length = if matches!(r.status, 204 | 304) {
+            Length::Known(0)
+        } else if r.has_token("Transfer-Encoding", "chunked") {
+            Length::Chunked
+        } else if let Some(n) = r.header("Content-Length") {
+            Length::Known(n.parse().ok().ok_or("Invalid Content-Length: value")?)
+        } else {
+            Length::UntilClose
+        };
+        Ok(Self {
+            length,
+            received: 0,
+            chunk: 0,
+            after_chunk: false,
+            trailer: false,
+            complete: false,
+        })
+    }
+
+    fn keep(
+        &mut self,
+        r: &mut Response,
+        write: &mut Option<WriteFunction<'_>>,
+        data: &[u8],
+    ) -> Result<(), String> {
+        self.received += data.len() as u64;
+        match write {
+            Some(_) if data.is_empty() => {}
+            Some(write) => {
+                if !write(data) {
+                    let n = data.len();
+                    return Err(format!(
+                        "Failure writing output to destination, passed {n} returned 0"
+                    ));
+                }
+            }
+            None => {
+                let room = ANSWER_MAX.saturating_sub(r.body.len());
+                r.body.extend_from_slice(&data[..data.len().min(room)]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Consumes the input, returns whether that was the end.
+    fn parse(
+        &mut self,
+        r: &mut Response,
+        write: &mut Option<WriteFunction<'_>>,
+        input: &mut Vec<u8>,
+    ) -> Result<bool, String> {
+        if !self.complete {
+            self.complete = self.parse_more(r, write, input)?;
+        }
+        Ok(self.complete)
+    }
+
+    fn parse_more(
+        &mut self,
+        r: &mut Response,
+        write: &mut Option<WriteFunction<'_>>,
+        input: &mut Vec<u8>,
+    ) -> Result<bool, String> {
+        match self.length {
+            Length::UntilClose => {
+                let data = std::mem::take(input);
+                self.keep(r, write, &data)?;
+                Ok(false)
+            }
+            Length::Known(n) => {
+                let left = usize::try_from(n - self.received).unwrap_or(usize::MAX);
+                let data: Vec<u8> = input.drain(..left.min(input.len())).collect();
+                self.keep(r, write, &data)?;
+                Ok(self.received == n)
+            }
+            Length::Chunked => loop {
+                if self.chunk > 0 {
+                    if input.is_empty() {
+                        return Ok(false);
+                    }
+                    let left = usize::try_from(self.chunk).unwrap_or(usize::MAX);
+                    let data: Vec<u8> = input.drain(..left.min(input.len())).collect();
+                    self.chunk -= data.len() as u64;
+                    self.after_chunk = true;
+                    self.keep(r, write, &data)?;
+                    continue;
+                }
+                let Some(lf) = input.iter().position(|c| *c == b'\n') else {
+                    return Ok(false);
+                };
+                let line: Vec<u8> = input.drain(..=lf).collect();
+                let line = line.trim_ascii();
+                if self.after_chunk {
+                    self.after_chunk = false;
+                } else if self.trailer {
+                    if line.is_empty() {
+                        return Ok(true);
+                    }
+                } else {
+                    let digits = line
+                        .split(|c| *c == b';')
+                        .next()
+                        .unwrap_or_default()
+                        .trim_ascii();
+                    let size = std::str::from_utf8(digits)
+                        .ok()
+                        .and_then(|d| u64::from_str_radix(d, 16).ok());
+                    self.chunk =
+                        size.ok_or("Illegal or missing hexadecimal sequence in chunked-encoding")?;
+                    self.trailer = self.chunk == 0;
+                }
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sending {
+    /// Until then the server may say whether it wants the body.
+    Waiting(Usec),
+    Body,
+    Done,
+}
+
+/// One request and its answer, and whether the connection can be used again.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one loop, whose arms share their state"
+)]
+fn exchange(
+    t: &mut Transport,
+    request: &str,
+    expect: bool,
+    reused: bool,
+    body: &mut Body<'_>,
+    start: Usec,
+    deadline: Usec,
+) -> Result<(Response, bool), Failure> {
+    let mut output = request.as_bytes().to_vec();
+    // One is sent after the other, so that a chunk that fits into a TLS record gets one of its own.
+    let mut chunks = VecDeque::new();
+    let mut input = Vec::new();
+    let mut sending = if expect {
+        Sending::Waiting(usec_add(
+            now(libc::CLOCK_MONOTONIC),
+            EXPECT_100_TIMEOUT_USEC,
+        ))
+    } else {
+        Sending::Body
+    };
+    let mut response: Option<(Response, Answer)> = None;
+    let mut anything = false;
+    let mut body_used = false;
+    let mut send_error = None;
+    // The request will not be complete.
+    let mut broken = false;
+
+    loop {
+        if let Sending::Waiting(until) = sending
+            && now(libc::CLOCK_MONOTONIC) >= until
+        {
+            log_debug!("Done waiting for 100-continue");
+            sending = Sending::Body;
+        }
+        if sending == Sending::Body
+            && let Body::Data(data, _) = body
+        {
+            // Can be sent again on another connection, hence `body_used` stays as it is.
+            output.extend_from_slice(data);
+            sending = Sending::Done;
+        }
+        if sending == Sending::Body
+            && output.is_empty()
+            && t.flushed()
+            && let Body::Upload(body) = body
+        {
+            body_used = true;
+            if chunks.is_empty() {
+                match body(CHUNK_SIZE) {
+                    Upload::Data(d) => chunks.push_back(d),
+                    Upload::Chunks(c) => chunks.extend(c),
+                    Upload::End => {}
+                    Upload::Abort => {
+                        return Err(Failure::Error("operation aborted by callback".into()));
+                    }
+                }
+            }
+            match chunks.pop_front() {
+                Some(d) => {
+                    output.extend_from_slice(format!("{:x}\r\n", d.len()).as_bytes());
+                    output.extend_from_slice(&d);
+                    output.extend_from_slice(b"\r\n");
+                }
+                None => {
+                    output.extend_from_slice(b"0\r\n\r\n");
+                    sending = Sending::Done;
+                }
+            }
+        }
+
+        if !output.is_empty() || !t.flushed() {
+            match t.write(&mut output) {
+                Ok(_) => {}
+                // The answer may tell why.
+                Err(e) if send_error.is_none() => {
+                    output.clear();
+                    sending = Sending::Done;
+                    send_error = Some(match &e {
+                        TransportError::Io(e) => format!("Send failure: {}", io_error(e)),
+                        TransportError::Tls(e) => format!("TLS connect error: {e}"),
+                    });
+                }
+                Err(_) => {}
+            }
+        }
+
+        // The answer can be complete before the request is.
+        if response.as_ref().is_some_and(|(_, a)| a.complete)
+            && sending == Sending::Done
+            && output.is_empty()
+            && t.flushed()
+        {
+            let r = response.map(|(r, _)| r).unwrap_or_default();
+            let keep =
+                send_error.is_none() && input.is_empty() && !r.has_token("Connection", "close");
+            return Ok((r, keep));
+        }
+
+        let end = match t.read(&mut input) {
+            Ok(Progress::Done) => false,
+            Ok(Progress::End) => true,
+            Ok(Progress::Blocked) => {
+                let idle = sending != Sending::Body || !output.is_empty() || !t.flushed();
+                if idle {
+                    if send_error.is_some() && !anything && reused && !body_used {
+                        return Err(Failure::Stale);
+                    }
+                    let wanted = if output.is_empty() {
+                        libc::EPOLLIN
+                    } else {
+                        libc::EPOLLIN | libc::EPOLLOUT
+                    };
+                    let until = if let Sending::Waiting(u) = sending {
+                        u.min(deadline)
+                    } else {
+                        deadline
+                    };
+                    poll(t, t.events(wanted as u32) as i16, until);
+                }
+                if now(libc::CLOCK_MONOTONIC) >= deadline {
+                    return Err(Failure::Error(timed_out(start, response.as_ref())));
+                }
+                continue;
+            }
+            Err(e) => {
+                if !anything && reused && !body_used {
+                    return Err(Failure::Stale);
+                }
+                return Err(Failure::Error(send_error.unwrap_or_else(|| match &e {
+                    TransportError::Io(e) => format!("Recv failure: {}", io_error(e)),
+                    // For example the alert of a server that does not like our certificate.
+                    TransportError::Tls(e) => format!("OpenSSL SSL_read: {e}"),
+                })));
+            }
+        };
+        anything |= !input.is_empty();
+
+        if response.is_none() {
+            while !input.is_empty() {
+                match parse_head(&mut input)? {
+                    None => break,
+                    Some(r) if r.status == 101 => {
+                        return Err(Failure::Error(
+                            "unexpected 101 response while not upgrading".into(),
+                        ));
+                    }
+                    Some(r) if r.status < 200 => {
+                        if r.status == 100 && matches!(sending, Sending::Waiting(_)) {
+                            sending = Sending::Body;
+                        }
+                    }
+                    Some(r) => {
+                        if r.status == 417 && matches!(sending, Sending::Waiting(_)) {
+                            return Err(Failure::ExpectationFailed);
+                        }
+                        let answer = Answer::new(&r)?;
+                        if r.status >= 300 && sending != Sending::Done {
+                            log_debug!("HTTP error before end of send, stop sending");
+                        } else if matches!(sending, Sending::Waiting(_)) {
+                            sending = Sending::Body;
+                        }
+                        response = Some((r, answer));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((r, answer)) = &mut response {
+            let mut write: Option<WriteFunction<'_>> = match body {
+                Body::Data(_, write) => Some(write),
+                Body::Upload(_) => None,
+            };
+            answer.complete |= answer.parse(r, &mut write, &mut input)?
+                || end && answer.length == Length::UntilClose;
+            if r.status >= 300 && (sending != Sending::Done || !output.is_empty()) {
+                // Whatever is left of the request, nobody wants it.
+                output.clear();
+                sending = Sending::Done;
+                broken = true;
+            }
+            if answer.complete && (end || broken) {
+                return Ok((response.map(|(r, _)| r).unwrap_or_default(), false));
+            }
+        }
+        if end {
+            return Err(match &response {
+                None if !anything && reused && !body_used => Failure::Stale,
+                None => {
+                    Failure::Error(send_error.unwrap_or_else(|| "Empty reply from server".into()))
+                }
+                Some((_, a)) => Failure::Error(match a.length {
+                    Length::Known(n) => {
+                        format!("end of response with {} bytes missing", n - a.received)
+                    }
+                    _ => "transfer closed with outstanding read data remaining".into(),
+                }),
+            });
+        }
+    }
+}
+
+fn timed_out(start: Usec, response: Option<&(Response, Answer)>) -> String {
+    let elapsed = since_ms(start);
+    match response.map(|(_, a)| (a.length, a.received)) {
+        Some((Length::Known(n), received)) => {
+            format!(
+                "Operation timed out after {elapsed} milliseconds with {received} out of {n} bytes received"
+            )
+        }
+        r => {
+            let received = r.map_or(0, |(_, n)| n);
+            format!(
+                "Operation timed out after {elapsed} milliseconds with {received} bytes received"
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/http_client.rs"]
+mod tests;

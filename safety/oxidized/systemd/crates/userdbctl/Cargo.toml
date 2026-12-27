@@ -1,0 +1,17 @@
+[package]
+name = "userdbctl"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[[bin]]
+name = "userdbctl"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["dir", "fs", "socket", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-shared = { path = "../sd-shared" }
+sd-userdb = { path = "../sd-userdb" }
+sd-varlink = { path = "../sd-varlink" }

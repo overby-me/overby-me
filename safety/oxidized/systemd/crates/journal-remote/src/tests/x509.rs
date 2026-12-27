@@ -1,0 +1,259 @@
+//! Certificates made with OpenSSL, which are valid for a hundred years unless the name says otherwise. The
+//! verdicts are those of `openssl verify`, the names those of `gnutls_x509_crt_get_dn()`.
+
+use rustls::crypto::ring;
+
+use super::*;
+
+macro_rules! pem {
+    ($name:literal) => {
+        include_bytes!(concat!("pki/", $name, ".crt"))
+    };
+}
+
+/// In the year 2030
+const NOW: i64 = 1_900_000_000;
+
+fn certificates(pem: &[u8]) -> Vec<Certificate> {
+    TrustStore::from_pem(pem).unwrap().0
+}
+
+#[allow(deprecated)]
+fn verify(trust: &[u8], chain: &[&[u8]], purpose: Option<&[u8]>) -> Result<(), VerifyError> {
+    let chain: Vec<_> = chain.iter().flat_map(|c| certificates(c)).collect();
+    let algorithms = ring::default_provider().signature_verification_algorithms;
+    TrustStore::from_pem(trust)
+        .unwrap()
+        .verify(&chain, purpose, NOW, &algorithms)
+}
+
+#[test]
+fn chains() {
+    use VerifyError as E;
+    let ca = pem!("ca");
+    let good = |chain: &[&[u8]]| assert_eq!(verify(ca, chain, None), Ok(()));
+    good(&[pem!("client")]);
+    good(&[pem!("client-ec")]);
+    good(&[pem!("client-ed25519")]);
+    good(&[pem!("below"), pem!("intermediate")]);
+    // The order does not matter, except for the first one, and neither does what does not belong there.
+    good(&[
+        pem!("below"),
+        pem!("other-ca"),
+        pem!("client-other"),
+        pem!("intermediate"),
+        ca,
+    ]);
+    good(&[pem!("names-good"), pem!("names")]);
+    good(&[pem!("not-a-ca")]);
+
+    let bad = |chain: &[&[u8]], e| assert_eq!(verify(ca, chain, None), Err(e));
+    bad(&[], E::Malformed);
+    bad(&[pem!("below")], E::UnknownIssuer);
+    // Its issuer has the name of ours, but another key.
+    bad(&[pem!("client-other")], E::UnknownIssuer);
+    bad(
+        &[pem!("client-other"), pem!("other-ca")],
+        E::SelfSignedInChain,
+    );
+    bad(&[pem!("self")], E::SelfSigned);
+    bad(&[pem!("client-expired")], E::Expired);
+    bad(&[pem!("client-future")], E::NotYetValid);
+    bad(&[pem!("client-critical")], E::UnknownCriticalExtension);
+    bad(
+        &[pem!("below2"), pem!("intermediate2"), pem!("intermediate")],
+        E::PathLength,
+    );
+    bad(&[pem!("below-not-a-ca"), pem!("not-a-ca")], E::NotACa);
+    bad(&[pem!("names-bad"), pem!("names")], E::NameConstraints);
+    bad(&[pem!("names-bad-ip"), pem!("names")], E::NameConstraints);
+}
+
+#[test]
+fn trust_in_something_else_than_a_ca() {
+    // Whoever is trusted by name does not need an issuer.
+    assert_eq!(verify(pem!("client"), &[pem!("client")], None), Ok(()));
+    assert_eq!(verify(pem!("self"), &[pem!("self")], None), Ok(()));
+    assert_eq!(
+        verify(pem!("client"), &[pem!("client-ec")], None),
+        Err(VerifyError::UnknownIssuer)
+    );
+    // An intermediate CA is as good as a root.
+    assert_eq!(verify(pem!("intermediate"), &[pem!("below")], None), Ok(()));
+    // Certificates of version 1 cannot say that they are a CA.
+    assert_eq!(verify(pem!("v1ca"), &[pem!("v1")], None), Ok(()));
+    assert_eq!(
+        verify(pem!("not-a-ca"), &[pem!("below-not-a-ca")], None),
+        Err(VerifyError::NotACa)
+    );
+}
+
+#[test]
+fn tampered() {
+    let mut chain = certificates(pem!("client"));
+    let last = chain[0].tbs.len() - 1;
+    chain[0].tbs[last] ^= 1;
+    #[allow(deprecated)]
+    let algorithms = ring::default_provider().signature_verification_algorithms;
+    let r = TrustStore::from_pem(pem!("ca"))
+        .unwrap()
+        .verify(&chain, None, NOW, &algorithms);
+    assert_eq!(r, Err(VerifyError::BadSignature));
+}
+
+#[test]
+fn purpose() {
+    let server = |c: &[u8]| verify(pem!("ca"), &[c], Some(OID_SERVER_AUTH));
+    assert_eq!(server(pem!("server")), Ok(()));
+    assert_eq!(server(pem!("server-san")), Ok(()));
+    assert_eq!(server(pem!("server-clientauth")), Err(VerifyError::Purpose));
+}
+
+#[test]
+fn hosts() {
+    let check = |pem: &[u8], host| certificates(pem)[0].verify_host(host);
+    let bad = |pem: &[u8], host, message: &str| assert_eq!(check(pem, host).unwrap_err(), message);
+
+    // Only the common name
+    assert_eq!(check(pem!("server"), "localhost"), Ok(()));
+    assert_eq!(check(pem!("server"), "LOCALHOST"), Ok(()));
+    bad(
+        pem!("server"),
+        "127.0.0.1",
+        "SSL: certificate subject name 'localhost' does not match target hostname '127.0.0.1'",
+    );
+
+    // Alternative names, which make the common name meaningless
+    for host in ["localhost", "127.0.0.1", "a.example.org"] {
+        assert_eq!(check(pem!("server-san"), host), Ok(()));
+    }
+    for (host, kind) in [
+        ("whatever", "hostname"),
+        ("example.org", "hostname"),
+        ("a.b.example.org", "hostname"),
+        ("127.0.0.2", "IPv4 address"),
+        ("::1", "IPv6 address"),
+    ] {
+        bad(
+            pem!("server-san"),
+            host,
+            &format!("SSL: no alternative certificate subject name matches target {kind} '{host}'"),
+        );
+    }
+    assert!(check(pem!("server-san-wrong"), "localhost").is_err());
+}
+
+#[test]
+fn distinguished_names() {
+    let name = |pem| certificates(pem)[0].distinguished_name().unwrap();
+    assert_eq!(
+        name(pem!("client")),
+        r"C=CZ,L=Brno,O=Foo\, Inc.,OU=Bar,CN=Test Client"
+    );
+    assert_eq!(
+        name(pem!("dn")),
+        r#"DC=org,DC=example,UID=u1,EMAIL=a@b.c,serialNumber=7,O=\ sp #x\, \"q\" \<a\>\;b\\=c\ ,OU=multi+CN=Größe"#
+    );
+    // Unknown attributes, and values of the wrong type
+    let attribute = |oid: &[u8], tag, value: &[u8]| {
+        let whole = [&[tag, value.len() as u8][..], value].concat();
+        attribute_to_string(&Attribute {
+            oid: oid.to_vec(),
+            tag,
+            value: value.to_vec(),
+            whole,
+        })
+    };
+    assert_eq!(
+        attribute(&[0x2a, 3, 4], UTF8_STRING, b"odd").unwrap(),
+        "1.2.3.4=#0c036f6464"
+    );
+    assert_eq!(
+        attribute(&[0x55, 4, 6], UTF8_STRING, b"CZ").unwrap(),
+        "C=#0c02435a"
+    );
+    assert_eq!(
+        attribute(OID_COMMON_NAME, BMP_STRING, &[0, b'A', 0x20, 0xac]).unwrap(),
+        "CN=A€"
+    );
+    assert_eq!(attribute(OID_COMMON_NAME, UTF8_STRING, b""), None);
+}
+
+#[test]
+fn times() {
+    let time = |tag, s: &str| {
+        parse_time(&Value {
+            tag,
+            content: s.as_bytes(),
+            whole: &[],
+        })
+    };
+    assert_eq!(time(UTC_TIME, "700101000000Z"), Some(0));
+    assert_eq!(time(UTC_TIME, "491231235959Z"), Some(2_524_607_999));
+    assert_eq!(time(UTC_TIME, "500101000000Z"), Some(-631_152_000));
+    assert_eq!(
+        time(GENERALIZED_TIME, "20240229120000Z"),
+        Some(1_709_208_000)
+    );
+    assert_eq!(
+        time(GENERALIZED_TIME, "99991231235959Z"),
+        Some(253_402_300_799)
+    );
+    for bad in [
+        "701301000000Z",
+        "700101000000",
+        "7001010000Z",
+        "70010100000xZ",
+        "700100000000Z",
+    ] {
+        assert_eq!(time(UTC_TIME, bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn garbage_does_not_panic() {
+    let der = certificates(pem!("server-san")).remove(0).der;
+    for i in 0..der.len() {
+        assert!(Certificate::from_der(&der[..i]).is_none());
+        for flip in [1, 0x20, 0x80, 0xff] {
+            let mut d = der.clone();
+            d[i] ^= flip;
+            if let Some(c) = Certificate::from_der(&d) {
+                let _ = c.distinguished_name();
+                let _ = c.verify_host("localhost");
+            }
+        }
+    }
+}
+
+/// Without looking at signatures: a second copy of an extension makes it unreadable.
+#[test]
+fn duplicate_extensions() {
+    fn wrap(tag: u8, content: &[u8]) -> Vec<u8> {
+        let n = content.len();
+        let mut v = vec![tag, 0x82, (n >> 8) as u8, n as u8];
+        v.extend_from_slice(content);
+        v
+    }
+    /// The certificate with its extensions, each as often as `n` says.
+    fn rebuild(der: &[u8], n: usize) -> Vec<u8> {
+        let mut outer = Der(Der(der).expect(SEQUENCE).unwrap().content);
+        let mut tbs = Vec::new();
+        for v in Der(outer.expect(SEQUENCE).unwrap().content) {
+            let v = v.unwrap();
+            if v.tag == 0xa3 {
+                let extensions = Der(v.content).expect(SEQUENCE).unwrap().content;
+                tbs.extend(wrap(0xa3, &wrap(SEQUENCE, &extensions.repeat(n))));
+            } else {
+                tbs.extend_from_slice(v.whole);
+            }
+        }
+        let mut all = wrap(SEQUENCE, &tbs);
+        all.extend_from_slice(outer.0);
+        wrap(SEQUENCE, &all)
+    }
+
+    let der = &certificates(include_bytes!("pki/ca.crt"))[0].der;
+    assert!(Certificate::from_der(&rebuild(der, 1)).is_some());
+    assert!(Certificate::from_der(&rebuild(der, 2)).is_none());
+}

@@ -1,1024 +1,1257 @@
-//! loginctl — Control the systemd login manager.
-//!
-//! This tool communicates with systemd-logind via its control socket
-//! to query and manage sessions, seats, users, and inhibitor locks.
+//! loginctl: `src/login/loginctl.c`
 
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
-use std::process;
+#[macro_use(println)]
+extern crate sd_basic;
 
-const CONTROL_SOCKET_PATH: &str = "/run/systemd/logind-control";
+mod sysfs_show;
 
-// ---------------------------------------------------------------------------
-// CLI parsing (manual, to avoid heavy deps and match systemd style)
-// ---------------------------------------------------------------------------
+use std::ffi::OsString;
+use std::io::stdout;
+use std::process::ExitCode;
 
-fn usage() {
-    eprintln!(
-        r#"loginctl — Control the systemd login manager
+use sd_basic::ansi_color::{ansi_highlight, ansi_normal, colors_enabled, on_tty};
+use sd_basic::cgroup_util::cg_is_empty;
+use sd_basic::parse_util::safe_atou;
+use sd_basic::polkit_agent::polkit_agent_open_if_enabled;
+use sd_basic::process_util::pid_get_comm;
+use sd_basic::string_util::yes_no;
+use sd_basic::terminal_util::columns;
+use sd_basic::time::{DualTimestamp, format_timestamp, format_timestamp_relative_monotonic};
+use sd_basic::user_util::{UID_INVALID, UserCredsFlags, get_user_creds_uid, uid_is_valid};
+use sd_basic::{Errno, Result, log_error, log_error_errno};
+use sd_bus::bus_type::{SD_BUS_TYPE_ARRAY, SD_BUS_TYPE_STRUCT};
+use sd_bus::names::{SD_BUS_ERROR_UNKNOWN_METHOD, SD_BUS_ERROR_UNKNOWN_OBJECT};
+use sd_bus::{Bus, Decode, EncodeArgs, Error, Message, ObjectPath, RuntimeScope};
+use sd_bus_shared::bus_locator::{BUS_LOGIN_MGR, bus_call_method};
+use sd_bus_shared::bus_map_properties::{BusPropertiesMap, bus_map_all_properties};
+use sd_bus_shared::bus_print_properties::{
+    BusPrintPropertyFlags, Property, bus_print_all_properties,
+};
+use sd_bus_shared::bus_property;
+use sd_bus_shared::bus_unit_procs::unit_show_processes;
+use sd_bus_shared::bus_util::{
+    BusTransport, bus_connect_transport_or_exit, bus_log_connect_error, bus_log_parse_error,
+};
+use sd_bus_shared::cgroup_show::{
+    cgroup_show_flags, show_cgroup_and_extra, show_cgroup_get_unit_path_and_warn,
+};
+use sd_bus_shared::parse_argument::{parse_machine_argument, parse_signal_argument};
+use sd_journal::logs_show::{journal_browse_prepare, show_journal_by_unit};
+use sd_journal::sd_journal::JournalFlags;
+use sd_shared::format_table::{Cell, CellData, Table, TableErsatz};
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{
+    HELP, HOST, INTROSPECT_CLI, JSON, LOWERCASE_J, MACHINE, NO_ASK_PASSWORD, NO_LEGEND, NO_PAGER,
+    Opt, VERSION, option, option_long, option_short,
+};
+use sd_shared::output_mode::{OutputFlags, OutputMode};
+use sd_shared::pager::{PagerFlags, pager_have, pager_open};
+use sd_shared::parse_argument::parse_json_argument;
+use sd_shared::verbs::{
+    Cli, CommandDescription, VERB_ANY, VerbFlags, command, verb, verb_default_noarg, verb_group,
+    verb_noarg,
+};
+use sd_shared::{log_error_synthetic, log_full_synthetic};
+use sd_varlink::json::FormatFlags;
 
-Session Commands:
-  list-sessions                List current sessions
-  session-status [ID]          Show session status
-  show-session [ID]            Show properties of a session
-  activate [ID]                Activate a session
-  lock-session [ID]            Lock a session
-  unlock-session [ID]          Unlock a session
-  terminate-session [ID]       Terminate a session
-  kill-session [ID]            Send signal to session processes
+use crate::sysfs_show::show_sysfs;
 
-User Commands:
-  list-users                   List logged in users
-  user-status [USER]           Show user status
-  show-user [USER]             Show properties of a user
-  enable-linger [USER]         Enable lingering for a user
-  disable-linger [USER]        Disable lingering for a user
-  terminate-user [USER]        Terminate all sessions of a user
-  kill-user [USER]             Send signal to user's processes
+const LOGIN: &str = "org.freedesktop.login1";
+const MANAGER_PATH: &str = "/org/freedesktop/login1";
 
-Seat Commands:
-  list-seats                   List available seats
-  seat-status [NAME]           Show seat status
-  show-seat [NAME]             Show properties of a seat
-
-System Commands:
-  poweroff                     Power off the machine
-  reboot                       Reboot the machine
-  suspend                      Suspend the machine
-  hibernate                    Hibernate the machine
-
-Options:
-  -h, --help                   Show this help
-  -a, --all                    Show all properties
-  --no-pager                   Do not pipe output into a pager
-  --no-legend                  Do not show column headers
-  --no-ask-password            Do not ask for system passwords
-  -H, --host HOST              Operate on remote host
-  -M, --machine CONTAINER      Operate on local container
-  -p, --property PROP          Show only specified properties
-  -l, --full                   Do not ellipsize output"#
-    );
+struct Context {
+    bus: Option<Bus>,
+    property: Option<Vec<String>>,
+    print_flags: BusPrintPropertyFlags,
+    full: bool,
+    pager_flags: PagerFlags,
+    legend: bool,
+    json_format_flags: FormatFlags,
+    kill_whom: Option<String>,
+    signal: i32,
+    transport: BusTransport,
+    host: Option<String>,
+    ask_password: bool,
+    lines: u32,
+    output: OutputMode,
 }
 
-fn send_command(cmd: &str) -> Result<String, String> {
-    let mut stream = UnixStream::connect(CONTROL_SOCKET_PATH).map_err(|e| {
-        format!(
-            "Failed to connect to logind control socket at {}: {}",
-            CONTROL_SOCKET_PATH, e
-        )
-    })?;
-
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
-        .map_err(|e| format!("Failed to set read timeout: {}", e))?;
-    stream
-        .set_write_timeout(Some(std::time::Duration::from_secs(5)))
-        .map_err(|e| format!("Failed to set write timeout: {}", e))?;
-
-    stream
-        .write_all(cmd.as_bytes())
-        .map_err(|e| format!("Failed to send command: {}", e))?;
-    stream
-        .shutdown(std::net::Shutdown::Write)
-        .map_err(|e| format!("Failed to shutdown write: {}", e))?;
-
-    let mut response = String::new();
-    stream
-        .read_to_string(&mut response)
-        .map_err(|e| format!("Failed to read response: {}", e))?;
-
-    Ok(response)
-}
-
-// ---------------------------------------------------------------------------
-// Session formatting
-// ---------------------------------------------------------------------------
-
-#[derive(serde::Deserialize)]
-struct Session {
-    id: String,
-    uid: u32,
-    user: String,
-    seat: Option<String>,
-    tty: String,
-    state: String,
-    #[serde(default)]
-    active: bool,
-    #[serde(default)]
-    vtnr: u32,
-    #[serde(default)]
-    session_type: String,
-    #[serde(default)]
-    class: String,
-    #[serde(default)]
-    scope: String,
-    #[serde(default)]
-    leader: u32,
-    #[serde(default)]
-    idle_hint: bool,
-    #[serde(default)]
-    idle_since_hint: u64,
-    #[serde(default)]
-    since: u64,
-}
-
-#[derive(serde::Deserialize)]
-struct Seat {
-    id: String,
-    active_session: Option<String>,
-    sessions: Vec<String>,
-    #[serde(default)]
-    can_graphical: bool,
-    #[serde(default)]
-    can_multi_session: bool,
-}
-
-#[derive(serde::Deserialize)]
-struct User {
-    uid: u32,
-    name: String,
-    state: String,
-    sessions: Vec<String>,
-    #[serde(default)]
-    slice: String,
-    #[serde(default)]
-    since: u64,
-}
-
-#[derive(serde::Deserialize)]
-#[allow(dead_code)]
-struct Inhibitor {
-    what: String,
-    who: String,
-    why: String,
-    mode: String,
-    uid: u32,
-    pid: u32,
-    #[serde(default)]
-    id: u64,
-    #[serde(default)]
-    since: u64,
-}
-
-fn print_sessions(json: &str, no_legend: bool) {
-    let sessions: Vec<Session> = match serde_json::from_str(json) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Failed to parse sessions: {}", e);
-            return;
-        }
-    };
-
-    // Columns and their order match upstream's list_sessions()
-    // (src/login/loginctl.c: table_new("session", "uid", "user", "seat",
-    // "leader", "class", "tty", "idle", "since")). CLASS in particular is what
-    // tells a caller whether a session got a service manager, so leaving it out
-    // made the session class unobservable from the command line.
-    if !no_legend {
-        println!(
-            "{:<10} {:<6} {:<16} {:<8} {:<8} {:<17} {:<10} {:<5} {}",
-            "SESSION", "UID", "USER", "SEAT", "LEADER", "CLASS", "TTY", "IDLE", "SINCE"
-        );
+impl Context {
+    #[expect(clippy::expect_used, reason = "run() connects before it calls a verb")]
+    fn bus(&self) -> &Bus {
+        self.bus.as_ref().expect("connected before any verb runs")
     }
 
-    for s in &sessions {
-        println!(
-            "{:<10} {:<6} {:<16} {:<8} {:<8} {:<17} {:<10} {:<5} {}",
-            s.id,
-            s.uid,
-            s.user,
-            s.seat.as_deref().unwrap_or("-"),
-            s.leader,
-            if s.class.is_empty() { "-" } else { &s.class },
-            if s.tty.is_empty() { "-" } else { &s.tty },
-            if s.idle_hint { "yes" } else { "no" },
-            // Upstream's last column is the IDLE timestamp, not the session
-            // start time, and it is blank while the session is not idle
-            // (loginctl.c passes idle_timestamp_monotonic here).
-            if s.idle_hint && s.idle_since_hint > 0 {
-                format_timestamp(s.idle_since_hint)
-            } else {
-                "-".to_string()
+    fn open_agent(&self) {
+        let _ =
+            polkit_agent_open_if_enabled(self.transport == BusTransport::Local, self.ask_password);
+    }
+
+    /// Calls a method of the manager, where `what` is for "Failed to ...: ERROR".
+    fn call<T: EncodeArgs>(&self, member: &str, args: &T, what: &str) -> Result<Message> {
+        bus_call_method(self.bus(), &BUS_LOGIN_MGR, member, args).map_err(|e| failed(&e, what))
+    }
+
+    fn output_flags(&self) -> OutputFlags {
+        let mut flags = OutputFlags::empty();
+        flags.set(
+            OutputFlags::SHOW_ALL,
+            self.print_flags.contains(BusPrintPropertyFlags::SHOW_EMPTY),
+        );
+        flags.set(
+            OutputFlags::FULL_WIDTH,
+            self.full || !on_tty() || pager_have(),
+        );
+        flags.set(OutputFlags::COLOR, colors_enabled());
+        flags
+    }
+}
+
+fn failed(e: &Error, what: &str) -> Errno {
+    log_error_synthetic!(e.errno(), "{what}: {}", e.bus_error_message())
+}
+
+const NO_FLAGS: VerbFlags = VerbFlags::empty();
+
+static CLI: Cli<Context> = Cli {
+    items: &[
+        command(CommandDescription {
+            names: &["loginctl"],
+            abstract_: "Send control commands to or query the login manager.",
+            man_pages: &["loginctl(1)"],
+            ..CommandDescription::EMPTY
+        }),
+        verb_group("Session Commands"),
+        verb_default_noarg(verb_list_sessions, "list-sessions", "List sessions"),
+        verb(
+            verb_show_session,
+            "session-status",
+            &["[ID…]"],
+            VERB_ANY,
+            VERB_ANY,
+            NO_FLAGS,
+            "Show session status",
+        ),
+        verb(
+            verb_show_session,
+            "show-session",
+            &["[ID…]"],
+            VERB_ANY,
+            VERB_ANY,
+            NO_FLAGS,
+            "Show properties of sessions or the manager",
+        ),
+        verb(
+            verb_activate,
+            "activate",
+            &["[ID]"],
+            VERB_ANY,
+            2,
+            NO_FLAGS,
+            "Activate a session",
+        ),
+        verb(
+            verb_activate,
+            "lock-session",
+            &["[ID…]"],
+            VERB_ANY,
+            VERB_ANY,
+            NO_FLAGS,
+            "Screen lock one or more sessions",
+        ),
+        verb(
+            verb_activate,
+            "unlock-session",
+            &["[ID…]"],
+            VERB_ANY,
+            VERB_ANY,
+            NO_FLAGS,
+            "Screen unlock one or more sessions",
+        ),
+        verb_noarg(
+            verb_lock_sessions,
+            "lock-sessions",
+            "Screen lock all current sessions",
+        ),
+        verb_noarg(
+            verb_lock_sessions,
+            "unlock-sessions",
+            "Screen unlock all current sessions",
+        ),
+        verb(
+            verb_activate,
+            "terminate-session",
+            &["ID…"],
+            2,
+            VERB_ANY,
+            NO_FLAGS,
+            "Terminate one or more sessions",
+        ),
+        verb(
+            verb_kill_session,
+            "kill-session",
+            &["ID…"],
+            2,
+            VERB_ANY,
+            NO_FLAGS,
+            "Send signal to processes of a session",
+        ),
+        verb_group("User Commands"),
+        verb_noarg(verb_list_users, "list-users", "List users"),
+        verb(
+            verb_show_user,
+            "user-status",
+            &["[USER…]"],
+            VERB_ANY,
+            VERB_ANY,
+            NO_FLAGS,
+            "Show user status",
+        ),
+        verb(
+            verb_show_user,
+            "show-user",
+            &["[USER…]"],
+            VERB_ANY,
+            VERB_ANY,
+            NO_FLAGS,
+            "Show properties of users or the manager",
+        ),
+        verb(
+            verb_enable_linger,
+            "enable-linger",
+            &["[USER…]"],
+            VERB_ANY,
+            VERB_ANY,
+            NO_FLAGS,
+            "Enable linger state of one or more users",
+        ),
+        verb(
+            verb_enable_linger,
+            "disable-linger",
+            &["[USER…]"],
+            VERB_ANY,
+            VERB_ANY,
+            NO_FLAGS,
+            "Disable linger state of one or more users",
+        ),
+        verb(
+            verb_terminate_user,
+            "terminate-user",
+            &["USER…"],
+            2,
+            VERB_ANY,
+            NO_FLAGS,
+            "Terminate all sessions of one or more users",
+        ),
+        verb(
+            verb_kill_user,
+            "kill-user",
+            &["USER…"],
+            2,
+            VERB_ANY,
+            NO_FLAGS,
+            "Send signal to processes of a user",
+        ),
+        verb_group("Seat Commands"),
+        verb_noarg(verb_list_seats, "list-seats", "List seats"),
+        verb(
+            verb_show_seat,
+            "seat-status",
+            &["[NAME…]"],
+            VERB_ANY,
+            VERB_ANY,
+            NO_FLAGS,
+            "Show seat status",
+        ),
+        verb(
+            verb_show_seat,
+            "show-seat",
+            &["[NAME…]"],
+            VERB_ANY,
+            VERB_ANY,
+            NO_FLAGS,
+            "Show properties of seats or the manager",
+        ),
+        verb(
+            verb_attach,
+            "attach",
+            &["NAME DEVICE…"],
+            3,
+            VERB_ANY,
+            NO_FLAGS,
+            "Attach one or more devices to a seat",
+        ),
+        verb_noarg(
+            verb_flush_devices,
+            "flush-devices",
+            "Flush all device associations",
+        ),
+        verb(
+            verb_terminate_seat,
+            "terminate-seat",
+            &["NAME…"],
+            2,
+            VERB_ANY,
+            NO_FLAGS,
+            "Terminate all sessions on one or more seats",
+        ),
+        verb(verb_help, "help", &[], VERB_ANY, VERB_ANY, NO_FLAGS, ""),
+    ],
+    options: OPTIONS,
+};
+
+const OPTIONS: &[Opt] = &[
+    HELP,
+    VERSION,
+    HOST,
+    MACHINE,
+    option("p", "property", "NAME", "Show only properties by this name"),
+    option_short("P", "NAME", "Equivalent to --value --property=NAME"),
+    option("a", "all", "", "Show all properties, including empty ones"),
+    option_long("value", "", "When showing properties, only print the value"),
+    option("l", "full", "", "Do not ellipsize output"),
+    option_long("kill-whom", "WHOM", "Whom to send signal to"),
+    option("s", "signal", "SIGNAL", "Which signal to send"),
+    option("n", "lines", "INTEGER", "Number of journal entries to show"),
+    JSON,
+    LOWERCASE_J,
+    option(
+        "o",
+        "output",
+        "MODE",
+        "Change journal output mode (short, short-precise, short-iso, short-iso-precise, short-full, short-monotonic, \
+         short-unix, short-delta, json, json-pretty, json-sse, json-seq, cat, verbose, export, with-unit)",
+    ),
+    NO_PAGER,
+    NO_LEGEND,
+    NO_ASK_PASSWORD,
+    INTROSPECT_CLI,
+];
+
+fn verb_help(_: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    CLI.command_print_help(Some(c.pager_flags))
+}
+
+#[derive(Default)]
+struct SessionStatusInfo {
+    id: Option<String>,
+    uid: u32,
+    name: Option<String>,
+    timestamp: DualTimestamp,
+    vtnr: u32,
+    seat: Option<String>,
+    tty: Option<String>,
+    display: Option<String>,
+    remote: bool,
+    remote_host: Option<String>,
+    remote_user: Option<String>,
+    service: Option<String>,
+    leader: u32,
+    type_: Option<String>,
+    class: Option<String>,
+    state: Option<String>,
+    scope: Option<String>,
+    desktop: Option<String>,
+    idle_hint: bool,
+    idle_hint_timestamp: DualTimestamp,
+}
+
+#[derive(Default)]
+struct UserStatusInfo {
+    uid: u32,
+    linger: bool,
+    name: Option<String>,
+    timestamp: DualTimestamp,
+    state: Option<String>,
+    sessions: Vec<String>,
+    display: Option<String>,
+    slice: Option<String>,
+}
+
+#[derive(Default)]
+struct SeatStatusInfo {
+    id: Option<String>,
+    active_session: Option<String>,
+    sessions: Vec<String>,
+}
+
+fn list_table_print(c: &Context, table: &mut Table, type_: &str) -> Result<i32> {
+    table.set_sort(&[0]);
+    table.print_with_pager(c.json_format_flags, c.pager_flags, c.legend)?;
+    if c.legend {
+        if table.is_empty() {
+            println!("No {type_}.");
+        } else {
+            println!("\n{} {type_} listed.", table.rows() - 1);
+        }
+    }
+    Ok(0)
+}
+
+fn non_empty(s: &str) -> Option<&str> {
+    (!s.is_empty()).then_some(s)
+}
+
+struct SessionRow<'a> {
+    id: &'a str,
+    uid: u32,
+    user: &'a str,
+    seat: &'a str,
+    leader: u32,
+    class: Option<&'a str>,
+    tty: Option<&'a str>,
+    idle: bool,
+    idle_since: u64,
+}
+
+fn add_session_row(table: &mut Table, s: &SessionRow) {
+    table.add_many([
+        Cell::string(s.id),
+        Cell::new(CellData::Uid(s.uid)),
+        Cell::string(s.user),
+        Cell::opt_string(non_empty(s.seat)),
+        Cell::new(CellData::Pid(s.leader as i32)),
+        Cell::opt_string(s.class),
+        Cell::opt_string(s.tty.and_then(non_empty)),
+        Cell::boolean(s.idle),
+        if s.idle {
+            Cell::new(CellData::TimestampRelativeMonotonic(s.idle_since))
+        } else {
+            Cell::empty()
+        },
+    ]);
+}
+
+fn list_sessions_table_add(table: &mut Table, reply: &Message) -> Result {
+    type Row<'a> = (
+        &'a str,
+        u32,
+        &'a str,
+        &'a str,
+        u32,
+        &'a str,
+        &'a str,
+        bool,
+        u64,
+        ObjectPath<'a>,
+    );
+    let rows = reply.read::<Vec<Row>>().map_err(bus_log_parse_error)?;
+    for (id, uid, user, seat, leader, class, tty, idle, idle_since, _) in rows {
+        let (class, tty) = (Some(class), Some(tty));
+        add_session_row(
+            table,
+            &SessionRow {
+                id,
+                uid,
+                user,
+                seat,
+                leader,
+                class,
+                tty,
+                idle,
+                idle_since,
             },
         );
     }
-
-    if !no_legend {
-        println!("\n{} sessions listed.", sessions.len());
-    }
+    Ok(())
 }
 
-fn print_seats(json: &str, no_legend: bool) {
-    let seats: Vec<Seat> = match serde_json::from_str(json) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Failed to parse seats: {}", e);
-            return;
-        }
+/// An object that is gone by now is no reason to complain.
+fn log_no_properties(e: &Error, what: &str, name: &str) {
+    let level = if e.has_name(SD_BUS_ERROR_UNKNOWN_OBJECT) {
+        sd_basic::log::LOG_DEBUG
+    } else {
+        sd_basic::log::LOG_WARNING
     };
-
-    if !no_legend {
-        println!("{:<16}", "SEAT");
-    }
-
-    for s in &seats {
-        println!("{:<16}", s.id);
-    }
-
-    if !no_legend {
-        println!("\n{} seats listed.", seats.len());
-    }
+    log_full_synthetic!(
+        level,
+        e.errno(),
+        "Failed to get properties of {what} {name}, ignoring: {}",
+        e.bus_error_message()
+    );
 }
 
-fn print_users(json: &str, no_legend: bool) {
-    let users: Vec<User> = match serde_json::from_str(json) {
-        Ok(u) => u,
-        Err(e) => {
-            eprintln!("Failed to parse users: {}", e);
-            return;
+/// For a logind without ListSessionsEx().
+fn list_sessions_table_add_fallback(table: &mut Table, reply: &Message, bus: &Bus) -> Result {
+    static MAP: &[BusPropertiesMap<SessionStatusInfo>] = &[
+        bus_property!("Leader", "u", leader),
+        bus_property!("Class", "s", class),
+        bus_property!("TTY", "s", tty),
+        bus_property!("IdleHint", "b", idle_hint),
+        bus_property!("IdleSinceHintMonotonic", "t", idle_hint_timestamp.monotonic),
+    ];
+    let rows = reply
+        .read::<Vec<(&str, u32, &str, &str, ObjectPath)>>()
+        .map_err(bus_log_parse_error)?;
+    for (id, uid, user, seat, object) in rows {
+        let mut i = SessionStatusInfo::default();
+        if let Err(e) = bus_map_all_properties(bus, LOGIN, &object, MAP, &mut i) {
+            log_no_properties(&e, "session", id);
+            continue;
         }
-    };
-
-    if !no_legend {
-        println!("{:<10} {:<16}", "UID", "USER");
-    }
-
-    for u in &users {
-        println!("{:<10} {:<16}", u.uid, u.name);
-    }
-
-    if !no_legend {
-        println!("\n{} users listed.", users.len());
-    }
-}
-
-fn print_inhibitors(json: &str, no_legend: bool) {
-    let inhibitors: Vec<Inhibitor> = match serde_json::from_str(json) {
-        Ok(i) => i,
-        Err(e) => {
-            eprintln!("Failed to parse inhibitors: {}", e);
-            return;
-        }
-    };
-
-    if !no_legend {
-        println!(
-            "{:<24} {:<24} {:<24} {:<8} {:<8} {:<8}",
-            "WHAT", "WHO", "WHY", "MODE", "UID", "PID"
+        add_session_row(
+            table,
+            &SessionRow {
+                id,
+                uid,
+                user,
+                seat,
+                leader: i.leader,
+                class: i.class.as_deref(),
+                tty: i.tty.as_deref(),
+                idle: i.idle_hint,
+                idle_since: i.idle_hint_timestamp.monotonic,
+            },
         );
     }
+    Ok(())
+}
 
-    for i in &inhibitors {
-        println!(
-            "{:<24} {:<24} {:<24} {:<8} {:<8} {:<8}",
-            i.what, i.who, i.why, i.mode, i.uid, i.pid
-        );
+fn verb_list_sessions(_: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    let bus = c.bus();
+    let mut use_ex = true;
+    let reply = bus_call_method(bus, &BUS_LOGIN_MGR, "ListSessionsEx", &())
+        .or_else(|e| {
+            if !e.has_name(SD_BUS_ERROR_UNKNOWN_METHOD) {
+                return Err(e);
+            }
+            use_ex = false;
+            bus_call_method(bus, &BUS_LOGIN_MGR, "ListSessions", &())
+        })
+        .map_err(|e| failed(&e, "Failed to list sessions"))?;
+
+    let mut table = Table::new(&[
+        "session", "uid", "user", "seat", "leader", "class", "tty", "idle", "since",
+    ]);
+    // These are numbers.
+    table.set_align_percent(0, 100);
+    table.set_align_percent(1, 100);
+    table.set_ersatz_string(TableErsatz::Dash);
+    if use_ex {
+        list_sessions_table_add(&mut table, &reply)?;
+    } else {
+        list_sessions_table_add_fallback(&mut table, &reply, bus)?;
     }
+    list_table_print(c, &mut table, "sessions")
+}
 
-    if !no_legend {
-        println!("\n{} inhibitors listed.", inhibitors.len());
+fn show_unit_cgroup(c: &Context, unit: &str, leader: u32, prefix: &str) -> Result {
+    let cgroup = show_cgroup_get_unit_path_and_warn(c.bus(), unit)?;
+    if cgroup.is_empty() {
+        return Ok(());
     }
-}
-
-fn print_session_status(json: &str) {
-    let session: Session = match serde_json::from_str(json) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Failed to parse session: {}", e);
-            return;
-        }
-    };
-
-    println!("{} - {}", session.id, session.user);
-    println!(
-        "           Since: {}",
-        if session.since > 0 {
-            format_timestamp(session.since)
-        } else {
-            "-".to_string()
-        }
-    );
-    println!(
-        "          Leader: {}",
-        if session.leader > 0 {
-            session.leader.to_string()
-        } else {
-            "-".to_string()
-        }
-    );
-    println!(
-        "            Seat: {}",
-        session.seat.as_deref().unwrap_or("-")
-    );
-    if session.vtnr > 0 {
-        println!("             TTY: {} (VT {})", session.tty, session.vtnr);
-    } else if !session.tty.is_empty() {
-        println!("             TTY: {}", session.tty);
-    }
-    println!("            Type: {}", session.session_type);
-    println!("           Class: {}", session.class);
-    println!("           Scope: {}", session.scope);
-    println!(
-        "          Active: {}",
-        if session.active { "yes" } else { "no" }
-    );
-    println!("           State: {}", session.state);
-    println!("             UID: {}", session.uid);
-}
-
-fn print_seat_status(json: &str) {
-    let seat: Seat = match serde_json::from_str(json) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Failed to parse seat: {}", e);
-            return;
-        }
-    };
-
-    println!("{}", seat.id);
-    println!(
-        "       Sessions: {}",
-        if seat.sessions.is_empty() {
-            "(none)".to_string()
-        } else {
-            seat.sessions.join(" ")
-        }
-    );
-    println!(
-        "  ActiveSession: {}",
-        seat.active_session.as_deref().unwrap_or("(none)")
-    );
-    println!(
-        "   CanGraphical: {}",
-        if seat.can_graphical { "yes" } else { "no" }
-    );
-    println!(
-        "CanMultiSession: {}",
-        if seat.can_multi_session { "yes" } else { "no" }
-    );
-}
-
-fn print_user_status(json: &str) {
-    let user: User = match serde_json::from_str(json) {
-        Ok(u) => u,
-        Err(e) => {
-            eprintln!("Failed to parse user: {}", e);
-            return;
-        }
-    };
-
-    println!("{} ({})", user.name, user.uid);
-    println!(
-        "           Since: {}",
-        if user.since > 0 {
-            format_timestamp(user.since)
-        } else {
-            "-".to_string()
-        }
-    );
-    println!("           State: {}", user.state);
-    println!(
-        "        Sessions: {}",
-        if user.sessions.is_empty() {
-            "(none)".to_string()
-        } else {
-            user.sessions.join(" ")
-        }
-    );
-    println!("           Slice: {}", user.slice);
-}
-
-fn format_timestamp(epoch_secs: u64) -> String {
-    // Simple timestamp formatting
-    let secs = epoch_secs;
-    let days_since_epoch = secs / 86400;
-    let time_of_day = secs % 86400;
-    let hours = time_of_day / 3600;
-    let minutes = (time_of_day % 3600) / 60;
-    let seconds = time_of_day % 60;
-
-    // Rough date calculation (not accounting for leap years precisely)
-    let mut year = 1970u64;
-    let mut remaining_days = days_since_epoch;
-    loop {
-        let days_in_year =
-            if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) {
-                366
+    let n = columns().saturating_sub(18).max(10) as usize;
+    match unit_show_processes(c.bus(), unit, Some(&cgroup), prefix, n, c.output_flags()) {
+        // Service managers that do not have GetUnitProcesses() yet.
+        Err(e) if e.errno() == Errno::EBADR => {
+            if c.transport == BusTransport::Remote
+                || (cg_is_empty(&cgroup) != Ok(false) && leader == 0)
+            {
+                return Ok(());
+            }
+            let leader = leader as libc::pid_t;
+            let extra = if leader > 0 {
+                std::slice::from_ref(&leader)
             } else {
-                365
+                &[]
             };
-        if remaining_days < days_in_year {
-            break;
+            let flags = cgroup_show_flags(c.output_flags());
+            let _ =
+                show_cgroup_and_extra(&mut stdout(), &cgroup, Some(prefix), Some(n), extra, flags);
+            Ok(())
         }
-        remaining_days -= days_in_year;
-        year += 1;
+        r => r.map_err(|e| failed(&e, "Failed to dump process list")),
     }
+}
 
-    let days_in_months: &[u64] =
-        if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) {
-            &[31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+fn first_of_struct<'a, T: Decode<'a>>(m: &'a Message) -> Result<T> {
+    m.read::<(T, ObjectPath)>().map(|(first, _)| first)
+}
+
+fn prop_map_first_string(s: &mut Option<String>, _: &str, m: &Message) -> Result {
+    *s = Some(first_of_struct::<String>(m)?);
+    Ok(())
+}
+
+fn prop_map_first_u32(u: &mut u32, _: &str, m: &Message) -> Result {
+    *u = first_of_struct(m)?;
+    Ok(())
+}
+
+fn prop_map_sessions_strv(l: &mut Vec<String>, _: &str, m: &Message) -> Result {
+    l.extend(
+        m.read::<Vec<(String, ObjectPath)>>()?
+            .into_iter()
+            .map(|(id, _)| id),
+    );
+    Ok(())
+}
+
+fn mark_session(sessions: &mut [String], target: Option<&str>) {
+    if let Some(s) = sessions.iter_mut().find(|s| Some(s.as_str()) == target) {
+        s.insert(0, '*');
+    }
+}
+
+fn strna(s: Option<&str>) -> &str {
+    s.unwrap_or("(null)")
+}
+
+fn timestamp_text(t: u64) -> String {
+    format_timestamp(t).unwrap_or_else(|| "(null)".into())
+}
+
+fn timestamp_relative_monotonic_text(t: u64) -> String {
+    format_timestamp_relative_monotonic(t).unwrap_or_else(|| "(null)".into())
+}
+
+fn status_table(timestamp: Option<&DualTimestamp>) -> Table {
+    let mut table = Table::new_vertical();
+    table.set_ersatz_string(TableErsatz::Na);
+    if let Some(t) = timestamp.filter(|t| t.is_set()) {
+        table.add_many([
+            Cell::field("Since"),
+            Cell::string(format!(
+                "{}; {}",
+                timestamp_text(t.realtime),
+                timestamp_relative_monotonic_text(t.monotonic)
+            )),
+        ]);
+    }
+    table
+}
+
+fn add_field(table: &mut Table, name: &str, cell: Cell) {
+    table.add_many([Cell::field(name), cell]);
+}
+
+/// The processes and the log of a unit, aligned with the table before. `field` is the widest one of that.
+fn print_unit(c: &Context, unit: &str, leader: u32, field: &str, since: u64) {
+    let _ = show_unit_cgroup(c, unit, leader, &" ".repeat(field.len() + 2));
+    if c.transport == BusTransport::Local {
+        let _ = show_journal_by_unit(
+            &mut stdout(),
+            unit,
+            None,
+            c.output,
+            0,
+            since,
+            c.lines,
+            c.output_flags() | OutputFlags::BEGIN_NEWLINE,
+            JournalFlags::LOCAL_ONLY,
+            true,
+            &mut false,
+        );
+    }
+}
+
+static SESSION_MAP: &[BusPropertiesMap<SessionStatusInfo>] = &[
+    bus_property!("Id", "s", id),
+    bus_property!("Name", "s", name),
+    bus_property!("TTY", "s", tty),
+    bus_property!("Display", "s", display),
+    bus_property!("RemoteHost", "s", remote_host),
+    bus_property!("RemoteUser", "s", remote_user),
+    bus_property!("Service", "s", service),
+    bus_property!("Desktop", "s", desktop),
+    bus_property!("Type", "s", type_),
+    bus_property!("Class", "s", class),
+    bus_property!("Scope", "s", scope),
+    bus_property!("State", "s", state),
+    bus_property!("VTNr", "u", vtnr),
+    bus_property!("Leader", "u", leader),
+    bus_property!("Remote", "b", remote),
+    bus_property!("Timestamp", "t", timestamp.realtime),
+    bus_property!("TimestampMonotonic", "t", timestamp.monotonic),
+    bus_property!("IdleHint", "b", idle_hint),
+    bus_property!("IdleSinceHint", "t", idle_hint_timestamp.realtime),
+    bus_property!("IdleSinceHintMonotonic", "t", idle_hint_timestamp.monotonic),
+    bus_property!("User", "(uo)", uid, prop_map_first_u32),
+    bus_property!("Seat", "(so)", seat, prop_map_first_string),
+];
+
+fn print_session_status_info(c: &Context, path: &str) -> Result {
+    let mut i = SessionStatusInfo::default();
+    bus_map_all_properties(c.bus(), LOGIN, path, SESSION_MAP, &mut i)
+        .map_err(|e| failed(&e, "Could not get properties"))?;
+
+    let mut table = status_table(Some(&i.timestamp));
+    add_field(&mut table, "State", Cell::opt_string(i.state.as_deref()));
+    if i.leader > 0 {
+        let name = pid_get_comm(i.leader as libc::pid_t)
+            .ok()
+            .filter(|n| !n.is_empty());
+        let name = name.map(|n| format!(" ({n})")).unwrap_or_default();
+        add_field(
+            &mut table,
+            "Leader",
+            Cell::string(format!("{}{name}", i.leader)),
+        );
+    }
+    if let Some(seat) = i.seat.as_deref().and_then(non_empty) {
+        let vt = if i.vtnr > 0 {
+            format!("; vc{}", i.vtnr)
         } else {
-            &[31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+            String::new()
         };
-
-    let mut month = 1u64;
-    for &dim in days_in_months {
-        if remaining_days < dim {
-            break;
-        }
-        remaining_days -= dim;
-        month += 1;
+        add_field(&mut table, "Seat", Cell::string(format!("{seat}{vt}")));
     }
-    let day = remaining_days + 1;
+    if let Some(tty) = &i.tty {
+        add_field(&mut table, "TTY", Cell::string(tty.as_str()));
+    } else if let Some(display) = &i.display {
+        add_field(&mut table, "Display", Cell::string(display.as_str()));
+    }
+    let remote = match (&i.remote_user, &i.remote_host) {
+        (Some(user), Some(host)) => Cell::string(format!("{user}@{host}")),
+        (None, Some(host)) => Cell::string(host.as_str()),
+        (Some(user), None) => Cell::string(format!("user {user}")),
+        (None, None) => Cell::boolean(i.remote),
+    };
+    add_field(&mut table, "Remote", remote);
+    for (name, value) in [
+        ("Service", &i.service),
+        ("Type", &i.type_),
+        ("Class", &i.class),
+        ("Desktop", &i.desktop),
+    ] {
+        if let Some(value) = value {
+            add_field(&mut table, name, Cell::string(value.as_str()));
+        }
+    }
+    let idle = if i.idle_hint && i.idle_hint_timestamp.is_set() {
+        Cell::string(format!(
+            "{} since {} ({})",
+            yes_no(i.idle_hint),
+            timestamp_text(i.idle_hint_timestamp.realtime),
+            timestamp_relative_monotonic_text(i.idle_hint_timestamp.monotonic)
+        ))
+    } else {
+        Cell::boolean(i.idle_hint)
+    };
+    add_field(&mut table, "Idle", idle);
+    if let Some(scope) = &i.scope {
+        table.add_many([
+            Cell::field("Unit").minimum_width("Display".len()),
+            Cell::string(scope.as_str()),
+        ]);
+    }
 
-    format!(
-        "{}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
-        year, month, day, hours, minutes, seconds
+    // Not within the table, where it would make the column wider.
+    println!(
+        "{}{} - {} ({}){}",
+        ansi_highlight(),
+        strna(i.id.as_deref()),
+        strna(i.name.as_deref()),
+        i.uid,
+        ansi_normal()
+    );
+    table.print_or_warn()?;
+    if let Some(scope) = &i.scope {
+        print_unit(c, scope, i.leader, "Display", i.timestamp.monotonic);
+    }
+    Ok(())
+}
+
+static USER_MAP: &[BusPropertiesMap<UserStatusInfo>] = &[
+    bus_property!("Name", "s", name),
+    bus_property!("Linger", "b", linger),
+    bus_property!("Slice", "s", slice),
+    bus_property!("State", "s", state),
+    bus_property!("UID", "u", uid),
+    bus_property!("Timestamp", "t", timestamp.realtime),
+    bus_property!("TimestampMonotonic", "t", timestamp.monotonic),
+    bus_property!("Display", "(so)", display, prop_map_first_string),
+    bus_property!("Sessions", "a(so)", sessions, prop_map_sessions_strv),
+];
+
+fn print_user_status_info(c: &Context, path: &str) -> Result {
+    let mut i = UserStatusInfo::default();
+    bus_map_all_properties(c.bus(), LOGIN, path, USER_MAP, &mut i)
+        .map_err(|e| failed(&e, "Could not get properties"))?;
+
+    let mut table = status_table(Some(&i.timestamp));
+    add_field(&mut table, "State", Cell::opt_string(i.state.as_deref()));
+    if !i.sessions.is_empty() {
+        mark_session(&mut i.sessions, i.display.as_deref());
+        add_field(&mut table, "Sessions", Cell::strv_wrapped(i.sessions));
+    }
+    add_field(&mut table, "Linger", Cell::boolean(i.linger));
+    if let Some(slice) = &i.slice {
+        table.add_many([
+            Cell::field("Unit").minimum_width("Sessions".len()),
+            Cell::string(slice.as_str()),
+        ]);
+    }
+
+    println!(
+        "{}{} ({}){}",
+        ansi_highlight(),
+        strna(i.name.as_deref()),
+        i.uid,
+        ansi_normal()
+    );
+    table.print_or_warn()?;
+    if let Some(slice) = &i.slice {
+        print_unit(c, slice, 0, "Sessions", i.timestamp.monotonic);
+    }
+    Ok(())
+}
+
+static SEAT_MAP: &[BusPropertiesMap<SeatStatusInfo>] = &[
+    bus_property!("Id", "s", id),
+    bus_property!(
+        "ActiveSession",
+        "(so)",
+        active_session,
+        prop_map_first_string
+    ),
+    bus_property!("Sessions", "a(so)", sessions, prop_map_sessions_strv),
+];
+
+fn print_seat_status_info(c: &Context, path: &str) -> Result {
+    let mut i = SeatStatusInfo::default();
+    bus_map_all_properties(c.bus(), LOGIN, path, SEAT_MAP, &mut i)
+        .map_err(|e| failed(&e, "Could not get properties"))?;
+
+    let mut table = status_table(None);
+    if !i.sessions.is_empty() {
+        mark_session(&mut i.sessions, i.active_session.as_deref());
+        add_field(&mut table, "Sessions", Cell::strv_wrapped(i.sessions));
+    }
+    let local = c.transport == BusTransport::Local;
+    if local {
+        table.add_many([
+            Cell::field("Devices").minimum_width("Sessions".len()),
+            Cell::empty(),
+        ]);
+    }
+
+    println!(
+        "{}{}{}",
+        ansi_highlight(),
+        strna(i.id.as_deref()),
+        ansi_normal()
+    );
+    table.print_or_warn()?;
+    if local {
+        let n = columns().saturating_sub(21).max(10) as usize;
+        let seat = i.id.as_deref().unwrap_or("seat0");
+        let _ = show_sysfs(seat, &" ".repeat("Sessions:".len()), n, c.output_flags());
+    }
+    Ok(())
+}
+
+fn print_property(p: &Property, m: &Message) -> Result<bool> {
+    let parse = |e| bus_log_parse_error(e);
+    match (p.type_, p.name) {
+        (SD_BUS_TYPE_STRUCT, "Display" | "Seat" | "ActiveSession")
+            if p.contents.starts_with('s') =>
+        {
+            p.print(&first_of_struct::<String>(m).map_err(parse)?);
+            Ok(true)
+        }
+        (SD_BUS_TYPE_STRUCT, "User") if p.contents.starts_with('u') => {
+            let uid: u32 = first_of_struct(m).map_err(parse)?;
+            if !uid_is_valid(uid) {
+                log_error!("Invalid user ID: {uid}");
+                return Err(Errno::EINVAL);
+            }
+            p.print(&uid.to_string());
+            Ok(true)
+        }
+        (SD_BUS_TYPE_ARRAY, "Sessions") if p.contents.starts_with('(') => {
+            let mut sessions = Vec::new();
+            prop_map_sessions_strv(&mut sessions, p.name, m).map_err(parse)?;
+            // An empty list is shown even without --all, but not as a value alone.
+            if !sessions.is_empty() || !p.flags.contains(BusPrintPropertyFlags::ONLY_VALUE) {
+                println!("{}{}", p.prefix(), sessions.join(" "));
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn show_properties(c: &Context, path: &str) -> Result {
+    let mut print = print_property;
+    bus_print_all_properties(
+        c.bus(),
+        LOGIN,
+        path,
+        Some(&mut print),
+        c.property.as_deref(),
+        c.print_flags,
+    )
+    .map_err(|e| bus_log_parse_error(e.errno()))
+}
+
+/// `type_` is "session" or "seat".
+fn get_bus_path_by_id(c: &Context, type_: &str, method: &str, id: &str) -> Result<String> {
+    let reply = c.call(
+        method,
+        &(id,),
+        &format!("Failed to get path for {type_} '{id}'"),
+    )?;
+    Ok(reply
+        .read::<ObjectPath>()
+        .map_err(bus_log_parse_error)?
+        .into())
+}
+
+/// Shows the manager if there is nothing in `args` and properties are wanted, or else the objects at the paths that
+/// `path` finds for the arguments.
+fn show_objects(
+    args: &[String],
+    c: &Context,
+    default_path: impl Fn() -> Result<String>,
+    path: impl Fn(&str) -> Result<String>,
+    print_status: fn(&Context, &str) -> Result,
+) -> Result<i32> {
+    let properties = !args[0].contains("status");
+    pager_open(c.pager_flags);
+
+    if args.len() <= 1 {
+        if properties {
+            show_properties(c, MANAGER_PATH)?;
+        } else {
+            print_status(c, &default_path()?)?;
+        }
+        return Ok(0);
+    }
+    for (i, id) in args[1..].iter().enumerate() {
+        let path = path(id)?;
+        if i > 0 {
+            println!();
+        }
+        if properties {
+            show_properties(c, &path)
+        } else {
+            print_status(c, &path)
+        }?;
+    }
+    Ok(0)
+}
+
+fn verb_show_session(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    let path = |id: &str| get_bus_path_by_id(c, "session", "GetSession", id);
+    show_objects(args, c, || path("auto"), path, print_session_status_info)
+}
+
+fn verb_activate(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    c.open_agent();
+    let method = match args[0].as_str() {
+        "lock-session" => "Lock",
+        "unlock-session" => "Unlock",
+        "terminate-session" => "Terminate",
+        _ => "Activate",
+    };
+    if args.len() < 2 {
+        c.bus()
+            .call_method(
+                Some(LOGIN),
+                "/org/freedesktop/login1/session/auto",
+                Some("org.freedesktop.login1.Session"),
+                method,
+                &(),
+            )
+            .map_err(|e| failed(&e, "Failed to issue method call"))?;
+        return Ok(0);
+    }
+    for id in &args[1..] {
+        c.call(
+            &format!("{method}Session"),
+            &(id.as_str(),),
+            "Failed to issue method call",
+        )?;
+    }
+    Ok(0)
+}
+
+fn verb_lock_sessions(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    c.open_agent();
+    let method = if args[0] == "lock-sessions" {
+        "LockSessions"
+    } else {
+        "UnlockSessions"
+    };
+    c.call(method, &(), "Could not lock sessions")?;
+    Ok(0)
+}
+
+fn verb_kill_session(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    c.open_agent();
+    let whom = c.kill_whom.as_deref().unwrap_or("all");
+    for id in &args[1..] {
+        c.call(
+            "KillSession",
+            &(id.as_str(), whom, c.signal),
+            "Could not kill session",
+        )?;
+    }
+    Ok(0)
+}
+
+fn verb_list_users(_: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    static MAP: &[BusPropertiesMap<UserStatusInfo>] = &[
+        bus_property!("Linger", "b", linger),
+        bus_property!("State", "s", state),
+    ];
+
+    let reply = c.call("ListUsers", &(), "Failed to list users")?;
+    let mut table = Table::new(&["uid", "user", "linger", "state"]);
+    table.set_align_percent(0, 100);
+    table.set_ersatz_string(TableErsatz::Dash);
+    for (uid, user, object) in reply
+        .read::<Vec<(u32, &str, ObjectPath)>>()
+        .map_err(bus_log_parse_error)?
+    {
+        let mut info = UserStatusInfo::default();
+        if let Err(e) = bus_map_all_properties(c.bus(), LOGIN, &object, MAP, &mut info) {
+            log_no_properties(&e, "user", user);
+            continue;
+        }
+        table.add_many([
+            Cell::new(CellData::Uid(uid)),
+            Cell::string(user),
+            Cell::boolean(info.linger),
+            Cell::opt_string(info.state),
+        ]);
+    }
+    list_table_print(c, &mut table, "users")
+}
+
+fn look_up_user(user: &str) -> Result<u32> {
+    get_user_creds_uid(user, UserCredsFlags::empty())
+        .map(|(_, uid)| uid)
+        .map_err(|e| log_error_errno!(e, "Failed to look up user {user}"))
+}
+
+fn verb_show_user(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    let path = |user: &str| {
+        let reply = c.call("GetUser", &(look_up_user(user)?,), "Failed to get user")?;
+        Ok(reply
+            .read::<ObjectPath>()
+            .map_err(bus_log_parse_error)?
+            .into())
+    };
+    show_objects(
+        args,
+        c,
+        || Ok("/org/freedesktop/login1/user/self".into()),
+        path,
+        print_user_status_info,
     )
 }
 
-// ---------------------------------------------------------------------------
-// Main
-// ---------------------------------------------------------------------------
-
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-
-    // Filter out known flags
-    let mut no_legend = false;
-    let mut no_pager = false;
-    let mut full = false;
-    let mut positional: Vec<String> = Vec::new();
-
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => {
-                usage();
-                process::exit(0);
-            }
-            "--no-legend" => no_legend = true,
-            "--no-pager" => no_pager = true,
-            "-l" | "--full" => full = true,
-            "-a" | "--all" => { /* accept but ignore for now */ }
-            "--no-ask-password" => { /* accept but ignore */ }
-            "-p" | "--property" => {
-                i += 1; // skip the property value
-            }
-            "-H" | "--host" => {
-                i += 1; // skip the host value
-            }
-            "-M" | "--machine" => {
-                i += 1; // skip the machine value
-            }
-            "--system" | "--user" => { /* accept */ }
-            arg if arg.starts_with('-') => {
-                eprintln!("Unknown option: {}", arg);
-                process::exit(1);
-            }
-            _ => positional.push(args[i].clone()),
-        }
-        i += 1;
-    }
-
-    // Suppress unused variable warnings
-    let _ = no_pager;
-    let _ = full;
-
-    if positional.is_empty() {
-        positional.push("list-sessions".to_string());
-    }
-
-    let command = positional[0].as_str();
-    let arg = positional.get(1).map(|s| s.as_str()).unwrap_or("");
-
-    let exit_code = match command {
-        "list-sessions" => match send_command("list-sessions") {
-            Ok(resp) => {
-                if resp.starts_with("ERROR") {
-                    eprintln!("{}", resp);
-                    1
-                } else {
-                    print_sessions(&resp, no_legend);
-                    0
-                }
-            }
-            Err(e) => {
-                eprintln!("Failed to list sessions: {}", e);
-                1
-            }
-        },
-
-        "list-seats" => match send_command("list-seats") {
-            Ok(resp) => {
-                if resp.starts_with("ERROR") {
-                    eprintln!("{}", resp);
-                    1
-                } else {
-                    print_seats(&resp, no_legend);
-                    0
-                }
-            }
-            Err(e) => {
-                eprintln!("Failed to list seats: {}", e);
-                1
-            }
-        },
-
-        "list-users" => match send_command("list-users") {
-            Ok(resp) => {
-                if resp.starts_with("ERROR") {
-                    eprintln!("{}", resp);
-                    1
-                } else {
-                    print_users(&resp, no_legend);
-                    0
-                }
-            }
-            Err(e) => {
-                eprintln!("Failed to list users: {}", e);
-                1
-            }
-        },
-
-        "list-inhibitors" => match send_command("list-inhibitors") {
-            Ok(resp) => {
-                if resp.starts_with("ERROR") {
-                    eprintln!("{}", resp);
-                    1
-                } else {
-                    print_inhibitors(&resp, no_legend);
-                    0
-                }
-            }
-            Err(e) => {
-                eprintln!("Failed to list inhibitors: {}", e);
-                1
-            }
-        },
-
-        "session-status" | "show-session" => {
-            if arg.is_empty() {
-                eprintln!("Session ID required");
-                1
-            } else {
-                let cmd = format!("show-session {}", arg);
-                match send_command(&cmd) {
-                    Ok(resp) => {
-                        if resp.starts_with("ERROR") {
-                            eprintln!("{}", resp);
-                            1
-                        } else {
-                            print_session_status(&resp);
-                            0
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to show session: {}", e);
-                        1
-                    }
-                }
-            }
-        }
-
-        "seat-status" | "show-seat" => {
-            let seat_name = if arg.is_empty() { "seat0" } else { arg };
-            let cmd = format!("show-seat {}", seat_name);
-            match send_command(&cmd) {
-                Ok(resp) => {
-                    if resp.starts_with("ERROR") {
-                        eprintln!("{}", resp);
-                        1
-                    } else {
-                        print_seat_status(&resp);
-                        0
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Failed to show seat: {}", e);
-                    1
-                }
-            }
-        }
-
-        "user-status" | "show-user" => {
-            if arg.is_empty() {
-                // Default to current user
-                let uid = unsafe { libc::getuid() };
-                let cmd = format!("show-user {}", uid);
-                match send_command(&cmd) {
-                    Ok(resp) => {
-                        if resp.starts_with("ERROR") {
-                            eprintln!("{}", resp);
-                            1
-                        } else {
-                            print_user_status(&resp);
-                            0
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to show user: {}", e);
-                        1
-                    }
-                }
-            } else {
-                let cmd = format!("show-user {}", arg);
-                match send_command(&cmd) {
-                    Ok(resp) => {
-                        if resp.starts_with("ERROR") {
-                            eprintln!("{}", resp);
-                            1
-                        } else {
-                            print_user_status(&resp);
-                            0
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to show user: {}", e);
-                        1
-                    }
-                }
-            }
-        }
-
-        "activate" => {
-            if arg.is_empty() {
-                eprintln!("Session ID required");
-                1
-            } else {
-                let cmd = format!("activate-session {}", arg);
-                match send_command(&cmd) {
-                    Ok(resp) => {
-                        if resp.starts_with("ERROR") {
-                            eprintln!("{}", resp);
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to activate session: {}", e);
-                        1
-                    }
-                }
-            }
-        }
-
-        "lock-session" => {
-            if arg.is_empty() {
-                eprintln!("Session ID required");
-                1
-            } else {
-                let cmd = format!("lock-session {}", arg);
-                match send_command(&cmd) {
-                    Ok(resp) => {
-                        if resp.starts_with("ERROR") {
-                            eprintln!("{}", resp);
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to lock session: {}", e);
-                        1
-                    }
-                }
-            }
-        }
-
-        "unlock-session" => {
-            if arg.is_empty() {
-                eprintln!("Session ID required");
-                1
-            } else {
-                let cmd = format!("unlock-session {}", arg);
-                match send_command(&cmd) {
-                    Ok(resp) => {
-                        if resp.starts_with("ERROR") {
-                            eprintln!("{}", resp);
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to unlock session: {}", e);
-                        1
-                    }
-                }
-            }
-        }
-
-        "terminate-session" | "kill-session" => {
-            if arg.is_empty() {
-                eprintln!("Session ID required");
-                1
-            } else {
-                let cmd = format!("terminate-session {}", arg);
-                match send_command(&cmd) {
-                    Ok(resp) => {
-                        if resp.starts_with("ERROR") {
-                            eprintln!("{}", resp);
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to terminate session: {}", e);
-                        1
-                    }
-                }
-            }
-        }
-
-        "terminate-user" | "kill-user" => {
-            if arg.is_empty() {
-                eprintln!("User (UID or name) required");
-                1
-            } else {
-                // Resolve username to UID if needed
-                let uid_str = if arg.parse::<u32>().is_ok() {
-                    arg.to_string()
-                } else {
-                    // Try to look up user by name
-                    resolve_username_to_uid(arg)
-                        .map(|uid| uid.to_string())
-                        .unwrap_or_else(|| arg.to_string())
-                };
-                let cmd = format!("terminate-user {}", uid_str);
-                match send_command(&cmd) {
-                    Ok(resp) => {
-                        if resp.starts_with("ERROR") {
-                            eprintln!("{}", resp);
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to terminate user: {}", e);
-                        1
-                    }
-                }
-            }
-        }
-
-        "lock-sessions" => {
-            // Lock all sessions — query list, then lock each
-            match send_command("list-sessions") {
-                Ok(resp) => {
-                    if let Ok(sessions) = serde_json::from_str::<Vec<serde_json::Value>>(&resp) {
-                        for s in &sessions {
-                            if let Some(id) = s["id"].as_str() {
-                                let _ = send_command(&format!("lock-session {}", id));
-                            }
-                        }
-                        0
-                    } else {
-                        eprintln!("Failed to parse sessions");
-                        1
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Failed to list sessions: {}", e);
-                    1
-                }
-            }
-        }
-
-        "unlock-sessions" => match send_command("list-sessions") {
-            Ok(resp) => {
-                if let Ok(sessions) = serde_json::from_str::<Vec<serde_json::Value>>(&resp) {
-                    for s in &sessions {
-                        if let Some(id) = s["id"].as_str() {
-                            let _ = send_command(&format!("unlock-session {}", id));
-                        }
-                    }
-                    0
-                } else {
-                    eprintln!("Failed to parse sessions");
-                    1
-                }
-            }
-            Err(e) => {
-                eprintln!("Failed to list sessions: {}", e);
-                1
-            }
-        },
-
-        "poweroff"
-        | "reboot"
-        | "suspend"
-        | "hibernate"
-        | "hybrid-sleep"
-        | "suspend-then-hibernate" => match send_command(command) {
-            Ok(resp) => {
-                if resp.starts_with("ERROR") {
-                    eprintln!("{}", resp);
-                    1
-                } else {
-                    0
-                }
-            }
-            Err(e) => {
-                eprintln!("Failed to {}: {}", command, e);
-                1
-            }
-        },
-
-        "enable-linger" => {
-            if arg.is_empty() {
-                eprintln!("User argument required");
-                1
-            } else {
-                // Resolve username to UID if needed
-                let uid_str = if arg.parse::<u32>().is_ok() {
-                    arg.to_string()
-                } else {
-                    resolve_username_to_uid(arg)
-                        .map(|uid| uid.to_string())
-                        .unwrap_or_else(|| arg.to_string())
-                };
-                let cmd = format!("enable-linger {}", uid_str);
-                match send_command(&cmd) {
-                    Ok(resp) => {
-                        if resp.starts_with("ERROR") {
-                            eprintln!("{}", resp);
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to enable linger: {}", e);
-                        1
-                    }
-                }
-            }
-        }
-
-        "disable-linger" => {
-            if arg.is_empty() {
-                eprintln!("User argument required");
-                1
-            } else {
-                let uid_str = if arg.parse::<u32>().is_ok() {
-                    arg.to_string()
-                } else {
-                    resolve_username_to_uid(arg)
-                        .map(|uid| uid.to_string())
-                        .unwrap_or_else(|| arg.to_string())
-                };
-                let cmd = format!("disable-linger {}", uid_str);
-                match send_command(&cmd) {
-                    Ok(resp) => {
-                        if resp.starts_with("ERROR") {
-                            eprintln!("{}", resp);
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to disable linger: {}", e);
-                        1
-                    }
-                }
-            }
-        }
-
-        "help" => {
-            usage();
-            0
-        }
-
-        _ => {
-            eprintln!("Unknown command: {}", command);
-            eprintln!("Use 'loginctl --help' for available commands.");
-            1
-        }
+fn verb_enable_linger(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    c.open_agent();
+    let b = args[0] == "enable-linger";
+    // Without a name logind takes the caller.
+    let nobody = [String::new()];
+    let users = if args.len() < 2 {
+        &nobody[..]
+    } else {
+        &args[1..]
     };
-
-    process::exit(exit_code);
+    for user in users {
+        let uid = if user.is_empty() {
+            UID_INVALID
+        } else {
+            look_up_user(user)?
+        };
+        c.call("SetUserLinger", &(uid, b, true), "Could not enable linger")?;
+    }
+    Ok(0)
 }
 
-/// Resolve a username to a UID using getpwnam.
-fn resolve_username_to_uid(name: &str) -> Option<u32> {
-    use std::ffi::CString;
-    let c_name = CString::new(name).ok()?;
-    unsafe {
-        let pwd = libc::getpwnam(c_name.as_ptr());
-        if pwd.is_null() {
-            None
-        } else {
-            Some((*pwd).pw_uid)
+fn look_up_user_or_self(user: &str) -> Result<u32> {
+    if user.is_empty() {
+        // SAFETY: cannot fail.
+        return Ok(unsafe { libc::getuid() });
+    }
+    look_up_user(user)
+}
+
+fn verb_terminate_user(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    c.open_agent();
+    for user in &args[1..] {
+        c.call(
+            "TerminateUser",
+            &(look_up_user_or_self(user)?,),
+            "Could not terminate user",
+        )?;
+    }
+    Ok(0)
+}
+
+fn verb_kill_user(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    c.open_agent();
+    for user in &args[1..] {
+        c.call(
+            "KillUser",
+            &(look_up_user_or_self(user)?, c.signal),
+            "Could not kill user",
+        )?;
+    }
+    Ok(0)
+}
+
+fn verb_list_seats(_: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    let reply = c.call("ListSeats", &(), "Failed to list seats")?;
+    let mut table = Table::new(&["seat"]);
+    table.set_ersatz_string(TableErsatz::Dash);
+    for (seat, _) in reply
+        .read::<Vec<(&str, ObjectPath)>>()
+        .map_err(bus_log_parse_error)?
+    {
+        table.add(Cell::string(seat));
+    }
+    list_table_print(c, &mut table, "seats")
+}
+
+fn verb_show_seat(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    let path = |id: &str| get_bus_path_by_id(c, "seat", "GetSeat", id);
+    show_objects(args, c, || path("auto"), path, print_seat_status_info)
+}
+
+fn verb_attach(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    c.open_agent();
+    for device in &args[2..] {
+        c.call(
+            "AttachDevice",
+            &(args[1].as_str(), device.as_str(), true),
+            "Could not attach device",
+        )?;
+    }
+    Ok(0)
+}
+
+fn verb_flush_devices(_: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    c.open_agent();
+    c.call("FlushDevices", &(true,), "Could not flush devices")?;
+    Ok(0)
+}
+
+fn verb_terminate_seat(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
+    c.open_agent();
+    for seat in &args[1..] {
+        c.call(
+            "TerminateSeat",
+            &(seat.as_str(),),
+            "Could not terminate seat",
+        )?;
+    }
+    Ok(0)
+}
+
+/// None if there is nothing left to do.
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<(Context, Vec<String>)>> {
+    let mut c = Context {
+        bus: None,
+        property: None,
+        print_flags: BusPrintPropertyFlags::empty(),
+        full: false,
+        pager_flags: PagerFlags::empty(),
+        legend: true,
+        json_format_flags: FormatFlags::OFF,
+        kill_whom: None,
+        signal: libc::SIGTERM,
+        transport: BusTransport::Local,
+        host: None,
+        ask_password: true,
+        lines: 10,
+        output: OutputMode::Short,
+    };
+    let mut opts = CLI.option_parser(argv);
+    while let Some(option) = opts.option_parse()? {
+        match option {
+            "help" => return CLI.command_print_help(Some(c.pager_flags)).map(|_| None),
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
+            }
+            "host" => {
+                c.transport = BusTransport::Remote;
+                c.host = Some(opts.arg().into());
+            }
+            "machine" => {
+                c.host = Some(parse_machine_argument(opts.arg())?);
+                c.transport = BusTransport::Machine;
+            }
+            "property" | "P" => {
+                c.property.get_or_insert_default().push(opts.arg().into());
+                // Whoever asks for a property wants to know if it is empty.
+                c.print_flags |= BusPrintPropertyFlags::SHOW_EMPTY;
+                if option == "P" {
+                    c.print_flags |= BusPrintPropertyFlags::ONLY_VALUE;
+                }
+            }
+            "all" => c.print_flags |= BusPrintPropertyFlags::SHOW_EMPTY,
+            "value" => c.print_flags |= BusPrintPropertyFlags::ONLY_VALUE,
+            "full" => c.full = true,
+            "kill-whom" => c.kill_whom = Some(opts.arg().into()),
+            "signal" => match parse_signal_argument(opts.arg())? {
+                Some(signal) => c.signal = signal,
+                None => return Ok(None),
+            },
+            "lines" => match safe_atou(opts.arg()) {
+                Ok(lines) => c.lines = lines,
+                Err(_) => {
+                    log_error!("Failed to parse lines '{}'", opts.arg());
+                    return Err(Errno::EINVAL);
+                }
+            },
+            "json" => match parse_json_argument(opts.arg())? {
+                Some(flags) => {
+                    c.json_format_flags = flags;
+                    c.legend &= !flags.enabled();
+                }
+                None => return Ok(None),
+            },
+            "j" => {
+                c.json_format_flags = FormatFlags::PRETTY_AUTO | FormatFlags::COLOR_AUTO;
+                c.legend = false;
+            }
+            "output" => {
+                if opts.arg() == "help" {
+                    OutputMode::ALL.iter().for_each(|m| println!("{m}"));
+                    return Ok(None);
+                }
+                c.output = OutputMode::from_string(opts.arg()).ok_or_else(|| {
+                    log_error!("Unknown output '{}'.", opts.arg());
+                    Errno::EINVAL
+                })?;
+            }
+            "no-pager" => c.pager_flags |= PagerFlags::DISABLE,
+            "no-legend" => c.legend = false,
+            "no-ask-password" => c.ask_password = false,
+            "introspect-cli" => return CLI.introspect_cli(c.json_format_flags).map(|_| None),
+            #[expect(
+                clippy::unreachable,
+                reason = "the parser returns only the options of CLI"
+            )]
+            _ => unreachable!(),
         }
     }
+    Ok(Some((c, opts.args())))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    // SAFETY: we have a single thread.
+    unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
+    log_setup();
 
-    #[test]
-    fn test_format_timestamp() {
-        let ts = format_timestamp(0);
-        assert!(ts.contains("1970-01-01"));
-        assert!(ts.contains("00:00:00"));
-    }
+    let Some((mut c, args)) = parse_argv(argv)? else {
+        return Ok(0);
+    };
+    journal_browse_prepare();
+    let bus = bus_connect_transport_or_exit(c.transport, c.host.as_deref(), RuntimeScope::System)
+        .map_err(|e| bus_log_connect_error(e, c.transport, RuntimeScope::System))?;
+    bus.set_allow_interactive_authorization(c.ask_password);
+    c.bus = Some(bus);
+    CLI.dispatch_verb(&args, &mut c)
+}
 
-    #[test]
-    fn test_format_timestamp_nonzero() {
-        // 2024-01-01 00:00:00 UTC = 1704067200
-        let ts = format_timestamp(1704067200);
-        assert!(ts.contains("2024"));
-        assert!(ts.contains("01-01"));
-    }
-
-    #[test]
-    fn test_resolve_nonexistent_user() {
-        let result = resolve_username_to_uid("this_user_definitely_does_not_exist_12345");
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_resolve_root_user() {
-        let result = resolve_username_to_uid("root");
-        assert_eq!(result, Some(0));
-    }
-
-    #[test]
-    fn test_print_sessions_empty() {
-        // Should not panic
-        print_sessions("[]", true);
-    }
-
-    #[test]
-    fn test_print_seats_empty() {
-        print_seats("[]", true);
-    }
-
-    #[test]
-    fn test_print_users_empty() {
-        print_users("[]", true);
-    }
-
-    #[test]
-    fn test_print_inhibitors_empty() {
-        print_inhibitors("[]", true);
-    }
-
-    #[test]
-    fn test_print_sessions_invalid_json() {
-        // Should print error, not panic
-        print_sessions("not json", false);
-    }
-
-    #[test]
-    fn test_print_session_status_valid() {
-        let json = r#"{
-            "id": "1",
-            "uid": 1000,
-            "user": "testuser",
-            "seat": "seat0",
-            "tty": "/dev/tty1",
-            "state": "active",
-            "active": true,
-            "vtnr": 1,
-            "session_type": "tty",
-            "class": "user",
-            "scope": "pam",
-            "leader": 1234,
-            "since": 1704067200
-        }"#;
-        // Should not panic
-        print_session_status(json);
-    }
-
-    #[test]
-    fn test_print_seat_status_valid() {
-        let json = r#"{
-            "id": "seat0",
-            "active_session": "1",
-            "sessions": ["1", "2"],
-            "can_graphical": true,
-            "can_multi_session": true
-        }"#;
-        print_seat_status(json);
-    }
-
-    #[test]
-    fn test_print_user_status_valid() {
-        let json = r#"{
-            "uid": 1000,
-            "name": "testuser",
-            "state": "active",
-            "sessions": ["1"],
-            "slice": "user-1000.slice",
-            "since": 1704067200
-        }"#;
-        print_user_status(json);
-    }
+fn main() -> ExitCode {
+    main_function(run)
 }

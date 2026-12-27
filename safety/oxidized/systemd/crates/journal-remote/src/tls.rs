@@ -1,0 +1,342 @@
+//! What libmicrohttpd uses of GnuTLS and libcurl of OpenSSL, by means of rustls. Certificates are looked at by
+//! [`crate::x509`], since rustls-webpki refuses many that the two accept.
+
+use std::fmt;
+use std::sync::Arc;
+
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::{ClientConfig, ResolvesClientCert};
+use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, ring};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::server::{ClientHello, ResolvesServerCert, ServerConfig};
+use rustls::sign::CertifiedKey;
+use rustls::{
+    CertificateError, DigitallySignedStruct, DistinguishedName, Error, InvalidMessage,
+    PeerMisbehaved, SignatureScheme,
+};
+use sd_basic::time::{USEC_PER_SEC, now};
+
+use crate::x509::{Certificate, OID_SERVER_AUTH, TrustStore, VerifyError};
+
+// Later versions of rustls deprecate it for not having post-quantum algorithms, but the others are not made of
+// Rust at all, or not finished.
+#[allow(deprecated)]
+fn crypto_provider() -> CryptoProvider {
+    ring::default_provider()
+}
+
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(crypto_provider())
+}
+
+fn algorithms() -> WebPkiSupportedAlgorithms {
+    crypto_provider().signature_verification_algorithms
+}
+
+fn now_seconds() -> i64 {
+    (now(libc::CLOCK_REALTIME) / USEC_PER_SEC) as i64
+}
+
+/// What is wrong with a key and its certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyPairError {
+    BadCertificate,
+    BadKey,
+    Mismatch,
+}
+
+impl fmt::Display for KeyPairError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::BadCertificate => "The certificate cannot be read.",
+            Self::BadKey => {
+                "The private key cannot be read, or is of a kind that is not supported."
+            }
+            Self::Mismatch => "Private key does not match the certificate public key",
+        })
+    }
+}
+
+/// A key with its certificates, the one that belongs to the key first.
+fn load_key_pair(key: &[u8], certificates: &[u8]) -> Result<CertifiedKey, KeyPairError> {
+    let chain = CertificateDer::pem_slice_iter(certificates).collect::<Result<Vec<_>, _>>();
+    let chain = chain.ok().ok_or(KeyPairError::BadCertificate)?;
+    let certificate = chain
+        .first()
+        .and_then(|c| Certificate::from_der(c))
+        .ok_or(KeyPairError::BadCertificate)?;
+
+    let key = PrivateKeyDer::from_pem_slice(key)
+        .ok()
+        .ok_or(KeyPairError::BadKey)?;
+    let key = provider()
+        .key_provider
+        .load_private_key(key)
+        .ok()
+        .ok_or(KeyPairError::BadKey)?;
+    if key
+        .public_key()
+        .is_some_and(|k| k.as_ref() != certificate.key_info())
+    {
+        return Err(KeyPairError::Mismatch);
+    }
+    Ok(CertifiedKey::new(chain, key))
+}
+
+#[derive(Debug)]
+struct SingleKey(Arc<CertifiedKey>);
+
+impl ResolvesServerCert for SingleKey {
+    fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.0.clone())
+    }
+}
+
+/// Sent to any server, even to one that asks for certificates of somebody else.
+impl ResolvesClientCert for SingleKey {
+    fn resolve(&self, _: &[&[u8]], schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        self.0.key.choose_scheme(schemes)?;
+        Some(self.0.clone())
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+/// The signature by which the peer shows that it has the key of the certificate.
+fn verify_handshake_signature(
+    message: &[u8],
+    certificate: &CertificateDer<'_>,
+    signature: &DigitallySignedStruct,
+    tls13: bool,
+) -> Result<HandshakeSignatureValid, Error> {
+    let certificate = Certificate::from_der(certificate)
+        .ok_or(Error::InvalidCertificate(CertificateError::BadEncoding))?;
+    if !certificate.allows_digital_signature() {
+        return Err(Error::InvalidCertificate(CertificateError::InvalidPurpose));
+    }
+    let pkcs1 = matches!(
+        signature.scheme,
+        SignatureScheme::RSA_PKCS1_SHA256
+            | SignatureScheme::RSA_PKCS1_SHA384
+            | SignatureScheme::RSA_PKCS1_SHA512
+    );
+    let (_, candidates) = algorithms()
+        .mapping
+        .iter()
+        .find(|(scheme, _)| *scheme == signature.scheme && !(tls13 && pkcs1))
+        .ok_or(Error::PeerMisbehaved(
+            PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme,
+        ))?;
+    // Only up to version 1.2 is the curve independent of the scheme.
+    let candidates = if tls13 { &candidates[..1] } else { candidates };
+    if certificate.verify_signature(candidates, message, signature.signature()) {
+        Ok(HandshakeSignatureValid::assertion())
+    } else {
+        Err(Error::InvalidCertificate(CertificateError::BadSignature))
+    }
+}
+
+/// Asks for a certificate, but leaves it to the request handler to check whether there is a good one, so that
+/// the client gets an HTTP response.
+#[derive(Debug)]
+struct RequestCertificate {
+    names: Vec<DistinguishedName>,
+}
+
+impl ClientCertVerifier for RequestCertificate {
+    fn client_auth_mandatory(&self) -> bool {
+        false
+    }
+
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &self.names
+    }
+
+    fn verify_client_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        Ok(ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_handshake_signature(message, certificate, signature, false)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_handshake_signature(message, certificate, signature, true)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        algorithms().supported_schemes()
+    }
+}
+
+/// The TLS side of a server.
+#[derive(Clone)]
+pub struct ServerTls {
+    pub config: Arc<ServerConfig>,
+    /// Who may sign the certificates of clients. Without it clients are not asked for any.
+    pub trust: Option<Arc<TrustStore>>,
+}
+
+impl ServerTls {
+    /// All arguments are in PEM format.
+    pub fn new(key: &[u8], certificates: &[u8], trust: Option<&[u8]>) -> Result<Self, String> {
+        let key = load_key_pair(key, certificates)
+            .map_err(|e| format!("GnuTLS failed to setup x509 certificate/key: {e}"))?;
+        let key = SingleKey(Arc::new(key));
+        let trust = match trust {
+            Some(pem) => Some(Arc::new(
+                TrustStore::from_pem(pem).ok_or("Bad trust certificate format.")?,
+            )),
+            None => None,
+        };
+        let builder = ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?;
+        let builder = match &trust {
+            Some(t) => builder.with_client_cert_verifier(Arc::new(RequestCertificate {
+                names: t.subjects().map(DistinguishedName::in_sequence).collect(),
+            })),
+            None => builder.with_no_client_auth(),
+        };
+        let mut config = builder.with_cert_resolver(Arc::new(key));
+        config.alpn_protocols = vec![b"http/1.1".to_vec(), b"http/1.0".to_vec()];
+        Ok(Self {
+            config: Arc::new(config),
+            trust,
+        })
+    }
+
+    pub fn verify_client(&self, chain: &[Certificate]) -> Result<(), VerifyError> {
+        let trust = self.trust.as_ref().ok_or(VerifyError::UnknownIssuer)?;
+        trust.verify(chain, None, now_seconds(), &algorithms())
+    }
+}
+
+/// How a server's certificate was found wanting, in curl's words.
+#[derive(Debug)]
+pub struct ServerCertificateError(pub String);
+
+impl fmt::Display for ServerCertificateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ServerCertificateError {}
+
+/// `trust` is `None` for a client that talks to anybody.
+#[derive(Debug)]
+struct VerifyServer {
+    trust: Option<TrustStore>,
+    /// Not the name from the handshake, which rustls does not have for all that curl accepts.
+    host: String,
+}
+
+impl ServerCertVerifier for VerifyServer {
+    fn verify_server_cert(
+        &self,
+        end: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        let Some(trust) = &self.trust else {
+            return Ok(ServerCertVerified::assertion());
+        };
+        let error = |s| Error::Other(rustls::OtherError(Arc::new(ServerCertificateError(s))));
+        let chain: Vec<_> = std::iter::once(end)
+            .chain(intermediates)
+            .map_while(|c| Certificate::from_der(c))
+            .collect();
+        trust
+            .verify(&chain, Some(OID_SERVER_AUTH), now_seconds(), &algorithms())
+            .map_err(|e| {
+                let (message, code) = e.openssl_status();
+                error(format!(
+                    "SSL certificate OpenSSL verify result: {message} ({code})"
+                ))
+            })?;
+        chain[0].verify_host(&self.host).map_err(error)?;
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_handshake_signature(message, certificate, signature, false)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_handshake_signature(message, certificate, signature, true)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        algorithms().supported_schemes()
+    }
+}
+
+/// `key` and certificates, both in PEM format, are those of the client.
+///
+/// # Panics
+///
+/// If the provider supports no version of TLS that rustls has, which is a mistake in this program.
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_in_result,
+    reason = "does not depend on the arguments"
+)]
+pub fn client_config(
+    host: &str,
+    key: Option<(&[u8], &[u8])>,
+    trust: Option<TrustStore>,
+) -> Result<Arc<ClientConfig>, KeyPairError> {
+    let builder = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .expect("the provider supports both versions of TLS")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(VerifyServer {
+            trust,
+            host: host.into(),
+        }));
+    let mut config = match key {
+        Some((key, certificates)) => builder.with_client_cert_resolver(Arc::new(SingleKey(
+            Arc::new(load_key_pair(key, certificates)?),
+        ))),
+        None => builder.with_no_client_auth(),
+    };
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
+/// Whether the peer does not speak TLS at all.
+pub fn is_not_tls(e: &Error) -> bool {
+    matches!(e, Error::InvalidMessage(InvalidMessage::InvalidContentType))
+}

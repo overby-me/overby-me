@@ -1,325 +1,288 @@
-//! systemd-bsod — Display emergency log messages on the virtual console.
-//!
-//! A drop-in replacement for `systemd-bsod(8)`. Reads the journal for the
-//! first emergency-level message from the current boot (UID=0) and displays
-//! it on a free virtual terminal with a blue background.
+//! systemd-bsod: `src/journal/bsod.c`
 
-use clap::Parser;
-use libsystemd::journal::storage::{list_all_journal_files, read_entries_from_offset};
-use std::collections::HashMap;
-use std::fs;
-use std::io;
-use std::os::unix::io::AsRawFd;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::BufReader;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::process::ExitCode;
 
-/// ANSI escape sequences for terminal control.
-const ANSI_HOME_CLEAR: &str = "\x1b[H\x1b[2J";
-const ANSI_BACKGROUND_BLUE: &str = "\x1b[44m\x1b[37m";
+use nix::fcntl::OFlag;
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
+use sd_basic::fd_util::fd_reopen;
+use sd_basic::io_util::loop_write;
+use sd_basic::log::program_name;
+use sd_basic::qrcode_util::{QrcodePosition, print_qrcode_full};
+use sd_basic::terminal_util::{
+    ANSI_HOME_CLEAR, open_terminal, read_one_char, terminal_set_cursor_position,
+};
+use sd_basic::time::USEC_INFINITY;
+use sd_basic::{Errno, Result, log_debug, log_error_errno, log_warning_errno};
+use sd_journal::logs_show::{add_match_this_boot, journal_browse_prepare};
+use sd_journal::sd_journal::*;
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION, option, option_long};
+use sd_shared::parse_argument::parse_path_argument;
+use sd_shared::verbs::{Cli, CommandDescription, Item, command};
+use sd_varlink::json::FormatFlags;
 
-#[derive(Parser, Debug)]
-#[command(
-    name = "systemd-bsod",
-    about = "Display emergency log messages on the console",
-    version
-)]
-struct Cli {
-    /// Wait continuously for emergency messages.
-    #[arg(short = 'c', long = "continuous")]
+const ANSI_BACKGROUND_BLUE: &str = "\x1b[44m";
+
+struct Args {
     continuous: bool,
-
-    /// Specify the TTY to use.
-    #[arg(long = "tty")]
-    tty: Option<PathBuf>,
+    tty: Option<String>,
 }
 
-/// Read the current boot ID from /proc.
-fn read_boot_id() -> String {
-    fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .map(|s| s.trim().replace('-', ""))
-        .unwrap_or_else(|_| "0".repeat(32))
-}
+const ITEMS: &[Item<()>] = &[command(CommandDescription {
+    names: &["systemd-bsod"],
+    abstract_: "Filter the journal to fetch the first message from the current boot with an emergency \
+                log level and display it as a string and a QR code.",
+    man_pages: &["systemd-bsod(8)"],
+    ..CommandDescription::EMPTY
+})];
 
-/// Resolve the journal directory (with machine-id subdirectory).
-fn journal_directory() -> PathBuf {
-    let base = if PathBuf::from("/var/log/journal").is_dir() {
-        PathBuf::from("/var/log/journal")
-    } else {
-        PathBuf::from("/run/log/journal")
-    };
+const OPTIONS: &[Opt] = &[
+    HELP,
+    VERSION,
+    option(
+        "c",
+        "continuous",
+        "",
+        "Continuously wait for changes in the journal",
+    ),
+    option_long("tty", "TTY", "Specify path to TTY to use"),
+    INTROSPECT_CLI,
+];
 
-    // Append machine-id subdirectory (matching JournalStorage layout)
-    let machine_id = fs::read_to_string("/etc/machine-id")
-        .map(|s| s.trim().to_owned())
-        .unwrap_or_default();
+static CLI: Cli<()> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
 
-    if machine_id.is_empty() {
-        base
-    } else {
-        base.join(machine_id)
-    }
-}
+/// `None` if there is none.
+fn acquire_first_emergency_log_message(continuous: bool) -> Result<Option<String>> {
+    let mut flags = JournalFlags::LOCAL_ONLY;
+    flags.set(JournalFlags::ASSUME_IMMUTABLE, !continuous);
 
-/// Check if an entry matches our emergency message criteria.
-fn is_emergency_match(entry: &libsystemd::journal::entry::JournalEntry, boot_id: &str) -> bool {
-    entry.boot_id().as_deref() == Some(boot_id)
-        && entry.uid() == Some(0)
-        && entry.priority() == Some(0)
-}
+    let mut j =
+        sd_journal_open(flags).map_err(|e| log_error_errno!(e, "Failed to open journal"))?;
+    add_match_this_boot(&mut j, None)
+        .map_err(|e| log_error_errno!(e, "Failed to add boot ID filter"))?;
+    sd_journal_add_match(&mut j, b"_UID=0")
+        .map_err(|e| log_error_errno!(e, "Failed to add User ID filter"))?;
+    sd_journal_add_match(&mut j, b"PRIORITY=0")
+        .map_err(|e| log_error_errno!(e, "Failed to add Emergency filter"))?;
+    sd_journal_seek_head(&mut j)
+        .map_err(|e| log_error_errno!(e, "Failed to seek to start of journal"))?;
 
-/// Find the first emergency message by scanning journal files incrementally.
-/// Returns as soon as a match is found, without loading the entire journal.
-fn find_emergency_message(continuous: bool) -> Option<String> {
-    let boot_id = read_boot_id();
-    let journal_dir = journal_directory();
-
-    // First pass: scan all existing entries
-    let files = list_all_journal_files(&journal_dir).unwrap_or_default();
-    let mut offsets: HashMap<PathBuf, u64> = HashMap::new();
-
-    for file in &files {
-        match read_entries_from_offset(file, 0) {
-            Ok((entries, end_offset)) => {
-                offsets.insert(file.clone(), end_offset);
-                for entry in &entries {
-                    if is_emergency_match(entry, &boot_id)
-                        && let Some(msg) = entry.field("MESSAGE")
-                    {
-                        return Some(msg);
-                    }
-                }
-            }
-            Err(_) => {
-                // Try C journal format via read_all fallback for this file
-                if let Ok(entries) = libsystemd::journal::c_journal::read_c_journal(file) {
-                    for entry in &entries {
-                        if is_emergency_match(entry, &boot_id)
-                            && let Some(msg) = entry.field("MESSAGE")
-                        {
-                            return Some(msg);
-                        }
-                    }
-                }
-            }
+    while !sd_journal_next(&mut j)
+        .map_err(|e| log_error_errno!(e, "Failed to read next journal entry"))?
+    {
+        if !continuous {
+            log_debug!("No emergency level entries in the journal");
+            return Ok(None);
         }
+        sd_journal_wait(&mut j, USEC_INFINITY)
+            .map_err(|e| log_error_errno!(e, "Failed to wait for changes"))?;
     }
 
-    if !continuous {
-        return None;
-    }
-
-    // Continuous mode: poll for new entries using incremental reads
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-
-        if check_signal() {
-            return None;
-        }
-
-        // Check for new files and new data in existing files
-        let current_files = list_all_journal_files(&journal_dir).unwrap_or_default();
-
-        for file in &current_files {
-            let offset = offsets.get(file).copied().unwrap_or(0);
-            if let Ok((entries, end_offset)) = read_entries_from_offset(file, offset) {
-                offsets.insert(file.clone(), end_offset);
-                for entry in &entries {
-                    if is_emergency_match(entry, &boot_id)
-                        && let Some(msg) = entry.field("MESSAGE")
-                    {
-                        return Some(msg);
-                    }
-                }
-            }
-        }
-    }
+    let d = sd_journal_get_data(&mut j, "MESSAGE")
+        .map_err(|e| log_error_errno!(e, "Failed to read journal message"))?;
+    Ok(Some(
+        String::from_utf8_lossy(d.strip_prefix(b"MESSAGE=").unwrap_or(&d)).into_owned(),
+    ))
 }
 
-/// Check if SIGTERM or SIGINT has been received.
-fn check_signal() -> bool {
-    // We install signal handlers in main; this checks a global flag.
-    SIGNAL_RECEIVED.load(std::sync::atomic::Ordering::Relaxed)
-}
+const VT_GETSTATE: libc::Ioctl = 0x5603;
+const VT_ACTIVATE: libc::Ioctl = 0x5606;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
-static SIGNAL_RECEIVED: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn signal_handler(_sig: libc::c_int) {
-    SIGNAL_RECEIVED.store(true, Ordering::Relaxed);
-}
-
-/// VT_GETSTATE ioctl structure.
+/// `struct vt_stat`
 #[repr(C)]
-struct VtState {
+#[derive(Default)]
+struct VtStat {
     v_active: u16,
     v_signal: u16,
     v_state: u16,
 }
 
-/// Find the next free virtual terminal by scanning the v_state bitmap.
-/// Matches the C systemd `find_next_free_vt()` implementation.
-fn find_free_vt(fd: i32) -> io::Result<(i32, i32)> {
-    let mut state = VtState {
-        v_active: 0,
-        v_signal: 0,
-        v_state: 0,
-    };
-    // VT_GETSTATE = 0x5603
-    if unsafe { libc::ioctl(fd, 0x5603, &mut state) } < 0 {
-        return Err(io::Error::last_os_error());
+/// A terminal that nobody uses, and the one that is active now
+fn find_next_free_vt(fd: BorrowedFd<'_>) -> Result<(i32, i32)> {
+    let mut status = VtStat::default();
+    // SAFETY: stores a structure of this type.
+    Errno::result(unsafe { libc::ioctl(fd.as_raw_fd(), VT_GETSTATE, &raw mut status) })?;
+    match status.v_state.trailing_ones() {
+        n @ 0..16 => Ok((n as i32 + 1, i32::from(status.v_active))),
+        _ => Err(Errno::ENOTTY),
     }
-
-    // Find the first free VT by scanning the v_state bitmap (bit i = VT i+1)
-    for i in 0..16 {
-        if state.v_state & (1 << i) == 0 {
-            return Ok((i + 1, state.v_active as i32));
-        }
-    }
-
-    Err(io::Error::new(io::ErrorKind::NotFound, "no free VT found"))
 }
 
-/// Set the terminal cursor position (1-based row, col).
-fn set_cursor_position(fd: i32, row: u32, col: u32) -> io::Result<()> {
-    let seq = format!("\x1b[{row};{col}H");
-    let written = unsafe { libc::write(fd, seq.as_ptr() as *const libc::c_void, seq.len()) };
-    if written < 0 {
-        return Err(io::Error::last_os_error());
+fn activate_vt(fd: BorrowedFd<'_>, vt: i32) -> Result {
+    // SAFETY: takes a number.
+    Errno::result(unsafe { libc::ioctl(fd.as_raw_fd(), VT_ACTIVATE, vt) }).map(drop)
+}
+
+fn move_cursor(fd: BorrowedFd<'_>, row: u32, column: u32) {
+    if let Err(e) = terminal_set_cursor_position(fd, row, column) {
+        log_warning_errno!(e, "Failed to move terminal cursor position, ignoring");
+    }
+}
+
+/// Clears the screen, shows the message on it, and waits for a key.
+fn show(fd: BorrowedFd<'_>, message: &str, free_vt: Option<i32>) -> Result {
+    let mut w = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: the call stores a structure of this type.
+    let r = unsafe { libc::ioctl(fd.as_raw_fd(), libc::TIOCGWINSZ, &raw mut w) };
+    if let Err(e) = Errno::result(r) {
+        log_warning_errno!(e, "Failed to fetch tty size, ignoring");
+        (w.ws_col, w.ws_row) = (80, 25);
+    }
+    let (columns, rows) = (u32::from(w.ws_col), u32::from(w.ws_row));
+
+    if let Some(vt) = free_vt {
+        activate_vt(fd, vt)
+            .map_err(|e| log_error_errno!(e, "Failed to activate /dev/tty{vt}, ignoring"))?;
+    }
+
+    if let Err(e) = loop_write(fd, format!("{ANSI_BACKGROUND_BLUE}{ANSI_HOME_CLEAR}")) {
+        log_warning_errno!(e, "Failed to clear terminal, ignoring");
+    }
+    move_cursor(fd, 2, 4);
+    loop_write(fd, "The current boot has failed!")
+        .map_err(|e| log_error_errno!(e, "Failed to write to terminal"))?;
+    move_cursor(fd, 4, 4);
+    loop_write(fd, message)
+        .map_err(|e| log_error_errno!(e, "Failed to write emergency message to terminal"))?;
+
+    let mut f = fd_reopen(fd, OFlag::O_RDWR | OFlag::O_NOCTTY | OFlag::O_CLOEXEC)
+        .map(File::from)
+        .map_err(|e| log_error_errno!(e, "Failed to open output file"))?;
+
+    let position = QrcodePosition {
+        row: Some(rows * 3 / 5),
+        column: Some(columns * 3 / 4),
+        tty_width: Some(columns),
+        tty_height: Some(rows),
+    };
+    if let Err(e) = print_qrcode_full(
+        &mut f,
+        Some("Scan the error message"),
+        message,
+        position,
+        false,
+    ) {
+        log_warning_errno!(e, "QR code could not be printed, ignoring");
+    }
+
+    move_cursor(fd, rows.saturating_sub(1), columns * 2 / 5);
+    loop_write(
+        fd,
+        format!("{ANSI_BACKGROUND_BLUE}Press any key to exit..."),
+    )
+    .map_err(|e| log_error_errno!(e, "Failed to write to terminal"))?;
+
+    match read_one_char(&mut BufReader::new(f), USEC_INFINITY, true) {
+        Ok(_) | Err(Errno::EINTR) => {}
+        Err(e) => {
+            log_warning_errno!(e, "Failed to read character, ignoring");
+        }
     }
     Ok(())
 }
 
-/// Display the emergency message on a virtual terminal.
-fn display_message(message: &str, tty_path: Option<&PathBuf>) -> io::Result<()> {
-    let (fd, _free_vt, original_vt) = if let Some(tty) = tty_path {
-        let f = fs::OpenOptions::new().read(true).write(true).open(tty)?;
-        let raw_fd = f.as_raw_fd();
-        // Leak the file to keep fd open
-        std::mem::forget(f);
-        (raw_fd, 0, 0)
-    } else {
-        // Open /dev/tty1 to query VT state, then close it before opening
-        // the target — matching the C systemd-bsod approach.
-        let (free_vt, original_vt) = {
-            let console = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open("/dev/tty1")?;
-            let result = find_free_vt(console.as_raw_fd())?;
-            drop(console);
-            result
-        };
-
-        // Open the target VT
-        let tty_name = format!("/dev/tty{free_vt}");
-        let f = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&tty_name)?;
-        let raw_fd = f.as_raw_fd();
-        std::mem::forget(f);
-
-        // Activate the free VT and wait until it is actually in the
-        // foreground (matching C systemd-bsod).
-        if free_vt > 0 {
-            unsafe {
-                libc::ioctl(raw_fd, 0x5606, free_vt); // VT_ACTIVATE
-                libc::ioctl(raw_fd, 0x5607, free_vt); // VT_WAITACTIVE
-            }
-        }
-
-        (raw_fd, free_vt, original_vt)
+fn display_emergency_message_fullscreen(message: &str, arg_tty: Option<&str>) -> Result {
+    let open = |tty: &str| {
+        open_terminal(tty, OFlag::O_RDWR | OFlag::O_NOCTTY | OFlag::O_CLOEXEC)
+            .map_err(|e| log_error_errno!(e, "Failed to open {tty}"))
     };
-
-    // Get terminal size
-    let mut winsize: libc::winsize = unsafe { std::mem::zeroed() };
-    if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut winsize) } < 0 {
-        winsize.ws_col = 80;
-        winsize.ws_row = 25;
+    if let Some(tty) = arg_tty {
+        return show(open(tty)?.as_fd(), message, None);
     }
 
-    // Clear screen with blue background
-    let clear = format!("{ANSI_BACKGROUND_BLUE}{ANSI_HOME_CLEAR}");
-    let _ = unsafe { libc::write(fd, clear.as_ptr() as *const libc::c_void, clear.len()) };
-
-    // Display header at row 2, col 4
-    let _ = set_cursor_position(fd, 2, 4);
-    let header = "The current boot has failed!";
-    let _ = unsafe { libc::write(fd, header.as_ptr() as *const libc::c_void, header.len()) };
-
-    // Display message at row 4, col 4
-    let _ = set_cursor_position(fd, 4, 4);
-    let _ = unsafe { libc::write(fd, message.as_ptr() as *const libc::c_void, message.len()) };
-
-    // Display QR code header (matches C systemd's print_qrcode_full header text)
-    if std::env::var("SYSTEMD_COLORS").is_ok() {
-        let qr_row = (winsize.ws_row as u32 * 3) / 5;
-        let qr_col = (winsize.ws_col as u32 * 3) / 4;
-        let qr_header = "Scan the error message";
-        // Clamp column so the header text doesn't wrap past the terminal edge
-        let max_col = (winsize.ws_col as u32).saturating_sub(qr_header.len() as u32);
-        let qr_col = qr_col.min(max_col).max(1);
-        let _ = set_cursor_position(fd, qr_row, qr_col);
-        let _ = unsafe {
-            libc::write(
-                fd,
-                qr_header.as_ptr() as *const libc::c_void,
-                qr_header.len(),
-            )
-        };
+    let (free_vt, original_vt) = find_next_free_vt(open("/dev/tty1")?.as_fd())
+        .map_err(|e| log_error_errno!(e, "Failed to find a free VT"))?;
+    let tty = format!("/dev/tty{free_vt}");
+    let fd = open(&tty)?;
+    let r = show(fd.as_fd(), message, Some(free_vt));
+    if original_vt > 0
+        && let Err(e) = activate_vt(fd.as_fd(), original_vt)
+    {
+        log_warning_errno!(
+            e,
+            "Failed to switch back to original VT /dev/tty{original_vt}"
+        );
     }
-
-    // Display "Press any key to exit..." near bottom
-    let bottom_row = winsize.ws_row.saturating_sub(1).max(6) as u32;
-    let bottom_col = (winsize.ws_col as u32 * 2) / 5;
-    let _ = set_cursor_position(fd, bottom_row, bottom_col);
-    let prompt = format!("{ANSI_BACKGROUND_BLUE}Press any key to exit...");
-    let _ = unsafe { libc::write(fd, prompt.as_ptr() as *const libc::c_void, prompt.len()) };
-
-    // Wait for keypress or signal
-    let mut buf = [0u8; 1];
-    // Use read() which will be interrupted by our signal handler (no SA_RESTART)
-    let _ = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, 1) };
-
-    // Switch back to original VT if needed
-    if original_vt > 0 {
-        unsafe {
-            libc::ioctl(fd, 0x5606, original_vt);
-        }
-    }
-
-    // Close fd
-    unsafe {
-        libc::close(fd);
-    }
-
-    Ok(())
+    r
 }
 
-fn main() {
-    let cli = Cli::parse();
-
-    // Install signal handlers without SA_RESTART so read() gets interrupted
-    unsafe {
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = signal_handler as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        sa.sa_flags = 0; // No SA_RESTART
-        libc::sigemptyset(&mut sa.sa_mask);
-        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
-        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
-    }
-
-    let message = find_emergency_message(cli.continuous);
-
-    match message {
-        Some(msg) => {
-            if let Err(e) = display_message(&msg, cli.tty.as_ref()) {
-                eprintln!("Failed to display message: {e}");
-                std::process::exit(1);
+/// `None` if there is nothing left to do.
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let mut args = Args {
+        continuous: false,
+        tty: None,
+    };
+    let mut opts = CLI.option_parser(argv);
+    while let Some(c) = opts.option_parse()? {
+        match c {
+            "help" => return CLI.command_print_help(None).map(|_| None),
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
             }
-        }
-        None => {
-            // No emergency messages — exit cleanly
+            "continuous" => args.continuous = true,
+            "tty" => args.tty = parse_path_argument(opts.arg(), false)?,
+            "introspect-cli" => return CLI.introspect_cli(FormatFlags::OFF).map(|_| None),
+            // The table has no others.
+            _ => return Err(Errno::EINVAL),
         }
     }
+    if !opts.args_os().is_empty() {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "{} takes no argument.",
+            program_name()
+        ));
+    }
+    Ok(Some(args))
+}
+
+extern "C" fn nop_signal_handler(_: i32) {}
+
+/// Has these signals end read_one_char(), hence without SA_RESTART.
+fn interrupt_reading() {
+    let action = SigAction::new(
+        SigHandler::Handler(nop_signal_handler),
+        SaFlags::empty(),
+        SigSet::empty(),
+    );
+    for signal in [Signal::SIGTERM, Signal::SIGINT] {
+        // SAFETY: the handler does nothing.
+        let _ = unsafe { sigaction(signal, &action) };
+    }
+}
+
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    let Some(args) = parse_argv(argv)? else {
+        return Ok(0);
+    };
+
+    journal_browse_prepare();
+
+    let Some(message) = acquire_first_emergency_log_message(args.continuous)? else {
+        log_debug!("No emergency-level entries");
+        return Ok(0);
+    };
+
+    interrupt_reading();
+    display_emergency_message_fullscreen(&message, args.tty.as_deref())?;
+    Ok(0)
+}
+
+fn main() -> ExitCode {
+    main_function(run)
 }

@@ -1,0 +1,67 @@
+[package]
+name = "systemd-udev"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[lib]
+name = "systemd_udev"
+path = "src/lib.rs"
+
+[[bin]]
+name = "udevadm"
+path = "src/udevadm.rs"
+
+[[bin]]
+name = "ata_id"
+path = "src/ata_id/ata_id.rs"
+
+[[bin]]
+name = "cdrom_id"
+path = "src/cdrom_id/cdrom_id.rs"
+
+[[bin]]
+name = "dmi_memory_id"
+path = "src/dmi_memory_id/dmi_memory_id.rs"
+
+[[bin]]
+name = "fido_id"
+path = "src/fido_id/fido_id.rs"
+
+[[bin]]
+name = "iocost"
+path = "src/iocost/iocost.rs"
+
+[[bin]]
+name = "mtd_probe"
+path = "src/mtd_probe/mtd_probe.rs"
+
+[[bin]]
+name = "scsi_id"
+path = "src/scsi_id/scsi_id.rs"
+
+[[bin]]
+name = "v4l_id"
+path = "src/v4l_id/v4l_id.rs"
+
+[[bin]]
+name = "test-udev-rule-runner"
+path = "src/test_udev_rule_runner.rs"
+
+[dependencies]
+bitflags = "2"
+indexmap = "2"
+libc = "0.2"
+nix = { version = "0.31", features = ["dir", "fs", "inotify", "ioctl", "mount", "net", "poll", "process", "socket", "term", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-device = { path = "../sd-device" }
+sd-dissect = { path = "../sd-dissect" }
+sd-event = { path = "../sd-event" }
+sd-hwdb = { path = "../sd-hwdb" }
+sd-net-shared = { path = "../sd-net-shared" }
+sd-netlink = { path = "../sd-netlink" }
+sd-shared = { path = "../sd-shared" }
+sd-userdb = { path = "../sd-userdb" }
+sd-varlink = { path = "../sd-varlink" }

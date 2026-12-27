@@ -9,18 +9,17 @@ name = "systemd-logind"
 path = "src/main.rs"
 
 [dependencies]
+bitflags = "2"
+indexmap = "2"
 libc = "0.2"
-log = "0.4"
-nix = { version = "0.31", features = [
-  "fs",
-  "ioctl",
-  "poll",
-  "process",
-  "signal",
-] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-zbus = "5"
-
-[dev-dependencies]
-tempfile = "3"
+nix = { version = "0.31", features = ["dir", "fs", "ioctl"] }
+sd-basic = { path = "../sd-basic" }
+sd-boot-shared = { path = "../sd-boot-shared" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-device = { path = "../sd-device" }
+sd-event = { path = "../sd-event" }
+sd-shared = { path = "../sd-shared" }
+sd-userdb = { path = "../sd-userdb" }
+sd-varlink = { path = "../sd-varlink" }

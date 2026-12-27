@@ -9,9 +9,11 @@ name = "systemd-journal-gatewayd"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
-glob = "0.3"
-libsystemd = { path = "../libsystemd" }
-serde_json = "1.0"
-socket2 = { version = "0.5", features = ["all"] }
-tiny_http = { version = "0.12", features = ["ssl-rustls"] }
+libc = "0.2"
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-event = { path = "../sd-event" }
+sd-journal = { path = "../sd-journal" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }
+systemd-journal-remote = { path = "../journal-remote" }

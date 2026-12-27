@@ -1,0 +1,14 @@
+[package]
+name = "pam-systemd-loadkey"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+description = "PAM module that takes the password from the kernel keyring"
+
+[lib]
+crate-type = ["cdylib"]
+name = "pam_systemd_loadkey"
+
+[dependencies]
+libc = "0.2"
+sd-basic = { path = "../sd-basic" }

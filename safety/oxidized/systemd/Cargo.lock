@@ -128,12 +128,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
-name = "ascii"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d92bec98840b8f03a5ff5413de5293bfcd8bf96467cf5452609f939ec6f5de16"
-
-[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -278,12 +272,6 @@ checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
 
 [[package]]
 name = "base64"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e1b586273c5702936fe7b7d6896644d8be71e6314cfe09d3167c95f712589e8"
-
-[[package]]
-name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
@@ -329,6 +317,17 @@ name = "bumpalo"
 version = "3.20.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d20789868f4b01b2f2caec9f5c4e0213b41e3e5702a50157d699ae31ced2fcb"
+
+[[package]]
+name = "busctl"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sd-basic",
+ "sd-bus",
+ "sd-shared",
+ "sd-varlink",
+]
 
 [[package]]
 name = "byteorder"
@@ -392,12 +391,6 @@ dependencies = [
  "wasm-bindgen",
  "windows-link",
 ]
-
-[[package]]
-name = "chunked_transfer"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e4de3bc4ea267985becf712dc6d9eed8b04c953b3fcfb339ebc87acd9804901"
 
 [[package]]
 name = "cipher"
@@ -860,12 +853,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "httpdate"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
-
-[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -951,14 +938,16 @@ dependencies = [
 name = "journalctl"
 version = "0.1.0"
 dependencies = [
- "chrono",
- "clap",
- "glob",
+ "indexmap",
  "libc",
- "libsystemd",
- "regex",
- "serde",
- "serde_json",
+ "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-dissect",
+ "sd-event",
+ "sd-journal",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -994,7 +983,7 @@ name = "libsystemd"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
- "base64 0.22.1",
+ "base64",
  "chrono",
  "clap",
  "fern",
@@ -1050,10 +1039,14 @@ checksum = "5e5032e24019045c762d3c0f28f5b6b8bbf38563a65908389bf7978758920897"
 name = "loginctl"
 version = "0.1.0"
 dependencies = [
- "clap",
  "libc",
- "serde",
- "serde_json",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-device",
+ "sd-journal",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -1089,8 +1082,15 @@ name = "machinectl"
 version = "0.1.0"
 dependencies = [
  "libc",
- "log",
- "tempfile",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-event",
+ "sd-journal",
+ "sd-machine-shared",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -1148,6 +1148,16 @@ dependencies = [
  "nix",
  "sd-basic",
  "sd-dns",
+]
+
+[[package]]
+name = "nss-mymachines"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
 ]
 
 [[package]]
@@ -1220,8 +1230,12 @@ name = "pam-systemd"
 version = "0.1.0"
 dependencies = [
  "libc",
- "log",
- "tempfile",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-userdb",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -1236,6 +1250,14 @@ dependencies = [
  "sd-home-shared",
  "sd-userdb",
  "sd-varlink",
+]
+
+[[package]]
+name = "pam-systemd-loadkey"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sd-basic",
 ]
 
 [[package]]
@@ -1298,8 +1320,11 @@ name = "portablectl"
 version = "0.1.0"
 dependencies = [
  "libc",
- "log",
- "tempfile",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -1455,21 +1480,6 @@ dependencies = [
 
 [[package]]
 name = "ring"
-version = "0.16.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3053cf52e236a3ed746dfc745aa9cacf1b791d846bdaf412f60a8d7d6e17c8fc"
-dependencies = [
- "cc",
- "libc",
- "once_cell",
- "spin",
- "untrusted 0.7.1",
- "web-sys",
- "winapi",
-]
-
-[[package]]
-name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
@@ -1478,7 +1488,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted 0.9.0",
+ "untrusted",
  "windows-sys 0.52.0",
 ]
 
@@ -1497,37 +1507,16 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.20.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b80e3dec595989ea8510028f30c408a4630db12c9cbb8de34203b89d6577e99"
-dependencies = [
- "log",
- "ring 0.16.20",
- "sct",
- "webpki",
-]
-
-[[package]]
-name = "rustls"
 version = "0.23.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "758025cb5fccfd3bc2fd74708fd4682be41d99e5dff73c377c0646c6012c73a4"
 dependencies = [
  "once_cell",
- "ring 0.17.14",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "rustls-pemfile"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5eebeaeb360c87bfb72e84abdb3447159c0eaececf1bef2aecd65a8be949d1c9"
-dependencies = [
- "base64 0.13.1",
 ]
 
 [[package]]
@@ -1545,9 +1534,9 @@ version = "0.103.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df33b2b81ac578cabaf06b89b0631153a3f416b0a886e8a7a1707fb51abbd1ef"
 dependencies = [
- "ring 0.17.14",
+ "ring",
  "rustls-pki-types",
- "untrusted 0.9.0",
+ "untrusted",
 ]
 
 [[package]]
@@ -1563,16 +1552,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8"
 dependencies = [
  "twox-hash",
-]
-
-[[package]]
-name = "sct"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da046153aa2352493d6cb7da4b6e5c0c057d8a1d0a9aa8560baffdd945acd414"
-dependencies = [
- "ring 0.17.14",
- "untrusted 0.9.0",
 ]
 
 [[package]]
@@ -1761,6 +1740,26 @@ dependencies = [
  "sd-varlink",
  "serde_json",
  "twox-hash",
+]
+
+[[package]]
+name = "sd-machine-shared"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-dissect",
+ "sd-event",
+ "sd-netlink",
+ "sd-shared",
+ "sd-userdb",
+ "sd-varlink",
+ "serde_json",
 ]
 
 [[package]]
@@ -1964,22 +1963,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
-name = "socket2"
-version = "0.5.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e22376abed350d73dd1cd119b57ffccad95b4e585a7cda43e286245ce23c0678"
-dependencies = [
- "libc",
- "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "spin"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e63cff320ae2c57904679ba7cb63280a3dc4613885beafb148ee7bf9aa9042d"
-
-[[package]]
 name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2006,10 +1989,18 @@ dependencies = [
 name = "systemctl"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "bitflags",
+ "indexmap",
  "libc",
- "libsystemd",
- "serde_json",
+ "nix",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-dissect",
+ "sd-journal",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2073,17 +2064,24 @@ dependencies = [
 name = "systemd-bsod"
 version = "0.1.0"
 dependencies = [
- "clap",
  "libc",
- "libsystemd",
+ "nix",
+ "sd-basic",
+ "sd-event",
+ "sd-journal",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-cat"
 version = "0.1.0"
 dependencies = [
- "clap",
  "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2134,7 +2132,7 @@ name = "systemd-creds"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
- "base64 0.22.1",
+ "base64",
  "clap",
  "libc",
  "serde_json",
@@ -2271,6 +2269,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-hwdb"
+version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "sd-hwdb",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
 name = "systemd-id128"
 version = "0.1.0"
 dependencies = [
@@ -2297,43 +2305,57 @@ dependencies = [
 name = "systemd-journal-gatewayd"
 version = "0.1.0"
 dependencies = [
- "clap",
- "glob",
- "libsystemd",
- "serde_json",
- "socket2",
- "tiny_http",
+ "libc",
+ "sd-basic",
+ "sd-bus",
+ "sd-event",
+ "sd-journal",
+ "sd-shared",
+ "sd-varlink",
+ "systemd-journal-remote",
 ]
 
 [[package]]
 name = "systemd-journal-remote"
 version = "0.1.0"
 dependencies = [
- "clap",
- "libsystemd",
- "tiny_http",
+ "indexmap",
+ "libc",
+ "nix",
+ "rustls",
+ "sd-basic",
+ "sd-event",
+ "sd-journal",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-journal-upload"
 version = "0.1.0"
 dependencies = [
- "clap",
- "libsystemd",
+ "libc",
+ "sd-basic",
+ "sd-event",
+ "sd-journal",
+ "sd-shared",
+ "sd-varlink",
+ "systemd-journal-remote",
 ]
 
 [[package]]
 name = "systemd-journald"
 version = "0.1.0"
 dependencies = [
- "chrono",
- "clap",
+ "indexmap",
  "libc",
- "libsystemd",
- "log",
  "nix",
- "serde",
- "serde_json",
+ "sd-basic",
+ "sd-device",
+ "sd-event",
+ "sd-journal",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2360,13 +2382,20 @@ dependencies = [
 name = "systemd-logind"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
+ "indexmap",
  "libc",
- "log",
  "nix",
- "serde",
- "serde_json",
- "tempfile",
- "zbus",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-event",
+ "sd-shared",
+ "sd-userdb",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2381,11 +2410,18 @@ dependencies = [
 name = "systemd-machined"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "libc",
- "log",
  "nix",
- "tempfile",
- "zbus",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-machine-shared",
+ "sd-shared",
+ "sd-varlink",
+ "serde_json",
 ]
 
 [[package]]
@@ -2401,6 +2437,22 @@ name = "systemd-mount"
 version = "0.1.0"
 dependencies = [
  "clap",
+]
+
+[[package]]
+name = "systemd-mountfsd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-daemon-shared",
+ "sd-dissect",
+ "sd-event",
+ "sd-machine-shared",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2471,10 +2523,43 @@ dependencies = [
 name = "systemd-nspawn"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
+ "indexmap",
  "libc",
- "log",
  "nix",
- "tempfile",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-event",
+ "sd-machine-shared",
+ "sd-net-shared",
+ "sd-netlink",
+ "sd-shared",
+ "sd-userdb",
+ "sd-varlink",
+ "serde_json",
+]
+
+[[package]]
+name = "systemd-nsresourced"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bpf",
+ "sd-bus",
+ "sd-daemon-shared",
+ "sd-dissect",
+ "sd-event",
+ "sd-netlink",
+ "sd-shared",
+ "sd-userdb",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2499,10 +2584,18 @@ dependencies = [
 name = "systemd-portabled"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
+ "indexmap",
  "libc",
- "log",
- "tempfile",
- "zbus",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-dissect",
+ "sd-event",
+ "sd-machine-shared",
+ "sd-shared",
 ]
 
 [[package]]
@@ -2657,7 +2750,7 @@ dependencies = [
  "log",
  "nix",
  "rand",
- "rustls 0.23.37",
+ "rustls",
  "tempfile",
  "webpki-roots",
  "zbus",
@@ -2683,17 +2776,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "systemd-udevd"
+name = "systemd-udev"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
+ "indexmap",
  "libc",
- "libsystemd",
- "log",
  "nix",
- "serde",
- "serde_json",
- "tempfile",
- "zbus",
+ "sd-basic",
+ "sd-bus",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-event",
+ "sd-hwdb",
+ "sd-net-shared",
+ "sd-netlink",
+ "sd-shared",
+ "sd-userdb",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2704,10 +2805,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-user-runtime-dir"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-shared",
+ "sd-userdb",
+]
+
+[[package]]
 name = "systemd-user-sessions"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+]
+
+[[package]]
+name = "systemd-userdbd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-shared",
+ "sd-userdb",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2748,11 +2876,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-bpf-restrict-fsaccess"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "systemd-core",
+]
+
+[[package]]
+name = "test-bpf-token"
+version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "systemd-core",
+]
+
+[[package]]
 name = "test-journal-append"
 version = "0.1.0"
 dependencies = [
- "clap",
- "libsystemd",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-event",
+ "sd-journal",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2793,21 +2944,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d050e60b33d41c19108b32cea32164033a9013fe3b46cbd4457559bfbf77afaa"
 dependencies = [
  "num_cpus",
-]
-
-[[package]]
-name = "tiny_http"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "389915df6413a2e74fb181895f933386023c71110878cd0825588928e64cdc82"
-dependencies = [
- "ascii",
- "chunked_transfer",
- "httpdate",
- "log",
- "rustls 0.20.9",
- "rustls-pemfile",
- "zeroize",
 ]
 
 [[package]]
@@ -2925,18 +3061,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "562d481066bde0658276a35467c4af00bdc6ee726305698a55b86e61d7ad82bb"
 
 [[package]]
-name = "udevadm"
-version = "0.1.0"
-dependencies = [
- "clap",
- "libc",
- "log",
- "nix",
- "systemd-udevd",
- "tempfile",
-]
-
-[[package]]
 name = "uds_windows"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2971,15 +3095,21 @@ dependencies = [
 
 [[package]]
 name = "untrusted"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
-
-[[package]]
-name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
+name = "userdbctl"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-userdb",
+ "sd-varlink",
+]
 
 [[package]]
 name = "utf8parse"
@@ -3004,7 +3134,10 @@ name = "varlinkctl"
 version = "0.1.0"
 dependencies = [
  "libc",
- "serde_json",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -3124,26 +3257,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "web-sys"
-version = "0.3.94"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd70027e39b12f0849461e08ffc50b9cd7688d942c1c8e3c7b22273236b4dd0a"
-dependencies = [
- "js-sys",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "webpki"
-version = "0.22.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed63aea5ce73d0ff405984102c42de94fc55a6b75765d621c65262469b3c9b53"
-dependencies = [
- "ring 0.17.14",
- "untrusted 0.9.0",
-]
-
-[[package]]
 name = "webpki-roots"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3160,28 +3273,6 @@ checksum = "81995fafaaaf6ae47a7d0cc83c67caf92aeb7e5331650ae6ff856f7c0c60c459"
 dependencies = [
  "libc",
 ]
-
-[[package]]
-name = "winapi"
-version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c839a674fcd7a98952e593242ea400abe93992746761e38641405d28b00f419"
-dependencies = [
- "winapi-i686-pc-windows-gnu",
- "winapi-x86_64-pc-windows-gnu",
-]
-
-[[package]]
-name = "winapi-i686-pc-windows-gnu"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
-
-[[package]]
-name = "winapi-x86_64-pc-windows-gnu"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "windows-core"
