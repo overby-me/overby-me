@@ -2,6 +2,8 @@
 //! reference to a home goes away while an operation is queued,
 //! <https://github.com/systemd/systemd/pull/31896>.
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

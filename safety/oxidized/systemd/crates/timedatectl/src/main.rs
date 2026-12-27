@@ -3,6 +3,8 @@
 #[macro_use(print, println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
 use std::ffi::{CStr, OsString};
 use std::io::Write;
 use std::net::IpAddr;

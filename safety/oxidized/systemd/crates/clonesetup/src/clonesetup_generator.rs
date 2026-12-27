@@ -1,6 +1,8 @@
 //! systemd-clonesetup-generator: `src/clonesetup/clonesetup-generator.c`. For each line of /etc/clonetab there is a service that
 //! runs systemd-clonesetup, and that clonesetup.target and the new device require.
 
+sd_basic::link_shared_library!();
+
 mod clonesetup_util;
 
 use std::ffi::OsString;

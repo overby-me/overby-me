@@ -14,3 +14,6 @@ sd-basic = { path = "../sd-basic" }
 sd-device = { path = "../sd-device" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

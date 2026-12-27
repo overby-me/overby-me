@@ -1,5 +1,7 @@
 //! systemd-socket-proxyd: `src/socket-proxy/socket-proxyd.c`
 
+sd_basic::link_shared_library!();
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};

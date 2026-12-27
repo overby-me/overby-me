@@ -4,6 +4,13 @@
 #[macro_use(print, println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    recommended: "libcrypt.so.2", "libcrypto.so.4";
+    suggested: "libfido2.so.1", "libp11-kit.so.0", "libpwquality.so.1";
+}
+
 mod fallback_shell;
 mod firstboot;
 mod homectl_fido2;

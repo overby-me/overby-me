@@ -1,5 +1,7 @@
 //! systemd-sleep: `src/sleep/sleep.c`
 
+sd_basic::link_shared_library!();
+
 mod battery_capacity;
 
 use std::ffi::OsString;

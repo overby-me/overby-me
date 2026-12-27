@@ -147,6 +147,7 @@ members = [
   "crates/system-update-generator",
   "crates/systemctl",
   "crates/systemd",
+  "crates/systemd-shared",
   "crates/sysupdate",
   "crates/sysusers",
   "crates/test-bpf-restrict-fsaccess",
@@ -180,3 +181,14 @@ members = [
   "crates/xdg-autostart-generator",
 ]
 exclude = ["crates/sd-boot", "crates/sd-stub"]
+
+# What gets installed. A panic ends a program like a failed assertion of upstream's: in abort(), with a core dump.
+[profile.release]
+opt-level = 2
+panic = "abort"
+codegen-units = 1
+
+# PAM and NSS modules and the plugins of cryptsetup, which must not abort the programs of others: they catch their panics.
+[profile.modules]
+inherits = "release"
+panic = "unwind"

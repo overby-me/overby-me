@@ -3,6 +3,8 @@
 #[macro_use(print)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::fmt::{Display, Write};
 use std::ops::Range;

@@ -1,5 +1,7 @@
 //! systemd-pstore: `src/pstore/pstore.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Write;

@@ -17,3 +17,6 @@ sd-bus-shared = { path = "../sd-bus-shared" }
 sd-daemon-shared = { path = "../sd-daemon-shared" }
 sd-event = { path = "../sd-event" }
 sd-shared = { path = "../sd-shared" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

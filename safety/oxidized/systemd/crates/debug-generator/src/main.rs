@@ -3,6 +3,8 @@
 //! Masks and starts units as the kernel command line says, opens a shell for debugging, and installs units and drop-ins
 //! that come as credentials.
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

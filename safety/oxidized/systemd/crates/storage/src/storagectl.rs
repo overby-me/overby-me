@@ -1,5 +1,7 @@
 //! storagectl, and as `mount.storage` a helper of mount(8): `src/storage/storagectl.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::{CString, OsString};
 use std::os::fd::AsFd;
 use std::process::ExitCode;

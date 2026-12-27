@@ -1,5 +1,13 @@
 //! systemd-cryptsetup: `src/cryptsetup/cryptsetup.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    required: "libcryptsetup.so.12";
+    recommended: "libcrypto.so.4";
+    suggested: "libfido2.so.1", "libp11-kit.so.0";
+}
+
 mod cryptsetup_keyfile;
 mod cryptsetup_pkcs11;
 mod device_monitor;

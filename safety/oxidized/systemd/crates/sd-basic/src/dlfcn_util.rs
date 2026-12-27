@@ -139,7 +139,7 @@ pub fn load_once<T>(
 }
 
 /// Declares a struct with a function pointer per symbol, and `fn get(log_level) -> Result<&'static
-/// Self>`, which loads the library at the first call.
+/// Self>`, which loads the library at the first call. The library has to be described in `dlopen_note`, or `without note` given.
 ///
 /// ```ignore
 /// dlsym_table! {
@@ -150,7 +150,7 @@ pub fn load_once<T>(
 /// ```
 #[macro_export]
 macro_rules! dlsym_table {
-    ($(#[$meta:meta])* $vis:vis struct $name:ident($file:literal) {
+    ($(#[$meta:meta])* $vis:vis struct $name:ident($file:tt $(, $without:ident note)?) {
         $($symbol:ident: fn($($arg:ty),* $(; $($var:tt)+)?) $(-> $ret:ty)?),+ $(,)?
     }) => {
         $(#[$meta])*
@@ -158,6 +158,7 @@ macro_rules! dlsym_table {
 
         impl $name {
             $vis fn get(log_level: i32) -> $crate::Result<&'static Self> {
+                $crate::__dlsym_table_note!($file $($without)?);
                 static CELL: std::sync::OnceLock<$name> = std::sync::OnceLock::new();
                 $crate::dlfcn_util::load_once(&CELL, || {
                     let library = $crate::dlfcn_util::Library::open_verbose($file, log_level)?;
@@ -179,23 +180,32 @@ macro_rules! dlsym_table {
     };
 }
 
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __dlsym_table_note {
+    ($file:tt) => {
+        $crate::dlopen_note!($file, suggested)
+    };
+    ($file:tt without) => {};
+}
+
 #[cfg(test)]
 mod tests {
     use super::{copy_string, take_string};
     use crate::log::LOG_DEBUG;
 
     dlsym_table! {
-        struct LibM("libm.so.6") {
+        struct LibM("libm.so.6", without note) {
             cos: fn(f64) -> f64,
         }
     }
     dlsym_table! {
-        struct Incomplete("libm.so.6") {
+        struct Incomplete("libm.so.6", without note) {
             there_is_no_such_function: fn(),
         }
     }
     dlsym_table! {
-        struct Missing("libthere-is-no-such-library.so.1") {
+        struct Missing("libthere-is-no-such-library.so.1", without note) {
             f: fn(),
         }
     }

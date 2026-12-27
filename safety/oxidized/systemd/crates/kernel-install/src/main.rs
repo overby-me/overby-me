@@ -1,5 +1,11 @@
 //! kernel-install, and as `installkernel` what the makefiles of the kernel call: `src/kernel-install/kernel-install.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    suggested: "libcrypto.so.4", "libcryptsetup.so.12";
+}
+
 mod context;
 
 use std::ffi::OsString;

@@ -1,5 +1,7 @@
 //! systemd-network-generator: `src/network/generator/network-generator-main.c`
 
+sd_basic::link_shared_library!();
+
 mod network_generator;
 
 use std::ffi::OsString;

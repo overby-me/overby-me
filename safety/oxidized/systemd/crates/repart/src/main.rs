@@ -1,5 +1,12 @@
 //! systemd-repart: `src/repart/repart.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    required: "libblkid.so.1", "libfdisk.so.1";
+    recommended: "libcrypto.so.4", "libcryptsetup.so.12";
+}
+
 mod arguments;
 mod iso9660;
 mod list_candidate_devices;

@@ -15,3 +15,6 @@ path = "src/xdg_autostart_condition.rs"
 [dependencies]
 sd-basic = { path = "../sd-basic" }
 sd-shared = { path = "../sd-shared" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

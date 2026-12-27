@@ -1,5 +1,7 @@
 //! systemd-ask-password: `src/ask-password/ask-password.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::fd::BorrowedFd;

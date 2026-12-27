@@ -3,6 +3,12 @@
 #[macro_use(print, println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    recommended: "libblkid.so.1";
+}
+
 mod udevadm_cat;
 mod udevadm_control;
 mod udevadm_hwdb;

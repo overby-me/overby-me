@@ -1,5 +1,11 @@
 //! systemd-integritysetup: `src/integritysetup/integritysetup.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    required: "libcryptsetup.so.12";
+}
+
 mod integrity_util;
 
 use std::ffi::OsString;

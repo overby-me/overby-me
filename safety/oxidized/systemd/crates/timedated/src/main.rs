@@ -1,5 +1,7 @@
 //! systemd-timedated: `src/timedate/timedated.c`
 
+sd_basic::link_shared_library!();
+
 mod hwclock_util;
 
 use std::ffi::OsString;

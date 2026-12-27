@@ -27,3 +27,6 @@ sd-event = { path = "../sd-event" }
 sd-machine-shared = { path = "../sd-machine-shared" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

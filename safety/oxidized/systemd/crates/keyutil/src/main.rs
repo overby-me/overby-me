@@ -1,5 +1,11 @@
 //! systemd-keyutil: `src/keyutil/keyutil.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    required: "libcrypto.so.4";
+}
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::fd::AsFd;

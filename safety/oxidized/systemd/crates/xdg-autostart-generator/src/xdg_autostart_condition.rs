@@ -3,6 +3,8 @@
 //! The ExecCondition= of the units that systemd-xdg-autostart-generator makes. Whether to start one depends on the order of
 //! the desktops in `$XDG_CURRENT_DESKTOP`, which is more than ConditionEnvironment= can check.
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

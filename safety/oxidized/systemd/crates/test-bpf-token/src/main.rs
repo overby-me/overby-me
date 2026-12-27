@@ -1,6 +1,8 @@
 //! `src/test/test-bpf-token.c`: whether the BPF file system that PrivateBPF= mounts lets its owner
 //! have a token.
 
+sd_basic::link_shared_library!();
+
 use std::fs::File;
 use std::os::fd::AsFd;
 use std::process::ExitCode;

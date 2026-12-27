@@ -1,5 +1,7 @@
 //! systemd-nsresourcework: `src/nsresourced/nsresourcework.c`. Serves the clients of systemd-nsresourced, which starts it.
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::process::ExitCode;

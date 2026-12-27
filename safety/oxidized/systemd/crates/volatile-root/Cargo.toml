@@ -14,3 +14,6 @@ nix = { version = "0.31", features = ["fs", "mount"] }
 sd-basic = { path = "../sd-basic" }
 sd-dissect = { path = "../sd-dissect" }
 sd-shared = { path = "../sd-shared" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

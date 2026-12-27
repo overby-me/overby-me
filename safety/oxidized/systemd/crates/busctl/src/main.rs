@@ -3,6 +3,8 @@
 #[macro_use(print, println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
 mod busctl_introspect;
 mod xml;
 

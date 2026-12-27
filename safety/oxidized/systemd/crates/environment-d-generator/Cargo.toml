@@ -11,3 +11,6 @@ path = "src/main.rs"
 [dependencies]
 sd-basic = { path = "../sd-basic" }
 sd-shared = { path = "../sd-shared" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

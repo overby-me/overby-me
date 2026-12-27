@@ -1,0 +1,41 @@
+[package]
+name = "systemd-shared"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+description = "libsystemd-shared-262.so, which has the library crates for all programs"
+
+[lib]
+crate-type = ["dylib"]
+doctest = false
+name = "systemd_shared"
+path = "src/lib.rs"
+test = false
+
+# Without the cfg this is an empty library that nobody uses, so that it does not get in the way of ordinary builds.
+[target."cfg(systemd_shared)".dependencies]
+libsystemd-network = { path = "../libsystemd-network" }
+sd-basic = { path = "../sd-basic" }
+sd-boot-shared = { path = "../sd-boot-shared" }
+sd-bpf = { path = "../sd-bpf" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-cryptsetup = { path = "../sd-cryptsetup" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-device = { path = "../sd-device" }
+sd-dissect = { path = "../sd-dissect" }
+sd-dns = { path = "../sd-dns" }
+sd-event = { path = "../sd-event" }
+sd-home-shared = { path = "../sd-home-shared" }
+sd-hwdb = { path = "../sd-hwdb" }
+sd-journal = { path = "../sd-journal" }
+sd-machine-shared = { path = "../sd-machine-shared" }
+sd-net-shared = { path = "../sd-net-shared" }
+sd-netlink = { path = "../sd-netlink" }
+sd-shared = { path = "../sd-shared" }
+sd-tpm2 = { path = "../sd-tpm2" }
+sd-userdb = { path = "../sd-userdb" }
+sd-varlink = { path = "../sd-varlink" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(systemd_shared)"] }

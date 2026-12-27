@@ -39,6 +39,7 @@ struct LibCrypto {
 // The types are those of the fields, and repeating them would not make it safer.
 #[allow(clippy::missing_transmute_annotations)]
 fn libcrypto(log_level: i32) -> Result<&'static LibCrypto> {
+    sd_basic::dlopen_note!("libcrypto.so.4", suggested);
     static CELL: OnceLock<LibCrypto> = OnceLock::new();
     load_once(&CELL, || {
         let Some(library) = ["libcrypto.so.4", "libcrypto.so.3"]

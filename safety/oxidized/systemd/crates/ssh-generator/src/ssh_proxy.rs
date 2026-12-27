@@ -1,5 +1,7 @@
 //! systemd-ssh-proxy: `src/ssh-generator/ssh-proxy.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::process::ExitCode;

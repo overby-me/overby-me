@@ -1,5 +1,7 @@
 //! systemd-cat: `src/journal/cat.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::{CString, OsString};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;

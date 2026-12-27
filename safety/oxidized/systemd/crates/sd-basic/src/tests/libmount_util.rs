@@ -186,25 +186,67 @@ fn fstab_lines_that_are_odd() {
 }
 
 #[test]
-fn options_of_utab_are_merged() {
-    let mut l = parse_mountinfo_data(
-        b"1 0 0:1 / / rw - tmpfs a rw\n2 1 0:2 / /m rw - tmpfs b rw\n3 2 0:3 / /m rw - tmpfs b rw\n",
-    );
-    merge_utab(
-        &mut l,
-        b"SRC=b TARGET=/m ROOT=/ OPTS=_netdev\nID=1 SRC=x TARGET=/moved ROOT=/ OPTS=x-foo\\040bar\n\
-        SRC=other TARGET=/m ROOT=/ OPTS=nobody\n",
-    );
-    let options: Vec<_> = l.iter().map(|m| m.options()).collect();
-    // Without an ID it is the one on top.
-    assert_eq!(options, ["rw,x-foo bar", "rw", "rw,_netdev"]);
-}
-
-#[test]
 fn our_own_mounts_can_be_parsed() {
     let l = libmount_parse_mountinfo().unwrap();
     let text = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
     // Something may be mounted meanwhile, but hardly that much.
     assert!(l.len().abs_diff(text.lines().count()) < 5);
     assert!(l.iter().any(|m| m.target == "/proc" && m.fstype == "proc"));
+}
+
+/// Runs again with a utab of its own, which only the environment can name.
+#[test]
+fn options_of_utab() {
+    const INNER: &str = "TEST_LIBMOUNT_INNER";
+    if dlopen_libmount(LOG_DEBUG).is_err() {
+        eprintln!("SKIPPED: libmount is not available");
+        return;
+    }
+    if std::env::var_os(INNER).is_none() {
+        let dir = std::env::temp_dir().join(format!("test-libmount.{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let utab = dir.join("utab");
+        std::fs::write(
+            &utab,
+            "SRC=proc TARGET=/proc ROOT=/ OPTS=_netdev,x-a=b\\040c\n",
+        )
+        .unwrap();
+        let status = std::process::Command::new("/proc/self/exe")
+            .args(["--exact", "libmount_util::tests::options_of_utab"])
+            .env(INNER, "1")
+            .env("LIBMOUNT_UTAB", &utab)
+            .status()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let own = libmount_parse_mountinfo().unwrap();
+    let with_utab = libmount_parse_with_utab().unwrap();
+    let proc = with_utab
+        .iter()
+        .rposition(|fs| fs.target == "/proc")
+        .unwrap();
+    assert_eq!(
+        with_utab[proc].options(),
+        format!("{},_netdev,x-a=b c", own[proc].options())
+    );
+
+    // Apart from that, the library and we have to come to the same conclusions.
+    for (theirs, ours) in with_utab.into_iter().zip(own) {
+        let options = theirs.options();
+        let options = options.strip_suffix(",_netdev,x-a=b c").unwrap_or(&options);
+        assert_eq!(options, ours.options());
+        assert_eq!(
+            (
+                theirs.id,
+                theirs.devno,
+                theirs.source,
+                theirs.target,
+                theirs.fstype
+            ),
+            (ours.id, ours.devno, ours.source, ours.target, ours.fstype)
+        );
+    }
 }

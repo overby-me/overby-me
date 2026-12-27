@@ -15,3 +15,6 @@ sd-basic = { path = "../sd-basic" }
 sd-bus = { path = "../sd-bus" }
 sd-bus-shared = { path = "../sd-bus-shared" }
 sd-shared = { path = "../sd-shared" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

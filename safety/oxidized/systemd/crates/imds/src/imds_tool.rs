@@ -1,5 +1,7 @@
 //! systemd-imds: `src/imds/imds-tool.c`, a client of systemd-imdsd.
 
+sd_basic::link_shared_library!();
+
 mod imds_tool_metrics;
 
 #[macro_use(println)]

@@ -109,6 +109,7 @@ symbols! {
 
 /// `dlopen_libcrypto(LOG_WARNING)`
 fn libcrypto() -> Result<&'static LibCrypto> {
+    sd_basic::dlopen_note!("libcrypto.so.4", suggested);
     static CELL: OnceLock<LibCrypto> = OnceLock::new();
     load_once(&CELL, || {
         ["libcrypto.so.4", "libcrypto.so.3"]

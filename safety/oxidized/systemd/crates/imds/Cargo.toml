@@ -34,3 +34,6 @@ sd-netlink = { path = "../sd-netlink" }
 sd-shared = { path = "../sd-shared" }
 sd-tpm2 = { path = "../sd-tpm2" }
 sd-varlink = { path = "../sd-varlink" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

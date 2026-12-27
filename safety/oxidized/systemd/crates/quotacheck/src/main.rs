@@ -1,5 +1,7 @@
 //! systemd-quotacheck: `src/quotacheck/quotacheck.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::{CString, OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;

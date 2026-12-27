@@ -2,6 +2,8 @@
 //!
 //! Turns into a swtpm(8) with the state in the ESP, which is made in the initrd if it does not exist yet.
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::{AsFd, OwnedFd};
 use std::process::ExitCode;

@@ -1,5 +1,11 @@
 //! systemd-import: `src/import/import.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    recommended: "libarchive.so.13", "libbz2.so.1", "liblz4.so.1", "liblzma.so.5", "libz.so.1", "libzstd.so.1";
+}
+
 mod import_raw;
 mod import_tar;
 

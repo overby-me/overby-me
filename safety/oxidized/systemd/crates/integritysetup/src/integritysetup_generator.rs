@@ -1,5 +1,7 @@
 //! systemd-integritysetup-generator: `src/integritysetup/integritysetup-generator.c`
 
+sd_basic::link_shared_library!();
+
 mod integrity_util;
 
 use std::ffi::OsString;

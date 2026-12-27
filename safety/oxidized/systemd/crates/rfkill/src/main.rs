@@ -1,5 +1,7 @@
 //! systemd-rfkill: `src/rfkill/rfkill.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::process::ExitCode;

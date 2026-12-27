@@ -1,8 +1,8 @@
 //! What takes privileges: loop devices, the device mapper, mounting, and the services that do it for others.
 //!
 //! These tests want to be root on a system that is not in use for anything else, with udev, systemd-mountfsd and
-//! systemd-nsresourced running, and with sfdisk, mkfs.vfat, mkfs.ext4, mksquashfs, cryptsetup, veritysetup and openssl
-//! installed:
+//! systemd-nsresourced running, and with sfdisk, mkfs.vfat, mkfs.ext4, mksquashfs, cryptsetup, veritysetup, dmsetup,
+//! keyctl and openssl installed:
 //! `cargo test -p sd-dissect --test privileged -- --include-ignored --test-threads=1` in a virtual machine.
 
 use std::fs;
@@ -19,6 +19,8 @@ use sd_basic::image_policy::{ImagePolicy, image_policy_from_string};
 use sd_basic::mount_util::umount_recursive;
 use sd_basic::namespace_util::userns_acquire_self_root;
 use sd_basic::os_util::ImageClass;
+use sd_basic::pidref::{PidRef, WaitStatus, pidref_wait_for_terminate};
+use sd_basic::process_util::{ForkFlags, ForkResult, pidref_safe_fork};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::user_util::UID_INVALID;
 use sd_basic::{Errno, Result};
@@ -532,6 +534,109 @@ fn verity_with_a_signature() {
     wait_until("no verity devices", || dm_devices().is_empty());
 }
 
+/// Mounts and releases the image over and over in as many processes, each in a mount namespace of its own like
+/// services. The device comes and goes all the time, and nobody waits for anybody else. Returns how often it failed.
+fn mount_in_processes(dir: &Dir, processes: u64, policy: Option<&ImagePolicy>) -> i32 {
+    const ROUNDS: u64 = 200;
+    let pause = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let (image, mount) = (dir.path("ext.raw"), dir.mount_point("mount"));
+    let flags = ForkFlags::DEATHSIG_SIGKILL | ForkFlags::NEW_MOUNTNS | ForkFlags::MOUNTNS_SLAVE;
+    let children: Vec<PidRef> = (0..processes)
+        .map(|n| match pidref_safe_fork("(mount)", flags).unwrap() {
+            ForkResult::Parent(child) => child,
+            ForkResult::Child(_) => {
+                let failed = (0..ROUNDS).filter(|round| {
+                    let r = dissect_and_mount(&image, &mount, policy, None);
+                    if let Err(e) = &r {
+                        eprintln!("process {n} of {processes}, round {round}: {e}");
+                        return true;
+                    }
+                    // Different in each process, so that they meet at all stages.
+                    pause((round * (n + 3)) % 5);
+                    drop(r);
+                    umount_recursive(&mount, MntFlags::empty()).unwrap();
+                    pause((round * (n + 1)) % 7);
+                    false
+                });
+                // SAFETY: always succeeds. The test goes on in the parent only.
+                unsafe { libc::_exit(failed.count() as i32) }
+            }
+        })
+        .collect();
+    children
+        .iter()
+        .map(|child| match pidref_wait_for_terminate(child).unwrap() {
+            WaitStatus {
+                code: libc::CLD_EXITED,
+                status,
+                ..
+            } => status,
+            other => panic!("ended with {} {}", other.code, other.status),
+        })
+        .sum()
+}
+
+/// Has the kernel trust the certificate, if it has a keyring for that. There is no way back until the next boot.
+fn trust_in_kernel(cert: &str) -> bool {
+    let script = "id=$(openssl x509 -in \"$0\" -outform DER | keyctl padd asymmetric '' %:.dm-verity) && \
+        keyctl restrict_keyring %:.dm-verity";
+    let out = Command::new("sh").args(["-c", script, cert]).output();
+    out.is_ok_and(|out| out.status.success())
+}
+
+/// Two services that start at the same time from the same image: the device mapper has errors for that which do not
+/// mean what they say, see `_dm_create_device()` in libcryptsetup.
+#[test]
+#[ignore = "needs privileges"]
+fn verity_devices_are_shared_by_processes() {
+    setup_log();
+    let dir = Dir::new("shared");
+    let hash = make_extension(&dir, "ext");
+    let run_all = |what: &str, policy: Option<&ImagePolicy>| {
+        for processes in [2, 12] {
+            let failed = mount_in_processes(&dir, processes, policy);
+            assert_eq!(failed, 0, "with {processes} processes, {what}");
+            wait_until("no verity devices", || dm_devices().is_empty());
+        }
+    };
+    let _ = Command::new("modprobe").arg("dm_verity").status();
+    let kernel_requires_signatures =
+        fs::read_to_string("/sys/module/dm_verity/parameters/require_signatures")
+            .is_ok_and(|s| s.trim() == "Y");
+    if !kernel_requires_signatures {
+        run_all("without a signature", None);
+    }
+
+    // Tried with the kernel first, so that there are two devices of the same name one after the other.
+    sign(&dir, "ext");
+    let signed = image_policy_from_string("root=signed:=ignore", false).unwrap();
+    if !kernel_requires_signatures {
+        fs::create_dir_all("/run/verity.d").unwrap();
+        fs::copy(dir.path("test.crt"), "/run/verity.d/test.crt").unwrap();
+        run_all("signature checked by us", Some(&signed));
+        fs::remove_file("/run/verity.d/test.crt").unwrap();
+    }
+
+    // Takes dm_verity.keyring_unsealed=1 on the kernel command line.
+    if !trust_in_kernel(&dir.path("test.crt")) {
+        eprintln!("The kernel does not let us add a key, not testing what it verifies.");
+        return;
+    }
+    let mount = dir.mount_point("a");
+    let m = dissect_and_mount(&dir.path("ext.raw"), &mount, Some(&signed), None).unwrap();
+    assert_eq!(dm_devices(), [format!("{hash}-verity")]);
+    let table = Command::new("dmsetup")
+        .arg("table")
+        .output()
+        .unwrap()
+        .stdout;
+    assert!(String::from_utf8_lossy(&table).contains("root_hash_sig_key_desc"));
+    drop(m);
+    umount_recursive(&mount, MntFlags::empty()).unwrap();
+    wait_until("no verity devices", || dm_devices().is_empty());
+    run_all("signature checked by the kernel", Some(&signed));
+}
+
 /// Makes a LUKS volume with an ext4 of it, for the passphrase "geheim".
 fn make_luks(dir: &Dir, node: &str) {
     let key = dir.path("key");
@@ -707,9 +812,11 @@ fn mountfsd() {
             fs::read_to_string(format!("{a}/etc/hostname")).unwrap(),
             "wonderland\n"
         );
-        // The descriptor keeps the mount busy.
+        // The descriptor keeps the mount busy, and the service closes its own only after the reply.
         drop(m);
-        umount2(a.as_str(), MntFlags::empty()).unwrap();
+        wait_until("mount in use", || {
+            umount2(a.as_str(), MntFlags::empty()).is_ok()
+        });
     }
 
     // With a user namespace of its own a directory of the foreign UID range can be used by anybody.

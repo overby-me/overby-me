@@ -13,7 +13,7 @@ pub mod luks2_pkcs11;
 pub mod pkcs11;
 pub mod pkcs11_util;
 
-pub use sd_basic::{Errno, Result};
+pub use sd_basic::{Errno, Result, dlopen_notes};
 pub use sd_shared::cryptsetup_util;
 
 /// As `log_error_synthetic!` of sd-shared, at debug level

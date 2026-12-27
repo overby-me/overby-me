@@ -1,5 +1,7 @@
 //! systemd-update-done: `src/update-done/update-done.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::AsFd;
 use std::process::ExitCode;

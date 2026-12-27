@@ -1,5 +1,7 @@
 //! systemd-storage-fs, regular files and directories as volumes: `src/storage/storage-fs.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::process::ExitCode;

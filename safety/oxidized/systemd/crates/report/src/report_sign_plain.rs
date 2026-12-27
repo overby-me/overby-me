@@ -1,5 +1,11 @@
 //! systemd-report-sign-plain: `src/report/report-sign-plain.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    required: "libcrypto.so.4";
+}
+
 mod varlink_service;
 
 use std::ffi::OsString;

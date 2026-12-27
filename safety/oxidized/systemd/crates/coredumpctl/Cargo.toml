@@ -19,3 +19,6 @@ sd-journal = { path = "../sd-journal" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
 serde_json = { version = "1", features = ["preserve_order"] }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

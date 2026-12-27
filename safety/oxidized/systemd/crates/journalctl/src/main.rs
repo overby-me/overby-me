@@ -3,6 +3,13 @@
 #[macro_use(eprint, println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    recommended: "libcrypto.so.4";
+    suggested: "libcryptsetup.so.12";
+}
+
 mod journalctl;
 mod journalctl_authenticate;
 mod journalctl_catalog;

@@ -1,5 +1,7 @@
 //! systemd-user-sessions: `src/user-sessions/user-sessions.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

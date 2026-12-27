@@ -1,5 +1,7 @@
 //! systemd-storagetm: `src/storagetm/storagetm.c`
 
+sd_basic::link_shared_library!();
+
 mod nvmet;
 
 use std::ffi::OsString;

@@ -1,5 +1,7 @@
 //! systemd-importd: `src/import/importd.c`
 
+sd_basic::link_shared_library!();
+
 mod importd_dbus;
 mod importd_transfer;
 mod importd_varlink;

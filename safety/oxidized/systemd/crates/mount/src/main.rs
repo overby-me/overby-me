@@ -1,5 +1,7 @@
 //! systemd-mount and systemd-umount: `src/mount/mount-tool.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::AsFd;
 use std::process::ExitCode;

@@ -1,5 +1,7 @@
 //! systemd-time-wait-sync: `src/timesync/wait-sync.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::process::ExitCode;

@@ -23,3 +23,6 @@ systemd-import = { path = "../import" }
 
 [dev-dependencies]
 serde_json = "1.0"
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

@@ -2,6 +2,8 @@
 //!
 //! Runs commands from the kernel command line instead of the usual target.
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;

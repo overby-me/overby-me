@@ -1,5 +1,7 @@
 //! systemd-factory-reset-generator: `src/factory-reset/factory-reset-generator.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

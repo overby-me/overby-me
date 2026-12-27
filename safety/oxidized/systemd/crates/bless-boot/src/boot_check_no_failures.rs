@@ -1,5 +1,7 @@
 //! systemd-boot-check-no-failures: `src/bless-boot/boot-check-no-failures.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

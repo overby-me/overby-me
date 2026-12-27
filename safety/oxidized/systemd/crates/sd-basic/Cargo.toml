@@ -4,6 +4,9 @@ version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(systemd_shared)"] }
+
 [dependencies]
 aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 bitflags = "2"

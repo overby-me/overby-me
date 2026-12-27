@@ -6,6 +6,12 @@
 //! - Without a hint which network interface to use there is a process like this one for each of them, asked by Varlink.
 //! - It runs under its own UID, but with `CAP_NET_ADMIN`.
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    required: "libcurl.so.4";
+}
+
 mod imdsd_args;
 mod imdsd_setup;
 

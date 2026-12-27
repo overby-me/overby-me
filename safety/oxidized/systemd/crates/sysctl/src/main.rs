@@ -1,5 +1,7 @@
 //! systemd-sysctl: `src/sysctl/sysctl.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::io::{BufWriter, Write};
 use std::process::ExitCode;

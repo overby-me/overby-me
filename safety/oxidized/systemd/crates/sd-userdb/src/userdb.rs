@@ -19,7 +19,7 @@ use sd_basic::conf_files::{ConfFilesFlags, conf_files_list_strv};
 use sd_basic::dlfcn_util::Library;
 use sd_basic::errno::{errno_is_not_supported, errno_is_privilege, errno_of, strerror};
 use sd_basic::io_util::ppoll_usec;
-use sd_basic::log::LOG_ERR;
+use sd_basic::log::LOG_DEBUG;
 use sd_basic::parse_util::parse_boolean;
 use sd_basic::path_util::{hidden_or_backup_file, path_extract_filename};
 use sd_basic::socket_util::socket_xattr_supported;
@@ -1460,7 +1460,8 @@ pub fn userdb_block_nss_systemd(b: bool) -> Result {
             return Ok(());
         }
     };
-    let call = dl.symbol("_nss_systemd_block", LOG_ERR)?;
+    log_debug!("Loaded '{MODULE}' via dlopen()");
+    let call = dl.symbol("_nss_systemd_block", LOG_DEBUG)?;
     // SAFETY: this is the signature the module has for this symbol.
     let call: unsafe extern "C" fn(bool) -> libc::c_int = unsafe { std::mem::transmute(call) };
     // SAFETY: only sets a flag of this thread.

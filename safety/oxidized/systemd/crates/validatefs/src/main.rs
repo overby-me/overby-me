@@ -1,5 +1,11 @@
 //! systemd-validatefs: `src/validatefs/validatefs.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    required: "libblkid.so.1";
+}
+
 use std::ffi::OsString;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::process::ExitCode;

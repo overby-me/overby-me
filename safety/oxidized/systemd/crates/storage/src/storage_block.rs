@@ -1,5 +1,7 @@
 //! systemd-storage-block, block devices as volumes: `src/storage/storage-block.c`
 
+sd_basic::link_shared_library!();
+
 use std::cmp::Ordering;
 use std::ffi::OsString;
 use std::os::fd::OwnedFd;

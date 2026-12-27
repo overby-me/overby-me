@@ -1,5 +1,7 @@
 //! systemd-report-cgroup: `src/report/report-cgroup.c` and `report-cgroup-server.c`
 
+sd_basic::link_shared_library!();
+
 mod varlink_service;
 
 use std::ffi::OsString;

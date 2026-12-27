@@ -1,5 +1,12 @@
 //! systemd-pull: `src/import/pull.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    recommended: "libarchive.so.13", "libbz2.so.1", "libcrypto.so.4", "liblz4.so.1", "liblzma.so.5", "libz.so.1", "libzstd.so.1";
+    suggested: "libcurl.so.4";
+}
+
 mod pull_common;
 mod pull_job;
 mod pull_oci;

@@ -3,6 +3,8 @@
 //! Hosts can use SSH with the containers and VMs they started without waiting for networking, thanks to the sockets that
 //! this binds SSH to.
 
+sd_basic::link_shared_library!();
+
 mod ssh_util;
 
 use std::ffi::OsString;

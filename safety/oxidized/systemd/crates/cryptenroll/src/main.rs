@@ -3,6 +3,13 @@
 #[macro_use(println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    required: "libcryptsetup.so.12";
+    suggested: "libcrypto.so.4", "libfido2.so.1", "libp11-kit.so.0", "libpwquality.so.1";
+}
+
 mod context;
 mod cryptenroll_fido2;
 mod cryptenroll_interactive;

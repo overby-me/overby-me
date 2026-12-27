@@ -1,5 +1,7 @@
 //! systemd-timesyncd: `src/timesync/timesyncd.c`
 
+sd_basic::link_shared_library!();
+
 mod timesyncd_bus;
 mod timesyncd_conf;
 mod timesyncd_manager;

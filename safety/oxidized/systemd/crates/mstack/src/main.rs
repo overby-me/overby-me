@@ -1,5 +1,11 @@
 //! systemd-mstack, and as `mount.mstack` a helper of mount(8): `src/mstack/mstack-tool.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    suggested: "libcrypto.so.4", "libcryptsetup.so.12";
+}
+
 use std::ffi::OsString;
 use std::os::fd::AsFd;
 use std::process::ExitCode;

@@ -1,5 +1,7 @@
 //! systemd-shutdown: `src/shutdown/shutdown.c`, what PID 1 becomes for the last phase of a shutdown.
 
+sd_basic::link_shared_library!();
+
 mod detach_dm;
 mod detach_loopback;
 mod detach_md;

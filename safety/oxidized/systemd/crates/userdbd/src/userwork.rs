@@ -1,5 +1,7 @@
 //! systemd-userwork: `src/userdb/userwork.c`. A worker of systemd-userdbd.
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

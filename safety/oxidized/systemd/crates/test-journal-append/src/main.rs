@@ -2,6 +2,8 @@
 //!
 //! Flips bits in a journal file and appends to it. Only a crash is a failure.
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::unix::fs::FileExt;
 use std::process::ExitCode;

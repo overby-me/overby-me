@@ -1,5 +1,7 @@
 //! systemd-vconsole-setup: `src/vconsole/vconsole-setup.c`
 
+sd_basic::link_shared_library!();
+
 mod console_ioctl;
 
 use std::ffi::{CString, OsString};

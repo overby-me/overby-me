@@ -1327,19 +1327,26 @@ pub fn make_fsmount(
     Ok(mnt_fd)
 }
 
-/// The mount the path is on. The options include those only userspace knows about.
-pub fn path_get_mount_info_at(dir_fd: BorrowedFd, path: &str) -> Result<MountFs> {
+fn find_mount(
+    dir_fd: BorrowedFd,
+    path: &str,
+    parse: fn() -> Result<Vec<MountFs>>,
+) -> Result<MountFs> {
     let mnt_id = path_get_mnt_id_at(dir_fd, path)
         .map_err(|e| log_debug_errno!(e, "Failed to get mount ID"))?;
-    let mounts = libmount_parse_with_utab()
-        .map_err(|e| log_debug_errno!(e, "Failed to parse /proc/self/mountinfo"))?;
-    mounts
+    parse()
+        .map_err(|e| log_debug_errno!(e, "Failed to parse /proc/self/mountinfo"))?
         .into_iter()
         .find(|fs| fs.id == mnt_id)
         .ok_or_else(|| {
             log_debug!("Cannot find mount ID {mnt_id} from /proc/self/mountinfo.");
             Errno::ESTALE
         })
+}
+
+/// The mount the path is on, without the options that only userspace knows about.
+pub fn path_get_mount_info_at(dir_fd: BorrowedFd, path: &str) -> Result<MountFs> {
+    find_mount(dir_fd, path, libmount_parse_mountinfo)
 }
 
 pub fn path_get_mount_info(path: &str) -> Result<MountFs> {
@@ -1356,7 +1363,7 @@ pub fn path_is_network_fs_harder_at(dir_fd: BorrowedFd, path: &str) -> Result<bo
     if fd_is_network_fs(fd.as_fd())? {
         return Ok(true);
     }
-    let fs = path_get_mount_info_at(fd.as_fd(), "")?;
+    let fs = find_mount(fd.as_fd(), "", libmount_parse_with_utab)?;
     Ok(fstype_is_network(&fs.fstype) || fstab_test_option(Some(&fs.options()), &["_netdev"]))
 }
 

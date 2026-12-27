@@ -1,5 +1,12 @@
 //! systemd-portabled: src/portable/portabled.c
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    recommended: "libcryptsetup.so.12";
+    suggested: "libcrypto.so.4";
+}
+
 mod portable;
 mod portabled_bus;
 mod portabled_image;

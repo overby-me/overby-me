@@ -7,6 +7,13 @@
 
 #![cfg_attr(not(test), no_main)]
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    recommended: "libcryptsetup.so.12", "libmount.so.1";
+    suggested: "libcrypto.so.4", "libpcre2-8.so.0";
+}
+
 #[path = "main/arguments.rs"]
 mod arguments;
 #[path = "main/execute_again.rs"]
@@ -32,6 +39,7 @@ use sd_basic::fd_util::make_null_stdio;
 use sd_basic::fdset::FdSet;
 use sd_basic::initrd_util::in_initrd;
 use sd_basic::label_util::mac_init;
+use sd_basic::libmount_util::dlopen_libmount;
 use sd_basic::log::{
     LOG_DEBUG, LOG_EMERG, LOG_INFO, LogTarget, log_close, log_open, log_parse_environment,
     log_set_always_reopen_console, log_set_prohibit_ipc, log_set_target, log_set_target_and_open,
@@ -601,6 +609,12 @@ impl Systemd {
             self.error_message =
                 Some("Detected unsupported legacy cgroup hierarchy, refusing execution");
             return Err(Errno::EPROTO);
+        }
+
+        // We can do without, but not with a broken one.
+        match dlopen_libmount(LOG_DEBUG) {
+            Ok(()) | Err(Errno::EOPNOTSUPP) => {}
+            r => r.or_message(&mut self.error_message, "Failed to load libmount.so")?,
         }
 
         self.initialize_runtime(skip_setup, first_boot)?;

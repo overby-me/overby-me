@@ -1,5 +1,7 @@
 //! systemd-binfmt: `src/binfmt/binfmt.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::io::BufReader;
 use std::process::ExitCode;

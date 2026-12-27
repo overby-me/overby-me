@@ -3,6 +3,8 @@
 #[macro_use(print, println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::io::{BufRead, Read, Write};
 use std::process::ExitCode;

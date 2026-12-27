@@ -3,6 +3,8 @@
 #[macro_use(println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
 use std::ffi::{CString, OsString};
 use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};

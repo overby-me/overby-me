@@ -48,7 +48,7 @@ struct BufMem {
 }
 
 macro_rules! symbol_table {
-    (struct $name:ident($($soname:literal),+) { $($symbol:ident: $type:ty),+ $(,)? }) => {
+    (struct $name:ident($first:tt $(, $soname:tt)*) { $($symbol:ident: $type:ty),+ $(,)? }) => {
         #[allow(non_snake_case)]
         struct $name { $($symbol: $type),+ }
 
@@ -63,16 +63,17 @@ macro_rules! symbol_table {
 
             /// `EOPNOTSUPP` if there is none.
             fn get(log_level: i32) -> Result<&'static Self> {
+                sd_basic::dlopen_note!($first, suggested);
                 static CELL: OnceLock<$name> = OnceLock::new();
                 load_once(&CELL, || {
                     let mut error = Errno::EOPNOTSUPP;
-                    for soname in [$($soname),+] {
+                    for soname in [$first $(, $soname)*] {
                         match Library::open_verbose(soname, LOG_DEBUG).and_then(|l| Self::load(&l)) {
                             Ok(l) => return Ok(l),
                             Err(e) => error = e,
                         }
                     }
-                    let names = [$($soname),+].join(" nor ");
+                    let names = [$first $(, $soname)*].join(" nor ");
                     log_full_errno!(log_level, error, "Neither {names} could be loaded");
                     Err(Errno::EOPNOTSUPP)
                 })

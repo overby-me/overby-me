@@ -1,5 +1,7 @@
 //! systemd-battery-check: `src/battery-check/battery-check.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::OwnedFd;
 use std::process::ExitCode;

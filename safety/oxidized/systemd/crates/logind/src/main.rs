@@ -1,5 +1,7 @@
 //! `src/login/logind.c`: the daemon that keeps track of who is logged in.
 
+sd_basic::link_shared_library!();
+
 mod logind;
 mod logind_action;
 mod logind_brightness;

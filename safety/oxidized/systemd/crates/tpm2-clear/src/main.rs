@@ -1,5 +1,7 @@
 //! systemd-tpm2-clear: `src/tpm2-setup/tpm2-clear.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

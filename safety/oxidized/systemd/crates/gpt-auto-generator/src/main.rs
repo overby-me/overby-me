@@ -1,5 +1,7 @@
 //! systemd-gpt-auto-generator: `src/gpt-auto-generator/gpt-auto-generator.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;

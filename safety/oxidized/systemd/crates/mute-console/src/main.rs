@@ -1,5 +1,7 @@
 //! systemd-mute-console: `src/mute-console/mute-console.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

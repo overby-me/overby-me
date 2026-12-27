@@ -5,7 +5,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::rc::Rc;
 
 use nix::fcntl::{OFlag, open};
-use nix::sys::stat::Mode;
+use nix::sys::stat::{Mode, fstat};
 use sd_basic::ask_password_api::{AskPasswordFlags, AskPasswordRequest, ask_password_auto};
 use sd_basic::conf_files::{ConfFilesFlags, conf_files_list_strv};
 use sd_basic::constants::conf_paths;
@@ -25,7 +25,7 @@ use sd_basic::{Errno, Result};
 use sd_device::{Device, DeviceMonitor};
 use sd_shared::cryptsetup_util::{
     CRYPT_ACTIVATE_ALLOW_DISCARDS, CRYPT_ACTIVATE_READONLY, CRYPT_ANY_SLOT,
-    CRYPT_DEACTIVATE_DEFERRED, CryptDevice,
+    CRYPT_DEACTIVATE_DEFERRED, CRYPT_VERITY, CryptDevice, crypt_deactivate_by_name,
 };
 use sd_varlink::json::Builder;
 use sd_varlink::{Varlink, error_to_errno};
@@ -33,27 +33,15 @@ use sd_varlink::{Varlink, error_to_errno};
 use super::{DissectImageFlags, DissectedImage, VeritySettings, probe_filesystem_full};
 use crate::blockdev_util::btrfs_forget_device;
 use crate::crypto_util::{pkcs7_extract_signers, pkcs7_verify_detached};
-use crate::cryptsetup_util::{Verity, verity_can_reuse};
-use crate::dm_util::{dm_deferred_remove_cancel, dm_node, dm_remove_deferred};
+use crate::dm_util::{dm_deferred_remove_cancel, dm_node, dm_open};
 use crate::loop_util::loop_device_relinquish;
 
 const N_DEVICE_NODE_LIST_ATTEMPTS: u32 = 10;
 
 struct DecryptedPartition {
     name: String,
-    /// For LUKS, where libcryptsetup has a volume key to forget as well.
-    device: Option<CryptDevice>,
+    device: CryptDevice,
     relinquished: Cell<bool>,
-}
-
-impl DecryptedPartition {
-    /// Lazily, since others may use the volume too by now.
-    fn deactivate(&self) -> Result {
-        match &self.device {
-            Some(d) => d.deactivate_by_name(&self.name, CRYPT_DEACTIVATE_DEFERRED),
-            None => dm_remove_deferred(&self.name),
-        }
-    }
 }
 
 /// The devices that were set up for an image. They go away with the last reference, unless they were
@@ -78,7 +66,11 @@ impl Drop for DecryptedImage {
             {
                 log_debug_errno!(e, "Failed to forget btrfs device {node}, ignoring");
             }
-            if p.deactivate().is_err() {
+            // Lazily, since others may use the volume too by now.
+            if p.device
+                .deactivate_by_name(&p.name, CRYPT_DEACTIVATE_DEFERRED)
+                .is_err()
+            {
                 log_debug!("Failed to deactivate encrypted partition {}", p.name);
             }
         }
@@ -96,6 +88,37 @@ fn make_dm_name(base: &str, diskseq: u64, suffix: &str) -> Result<String> {
     } else {
         Err(Errno::EINVAL)
     }
+}
+
+/// The active device, if it is for this root hash and has a signature or not as requested. `EINVAL` if not.
+fn verity_can_reuse(verity: &VeritySettings, name: &str) -> Result<CryptDevice> {
+    let cd = CryptDevice::init_by_name(name).map_err(|e| {
+        log_debug_errno!(e, "Error opening verity device, crypt_init_by_name failed")
+    })?;
+    let signed = cd.verity_has_signature().map_err(|e| {
+        log_debug_errno!(
+            e,
+            "Error opening verity device, crypt_get_verity_info failed"
+        )
+    })?;
+    let (_, root_hash) = cd.volume_key_get(CRYPT_ANY_SLOT, &[]).map_err(|e| {
+        log_debug_errno!(
+            e,
+            "Error opening verity device, crypt_volume_key_get failed"
+        )
+    })?;
+    if root_hash[..] != verity.root_hash[..] {
+        log_debug!("Error opening verity device, it already exists but root hashes are different.");
+        return Err(Errno::EINVAL);
+    }
+    // Who asks for a signature must not get a device without, nor the other way around.
+    if signed == verity.root_hash_sig.is_empty() {
+        log_debug!(
+            "Error opening verity device, it already exists but signature settings are not the same."
+        );
+        return Err(Errno::EINVAL);
+    }
+    Ok(cd)
 }
 
 /// Whether one of the certificates in /etc/verity.d/ and so on made the signature. Getting a certificate into the
@@ -222,15 +245,15 @@ pub fn pcrextend_verity_now(name: &str, root_hash: &[u8], root_hash_sig: Option<
     Ok(())
 }
 
-/// `do_crypt_activate_verity()`
+/// `do_crypt_activate_verity()`. Returns whether the kernel has checked a signature.
 fn activate_verity(
-    volume: &Verity,
+    cd: &CryptDevice,
     root: Option<&str>,
     name: &str,
     verity: &VeritySettings,
     flags: DissectImageFlags,
     policy_flags: PartitionPolicyFlags,
-) -> Result {
+) -> Result<bool> {
     let without_signature_allowed = policy_flags.contains(PartitionPolicyFlags::VERITY);
     let mut check_signature =
         !verity.root_hash_sig.is_empty() && policy_flags.contains(PartitionPolicyFlags::SIGNED);
@@ -243,12 +266,13 @@ fn activate_verity(
     }
     let signature = check_signature.then_some(verity.root_hash_sig.as_slice());
 
-    if check_signature {
-        match volume.activate(name, &verity.root_hash, signature) {
+    if let Some(signature) = signature {
+        match cd.activate_by_signed_key(name, &verity.root_hash, signature, CRYPT_ACTIVATE_READONLY)
+        {
             Ok(()) => {
                 log_debug!("Verity activation via kernel signature logic worked.");
-                let _ = pcrextend_verity_now(name, &verity.root_hash, signature);
-                return Ok(());
+                let _ = pcrextend_verity_now(name, &verity.root_hash, Some(signature));
+                return Ok(true);
             }
             Err(e) => {
                 log_debug_errno!(
@@ -283,12 +307,11 @@ fn activate_verity(
         return Err(Errno::ERFKILL);
     }
 
-    volume
-        .activate(name, &verity.root_hash, None)
+    cd.activate_by_volume_key(Some(name), &verity.root_hash, CRYPT_ACTIVATE_READONLY)
         .map_err(|e| log_debug_errno!(e, "Activation of Verity via root hash failed"))?;
     log_debug!("Activation of Verity via root hash succeeded.");
     let _ = pcrextend_verity_now(name, &verity.root_hash, signature);
-    Ok(())
+    Ok(false)
 }
 
 fn verity_timeout() -> Usec {
@@ -361,13 +384,14 @@ struct RestoreDeferredRemove<'a>(Option<&'a str>);
 impl Drop for RestoreDeferredRemove<'_> {
     fn drop(&mut self) {
         if let Some(name) = self.0 {
-            let _ = dm_remove_deferred(name);
+            let _ = crypt_deactivate_by_name(name, CRYPT_DEACTIVATE_DEFERRED);
         }
     }
 }
 
 enum Attempt {
-    Opened(OwnedFd),
+    /// With the context of the device if somebody else has activated it.
+    Opened(OwnedFd, Option<CryptDevice>),
     TryAgain,
     /// With this name it is not going to work.
     GiveUp,
@@ -389,25 +413,25 @@ fn open_node(node: &str) -> Result<OwnedFd> {
 }
 
 /// Uses the device if there is one already, and activates it otherwise.
-fn activate_or_reuse(volume: &Verity, rq: &VerityRequest, name: &str) -> Result<Attempt> {
+fn activate_or_reuse(cd: &CryptDevice, rq: &VerityRequest, name: &str) -> Result<Attempt> {
     let node = dm_node(name);
     let share = rq.flags.contains(DissectImageFlags::VERITY_SHARE);
-    let mut fd = match open_node(&node) {
+    let fd = match open_node(&node) {
         Ok(fd) => Some(fd),
         Err(e) if errno_is_device_absent(e) => None,
         Err(e) => return Err(log_debug_errno!(e, "Failed to open verity device {node}")),
     };
 
-    let mut restore = RestoreDeferredRemove(None);
-    let exists = if fd.is_some() {
-        true
+    let (exists, signed_by_kernel) = if fd.is_some() {
+        (true, false)
     } else {
-        match activate_verity(volume, rq.root, name, rq.verity, rq.flags, rq.policy_flags) {
-            Ok(()) => false,
+        // libcryptsetup looks for the device after a failure: EEXIST if it is there now, ENODEV if somebody took it
+        // away while it was set up, and EINVAL if it is in a state between.
+        match activate_verity(cd, rq.root, name, rq.verity, rq.flags, rq.policy_flags) {
+            Ok(by_kernel) => (false, by_kernel),
             Err(Errno::EINVAL) if share => return Ok(Attempt::GiveUp),
             Err(Errno::ENODEV) if share => return Ok(Attempt::TryAgain),
-            // Somebody else was faster, and may not be done yet.
-            Err(Errno::EEXIST | Errno::EBUSY) => true,
+            Err(Errno::EEXIST | Errno::EBUSY) => (true, false),
             Err(e) => {
                 return Err(log_debug_errno!(
                     e,
@@ -417,9 +441,18 @@ fn activate_or_reuse(volume: &Verity, rq: &VerityRequest, name: &str) -> Result<
         }
     };
 
+    // Upstream does the rest by name only, while others may remove the device and make it again at any time. Then it
+    // mounts what a stale symlink leads to, or removes what somebody else is about to set up, for which it can wait
+    // forever: there is no event for udev in that case. So hold it, until the caller does.
+    let held = match dm_open(name) {
+        Ok(held) => held,
+        Err(e) if errno_is_device_absent(e) => return Ok(Attempt::TryAgain),
+        Err(e) => return Err(log_debug_errno!(e, "Failed to open verity device {name}")),
+    };
+
+    let mut restore = RestoreDeferredRemove(None);
     if exists {
-        // It must not go away while it is being checked. With EBUSY or ENXIO that has happened, see
-        // dm_cancel_deferred_remove() in the kernel.
+        // With EBUSY or ENXIO it is gone, see dm_cancel_deferred_remove() in the kernel.
         match dm_deferred_remove_cancel(name) {
             Ok(()) => {}
             Err(Errno::EBUSY | Errno::ENXIO) => return Ok(Attempt::TryAgain),
@@ -431,13 +464,13 @@ fn activate_or_reuse(volume: &Verity, rq: &VerityRequest, name: &str) -> Result<
             }
         }
         restore.0 = Some(name);
+    }
 
-        match verity_can_reuse(
-            name,
-            &rq.verity.root_hash,
-            !rq.verity.root_hash_sig.is_empty(),
-        ) {
-            Ok(()) => {}
+    let mut existing = None;
+    // If our own was replaced before it was held, the other one may lack the signature.
+    if exists || signed_by_kernel {
+        match verity_can_reuse(rq.verity, name) {
+            Ok(cd) => existing = Some(cd),
             Err(Errno::EINVAL) if share => return Ok(Attempt::GiveUp),
             Err(Errno::ENOENT | Errno::EBUSY | Errno::ENODEV) => return Ok(Attempt::TryAgain),
             Err(e) => {
@@ -447,31 +480,33 @@ fn activate_or_reuse(volume: &Verity, rq: &VerityRequest, name: &str) -> Result<
                 ));
             }
         }
+    }
 
-        if fd.is_none() {
-            match device_wait_for_devlink(&node, "block", verity_timeout()) {
-                Ok(()) => {}
-                Err(Errno::ETIMEDOUT) if share => return Ok(Attempt::GiveUp),
-                Err(e) => {
-                    return Err(log_debug_errno!(
-                        e,
-                        "Failed to wait device node symlink {node}"
-                    ));
-                }
+    if exists && fd.is_none() {
+        match device_wait_for_devlink(&node, "block", verity_timeout()) {
+            Ok(()) => {}
+            Err(Errno::ETIMEDOUT) if share => return Ok(Attempt::GiveUp),
+            Err(e) => {
+                return Err(log_debug_errno!(
+                    e,
+                    "Failed to wait device node symlink {node}"
+                ));
             }
         }
     }
 
-    if fd.is_none() {
-        match open_node(&node) {
-            Ok(f) => fd = Some(f),
-            Err(e) if errno_is_device_absent(e) => return Ok(Attempt::TryAgain),
-            Err(e) => return Err(log_debug_errno!(e, "Failed to open verity device {node}")),
-        }
+    let fd = match fd.map_or_else(|| open_node(&node), Ok) {
+        Ok(fd) => fd,
+        Err(e) if errno_is_device_absent(e) => return Ok(Attempt::TryAgain),
+        Err(e) => return Err(log_debug_errno!(e, "Failed to open verity device {node}")),
+    };
+    if fstat(&fd)?.st_rdev != fstat(&held)?.st_rdev {
+        log_debug!("{node} still leads to a device that is gone, trying again.");
+        return Ok(Attempt::TryAgain);
     }
     // Deferred removal is turned on again once the image is mounted.
     restore.0 = None;
-    Ok(fd.map_or(Attempt::TryAgain, Attempt::Opened))
+    Ok(Attempt::Opened(fd, existing))
 }
 
 /// Puts a verity device between the partition and its file system, if there is all that it takes.
@@ -512,7 +547,6 @@ fn verity_partition(
         return Ok(());
     }
 
-    let volume = Verity::load(&hash_node, &data_node)?;
     let own_name = || {
         let diskseq = m.loop_device.as_ref().map_or(0, |l| l.diskseq);
         make_dm_name(&path_extract_filename(&data_node)?, diskseq, "-verity")
@@ -524,12 +558,17 @@ fn verity_partition(
         own_name()?
     };
 
-    let fd = loop {
+    let (fd, device) = loop {
+        // A new one for another name: the library considers the data device in use otherwise.
+        let cd = CryptDevice::init(&hash_node)?;
+        cd.load(CRYPT_VERITY)?;
+        cd.set_data_device(&data_node)?;
+
         let mut opened = None;
         for _ in 0..N_DEVICE_NODE_LIST_ATTEMPTS {
-            match activate_or_reuse(&volume, &rq, &name)? {
-                Attempt::Opened(fd) => {
-                    opened = Some(fd);
+            match activate_or_reuse(&cd, &rq, &name)? {
+                Attempt::Opened(fd, existing) => {
+                    opened = Some((fd, existing));
                     break;
                 }
                 Attempt::GiveUp => break,
@@ -538,8 +577,8 @@ fn verity_partition(
                 }
             }
         }
-        if let Some(fd) = opened {
-            break fd;
+        if let Some((fd, existing)) = opened {
+            break (fd, existing.unwrap_or(cd));
         }
         if !rq.flags.contains(DissectImageFlags::VERITY_SHARE) {
             log_debug!("All attempts to activate verity device {name} failed.");
@@ -555,7 +594,7 @@ fn verity_partition(
     p.mount_node_fd = Some(fd);
     d.decrypted.push(DecryptedPartition {
         name,
-        device: None,
+        device,
         relinquished: Cell::new(false),
     });
     Ok(())
@@ -615,7 +654,7 @@ fn decrypt_partition(
     let fd = open_node(&node).map_err(|e| log_debug_errno!(e, "Failed to open {node}"))?;
     d.decrypted.push(DecryptedPartition {
         name,
-        device: Some(cd),
+        device: cd,
         relinquished: Cell::new(false),
     });
     p.decrypted_node = Some(node);
@@ -758,7 +797,7 @@ pub fn dissected_image_decrypt_interactively(
 pub fn dissected_image_relinquish(m: &mut DissectedImage) -> Result {
     if let Some(d) = &m.decrypted_image {
         for p in d.decrypted.iter().filter(|p| !p.relinquished.get()) {
-            p.deactivate()
+            crypt_deactivate_by_name(&p.name, CRYPT_DEACTIVATE_DEFERRED)
                 .map_err(|e| log_debug_errno!(e, "Failed to mark {} for auto-removal", p.name))?;
             p.relinquished.set(true);
         }

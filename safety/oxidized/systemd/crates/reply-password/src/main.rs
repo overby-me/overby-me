@@ -1,5 +1,7 @@
 //! systemd-reply-password: `src/reply-password/reply-password.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::process::ExitCode;

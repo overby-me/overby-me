@@ -1,5 +1,7 @@
 //! systemd-networkd-wait-online: `src/network/wait-online/*.c`
 
+sd_basic::link_shared_library!();
+
 mod wait_online_link;
 mod wait_online_manager;
 

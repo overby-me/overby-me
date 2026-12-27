@@ -1,5 +1,11 @@
 //! systemd-growfs: `src/growfs/growfs.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    recommended: "libblkid.so.1", "libcryptsetup.so.12";
+}
+
 use std::ffi::OsString;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::process::ExitCode;

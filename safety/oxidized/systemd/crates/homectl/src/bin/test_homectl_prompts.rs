@@ -3,6 +3,8 @@
 #[macro_use(println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
 #[path = "../homectl_prompts.rs"]
 mod homectl_prompts;
 

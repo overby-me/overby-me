@@ -1,5 +1,7 @@
 //! systemd-sulogin-shell: `src/sulogin-shell/sulogin-shell.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::{CStr, OsStr, OsString};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;

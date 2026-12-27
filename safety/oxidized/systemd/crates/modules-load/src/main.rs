@@ -1,5 +1,7 @@
 //! systemd-modules-load: `src/modules-load/modules-load.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufReader, ErrorKind};

@@ -1,5 +1,11 @@
 //! `src/coredump/coredump.c`: takes core files from the kernel, stores them and logs what crashed.
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    suggested: "libdw.so.1", "libelf.so.1";
+}
+
 mod coredump_backtrace;
 mod coredump_config;
 mod coredump_context;

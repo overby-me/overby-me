@@ -1,5 +1,11 @@
 //! systemd-machined: keeps track of virtual machines and containers.
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    suggested: "libcrypto.so.4", "libcryptsetup.so.12";
+}
+
 mod image;
 mod image_dbus;
 mod image_varlink;

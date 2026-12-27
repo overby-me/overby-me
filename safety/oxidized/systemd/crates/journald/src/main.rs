@@ -1,5 +1,7 @@
 //! systemd-journald, `src/journal/journald.c`
 
+sd_basic::link_shared_library!();
+
 mod audit;
 mod client;
 mod config;

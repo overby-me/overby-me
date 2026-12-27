@@ -1717,9 +1717,9 @@ fn mount_load_proc_self_mountinfo(m: &mut Manager, set_flags: bool) -> Result {
             device_found_node(m, &fs.source, DeviceFound::MOUNT, DeviceFound::MOUNT);
         }
         let parameters = MountParameters {
-            what: Some(fs.source.clone()),
             options: Some(fs.options()),
-            fstype: Some(fs.fstype.clone()),
+            what: Some(fs.source),
+            fstype: Some(fs.fstype),
         };
         mount_setup_unit(m, &fs.target, parameters, set_flags);
     }
@@ -1790,8 +1790,7 @@ fn mount_on_ratelimit_expire(m: &mut Manager) -> Result {
 }
 
 fn mount_setup_monitor(m: &mut Manager) -> Result {
-    let monitor = MountMonitor::new()
-        .map_err(|e| log_error_errno!(e, "Failed to acquire watch file descriptor"))?;
+    let monitor = MountMonitor::new()?;
     let fd = monitor.fd().as_raw_fd();
     m.mount_monitor = Some(monitor);
 

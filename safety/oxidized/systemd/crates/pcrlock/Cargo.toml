@@ -19,3 +19,6 @@ sd-shared = { path = "../sd-shared" }
 sd-tpm2 = { path = "../sd-tpm2" }
 sd-varlink = { path = "../sd-varlink" }
 sha2 = "0.10"
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

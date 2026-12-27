@@ -1,5 +1,7 @@
 //! systemd-report-sign-tsm: `src/report/report-sign-tsm.c`
 
+sd_basic::link_shared_library!();
+
 mod varlink_service;
 
 use std::ffi::OsString;

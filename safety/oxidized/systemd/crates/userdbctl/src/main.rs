@@ -3,6 +3,8 @@
 #[macro_use(print)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
 mod credentials;
 
 use std::ffi::{CString, OsString};

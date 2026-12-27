@@ -1,6 +1,8 @@
 //! `src/test/test-sleep.c`: sleeps for a time span, by default until somebody kills it. The tests of coredump and
 //! soft-reboot need a program of their own for that.
 
+sd_basic::link_shared_library!();
+
 use std::process::ExitCode;
 
 use sd_basic::time::{USEC_INFINITY, parse_sec, usleep_safe};

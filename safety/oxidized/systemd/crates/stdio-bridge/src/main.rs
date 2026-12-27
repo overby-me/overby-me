@@ -1,5 +1,7 @@
 //! systemd-stdio-bridge: `src/stdio-bridge/stdio-bridge.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::process::ExitCode;

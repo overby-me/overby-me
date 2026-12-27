@@ -1,6 +1,8 @@
 //! systemd-mountfsd: `src/mountfsd/mountfsd.c`. Mounts disk images and directories for unprivileged clients. The clients
 //! are served by workers, see mountwork.rs.
 
+sd_basic::link_shared_library!();
+
 mod mountfsd_manager;
 
 use std::ffi::OsString;

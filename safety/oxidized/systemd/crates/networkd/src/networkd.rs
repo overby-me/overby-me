@@ -1,5 +1,12 @@
 //! The daemon that configures network interfaces after .netdev and .network files.
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    recommended: "libmount.so.1";
+    suggested: "libidn2.so.0";
+}
+
 #[macro_use]
 mod log_macros;
 

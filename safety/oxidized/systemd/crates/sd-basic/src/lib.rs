@@ -67,6 +67,8 @@ pub mod dev_setup;
 pub mod device_nodes;
 pub mod devnum_util;
 pub mod dirent_util;
+#[macro_use]
+pub mod dlopen_note;
 pub mod dlfcn_util;
 pub mod dropin;
 pub mod edid;
@@ -227,3 +229,20 @@ pub mod web_util;
 pub mod xattr_util;
 
 pub use errno::{Errno, Result};
+
+/// In the root of every program: with `--cfg systemd_shared`, it takes the library crates from libsystemd-shared-262.so
+/// instead of a copy of its own. rustc only looks at a crate that is mentioned.
+#[cfg(systemd_shared)]
+#[macro_export]
+macro_rules! link_shared_library {
+    () => {
+        use ::systemd_shared as _;
+    };
+}
+
+/// In the root of every program, for builds with `--cfg systemd_shared`. This is not one.
+#[cfg(not(systemd_shared))]
+#[macro_export]
+macro_rules! link_shared_library {
+    () => {};
+}

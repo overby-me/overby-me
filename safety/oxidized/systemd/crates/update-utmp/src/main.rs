@@ -1,5 +1,7 @@
 //! systemd-update-utmp: `src/update-utmp/update-utmp.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::{AsFd, OwnedFd};
 use std::process::ExitCode;

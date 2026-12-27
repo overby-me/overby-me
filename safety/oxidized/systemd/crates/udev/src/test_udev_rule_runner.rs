@@ -1,5 +1,7 @@
 //! `src/udev/test-udev-rule-runner.c`: applies the rules to one device of a made-up sysfs, for `test/test-udev.py`.
 
+sd_basic::link_shared_library!();
+
 use std::process::ExitCode;
 
 use nix::mount::MsFlags;

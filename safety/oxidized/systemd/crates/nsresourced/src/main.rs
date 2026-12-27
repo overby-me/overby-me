@@ -1,6 +1,8 @@
 //! systemd-nsresourced: `src/nsresourced/nsresourced.c`. Hands out transient UID/GID ranges, cgroups and network interfaces
 //! to user namespaces of unprivileged clients. The clients are served by workers, see nsresourcework.rs.
 
+sd_basic::link_shared_library!();
+
 mod nsresourced_manager;
 
 use std::ffi::OsString;

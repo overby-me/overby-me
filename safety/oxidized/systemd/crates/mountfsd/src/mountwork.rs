@@ -1,5 +1,11 @@
 //! systemd-mountwork: `src/mountfsd/mountwork.c`. Serves the clients of systemd-mountfsd, which starts it.
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    suggested: "libcrypto.so.4", "libcryptsetup.so.12";
+}
+
 use std::ffi::OsString;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::process::ExitCode;

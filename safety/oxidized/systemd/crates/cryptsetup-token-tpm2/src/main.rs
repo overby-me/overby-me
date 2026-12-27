@@ -3,6 +3,10 @@
 
 #![no_main]
 
+sd_basic::dlopen_notes! {
+    required: "libcryptsetup.so.12";
+}
+
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::null;

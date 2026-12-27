@@ -1,5 +1,7 @@
 //! systemd-report: `src/report/report.c`
 
+sd_basic::link_shared_library!();
+
 mod report_generate;
 mod report_sign;
 mod report_upload;

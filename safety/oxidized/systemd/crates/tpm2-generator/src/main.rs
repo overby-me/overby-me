@@ -3,6 +3,8 @@
 //! Makes the boot wait for tpm2.target if the firmware says that there is a TPM and its driver is not loaded yet, and
 //! starts a software TPM if there is none and the kernel command line asks for one.
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

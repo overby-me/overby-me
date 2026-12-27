@@ -1,5 +1,7 @@
 //! systemd-import-generator: `src/import/import-generator.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;

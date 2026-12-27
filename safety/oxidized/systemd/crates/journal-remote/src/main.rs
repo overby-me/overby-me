@@ -1,5 +1,7 @@
 //! systemd-journal-remote: `src/journal-remote/journal-remote-main.c`
 
+sd_basic::link_shared_library!();
+
 mod journal_remote;
 mod journal_remote_parse;
 mod journal_remote_write;

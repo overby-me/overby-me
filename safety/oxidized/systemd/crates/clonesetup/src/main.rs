@@ -1,5 +1,7 @@
 //! systemd-clonesetup: `src/clonesetup/clonesetup.c`
 
+sd_basic::link_shared_library!();
+
 mod clonesetup_ioctl;
 mod clonesetup_util;
 

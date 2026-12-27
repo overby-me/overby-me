@@ -1,5 +1,7 @@
 //! systemd-import-fs: `src/import/import-fs.c`
 
+sd_basic::link_shared_library!();
+
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::os::fd::AsFd;

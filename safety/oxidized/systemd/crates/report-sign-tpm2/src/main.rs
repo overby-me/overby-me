@@ -1,5 +1,11 @@
 //! systemd-report-sign-tpm2: `src/report/report-sign-tpm2.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    suggested: "libcrypto.so.4";
+}
+
 mod key;
 #[path = "../../report/src/varlink_service.rs"]
 mod varlink_service;

@@ -7,6 +7,12 @@
 #[macro_use(eprintln, print, println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    suggested: "libcrypto.so.4", "libcryptsetup.so.12";
+}
+
 mod add_dependency;
 mod cancel_job;
 mod clean_or_freeze;

@@ -223,6 +223,8 @@ pub unsafe fn validate<P: TokenPlugin>(cd: *mut crypt_device, json: *const c_cha
 #[macro_export]
 macro_rules! cryptsetup_token_plugin {
     ($plugin:ty) => {
+        $crate::dlopen_notes! { required: "libcryptsetup.so.12"; }
+
         mod exports {
             use super::*;
             use std::ffi::{c_char, c_int, c_void};

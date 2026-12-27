@@ -46,6 +46,7 @@ use crate::blockdev_util::{
     BlockDeviceLookupFlags, block_device_add_partition, block_device_new_from_fd,
     blockdev_get_sector_size, blockdev_partscan_enabled_fd, partition_node_of,
 };
+use crate::dm_util::{dm_active_device, dm_node};
 use crate::libblkid::{BLKID_SUBLKS_TYPE, BlkidProbe};
 use crate::loop_util::LoopDevice;
 
@@ -1384,9 +1385,16 @@ pub fn dissected_image_new_from_existing_verity(
     let (fstype, encrypted) =
         partition_policy_determine_fstype(image_policy, P::Root).ok_or(Errno::ENOPKG)?;
 
-    let node = format!("/dev/mapper/{}-verity", hexmem(&v.root_hash));
+    let name = format!("{}-verity", hexmem(&v.root_hash));
+    let node = dm_node(&name);
     let mut m = dissected_image_new(Some(src))?;
-    let mount_node_fd = Some(open_partition(&node, false, None)?);
+    let fd = open_partition(&node, false, None)?;
+    // Upstream does not check this: the symlink may be older than the device, see activate_or_reuse().
+    if dm_active_device(&name) != Ok(fstat(&fd)?.st_rdev) {
+        log_debug!("{node} leads to a device that is gone, not reusing it.");
+        return Err(Errno::ENXIO);
+    }
+    let mount_node_fd = Some(fd);
     let rq = Request {
         verity,
         mount_options: options,

@@ -2,6 +2,8 @@
 //!
 //! Starts a getty on the consoles of the kernel, of virtual machines and of containers.
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

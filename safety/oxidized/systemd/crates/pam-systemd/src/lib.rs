@@ -1,5 +1,9 @@
 //! pam_systemd.so: `src/login/pam_systemd.c`
 
+sd_basic::dlopen_notes! {
+    required: "libpam.so.0";
+}
+
 mod context;
 mod environment;
 mod osc;

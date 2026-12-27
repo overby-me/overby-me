@@ -1,5 +1,7 @@
 //! systemd-fsck: `src/fsck/fsck.c`
 
+sd_basic::link_shared_library!();
+
 mod scan;
 
 use std::ffi::{CString, OsStr, OsString};

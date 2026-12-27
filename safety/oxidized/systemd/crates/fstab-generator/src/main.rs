@@ -4,6 +4,8 @@
 //! the kernel command line and credentials say about file systems. As systemd-sysroot-fstab-check it has the manager
 //! of the initrd reload if the host's fstab has something for it.
 
+sd_basic::link_shared_library!();
+
 use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::io::Write;

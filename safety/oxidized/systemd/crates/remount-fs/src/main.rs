@@ -1,6 +1,8 @@
 //! systemd-remount-fs: `src/remount-fs/remount-fs.c`. The root file system, /usr/ and the API file systems are mounted
 //! before anybody looks at /etc/fstab, so its options are applied to them afterwards.
 
+sd_basic::link_shared_library!();
+
 use std::collections::HashMap;
 use std::ffi::{CString, OsString};
 use std::process::ExitCode;

@@ -3,6 +3,8 @@
 //! The boot loader counts in the name of a boot entry, as `+LEFT-DONE`, how often it was and may still be tried. This
 //! renames it once it is known how the boot went.
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::AsFd;
 use std::process::ExitCode;

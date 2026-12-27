@@ -11,7 +11,7 @@ use crate::{Errno, Result, dlsym_table};
 macro_rules! libcrypt {
     ($($name:ident $file:literal)*) => {$(
         dlsym_table! {
-            struct $name($file) {
+            struct $name($file, without note) {
                 crypt_gensalt_ra:
                     fn(*const libc::c_char, libc::c_ulong, *const libc::c_char, libc::c_int) -> *mut libc::c_char,
                 crypt_preferred_method: fn() -> *const libc::c_char,
@@ -57,6 +57,7 @@ libcrypt! {
 }
 
 fn libcrypt(log_level: i32) -> Result<LibCrypt> {
+    dlopen_note!("libcrypt.so.2", suggested);
     LibCrypt2::get(LOG_DEBUG)
         .map(LibCrypt::from)
         .or_else(|_| LibCrypt1::get(LOG_DEBUG).map(LibCrypt::from))

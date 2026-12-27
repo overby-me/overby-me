@@ -1,5 +1,7 @@
 //! systemd-journal-gatewayd: `src/journal-remote/journal-gatewayd.c`
 
+sd_basic::link_shared_library!();
+
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::File;

@@ -14,3 +14,6 @@ nix = { version = "0.31", features = ["fs", "poll", "process", "socket", "zeroco
 sd-basic = { path = "../sd-basic" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

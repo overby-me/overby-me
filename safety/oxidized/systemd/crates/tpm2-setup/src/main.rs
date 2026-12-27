@@ -1,5 +1,11 @@
 //! systemd-tpm2-setup: `src/tpm2-setup/tpm2-setup.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    required: "libcrypto.so.4";
+}
+
 use std::ffi::OsString;
 use std::fs::{File, Permissions, remove_file};
 use std::io::Write;

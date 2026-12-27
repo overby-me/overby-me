@@ -23,3 +23,6 @@ sd-home-shared = { path = "../sd-home-shared" }
 sd-shared = { path = "../sd-shared" }
 sd-userdb = { path = "../sd-userdb" }
 sd-varlink = { path = "../sd-varlink" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

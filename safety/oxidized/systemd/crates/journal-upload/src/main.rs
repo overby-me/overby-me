@@ -1,5 +1,7 @@
 //! systemd-journal-upload: `src/journal-remote/journal-upload.c`
 
+sd_basic::link_shared_library!();
+
 mod journal_upload_journal;
 
 use std::ffi::{CString, OsStr, OsString};

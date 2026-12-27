@@ -301,6 +301,7 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "serde_json",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -318,13 +319,14 @@ dependencies = [
  "sd-bus",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
 name = "byteorder"
-version = "1.5.0"
+version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "bzip2"
@@ -457,6 +459,7 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "serde_json",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -479,9 +482,9 @@ dependencies = [
 
 [[package]]
 name = "crc-catalog"
-version = "2.4.0"
+version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19d374276b40fb8bbdee95aef7c7fa6b5316ec764510eb64b8dd0e2ed0d7e7f5"
+checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
 name = "crossbeam-deque"
@@ -670,6 +673,7 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "serde_json",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -756,25 +760,13 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
-dependencies = [
- "cfg-if",
- "libc",
- "r-efi 5.3.0",
- "wasip2",
-]
-
-[[package]]
-name = "getrandom"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0de51e6874e94e7bf76d726fc5d13ba782deca734ff60d5bb2fb2607c7406555"
 dependencies = [
  "cfg-if",
  "libc",
- "r-efi 6.0.0",
+ "r-efi",
  "wasip2",
  "wasip3",
 ]
@@ -800,6 +792,7 @@ dependencies = [
  "sd-device",
  "sd-dissect",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -813,6 +806,7 @@ dependencies = [
  "sd-dissect",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -863,6 +857,7 @@ dependencies = [
  "sd-shared",
  "sd-userdb",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -939,11 +934,11 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jobserver"
-version = "0.1.34"
+version = "0.1.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9afb3de4395d6b3e67a780b6de64b51c978ecf11cb9a462c66be7d4ca9039d33"
+checksum = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
 dependencies = [
- "getrandom 0.3.4",
+ "getrandom 0.4.2",
  "libc",
 ]
 
@@ -961,6 +956,7 @@ dependencies = [
  "sd-journal",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -984,6 +980,7 @@ dependencies = [
  "sd-dissect",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -1073,6 +1070,7 @@ dependencies = [
  "sd-journal",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -1117,6 +1115,7 @@ dependencies = [
  "sd-machine-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -1151,6 +1150,7 @@ dependencies = [
  "sd-netlink",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -1314,9 +1314,9 @@ dependencies = [
 
 [[package]]
 name = "pkg-config"
-version = "0.3.32"
+version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7edddbd0b52d732b21ad9a5fab5c704c14cd949e5e9a1ec5929a24fded1b904c"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "polling"
@@ -1354,6 +1354,7 @@ dependencies = [
  "sd-bus-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -1402,12 +1403,6 @@ checksum = "41f2619966050689382d2b44f664f4bc593e129785a36d6ee376ddf37259b924"
 dependencies = [
  "proc-macro2",
 ]
-
-[[package]]
-name = "r-efi"
-version = "5.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 
 [[package]]
 name = "r-efi"
@@ -1490,6 +1485,7 @@ dependencies = [
  "sd-tpm2",
  "sd-varlink",
  "serde_json",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -1507,6 +1503,7 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "systemd-resolved",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -1538,9 +1535,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.37"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "758025cb5fccfd3bc2fd74708fd4682be41d99e5dff73c377c0646c6012c73a4"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "once_cell",
  "ring",
@@ -1552,18 +1549,18 @@ dependencies = [
 
 [[package]]
 name = "rustls-pki-types"
-version = "1.14.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be040f8b0a225e40375822a563fa9524378b9d63112f53e19ffff34df5d33fdd"
+checksum = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
 dependencies = [
  "zeroize",
 ]
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.10"
+version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df33b2b81ac578cabaf06b89b0631153a3f416b0a886e8a7a1707fb51abbd1ef"
+checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
  "ring",
  "rustls-pki-types",
@@ -2007,6 +2004,7 @@ dependencies = [
  "sd-netlink",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2048,6 +2046,7 @@ dependencies = [
  "sd-journal",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2064,6 +2063,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2083,6 +2083,7 @@ dependencies = [
  "sd-tpm2",
  "sd-varlink",
  "systemd-core",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2097,6 +2098,7 @@ dependencies = [
  "sd-event",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2108,6 +2110,7 @@ dependencies = [
  "sd-device",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2119,6 +2122,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2129,6 +2133,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2142,6 +2147,7 @@ dependencies = [
  "sd-bus",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2155,6 +2161,7 @@ dependencies = [
  "sd-journal",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2166,6 +2173,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2177,6 +2185,7 @@ dependencies = [
  "sd-bus-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2189,6 +2198,7 @@ dependencies = [
  "sd-bus-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2201,6 +2211,7 @@ dependencies = [
  "sd-device",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2222,6 +2233,7 @@ dependencies = [
  "sd-tpm2",
  "sd-varlink",
  "serde_json",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2238,6 +2250,7 @@ dependencies = [
  "sd-journal",
  "sd-shared",
  "serde_json",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2253,6 +2266,7 @@ dependencies = [
  "sd-shared",
  "sd-tpm2",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2272,6 +2286,7 @@ dependencies = [
  "sd-tpm2",
  "sd-userdb",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2288,6 +2303,7 @@ dependencies = [
  "sd-shared",
  "sd-tpm2",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2297,6 +2313,7 @@ dependencies = [
  "nix",
  "sd-basic",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2310,6 +2327,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
  "tempfile",
 ]
 
@@ -2320,6 +2338,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2336,6 +2355,7 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "serde_json",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2344,6 +2364,7 @@ version = "0.1.0"
 dependencies = [
  "sd-basic",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2353,6 +2374,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2368,6 +2390,7 @@ dependencies = [
  "sd-tpm2",
  "sd-varlink",
  "systemd-core",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2382,6 +2405,7 @@ dependencies = [
  "sd-dissect",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2395,6 +2419,7 @@ dependencies = [
  "sd-bus-shared",
  "sd-device",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2408,6 +2433,7 @@ dependencies = [
  "sd-bus",
  "sd-bus-shared",
  "sd-shared",
+ "systemd-shared",
  "tempfile",
 ]
 
@@ -2419,6 +2445,7 @@ dependencies = [
  "nix",
  "sd-basic",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2429,6 +2456,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2449,6 +2477,7 @@ dependencies = [
  "sd-shared",
  "sd-userdb",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2468,6 +2497,7 @@ dependencies = [
  "sd-shared",
  "sd-userdb",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2480,6 +2510,7 @@ dependencies = [
  "sd-bus-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2496,6 +2527,7 @@ dependencies = [
  "sd-hwdb",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2506,6 +2538,7 @@ dependencies = [
  "sd-hwdb",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2515,6 +2548,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2534,6 +2568,7 @@ dependencies = [
  "sd-shared",
  "sd-tpm2",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2553,6 +2588,7 @@ dependencies = [
  "sd-machine-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2566,6 +2602,7 @@ dependencies = [
  "sd-bus-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2577,6 +2614,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2591,6 +2629,7 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "systemd-journal-remote",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2606,6 +2645,7 @@ dependencies = [
  "sd-journal",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2619,6 +2659,7 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "systemd-journal-remote",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2634,6 +2675,7 @@ dependencies = [
  "sd-journal",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2645,6 +2687,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2657,6 +2700,7 @@ dependencies = [
  "sd-bus-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2671,6 +2715,7 @@ dependencies = [
  "sd-daemon-shared",
  "sd-event",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2691,6 +2736,7 @@ dependencies = [
  "sd-shared",
  "sd-userdb",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2701,6 +2747,7 @@ dependencies = [
  "sd-dissect",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2719,6 +2766,7 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "serde_json",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2730,6 +2778,7 @@ dependencies = [
  "sd-shared",
  "sd-tpm2",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2741,6 +2790,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
  "tempfile",
 ]
 
@@ -2756,6 +2806,7 @@ dependencies = [
  "sd-device",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2772,6 +2823,7 @@ dependencies = [
  "sd-machine-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2783,6 +2835,7 @@ dependencies = [
  "sd-dissect",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2795,6 +2848,7 @@ dependencies = [
  "sd-event",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2808,6 +2862,7 @@ dependencies = [
  "sd-net-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2831,6 +2886,7 @@ dependencies = [
  "sd-shared",
  "sd-userdb",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2848,6 +2904,7 @@ dependencies = [
  "sd-netlink",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2859,6 +2916,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2883,6 +2941,7 @@ dependencies = [
  "sd-userdb",
  "sd-varlink",
  "serde_json",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2902,6 +2961,7 @@ dependencies = [
  "sd-shared",
  "sd-userdb",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2913,6 +2973,7 @@ dependencies = [
  "sd-bus-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2928,6 +2989,7 @@ dependencies = [
  "sd-event",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2937,6 +2999,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2951,6 +3014,7 @@ dependencies = [
  "sd-tpm2",
  "sd-userdb",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2967,6 +3031,7 @@ dependencies = [
  "sd-tpm2",
  "sd-varlink",
  "sha2",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2985,6 +3050,7 @@ dependencies = [
  "sd-event",
  "sd-machine-shared",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -2997,6 +3063,7 @@ dependencies = [
  "sd-journal",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3010,6 +3077,7 @@ dependencies = [
  "sd-event",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3028,6 +3096,7 @@ dependencies = [
  "sd-varlink",
  "serde_json",
  "systemd-import",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3038,6 +3107,7 @@ dependencies = [
  "nix",
  "sd-basic",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3049,6 +3119,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3059,6 +3130,7 @@ dependencies = [
  "nix",
  "sd-basic",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3068,6 +3140,7 @@ dependencies = [
  "libc",
  "sd-basic",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3084,6 +3157,7 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "systemd-journal-remote",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3096,6 +3170,7 @@ dependencies = [
  "sd-shared",
  "sd-tpm2",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3117,6 +3192,7 @@ dependencies = [
  "sd-netlink",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3129,6 +3205,7 @@ dependencies = [
  "sd-device",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
  "systemd-udev",
 ]
 
@@ -3145,6 +3222,7 @@ dependencies = [
  "sd-event",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3153,6 +3231,7 @@ version = "0.1.0"
 dependencies = [
  "sd-basic",
  "sd-shared",
+ "systemd-shared",
  "tempfile",
 ]
 
@@ -3165,6 +3244,35 @@ dependencies = [
  "sd-basic",
  "sd-boot-shared",
  "sd-shared",
+ "sd-varlink",
+ "systemd-shared",
+]
+
+[[package]]
+name = "systemd-shared"
+version = "0.1.0"
+dependencies = [
+ "libsystemd-network",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-bpf",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-cryptsetup",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-dns",
+ "sd-event",
+ "sd-home-shared",
+ "sd-hwdb",
+ "sd-journal",
+ "sd-machine-shared",
+ "sd-net-shared",
+ "sd-netlink",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-userdb",
  "sd-varlink",
 ]
 
@@ -3179,6 +3287,7 @@ dependencies = [
  "sd-dissect",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3193,6 +3302,7 @@ dependencies = [
  "sd-device",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3204,6 +3314,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3217,6 +3328,7 @@ dependencies = [
  "sd-event",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3229,6 +3341,7 @@ dependencies = [
  "sd-hwdb",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3241,6 +3354,7 @@ dependencies = [
  "sd-bus-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3257,6 +3371,7 @@ dependencies = [
  "sd-machine-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3269,6 +3384,7 @@ dependencies = [
  "sd-bus",
  "sd-bus-shared",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3281,6 +3397,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3300,6 +3417,7 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "serde_json",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3315,6 +3433,7 @@ dependencies = [
  "sd-event",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3325,6 +3444,7 @@ dependencies = [
  "nix",
  "sd-basic",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3347,6 +3467,7 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "serde_json",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3360,6 +3481,7 @@ dependencies = [
  "sd-dissect",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3372,6 +3494,7 @@ dependencies = [
  "sd-bus-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3386,6 +3509,7 @@ dependencies = [
  "sd-daemon-shared",
  "sd-event",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3400,6 +3524,7 @@ dependencies = [
  "sd-event",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3414,6 +3539,7 @@ dependencies = [
  "sd-dissect",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3424,6 +3550,7 @@ dependencies = [
  "sd-shared",
  "sd-tpm2",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3433,6 +3560,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-tpm2",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3445,6 +3573,7 @@ dependencies = [
  "sd-shared",
  "sd-tpm2",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3456,6 +3585,7 @@ dependencies = [
  "sd-boot-shared",
  "sd-shared",
  "sd-tpm2",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3467,6 +3597,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3489,6 +3620,7 @@ dependencies = [
  "sd-shared",
  "sd-userdb",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3500,6 +3632,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3512,6 +3645,7 @@ dependencies = [
  "sd-bus",
  "sd-bus-shared",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3525,6 +3659,7 @@ dependencies = [
  "sd-bus-shared",
  "sd-shared",
  "sd-userdb",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3535,6 +3670,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3549,6 +3685,7 @@ dependencies = [
  "sd-shared",
  "sd-userdb",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3560,6 +3697,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3574,6 +3712,7 @@ dependencies = [
  "sd-shared",
  "sd-tpm2",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3585,6 +3724,7 @@ dependencies = [
  "sd-basic",
  "sd-dissect",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3596,6 +3736,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3604,6 +3745,7 @@ version = "0.1.0"
 dependencies = [
  "sd-basic",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3627,6 +3769,7 @@ dependencies = [
  "nix",
  "sd-basic",
  "systemd-core",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3635,6 +3778,7 @@ version = "0.1.0"
 dependencies = [
  "sd-basic",
  "systemd-core",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3648,6 +3792,7 @@ dependencies = [
  "sd-journal",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3656,6 +3801,7 @@ version = "0.1.0"
 dependencies = [
  "sd-basic",
  "sd-shared",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3857,6 +4003,7 @@ dependencies = [
  "sd-shared",
  "sd-userdb",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3887,6 +4034,7 @@ dependencies = [
  "sd-dissect",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -3898,6 +4046,7 @@ dependencies = [
  "sd-basic",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
 ]
 
 [[package]]
@@ -4353,27 +4502,27 @@ checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
 
 [[package]]
 name = "zstd"
-version = "0.13.3"
+version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e91ee311a569c327171651566e07972200e76fcfe2242a4fa446149a3881c08a"
+checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
 dependencies = [
  "zstd-safe",
 ]
 
 [[package]]
 name = "zstd-safe"
-version = "7.2.4"
+version = "7.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f49c4d5f0abb602a93fb8736af2a4f4dd9512e36f7f570d66e65ff867ed3b9d"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
 dependencies = [
  "zstd-sys",
 ]
 
 [[package]]
 name = "zstd-sys"
-version = "2.0.16+zstd.1.5.7"
+version = "2.2.1+zstd.1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91e19ebc2adc8f83e43039e79776e3fda8ca919132d68a1fed6a5faca2683748"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
 dependencies = [
  "cc",
  "pkg-config",

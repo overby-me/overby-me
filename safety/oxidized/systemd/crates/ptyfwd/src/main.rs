@@ -1,5 +1,7 @@
 //! systemd-pty-forward: `src/ptyfwd/ptyfwd-tool.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::{CString, OsString};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;

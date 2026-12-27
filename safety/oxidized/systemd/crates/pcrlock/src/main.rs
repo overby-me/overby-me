@@ -3,6 +3,13 @@
 #[macro_use(println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    required: "libcrypto.so.4";
+    recommended: "libblkid.so.1";
+}
+
 mod event_log;
 mod lock;
 mod pcrlock_firmware;

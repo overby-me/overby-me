@@ -1,5 +1,7 @@
 //! systemd-random-seed: `src/random-seed/random-seed-tool.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::process::ExitCode;

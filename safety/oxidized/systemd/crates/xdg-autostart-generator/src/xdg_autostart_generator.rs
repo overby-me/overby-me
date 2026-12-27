@@ -1,5 +1,7 @@
 //! systemd-xdg-autostart-generator: `src/xdg-autostart-generator/xdg-autostart-generator.c`
 
+sd_basic::link_shared_library!();
+
 mod xdg_autostart_service;
 
 use std::collections::BTreeMap;

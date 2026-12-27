@@ -3,6 +3,8 @@
 #[macro_use(print, println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
 mod sock_diag;
 mod socket_forward;
 

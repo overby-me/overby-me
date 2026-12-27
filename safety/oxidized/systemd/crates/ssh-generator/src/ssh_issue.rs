@@ -1,5 +1,7 @@
 //! systemd-ssh-issue: `src/ssh-generator/ssh-issue.c`
 
+sd_basic::link_shared_library!();
+
 mod ssh_util;
 
 #[macro_use(print)]

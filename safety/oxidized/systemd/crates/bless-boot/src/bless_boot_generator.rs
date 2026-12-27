@@ -2,6 +2,8 @@
 //!
 //! Lets systemd-bless-boot.service mark this boot as good once it got far enough, if boots are counted.
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

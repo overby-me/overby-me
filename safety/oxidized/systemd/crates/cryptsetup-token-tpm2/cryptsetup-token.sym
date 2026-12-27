@@ -6,4 +6,5 @@ global:
         cryptsetup_token_validate;
         cryptsetup_token_dump;
         cryptsetup_token_version;
+local: *;
 };

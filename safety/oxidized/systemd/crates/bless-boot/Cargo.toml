@@ -24,3 +24,6 @@ sd-boot-shared = { path = "../sd-boot-shared" }
 sd-bus = { path = "../sd-bus" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

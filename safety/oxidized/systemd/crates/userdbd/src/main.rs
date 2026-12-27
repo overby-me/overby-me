@@ -4,6 +4,8 @@
 //! The service `io.systemd.Multiplexer` has all records, `io.systemd.NameServiceSwitch` those of NSS and
 //! `io.systemd.DropIn` those from files.
 
+sd_basic::link_shared_library!();
+
 mod userdbd_manager;
 
 use std::ffi::OsString;

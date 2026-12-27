@@ -1,5 +1,7 @@
 //! systemd-backlight: `src/backlight/backlight.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

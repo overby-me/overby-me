@@ -1,5 +1,11 @@
 //! systemd-localed: `src/locale/localed.c`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    suggested: "libxkbcommon.so.0";
+}
+
 mod localed_util;
 mod xkbcommon_util;
 

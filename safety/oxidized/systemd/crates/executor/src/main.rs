@@ -1,6 +1,12 @@
 //! systemd-executor, `src/core/executor.c`: the manager spawns it for each process of a unit. It
 //! reads what the process shall be like from a descriptor, makes it so, and executes the program.
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    recommended: "libcrypto.so.4", "libcryptsetup.so.12", "libpam.so.0";
+}
+
 mod bpf_restrict_fs;
 mod exec_invoke;
 mod pam;

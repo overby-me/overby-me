@@ -1,5 +1,12 @@
 //! systemd-nspawn: `src/nspawn`
 
+sd_basic::link_shared_library!();
+
+sd_basic::dlopen_notes! {
+    recommended: "libcrypto.so.4";
+    suggested: "libcryptsetup.so.12";
+}
+
 mod nspawn;
 mod nspawn_bind_user;
 mod nspawn_cgroup;

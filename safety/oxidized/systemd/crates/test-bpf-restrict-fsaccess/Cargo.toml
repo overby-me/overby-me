@@ -13,3 +13,6 @@ libc = "0.2"
 nix = { version = "0.31", features = ["fs", "ptrace", "signal"] }
 sd-basic = { path = "../sd-basic" }
 systemd-core = { path = "../core" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

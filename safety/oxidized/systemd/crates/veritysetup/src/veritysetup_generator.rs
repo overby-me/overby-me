@@ -1,5 +1,7 @@
 //! systemd-veritysetup-generator: `src/veritysetup/veritysetup-generator.c`
 
+sd_basic::link_shared_library!();
+
 use std::ffi::OsString;
 use std::io::{BufReader, ErrorKind, Write};
 use std::process::ExitCode;

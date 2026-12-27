@@ -3,6 +3,8 @@
 #[macro_use(print, println)]
 extern crate sd_basic;
 
+sd_basic::link_shared_library!();
+
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ffi::OsString;
