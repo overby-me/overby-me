@@ -73,6 +73,7 @@ members = [
   "crates/sd-device",
   "crates/sd-event",
   "crates/sd-netlink",
+  "crates/sd-shared",
   "crates/sd-varlink",
   "crates/shutdown",
   "crates/sleep",

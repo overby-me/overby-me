@@ -1527,6 +1527,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-shared"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-event",
+ "sd-varlink",
+ "serde_json",
+]
+
+[[package]]
 name = "sd-varlink"
 version = "0.1.0"
 dependencies = [
