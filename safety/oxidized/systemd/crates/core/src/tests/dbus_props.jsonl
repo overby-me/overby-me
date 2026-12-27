@@ -1,0 +1,743 @@
+{"kind":"service","args":["Type","s","exec"],"error":"","file":"Type=exec\n","get":"{\"type\":\"s\",\"data\":\"exec\"}"}
+{"kind":"service","args":["Type","s","bogus"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid Type setting: bogus","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["ExitType","s","cgroup"],"error":"org.freedesktop.systemd1.BadUnitSetting Unit p3.service has a bad unit file setting.","file":"","get":"{\"type\":\"s\",\"data\":\"main\"}"}
+{"kind":"service","args":["Restart","s","on-failure"],"error":"","file":"Restart=on-failure\n","get":"{\"type\":\"s\",\"data\":\"on-failure\"}"}
+{"kind":"service","args":["RestartMode","s","direct"],"error":"","file":"RestartMode=direct\n","get":"{\"type\":\"s\",\"data\":\"direct\"}"}
+{"kind":"service","args":["RestartUSec","t","1500000"],"error":"","file":"RestartSec=1.500s\n","get":"{\"type\":\"t\",\"data\":1500000}"}
+{"kind":"service","args":["RestartSteps","u","3"],"error":"","file":"RestartSteps=3\n","get":"{\"type\":\"u\",\"data\":3}"}
+{"kind":"service","args":["RestartMaxDelayUSec","t","18446744073709551615"],"error":"","file":"RestartMaxDelaySec=infinity\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["RestartRandomizedDelayUSec","t","250000"],"error":"","file":"RestartRandomizedDelaySec=250ms\n","get":"{\"type\":\"t\",\"data\":250000}"}
+{"kind":"service","args":["PIDFile","s","foo.pid"],"error":"","file":"PIDFile=/run/foo.pid\n","get":"{\"type\":\"s\",\"data\":\"/run/foo.pid\"}"}
+{"kind":"service","args":["PIDFile","s","/var/run/foo/../x.pid"],"error":"org.freedesktop.DBus.Error.InvalidArgs PIDFile= path '/var/run/foo/../x.pid' is not valid","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["PIDFile","s","/var/run/bar.pid"],"error":"","file":"PIDFile=/run/bar.pid\n","get":"{\"type\":\"s\",\"data\":\"/run/bar.pid\"}"}
+{"kind":"service","args":["PIDFile","s",""],"error":"","file":"PIDFile=\n","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["NotifyAccess","s","all"],"error":"","file":"NotifyAccess=all\n","get":"{\"type\":\"s\",\"data\":\"all\"}"}
+{"kind":"service","args":["NotifyAccess","s","yes"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid NotifyAccess setting: yes","file":"","get":"{\"type\":\"s\",\"data\":\"none\"}"}
+{"kind":"service","args":["TimeoutStartUSec","t","5000000"],"error":"","file":"TimeoutStartSec=5s\n","get":"{\"type\":\"t\",\"data\":5000000}"}
+{"kind":"service","args":["TimeoutStopUSec","t","0"],"error":"","file":"TimeoutStopSec=0\n","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["TimeoutAbortUSec","t","61000000"],"error":"","file":"TimeoutAbortSec=1min 1s\n","get":"{\"type\":\"t\",\"data\":61000000}"}
+{"kind":"service","args":["TimeoutStartFailureMode","s","abort"],"error":"","file":"TimeoutStartFailureMode=abort\n","get":"{\"type\":\"s\",\"data\":\"abort\"}"}
+{"kind":"service","args":["TimeoutStopFailureMode","s","kill"],"error":"","file":"TimeoutStopFailureMode=kill\n","get":"{\"type\":\"s\",\"data\":\"kill\"}"}
+{"kind":"service","args":["RuntimeMaxUSec","t","3600000000"],"error":"","file":"RuntimeMaxSec=1h\n","get":"{\"type\":\"t\",\"data\":3600000000}"}
+{"kind":"service","args":["RuntimeRandomizedExtraUSec","t","1000"],"error":"","file":"RuntimeRandomizedExtraSec=1ms\n","get":"{\"type\":\"t\",\"data\":1000}"}
+{"kind":"service","args":["WatchdogUSec","t","30000000"],"error":"","file":"WatchdogSec=30s\n","get":"{\"type\":\"t\",\"data\":30000000}"}
+{"kind":"service","args":["PermissionsStartOnly","b","true"],"error":"","file":"PermissionsStartOnly=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["RootDirectoryStartOnly","b","true"],"error":"","file":"RootDirectoryStartOnly=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["RemainAfterExit","b","false"],"error":"","file":"RemainAfterExit=no\n","get":"{\"type\":\"b\",\"data\":false}"}
+{"kind":"service","args":["GuessMainPID","b","false"],"error":"","file":"GuessMainPID=no\n","get":"{\"type\":\"b\",\"data\":false}"}
+{"kind":"service","args":["OOMPolicy","s","kill"],"error":"","file":"OOMPolicy=kill\n","get":"{\"type\":\"s\",\"data\":\"kill\"}"}
+{"kind":"service","args":["OOMPolicy","s","x%y"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid OOMPolicy setting: x%y","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["FileDescriptorStoreMax","u","7"],"error":"","file":"FileDescriptorStoreMax=7\n","get":"{\"type\":\"u\",\"data\":7}"}
+{"kind":"service","args":["FileDescriptorStorePreserve","s","yes"],"error":"","file":"FileDescriptorStorePreserve=yes\n","get":"{\"type\":\"s\",\"data\":\"yes\"}"}
+{"kind":"service","args":["FileDescriptorStorePreserve","s","restart"],"error":"","file":"FileDescriptorStorePreserve=restart\n","get":"{\"type\":\"s\",\"data\":\"restart\"}"}
+{"kind":"service","args":["LUOSession","as","3","b","a","b"],"error":"","file":"LUOSession=b\nLUOSession=a\nLUOSession=b\n","get":"{\"type\":\"as\",\"data\":[\"a\",\"b\"]}"}
+{"kind":"service","args":["LUOSession","as","1","a/b"],"error":"","file":"LUOSession=a/b\n","get":"{\"type\":\"as\",\"data\":[\"a/b\"]}"}
+{"kind":"service","args":["LUOSession","as","0"],"error":"","file":"LUOSession=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["USBFunctionDescriptors","s","/foo/%i"],"error":"","file":"USBFunctionDescriptors=/foo/%%i\n","get":"{\"type\":\"s\",\"data\":\"/foo/%i\"}"}
+{"kind":"service","args":["USBFunctionStrings","s","relative"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid USBFunctionStrings setting: relative","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","com.example.Foo"],"error":"","file":"BusName=com.example.Foo\n","get":"{\"type\":\"s\",\"data\":\"com.example.Foo\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BusName","s","nodots"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BusName setting: nodots","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["ReloadSignal","i","1"],"error":"","file":"ReloadSignal=HUP\n","get":"{\"type\":\"i\",\"data\":1}"}
+{"kind":"service","args":["ReloadSignal","i","36"],"error":"","file":"ReloadSignal=RTMIN+2\n","get":"{\"type\":\"i\",\"data\":36}"}
+{"kind":"service","args":["ReloadSignal","i","99"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid ReloadSignal setting: 99","file":"","get":"{\"type\":\"i\",\"data\":1}"}
+{"kind":"service","args":["ReloadSignal","i","99"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid ReloadSignal setting: 99","file":"","get":"{\"type\":\"i\",\"data\":1}"}
+{"kind":"service","args":["ReloadSignal","i","99"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid ReloadSignal setting: 99","file":"","get":"{\"type\":\"i\",\"data\":1}"}
+{"kind":"service","args":["ReloadSignal","i","99"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid ReloadSignal setting: 99","file":"","get":"{\"type\":\"i\",\"data\":1}"}
+{"kind":"service","args":["ReloadSignal","i","99"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid ReloadSignal setting: 99","file":"","get":"{\"type\":\"i\",\"data\":1}"}
+{"kind":"service","args":["NoSuchProperty","s","x"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property NoSuchProperty, or unknown property.","file":"","get":""}
+{"kind":"service","args":["Type","i","5"],"error":"System.Error.ENXIO Failed to set unit properties: Unexpected message contents","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["KillMode","s","mixed"],"error":"","file":"KillMode=mixed\n","get":"{\"type\":\"s\",\"data\":\"mixed\"}"}
+{"kind":"service","args":["KillMode","s","bogus"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid KillMode setting: bogus","file":"","get":"{\"type\":\"s\",\"data\":\"control-group\"}"}
+{"kind":"service","args":["KillSignal","i","2"],"error":"","file":"KillSignal=INT\n","get":"{\"type\":\"i\",\"data\":2}"}
+{"kind":"service","args":["KillSignal","i","0"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid KillSignal setting: 0","file":"","get":"{\"type\":\"i\",\"data\":15}"}
+{"kind":"service","args":["RestartKillSignal","i","12"],"error":"","file":"RestartKillSignal=USR2\n","get":"{\"type\":\"i\",\"data\":12}"}
+{"kind":"service","args":["FinalKillSignal","i","6"],"error":"","file":"FinalKillSignal=ABRT\n","get":"{\"type\":\"i\",\"data\":6}"}
+{"kind":"service","args":["WatchdogSignal","i","34"],"error":"","file":"WatchdogSignal=RTMIN+0\n","get":"{\"type\":\"i\",\"data\":34}"}
+{"kind":"service","args":["SendSIGHUP","b","true"],"error":"","file":"SendSIGHUP=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["SendSIGKILL","b","false"],"error":"","file":"SendSIGKILL=no\n","get":"{\"type\":\"b\",\"data\":false}"}
+{"kind":"service","args":["User","s","nobody"],"error":"","file":"User=nobody\n","get":"{\"type\":\"s\",\"data\":\"nobody\"}"}
+{"kind":"service","args":["User","s","a b"],"error":"","file":"User=a b\n","get":"{\"type\":\"s\",\"data\":\"a b\"}"}
+{"kind":"service","args":["User","s","1000"],"error":"","file":"User=1000\n","get":"{\"type\":\"s\",\"data\":\"1000\"}"}
+{"kind":"service","args":["User","s","-5"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid User setting: -5","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["User","s",""],"error":"","file":"User=\n","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["Group","s","x:y"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid Group setting: x:y","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["Group","s","nogroup"],"error":"","file":"Group=nogroup\n","get":"{\"type\":\"s\",\"data\":\"nogroup\"}"}
+{"kind":"service","args":["SetLoginEnvironment","b","true"],"error":"","file":"SetLoginEnvironment=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["TTYPath","s","/dev/tty%1"],"error":"","file":"TTYPath=/dev/tty%%1\n","get":"{\"type\":\"s\",\"data\":\"/dev/tty%1\"}"}
+{"kind":"service","args":["TTYPath","s","tty1"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid TTYPath setting: tty1","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["RootImage","s","/foo.raw"],"error":"","file":"RootImage=/foo.raw\n","get":"{\"type\":\"s\",\"data\":\"/foo.raw\"}"}
+{"kind":"service","args":["RootMStack","s","/foo.mstack"],"error":"","file":"RootMStack=/foo.mstack\n","get":"{\"type\":\"s\",\"data\":\"/foo.mstack\"}"}
+{"kind":"service","args":["RootMStack","s","/foo.mstack"],"error":"","file":"RootMStack=/foo.mstack\n","get":"{\"type\":\"s\",\"data\":\"/foo.mstack\"}"}
+{"kind":"service","args":["RootMStack","s","/foo.mstack"],"error":"","file":"RootMStack=/foo.mstack\n","get":"{\"type\":\"s\",\"data\":\"/foo.mstack\"}"}
+{"kind":"service","args":["RootMStack","s","/foo.mstack"],"error":"","file":"RootMStack=/foo.mstack\n","get":"{\"type\":\"s\",\"data\":\"/foo.mstack\"}"}
+{"kind":"service","args":["RootMStack","s","/foo.mstack"],"error":"","file":"RootMStack=/foo.mstack\n","get":"{\"type\":\"s\",\"data\":\"/foo.mstack\"}"}
+{"kind":"service","args":["RootMStack","s","/foo.mstack"],"error":"","file":"RootMStack=/foo.mstack\n","get":"{\"type\":\"s\",\"data\":\"/foo.mstack\"}"}
+{"kind":"service","args":["RootHash","ay","4","222","173","190","239"],"error":"","file":"RootHash=deadbeef\n","get":"{\"type\":\"ay\",\"data\":[222,173,190,239]}"}
+{"kind":"service","args":["RootHash","ay","0"],"error":"","file":"RootHash=\n","get":"{\"type\":\"ay\",\"data\":[]}"}
+{"kind":"service","args":["RootHashPath","s","/foo.roothash"],"error":"","file":"RootHash=/foo.roothash\n","get":"{\"type\":\"s\",\"data\":\"/foo.roothash\"}"}
+{"kind":"service","args":["RootHashPath","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid RootHash setting: foo","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["RootHashSignature","ay","3","1","2","3"],"error":"","file":"RootHashSignature=base64:AQID\n","get":"{\"type\":\"ay\",\"data\":[1,2,3]}"}
+{"kind":"service","args":["RootHashSignaturePath","s","/foo.p7s"],"error":"","file":"RootHashSignature=/foo.p7s\n","get":"{\"type\":\"s\",\"data\":\"/foo.p7s\"}"}
+{"kind":"service","args":["RootVerity","s","/foo.verity"],"error":"","file":"RootVerity=/foo.verity\n","get":"{\"type\":\"s\",\"data\":\"/foo.verity\"}"}
+{"kind":"service","args":["RootDirectory","s","/nonexistent%i"],"error":"","file":"RootDirectory=/nonexistent%%i\n","get":"{\"type\":\"s\",\"data\":\"/nonexistent%i\"}"}
+{"kind":"service","args":["RootEphemeral","b","true"],"error":"","file":"RootEphemeral=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["SyslogIdentifier","s","a%b"],"error":"","file":"SyslogIdentifier=a%%b\n","get":"{\"type\":\"s\",\"data\":\"a%b\"}"}
+{"kind":"service","args":["SyslogIdentifier","s",""],"error":"","file":"SyslogIdentifier=\n","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["LogLevelMax","i","4"],"error":"","file":"LogLevelMax=4\n","get":"{\"type\":\"i\",\"data\":4}"}
+{"kind":"service","args":["LogLevelMax","i","8"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid LogLevelMax setting: 8","file":"","get":"{\"type\":\"i\",\"data\":-1}"}
+{"kind":"service","args":["LogRateLimitIntervalUSec","t","7000000"],"error":"","file":"LogRateLimitIntervalSec=7s\n","get":"{\"type\":\"t\",\"data\":7000000}"}
+{"kind":"service","args":["LogRateLimitBurst","u","42"],"error":"","file":"LogRateLimitBurst=42\n","get":"{\"type\":\"u\",\"data\":42}"}
+{"kind":"service","args":["LogRateLimitBurst","u","42"],"error":"","file":"LogRateLimitBurst=42\n","get":"{\"type\":\"u\",\"data\":42}"}
+{"kind":"service","args":["LogRateLimitBurst","u","42"],"error":"","file":"LogRateLimitBurst=42\n","get":"{\"type\":\"u\",\"data\":42}"}
+{"kind":"service","args":["LogRateLimitBurst","u","42"],"error":"","file":"LogRateLimitBurst=42\n","get":"{\"type\":\"u\",\"data\":42}"}
+{"kind":"service","args":["Personality","s","x86-64"],"error":"","file":"Personality=x86-64\n","get":"{\"type\":\"s\",\"data\":\"x86-64\"}"}
+{"kind":"service","args":["Personality","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid Personality setting: foo","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["StandardInput","s","null"],"error":"","file":"StandardInput=null\n","get":"{\"type\":\"s\",\"data\":\"null\"}"}
+{"kind":"service","args":["StandardInput","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid StandardInput setting: foo","file":"","get":"{\"type\":\"s\",\"data\":\"null\"}"}
+{"kind":"service","args":["StandardOutput","s","journal"],"error":"","file":"StandardOutput=journal\n","get":"{\"type\":\"s\",\"data\":\"journal\"}"}
+{"kind":"service","args":["StandardError","s","kmsg+console"],"error":"","file":"StandardError=kmsg+console\n","get":"{\"type\":\"s\",\"data\":\"kmsg+console\"}"}
+{"kind":"service","args":["IgnoreSIGPIPE","b","false"],"error":"","file":"IgnoreSIGPIPE=no\n","get":"{\"type\":\"b\",\"data\":false}"}
+{"kind":"service","args":["TTYVHangup","b","true"],"error":"","file":"TTYVHangup=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["TTYReset","b","true"],"error":"","file":"TTYReset=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["TTYVTDisallocate","b","true"],"error":"","file":"TTYVTDisallocate=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["TTYRows","u","24"],"error":"","file":"TTYRows=24\n","get":"{\"type\":\"q\",\"data\":24}"}
+{"kind":"service","args":["TTYColumns","u","70000"],"error":"","file":"TTYColumns=70000\n","get":"{\"type\":\"q\",\"data\":65535}"}
+{"kind":"service","args":["PrivateTmp","b","true"],"error":"","file":"PrivateTmp=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["PrivateTmpEx","s","disconnected"],"error":"","file":"PrivateTmp=disconnected\n","get":"{\"type\":\"s\",\"data\":\"disconnected\"}"}
+{"kind":"service","args":["PrivateTmpEx","s","on"],"error":"","file":"PrivateTmp=connected\n","get":"{\"type\":\"s\",\"data\":\"connected\"}"}
+{"kind":"service","args":["PrivateTmpEx","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid PrivateTmpEx setting: foo","file":"","get":"{\"type\":\"s\",\"data\":\"no\"}"}
+{"kind":"service","args":["PrivateUsers","b","true"],"error":"","file":"PrivateUsers=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["PrivateUsersEx","s","identity"],"error":"","file":"PrivateUsers=identity\n","get":"{\"type\":\"s\",\"data\":\"identity\"}"}
+{"kind":"service","args":["PrivateUsersEx","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid PrivateUsersEx setting: foo","file":"","get":"{\"type\":\"s\",\"data\":\"no\"}"}
+{"kind":"service","args":["ProtectControlGroups","b","true"],"error":"","file":"ProtectControlGroups=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["ProtectControlGroupsEx","s","strict"],"error":"","file":"ProtectControlGroups=strict\n","get":"{\"type\":\"s\",\"data\":\"strict\"}"}
+{"kind":"service","args":["ProtectControlGroupsEx","s","0"],"error":"","file":"ProtectControlGroups=no\n","get":"{\"type\":\"s\",\"data\":\"no\"}"}
+{"kind":"service","args":["PrivatePIDs","s","yes"],"error":"","file":"PrivatePIDs=yes\n","get":"{\"type\":\"s\",\"data\":\"yes\"}"}
+{"kind":"service","args":["PrivatePIDs","s","1"],"error":"","file":"PrivatePIDs=yes\n","get":"{\"type\":\"s\",\"data\":\"yes\"}"}
+{"kind":"service","args":["PrivatePIDs","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid PrivatePIDs setting: foo","file":"","get":"{\"type\":\"s\",\"data\":\"no\"}"}
+{"kind":"service","args":["ProtectHostname","b","true"],"error":"","file":"ProtectHostname=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["ProtectHostname","b","true"],"error":"","file":"ProtectHostname=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["ProtectHostname","b","true"],"error":"","file":"ProtectHostname=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["ProtectHostname","b","true"],"error":"","file":"ProtectHostname=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["ProtectHostname","b","true"],"error":"","file":"ProtectHostname=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["PrivateDevices","b","true"],"error":"","file":"PrivateDevices=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["PrivateMounts","b","true"],"error":"","file":"PrivateMounts=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["MountAPIVFS","b","true"],"error":"","file":"MountAPIVFS=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["BindLogSockets","b","false"],"error":"","file":"BindLogSockets=no\n","get":"{\"type\":\"b\",\"data\":false}"}
+{"kind":"service","args":["PrivateNetwork","b","true"],"error":"","file":"PrivateNetwork=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["PrivateIPC","b","true"],"error":"","file":"PrivateIPC=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["NoNewPrivileges","b","true"],"error":"","file":"NoNewPrivileges=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["SyslogLevelPrefix","b","false"],"error":"","file":"SyslogLevelPrefix=no\n","get":"{\"type\":\"b\",\"data\":false}"}
+{"kind":"service","args":["MemoryDenyWriteExecute","b","true"],"error":"","file":"MemoryDenyWriteExecute=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["RestrictRealtime","b","true"],"error":"","file":"RestrictRealtime=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["RestrictSUIDSGID","b","true"],"error":"","file":"RestrictSUIDSGID=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["DynamicUser","b","true"],"error":"","file":"DynamicUser=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["RemoveIPC","b","true"],"error":"","file":"RemoveIPC=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["ProtectKernelTunables","b","true"],"error":"","file":"ProtectKernelTunables=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["ProtectKernelModules","b","true"],"error":"","file":"ProtectKernelModules=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["ProtectKernelLogs","b","true"],"error":"","file":"ProtectKernelLogs=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["ProtectClock","b","true"],"error":"","file":"ProtectClock=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["CPUSchedulingResetOnFork","b","true"],"error":"","file":"CPUSchedulingResetOnFork=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["NonBlocking","b","true"],"error":"","file":"NonBlocking=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["LockPersonality","b","true"],"error":"","file":"LockPersonality=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["MemoryKSM","b","true"],"error":"","file":"MemoryKSM=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["MemoryTHP","s","madvise"],"error":"","file":"MemoryTHP=madvise\n","get":"{\"type\":\"s\",\"data\":\"madvise\"}"}
+{"kind":"service","args":["MemoryTHP","s","x"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid MemoryTHP setting: x","file":"","get":"{\"type\":\"s\",\"data\":\"inherit\"}"}
+{"kind":"service","args":["UtmpIdentifier","s","ab%"],"error":"","file":"UtmpIdentifier=ab%%\n","get":"{\"type\":\"s\",\"data\":\"ab%\"}"}
+{"kind":"service","args":["UtmpMode","s","user"],"error":"","file":"UtmpMode=user\n","get":"{\"type\":\"s\",\"data\":\"user\"}"}
+{"kind":"service","args":["PAMName","s","login"],"error":"","file":"PAMName=login\n","get":"{\"type\":\"s\",\"data\":\"login\"}"}
+{"kind":"service","args":["TimerSlackNSec","t","5000"],"error":"","file":"TimerSlackNSec=5000\n","get":"{\"type\":\"t\",\"data\":5000}"}
+{"kind":"service","args":["ProtectSystem","s","strict"],"error":"","file":"ProtectSystem=strict\n","get":"{\"type\":\"s\",\"data\":\"strict\"}"}
+{"kind":"service","args":["ProtectSystem","s","true"],"error":"","file":"ProtectSystem=true\n","get":"{\"type\":\"s\",\"data\":\"yes\"}"}
+{"kind":"service","args":["ProtectHome","s","tmpfs"],"error":"","file":"ProtectHome=tmpfs\n","get":"{\"type\":\"s\",\"data\":\"tmpfs\"}"}
+{"kind":"service","args":["ProtectHome","s","false"],"error":"","file":"ProtectHome=false\n","get":"{\"type\":\"s\",\"data\":\"no\"}"}
+{"kind":"service","args":["KeyringMode","s","shared"],"error":"","file":"KeyringMode=shared\n","get":"{\"type\":\"s\",\"data\":\"shared\"}"}
+{"kind":"service","args":["KeyringMode","s","yes"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid KeyringMode setting: yes","file":"","get":"{\"type\":\"s\",\"data\":\"private\"}"}
+{"kind":"service","args":["ProtectProc","s","invisible"],"error":"","file":"ProtectProc=invisible\n","get":"{\"type\":\"s\",\"data\":\"invisible\"}"}
+{"kind":"service","args":["ProcSubset","s","pid"],"error":"","file":"ProcSubset=pid\n","get":"{\"type\":\"s\",\"data\":\"pid\"}"}
+{"kind":"service","args":["PrivateBPF","s","yes"],"error":"","file":"PrivateBPF=yes\n","get":"{\"type\":\"s\",\"data\":\"yes\"}"}
+{"kind":"service","args":["BPFDelegateCommands","s","BPFMapCreate,BPFProgLoad"],"error":"","file":"BPFDelegateCommands=BPFMapCreate,BPFProgLoad\n","get":"{\"type\":\"s\",\"data\":\"BPFMapCreate,BPFProgLoad\"}"}
+{"kind":"service","args":["BPFDelegateCommands","s","any"],"error":"","file":"BPFDelegateCommands=any\n","get":"{\"type\":\"s\",\"data\":\"any\"}"}
+{"kind":"service","args":["BPFDelegateMaps","s","BPFMapTypeArray"],"error":"","file":"BPFDelegateMaps=BPFMapTypeArray\n","get":"{\"type\":\"s\",\"data\":\"BPFMapTypeArray\"}"}
+{"kind":"service","args":["BPFDelegatePrograms","s","BPFProgTypeSocketFilter,foo"],"error":"","file":"BPFDelegatePrograms=BPFProgTypeSocketFilter,foo\n","get":"{\"type\":\"s\",\"data\":\"BPFProgTypeSocketFilter\"}"}
+{"kind":"service","args":["BPFDelegateAttachments","s",""],"error":"","file":"BPFDelegateAttachments=\n","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["RuntimeDirectoryPreserve","s","restart"],"error":"","file":"RuntimeDirectoryPreserve=restart\n","get":"{\"type\":\"s\",\"data\":\"restart\"}"}
+{"kind":"service","args":["RuntimeDirectoryPreserve","s","true"],"error":"","file":"RuntimeDirectoryPreserve=true\n","get":"{\"type\":\"s\",\"data\":\"yes\"}"}
+{"kind":"service","args":["UMask","u","63"],"error":"","file":"UMask=0077\n","get":"{\"type\":\"u\",\"data\":63}"}
+{"kind":"service","args":["RuntimeDirectoryMode","u","448"],"error":"","file":"RuntimeDirectoryMode=0700\n","get":"{\"type\":\"u\",\"data\":448}"}
+{"kind":"service","args":["StateDirectoryMode","u","457"],"error":"","file":"StateDirectoryMode=0711\n","get":"{\"type\":\"u\",\"data\":457}"}
+{"kind":"service","args":["CacheDirectoryMode","u","8"],"error":"","file":"CacheDirectoryMode=0010\n","get":"{\"type\":\"u\",\"data\":8}"}
+{"kind":"service","args":["LogsDirectoryMode","u","493"],"error":"","file":"LogsDirectoryMode=0755\n","get":"{\"type\":\"u\",\"data\":493}"}
+{"kind":"service","args":["ConfigurationDirectoryMode","u","511"],"error":"","file":"ConfigurationDirectoryMode=0777\n","get":"{\"type\":\"u\",\"data\":511}"}
+{"kind":"service","args":["StateDirectoryAccounting","b","true"],"error":"","file":"StateDirectoryAccounting=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["CacheDirectoryAccounting","b","true"],"error":"","file":"CacheDirectoryAccounting=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["LogsDirectoryAccounting","b","true"],"error":"","file":"LogsDirectoryAccounting=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["SELinuxContext","s","foo:bar"],"error":"","file":"SELinuxContext=foo:bar\n","get":"{\"type\":\"(bs)\",\"data\":[false,\"foo:bar\"]}"}
+{"kind":"service","args":["SecureBits","i","5"],"error":"","file":"SecureBits=no-setuid-fixup noroot\n","get":"{\"type\":\"i\",\"data\":5}"}
+{"kind":"service","args":["SecureBits","i","65536"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid SecureBits setting: 65536","file":"","get":"{\"type\":\"i\",\"data\":0}"}
+{"kind":"service","args":["CapabilityBoundingSet","t","7"],"error":"","file":"CapabilityBoundingSet=cap_chown cap_dac_override cap_dac_read_search\n","get":"{\"type\":\"t\",\"data\":7}"}
+{"kind":"service","args":["CapabilityBoundingSet","t","0"],"error":"","file":"CapabilityBoundingSet=\n","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["AmbientCapabilities","t","4096"],"error":"","file":"AmbientCapabilities=cap_net_admin\n","get":"{\"type\":\"t\",\"data\":4096}"}
+{"kind":"service","args":["RestrictNamespaces","t","134217728"],"error":"","file":"RestrictNamespaces=ipc\n","get":"{\"type\":\"t\",\"data\":134217728}"}
+{"kind":"service","args":["RestrictNamespaces","t","2114060288"],"error":"","file":"RestrictNamespaces=cgroup ipc net mnt pid user uts\n","get":"{\"type\":\"t\",\"data\":2114060288}"}
+{"kind":"service","args":["DelegateNamespaces","t","0"],"error":"","file":"DelegateNamespaces=\n","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["DelegateNamespaces","t","0"],"error":"","file":"DelegateNamespaces=\n","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["DelegateNamespaces","t","0"],"error":"","file":"DelegateNamespaces=\n","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["DelegateNamespaces","t","0"],"error":"","file":"DelegateNamespaces=\n","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["MountFlags","t","262144"],"error":"","file":"MountFlags=private\n","get":"{\"type\":\"t\",\"data\":262144}"}
+{"kind":"service","args":["MountFlags","t","0"],"error":"","file":"MountFlags=\n","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["MountFlags","t","4"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid MountFlags setting: 4","file":"","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["NetworkNamespacePath","s","/run/netns/x"],"error":"","file":"NetworkNamespacePath=/run/netns/x\n","get":"{\"type\":\"s\",\"data\":\"/run/netns/x\"}"}
+{"kind":"service","args":["UserNamespacePath","s","x"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid UserNamespacePath setting: x","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["IPCNamespacePath","s","/x"],"error":"","file":"IPCNamespacePath=/x\n","get":"{\"type\":\"s\",\"data\":\"/x\"}"}
+{"kind":"service","args":["SupplementaryGroups","as","3","nogroup","nobody","nogroup"],"error":"","file":"SupplementaryGroups=nogroup nobody\n","get":"{\"type\":\"as\",\"data\":[\"nogroup\",\"nobody\"]}"}
+{"kind":"service","args":["SupplementaryGroups","as","1","a:b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid supplementary group names","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SupplementaryGroups","as","0"],"error":"","file":"SupplementaryGroups=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SupplementaryGroups","as","0"],"error":"","file":"SupplementaryGroups=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SupplementaryGroups","as","0"],"error":"","file":"SupplementaryGroups=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SupplementaryGroups","as","0"],"error":"","file":"SupplementaryGroups=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SupplementaryGroups","as","0"],"error":"","file":"SupplementaryGroups=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SupplementaryGroups","as","0"],"error":"","file":"SupplementaryGroups=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SupplementaryGroups","as","0"],"error":"","file":"SupplementaryGroups=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SupplementaryGroups","as","0"],"error":"","file":"SupplementaryGroups=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SupplementaryGroups","as","0"],"error":"","file":"SupplementaryGroups=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SupplementaryGroups","as","0"],"error":"","file":"SupplementaryGroups=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ImportCredential","as","2","foo.*","bar"],"error":"","file":"ImportCredential=foo.*\nImportCredential=bar\n","get":"{\"type\":\"as\",\"data\":[\"foo.*\",\"bar\"]}"}
+{"kind":"service","args":["ImportCredential","as","1","f*o"],"error":"org.freedesktop.DBus.Error.InvalidArgs Credential name or glob is invalid: f*o","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ImportCredential","as","0"],"error":"","file":"ImportCredential=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ImportCredential","as","0"],"error":"","file":"ImportCredential=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ImportCredential","as","0"],"error":"","file":"ImportCredential=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ImportCredential","as","0"],"error":"","file":"ImportCredential=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SyslogLevel","i","3"],"error":"","file":"SyslogLevel=3\n","get":"{\"type\":\"i\",\"data\":3}"}
+{"kind":"service","args":["SyslogLevel","i","-1"],"error":"org.freedesktop.DBus.Error.InvalidArgs Log level value out of range","file":"","get":"{\"type\":\"i\",\"data\":6}"}
+{"kind":"service","args":["SyslogFacility","i","2"],"error":"","file":"SyslogFacility=2\n","get":"{\"type\":\"i\",\"data\":2}"}
+{"kind":"service","args":["SyslogFacility","i","200"],"error":"org.freedesktop.DBus.Error.InvalidArgs Log facility value out of range","file":"","get":"{\"type\":\"i\",\"data\":3}"}
+{"kind":"service","args":["LogNamespace","s","foo"],"error":"","file":"LogNamespace=foo\n","get":"{\"type\":\"s\",\"data\":\"foo\"}"}
+{"kind":"service","args":["LogNamespace","s","a/b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Log namespace name not valid","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["LogNamespace","s",""],"error":"","file":"LogNamespace=\n","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["LogExtraFields","aay","2","5","65","61","98","37","10","3","66","61","92"],"error":"","file":"LogExtraFields=A=b%%\\n\nLogExtraFields=B=\\\\\n","get":"{\"type\":\"aay\",\"data\":[[65,61,98,37,10],[66,61,92]]}"}
+{"kind":"service","args":["LogExtraFields","aay","1","2","65","66"],"error":"org.freedesktop.DBus.Error.InvalidArgs Journal field contains no '=' character","file":"","get":"{\"type\":\"aay\",\"data\":[]}"}
+{"kind":"service","args":["LogExtraFields","aay","1","3","95","61","66"],"error":"org.freedesktop.DBus.Error.InvalidArgs Journal field invalid","file":"","get":"{\"type\":\"aay\",\"data\":[]}"}
+{"kind":"service","args":["LogExtraFields","aay","1","3","65","61","0"],"error":"org.freedesktop.DBus.Error.InvalidArgs Journal field contains zero byte","file":"","get":"{\"type\":\"aay\",\"data\":[]}"}
+{"kind":"service","args":["LogExtraFields","aay","1","3","65","61","255"],"error":"org.freedesktop.DBus.Error.InvalidArgs Journal field is not valid UTF-8","file":"","get":"{\"type\":\"aay\",\"data\":[]}"}
+{"kind":"service","args":["LogExtraFields","aay","0"],"error":"","file":"LogExtraFields=\n","get":"{\"type\":\"aay\",\"data\":[]}"}
+{"kind":"service","args":["SystemCallErrorNumber","i","1"],"error":"","file":"SystemCallErrorNumber=1\n","get":"{\"type\":\"i\",\"data\":1}"}
+{"kind":"service","args":["SystemCallErrorNumber","i","0"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid SystemCallErrorNumber setting: 0","file":"","get":"{\"type\":\"i\",\"data\":2147483646}"}
+{"kind":"service","args":["SystemCallErrorNumber","i","2147483646"],"error":"","file":"SystemCallErrorNumber=2147483646\n","get":"{\"type\":\"i\",\"data\":2147483646}"}
+{"kind":"service","args":["SystemCallErrorNumber","i","2147483646"],"error":"","file":"SystemCallErrorNumber=2147483646\n","get":"{\"type\":\"i\",\"data\":2147483646}"}
+{"kind":"service","args":["SystemCallErrorNumber","i","2147483646"],"error":"","file":"SystemCallErrorNumber=2147483646\n","get":"{\"type\":\"i\",\"data\":2147483646}"}
+{"kind":"service","args":["SystemCallErrorNumber","i","2147483646"],"error":"","file":"SystemCallErrorNumber=2147483646\n","get":"{\"type\":\"i\",\"data\":2147483646}"}
+{"kind":"service","args":["SystemCallErrorNumber","i","2147483646"],"error":"","file":"SystemCallErrorNumber=2147483646\n","get":"{\"type\":\"i\",\"data\":2147483646}"}
+{"kind":"service","args":["SystemCallErrorNumber","i","2147483646"],"error":"","file":"SystemCallErrorNumber=2147483646\n","get":"{\"type\":\"i\",\"data\":2147483646}"}
+{"kind":"service","args":["SystemCallErrorNumber","i","2147483646"],"error":"","file":"SystemCallErrorNumber=2147483646\n","get":"{\"type\":\"i\",\"data\":2147483646}"}
+{"kind":"service","args":["SystemCallErrorNumber","i","2147483646"],"error":"","file":"SystemCallErrorNumber=2147483646\n","get":"{\"type\":\"i\",\"data\":2147483646}"}
+{"kind":"service","args":["SystemCallErrorNumber","i","2147483646"],"error":"","file":"SystemCallErrorNumber=2147483646\n","get":"{\"type\":\"i\",\"data\":2147483646}"}
+{"kind":"service","args":["SystemCallArchitectures","as","2","native","x86"],"error":"","file":"SystemCallArchitectures=native x86\n","get":"{\"type\":\"as\",\"data\":[\"native\",\"x86\"]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","1","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Failed to set unit properties: Invalid argument","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","0"],"error":"","file":"SystemCallArchitectures=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","0"],"error":"","file":"SystemCallArchitectures=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","0"],"error":"","file":"SystemCallArchitectures=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","0"],"error":"","file":"SystemCallArchitectures=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","0"],"error":"","file":"SystemCallArchitectures=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","0"],"error":"","file":"SystemCallArchitectures=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["CPUAffinity","ay","2","11","1"],"error":"","file":"CPUAffinity=0 1 3 8\n","get":"{\"type\":\"ay\",\"data\":[11,1,0,0,0,0,0,0]}"}
+{"kind":"service","args":["CPUAffinity","ay","0"],"error":"","file":"CPUAffinity=\n","get":"{\"type\":\"ay\",\"data\":[]}"}
+{"kind":"service","args":["NUMAMask","ay","1","3"],"error":"","file":"NUMAMask=0 1\n","get":"{\"type\":\"ay\",\"data\":[3,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["CPUAffinityFromNUMA","b","true"],"error":"","file":"CPUAffinity=numa\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["NUMAPolicy","i","2"],"error":"","file":"","get":"{\"type\":\"i\",\"data\":2}"}
+{"kind":"service","args":["NUMAPolicy","i","77"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid NUMAPolicy value: 77","file":"","get":"{\"type\":\"i\",\"data\":-1}"}
+{"kind":"service","args":["Nice","i","-5"],"error":"","file":"Nice=-5\n","get":"{\"type\":\"i\",\"data\":-5}"}
+{"kind":"service","args":["Nice","i","20"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid Nice value: 20","file":"","get":"{\"type\":\"i\",\"data\":0}"}
+{"kind":"service","args":["CPUSchedulingPolicy","i","2"],"error":"","file":"CPUSchedulingPolicy=rr\n","get":"{\"type\":\"i\",\"data\":2}"}
+{"kind":"service","args":["CPUSchedulingPolicy","i","9"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid CPU scheduling policy: 9","file":"","get":"{\"type\":\"i\",\"data\":0}"}
+{"kind":"service","args":["CPUSchedulingPriority","i","0"],"error":"","file":"CPUSchedulingPriority=0\n","get":"{\"type\":\"i\",\"data\":0}"}
+{"kind":"service","args":["CPUSchedulingPriority","i","100"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid CPU scheduling priority: 100","file":"","get":"{\"type\":\"i\",\"data\":0}"}
+{"kind":"service","args":["IOSchedulingClass","i","3"],"error":"","file":"IOSchedulingClass=idle\n","get":"{\"type\":\"i\",\"data\":3}"}
+{"kind":"service","args":["IOSchedulingClass","i","8"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid IO scheduling class: 8","file":"","get":"{\"type\":\"i\",\"data\":2}"}
+{"kind":"service","args":["IOSchedulingPriority","i","7"],"error":"","file":"IOSchedulingPriority=7\n","get":"{\"type\":\"i\",\"data\":7}"}
+{"kind":"service","args":["IOSchedulingPriority","i","8"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid IO scheduling priority: 8","file":"","get":"{\"type\":\"i\",\"data\":4}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp//x%/"],"error":"","file":"WorkingDirectory=/tmp/x%%\n","get":"{\"type\":\"s\",\"data\":\"/tmp/x%\"}"}
+{"kind":"service","args":["WorkingDirectory","s","-/foo"],"error":"","file":"WorkingDirectory=-/foo\n","get":"{\"type\":\"s\",\"data\":\"!/foo\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/root"],"error":"","file":"WorkingDirectory=/root\n","get":"{\"type\":\"s\",\"data\":\"/root\"}"}
+{"kind":"service","args":["WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["WorkingDirectory","s","-"],"error":"org.freedesktop.DBus.Error.InvalidArgs WorkingDirectory= expects an absolute path or '~'","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["WorkingDirectory","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs WorkingDirectory= expects an absolute path or '~'","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/a/../b"],"error":"org.freedesktop.DBus.Error.InvalidArgs WorkingDirectory= expects a normalized path or '~'","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["WorkingDirectory","s",""],"error":"","file":"WorkingDirectory=\n","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["StandardInputFileDescriptorName","s","foo"],"error":"","file":"StandardInput=fd:foo\n","get":"{\"type\":\"s\",\"data\":\"foo\"}"}
+{"kind":"service","args":["StandardOutputFileDescriptorName","s",""],"error":"","file":"StandardOutput=fd:stdout\n","get":"{\"type\":\"s\",\"data\":\"stdout\"}"}
+{"kind":"service","args":["StandardErrorFileDescriptorName","s","a:b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid file descriptor name","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["StandardInputFile","s","/etc/hostname"],"error":"","file":"StandardInput=file:/etc/hostname\n","get":""}
+{"kind":"service","args":["StandardOutputFile","s","/tmp/out%"],"error":"","file":"StandardOutput=file:/tmp/out%%\n","get":""}
+{"kind":"service","args":["StandardOutputFileToAppend","s","/tmp/out"],"error":"","file":"StandardOutput=append:/tmp/out\n","get":""}
+{"kind":"service","args":["StandardOutputFileToTruncate","s","/tmp/out"],"error":"","file":"StandardOutput=truncate:/tmp/out\n","get":""}
+{"kind":"service","args":["StandardErrorFile","s","/tmp/err"],"error":"","file":"StandardError=file:/tmp/err\n","get":""}
+{"kind":"service","args":["StandardErrorFileToAppend","s","/tmp/err"],"error":"","file":"StandardError=append:/tmp/err\n","get":""}
+{"kind":"service","args":["StandardErrorFileToTruncate","s","tmp/err"],"error":"org.freedesktop.DBus.Error.InvalidArgs Path tmp/err is not absolute","file":"","get":""}
+{"kind":"service","args":["StandardErrorFileToTruncate","s","/tmp/../err"],"error":"org.freedesktop.DBus.Error.InvalidArgs Path /tmp/../err is not normalized","file":"","get":""}
+{"kind":"service","args":["StandardInputData","ay","3","1","2","3"],"error":"","file":"StandardInputData=AQID\n","get":"{\"type\":\"ay\",\"data\":[1,2,3]}"}
+{"kind":"service","args":["StandardInputData","ay","0"],"error":"","file":"StandardInputData=\n","get":"{\"type\":\"ay\",\"data\":[]}"}
+{"kind":"service","args":["Environment","as","3","A=b","C=d e%f$x\"","D=\\"],"error":"","file":"Environment=\"A=b\" \"C=d e%%f$x\\\"\" \"D=\\\\\"\n","get":"{\"type\":\"as\",\"data\":[\"A=b\",\"C=d e%f$x\\\"\",\"D=\\\\\"]}"}
+{"kind":"service","args":["Environment","as","1","=x"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid environment block.","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["Environment","as","0"],"error":"","file":"Environment=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["UnsetEnvironment","as","2","A","B=c d%"],"error":"","file":"UnsetEnvironment=\"A\" \"B=c d%%\"\n","get":"{\"type\":\"as\",\"data\":[\"A\",\"B=c d%\"]}"}
+{"kind":"service","args":["UnsetEnvironment","as","1","="],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid UnsetEnvironment= list.","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["UnsetEnvironment","as","0"],"error":"","file":"UnsetEnvironment=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["OOMScoreAdjust","i","500"],"error":"","file":"OOMScoreAdjust=500\n","get":"{\"type\":\"i\",\"data\":500}"}
+{"kind":"service","args":["OOMScoreAdjust","i","1001"],"error":"org.freedesktop.DBus.Error.InvalidArgs OOM score adjust value out of range","file":"","get":"{\"type\":\"i\",\"data\":0}"}
+{"kind":"service","args":["CoredumpFilter","t","255"],"error":"","file":"CoredumpFilter=0xff\n","get":"{\"type\":\"t\",\"data\":255}"}
+{"kind":"service","args":["CoredumpFilter","t","255"],"error":"","file":"CoredumpFilter=0xff\n","get":"{\"type\":\"t\",\"data\":255}"}
+{"kind":"service","args":["CoredumpFilter","t","255"],"error":"","file":"CoredumpFilter=0xff\n","get":"{\"type\":\"t\",\"data\":255}"}
+{"kind":"service","args":["CoredumpFilter","t","255"],"error":"","file":"CoredumpFilter=0xff\n","get":"{\"type\":\"t\",\"data\":255}"}
+{"kind":"service","args":["PassEnvironment","as","2","FOO","BAR"],"error":"","file":"PassEnvironment=\"FOO\" \"BAR\"\n","get":"{\"type\":\"as\",\"data\":[\"FOO\",\"BAR\"]}"}
+{"kind":"service","args":["PassEnvironment","as","1","A=b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid PassEnvironment= block.","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["PassEnvironment","as","0"],"error":"","file":"PassEnvironment=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ReadWritePaths","as","3","/tmp//a","-/b%i","-+/c"],"error":"","file":"ReadWritePaths=\"/tmp/a\" \"-/b%%i\" \"-+/c\"\n","get":"{\"type\":\"as\",\"data\":[\"/tmp/a\",\"-/b%i\",\"-+/c\"]}"}
+{"kind":"service","args":["ReadWritePaths","as","1","+-/x"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid ReadWritePaths","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ReadWriteDirectories","as","1","/foo"],"error":"","file":"ReadWriteDirectories=\"/foo\"\n","get":"{\"type\":\"as\",\"data\":[\"/foo\"]}"}
+{"kind":"service","args":["ReadOnlyPaths","as","1","/a b"],"error":"","file":"ReadOnlyPaths=\"/a b\"\n","get":"{\"type\":\"as\",\"data\":[\"/a b\"]}"}
+{"kind":"service","args":["ReadOnlyDirectories","as","1","/foo"],"error":"","file":"ReadOnlyDirectories=\"/foo\"\n","get":"{\"type\":\"as\",\"data\":[\"/foo\"]}"}
+{"kind":"service","args":["InaccessiblePaths","as","1","-/foo"],"error":"","file":"InaccessiblePaths=\"-/foo\"\n","get":"{\"type\":\"as\",\"data\":[\"-/foo\"]}"}
+{"kind":"service","args":["InaccessibleDirectories","as","1","-/foo"],"error":"","file":"InaccessibleDirectories=\"-/foo\"\n","get":"{\"type\":\"as\",\"data\":[\"-/foo\"]}"}
+{"kind":"service","args":["ExecPaths","as","1","/"],"error":"","file":"ExecPaths=\"/\"\n","get":"{\"type\":\"as\",\"data\":[\"/\"]}"}
+{"kind":"service","args":["NoExecPaths","as","1","/tmp"],"error":"","file":"NoExecPaths=\"/tmp\"\n","get":"{\"type\":\"as\",\"data\":[\"/tmp\"]}"}
+{"kind":"service","args":["ExtensionDirectories","as","1","-/foo/bar/"],"error":"","file":"ExtensionDirectories=\"-/foo/bar\"\n","get":"{\"type\":\"as\",\"data\":[\"-/foo/bar\"]}"}
+{"kind":"service","args":["ExtensionDirectories","as","0"],"error":"","file":"ExtensionDirectories=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ExecSearchPath","as","2","/usr/bin","/bin%"],"error":"","file":"ExecSearchPath=/usr/bin:/bin%%\n","get":"{\"type\":\"as\",\"data\":[\"/usr/bin\",\"/bin%\"]}"}
+{"kind":"service","args":["ExecSearchPath","as","1","/a:b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid ExecSearchPath","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ExecSearchPath","as","0"],"error":"","file":"ExecSearchPath=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["RuntimeDirectory","as","2","foo","bar%"],"error":"","file":"RuntimeDirectory=\"foo\" \"bar%%\"\n","get":"{\"type\":\"as\",\"data\":[\"bar%\",\"foo\"]}"}
+{"kind":"service","args":["RuntimeDirectory","as","1","/foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs RuntimeDirectory= path is absolute: /foo","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["RuntimeDirectory","as","1","a/../b"],"error":"org.freedesktop.DBus.Error.InvalidArgs RuntimeDirectory= path is not normalized: a/../b","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["RuntimeDirectory","as","1","private/x"],"error":"org.freedesktop.DBus.Error.InvalidArgs RuntimeDirectory= path can't be 'private': private/x","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["StateDirectory","as","1","foo/bar"],"error":"","file":"StateDirectory=\"foo/bar\"\n","get":"{\"type\":\"as\",\"data\":[\"foo/bar\"]}"}
+{"kind":"service","args":["CacheDirectory","as","1","foo"],"error":"","file":"CacheDirectory=\"foo\"\n","get":"{\"type\":\"as\",\"data\":[\"foo\"]}"}
+{"kind":"service","args":["LogsDirectory","as","1","foo"],"error":"","file":"LogsDirectory=\"foo\"\n","get":"{\"type\":\"as\",\"data\":[\"foo\"]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","1","foo"],"error":"","file":"ConfigurationDirectory=\"foo\"\n","get":"{\"type\":\"as\",\"data\":[\"foo\"]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ConfigurationDirectory","as","0"],"error":"","file":"ConfigurationDirectory=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["LimitNOFILE","t","1024"],"error":"","file":"LimitNOFILE=1024\n","get":"{\"type\":\"t\",\"data\":1024}"}
+{"kind":"service","args":["LimitNOFILESoft","t","512"],"error":"","file":"LimitNOFILE=512\n","get":"{\"type\":\"t\",\"data\":512}"}
+{"kind":"service","args":["LimitCPU","t","18446744073709551615"],"error":"","file":"LimitCPU=infinity\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["LimitFOO","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOO, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LimitFOOSoft","t","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property LimitFOOSoft, or unknown property.","file":"","get":""}
+{"kind":"service","args":["RootImagePolicy","s","root=verity:swap=absent"],"error":"","file":"RootImagePolicy=root=verity:swap=absent\n","get":"{\"type\":\"s\",\"data\":\"root=verity:swap=absent\"}"}
+{"kind":"service","args":["MountImagePolicy","s","*"],"error":"","file":"MountImagePolicy=*\n","get":"{\"type\":\"s\",\"data\":\"*\"}"}
+{"kind":"service","args":["ExtensionImagePolicy","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Failed to parse image policy string: foo","file":"","get":"{\"type\":\"s\",\"data\":\"root=verity+signed+encrypted+encryptedwithintegrity+unprotected+absent:usr=verity+signed+encrypted+encryptedwithintegrity+unprotected+absent:home=encrypted+encryptedwithintegrity+unprotected+absent:srv=encrypted+encryptedwithintegrity+unprotected+absent:tmp=encrypted+encryptedwithintegrity+unprotected+absent:var=encrypted+encryptedwithintegrity+unprotected+absent\"}"}
+{"kind":"service","args":["CPUWeight","t","200"],"error":"","file":"CPUWeight=200\n","get":"{\"type\":\"t\",\"data\":200}"}
+{"kind":"service","args":["CPUWeight","t","0"],"error":"","file":"CPUWeight=idle\n","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["CPUWeight","t","18446744073709551615"],"error":"","file":"CPUWeight=\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["CPUWeight","t","10001"],"error":"org.freedesktop.DBus.Error.InvalidArgs Value specified in CPUWeight is out of range","file":"","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["StartupCPUWeight","t","1"],"error":"","file":"StartupCPUWeight=1\n","get":"{\"type\":\"t\",\"data\":1}"}
+{"kind":"service","args":["IOAccounting","b","true"],"error":"","file":"IOAccounting=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["IOWeight","t","100"],"error":"","file":"IOWeight=100\n","get":"{\"type\":\"t\",\"data\":100}"}
+{"kind":"service","args":["IOWeight","t","0"],"error":"org.freedesktop.DBus.Error.InvalidArgs Value specified in IOWeight is out of range","file":"","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["StartupIOWeight","t","18446744073709551615"],"error":"","file":"StartupIOWeight=\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["MemoryAccounting","b","false"],"error":"","file":"MemoryAccounting=no\n","get":"{\"type\":\"b\",\"data\":false}"}
+{"kind":"service","args":["MemoryMin","t","0"],"error":"","file":"MemoryMin=0\n","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["MemoryLow","t","1048576"],"error":"","file":"MemoryLow=1048576\n","get":"{\"type\":\"t\",\"data\":1048576}"}
+{"kind":"service","args":["StartupMemoryLow","t","1048576"],"error":"","file":"StartupMemoryLow=1048576\n","get":"{\"type\":\"t\",\"data\":1048576}"}
+{"kind":"service","args":["MemoryHigh","t","18446744073709551615"],"error":"","file":"MemoryHigh=infinity\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["MemoryHigh","t","0"],"error":"org.freedesktop.DBus.Error.InvalidArgs Value specified in MemoryHigh is out of range","file":"","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["StartupMemoryHigh","t","104857600"],"error":"","file":"StartupMemoryHigh=104857600\n","get":"{\"type\":\"t\",\"data\":104857600}"}
+{"kind":"service","args":["MemoryMax","t","1073741824"],"error":"","file":"MemoryMax=1073741824\n","get":"{\"type\":\"t\",\"data\":1073741824}"}
+{"kind":"service","args":["StartupMemoryMax","t","1073741824"],"error":"","file":"StartupMemoryMax=1073741824\n","get":"{\"type\":\"t\",\"data\":1073741824}"}
+{"kind":"service","args":["MemorySwapMax","t","0"],"error":"","file":"MemorySwapMax=0\n","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["StartupMemorySwapMax","t","0"],"error":"","file":"StartupMemorySwapMax=0\n","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["MemoryZSwapMax","t","5"],"error":"","file":"MemoryZSwapMax=5\n","get":"{\"type\":\"t\",\"data\":5}"}
+{"kind":"service","args":["StartupMemoryZSwapMax","t","5"],"error":"","file":"StartupMemoryZSwapMax=5\n","get":"{\"type\":\"t\",\"data\":5}"}
+{"kind":"service","args":["MemoryMinScale","u","0"],"error":"","file":"MemoryMin=0.00%\n","get":""}
+{"kind":"service","args":["MemoryMaxScale","u","2147483648"],"error":"","file":"MemoryMax=50.00%\n","get":""}
+{"kind":"service","args":["MemoryHighScale","u","0"],"error":"org.freedesktop.DBus.Error.InvalidArgs Value specified in MemoryHighScale is out of range","file":"","get":""}
+{"kind":"service","args":["MemoryLowScale","u","429496729"],"error":"","file":"MemoryLow=10.00%\n","get":""}
+{"kind":"service","args":["MemorySwapMaxScale","u","42949672"],"error":"","file":"MemorySwapMax=1.00%\n","get":""}
+{"kind":"service","args":["MemoryZSwapMaxScale","u","1"],"error":"","file":"MemoryZSwapMax=0.00%\n","get":""}
+{"kind":"service","args":["MemoryZSwapWriteback","b","false"],"error":"","file":"MemoryZSwapWriteback=no\n","get":"{\"type\":\"b\",\"data\":false}"}
+{"kind":"service","args":["TasksAccounting","b","true"],"error":"","file":"TasksAccounting=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["TasksMax","t","50"],"error":"","file":"TasksMax=50\n","get":"{\"type\":\"t\",\"data\":50}"}
+{"kind":"service","args":["TasksMax","t","0"],"error":"org.freedesktop.DBus.Error.InvalidArgs Value specified in TasksMax is out of range","file":"","get":"{\"type\":\"t\",\"data\":2339}"}
+{"kind":"service","args":["TasksMax","t","18446744073709551615"],"error":"","file":"TasksMax=infinity\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["TasksMaxScale","u","2147483648"],"error":"","file":"TasksMax=50.00%\n","get":""}
+{"kind":"service","args":["TasksMaxScale","u","0"],"error":"org.freedesktop.DBus.Error.InvalidArgs Value specified in TasksMaxScale is out of range","file":"","get":""}
+{"kind":"service","args":["TasksMaxScale","u","4294967295"],"error":"org.freedesktop.DBus.Error.InvalidArgs Value specified in TasksMaxScale is out of range","file":"","get":""}
+{"kind":"service","args":["CPUQuotaPerSecUSec","t","205000"],"error":"","file":"CPUQuota=20.50%\n","get":"{\"type\":\"t\",\"data\":205000}"}
+{"kind":"service","args":["CPUQuotaPerSecUSec","t","0"],"error":"org.freedesktop.DBus.Error.InvalidArgs CPUQuotaPerSecUSec= value out of range","file":"","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["CPUQuotaPerSecUSec","t","18446744073709551615"],"error":"","file":"CPUQuota=\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["CPUQuotaPeriodUSec","t","100000"],"error":"","file":"CPUQuotaPeriodSec=100ms\n","get":"{\"type\":\"t\",\"data\":100000}"}
+{"kind":"service","args":["CPUQuotaPeriodUSec","t","18446744073709551615"],"error":"","file":"CPUQuotaPeriodSec=\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["AllowedCPUs","ay","1","3"],"error":"","file":"AllowedCPUs=\nAllowedCPUs=0-1\n","get":"{\"type\":\"ay\",\"data\":[3,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["AllowedCPUs","ay","0"],"error":"","file":"AllowedCPUs=\nAllowedCPUs=\n","get":"{\"type\":\"ay\",\"data\":[]}"}
+{"kind":"service","args":["StartupAllowedCPUs","ay","1","1"],"error":"","file":"StartupAllowedCPUs=\nStartupAllowedCPUs=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["AllowedMemoryNodes","ay","1","1"],"error":"","file":"AllowedMemoryNodes=\nAllowedMemoryNodes=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["StartupAllowedMemoryNodes","ay","1","1"],"error":"","file":"StartupAllowedMemoryNodes=\nStartupAllowedMemoryNodes=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["StartupAllowedMemoryNodes","ay","1","1"],"error":"","file":"StartupAllowedMemoryNodes=\nStartupAllowedMemoryNodes=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["StartupAllowedMemoryNodes","ay","1","1"],"error":"","file":"StartupAllowedMemoryNodes=\nStartupAllowedMemoryNodes=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["StartupAllowedMemoryNodes","ay","1","1"],"error":"","file":"StartupAllowedMemoryNodes=\nStartupAllowedMemoryNodes=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["StartupAllowedMemoryNodes","ay","1","1"],"error":"","file":"StartupAllowedMemoryNodes=\nStartupAllowedMemoryNodes=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["StartupAllowedMemoryNodes","ay","1","1"],"error":"","file":"StartupAllowedMemoryNodes=\nStartupAllowedMemoryNodes=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["StartupAllowedMemoryNodes","ay","1","1"],"error":"","file":"StartupAllowedMemoryNodes=\nStartupAllowedMemoryNodes=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["StartupAllowedMemoryNodes","ay","1","1"],"error":"","file":"StartupAllowedMemoryNodes=\nStartupAllowedMemoryNodes=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["StartupAllowedMemoryNodes","ay","1","1"],"error":"","file":"StartupAllowedMemoryNodes=\nStartupAllowedMemoryNodes=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["StartupAllowedMemoryNodes","ay","1","1"],"error":"","file":"StartupAllowedMemoryNodes=\nStartupAllowedMemoryNodes=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["StartupAllowedMemoryNodes","ay","1","1"],"error":"","file":"StartupAllowedMemoryNodes=\nStartupAllowedMemoryNodes=0\n","get":"{\"type\":\"ay\",\"data\":[1,0,0,0,0,0,0,0]}"}
+{"kind":"service","args":["DevicePolicy","s","strict"],"error":"","file":"DevicePolicy=strict\n","get":"{\"type\":\"s\",\"data\":\"strict\"}"}
+{"kind":"service","args":["DevicePolicy","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Failed to set unit properties: Invalid argument","file":"","get":"{\"type\":\"s\",\"data\":\"auto\"}"}
+{"kind":"service","args":["CPUSetPartition","s","isolated"],"error":"","file":"CPUSetPartition=isolated\n","get":"{\"type\":\"s\",\"data\":\"isolated\"}"}
+{"kind":"service","args":["CPUSetPartition","s",""],"error":"","file":"CPUSetPartition=\n","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["CPUSetPartition","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid CPUSetPartition value: foo","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["CPUSetPartition","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid CPUSetPartition value: foo","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["CPUSetPartition","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid CPUSetPartition value: foo","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["CPUSetPartition","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid CPUSetPartition value: foo","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["CPUSetPartition","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid CPUSetPartition value: foo","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["IPAccounting","b","true"],"error":"","file":"IPAccounting=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["IPAccounting","b","true"],"error":"","file":"IPAccounting=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["IPAccounting","b","true"],"error":"","file":"IPAccounting=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["IPAccounting","b","true"],"error":"","file":"IPAccounting=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["IPAccounting","b","true"],"error":"","file":"IPAccounting=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["IPAccounting","b","true"],"error":"","file":"IPAccounting=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["ManagedOOMSwap","s","kill"],"error":"","file":"ManagedOOMSwap=kill\n","get":"{\"type\":\"s\",\"data\":\"kill\"}"}
+{"kind":"service","args":["ManagedOOMSwap","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Failed to set unit properties: Invalid argument","file":"","get":"{\"type\":\"s\",\"data\":\"auto\"}"}
+{"kind":"service","args":["ManagedOOMMemoryPressure","s","auto"],"error":"","file":"ManagedOOMMemoryPressure=auto\n","get":"{\"type\":\"s\",\"data\":\"auto\"}"}
+{"kind":"service","args":["ManagedOOMMemoryPressureLimit","u","2147483648"],"error":"","file":"ManagedOOMMemoryPressureLimit=50.00%\n","get":"{\"type\":\"u\",\"data\":2147483648}"}
+{"kind":"service","args":["ManagedOOMMemoryPressureDurationUSec","t","30000000"],"error":"","file":"ManagedOOMMemoryPressureDurationSec=30s\n","get":"{\"type\":\"t\",\"data\":30000000}"}
+{"kind":"service","args":["ManagedOOMMemoryPressureDurationUSec","t","100"],"error":"org.freedesktop.DBus.Error.InvalidArgs ManagedOOMMemoryPressureDurationUSec= must be at least 1s, got 100us","file":"","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["ManagedOOMMemoryPressureDurationUSec","t","18446744073709551615"],"error":"","file":"ManagedOOMMemoryPressureDurationSec=\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["ManagedOOMPreference","s","omit"],"error":"","file":"ManagedOOMPreference=omit\n","get":"{\"type\":\"s\",\"data\":\"omit\"}"}
+{"kind":"service","args":["ManagedOOMPreference","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Failed to set unit properties: Invalid argument","file":"","get":"{\"type\":\"s\",\"data\":\"none\"}"}
+{"kind":"service","args":["OOMRules","as","3","b","a","b"],"error":"","file":"OOMRules=\nOOMRules=b a\n","get":"{\"type\":\"as\",\"data\":[\"b\",\"a\"]}"}
+{"kind":"service","args":["OOMRules","as","1","a/b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid rule name: a/b","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["OOMRules","as","0"],"error":"","file":"OOMRules=\nOOMRules=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["OOMRules","as","0"],"error":"","file":"OOMRules=\nOOMRules=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["OOMRules","as","0"],"error":"","file":"OOMRules=\nOOMRules=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["OOMRules","as","0"],"error":"","file":"OOMRules=\nOOMRules=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["OOMRules","as","0"],"error":"","file":"OOMRules=\nOOMRules=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["OOMRules","as","0"],"error":"","file":"OOMRules=\nOOMRules=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["OOMRules","as","0"],"error":"","file":"OOMRules=\nOOMRules=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["OOMRules","as","0"],"error":"","file":"OOMRules=\nOOMRules=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["OOMRules","as","0"],"error":"","file":"OOMRules=\nOOMRules=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["OOMRules","as","0"],"error":"","file":"OOMRules=\nOOMRules=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["BindNetworkInterface","s","lo"],"error":"","file":"BindNetworkInterface=lo\n","get":"{\"type\":\"s\",\"data\":\"lo\"}"}
+{"kind":"service","args":["BindNetworkInterface","s",""],"error":"","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BindNetworkInterface","s","a/b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid interface name: a/b","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BindNetworkInterface","s","a/b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid interface name: a/b","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BindNetworkInterface","s","a/b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid interface name: a/b","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BindNetworkInterface","s","a/b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid interface name: a/b","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BindNetworkInterface","s","a/b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid interface name: a/b","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BindNetworkInterface","s","a/b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid interface name: a/b","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["BindNetworkInterface","s","a/b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid interface name: a/b","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["MemoryLimit","t","5"],"error":"","file":"","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["MemoryLimit","t","5"],"error":"","file":"","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["CPUAccounting","b","false"],"error":"","file":"","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["DefaultStartupMemoryLow","t","5"],"error":"","file":"","get":"{\"type\":\"t\",\"data\":0}"}
+{"kind":"service","args":["Delegate","b","true"],"error":"","file":"Delegate=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"service","args":["DelegateSubgroup","s","foo"],"error":"","file":"DelegateSubgroup=foo\n","get":"{\"type\":\"s\",\"data\":\"foo\"}"}
+{"kind":"service","args":["DelegateSubgroup","s","cgroup.procs"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid control group name: cgroup.procs","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["DelegateSubgroup","s",""],"error":"","file":"DelegateSubgroup=\n","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["DelegateControllers","as","2","cpu","pids"],"error":"","file":"Delegate=cpu pids\n","get":"{\"type\":\"as\",\"data\":[\"cpu\",\"pids\"]}"}
+{"kind":"service","args":["DelegateControllers","as","0"],"error":"","file":"Delegate=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["DelegateControllers","as","1","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Unknown cgroup controller 'foo'","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["DisableControllers","as","2","cpu","memory"],"error":"","file":"DisableControllers=cpu memory\n","get":"{\"type\":\"as\",\"data\":[\"cpu\",\"memory\"]}"}
+{"kind":"service","args":["DisableControllers","as","0"],"error":"","file":"DisableControllers=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["IPIngressFilterPath","as","2","/sys/fs/bpf/a","/sys/fs/bpf/a"],"error":"","file":"IPIngressFilterPath=\nIPIngressFilterPath=/sys/fs/bpf/a\n","get":"{\"type\":\"as\",\"data\":[\"/sys/fs/bpf/a\"]}"}
+{"kind":"service","args":["IPIngressFilterPath","as","1","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs IPIngressFilterPath= expects a normalized absolute path.","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["IPEgressFilterPath","as","0"],"error":"","file":"IPEgressFilterPath=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["IPEgressFilterPath","as","0"],"error":"","file":"IPEgressFilterPath=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["IPEgressFilterPath","as","0"],"error":"","file":"IPEgressFilterPath=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["IPEgressFilterPath","as","0"],"error":"","file":"IPEgressFilterPath=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["IPEgressFilterPath","as","0"],"error":"","file":"IPEgressFilterPath=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["MemoryPressureWatch","s","skip"],"error":"","file":"MemoryPressureWatch=skip\n","get":"{\"type\":\"s\",\"data\":\"skip\"}"}
+{"kind":"service","args":["MemoryPressureWatch","s","1"],"error":"","file":"MemoryPressureWatch=yes\n","get":"{\"type\":\"s\",\"data\":\"yes\"}"}
+{"kind":"service","args":["MemoryPressureWatch","s",""],"error":"","file":"MemoryPressureWatch=\n","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"service","args":["MemoryPressureWatch","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Failed to set unit properties: Invalid argument","file":"","get":"{\"type\":\"s\",\"data\":\"auto\"}"}
+{"kind":"service","args":["CPUPressureWatch","s","no"],"error":"","file":"CPUPressureWatch=no\n","get":"{\"type\":\"s\",\"data\":\"no\"}"}
+{"kind":"service","args":["IOPressureWatch","s","auto"],"error":"","file":"IOPressureWatch=auto\n","get":"{\"type\":\"s\",\"data\":\"auto\"}"}
+{"kind":"service","args":["MemoryPressureThresholdUSec","t","300000"],"error":"","file":"MemoryPressureThresholdUSec=300000\n","get":"{\"type\":\"t\",\"data\":300000}"}
+{"kind":"service","args":["CPUPressureThresholdUSec","t","18446744073709551615"],"error":"","file":"CPUPressureThresholdUSec=\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"service","args":["IOPressureThresholdUSec","t","5"],"error":"","file":"IOPressureThresholdUSec=5\n","get":"{\"type\":\"t\",\"data\":5}"}
+{"kind":"service","args":["CoredumpReceive","b","true"],"error":"","file":"CoredumpReceive=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["Accept","b","false"],"error":"","file":"Accept=no\n","get":"{\"type\":\"b\",\"data\":false}"}
+{"kind":"socket","args":["FlushPending","b","true"],"error":"","file":"FlushPending=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["Writable","b","true"],"error":"","file":"Writable=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["KeepAlive","b","true"],"error":"","file":"KeepAlive=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["NoDelay","b","true"],"error":"","file":"NoDelay=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["FreeBind","b","true"],"error":"","file":"FreeBind=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["Transparent","b","true"],"error":"","file":"Transparent=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["Broadcast","b","true"],"error":"","file":"Broadcast=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["PassCredentials","b","true"],"error":"","file":"PassCredentials=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["PassPIDFD","b","true"],"error":"","file":"PassPIDFD=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["PassSecurity","b","true"],"error":"","file":"PassSecurity=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["PassPacketInfo","b","true"],"error":"","file":"PassPacketInfo=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["AcceptFileDescriptors","b","false"],"error":"","file":"AcceptFileDescriptors=no\n","get":"{\"type\":\"b\",\"data\":false}"}
+{"kind":"socket","args":["Timestamping","s","us"],"error":"","file":"Timestamping=us\n","get":"{\"type\":\"s\",\"data\":\"us\"}"}
+{"kind":"socket","args":["Timestamping","s","nsec"],"error":"","file":"Timestamping=nsec\n","get":"{\"type\":\"s\",\"data\":\"ns\"}"}
+{"kind":"socket","args":["Timestamping","s","true"],"error":"","file":"Timestamping=true\n","get":"{\"type\":\"s\",\"data\":\"ns\"}"}
+{"kind":"socket","args":["Timestamping","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid Timestamping setting: foo","file":"","get":"{\"type\":\"s\",\"data\":\"off\"}"}
+{"kind":"socket","args":["ReusePort","b","true"],"error":"","file":"ReusePort=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["RemoveOnStop","b","true"],"error":"","file":"RemoveOnStop=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["SELinuxContextFromNet","b","true"],"error":"","file":"SELinuxContextFromNet=yes\n","get":""}
+{"kind":"socket","args":["Priority","i","5"],"error":"","file":"Priority=5\n","get":"{\"type\":\"i\",\"data\":5}"}
+{"kind":"socket","args":["IPTTL","i","5"],"error":"","file":"IPTTL=5\n","get":"{\"type\":\"i\",\"data\":5}"}
+{"kind":"socket","args":["Mark","i","-7"],"error":"","file":"Mark=-7\n","get":"{\"type\":\"i\",\"data\":-7}"}
+{"kind":"socket","args":["Backlog","u","5"],"error":"","file":"Backlog=5\n","get":"{\"type\":\"u\",\"data\":5}"}
+{"kind":"socket","args":["MaxConnections","u","5"],"error":"","file":"MaxConnections=5\n","get":"{\"type\":\"u\",\"data\":5}"}
+{"kind":"socket","args":["MaxConnectionsPerSource","u","5"],"error":"","file":"MaxConnectionsPerSource=5\n","get":"{\"type\":\"u\",\"data\":5}"}
+{"kind":"socket","args":["KeepAliveProbes","u","5"],"error":"","file":"KeepAliveProbes=5\n","get":"{\"type\":\"u\",\"data\":5}"}
+{"kind":"socket","args":["TriggerLimitBurst","u","5"],"error":"","file":"TriggerLimitBurst=5\n","get":"{\"type\":\"u\",\"data\":5}"}
+{"kind":"socket","args":["PollLimitBurst","u","5"],"error":"","file":"PollLimitBurst=5\n","get":"{\"type\":\"u\",\"data\":5}"}
+{"kind":"socket","args":["SocketMode","u","384"],"error":"","file":"SocketMode=0600\n","get":"{\"type\":\"u\",\"data\":384}"}
+{"kind":"socket","args":["DirectoryMode","u","493"],"error":"","file":"DirectoryMode=0755\n","get":"{\"type\":\"u\",\"data\":493}"}
+{"kind":"socket","args":["MessageQueueMaxMessages","x","5"],"error":"","file":"MessageQueueMaxMessages=5\n","get":"{\"type\":\"x\",\"data\":5}"}
+{"kind":"socket","args":["MessageQueueMessageSize","x","-5"],"error":"","file":"MessageQueueMessageSize=-5\n","get":"{\"type\":\"x\",\"data\":-5}"}
+{"kind":"socket","args":["TimeoutUSec","t","0"],"error":"","file":"TimeoutSec=0\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"socket","args":["TimeoutUSec","t","5000000"],"error":"","file":"TimeoutSec=5s\n","get":"{\"type\":\"t\",\"data\":5000000}"}
+{"kind":"socket","args":["KeepAliveTimeUSec","t","5000000"],"error":"","file":"KeepAliveTimeSec=5s\n","get":"{\"type\":\"t\",\"data\":5000000}"}
+{"kind":"socket","args":["KeepAliveIntervalUSec","t","5000000"],"error":"","file":"KeepAliveIntervalSec=5s\n","get":"{\"type\":\"t\",\"data\":5000000}"}
+{"kind":"socket","args":["DeferAcceptUSec","t","5000000"],"error":"","file":"DeferAcceptSec=5s\n","get":"{\"type\":\"t\",\"data\":5000000}"}
+{"kind":"socket","args":["TriggerLimitIntervalUSec","t","5000000"],"error":"","file":"TriggerLimitIntervalSec=5s\n","get":"{\"type\":\"t\",\"data\":5000000}"}
+{"kind":"socket","args":["PollLimitIntervalUSec","t","5000000"],"error":"","file":"PollLimitIntervalSec=5s\n","get":"{\"type\":\"t\",\"data\":5000000}"}
+{"kind":"socket","args":["DeferTrigger","s","patient"],"error":"","file":"DeferTrigger=patient\n","get":"{\"type\":\"s\",\"data\":\"patient\"}"}
+{"kind":"socket","args":["DeferTrigger","s","yes"],"error":"","file":"DeferTrigger=yes\n","get":"{\"type\":\"s\",\"data\":\"yes\"}"}
+{"kind":"socket","args":["DeferTrigger","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid DeferTrigger setting: foo","file":"","get":"{\"type\":\"s\",\"data\":\"no\"}"}
+{"kind":"socket","args":["DeferTriggerMaxUSec","t","0"],"error":"","file":"DeferTriggerMaxSec=0\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"socket","args":["SmackLabel","s","foo"],"error":"","file":"SmackLabel=foo\n","get":"{\"type\":\"s\",\"data\":\"foo\"}"}
+{"kind":"socket","args":["SmackLabelIPin","s","foo"],"error":"","file":"SmackLabelIPin=foo\n","get":""}
+{"kind":"socket","args":["SmackLabelIPIn","s","foo"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property SmackLabelIPIn, or unknown property.","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"socket","args":["SmackLabelIPOut","s","foo"],"error":"","file":"SmackLabelIPOut=foo\n","get":"{\"type\":\"s\",\"data\":\"foo\"}"}
+{"kind":"socket","args":["TCPCongestion","s","cubic"],"error":"","file":"TCPCongestion=cubic\n","get":"{\"type\":\"s\",\"data\":\"cubic\"}"}
+{"kind":"socket","args":["FileDescriptorName","s","foo"],"error":"","file":"FileDescriptorName=foo\n","get":"{\"type\":\"s\",\"data\":\"foo\"}"}
+{"kind":"socket","args":["FileDescriptorName","s","a:b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid FileDescriptorName setting: a:b","file":"","get":"{\"type\":\"s\",\"data\":\"pN.socket\"}"}
+{"kind":"socket","args":["SocketUser","s","nobody"],"error":"","file":"SocketUser=nobody\n","get":"{\"type\":\"s\",\"data\":\"nobody\"}"}
+{"kind":"socket","args":["SocketGroup","s","nogroup"],"error":"","file":"SocketGroup=nogroup\n","get":"{\"type\":\"s\",\"data\":\"nogroup\"}"}
+{"kind":"socket","args":["BindIPv6Only","s","both"],"error":"","file":"BindIPv6Only=both\n","get":"{\"type\":\"s\",\"data\":\"both\"}"}
+{"kind":"socket","args":["BindIPv6Only","s","yes"],"error":"","file":"BindIPv6Only=yes\n","get":"{\"type\":\"s\",\"data\":\"ipv6-only\"}"}
+{"kind":"socket","args":["BindIPv6Only","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BindIPv6Only setting: foo","file":"","get":"{\"type\":\"s\",\"data\":\"default\"}"}
+{"kind":"socket","args":["ReceiveBuffer","t","5000"],"error":"","file":"ReceiveBuffer=5000\n","get":"{\"type\":\"t\",\"data\":5000}"}
+{"kind":"socket","args":["SendBuffer","t","5000"],"error":"","file":"SendBuffer=5000\n","get":"{\"type\":\"t\",\"data\":5000}"}
+{"kind":"socket","args":["PipeSize","t","65536"],"error":"","file":"PipeSize=65536\n","get":"{\"type\":\"t\",\"data\":65536}"}
+{"kind":"socket","args":["BindToDevice","s","lo"],"error":"","file":"BindToDevice=lo\n","get":"{\"type\":\"s\",\"data\":\"lo\"}"}
+{"kind":"socket","args":["BindToDevice","s","a/b"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid BindToDevice setting: a/b","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"socket","args":["IPTOS","i","8"],"error":"","file":"IPTOS=throughput\n","get":"{\"type\":\"i\",\"data\":8}"}
+{"kind":"socket","args":["IPTOS","i","300"],"error":"System.Error.ERANGE Failed to set unit properties: Numerical result out of range","file":"","get":"{\"type\":\"i\",\"data\":-1}"}
+{"kind":"socket","args":["IPTOS","i","77"],"error":"","file":"IPTOS=77\n","get":"{\"type\":\"i\",\"data\":77}"}
+{"kind":"socket","args":["SocketProtocol","i","132"],"error":"","file":"SocketProtocol=sctp\n","get":"{\"type\":\"i\",\"data\":132}"}
+{"kind":"socket","args":["SocketProtocol","i","0"],"error":"","file":"SocketProtocol=\n","get":"{\"type\":\"i\",\"data\":0}"}
+{"kind":"socket","args":["SocketProtocol","i","6"],"error":"org.freedesktop.DBus.Error.InvalidArgs Invalid SocketProtocol setting: 6","file":"","get":"{\"type\":\"i\",\"data\":0}"}
+{"kind":"socket","args":["PassFileDescriptorsToExec","b","true"],"error":"","file":"PassFileDescriptorsToExec=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["PassFileDescriptorsToExec","b","true"],"error":"","file":"PassFileDescriptorsToExec=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["PassFileDescriptorsToExec","b","true"],"error":"","file":"PassFileDescriptorsToExec=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["PassFileDescriptorsToExec","b","true"],"error":"","file":"PassFileDescriptorsToExec=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["PassFileDescriptorsToExec","b","true"],"error":"","file":"PassFileDescriptorsToExec=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["PassFileDescriptorsToExec","b","true"],"error":"","file":"PassFileDescriptorsToExec=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["PassFileDescriptorsToExec","b","true"],"error":"","file":"PassFileDescriptorsToExec=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"socket","args":["Symlinks","as","2","/tmp/a","/tmp/b"],"error":"","file":"Symlinks=/tmp/a /tmp/b\n","get":"{\"type\":\"as\",\"data\":[\"/tmp/a\",\"/tmp/b\"]}"}
+{"kind":"socket","args":["Symlinks","as","1","a"],"error":"org.freedesktop.DBus.Error.InvalidArgs Symlink path is not absolute: a","file":"","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"socket","args":["Symlinks","as","0"],"error":"","file":"Symlinks=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"socket","args":["Symlinks","as","0"],"error":"","file":"Symlinks=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"socket","args":["Symlinks","as","0"],"error":"","file":"Symlinks=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"socket","args":["Symlinks","as","0"],"error":"","file":"Symlinks=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"socket","args":["Symlinks","as","0"],"error":"","file":"Symlinks=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"socket","args":["Symlinks","as","0"],"error":"","file":"Symlinks=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"socket","args":["Symlinks","as","0"],"error":"","file":"Symlinks=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"socket","args":["Symlinks","as","0"],"error":"","file":"Symlinks=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"socket","args":["Symlinks","as","0"],"error":"","file":"Symlinks=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"socket","args":["Symlinks","as","0"],"error":"","file":"Symlinks=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"socket","args":["Symlinks","as","0"],"error":"","file":"Symlinks=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"timer","args":["AccuracyUSec","t","1000000"],"error":"","file":"AccuracySec=1s\n","get":"{\"type\":\"t\",\"data\":1000000}"}
+{"kind":"timer","args":["AccuracySec","t","1000000"],"error":"","file":"AccuracySec=1s\n","get":""}
+{"kind":"timer","args":["RandomizedDelayUSec","t","1000000"],"error":"","file":"RandomizedDelaySec=1s\n","get":"{\"type\":\"t\",\"data\":1000000}"}
+{"kind":"timer","args":["RandomizedOffsetUSec","t","1000000"],"error":"","file":"RandomizedOffsetSec=1s\n","get":"{\"type\":\"t\",\"data\":1000000}"}
+{"kind":"timer","args":["FixedRandomDelay","b","true"],"error":"","file":"FixedRandomDelay=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"timer","args":["WakeSystem","b","true"],"error":"","file":"WakeSystem=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"timer","args":["Persistent","b","true"],"error":"","file":"Persistent=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"timer","args":["RemainAfterElapse","b","false"],"error":"","file":"RemainAfterElapse=no\n","get":"{\"type\":\"b\",\"data\":false}"}
+{"kind":"timer","args":["OnTimezoneChange","b","true"],"error":"","file":"OnTimezoneChange=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"timer","args":["OnClockChange","b","true"],"error":"","file":"OnClockChange=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"timer","args":["DeferReactivation","b","true"],"error":"","file":"DeferReactivation=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"timer","args":["DeferReactivation","b","true"],"error":"","file":"DeferReactivation=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"timer","args":["DeferReactivation","b","true"],"error":"","file":"DeferReactivation=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"timer","args":["DeferReactivation","b","true"],"error":"","file":"DeferReactivation=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"timer","args":["DeferReactivation","b","true"],"error":"","file":"DeferReactivation=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"timer","args":["DeferReactivation","b","true"],"error":"","file":"DeferReactivation=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"timer","args":["DeferReactivation","b","true"],"error":"","file":"DeferReactivation=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"timer","args":["OnBootSec","t","86400000000"],"error":"","file":"OnBootSec=1d\n","get":""}
+{"kind":"timer","args":["OnCalendar","s","daily"],"error":"","file":"OnCalendar=daily\n","get":""}
+{"kind":"path","args":["MakeDirectory","b","true"],"error":"","file":"MakeDirectory=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"path","args":["DirectoryMode","u","448"],"error":"","file":"DirectoryMode=0700\n","get":"{\"type\":\"u\",\"data\":448}"}
+{"kind":"path","args":["DirectoryMode","u","448"],"error":"","file":"DirectoryMode=0700\n","get":"{\"type\":\"u\",\"data\":448}"}
+{"kind":"path","args":["DirectoryMode","u","448"],"error":"","file":"DirectoryMode=0700\n","get":"{\"type\":\"u\",\"data\":448}"}
+{"kind":"path","args":["DirectoryMode","u","448"],"error":"","file":"DirectoryMode=0700\n","get":"{\"type\":\"u\",\"data\":448}"}
+{"kind":"path","args":["DirectoryMode","u","448"],"error":"","file":"DirectoryMode=0700\n","get":"{\"type\":\"u\",\"data\":448}"}
+{"kind":"path","args":["DirectoryMode","u","448"],"error":"","file":"DirectoryMode=0700\n","get":"{\"type\":\"u\",\"data\":448}"}
+{"kind":"path","args":["TriggerLimitBurst","u","5"],"error":"","file":"TriggerLimitBurst=5\n","get":"{\"type\":\"u\",\"data\":5}"}
+{"kind":"path","args":["TriggerLimitIntervalUSec","t","5000000"],"error":"","file":"TriggerLimitIntervalSec=5s\n","get":"{\"type\":\"t\",\"data\":5000000}"}
+{"kind":"mount","args":["What","s","LABEL=foo%"],"error":"","file":"What=/dev/disk/by-label/foo\\x25\n","get":"{\"type\":\"s\",\"data\":\"/dev/disk/by-label/foo\\\\x25\"}"}
+{"kind":"mount","args":["What","s","tmpfs"],"error":"","file":"What=tmpfs\n","get":"{\"type\":\"s\",\"data\":\"tmpfs\"}"}
+{"kind":"mount","args":["Options","s","ro,size=5%"],"error":"","file":"Options=ro,size=5%%\n","get":"{\"type\":\"s\",\"data\":\"ro,size=5%\"}"}
+{"kind":"mount","args":["Type","s","tmpfs"],"error":"","file":"Type=tmpfs\n","get":"{\"type\":\"s\",\"data\":\"tmpfs\"}"}
+{"kind":"mount","args":["TimeoutUSec","t","0"],"error":"","file":"TimeoutSec=0\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"mount","args":["DirectoryMode","u","448"],"error":"","file":"DirectoryMode=0700\n","get":"{\"type\":\"u\",\"data\":448}"}
+{"kind":"mount","args":["SloppyOptions","b","true"],"error":"","file":"SloppyOptions=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"mount","args":["LazyUnmount","b","true"],"error":"","file":"LazyUnmount=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"mount","args":["ForceUnmount","b","true"],"error":"","file":"ForceUnmount=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"mount","args":["ReadWriteOnly","b","true"],"error":"","file":"ReadWriteOnly=yes\n","get":"{\"type\":\"b\",\"data\":true}"}
+{"kind":"automount","args":["ExtraOptions","s","foo%"],"error":"","file":"ExtraOptions=foo%%\n","get":"{\"type\":\"s\",\"data\":\"foo%\"}"}
+{"kind":"automount","args":["TimeoutIdleUSec","t","0"],"error":"","file":"TimeoutIdleSec=0\n","get":"{\"type\":\"t\",\"data\":18446744073709551615}"}
+{"kind":"automount","args":["TimeoutIdleUSec","t","5000000"],"error":"","file":"TimeoutIdleSec=5s\n","get":"{\"type\":\"t\",\"data\":5000000}"}
+{"kind":"automount","args":["DirectoryMode","u","448"],"error":"","file":"DirectoryMode=0700\n","get":"{\"type\":\"u\",\"data\":448}"}
+{"kind":"slice","args":["ConcurrencyHardMax","u","5"],"error":"","file":"[Slice]\nConcurrencyHardMax=5\n","get":"{\"type\":\"u\",\"data\":5}"}
+{"kind":"slice","args":["ConcurrencySoftMax","u","5"],"error":"","file":"[Slice]\nConcurrencySoftMax=5\n","get":"{\"type\":\"u\",\"data\":5}"}
+{"kind":"slice","args":["ActivatingConcurrencyMax","u","5"],"error":"","file":"[Slice]\nActivatingConcurrencyMax=5\n","get":"{\"type\":\"u\",\"data\":5}"}
+{"kind":"slice","args":["MemoryMax","t","5000000000"],"error":"","file":"[Slice]\nMemoryMax=5000000000\n","get":"{\"type\":\"t\",\"data\":5000000000}"}
+{"kind":"slice","args":["Delegate","b","true"],"error":"org.freedesktop.DBus.Error.InvalidArgs Delegation not available for unit type","file":"","get":"{\"type\":\"b\",\"data\":false}"}
+{"kind":"slice","args":["User","s","foo"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property User, or unknown property.","file":"","get":""}
+{"kind":"scope","args":["TimeoutStopUSec","t","5000000"],"error":"","file":"[Scope]\nTimeoutStopSec=5s\n","get":"{\"type\":\"t\",\"data\":5000000}"}
+{"kind":"scope","args":["RuntimeMaxUSec","t","5000000"],"error":"","file":"[Scope]\nRuntimeMaxSec=5s\n","get":"{\"type\":\"t\",\"data\":5000000}"}
+{"kind":"scope","args":["RuntimeRandomizedExtraUSec","t","5000000"],"error":"","file":"[Scope]\nRuntimeRandomizedExtraSec=5s\n","get":"{\"type\":\"t\",\"data\":5000000}"}
+{"kind":"scope","args":["OOMPolicy","s","kill"],"error":"","file":"[Scope]\nOOMPolicy=kill\n","get":"{\"type\":\"s\",\"data\":\"kill\"}"}
+{"kind":"scope","args":["Controller","s",":1.5"],"error":"","file":"","get":"{\"type\":\"s\",\"data\":\":1.5\"}"}
+{"kind":"scope","args":["Controller","s","foo"],"error":"org.freedesktop.DBus.Error.InvalidArgs Controller 'foo' is not a valid bus name.","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"scope","args":["Controller","s",""],"error":"","file":"","get":"{\"type\":\"s\",\"data\":\"\"}"}
+{"kind":"scope","args":["User","s","nobody"],"error":"","file":"[Unit]\nUser=nobody\n","get":""}
+{"kind":"scope","args":["Group","s","nogroup"],"error":"","file":"[Unit]\nGroup=nogroup\n","get":""}
+{"kind":"scope","args":["KillMode","s","process"],"error":"","file":"[Scope]\nKillMode=process\n","get":"{\"type\":\"s\",\"data\":\"process\"}"}
+{"kind":"scope","args":["MemoryMax","t","5000000000"],"error":"","file":"[Scope]\nMemoryMax=5000000000\n","get":"{\"type\":\"t\",\"data\":5000000000}"}
+{"kind":"service","args":["MemoryMax","t","5000000000"],"error":"","file":"MemoryMax=5000000000\n","get":"{\"type\":\"t\",\"data\":5000000000}"}
+{"kind":"service","args":["MemoryMax","t","5000000000"],"error":"","file":"MemoryMax=5000000000\n","get":"{\"type\":\"t\",\"data\":5000000000}"}
+{"kind":"service","args":["MemoryMax","t","5000000000"],"error":"","file":"MemoryMax=5000000000\n","get":"{\"type\":\"t\",\"data\":5000000000}"}
+{"kind":"service","args":["MemoryMax","t","5000000000"],"error":"","file":"MemoryMax=5000000000\n","get":"{\"type\":\"t\",\"data\":5000000000}"}
+{"kind":"service","args":["MemoryMax","t","5000000000"],"error":"","file":"MemoryMax=5000000000\n","get":"{\"type\":\"t\",\"data\":5000000000}"}
+{"kind":"service","args":["MemoryMax","t","5000000000"],"error":"","file":"MemoryMax=5000000000\n","get":"{\"type\":\"t\",\"data\":5000000000}"}
+{"kind":"service","args":["MemoryMax","t","5000000000"],"error":"","file":"MemoryMax=5000000000\n","get":"{\"type\":\"t\",\"data\":5000000000}"}
+{"kind":"service","args":["SystemCallArchitectures","as","1","native",";;","SystemCallArchitectures","as","1","arm"],"error":"","file":"SystemCallArchitectures=native\nSystemCallArchitectures=arm\n","get":"{\"type\":\"as\",\"data\":[\"arm\",\"native\"]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","1","native",";;","SystemCallArchitectures","as","1","arm"],"error":"","file":"SystemCallArchitectures=native\nSystemCallArchitectures=arm\n","get":"{\"type\":\"as\",\"data\":[\"arm\",\"native\"]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","1","native",";;","SystemCallArchitectures","as","1","arm"],"error":"","file":"SystemCallArchitectures=native\nSystemCallArchitectures=arm\n","get":"{\"type\":\"as\",\"data\":[\"arm\",\"native\"]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","1","native",";;","SystemCallArchitectures","as","1","arm"],"error":"","file":"SystemCallArchitectures=native\nSystemCallArchitectures=arm\n","get":"{\"type\":\"as\",\"data\":[\"arm\",\"native\"]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","1","native",";;","SystemCallArchitectures","as","1","arm"],"error":"","file":"SystemCallArchitectures=native\nSystemCallArchitectures=arm\n","get":"{\"type\":\"as\",\"data\":[\"arm\",\"native\"]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","1","native",";;","SystemCallArchitectures","as","1","arm"],"error":"","file":"SystemCallArchitectures=native\nSystemCallArchitectures=arm\n","get":"{\"type\":\"as\",\"data\":[\"arm\",\"native\"]}"}
+{"kind":"service","args":["SystemCallArchitectures","as","1","native",";;","SystemCallArchitectures","as","1","arm"],"error":"","file":"SystemCallArchitectures=native\nSystemCallArchitectures=arm\n","get":"{\"type\":\"as\",\"data\":[\"arm\",\"native\"]}"}
+{"kind":"service","args":["RootHashPath","s","/foo",";;","RootHash","ay","2","1","2"],"error":"","file":"RootHash=/foo\nRootHash=0102\n","get":"{\"type\":\"ay\",\"data\":[1,2]}"}
+{"kind":"service","args":["RootHash","ay","2","1","2",";;","RootHashPath","s","/foo"],"error":"","file":"RootHash=0102\nRootHash=/foo\n","get":"{\"type\":\"s\",\"data\":\"/foo\"}"}
+{"kind":"service","args":["RootHash","ay","2","1","2",";;","RootHashPath","s","/foo"],"error":"","file":"RootHash=0102\nRootHash=/foo\n","get":"{\"type\":\"s\",\"data\":\"/foo\"}"}
+{"kind":"service","args":["LogExtraFields","aay","1","3","65","61","66",";;","LogExtraFields","aay","1","3","67","61","68"],"error":"","file":"LogExtraFields=A=B\nLogExtraFields=C=D\n","get":"{\"type\":\"aay\",\"data\":[[65,61,66],[67,61,68]]}"}
+{"kind":"service","args":["LogExtraFields","aay","1","3","65","61","66",";;","LogExtraFields","aay","0"],"error":"","file":"LogExtraFields=A=B\nLogExtraFields=\n","get":"{\"type\":\"aay\",\"data\":[]}"}
+{"kind":"service","args":["SyslogFacility","i","4",";;","SyslogLevel","i","2",";;","SyslogPriority","i","5"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property SyslogPriority, or unknown property.","file":"","get":"{\"type\":\"i\",\"data\":30}"}
+{"kind":"service","args":["SyslogFacility","i","4",";;","SyslogLevel","i","2"],"error":"","file":"SyslogFacility=4\nSyslogLevel=2\n","get":"{\"type\":\"i\",\"data\":2}"}
+{"kind":"service","args":["SyslogLevel","i","2",";;","SyslogFacility","i","4"],"error":"","file":"SyslogLevel=2\nSyslogFacility=4\n","get":"{\"type\":\"i\",\"data\":4}"}
+{"kind":"service","args":["CPUAffinity","ay","1","1",";;","CPUAffinity","ay","2","0","1"],"error":"","file":"CPUAffinity=0\nCPUAffinity=8\n","get":"{\"type\":\"ay\",\"data\":[1,1,0,0,0,0,0,0]}"}
+{"kind":"service","args":["CPUSchedulingPriority","i","50",";;","CPUSchedulingPolicy","i","0"],"error":"","file":"CPUSchedulingPriority=50\nCPUSchedulingPolicy=other\n","get":"{\"type\":\"i\",\"data\":0}"}
+{"kind":"service","args":["CPUSchedulingPolicy","i","1",";;","CPUSchedulingPriority","i","50"],"error":"","file":"CPUSchedulingPolicy=fifo\nCPUSchedulingPriority=50\n","get":"{\"type\":\"i\",\"data\":50}"}
+{"kind":"service","args":["IOSchedulingPriority","i","1",";;","IOSchedulingClass","i","1"],"error":"","file":"IOSchedulingPriority=1\nIOSchedulingClass=realtime\n","get":"{\"type\":\"i\",\"data\":1}"}
+{"kind":"service","args":["IOSchedulingClass","i","3",";;","IOSchedulingPriority","i","1"],"error":"","file":"IOSchedulingClass=idle\nIOSchedulingPriority=1\n","get":"{\"type\":\"i\",\"data\":1}"}
+{"kind":"service","args":["LimitNOFILE","t","1024",";;","LimitNOFILESoft","t","512"],"error":"","file":"LimitNOFILE=1024\nLimitNOFILE=512:1024\n","get":"{\"type\":\"t\",\"data\":512}"}
+{"kind":"service","args":["LimitNOFILESoft","t","512",";;","LimitNOFILE","t","1024"],"error":"","file":"LimitNOFILE=512\nLimitNOFILE=512:1024\n","get":"{\"type\":\"t\",\"data\":1024}"}
+{"kind":"service","args":["SupplementaryGroups","as","1","nogroup",";;","SupplementaryGroups","as","2","nogroup","nobody"],"error":"","file":"SupplementaryGroups=nogroup\nSupplementaryGroups=nogroup nobody\n","get":"{\"type\":\"as\",\"data\":[\"nogroup\",\"nobody\"]}"}
+{"kind":"service","args":["SupplementaryGroups","as","1","nogroup",";;","SupplementaryGroups","as","2","nogroup","nobody"],"error":"","file":"SupplementaryGroups=nogroup\nSupplementaryGroups=nogroup nobody\n","get":"{\"type\":\"as\",\"data\":[\"nogroup\",\"nobody\"]}"}
+{"kind":"service","args":["SupplementaryGroups","as","1","nogroup",";;","SupplementaryGroups","as","2","nogroup","nobody"],"error":"","file":"SupplementaryGroups=nogroup\nSupplementaryGroups=nogroup nobody\n","get":"{\"type\":\"as\",\"data\":[\"nogroup\",\"nobody\"]}"}
+{"kind":"service","args":["SupplementaryGroups","as","1","nogroup",";;","SupplementaryGroups","as","2","nogroup","nobody"],"error":"","file":"SupplementaryGroups=nogroup\nSupplementaryGroups=nogroup nobody\n","get":"{\"type\":\"as\",\"data\":[\"nogroup\",\"nobody\"]}"}
+{"kind":"service","args":["StandardInputData","ay","2","65","66",";;","StandardInputData","ay","1","67"],"error":"","file":"StandardInputData=QUI=\nStandardInputData=Qw==\n","get":"{\"type\":\"ay\",\"data\":[65,66,67]}"}
+{"kind":"service","args":["StandardInputFile","s","/etc/hostname",";;","StandardInput","s","null"],"error":"","file":"StandardInput=file:/etc/hostname\nStandardInput=null\n","get":"{\"type\":\"s\",\"data\":\"null\"}"}
+{"kind":"service","args":["Environment","as","2","A=1","B=2",";;","Environment","as","1","A=3"],"error":"","file":"Environment=\"A=1\" \"B=2\"\nEnvironment=\"A=3\"\n","get":"{\"type\":\"as\",\"data\":[\"A=3\",\"B=2\"]}"}
+{"kind":"service","args":["UnsetEnvironment","as","2","A","B=2",";;","UnsetEnvironment","as","1","B"],"error":"","file":"UnsetEnvironment=\"A\" \"B=2\"\nUnsetEnvironment=\"B\"\n","get":"{\"type\":\"as\",\"data\":[\"A\",\"B\"]}"}
+{"kind":"service","args":["UnsetEnvironment","as","2","A","B=2",";;","UnsetEnvironment","as","1","B"],"error":"","file":"UnsetEnvironment=\"A\" \"B=2\"\nUnsetEnvironment=\"B\"\n","get":"{\"type\":\"as\",\"data\":[\"A\",\"B\"]}"}
+{"kind":"service","args":["PassEnvironment","as","2","A","B",";;","PassEnvironment","as","2","B","C"],"error":"","file":"PassEnvironment=\"A\" \"B\"\nPassEnvironment=\"B\" \"C\"\n","get":"{\"type\":\"as\",\"data\":[\"A\",\"B\",\"C\"]}"}
+{"kind":"service","args":["ReadWritePaths","as","1","/tmp",";;","ReadWriteDirectories","as","2","/tmp","/var"],"error":"","file":"ReadWritePaths=\"/tmp\"\nReadWriteDirectories=\"/tmp\" \"/var\"\n","get":"{\"type\":\"as\",\"data\":[\"/tmp\",\"/var\"]}"}
+{"kind":"service","args":["ReadWritePaths","as","1","/tmp",";;","ReadWritePaths","as","0"],"error":"","file":"ReadWritePaths=\"/tmp\"\nReadWritePaths=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["ExecSearchPath","as","1","/usr/bin",";;","ExecSearchPath","as","2","/usr/bin","/bin"],"error":"","file":"ExecSearchPath=/usr/bin\nExecSearchPath=/usr/bin:/bin\n","get":"{\"type\":\"as\",\"data\":[\"/usr/bin\",\"/bin\"]}"}
+{"kind":"service","args":["RuntimeDirectoryMode","u","448",";;","RuntimeDirectory","as","2","b","a",";;","RuntimeDirectory","as","1","a"],"error":"","file":"RuntimeDirectoryMode=0700\nRuntimeDirectory=\"b\" \"a\"\nRuntimeDirectory=\"a\"\n","get":"{\"type\":\"as\",\"data\":[\"a\",\"b\"]}"}
+{"kind":"service","args":["RuntimeDirectoryMode","u","448",";;","RuntimeDirectory","as","1","a",";;","RuntimeDirectory","as","0",";;","RuntimeDirectoryMode","u","493"],"error":"","file":"RuntimeDirectoryMode=0700\nRuntimeDirectory=\"a\"\nRuntimeDirectory=\nRuntimeDirectoryMode=0755\n","get":"{\"type\":\"u\",\"data\":493}"}
+{"kind":"service","args":["RuntimeDirectoryMode","u","448",";;","RuntimeDirectory","as","1","a",";;","RuntimeDirectory","as","0",";;","RuntimeDirectoryMode","u","493"],"error":"","file":"RuntimeDirectoryMode=0700\nRuntimeDirectory=\"a\"\nRuntimeDirectory=\nRuntimeDirectoryMode=0755\n","get":"{\"type\":\"u\",\"data\":493}"}
+{"kind":"service","args":["RuntimeDirectoryMode","u","448",";;","RuntimeDirectory","as","1","a",";;","RuntimeDirectory","as","0",";;","RuntimeDirectoryMode","u","493"],"error":"","file":"RuntimeDirectoryMode=0700\nRuntimeDirectory=\"a\"\nRuntimeDirectory=\nRuntimeDirectoryMode=0755\n","get":"{\"type\":\"u\",\"data\":493}"}
+{"kind":"service","args":["RuntimeDirectoryMode","u","448",";;","RuntimeDirectory","as","1","a",";;","RuntimeDirectory","as","0",";;","RuntimeDirectoryMode","u","493"],"error":"","file":"RuntimeDirectoryMode=0700\nRuntimeDirectory=\"a\"\nRuntimeDirectory=\nRuntimeDirectoryMode=0755\n","get":"{\"type\":\"u\",\"data\":493}"}
+{"kind":"service","args":["RuntimeDirectoryMode","u","448",";;","RuntimeDirectory","as","1","a",";;","RuntimeDirectory","as","0",";;","RuntimeDirectoryMode","u","493"],"error":"","file":"RuntimeDirectoryMode=0700\nRuntimeDirectory=\"a\"\nRuntimeDirectory=\nRuntimeDirectoryMode=0755\n","get":"{\"type\":\"u\",\"data\":493}"}
+{"kind":"service","args":["RuntimeDirectoryMode","u","448",";;","RuntimeDirectory","as","1","a",";;","RuntimeDirectory","as","0",";;","RuntimeDirectoryMode","u","493"],"error":"","file":"RuntimeDirectoryMode=0700\nRuntimeDirectory=\"a\"\nRuntimeDirectory=\nRuntimeDirectoryMode=0755\n","get":"{\"type\":\"u\",\"data\":493}"}
+{"kind":"service","args":["RuntimeDirectoryMode","u","448",";;","RuntimeDirectory","as","1","a",";;","RuntimeDirectory","as","0",";;","RuntimeDirectoryMode","u","493"],"error":"","file":"RuntimeDirectoryMode=0700\nRuntimeDirectory=\"a\"\nRuntimeDirectory=\nRuntimeDirectoryMode=0755\n","get":"{\"type\":\"u\",\"data\":493}"}
+{"kind":"service","args":["RuntimeDirectoryMode","u","448",";;","RuntimeDirectory","as","1","a",";;","RuntimeDirectory","as","0",";;","RuntimeDirectoryMode","u","493"],"error":"","file":"RuntimeDirectoryMode=0700\nRuntimeDirectory=\"a\"\nRuntimeDirectory=\nRuntimeDirectoryMode=0755\n","get":"{\"type\":\"u\",\"data\":493}"}
+{"kind":"service","args":["RuntimeDirectoryMode","u","448",";;","RuntimeDirectory","as","1","a",";;","RuntimeDirectory","as","0",";;","RuntimeDirectoryMode","u","493"],"error":"","file":"RuntimeDirectoryMode=0700\nRuntimeDirectory=\"a\"\nRuntimeDirectory=\nRuntimeDirectoryMode=0755\n","get":"{\"type\":\"u\",\"data\":493}"}
+{"kind":"service","args":["RuntimeDirectoryMode","u","448",";;","RuntimeDirectory","as","1","a",";;","RuntimeDirectory","as","0",";;","RuntimeDirectoryMode","u","493"],"error":"","file":"RuntimeDirectoryMode=0700\nRuntimeDirectory=\"a\"\nRuntimeDirectory=\nRuntimeDirectoryMode=0755\n","get":"{\"type\":\"u\",\"data\":493}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp",";;","WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=/tmp\nWorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp",";;","WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=/tmp\nWorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp",";;","WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=/tmp\nWorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp",";;","WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=/tmp\nWorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp",";;","WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=/tmp\nWorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp",";;","WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=/tmp\nWorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp",";;","WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=/tmp\nWorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp",";;","WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=/tmp\nWorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp",";;","WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=/tmp\nWorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp",";;","WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=/tmp\nWorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp",";;","WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=/tmp\nWorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["WorkingDirectory","s","/tmp",";;","WorkingDirectory","s","-~"],"error":"","file":"WorkingDirectory=/tmp\nWorkingDirectory=-~\n","get":"{\"type\":\"s\",\"data\":\"!~\"}"}
+{"kind":"service","args":["BindNetworkInterface","s","lo",";;","BindNetworkInterface","s","lo"],"error":"","file":"BindNetworkInterface=lo\n","get":"{\"type\":\"s\",\"data\":\"lo\"}"}
+{"kind":"service","args":["OOMRules","as","1","a",";;","OOMRules","as","1","b"],"error":"","file":"OOMRules=\nOOMRules=a\nOOMRules=\nOOMRules=b\n","get":"{\"type\":\"as\",\"data\":[\"b\"]}"}
+{"kind":"service","args":["OOMRules","as","1","a",";;","OOMRules","as","1","b"],"error":"","file":"OOMRules=\nOOMRules=a\nOOMRules=\nOOMRules=b\n","get":"{\"type\":\"as\",\"data\":[\"b\"]}"}
+{"kind":"service","args":["DelegateControllers","as","1","cpu",";;","DelegateControllers","as","1","memory"],"error":"","file":"Delegate=cpu\nDelegate=memory\n","get":"{\"type\":\"as\",\"data\":[\"cpu\",\"memory\"]}"}
+{"kind":"service","args":["DelegateControllers","as","1","cpu",";;","Delegate","b","true",";;","DelegateControllers","as","0"],"error":"","file":"Delegate=cpu\nDelegate=yes\nDelegate=\n","get":"{\"type\":\"as\",\"data\":[]}"}
+{"kind":"service","args":["DisableControllers","as","1","cpu",";;","DisableControllers","as","1","memory"],"error":"","file":"DisableControllers=cpu\nDisableControllers=memory\n","get":"{\"type\":\"as\",\"data\":[\"cpu\",\"memory\"]}"}
+{"kind":"service","args":["IPIngressFilterPath","as","1","/sys/fs/bpf/a",";;","IPIngressFilterPath","as","2","/sys/fs/bpf/a","/sys/fs/bpf/b"],"error":"","file":"IPIngressFilterPath=\nIPIngressFilterPath=/sys/fs/bpf/a\nIPIngressFilterPath=\nIPIngressFilterPath=/sys/fs/bpf/a\nIPIngressFilterPath=/sys/fs/bpf/b\n","get":"{\"type\":\"as\",\"data\":[\"/sys/fs/bpf/a\",\"/sys/fs/bpf/b\"]}"}
+{"kind":"service","args":["IPIngressFilterPath","as","1","/sys/fs/bpf/a",";;","IPIngressFilterPath","as","2","/sys/fs/bpf/a","/sys/fs/bpf/b"],"error":"","file":"IPIngressFilterPath=\nIPIngressFilterPath=/sys/fs/bpf/a\nIPIngressFilterPath=\nIPIngressFilterPath=/sys/fs/bpf/a\nIPIngressFilterPath=/sys/fs/bpf/b\n","get":"{\"type\":\"as\",\"data\":[\"/sys/fs/bpf/a\",\"/sys/fs/bpf/b\"]}"}
+{"kind":"service","args":["LUOSession","as","2","b","a",";;","LUOSession","as","2","a","c"],"error":"","file":"LUOSession=b\nLUOSession=a\nLUOSession=a\nLUOSession=c\n","get":"{\"type\":\"as\",\"data\":[\"a\",\"b\",\"c\"]}"}
+{"kind":"socket","args":["Symlinks","as","1","/tmp/a",";;","Symlinks","as","2","/tmp/a","/tmp/b"],"error":"","file":"Symlinks=/tmp/a\nSymlinks=/tmp/a /tmp/b\n","get":"{\"type\":\"as\",\"data\":[\"/tmp/a\",\"/tmp/b\"]}"}
+{"kind":"socket","args":["Symlinks","as","1","/tmp/a",";;","Symlinks","as","2","/tmp/a","/tmp/b"],"error":"","file":"Symlinks=/tmp/a\nSymlinks=/tmp/a /tmp/b\n","get":"{\"type\":\"as\",\"data\":[\"/tmp/a\",\"/tmp/b\"]}"}
+{"kind":"socket","args":["Symlinks","as","1","/tmp/a",";;","Symlinks","as","2","/tmp/a","/tmp/b"],"error":"","file":"Symlinks=/tmp/a\nSymlinks=/tmp/a /tmp/b\n","get":"{\"type\":\"as\",\"data\":[\"/tmp/a\",\"/tmp/b\"]}"}
+{"kind":"timer","args":["Symlinks","as","1","/tmp/a",";;","Symlinks","as","2","/tmp/a","/tmp/b"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property Symlinks, or unknown property.","file":"","get":""}
+{"kind":"path","args":["Symlinks","as","1","/tmp/a",";;","Symlinks","as","2","/tmp/a","/tmp/b"],"error":"org.freedesktop.DBus.Error.PropertyReadOnly Cannot set property Symlinks, or unknown property.","file":"","get":""}
+{"kind":"service","args":["LogExtraFields","aay","1","5","65","61","239","191","190"],"error":"org.freedesktop.DBus.Error.InvalidArgs Journal field is not valid UTF-8","file":"","get":"{\"type\":\"aay\",\"data\":[]}"}
+{"kind":"service","args":["LogExtraFields","aay","1","5","65","61","226","130","172"],"error":"","file":"LogExtraFields=A=\\342\\202\\254\n","get":"{\"type\":\"aay\",\"data\":[[65,61,226,130,172]]}"}
+{"kind":"service","args":["LogExtraFields","aay","1","5","65","61","239","183","144"],"error":"org.freedesktop.DBus.Error.InvalidArgs Journal field is not valid UTF-8","file":"","get":"{\"type\":\"aay\",\"data\":[]}"}

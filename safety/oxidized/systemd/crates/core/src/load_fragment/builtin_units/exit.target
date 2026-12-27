@@ -1,0 +1,11 @@
+[Unit]
+Description=Exit the Container
+Documentation=man:systemd.special(7)
+DefaultDependencies=no
+Requires=systemd-exit.service
+After=systemd-exit.service
+AllowIsolate=yes
+JobTimeoutSec=30min
+JobTimeoutAction=exit-force
+[Install]
+Alias=ctrl-alt-del.target

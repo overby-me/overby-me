@@ -1998,6 +1998,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-core"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bpf",
+ "sd-bus",
+ "sd-device",
+ "sd-dissect",
+ "sd-event",
+ "sd-netlink",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
+ "serde_json",
+]
+
+[[package]]
 name = "systemd-coredump"
 version = "0.1.0"
 dependencies = [
@@ -2054,6 +2075,21 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "libsystemd",
+]
+
+[[package]]
+name = "systemd-executor"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-dissect",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
+ "systemd-core",
 ]
 
 [[package]]

@@ -1,0 +1,624 @@
+{
+	"Type": "service",
+	"Description": "A service with everything",
+	"Documentation": ["man:systemd.exec(5)", "https://example.com/"],
+	"OnSuccessJobMode": "replace_irreversibly",
+	"OnFailureJobMode": "ignore_dependencies",
+	"IgnoreOnIsolate": true,
+	"StopWhenUnneeded": false,
+	"RefuseManualStart": false,
+	"RefuseManualStop": true,
+	"AllowIsolate": false,
+	"DefaultDependencies": true,
+	"SurviveFinalKillSignal": true,
+	"CollectMode": "inactive_or_failed",
+	"FailureAction": "reboot_force",
+	"SuccessAction": "soft_reboot",
+	"FailureActionExitStatus": 7,
+	"SuccessActionExitStatus": 0,
+	"JobTimeoutUSec": 180000000,
+	"JobRunningTimeoutUSec": 120000000,
+	"JobTimeoutAction": "poweroff_immediate",
+	"JobTimeoutRebootArgument": "foo",
+	"StartLimit": { "intervalUSec": 20000000, "burst": 3 },
+	"StartLimitAction": "exit_force",
+	"RebootArgument": "bar",
+	"Conditions": [
+		{
+			"type": "ConditionVirtualization",
+			"trigger": true,
+			"negate": true,
+			"parameter": "container"
+		},
+		{
+			"type": "ConditionVirtualization",
+			"trigger": true,
+			"negate": false,
+			"parameter": "vm"
+		},
+		{
+			"type": "ConditionPathExists",
+			"trigger": false,
+			"negate": true,
+			"parameter": "/nonexistent"
+		},
+		{
+			"type": "ConditionPathExists",
+			"trigger": false,
+			"negate": false,
+			"parameter": "/usr"
+		}
+	],
+	"Asserts": [
+		{
+			"type": "AssertFileNotEmpty",
+			"trigger": false,
+			"negate": false,
+			"parameter": "/etc/os-release"
+		}
+	],
+	"Transient": false,
+	"Perpetual": false,
+	"DebugInvocation": false,
+	"CGroup": {
+		"CPUWeight": 200,
+		"StartupCPUWeight": 300,
+		"CPUQuotaPerSecUSec": 1500000,
+		"CPUQuotaPeriodUSec": 50000,
+		"AllowedCPUs": [3, 0, 0, 0, 0, 0, 0, 0],
+		"StartupAllowedCPUs": [1, 0, 0, 0, 0, 0, 0, 0],
+		"CPUSetPartition": "root",
+		"MemoryAccounting": true,
+		"MemoryMin": 1048576,
+		"MemoryLow": 2097152,
+		"StartupMemoryLow": 3145728,
+		"MemoryHigh": 419430400,
+		"StartupMemoryHigh": 471859200,
+		"MemoryMax": 524288000,
+		"StartupMemoryMax": 576716800,
+		"MemorySwapMax": 629145600,
+		"StartupMemorySwapMax": 0,
+		"MemoryZSwapMax": 734003200,
+		"StartupMemoryZSwapMax": 18446744073709551615,
+		"MemoryZSwapWriteback": false,
+		"AllowedMemoryNodes": [1, 0, 0, 0, 0, 0, 0, 0],
+		"StartupAllowedMemoryNodes": [1, 0, 0, 0, 0, 0, 0, 0],
+		"TasksAccounting": true,
+		"TasksMax": { "value": 123, "scale": 0 },
+		"IOAccounting": false,
+		"IOWeight": 250,
+		"StartupIOWeight": 50,
+		"IODeviceWeight": [{ "path": "/dev/null", "weight": 300 }],
+		"IOReadBandwidthMax": [{ "path": "/dev/null", "limit": 1000000 }],
+		"IOWriteBandwidthMax": [{ "path": "/dev/null", "limit": 2000000 }],
+		"IOReadIOPSMax": [{ "path": "/dev/zero", "limit": 100 }],
+		"IOWriteIOPSMax": [{ "path": "/dev/null", "limit": 200 }],
+		"IODeviceLatencyTargetUSec": [{ "path": "/dev/null", "targetUSec": 25000 }],
+		"IPAccounting": true,
+		"IPAddressAllow": [
+			{
+				"family": 10,
+				"address": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+				"prefixLength": 128
+			},
+			{
+				"family": 10,
+				"address": [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+				"prefixLength": 32
+			},
+			{ "family": 2, "address": [10, 0, 0, 0], "prefixLength": 8 },
+			{ "family": 2, "address": [127, 0, 0, 0], "prefixLength": 8 }
+		],
+		"IPAddressDeny": [
+			{
+				"family": 10,
+				"address": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+				"prefixLength": 0
+			},
+			{ "family": 2, "address": [0, 0, 0, 0], "prefixLength": 0 }
+		],
+		"SocketBindAllow": [
+			{ "family": 2, "protocol": "tcp", "numberOfPorts": 11, "minimumPort": 80 }
+		],
+		"SocketBindDeny": [
+			{ "family": 0, "protocol": "ip", "numberOfPorts": 0, "minimumPort": 0 }
+		],
+		"RestrictNetworkInterfaces": {
+			"isAllowList": false,
+			"interfaces": ["eth0", "lo"]
+		},
+		"BindNetworkInterface": "eth1",
+		"NFTSet": [
+			{
+				"source": "cgroup",
+				"protocol": "inet",
+				"table": "filter",
+				"set": "probe"
+			},
+			{ "source": "user", "protocol": "ip", "table": "t", "set": "s" }
+		],
+		"IPIngressFilterPath": ["/sys/fs/bpf/in"],
+		"IPEgressFilterPath": ["/sys/fs/bpf/out"],
+		"BPFProgram": [{ "attachType": "egress", "path": "/sys/fs/bpf/prog" }],
+		"DeviceAllow": [
+			{ "path": "char-rtc", "permissions": "r" },
+			{ "path": "block-device-mapper", "permissions": "rwm" },
+			{ "path": "block-blkext", "permissions": "rwm" },
+			{ "path": "block-loop", "permissions": "rwm" },
+			{ "path": "/dev/mapper/control", "permissions": "rw" },
+			{ "path": "/dev/loop-control", "permissions": "rw" },
+			{ "path": "char-pts", "permissions": "r" },
+			{ "path": "/dev/null", "permissions": "rw" }
+		],
+		"DevicePolicy": "closed",
+		"Delegate": true,
+		"DelegateSubgroup": "sub",
+		"DelegateControllers": ["cpu", "memory"],
+		"DisableControllers": ["pids"],
+		"ManagedOOMSwap": "kill",
+		"ManagedOOMMemoryPressure": "kill",
+		"ManagedOOMMemoryPressureLimit": 1803886264,
+		"ManagedOOMMemoryPressureDurationUSec": 20000000,
+		"ManagedOOMPreference": "avoid",
+		"MemoryPressureWatch": "yes",
+		"MemoryPressureThresholdUSec": 300000,
+		"CPUPressureWatch": "skip",
+		"CPUPressureThresholdUSec": 200000,
+		"IOPressureWatch": "no",
+		"IOPressureThresholdUSec": 200000,
+		"CoredumpReceive": true
+	},
+	"Exec": {
+		"ExecSearchPath": ["/usr/bin", "/usr/sbin"],
+		"WorkingDirectory": { "path": "/var/tmp", "missingOK": true },
+		"RootDirectory": "/var/lib/probe",
+		"RootEphemeral": false,
+		"RootImagePolicy": "root=verity+signed",
+		"MountImagePolicy": "*",
+		"ExtensionImagePolicy": "root=unprotected",
+		"MountAPIVFS": "yes",
+		"BindLogSockets": true,
+		"ProtectProc": "invisible",
+		"ProcSubset": "pid",
+		"BindPaths": [
+			{
+				"source": "/etc",
+				"destination": "/run/etc",
+				"ignoreEnoent": false,
+				"options": ["norbind"]
+			},
+			{
+				"source": "/nonexistent",
+				"destination": "/run/n",
+				"ignoreEnoent": true,
+				"options": ["rbind"]
+			}
+		],
+		"BindReadOnlyPaths": [
+			{
+				"source": "/usr/share",
+				"destination": "/usr/share",
+				"ignoreEnoent": false,
+				"options": ["rbind"]
+			}
+		],
+		"MountImages": [
+			{
+				"source": "/var/lib/probe.raw",
+				"destination": "/run/image",
+				"ignoreEnoent": false,
+				"mountOptions": [{ "partitionDesignator": "root", "options": "ro" }]
+			},
+			{
+				"source": "/var/lib/other.raw",
+				"destination": "/run/other",
+				"ignoreEnoent": true,
+				"mountOptions": null
+			}
+		],
+		"ExtensionImages": [
+			{
+				"source": "/var/lib/ext.raw",
+				"ignoreEnoent": true,
+				"mountOptions": [{ "partitionDesignator": "usr", "options": "nodev" }]
+			}
+		],
+		"ExtensionDirectories": ["/var/lib/extension", "-/var/lib/extension2"],
+		"User": "nobody",
+		"Group": "nogroup",
+		"DynamicUser": false,
+		"SupplementaryGroups": ["tty", "7"],
+		"SetLoginEnvironment": false,
+		"PAMName": "login",
+		"CapabilityBoundingSet": ["cap_net_raw", "cap_sys_admin"],
+		"AmbientCapabilities": ["cap_net_raw"],
+		"NoNewPrivileges": true,
+		"SecureBits": ["keep-caps", "noroot"],
+		"SmackProcessLabel": { "ignore": false, "label": "probe" },
+		"UMask": 23,
+		"CoredumpFilter": 307,
+		"KeyringMode": "shared",
+		"OOMScoreAdjust": -100,
+		"TimerSlackNSec": 100000000,
+		"Personality": "x86-64",
+		"IgnoreSIGPIPE": false,
+		"Nice": -3,
+		"CPUSchedulingPolicy": "rr",
+		"CPUSchedulingPriority": 7,
+		"CPUSchedulingResetOnFork": true,
+		"CPUAffinity": { "affinity": [3, 0, 0, 0, 0, 0, 0, 0], "fromNUMA": false },
+		"NUMAPolicy": "bind",
+		"NUMAMask": [1, 0, 0, 0, 0, 0, 0, 0],
+		"IOSchedulingClass": "best_effort",
+		"IOSchedulingPriority": 3,
+		"MemoryKSM": true,
+		"MemoryTHP": "madvise",
+		"ProtectSystem": "strict",
+		"ProtectHome": "read_only",
+		"RuntimeDirectory": {
+			"paths": [
+				{ "path": "probe", "symlinks": ["probe-link"] },
+				{ "path": "probe2" }
+			],
+			"mode": 448,
+			"quota": {
+				"accounting": false,
+				"enforce": false,
+				"quotaAbsolute": 0,
+				"quotaScale": 0
+			}
+		},
+		"StateDirectory": {
+			"paths": [{ "path": "probe" }],
+			"mode": 493,
+			"quota": {
+				"accounting": true,
+				"enforce": true,
+				"quotaAbsolute": 1073741824,
+				"quotaScale": 4294967295
+			}
+		},
+		"CacheDirectory": {
+			"paths": [{ "path": "probe/a", "symlinks": ["probe-cache"] }],
+			"mode": 493,
+			"quota": {
+				"accounting": false,
+				"enforce": false,
+				"quotaAbsolute": 0,
+				"quotaScale": 0
+			}
+		},
+		"LogsDirectory": {
+			"paths": [{ "path": "probe" }],
+			"mode": 493,
+			"quota": {
+				"accounting": false,
+				"enforce": false,
+				"quotaAbsolute": 0,
+				"quotaScale": 0
+			}
+		},
+		"ConfigurationDirectory": {
+			"paths": [{ "path": "probe" }],
+			"mode": 493,
+			"quota": {
+				"accounting": false,
+				"enforce": false,
+				"quotaAbsolute": 0,
+				"quotaScale": 0
+			}
+		},
+		"RuntimeDirectoryPreserve": "restart",
+		"TimeoutCleanUSec": 17000000,
+		"ReadWritePaths": ["/var/log", "-/var/x"],
+		"ReadOnlyPaths": ["/etc"],
+		"InaccessiblePaths": ["/boot"],
+		"ExecPaths": ["/usr/bin"],
+		"NoExecPaths": ["/home"],
+		"TemporaryFileSystem": [
+			{ "path": "/run/tmpfs", "options": "ro,size=1M" },
+			{ "path": "/run/tmpfs2" }
+		],
+		"PrivateTmp": "disconnected",
+		"PrivateDevices": "yes",
+		"PrivateNetwork": "yes",
+		"PrivateIPC": "yes",
+		"PrivatePIDs": "no",
+		"PrivateUsers": "self",
+		"ProtectHostname": "yes",
+		"ProtectClock": "yes",
+		"ProtectKernelTunables": "yes",
+		"ProtectKernelModules": "yes",
+		"ProtectKernelLogs": "yes",
+		"ProtectControlGroups": "strict",
+		"RestrictAddressFamilies": {
+			"isAllowList": false,
+			"addressFamilies": ["AF_NETLINK", "AF_PACKET"]
+		},
+		"RestrictNamespaces": ["mnt", "user"],
+		"DelegateNamespaces": ["net"],
+		"PrivatePBF": "yes",
+		"BPFDelegateCommands": "",
+		"BPFDelegateMaps": "any",
+		"BPFDelegatePrograms": "BPFProgTypeCgroupDevice",
+		"BPFDelegateAttachments": "BPFCgroupInetIngress",
+		"LockPersonality": true,
+		"MemoryDenyWriteExecute": true,
+		"RestrictRealtime": true,
+		"RestrictSUIDSGID": true,
+		"RemoveIPC": true,
+		"PrivateMounts": true,
+		"MountFlags": "slave",
+		"SystemCallFilter": {
+			"isAllowList": true,
+			"systemCalls": [
+				"_llseek",
+				"arch_prctl",
+				"brk",
+				"cacheflush",
+				"clock_getres",
+				"clock_getres_time64",
+				"clock_gettime",
+				"clock_gettime64",
+				"clock_nanosleep",
+				"clock_nanosleep_time64",
+				"close",
+				"close_range",
+				"dup",
+				"dup2",
+				"dup3",
+				"execve",
+				"exit",
+				"exit_group",
+				"futex",
+				"futex_time64",
+				"futex_waitv",
+				"get_robust_list",
+				"get_thread_area",
+				"getegid",
+				"getegid32",
+				"geteuid",
+				"geteuid32",
+				"getgid",
+				"getgid32",
+				"getgroups",
+				"getgroups32",
+				"getpgid",
+				"getpgrp",
+				"getpid",
+				"getppid",
+				"getrandom",
+				"getresgid",
+				"getresgid32",
+				"getresuid",
+				"getresuid32",
+				"getrlimit",
+				"getsid",
+				"gettid",
+				"gettimeofday",
+				"getuid",
+				"getuid32",
+				"landlock_add_rule",
+				"landlock_create_ruleset",
+				"landlock_restrict_self",
+				"lseek",
+				"lsm_get_self_attr",
+				"lsm_list_modules",
+				"membarrier",
+				"mmap",
+				"mmap2",
+				"mprotect",
+				"mseal",
+				"munmap",
+				"nanosleep",
+				"pause",
+				"pread64",
+				"preadv",
+				"preadv2",
+				"prlimit64",
+				"ptrace",
+				"pwrite64",
+				"pwritev",
+				"pwritev2",
+				"read",
+				"readv",
+				"restart_syscall",
+				"riscv_flush_icache",
+				"riscv_hwprobe",
+				"rseq",
+				"rt_sigreturn",
+				"sched_getaffinity",
+				"sched_yield",
+				"seccomp",
+				"set_robust_list",
+				"set_thread_area",
+				"set_tid_address",
+				"set_tls",
+				"sigreturn",
+				"time",
+				"ugetrlimit",
+				"uretprobe",
+				"writev"
+			]
+		},
+		"SystemCallErrorNumber": "ENOSYS",
+		"SystemCallArchitectures": ["native", "x86"],
+		"SystemCallLog": { "isAllowList": true, "systemCalls": ["ptrace"] },
+		"Environment": ["FOO=bar", "BAZ=a b"],
+		"EnvironmentFiles": [
+			{ "path": "/etc/os-release", "graceful": false },
+			{ "path": "/run/env", "graceful": true }
+		],
+		"PassEnvironment": ["LANG", "HOME"],
+		"UnsetEnvironment": ["TZ"],
+		"StandardInput": "data",
+		"StandardOutput": "append",
+		"StandardError": "fd",
+		"StandardErrorFileDescriptorName": "other",
+		"StandardInputData": "SGVsbG8K",
+		"LogLevelMax": "notice",
+		"LogExtraFields": ["PROBE=1", "PROBE2=2"],
+		"LogRateLimit": { "intervalUSec": 5000000, "burst": 99 },
+		"LogFilterPatterns": [
+			{ "isAllowList": true, "pattern": "foo" },
+			{ "isAllowList": false, "pattern": "bar.*" }
+		],
+		"LogNamespace": "probe",
+		"SyslogIdentifier": "ident",
+		"SyslogFacility": "local3",
+		"SyslogLevel": "warning",
+		"SyslogLevelPrefix": false,
+		"TTYPath": "/dev/tty7",
+		"TTYReset": true,
+		"TTYVHangup": true,
+		"TTYRows": 50,
+		"TTYColumns": 100,
+		"TTYVTDisallocate": true,
+		"LoadCredential": [{ "id": "a", "path": "/etc/a" }],
+		"LoadCredentialEncrypted": [{ "id": "b", "path": "/etc/b" }],
+		"ImportCredential": [
+			{ "glob": "probe.*" },
+			{ "glob": "x.*", "rename": "y." }
+		],
+		"SetCredential": [{ "id": "c", "value": "aGVsbG8=" }],
+		"UtmpIdentifier": "pr",
+		"UtmpMode": "user"
+	},
+	"Kill": {
+		"KillMode": "mixed",
+		"KillSignal": "INT",
+		"RestartKillSignal": "HUP",
+		"SendSIGHUP": true,
+		"SendSIGKILL": false,
+		"FinalKillSignal": "QUIT",
+		"WatchdogSignal": "ALRM"
+	},
+	"Service": {
+		"Type": "notify_reload",
+		"ExitType": "cgroup",
+		"Restart": "on_abnormal",
+		"RestartMode": "direct",
+		"PIDFile": "/run/probe.pid",
+		"RestartUSec": 1500000,
+		"RestartSteps": 4,
+		"RestartMaxDelayUSec": 10000000,
+		"RestartRandomizedDelayUSec": 2000000,
+		"TimeoutStartUSec": 11000000,
+		"TimeoutStopUSec": 12000000,
+		"TimeoutStartFailureMode": "abort",
+		"TimeoutStopFailureMode": "kill",
+		"RuntimeMaxUSec": 3600000000,
+		"RuntimeRandomizedExtraUSec": 300000000,
+		"WatchdogUSec": 30000000,
+		"RemainAfterExit": false,
+		"RootDirectoryStartOnly": true,
+		"GuessMainPID": false,
+		"SuccessExitStatus": { "statuses": [3, 75], "signals": ["USR1"] },
+		"RestartPreventExitStatus": { "statuses": [9], "signals": ["TERM"] },
+		"RestartForceExitStatus": { "signals": ["KILL"] },
+		"NotifyAccess": "all",
+		"FileDescriptorStoreMax": 5,
+		"FileDescriptorStorePreserve": "restart",
+		"USBFunctionDescriptors": "/run/usb-descriptors",
+		"USBFunctionStrings": "/run/usb-strings",
+		"OOMPolicy": "continue",
+		"OpenFile": [
+			{
+				"path": "/etc/os-release",
+				"fileDescriptorName": "os-release",
+				"flags": 1
+			},
+			{ "path": "/etc/machine-id", "fileDescriptorName": "machine-id" }
+		],
+		"ReloadSignal": "USR2",
+		"RefreshOnReload": ["extensions"],
+		"ExecCondition": [
+			{
+				"path": "/bin/true",
+				"arguments": ["/bin/true", "a", "b c"],
+				"ignoreFailure": true,
+				"privileged": false,
+				"noSetuid": false,
+				"noEnvExpand": false,
+				"viaShell": false
+			}
+		],
+		"ExecStart": [
+			{
+				"path": "/bin/sleep",
+				"arguments": ["/bin/sleep", "100"],
+				"ignoreFailure": false,
+				"privileged": false,
+				"noSetuid": false,
+				"noEnvExpand": true,
+				"viaShell": false
+			}
+		],
+		"ExecStartPre": [
+			{
+				"path": "/bin/true",
+				"arguments": ["/bin/true"],
+				"ignoreFailure": false,
+				"privileged": true,
+				"noSetuid": false,
+				"noEnvExpand": false,
+				"viaShell": false
+			}
+		],
+		"ExecStartPost": [
+			{
+				"path": "/bin/true",
+				"arguments": ["/bin/true"],
+				"ignoreFailure": false,
+				"privileged": false,
+				"noSetuid": true,
+				"noEnvExpand": false,
+				"viaShell": false
+			}
+		],
+		"ExecReload": [
+			{
+				"path": "/bin/sh",
+				"arguments": ["sh", "/bin/true", "$HOME"],
+				"ignoreFailure": false,
+				"privileged": false,
+				"noSetuid": false,
+				"noEnvExpand": false,
+				"viaShell": true
+			}
+		],
+		"ExecReloadPost": [
+			{
+				"path": "/bin/true",
+				"arguments": ["/bin/true"],
+				"ignoreFailure": false,
+				"privileged": false,
+				"noSetuid": false,
+				"noEnvExpand": false,
+				"viaShell": false
+			}
+		],
+		"ExecStop": [
+			{
+				"path": "/bin/true",
+				"arguments": ["argv0", "x"],
+				"ignoreFailure": false,
+				"privileged": false,
+				"noSetuid": false,
+				"noEnvExpand": false,
+				"viaShell": false
+			}
+		],
+		"ExecStopPost": [
+			{
+				"path": "/bin/true",
+				"arguments": ["/bin/true"],
+				"ignoreFailure": false,
+				"privileged": false,
+				"noSetuid": false,
+				"noEnvExpand": false,
+				"viaShell": false
+			}
+		]
+	}
+}

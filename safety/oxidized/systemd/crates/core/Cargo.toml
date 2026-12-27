@@ -1,0 +1,27 @@
+[package]
+name = "systemd-core"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+# The old crates/systemd still has a program called systemd.
+[[bin]]
+name = "systemd-core-manager"
+path = "src/main.rs"
+
+[dependencies]
+bitflags = "2"
+indexmap = "2"
+libc = "0.2"
+nix = { version = "0.31", features = ["dir", "event", "fs", "hostname", "inotify", "ioctl", "mount", "net", "poll", "process", "reboot", "resource", "sched", "signal", "socket", "term", "time", "uio", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-bpf = { path = "../sd-bpf" }
+sd-bus = { path = "../sd-bus" }
+sd-device = { path = "../sd-device" }
+sd-dissect = { path = "../sd-dissect" }
+sd-event = { path = "../sd-event" }
+sd-netlink = { path = "../sd-netlink" }
+sd-shared = { path = "../sd-shared" }
+sd-tpm2 = { path = "../sd-tpm2" }
+sd-varlink = { path = "../sd-varlink" }
+serde_json = { version = "1.0", features = ["preserve_order"] }

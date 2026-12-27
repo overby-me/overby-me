@@ -1,0 +1,7 @@
+[Unit]
+Description=Reboot via kexec
+Documentation=man:systemd-kexec.service(8)
+DefaultDependencies=no
+Requires=shutdown.target umount.target final.target
+After=shutdown.target umount.target final.target
+SuccessAction=kexec-force
