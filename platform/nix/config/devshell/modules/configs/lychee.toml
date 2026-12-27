@@ -101,7 +101,7 @@ exclude = [
   # strings take apart.
   "^file:///etc/fstab",
   # Hosts and paths that its tests of URLs make up.
-  '^https?://(u:p@)?(a|x|us|foo|foobar|proxy)(:\d+)?/',
+  '^https?://(u:p@)?(a|f|x|us|foo|foobar|proxy)(:\d+)?/',
   '^file:///(there/is/no/such/file|v2/)',
   # systemd's Varlink services name a few of their manual pages without a slash,
   # and a faithful port has to answer the same.
