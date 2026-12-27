@@ -445,10 +445,10 @@ impl<C> Cli<C> {
         }
         if cmd.flags.contains(CommandFlags::HELP_SEPARATE) {
             let (verbs, options) = tables.split_at_mut(n_verbs);
-            table_sync_all_column_widths(0, verbs.iter_mut().map(|t| &mut t.1).collect());
-            table_sync_all_column_widths(0, options.iter_mut().map(|t| &mut t.1).collect());
+            let _ = table_sync_all_column_widths(0, verbs.iter_mut().map(|t| &mut t.1).collect());
+            let _ = table_sync_all_column_widths(0, options.iter_mut().map(|t| &mut t.1).collect());
         } else {
-            table_sync_all_column_widths(0, tables.iter_mut().map(|t| &mut t.1).collect());
+            let _ = table_sync_all_column_widths(0, tables.iter_mut().map(|t| &mut t.1).collect());
         }
 
         for (group, table) in &mut tables {

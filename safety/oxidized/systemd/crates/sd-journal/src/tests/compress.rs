@@ -1,0 +1,573 @@
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::fd::AsFd;
+use std::process::Command;
+
+use sd_basic::path_util::find_executable;
+use sd_basic::random_util::random_bytes;
+
+use super::*;
+
+const TEXT: &[u8] = b"text\0foofoofoofoo AAAA aaaaaaaaa ghost busters barbarbar FFF\
+    foofoofoofoo AAAA aaaaaaaaa ghost busters barbarbar FFF\0";
+const HUGE_SIZE: usize = 4096 * 1024;
+
+fn compressions() -> impl Iterator<Item = Compression> {
+    Compression::ALL
+        .into_iter()
+        .filter(|c| *c != Compression::None)
+}
+
+fn random_data() -> Vec<u8> {
+    let mut data = vec![0; 512];
+    data[..7].copy_from_slice(b"random\0");
+    random_bytes(&mut data[7..]);
+    data
+}
+
+fn huge_data() -> Vec<u8> {
+    let mut huge = vec![b'x'; HUGE_SIZE];
+    huge[..5].copy_from_slice(b"HUGE=");
+    huge[HUGE_SIZE - 1] = 0;
+    huge
+}
+
+fn alphabet(n: usize) -> Vec<u8> {
+    (0..n).map(|i| b'A' + (i % 26) as u8).collect()
+}
+
+fn tempfile(content: &[u8]) -> File {
+    let fd = sd_basic::tmpfile_util::open_tmpfile_unlinkable(None, OFlag::O_RDWR).unwrap();
+    let mut f = File::from(fd);
+    f.write_all(content).unwrap();
+    f.rewind().unwrap();
+    f
+}
+
+fn content(f: &mut File) -> Vec<u8> {
+    let mut v = Vec::new();
+    f.rewind().unwrap();
+    f.read_to_end(&mut v).unwrap();
+    v
+}
+
+fn compress_to_file(c: Compression, data: &[u8]) -> File {
+    let src = tempfile(data);
+    let mut dst = tempfile(b"");
+    assert_eq!(
+        compress_stream(c, src.as_fd(), dst.as_fd(), u64::MAX),
+        Ok(data.len() as u64)
+    );
+    dst.rewind().unwrap();
+    dst
+}
+
+fn compress_push(c: Compression, data: &[u8]) -> Vec<u8> {
+    let mut compressor = compressor_new(c).unwrap();
+    assert_eq!(compressor_type(&compressor), c);
+    let mut v = compressor_start(&mut compressor, data).unwrap();
+    v.extend(compressor_finish(&mut compressor).unwrap());
+    v
+}
+
+#[test]
+fn string_tables() {
+    for c in Compression::ALL {
+        assert_eq!(
+            compression_from_string(compression_to_string(c).unwrap()),
+            Some(c)
+        );
+        assert_eq!(
+            compression_from_string_harder(compression_uppercase_to_string(c).unwrap()),
+            Some(c)
+        );
+        assert_eq!(
+            compression_from_filename(&format!(
+                "a.b{}",
+                compression_extension_to_string(c).unwrap()
+            )),
+            c
+        );
+    }
+    assert_eq!(compression_from_string_harder("Xz"), None);
+    assert_eq!(compression_from_filename("xz"), Compression::None);
+}
+
+#[test]
+fn compress_decompress_blob() {
+    for c in compressions() {
+        for input in [TEXT, &random_data()] {
+            let compressed = compress_blob(c, input, 2048, -1).unwrap();
+            assert_eq!(
+                decompress_blob(c, &compressed, 0).as_deref(),
+                Ok(input),
+                "{c:?}"
+            );
+            assert!(decompress_blob(c, b"garbage", 0).is_err());
+        }
+    }
+}
+
+/// What gets larger by the attempt, up to and beyond the size of a block.
+#[test]
+fn compress_decompress_incompressible() {
+    for c in compressions() {
+        for n in [
+            100, 1000, 1024, 4096, 65_524, 131_071, 131_072, 131_073, 400_000,
+        ] {
+            let mut data = vec![0; n];
+            random_bytes(&mut data);
+            let compressed = compress_blob(c, &data, 2 * n + 1024, -1)
+                .unwrap_or_else(|e| panic!("{c:?} {n}: {e}"));
+            assert!(
+                decompress_blob(c, &compressed, 0).unwrap() == data,
+                "{c:?} {n}"
+            );
+        }
+    }
+}
+
+#[test]
+fn decompress_xz_single_byte() {
+    let compressed = compress_push(Compression::Xz, b"x");
+    assert_eq!(
+        decompress_blob(Compression::Xz, &compressed, 0).unwrap(),
+        b"x"
+    );
+}
+
+#[test]
+fn compress_blob_limits() {
+    for c in compressions() {
+        let data = random_data();
+        assert_eq!(
+            compress_blob(c, &data, data.len(), -1),
+            Err(Errno::ENOBUFS),
+            "{c:?}"
+        );
+        let data = alphabet(3000);
+        let n = compress_blob(c, &data, 3000, -1).unwrap().len();
+        assert!(compress_blob(c, &data, n, -1).is_ok(), "{c:?}");
+        assert_eq!(
+            compress_blob(c, &data, n - 1, -1),
+            Err(Errno::ENOBUFS),
+            "{c:?}"
+        );
+    }
+    assert_eq!(
+        compress_blob(Compression::Xz, &[b'a'; 79], 79, -1),
+        Err(Errno::ENOBUFS)
+    );
+    assert_eq!(
+        compress_blob(Compression::Xz, &[b'a'; 80], 100, 10),
+        Err(Errno::EINVAL)
+    );
+    assert_eq!(
+        compress_blob(Compression::Lz4, &[b'a'; 8], 100, -1),
+        Err(Errno::ENOBUFS)
+    );
+}
+
+#[test]
+fn decompress_blob_limits() {
+    let data = alphabet(300_000);
+    for c in compressions() {
+        let compressed = compress_blob(c, &data, data.len(), -1).unwrap();
+        for max in [1, 4096, 299_999] {
+            let r = decompress_blob(c, &compressed, max);
+            if c == Compression::Lz4 {
+                assert_eq!(r, Err(Errno::ENOBUFS));
+            } else {
+                assert_eq!(r.as_deref(), Ok(&data[..max]), "{c:?}");
+            }
+        }
+        for max in [300_000, 300_001] {
+            assert_eq!(
+                decompress_blob(c, &compressed, max).as_deref(),
+                Ok(data.as_slice()),
+                "{c:?}"
+            );
+        }
+        let e = if c == Compression::Xz {
+            Errno::ENOMEM
+        } else {
+            Errno::EBADMSG
+        };
+        assert_eq!(
+            decompress_blob(c, &compressed[..compressed.len() - 1], 0),
+            Err(e),
+            "{c:?}"
+        );
+    }
+}
+
+#[test]
+fn decompress_blob_zstd_unknown_size() {
+    let c = Compression::Zstd;
+    let input = alphabet(1024 * 1024);
+    let mut compressed = compress_push(c, &input);
+    assert_eq!(
+        decompress_blob(c, &compressed, 0).as_deref(),
+        Ok(input.as_slice())
+    );
+    assert_eq!(
+        decompress_blob(c, &compressed, 4096).as_deref(),
+        Ok(&input[..4096])
+    );
+
+    assert_eq!(
+        decompress_startswith(c, &compressed, &input[..4096], input[4096]),
+        Ok(true)
+    );
+    assert_eq!(
+        decompress_startswith(c, &compressed, &input[..4096], 0xff),
+        Ok(false)
+    );
+
+    // Concatenated frames must be decoded in full, not silently truncated at the end of the first one.
+    let multiframe = [compressed.as_slice(), &compressed].concat();
+    assert_eq!(
+        decompress_blob(c, &multiframe, 0),
+        Ok([input.as_slice(), &input].concat())
+    );
+
+    // Without a checksum the frame ends together with the content.
+    assert_ne!(compressed[4] & 0x04, 0);
+    compressed[4] &= !0x04;
+    compressed.truncate(compressed.len() - 4);
+    assert_eq!(decompress_blob(c, &compressed, 0), Ok(input));
+
+    let short = compress_push(c, b"hi\0");
+    assert_eq!(
+        decompress_startswith(c, &short, b"hello world", b'x'),
+        Ok(false)
+    );
+}
+
+#[test]
+fn decompress_startswith_all() {
+    let (data, huge) = (random_data(), huge_data());
+    for c in compressions() {
+        for (input, may_fail) in [(TEXT, false), (&data, true), (&huge, true)] {
+            let compressed = match compress_blob(c, input, 512, -1) {
+                Err(Errno::ENOBUFS) if may_fail => match compress_blob(c, input, 20000, -1) {
+                    Err(Errno::ENOBUFS) => continue,
+                    r => r.unwrap(),
+                },
+                r => r.unwrap(),
+            };
+            let len = input.iter().position(|b| *b == 0).unwrap();
+            let starts =
+                |n: usize, extra: u8| decompress_startswith(c, &compressed, &input[..n], extra);
+            assert_eq!(starts(len, 0), Ok(true), "{c:?}");
+            assert_eq!(starts(len, b'w'), Ok(false), "{c:?}");
+            assert_eq!(starts(len - 1, input[len - 1]), Ok(true), "{c:?}");
+            assert_eq!(starts(len - 1, b'w'), Ok(false), "{c:?}");
+        }
+    }
+}
+
+#[test]
+fn decompress_startswith_large() {
+    let large = alphabet(8 * 1024);
+    for c in compressions() {
+        let compressed = compress_blob(c, &large, large.len(), -1).unwrap();
+        for n in [1, 512, 4096] {
+            assert_eq!(
+                decompress_startswith(c, &compressed, &large[..n], large[n]),
+                Ok(true)
+            );
+            assert_eq!(
+                decompress_startswith(c, &compressed, &large[..n], 0xff),
+                Ok(false)
+            );
+        }
+    }
+}
+
+#[test]
+fn decompress_startswith_short() {
+    let mut text = vec![b'x'; 136];
+    text[..5].copy_from_slice(b"HUGE=");
+    text[135] = 0;
+    for c in compressions() {
+        let compressed = compress_blob(c, &text, 1024, -1).unwrap();
+        for i in 1..135 {
+            assert_eq!(
+                decompress_startswith(c, &compressed, &text[..i], text[i]),
+                Ok(true)
+            );
+            assert_eq!(
+                decompress_startswith(c, &compressed, &text[..i], b'y'),
+                Ok(false)
+            );
+        }
+        // More room for the output cannot substitute for missing input.
+        for i in 1..compressed.len() {
+            let r = decompress_startswith(c, &compressed[..i], &text[..135], 0);
+            assert!(matches!(r, Ok(_) | Err(Errno::EBADMSG)), "{c:?} {i} {r:?}");
+        }
+    }
+}
+
+#[test]
+fn compress_decompress_stream() {
+    let data = std::fs::read("/proc/self/exe").unwrap();
+    let data = &data[..data.len().min(3_000_000)];
+    for c in compressions() {
+        let mut dst = compress_to_file(c, data);
+        let cat = match c {
+            Compression::Xz => "xzcat",
+            Compression::Lz4 => "lz4cat",
+            Compression::Zstd => "zstdcat",
+            Compression::Gzip => "zcat",
+            _ => "bzcat",
+        };
+        if find_executable(cat).is_ok() {
+            let out = Command::new(cat)
+                .stdin(dst.try_clone().unwrap())
+                .output()
+                .unwrap();
+            assert!(out.status.success() && out.stdout == data, "{cat}");
+            dst.rewind().unwrap();
+        } else {
+            eprintln!("Skipping {cat}, could not find it");
+        }
+
+        let mut dst2 = tempfile(b"");
+        let n = data.len() as u64;
+        assert_eq!(decompress_stream(c, dst.as_fd(), dst2.as_fd(), n), Ok(()));
+        assert!(content(&mut dst2) == data);
+
+        dst.seek(SeekFrom::Start(1)).unwrap();
+        assert_eq!(
+            decompress_stream(c, dst.as_fd(), dst2.as_fd(), n),
+            Err(Errno::EBADMSG)
+        );
+        dst.rewind().unwrap();
+        dst2.rewind().unwrap();
+        assert_eq!(
+            decompress_stream(c, dst.as_fd(), dst2.as_fd(), n - 1),
+            Err(Errno::EFBIG)
+        );
+    }
+}
+
+fn assert_sparse(f: &File) {
+    let st = fstat(f).unwrap();
+    if lseek(f, 0, Whence::SeekHole).unwrap() < st.st_size {
+        assert!(st.st_blocks * 512 < st.st_size);
+    }
+}
+
+#[test]
+fn decompress_stream_sparse() {
+    let mut data_block = vec![0; 4096];
+    random_bytes(&mut data_block);
+    let zeros = vec![0; 65536];
+    let input = [&data_block[..], &zeros, &data_block, &zeros].concat();
+
+    for c in compressions() {
+        let mut compressed = compress_to_file(c, &input);
+        let mut decompressed = tempfile(b"");
+        let limit = input.len() as u64;
+        assert_eq!(
+            decompress_stream(c, compressed.as_fd(), decompressed.as_fd(), limit),
+            Ok(())
+        );
+        assert!(content(&mut decompressed) == input);
+        assert_sparse(&decompressed);
+
+        // Previous data is overwritten.
+        let old = [
+            vec![0; 4096],
+            data_block.repeat(16),
+            vec![0; 4096],
+            data_block.repeat(16),
+        ]
+        .concat();
+        let mut decompressed = tempfile(&old);
+        compressed.rewind().unwrap();
+        assert_eq!(
+            decompress_stream(c, compressed.as_fd(), decompressed.as_fd(), limit),
+            Ok(())
+        );
+        assert!(content(&mut decompressed) == input);
+
+        let stream = content(&mut compressed);
+        let multi = tempfile(&stream.repeat(4));
+        let mut decompressed = tempfile(b"");
+        assert_eq!(
+            decompress_stream(c, multi.as_fd(), decompressed.as_fd(), u64::MAX),
+            Ok(())
+        );
+        assert!(content(&mut decompressed) == input.repeat(4));
+
+        for bad in [
+            [&stream[..], b"a"].concat(),
+            stream[..stream.len() - 1].to_vec(),
+            Vec::new(),
+        ] {
+            let (bad, out) = (tempfile(&bad), tempfile(b""));
+            assert_eq!(
+                decompress_stream(c, bad.as_fd(), out.as_fd(), limit),
+                Err(Errno::EBADMSG),
+                "{c:?}"
+            );
+        }
+
+        for input in [zeros.clone(), [&zeros[..], &data_block].concat()] {
+            let compressed = compress_to_file(c, &input);
+            let mut out = tempfile(b"");
+            assert_eq!(
+                decompress_stream(c, compressed.as_fd(), out.as_fd(), input.len() as u64),
+                Ok(())
+            );
+            assert!(content(&mut out) == input);
+            assert_sparse(&out);
+        }
+    }
+}
+
+fn push_all(d: &mut Decompressor, pieces: &[&[u8]]) -> Result<Vec<u8>> {
+    let mut result = Vec::new();
+    for p in pieces {
+        decompressor_push(d, p, &mut |data| {
+            result.extend_from_slice(data);
+            Ok(())
+        })?;
+    }
+    Ok(result)
+}
+
+#[test]
+fn compressor_decompressor_push_api() {
+    for c in compressions() {
+        let full = compress_push(c, TEXT);
+        let mut d = None;
+        assert!(decompressor_detect(&mut d, &full));
+        let mut d = d.unwrap();
+        assert_eq!(decompressor_type(&d), c);
+        assert_eq!(
+            push_all(&mut d, &[&full, &full, &full, &full, b""]),
+            Ok(TEXT.repeat(4))
+        );
+
+        let mut d = decompressor_new(c);
+        let bytes: Vec<&[u8]> = full.chunks(1).chain([&b""[..]]).collect();
+        assert_eq!(push_all(&mut d, &bytes).as_deref(), Ok(TEXT), "{c:?}");
+
+        let empty = compress_push(c, b"");
+        assert_eq!(
+            push_all(&mut decompressor_new(c), &[&empty, b""]),
+            Ok(Vec::new()),
+            "{c:?}"
+        );
+    }
+    let mut d = None;
+    decompressor_force_off(&mut d);
+    assert_eq!(decompressor_type(d.as_ref().unwrap()), Compression::None);
+    assert_eq!(
+        push_all(d.as_mut().unwrap(), &[b"abc", b""]).as_deref(),
+        Ok(&b"abc"[..])
+    );
+    assert_eq!(
+        push_all(d.as_mut().unwrap(), &[b"abc"]),
+        Err(Errno::EBADMSG)
+    );
+
+    let mut d = None;
+    assert!(!decompressor_detect(&mut d, b"x"));
+    assert!(d.is_none());
+}
+
+#[test]
+fn decompressor_push_output_buffer_boundary() {
+    let mut src = vec![0; 2 * COMPRESS_PIPE_BUFFER_SIZE];
+    random_bytes(&mut src);
+    for c in compressions() {
+        let full = compress_push(c, &src);
+        for split in (COMPRESS_PIPE_BUFFER_SIZE - 64
+            ..full.len().min(COMPRESS_PIPE_BUFFER_SIZE + 192))
+            .step_by(3)
+        {
+            let mut d = decompressor_new(c);
+            let r = push_all(&mut d, &[&full[..split], &full[split..], b""]);
+            assert!(r.as_ref() == Ok(&src), "{c:?} {split}");
+        }
+    }
+}
+
+#[test]
+fn zlib_raw() {
+    let data = alphabet(5000);
+    let mut s = flate2::Compress::new_with_window_bits(flate2::Compression::default(), false, 12);
+    let mut v = Vec::with_capacity(10000);
+    s.compress_vec(&data, &mut v, flate2::FlushCompress::Finish)
+        .unwrap();
+    assert_eq!(
+        decompress_zlib_raw(&v, 5000, -12).as_deref(),
+        Ok(data.as_slice())
+    );
+    assert_eq!(decompress_zlib_raw(&v, 5001, -12), Err(Errno::EBADMSG));
+    assert_eq!(decompress_zlib_raw(&v, 4999, -12), Err(Errno::EBADMSG));
+    assert_eq!(decompress_zlib_raw(&v, 5000, 12), Err(Errno::EBADMSG));
+}
+
+/// What a corrupted input gives does not matter, as long as it is an answer.
+#[test]
+fn corrupted_input() {
+    let mut text = Vec::new();
+    for i in 0..400 {
+        writeln!(
+            text,
+            "line {i} of {}, {}",
+            i * 7919 % 1000,
+            ["warning", "error", "notice"][i % 3]
+        )
+        .unwrap();
+    }
+    let mut seed = 1u64;
+    let mut random = |n: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    for c in compressions() {
+        for original in [
+            compress_blob(c, &text, text.len(), -1).unwrap(),
+            compress_push(c, &text),
+        ] {
+            for _ in 0..400 {
+                let mut v = original.clone();
+                for _ in 0..=random(3) {
+                    // The beginning has the interesting parts.
+                    let at = random(v.len()).min(random(v.len()));
+                    v[at] ^= 1 << random(8);
+                }
+                if random(4) == 0 {
+                    v.truncate(random(v.len()) + 1);
+                }
+                let limit = 1 << 20;
+                let _ = decompress_blob(c, &v, limit);
+                let _ = decompress_startswith(c, &v, &text[..200], text[200]);
+                let mut total = 0;
+                let mut d = decompressor_new(c);
+                for piece in v.chunks(1000).chain([&b""[..]]) {
+                    let r = decompressor_push(&mut d, piece, &mut |data| {
+                        total += data.len();
+                        if total > limit {
+                            Err(Errno::EFBIG)
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    if r.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}

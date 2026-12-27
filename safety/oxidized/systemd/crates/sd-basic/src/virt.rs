@@ -575,7 +575,7 @@ fn running_in_pidns() -> Result<bool> {
 
 fn detect_container_files() -> Virtualization {
     const CONTAINER_FILE_TABLE: [(&str, Virtualization); 2] = [
-        // https://github.com/containers/podman/issues/6192
+        // Podman makes it in every container.
         ("/run/.containerenv", Virtualization::Podman),
         // Last, since images may contain it by accident.
         ("/.dockerenv", Virtualization::Docker),

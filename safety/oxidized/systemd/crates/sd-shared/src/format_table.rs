@@ -1,15 +1,20 @@
 //! `src/shared/format-table.c`: tables whose columns shrink and wrap to fit the
 //! terminal, or that turn into JSON.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::net::IpAddr;
+use std::os::fd::AsFd;
 
+use sd_basic::format_ifname::{FormatIfnameFlag, format_ifname_full};
 use sd_basic::glyph_util::{Glyph, glyph, glyph_check_mark};
 use sd_basic::id128::Id128;
-use sd_basic::path_util::path_extract_filename;
+use sd_basic::in_addr_util::in_addr_to_string;
+use sd_basic::path_util::{path_compare, path_extract_filename};
 use sd_basic::signal_util::signal_to_string;
+pub use sd_basic::stat_util::inode_type_to_string;
 use sd_basic::string_util::{
     ellipsize, string_extract_line, string_truncate_lines, strip_tab_ansi, strverscmp_improved,
     yes_no,
@@ -28,7 +33,7 @@ use crate::ansi_color::{
 };
 use crate::pager::{PagerFlags, pager_have, pager_open};
 use crate::pretty_print::{terminal_urlify, urlify_enabled};
-use sd_basic::terminal_util::columns;
+use sd_basic::terminal_util::{columns, isatty_safe};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TableErsatz {
@@ -102,30 +107,6 @@ pub enum CellData {
     ModeInodeType(u32),
     Devnum(u64),
     Json(Value),
-}
-
-pub fn inode_type_to_string(mode: u32) -> Option<&'static str> {
-    Some(match mode & libc::S_IFMT {
-        libc::S_IFREG => "reg",
-        libc::S_IFDIR => "dir",
-        libc::S_IFLNK => "lnk",
-        libc::S_IFCHR => "chr",
-        libc::S_IFBLK => "blk",
-        libc::S_IFIFO => "fifo",
-        libc::S_IFSOCK => "sock",
-        _ => return None,
-    })
-}
-
-fn format_ifname(ifindex: i32) -> String {
-    let mut buf = [0u8; libc::IF_NAMESIZE];
-    // SAFETY: the buffer is as large as the call requires.
-    let r = unsafe { libc::if_indextoname(ifindex as u32, buf.as_mut_ptr().cast()) };
-    if r.is_null() {
-        return ifindex.to_string();
-    }
-    let n = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..n]).into_owned()
 }
 
 pub const FORMAT_BYTES_USE_IEC: u32 = 1 << 0;
@@ -343,22 +324,6 @@ impl CellData {
     }
 }
 
-/// `path_compare()` of two paths in the form tables hold them.
-fn path_compare(a: &str, b: &str) -> Ordering {
-    b.starts_with('/')
-        .cmp(&a.starts_with('/'))
-        .reverse()
-        .then_with(|| {
-            let parts = |s: &str| {
-                s.split('/')
-                    .filter(|c| !c.is_empty() && *c != ".")
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            };
-            parts(a).cmp(&parts(b))
-        })
-}
-
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct CellSettings: u8 {
@@ -381,8 +346,8 @@ pub struct Cell {
     uppercase: bool,
     underline: bool,
     rgap_underline: bool,
-    color: &'static str,
-    color_owned: Option<String>,
+    /// Empty for none, like the next one.
+    color: Cow<'static, str>,
     rgap_color: &'static str,
     url: Option<String>,
     /// Which of the settings above were made. The cell above is where the others come from.
@@ -392,17 +357,16 @@ pub struct Cell {
 impl Cell {
     pub fn new(data: CellData) -> Self {
         Self {
+            uppercase: matches!(data, CellData::Header(_)),
             data,
             minimum_width: 1,
             maximum_width: usize::MAX,
             weight: 100,
             align_percent: 0,
             ellipsize_percent: 100,
-            uppercase: false,
             underline: false,
             rgap_underline: false,
-            color: "",
-            color_owned: None,
+            color: Cow::Borrowed(""),
             rgap_color: "",
             url: None,
             set: CellSettings::empty(),
@@ -482,12 +446,12 @@ impl Cell {
     }
 
     pub fn color(mut self, color: &'static str) -> Self {
-        self.color = color;
+        self.color = color.into();
         self
     }
 
     pub fn color_string(mut self, color: String) -> Self {
-        self.color_owned = Some(color);
+        self.color = color.into();
         self
     }
 
@@ -522,11 +486,8 @@ impl Cell {
     }
 
     fn color_sequence(&self) -> Option<&str> {
-        if let Some(c) = &self.color_owned {
-            return Some(c);
-        }
         if !self.color.is_empty() {
-            return Some(self.color);
+            return Some(&self.color);
         }
         if self.data.is_empty() {
             return Some(ansi_grey());
@@ -577,15 +538,11 @@ fn format_strv_width(l: &[String], column_width: usize) -> String {
     out
 }
 
-fn console_width_height(s: &str) -> Result<(usize, usize)> {
-    let s = s.strip_suffix('\n').unwrap_or(s);
-    let mut width = 0;
-    let mut height = 0;
-    for line in s.split('\n') {
-        width = width.max(utf8_console_width(line).ok_or(Errno::EINVAL)?);
-        height += 1;
-    }
-    Ok((width, height))
+/// The width of the longest line. `EINVAL` for characters that are none.
+fn console_width(s: &str) -> Result<usize> {
+    s.split('\n').try_fold(0, |width, line| {
+        Ok(width.max(utf8_console_width(line).ok_or(Errno::EINVAL)?))
+    })
 }
 
 fn align_string(s: &str, url: Option<&str>, new_length: usize, percent: u32) -> String {
@@ -619,7 +576,7 @@ impl Table {
     pub fn new(headers: &[&str]) -> Self {
         let mut t = Self::new_raw(headers.len());
         for h in headers {
-            t.add(Cell::new(CellData::Header(h.to_string())).uppercase());
+            t.add(Cell::new(CellData::Header(h.to_string())));
         }
         t
     }
@@ -628,12 +585,8 @@ impl Table {
         let mut t = Self::new_raw(2);
         t.vertical = true;
         t.header = false;
-        t.add(
-            Cell::new(CellData::Header("key".into()))
-                .uppercase()
-                .align_percent(100),
-        );
-        t.add(Cell::new(CellData::Header("value".into())).uppercase());
+        t.add(Cell::new(CellData::Header("key".into())).align_percent(100));
+        t.add(Cell::new(CellData::Header("value".into())));
         t
     }
 
@@ -669,8 +622,12 @@ impl Table {
         }
     }
 
-    /// Fills up the row to the given column.
+    /// Fills up the row to the given column, with one empty cell at least: 0 completes the row, or adds an empty one.
+    ///
+    /// # Panics
+    /// If there is no such column.
     pub fn fill_empty(&mut self, until_column: usize) {
+        assert!(until_column < self.n_columns, "no such column");
         loop {
             self.add(Cell::empty());
             if self.cells.len() % self.n_columns == until_column {
@@ -684,14 +641,24 @@ impl Table {
         &mut self.cells[column]
     }
 
+    fn index(&self, row: usize, column: usize) -> Option<usize> {
+        let i = row * self.n_columns + column;
+        (column < self.n_columns && i < self.cells.len()).then_some(i)
+    }
+
     pub fn cell(&mut self, row: usize, column: usize) -> Option<&mut Cell> {
-        self.cells.get_mut(row * self.n_columns + column)
+        self.index(row, column).map(|i| &mut self.cells[i])
     }
 
     pub fn data(&self, row: usize, column: usize) -> Option<&CellData> {
-        self.cells
-            .get(row * self.n_columns + column)
-            .map(|c| &c.data)
+        self.index(row, column).map(|i| &self.cells[i].data)
+    }
+
+    /// Appends a cell once more, with all of its settings.
+    pub fn dup_cell(&mut self, row: usize, column: usize) -> Result {
+        let i = self.index(row, column).ok_or(Errno::ENXIO)?;
+        self.cells.push(self.cells[i].clone());
+        Ok(())
     }
 
     pub fn set_header(&mut self, b: bool) {
@@ -740,6 +707,13 @@ impl Table {
         self.json_fields[index] = Some(name.to_string());
     }
 
+    /// Goes back to the name made from the header.
+    pub fn unset_json_field_name(&mut self, index: usize) {
+        if let Some(name) = self.json_fields.get_mut(index) {
+            *name = None;
+        }
+    }
+
     /// The number of rows, the header included.
     pub fn rows(&self) -> usize {
         self.cells.len() / self.n_columns
@@ -766,7 +740,8 @@ impl Table {
         rows
     }
 
-    fn format(&self, cell: &Cell, avoid_uppercasing: bool, column_width: usize) -> String {
+    /// `ENOMEM` if there is no text for the cell, since upstream drops the actual error and takes it for that.
+    fn format(&self, cell: &Cell, avoid_uppercasing: bool, column_width: usize) -> Result<String> {
         use CellData::*;
 
         let ersatz = || self.ersatz.as_str().to_string();
@@ -781,7 +756,7 @@ impl Table {
             }
             s
         };
-        match &cell.data {
+        Ok(match &cell.data {
             Empty => ersatz(),
             String(s) | StringWithAnsi(s) | Path(s) | Field(s) | Header(s) | Version(s) => text(s),
             PathBasename(s) => text(&path_extract_filename(s).unwrap_or_else(|_| s.clone())),
@@ -821,8 +796,10 @@ impl Table {
             Uint64Hex(u) => format!("{u:x}"),
             Uint64Hex0x(u) => format!("0x{u:x}"),
             Percent(p) => format!("{p}%"),
-            Ifindex(i) => format_ifname(*i),
-            InAddr(a) => a.to_string(),
+            Ifindex(i) => format_ifname_full(*i, FormatIfnameFlag::Ifindex)
+                .ok()
+                .ok_or(Errno::ENOMEM)?,
+            InAddr(a) => in_addr_to_string(*a),
             Id128(id) => id.to_string(),
             Uuid(id) => id.to_uuid_string(),
             Uid(u32::MAX | 0xffff)
@@ -837,9 +814,11 @@ impl Table {
             Mode(m) => format!("{:04o}", m & 0o7777),
             ModeInodeType(m) => inode_type_to_string(*m).map_or_else(ersatz, str::to_string),
             Devnum(d) => format!("{}:{}", libc::major(*d), libc::minor(*d)),
-            Json(Value::Null) => ersatz(),
-            Json(v) => json::format(v, FormatFlags::empty()).unwrap_or_default(),
-        }
+
+            Json(v) => json::format(v, FormatFlags::empty())
+                .ok()
+                .ok_or(Errno::ENOMEM)?,
+        })
     }
 
     fn format_strip_ansi(
@@ -847,34 +826,33 @@ impl Table {
         cell: &Cell,
         avoid_uppercasing: bool,
         column_width: usize,
-    ) -> String {
-        let s = self.format(cell, avoid_uppercasing, column_width);
-        if matches!(cell.data, CellData::StringWithAnsi(_)) {
+    ) -> Result<String> {
+        let s = self.format(cell, avoid_uppercasing, column_width)?;
+        Ok(if matches!(cell.data, CellData::StringWithAnsi(_)) {
             strip_tab_ansi(&s, None)
         } else {
             s
-        }
+        })
     }
 
-    /// The width a cell asks for.
-    fn requested_width(&self, cell: &Cell, available: usize) -> Result<usize> {
-        let mut s = self.format_strip_ansi(cell, false, available);
-        let mut extra = 0;
+    /// The width a cell asks for, and the one with which there is also room for an ellipsis if lines are left out.
+    fn requested_width(&self, cell: &Cell, available: usize) -> Result<(usize, usize)> {
+        let mut s = self.format_strip_ansi(cell, false, available)?;
+        let mut with_ellipsis = 0;
         if self.cell_height_max != usize::MAX {
             let (truncated, applied) = string_truncate_lines(&s, self.cell_height_max);
             if applied {
                 // The last line shown gets an ellipsis.
                 let (last, _) = string_extract_line(&s, self.cell_height_max - 1);
-                extra = utf8_console_width(last).unwrap_or(0)
+                with_ellipsis = utf8_console_width(last).unwrap_or(0)
                     + utf8_console_width(glyph(Glyph::Ellipsis)).unwrap_or(0);
             }
             s = truncated;
         }
-        let (width, _) = console_width_height(&s)?;
-        Ok(width
+        let width = console_width(&s)?
             .min(cell.maximum_width)
-            .max(cell.minimum_width)
-            .max(extra))
+            .max(cell.minimum_width);
+        Ok((width, width.max(with_ellipsis)))
     }
 
     fn display_columns(&self) -> Vec<usize> {
@@ -899,7 +877,7 @@ impl Table {
                 for (j, c) in display.iter().enumerate() {
                     let cell = &self.cells[row * self.n_columns + c];
                     any_soft |= matches!(&cell.data, CellData::StrvWrapped(l) if !l.is_empty());
-                    let w =
+                    let (_, w) =
                         self.requested_width(cell, width.as_ref().map_or(usize::MAX, |w| w[j]))?;
                     requested[j] = requested[j].max(w);
                     minimum[j] = minimum[j].max(cell.minimum_width);
@@ -912,12 +890,17 @@ impl Table {
             let gaps = n - 1;
             let table_requested = gaps + requested.iter().sum::<usize>();
             let table_minimum = gaps + minimum.iter().sum::<usize>();
-            let table_maximum = maximum.iter().fold(gaps, |sum, m| sum.saturating_add(*m));
+            // Wraps around where upstream's sum does: with a maximum in the last column, but not in the one before,
+            // the table gets as narrow as the last column may be.
+            let table_maximum = maximum.iter().fold(gaps, |sum, m| {
+                if *m == usize::MAX {
+                    *m
+                } else {
+                    sum.wrapping_add(*m)
+                }
+            });
 
-            let to_pipe = || {
-                use std::io::IsTerminal;
-                pager_have() || !std::io::stdout().is_terminal()
-            };
+            let to_pipe = || pager_have() || !isatty_safe(std::io::stdout().as_fd());
             let effective = if self.width != 0 && self.width != usize::MAX {
                 self.width
             } else if self.width == 0 || ((width.is_some() || !any_soft) && to_pipe()) {
@@ -999,9 +982,9 @@ impl Table {
                 for (j, c) in display.iter().enumerate() {
                     let cell = &self.cells[row + c];
                     let formatted = if colors {
-                        self.format(cell, false, width[j])
+                        self.format(cell, false, width[j])?
                     } else {
-                        self.format_strip_ansi(cell, false, width[j])
+                        self.format_strip_ansi(cell, false, width[j])?
                     };
                     let (line, more) = string_extract_line(&formatted, n_subline);
                     let mut lines_truncated = false;
@@ -1119,7 +1102,11 @@ impl Table {
         }
         match &cell.data {
             CellData::Header(s) | CellData::Field(s) => table_mangle_to_json_field_name(s),
-            _ => table_mangle_to_json_field_name(&self.format_strip_ansi(cell, true, usize::MAX)),
+            _ => table_mangle_to_json_field_name(
+                &self
+                    .format_strip_ansi(cell, true, usize::MAX)
+                    .unwrap_or_default(),
+            ),
         }
     }
 
@@ -1179,24 +1166,23 @@ impl Table {
 }
 
 /// Gives a column the same width in all of the tables.
-pub fn table_sync_all_column_widths(column: usize, tables: Vec<&mut Table>) {
-    let width = tables
-        .iter()
-        .flat_map(|t| {
-            t.cells
-                .iter()
-                .skip(column)
-                .step_by(t.n_columns)
-                .map(|c| t.requested_width(c, usize::MAX).unwrap_or(0))
-        })
-        .max()
-        .unwrap_or(0);
+pub fn table_sync_all_column_widths(column: usize, tables: Vec<&mut Table>) -> Result {
+    let mut width = 0;
+    for t in &tables {
+        for cell in t.cells.iter().skip(column).step_by(t.n_columns) {
+            let (w, _) = t
+                .requested_width(cell, usize::MAX)
+                .map_err(|e| log_error_errno!(e, "Failed to query table column width"))?;
+            width = width.max(w);
+        }
+    }
     for t in tables {
         let n = t.n_columns;
         for cell in t.cells.iter_mut().skip(column).step_by(n) {
             cell.minimum_width = width;
         }
     }
+    Ok(())
 }
 
 /// Spaces and symbols turn into "_", and words start with a lowercase letter
@@ -1223,17 +1209,5 @@ pub fn table_mangle_to_json_field_name(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn check_marks_are_glyphs() {
-        // ASCII without a UTF-8 locale, which is up to the environment of the test.
-        let mut t = Table::new(&["a", "b"]);
-        t.add_many([true, false].map(|b| Cell::new(CellData::BooleanCheckmark(b))));
-        t.set_header(false);
-        t.set_width(0);
-        let expected = format!("{} {}\n", glyph_check_mark(true), glyph_check_mark(false));
-        assert_eq!(t.format_to_string(), Ok(expected));
-    }
-}
+#[path = "tests/format_table.rs"]
+mod tests;
