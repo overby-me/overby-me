@@ -88,7 +88,7 @@ in
     ${pristine}/usr/bin/systemd-sysusers --root=$root
     ${pristine}/usr/bin/systemd-hwdb --root=$root --usr update
     rm -rf $root/usr/lib/udev/hwdb.d
-    (cd $root && find . -print0 | sort -z | cpio --quiet -o -H newc -R +0:+0 --reproducible --null) | zstd -T0 -3 >$out
+    (cd $root && find . -print0 | sort -z | cpio --quiet -o -H newc -R +0:+0 --reproducible --null) | zstd -T0 -12 --long=27 >$out
     BUILD
     fakeroot bash build.sh $PWD/root
   ''

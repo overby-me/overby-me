@@ -70,6 +70,9 @@ in rec {
     for dir in bin lib; do ln -s usr/$dir $root/$dir; done
     ln -s usr/bin $root/sbin
     ln -s usr/lib $root/lib64
+    # From mkosi. PID 1 sets the clock back if it is 15 years ahead of this file
+    # and of the time systemd was built, which is 1980 for Nix.
+    touch $root/usr/lib/clock-epoch
   '';
 
   # The skeleton with systemd in it.

@@ -1,111 +1,83 @@
 # Testing
 
-Three layers: workspace unit tests, differential tests against real systemd, and the
-upstream systemd integration suite in a NixOS VM.
+There are three layers. Each one finds what the others do not:
+
+| Layer | What it shows | Runs by itself |
+|-|-|-|
+| [Unit tests](#unit-tests) | functions behave like upstream's, with upstream's vectors | `cargo test` |
+| [Upstream's integration suite](#upstreams-integration-suite) | the programs work together in a system, as upstream wants it | one Nix check per test |
+| [Comparisons with C](#comparing-with-c) | same output, status, files and messages, also where nobody has written a test | no |
 
 ## Unit tests
 
 ```sh
-cargo test --workspace          # or: just test
-cargo test -p libsystemd
-cargo test -p libsystemd -- journal
+cargo test --workspace
+cargo test -p sd-basic -- calendarspec
 ```
 
-About 9,700 test functions across 93 crates.
+They are ports of upstream's `test-*.c` with their vectors, the replay of upstream's fuzz corpora, and tests of our own for what
+those do not reach. Which of upstream's are missing is in [TEST-OVERRIDES.md](TEST-OVERRIDES.md#upstreams-unit-tests).
 
-### Robustness fuzzers
+**Plain `cargo test` tests less than it says.** Three kinds of tests need something that is not there by default:
 
-Several parsers that consume attacker-influenced or corrupt input carry an in-tree,
-dependency-free fuzzer: a seeded LCG assembles random inputs and each is run through the
-parser under `std::panic::catch_unwind`. Where a parse can loop (calendar/time
-`next_elapse` searches), a worker thread is joined under a 30s wall-clock budget so a
-hang, not just a panic, fails the test. They take no new dependencies and run in a few
-seconds each. Grep for `fn fuzz_`:
+| Needs | Without it | How to give it |
+|-|-|-|
+| a C library that the program loads at run time | passes and prints "nothing tested" or "skipping", seen with `--nocapture` only | `$LD_LIBRARY_PATH`, see below |
+| root in a virtual machine | `#[ignore]`d, or passes and prints "not root in a virtual machine, skipping" | [in a VM](#privileged-unit-tests-in-a-virtual-machine) |
+| a TPM, upstream's programs or its fuzz corpora | `#[ignore]`d | the variables below |
 
-- binary journal objects (`c_journal`, `entry`) and the export format,
-- the unit-file parser (`parse_file` + `parse_service`, including size/rlimit values),
-- the calendar parser (`CalendarSpec::parse` + chained `next_elapse`),
-- the `systemd-analyze` time parsers (`parse_timestamp`, `TimeSpan::parse`),
-- the resolved/networkd wire parsers,
-- the `systemd-network-generator` kernel-command-line parser + generator
-  (`parse_cmdline` + `generate` over random `ip=`/`vlan=`/`bond=`/`rd.route=`/… soup),
-- the `systemd-fstab-generator` fstab parser + emitters (`parse_fstab` + `emit_*`).
-
-The time fuzzer caught a real overflow panic on an out-of-range year, and the journal
-fuzzers caught amplification and underflow DoS bugs; the rest were clean nets. When adding
-a parser over untrusted bytes, add a matching fuzzer.
-
-## Differential tests
-
-`crates/difftest` runs identical input through oxidized-systemd and through real systemd and
-compares outputs, with built-in normalizers for timestamps, PIDs, boot IDs, machine IDs,
-addresses and non-deterministic ordering.
+### With the C libraries
 
 ```sh
-just difftest                     # all
-just difftest-list                # enumerate
-just difftest-report              # JUnit + JSON + Markdown into result/
-just difftest-update-snapshots    # approve current outputs as golden
+libs=$(nix build --no-link --print-out-paths \
+  nixpkgs#{openssl,cryptsetup,elfutils,libxcrypt,libidn2,curl,libfido2,p11-kit,xz,zstd,zlib,bzip2}^out \
+  nixpkgs#{util-linux,libarchive,lz4,libpwquality}^lib | sed 's,$,/lib,' | paste -sd:)
+LD_LIBRARY_PATH=$libs cargo test -p sd-shared -- --nocapture
 ```
 
-### In-process differential oracles
+In sd-shared about 50 messages of that kind go away with it. sd-basic, sd-cryptsetup, sd-dissect, sd-dns, resolved, sd-tpm2,
+sd-home-shared, homework, repart, import and pull need libraries as well. resolved's tests also want `openssl` in `$PATH`.
 
-A lighter-weight, host-independent complement runs a corpus through both the rust
-binary and the corresponding C binary in the same process and asserts they agree. Each
-oracle is a `#[test]` gated on an env var naming the C binary, so plain `cargo test` and
-CI without the C tools skip it silently. `just differential` resolves the C binaries
-from `nixpkgs#systemd` and sets every gate:
+### With other things
+
+| Variable | What for |
+|-|-|
+| `FUZZ_CORPUS=.../test/fuzz` | upstream's corpora, for libsystemd-network and networkd: `-- --ignored fuzz` |
+| `SYSTEMD_TPM2_DEVICE_TEST=swtpm:path=SOCKET` | a software TPM for sd-tpm2: `-- --ignored --test-threads=1`. Never the TPM of your machine |
+| `TEST_VARLINK_IDL`, `TEST_VARLINKCTL` | upstream's `test-varlink-idl` and `varlinkctl`, for sd-varlink |
+| `UNIT_TESTS` | the directory of upstream's compiled unit tests, for sd-dns: compares mutated records |
+| `NETWORK_GPERF_DIR` | upstream's `src/network`, for networkd: are all settings of the gperf tables there? |
+| `SYSTEMD_ANALYZE`, `SYSTEMD_CREDS`, `SYSTEMD_ESCAPE`, `SYSTEMD_FSTAB_GENERATOR`, `SYSTEMD_ID128`, `SYSTEMD_SYSCTL`, `SYSTEMD_SYSTEMCTL`, `SYSTEMD_SYSUSERS`, `SYSTEMD_TMPFILES` | upstream's program of that name, for `tests/differential_vs_c.rs` of the crate. Without it the tests pass and test nothing |
+
+### Privileged unit tests in a virtual machine
+
+Tests of BPF programs, device-mapper, user namespaces, network interfaces and Btrfs want root and change the kernel. They
+must not run on your machine, not even in a user namespace: looking up a generic netlink family, creating a link, or using a
+rare file system or cipher makes the kernel load a module for the whole machine. `sd_netlink::testing::may_change_kernel()`
+is the check that such a test begins with.
+
+The test image can run them. Build the test program, lay it out in a tree together with a script that takes the place of
+`TEST-01-BASIC.sh`, and boot the tree with [`--patch`](#upstreams-integration-suite):
 
 ```sh
-just differential
+cargo test -p sd-dissect --test privileged --no-run     # prints the path of the program
+# TREE/usr/lib/oxidized/unit-tests                                  the program, interpreter and RUNPATH set to /usr/lib
+# TREE/usr/lib/systemd/tests/testdata/units/TEST-01-BASIC.sh        a script that ends with "touch /testok"
+boot TEST-01-BASIC OUTPUT-DIRECTORY --timeout 300 --patch TREE
 ```
 
-Covered so far:
+The line in the script is `/usr/lib/oxidized/unit-tests --ignored --test-threads=1 --nocapture`, and the result is in `console.txt`.
+Mount a Btrfs over `/var/tmp` first for `nsresourced`, `nspawn` and `sd-machine-shared`.
 
-- journal export-format parsing (`systemd-journal-remote`);
-- unit-name escaping (`systemd-escape`: escape / path / mangle / template / suffix /
-  unescape, plus the option-validation and path-warning error paths);
-- `systemd-analyze` `timespan` / `calendar` / `timestamp` / `exit-status` /
-  `condition` / `compare-versions` / `capability` / `architectures`;
-- the `systemd-id128` `show` table, the `-a APP` app-specific derivation, and the
-  pretty / JSON output formats;
-- the `systemd-creds list` empty-set `ENXIO` exit contract;
-- `systemd-network-generator`: `ip=`, `ifname=`, `net.ifname_policy=`, `net.ifnames=`,
-  `rd.route=`, and the merged `vlan=`/`bond=`/`bridge=` per-interface `.netdev`/`.network`
-  files (whole generated file trees, byte-for-byte);
-- `systemd-fstab-generator`: device-node canonicalization, `blockdev@` ordering,
-  `SourcePath`/`Documentation`/`Where`/`Type`, and the `.requires`/`.wants` symlink tree.
+`#[ignore]`d for this reason are tests in core (BPF, 9), nsresourced (7), sd-dissect (10), networkd (7), sd-basic, sd-machine-shared
+and nspawn (1 each).
 
-Together these have found and fixed roughly two dozen real drift bugs, from a unitless
-`timespan` read as microseconds instead of seconds and a UTC-suffixed `timestamp`
-silently zeroing its seconds, to `systemd-network-generator` dropping an `rd.route=`
-that shared an interface with `ip=`, and `systemd-fstab-generator` leaving `UUID=`
-device specs unresolved and never ordering mounts after their `blockdev@` target.
+### Adding tests
 
-Each oracle compares the *semantic* result, not raw stdout, and deliberately does not
-flag these intentional differences:
-
-- **Presentation.** Labels and column widths differ; `timespan` compares the μs value,
-  `calendar`/`timestamp` the `Normalized form:` line, `exit-status` the name/class
-  columns. rust's `timestamp` also prints an extra `(in UTC):` line, and the wall-clock
-  `From now:` line is not compared.
-- **Lenient vs strict arguments.** `systemd-analyze exit-status` warns and continues on a
-  non-numeric argument where C errors and aborts, so the corpus feeds only numeric
-  statuses.
-- **No timezone database.** `systemd-analyze timestamp` evaluates in UTC and rejects a
-  non-UTC zone rather than misparsing it; the corpus uses UTC-anchored inputs.
-- **Environment-gated wiring.** `systemd-fstab-generator`'s fsck dependencies (both the
-  per-mount `systemd-fsck@` and the root `systemd-fsck-root.service`) are gated in C on
-  `sysfs_check()`, so their presence depends on the host and is excluded; the oracle
-  compares a per-unit set of the environment-independent fields plus the non-fsck symlink
-  tree, so header field order and section layout are also ignored.
-- **Parsed-but-dropped inputs.** `systemd-network-generator` accepts `team=` and
-  `net.ifnames=` but, like C, writes no file for them (`team=` is not even a C
-  kernel-command-line option, and `net.ifnames=` is udev's concern). C also parses
-  `bond=` options and then drops them, so the `.netdev` carries no `[Bond]` section.
-  Everything the generator *does* emit — `ip=`/`ifname=`/`net.ifname_policy=`/`rd.route=`
-  and the merged `vlan=`/`bond=`/`bridge=` `70-<ifname>.netdev`/`.network` files — is
-  byte-faithful.
+- Port upstream's test with its vectors, under the name of its C file. If one does not make sense here, it goes into
+  [TEST-OVERRIDES.md](TEST-OVERRIDES.md).
+- A parser of data from outside gets upstream's corpus and damaged copies of it as input, and must not panic.
+- A test that skips says so on standard output.
 
 ## Upstream's integration suite
 
@@ -125,6 +97,7 @@ nix build .#checks.x86_64-linux.c-systemd-upstream-TEST-07-PID1 -L           # t
 | `kernel.nix` | nixpkgs' latest kernel, configured as the tests expect it. |
 | `programs.nix` | Programs the tests use that nixpkgs does not have: dfuzzer and ISC's `dhcpd`. |
 | `run.nix`, `run.nu` | Boot the image into one `TEST-*.service`. |
+| `relay.rs` | Buffers the guest's journal and console, so that a busy disk does not hold it up. |
 | `patch/` | The unit with which the guest confirms `--patch`. |
 | `tests.txt` | Every test upstream registers. The `upstream-registry` check fails when it is stale. |
 
@@ -139,10 +112,11 @@ Boot on, and the keys of the image enrolled. `linux` boots the kernel directly w
 initrd, and `linux-noinitrd` without one.
 
 That last one is why the kernel is not nixpkgs' own: the drivers for the root file system
-have to be built in. It also creates loop devices on demand only and supports 6rd tunnels,
-as the kernels of the distributions do that upstream tests on. Drivers for hardware that
-QEMU does not have are off, which keeps the image small. No binary cache has this kernel, so
-a new version of nixpkgs costs a kernel build of about half an hour.
+have to be built in, and the one for the clock, which would jump once udev loads that. The
+kernel also creates loop devices on demand only and supports 6rd tunnels, as those of the
+distributions do that upstream tests on. Drivers for hardware that QEMU does not have are
+off, which keeps the image small. No binary cache has this kernel, so a new version of
+nixpkgs costs a kernel build: half an hour on an idle machine, more than one on a busy one.
 
 `boot` of `run.nix` is a script that runs a test outside of a Nix build:
 
@@ -152,14 +126,22 @@ boot TEST-07-PID1 OUTPUT-DIRECTORY --match-subtest '[.]exec-context[.]sh$' --tim
 
 `--patch TREE` tries out programs without a new image. The tree goes over the root file
 system and, for tests that boot with one, over the initrd as well, whose unified kernel
-image is rebuilt and signed for that. `--patch-root-only` and `--patch-initrd-only` tell the
-two apart when something fails. Every system that boots, the initrd included, then compares
+image is rebuilt and signed for that. The initrd only gets files that replace one of its
+own, and their libraries: the larger it is, the less memory is left for the kernel to
+reserve in TEST-91-LIVEUPDATE. `--patch-root-only` and `--patch-initrd-only` tell the two
+apart when something fails. Every system that boots, the initrd included, then compares
 the checksums of the files, and of the running PID 1 if the tree has one. Unless all of them
 confirm the tree, the result is `patch-missing`, whatever the test says, and the lines
-starting with `patch:` tell why. A system that hangs before `basic.target` counts as well.
+starting with `patch:` tell why, and which files the initrd did not get. A system that hangs
+before `basic.target` counts as well.
 
 `--keep-journal` leaves the guest's journal in the output directory even if the test passes.
-`serial.txt` has what the firmware and the kernel print before the console is up.
+`serial.txt` has what the firmware and the kernel print before the console is up. It appears
+at the end of the run only.
+
+The result `host-too-slow` is a failure that may not be the guest's: a line starting with
+`host:` says that the guest had to wait for this machine to take its output, or that the end
+of the journal is missing. Repeat the run.
 
 When a test fails, run it against the oracle first. A failure there is a gap in the image;
 anything else is ours.
@@ -172,7 +154,8 @@ test has a TPM, because the firmware then measures the kernel image into it.
 
 Three tests skip themselves (exit status 77, result `skipped`), as they do in upstream's
 own runs on a machine and a distribution like this one. Their checks do not build, so that
-a skip never counts as a pass.
+a skip never counts as a pass. Any other test that skips is a failure: the lines starting
+with `skipped:` are the last ones it printed.
 
 | Test | Why |
 |------|-----|
@@ -180,148 +163,90 @@ a skip never counts as a pass.
 | TEST-88-UPGRADE | Wants two sets of the distribution's rpm or deb packages to upgrade between. |
 | TEST-94-COCO | Wants a host with confidential computing (SEV-SNP or TDX), and `systemd-vmspawn`. |
 
-TEST-87-AUX-UTILS-VM passes, but its subtests `bind-volume`, `replace-storage` and
-`vmspawn*` skip themselves: they need `systemd-vmspawn`, which upstream does not build in
-release mode. TEST-21-DFUZZER only does something with a sanitizer or with
-`TEST_RUN_DFUZZER=1`, which the runner sets, and then takes half an hour.
+Some tests pass but leave a part out, with upstream's systemd too:
+
+| Test | Part | Why |
+|------|------|-----|
+| TEST-02-UNITTESTS | `test-btrfs` | Wants a root file system on btrfs. |
+| | `test-tpm2`, `test-boot-timestamps` | Upstream registers the test without a TPM and UEFI. |
+| | `test-barrier`, `test-copy`, `test-pe-binary` | Some of their cases are only for `SYSTEMD_SLOW_TESTS=1`. |
+| TEST-13-NSPAWN, TEST-85-NETWORK | SELinux and NetLabel | See TEST-06-SELINUX. |
+| TEST-17-UDEV | `irq-affinity` | Wants a network card. Upstream's VMs have none either. |
+| TEST-58-REPART | copy-on-write, compression | Wants `/var/tmp` on btrfs, and `compsize`, whose check fails with a current `mkfs.btrfs`. |
+| TEST-70-TPM2 | signed PCR policies | Wants a TPM with SHA-1, which mkosi's does not have. |
+| | cryptsetup's token plugins | A stray `)` in the script makes it look for a file that cannot exist. |
+| TEST-73-LOCALE | `locale-gen` | Only for distributions that have it, and set it at build time. |
+| TEST-85-NETWORK | `test_rps_cpu_multi` | Wants 4 CPUs. |
+| TEST-87-AUX-UTILS-VM | `bind-volume`, `replace-storage`, `vmspawn*` | Want `systemd-vmspawn`, which upstream does not build in release mode. |
+
+To find such parts, search `console.txt` for "skip" after a new release. A program that
+nixpkgs has belongs in `image.nix`.
+
+TEST-21-DFUZZER only does something with a sanitizer or with `TEST_RUN_DFUZZER=1`, which the
+runner sets, and then takes half an hour.
 
 Differences from upstream's own runs: every test runs in a VM, as upstream's do when they
 are not started by root, and the image has a `/nix/store` for the paths that are compiled
 into nixpkgs' programs. The programs and libraries themselves are in `/usr` and work
 without it, because many tests copy parts of `/usr` into a container.
 
-## NixOS integration tests
+## Comparing with C
 
-The older harness. It boots a NixOS VM with oxidized-systemd as PID 1, installs the upstream
-systemd test scripts and testdata, runs one test, and checks for the `/testok` marker. Many
-of its wrappers patch the scripts, which [TEST-OVERRIDES.md](TEST-OVERRIDES.md) accounts for.
+Upstream's suite leaves much of what the programs do untouched. During the port, upstream's program and ours were therefore run with
+the same input, and standard output, standard error, exit status and the files, requests and signals that they leave behind were
+compared. Many of the entries in [DEVIATIONS.md](DEVIATIONS.md) come from that. The numbers are in
+[TEST-OVERRIDES.md](TEST-OVERRIDES.md#what-covers-the-programs-now).
 
-```sh
-nix build .#checks.x86_64-linux.oxidized-systemd-test-01-basic -L
-nix build .#checks.x86_64-linux.oxidized-systemd-test-74-aux-utils-cat -L
+<!-- TODO(coordinator): the scripts are not in the repository yet, see the proposal in the report of label docs. If they go into
+tools/compare/, name the entry points here. -->
+
+What makes such a comparison worth something:
+
+- Upstream's program comes from the same build that the suite uses: `(import ./upstream {...}).pristine`.
+- Set `SYSTEMD_LOG_LEVEL=debug` for part of the cases. The messages show the path that a program takes, not only its result.
+- Mask what differs from run to run (random names, IDs, time stamps, PIDs), and nothing else. Run C twice: what differs between its
+  own two runs is no difference.
+- Order: C prints hash tables in another order each time. Sort only what comes from one.
+- Prove that your program ran, and that a wrong one would have been noticed: break something once and look.
+- Count what succeeds in C. A hundred cases that both refuse say little.
+
+What not to do on your own machine:
+
+- **Clients talk to the running daemons.** `hostnamectl`, `systemctl`, `busctl call` and the like reach the real ones, an invalid
+  argument included. Give them an empty `/run` in a sandbox (`bwrap`), a private bus, or a VM. `systemctl --user mask` works without
+  a daemon and writes to your home directory.
+- **Tests of parsers may load kernel modules**, see above.
+- **Upstream's programs dump core** when they run into one of their assertions. Put `ulimit -c 0` at the start of the script, or
+  hundreds of dumps end up in your journal.
+- A loop over images can fill the disk: a sparse file of 100 GiB is not sparse once something allocates it.
+
+### Trying one program in a VM
+
+`boot --patch TREE` puts your program into the image, whose other programs stay as they are: see above. To tell the fault of one
+program from another's, start from the image with upstream's programs:
+
+```nix
+let u = import ./upstream {inherit pkgs; oxidized-systemd = pkgs.oxidized-systemd-dev;}; in {
+  c = u.upstream.boot;                             # all upstream's
+  ours = u.ours.boot;                              # all ours
+  mixed = (u.mixed ["systemd-journald"]).boot;     # upstream's, with one of ours
+}
 ```
 
-Never run plain `nix flake check`: this repo has thousands of check derivations and a
-single evaluator peaks over 30 GiB. Use `just check` from the repo root, which drives
-memory-capped `nix-eval-jobs` workers. A full run takes about an hour.
+A program that is linked against `/nix/store` has to find its interpreter and libraries in the image: set the interpreter to
+`/lib64/ld-linux-x86-64.so.2` and the RUNPATH to `/usr/lib`. For a script of your own, give it the path of an upstream script in the
+tree, such as `TREE/usr/lib/systemd/tests/testdata/units/TEST-74-AUX-UTILS.zz-mine.sh`, and name it with `--match-subtest`.
 
-### The C systemd oracle
+## Debugging
 
-Every test is registered twice. `c-systemd-test-<name>` runs the same wrapper against
-upstream C systemd instead of oxidized-systemd:
+- A failed run leaves the journal of the VM in `OUTPUT/journal.txt`. With `--keep-journal` its files are in `OUTPUT/journal/` as well, also
+  after a pass: `journalctl --directory=OUTPUT/journal`.
+- `SYSTEMD_LOG_LEVEL=debug SYSTEMD_LOG_TARGET=console PROGRAM` for a program, `systemd.log_level=debug` on the kernel command line for
+  PID 1. The messages are upstream's, so upstream's source explains them.
+- Use release builds where time matters: with debug builds TEST-04-JOURNAL runs into its limits.
+- A panic of a program prints `panicked at FILE:LINE` and ends it with status 101. One of PID 1 prints "Assertion ... failed" and ends
+  in the crash handler. `RUST_BACKTRACE=1` helps in both cases.
+- PID 1 in a debugger or without a VM: `systemd-core-manager --test --system` loads the units and prints the transaction, and
+  `systemd-core-manager --user` runs as the manager of a user.
 
-```sh
-nix build .#checks.x86_64-linux.c-systemd-test-54-creds -L
-```
-
-This is the way to settle whether a failure is a oxidized-systemd defect or an artefact of
-the NixOS VM. If the C build fails the same way with the override removed, the problem
-is environmental and belongs in the permanent-exclusion list rather than the fix list.
-
-### How a test is registered
-
-`default.nix` reads every `*.nix` in `integration-tests/` (`lib.readDir`, no central
-list) and turns each into a check named after the file. Adding a file is enough.
-
-Each file is an attribute set consumed by `testsuite.nix`:
-
-| Key | Purpose |
-|-----|---------|
-| `name` | Upstream family, e.g. `"07-PID1"`. Selects `test/units/TEST-<name>.sh`. |
-| `testEnv.TEST_MATCH_SUBTEST` | Regex selecting one subtest of a multi-subtest family. |
-| `patchScript` | Shell run in the unpacked test directory before execution. |
-| `extraPackages` | Extra packages on the VM's PATH. |
-| `testTimeout` | Seconds, default 1800. |
-| `enableTpm` | Attach a software TPM at `/dev/tpmrm0`. Needed by TEST-70-TPM2. |
-| `allowReboot` | Guest `systemctl reboot` restarts the VM instead of terminating QEMU. |
-| `useBootLoader` | Boot through a real bootloader from a disk image, so a reboot re-runs the full boot and the driver's backdoor is re-established. Implies `allowReboot`. |
-
-**A new `.nix` file is invisible to Nix until git tracks it.** In this colocated jj repo,
-`jj commit` alone has not been sufficient. Run `git add <file>` and confirm with
-`git ls-files` before spending a VM run. Edits to already-tracked files are picked up
-without this.
-
-### Why testsuite.nix patches stage 2
-
-`testsuite.nix:143` overrides `system.build.bootStage2` with a copy of NixOS's
-`stage-2-init.sh` that has this block stripped:
-
-```bash
-if test -w /dev/kmsg; then
-    exec > >(tee -i /proc/self/fd/"$logOutFd" | while read -r line; do
-        echo "<7>stage-2-init: $line" > /dev/kmsg
-    done) 2>&1
-fi
-```
-
-The process-substitution fd setup races against parallel kernel module auto-load during
-early boot. If the subshell does not hook up fd 1 before the parent's next write, init
-stalls with no panic and never execs `systemd`. This caused roughly a 30% VM-test flake
-rate. NixOS on C systemd never hits it because `boot.initrd.systemd.enable` short-circuits
-past the block, and oxidized-systemd does not ship a stage-1 systemd initrd. Everything else
-in stage 2 is preserved verbatim; the only loss is the `<7>stage-2-init:` kmsg re-log.
-
-Do not remove this override without re-measuring the flake rate.
-
-### patchScript policy
-
-`patchScript` exists for facts about the NixOS VM that differ from upstream's test
-image, not for hiding failures. Legitimate uses:
-
-- Absolute paths for bare commands in inline unit files (NixOS has no `/bin`, and
-  inline units are subject to a compiled-in `DEFAULT_PATH_NORMAL`).
-- Deleting upstream's `systemctl --no-block exit 123` line, which is its own VM-teardown
-  convention; the NixOS driver uses the `/testok` marker instead.
-- Appending `touch /testok` to a subtest that upstream runs under a parent harness.
-- Genuine upstream typos, with the upstream line cited.
-
-Anything that deletes an assertion, replaces a subtest, or short-circuits to `exit 77`
-is an override and must be recorded in [TEST-OVERRIDES.md](TEST-OVERRIDES.md) with what
-it would take to remove it.
-
-### Known trap: a skip currently scores as a pass
-
-`testsuite.nix` asserts `test -f /testok -o -f /skipped`, and exit code 77 creates
-`/skipped` automatically. A test that runs zero lines therefore reports success. Until
-that is changed, a green check is not by itself evidence that a test ran. Check
-[TEST-OVERRIDES.md](TEST-OVERRIDES.md).
-
-## Boot testing with rust-nixos
-
-`../nixos` builds a minimal NixOS image with oxidized-systemd as PID 1 and boots it under
-cloud-hypervisor with the serial console captured. From `rust-nixos/`:
-
-```sh
-just run                       # interactive, serial output on your terminal
-just test                      # automated, streams output, pass/fail
-just test-log /tmp/boot.log    # save the full boot log
-just test-keep                 # keep the VM up afterwards for poking at it
-```
-
-## Debugging early boot failures
-
-When a service crashes during early boot, stderr and the journal are usually gone
-already: the mount namespace has hidden `/dev/console` and the journal socket. The exec
-helper writes to `/dev/kmsg` through `libsystemd::kmsg_log`, which survives mount
-namespace changes and shows up on the serial console.
-
-Enable tracing for one unit:
-
-```ini
-[Service]
-Environment=SYSTEMD_LOG_LEVEL=trace
-```
-
-Level resolution in the exec helper, highest priority first: the `SYSTEMD_LOG_LEVEL`
-environment variable, then the level the manager passed in `ExecHelperConfig`, then the
-built-in default of `warn`. Numeric syslog levels 0 to 7 are accepted.
-
-Then filter the log:
-
-```sh
-grep 'oxidized-systemd\[systemd-timesyncd\]' /tmp/boot.log
-```
-
-After `ProtectKernelLogs=` hides `/dev/kmsg` the logger degrades silently and only
-stderr remains. That is intended: the messages that matter for diagnosing sandbox setup
-are the ones emitted before that point.
+<!-- TODO(package): booting a whole NixOS with these programs (../../nixos), once the packages are there. -->

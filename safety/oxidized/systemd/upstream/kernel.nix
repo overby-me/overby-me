@@ -1,7 +1,8 @@
 # The kernel the image boots. As on the distributions upstream tests on, it can
-# mount the root file system without an initrd ("linux-noinitrd"), has 6rd
-# support, and creates loop devices on demand only. Drivers for hardware that
-# QEMU does not have are left out to keep the build and the image small.
+# mount the root file system without an initrd ("linux-noinitrd"), knows the time
+# from the start, has 6rd support, and creates loop devices on demand only.
+# Drivers for hardware that QEMU does not have are left out to keep the build and
+# the image small.
 {pkgs}: let
   inherit (pkgs) lib;
   force = value: names: lib.genAttrs names (_: lib.mkForce value);
@@ -16,6 +17,7 @@ in
         "EROFS_FS"
         "EXT4_FS"
         "IPV6_SIT_6RD"
+        "RTC_DRV_CMOS"
         "SCSI"
         "SCSI_VIRTIO"
         "VIRTIO_BLK"

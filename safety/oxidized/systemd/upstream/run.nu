@@ -33,6 +33,17 @@ def last-value [parsed: table, key: string, fallback: string] {
     $parsed | where key == $key | get value | append $fallback | first
 }
 
+# Wait until a helper has made `file` and written `text` to it. A helper that
+# fails to start must not keep us waiting forever.
+def wait-for [file: path, text: string] {
+    for _ in 1..1200 {
+        if ($file | path exists) and ($text == "" or (open --raw $file | decode utf-8 | str contains $text)) { return }
+        sleep 50ms
+    }
+    for log in ["vsock.log" "journal-remote.log"] { if ($log | path exists) { print (open --raw $log | decode utf-8) } }
+    error make {msg: $"waited a minute for ($file)"}
+}
+
 # Options with which qemu-img takes the ESP, the first partition, of a disk for
 # an image of its own.
 def esp-of [disk: path] {
@@ -55,6 +66,28 @@ def patch-doubts [reports: path, boots: list<string>, systems: list<string>] {
     $differing ++ $silent | uniq
 }
 
+# The files of --patch for the initrd: those that replace one of its own, as in an
+# initrd built with them, and their libraries. The rest would only cost memory.
+def initrd-part [patch: path, initrd: path] {
+    let own = (^bash -c 'zstd -dcq "$1" | cpio --quiet -t' bash $initrd | lines)
+    let files = (^find $patch -not -type d -printf '%P\n' | lines | sort)
+    let programs = ($files | where {|f| $f in $own })
+    if $programs == [] { return {files: [], left_out: $files} }
+    let libraries = ($files | where {|f| $f not-in $own and ($f starts-with "usr/lib/oxidized/") })
+    let needed = ($libraries | where {|library|
+        let users = ($programs ++ $libraries | where $it != $library | each {|f| $"($patch)/($f)" })
+        (do { ^grep --quiet --text --fixed-strings ($library | path basename) ...$users } | complete | get exit_code) == 0
+    })
+    {files: ($programs ++ $needed), left_out: ($files | where {|f| $f not-in $programs and $f not-in $needed })}
+}
+
+# Adds what makes the guest confirm the files in `tree`.
+def seal-patch [tree: path, check: path] {
+    ^cp --recursive $"($check)/." $tree
+    ^chmod --recursive u+w $tree
+    ^bash -c 'cd "$1"; mkdir -p usr/share; find . -type f -print0 | sort -z | xargs -0 sha256sum | sed "s,  \.,  ," >../patch.sha256; mv ../patch.sha256 usr/share/' bash $tree
+}
+
 def main [
     registry: path      # integration-tests.json
     name: string        # the test, e.g. TEST-07-PID1
@@ -69,6 +102,7 @@ def main [
     --patch-initrd: path  # that copies files into the root file system
     --patch-check: path  # files that make the guest confirm --patch
     --build-uki: path   # makes a unified kernel image of initrds
+    --relay-journal: path  # passes its standard input on to shm/journal.sock
     --patch: path       # a tree to copy over the root file system and the initrd first
     --patch-root-only
     --patch-initrd-only
@@ -185,20 +219,19 @@ def main [
     let uefi = ($firmware_kind | str starts-with "uefi")
 
     ^qemu-img create -q -f qcow2 -b $image -F qcow2 disk.qcow2
+    let for_initrd = (if $patch == null or $patch_root_only or $firmware_kind == "linux-noinitrd" { null } else {
+        initrd-part $patch $initrd
+    })
     let patched = (if $patch == null { [] } else {
         ["initrd" "root"] | where {|system| match $system {
-            "initrd" => (not $patch_root_only and $firmware_kind != "linux-noinitrd")
+            "initrd" => ($for_initrd != null and $for_initrd.files != [])
             "root" => (not $patch_initrd_only)
         } }
     })
-    if $patch != null {
-        if ($patched | is-empty) { error make {msg: $"($name) has no initrd to patch"} }
-        ^cp --recursive --preserve=mode $patch tree
-        ^cp --recursive $"($patch_check)/." tree/
-        ^chmod --recursive u+w tree
-        ^bash -c 'cd tree; mkdir -p usr/share; find . -type f -print0 | sort -z | xargs -0 sha256sum | sed "s,  \.,  ," >../patch.sha256; mv ../patch.sha256 usr/share/'
-    }
+    if $patch != null and $patched == [] { error make {msg: $"($name) has no initrd, or none with a file of ($patch)"} }
     if "root" in $patched {
+        ^cp --recursive --preserve=mode $patch tree
+        seal-patch tree $patch_check
         ^mkfs.erofs --quiet --all-root patch.erofs tree
         ^setpriv --pdeathsig TERM timeout 60 setpriv --pdeathsig TERM qemu-kvm -nodefaults -no-user-config -display none -machine q35,accel=kvm -cpu host -m 512 -no-reboot ...[
             "-kernel" $kernel "-initrd" $patch_initrd "-append" "console=ttyS0 quiet panic=-1" "-serial" "stdio"
@@ -210,8 +243,12 @@ def main [
         }
     }
     if "initrd" in $patched {
-        # The kernel unpacks one archive over the other.
-        ^bash -c '(cd tree; find . -mindepth 1 -print0 | sort -z | cpio --quiet -o -H newc -R +0:+0 --null) | zstd -q -1 -T0 >patch.cpio.zst'
+        mkdir tree-initrd
+        $for_initrd.files | to text | ^bash -c 'cd "$1"; cpio --quiet -pdm "$2"' bash $patch $"($env.PWD)/tree-initrd"
+        seal-patch tree-initrd $patch_check
+        # The kernel unpacks one archive over the other. Our programs have much in
+        # common, which takes a large window to see. Its limit is 27.
+        ^bash -c '(cd tree-initrd; find . -mindepth 1 -print0 | sort -z | cpio --quiet -o -H newc -R +0:+0 --null) | zstd -q -9 --long=27 -T0 >patch.cpio.zst'
         if $uefi {
             ^qemu-img convert --image-opts (esp-of $image) -O raw esp.raw
             let uki = (^mdir -b -i esp.raw ::/EFI/Linux | lines | where {|file| $file ends-with ".efi" } | first)
@@ -263,8 +300,11 @@ def main [
         {
             device: ["-device" $"vhost-vsock-pci,guest-cid=($guest_cid)"]
             command: ["true"]
-            notify: [$"VSOCK-LISTEN:($notify_port),fork"]
-            journal: $"vsock::($journal_port)"
+            # By default socat ends a connection some time before it closes it.
+            # The guest always connects from the same port, and in between the
+            # kernel refuses it. That can cost us the exit status.
+            notify: [$"VSOCK-LISTEN:($notify_port),fork,end-close"]
+            journal: $"VSOCK-LISTEN:($journal_port),fork,end-close"
             sockets: []
         }
     } else {
@@ -277,8 +317,8 @@ def main [
             device: ["-chardev" "socket,id=vsock,path=vhost.sock" "-device" "vhost-user-vsock-pci,chardev=vsock"]
             command: ["vhost-device-vsock" "--vm" $"guest-cid=($guest_cid),socket=vhost.sock,uds-path=vsock,tx-buffer-size=28672"]
             notify: ["-T" "0.02" $"UNIX-LISTEN:vsock_($notify_port),fork"]
-            journal: $"($env.PWD)/vsock_($journal_port)"
-            sockets: ["vhost.sock" $"vsock_($notify_port)"]
+            journal: $"UNIX-LISTEN:vsock_($journal_port),fork"
+            sockets: ["vhost.sock" $"vsock_($notify_port)" $"vsock_($journal_port)"]
         }
     })
     let journal = $"($out)/journal"
@@ -286,11 +326,15 @@ def main [
     mkdir $journal
     # With setpriv, the kernel ends what we start when we get killed.
     job spawn { ^setpriv --pdeathsig TERM ...$vsock.command out+err> vsock.log } | ignore
-    job spawn { ^setpriv --pdeathsig TERM socat -u ...$vsock.notify OPEN:notify.txt,creat,append out+err> /dev/null } | ignore
+    # The guest waits for us to take its messages, its journal and its console.
+    # When the disk is busy, that would hold it up for seconds, so nothing may
+    # stand between them and the memory: shm/ is a tmpfs, relay a buffer.
+    job spawn { ^setpriv --pdeathsig TERM socat -u ...$vsock.notify - out> shm/notify.txt err> /dev/null } | ignore
+    job spawn { ^setpriv --pdeathsig TERM socat -u $vsock.journal $"EXEC:($relay_journal)" out+err> /dev/null } | ignore
     job spawn {
         (^setpriv --pdeathsig TERM bash -c 'echo $$ >journal-remote.pid; exec "$@"' bash
             $"($systemd)/lib/systemd/systemd-journal-remote" --split-mode=none $"--output=($journal)/($name).journal"
-            $"--listen-raw=($vsock.journal)" out+err> journal-remote.log)
+            $"--listen-raw=("shm" | path expand)/journal.sock" out+err> journal-remote.log)
     } | ignore
     let tpm = (if ($args | any {|a| $a.key == "tpm" }) {
         mkdir tpm
@@ -300,9 +344,9 @@ def main [
         ["-chardev" "socket,id=chrtpm,path=tpm/sock" "-tpmdev" "emulator,id=tpm0,chardev=chrtpm" "-device" "tpm-tis,tpmdev=tpm0"]
     } else { [] })
     for socket in ($vsock.sockets ++ (if $tpm != [] { ["tpm/sock"] } else { [] })) {
-        while not ($socket | path exists) { sleep 50ms }
+        wait-for $socket ""
     }
-    while not (("journal-remote.log" | path exists) and (open --raw journal-remote.log | str contains "Listening on")) { sleep 50ms }
+    wait-for "journal-remote.log" "Listening on"
 
     let qemu = ([
         "-nodefaults" "-no-user-config" "-display" "none"
@@ -311,31 +355,36 @@ def main [
         "-object" $"memory-backend-memfd,id=ram,size=($memory)M,share=on"
         "-object" "rng-random,filename=/dev/urandom,id=rng0" "-device" "virtio-rng-pci,rng=rng0"
         "-drive" "file=disk.qcow2,if=none,id=disk,cache=unsafe,discard=unmap" "-device" "virtio-blk-pci,drive=disk,bootindex=1"
-        "-serial" $"file:($out)/serial.txt"
+        "-serial" "file:shm/serial.txt"
         "-device" "virtio-serial"
         "-chardev" "stdio,id=console,signal=off" "-device" "virtconsole,chardev=console"
     ] ++ (if $patched == [] { [] } else {
-        ["-chardev" $"file,id=patch-check,path=($out)/patch-check.txt" "-device" "virtserialport,chardev=patch-check,name=patch-check"]
+        ["-chardev" $"file,id=patch-check,path=shm/patch-check.txt" "-device" "virtserialport,chardev=patch-check,name=patch-check"]
     }) ++ $vsock.device ++ $boot ++ $smbios ++ $drives ++ $extra ++ $tpm)
 
     # The guest powers itself off once the unit finishes, so running into the
     # timeout means that it hung. A panicking kernel would reboot forever.
     let watch = r#'{ print; fflush() } /Kernel panic - not syncing/ { system("sleep 1; kill $(cat qemu.pid)") }'#
     try {
-        "" | ^setpriv --pdeathsig TERM timeout --foreground $timeout setpriv --pdeathsig TERM qemu-kvm -pidfile qemu.pid ...$qemu o+e>| ^gawk $watch | ^tee $"($out)/console.txt"
+        "" | ^setpriv --pdeathsig TERM timeout --foreground $timeout setpriv --pdeathsig TERM qemu-kvm -pidfile qemu.pid ...$qemu o+e>| ^gawk $watch | ^relay 64 shm/held-up.console | ^tee $"($out)/console.txt"
     } catch { null }
 
-    # What is still in flight.
+    # What is still in flight, for up to ten minutes.
     sleep 200ms
-    try { ^bash -c 'kill $(<journal-remote.pid); while kill -0 $(<journal-remote.pid); do sleep 0.05; done' out+err> /dev/null }
-    job list | get id | each {|id| job kill $id }
+    for _ in 1..12000 {
+        if (glob shm/journal.[0-9]* | is-empty) { break }
+        sleep 50ms
+    }
+    try { ^timeout 60 bash -c 'kill $(<journal-remote.pid); while kill -0 $(<journal-remote.pid); do sleep 0.05; done' out+err> /dev/null }
+    # A job may end by itself before its turn comes.
+    job list | get id | each {|id| try { job kill $id } }
 
     # Like upstream, judge by the exit status and by whether anything crashed.
     # The result of the unit only serves to tell a failed test from a failed
     # shutdown.
-    let status = (if ("notify.txt" | path exists) {
+    let status = (if ("shm/notify.txt" | path exists) {
         # Messages follow each other without a separator.
-        open --raw notify.txt | parse --regex 'EXIT_STATUS=(?<status>[0-9]+)' | get status | prepend "" | last
+        open --raw shm/notify.txt | parse --regex 'EXIT_STATUS=(?<status>[0-9]+)' | get status | prepend "" | last
     } else { "" })
     let reported = (^$"($systemd)/bin/journalctl" $"--directory=($journal)" --quiet --output=cat --output-fields=UNIT_RESULT _PID=1 $"UNIT=($unit)"
         | lines | where {|l| $l != "" } | each {|l| $"; the unit failed with result '($l)'" } | last 1 | str join)
@@ -347,17 +396,29 @@ def main [
         | where {|c| $ignored == "" or $c.exe !~ $ignored })
     let boots = (do { ^$"($systemd)/bin/journalctl" $"--directory=($journal)" --quiet --list-boots --output=json } | complete | get stdout)
     let doubts = (if ($patched | is-empty) { [] } else {
-        patch-doubts $"($out)/patch-check.txt" (if ($boots | is-empty) { [] } else { $boots | from json | get boot_id }) $patched
+        patch-doubts shm/patch-check.txt (if ($boots | is-empty) { [] } else { $boots | from json | get boot_id }) $patched
     })
-    let result = (if ($doubts | is-not-empty) { "patch-missing" } else if ($crashes | is-not-empty) { "failed" } else if $status == $expected { "success" } else if $status == "77" { "skipped" } else { "failed" })
+    let held_up = (glob shm/held-up.* | each {|f| open --raw $f | into int } | append 0 | math sum)
+    let trouble = (if $held_up > 0 { [$"the guest had to wait ($held_up) ms for us to take its output"] } else { [] }) ++ (
+        if (glob shm/journal.[0-9]* | append (glob shm/lost.*) | is-not-empty) { ["the end of the journal is missing"] } else { [] })
+    let result = (if ($doubts | is-not-empty) { "patch-missing" } else if ($crashes | is-not-empty) { "failed" } else if $status == $expected { "success" } else if $status == "77" { "skipped" } else if $trouble != [] { "host-too-slow" } else { "failed" })
 
     if $result != "success" or $keep_journal {
         ^$"($systemd)/bin/journalctl" $"--directory=($journal)" --output=short-monotonic --no-hostname --quiet o> $"($out)/journal.txt"
     }
+    let reason = (if $status != "77" { [] } else {
+        ^$"($systemd)/bin/journalctl" $"--directory=($journal)" --quiet --output=cat --lines=5 $"_SYSTEMD_UNIT=($unit)" _TRANSPORT=stdout | lines
+    })
     if not $keep_journal { rm --recursive --force $journal }
 
     print $"exit status '($status)', expected ($expected)($reported)"
+    for line in $trouble { print $"host: ($line)" }
+    for line in $reason { print $"skipped: ($line)" }
     for c in $crashes { print $"crashed: ($c.exe) with signal ($c.sig)" }
+    if $for_initrd != null and $for_initrd.left_out != [] {
+        let consequence = (if $for_initrd.files == [] { "is not patched" } else { "is patched without them" })
+        print $"patch: the initrd ($consequence), it has no ($for_initrd.left_out | first 5 | str join ', '), ($for_initrd.left_out | length) in all"
+    }
     for doubt in $doubts { print $"patch: ($doubt)" }
     if $patch != null and ($doubts | is-empty) { print $"patch: confirmed by the ($patched | str join ' and the ')" }
     print $"result of ($name): ($result)"
@@ -367,7 +428,7 @@ def main [
     if (ls $"($out)/journal.txt" | first | get size) > 0b {
         ^tail -n 400 $"($out)/journal.txt"
     } else {
-        ^tail -n 200 $"($out)/serial.txt"
+        ^tail -n 200 shm/serial.txt
     }
     exit (if $result == "skipped" { 77 } else { 1 })
 }

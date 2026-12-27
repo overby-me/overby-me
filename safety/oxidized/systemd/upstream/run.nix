@@ -38,7 +38,20 @@
   vsock-device = pkgs.vhost-device-vsock.overrideAttrs (old: {
     patches = (old.patches or []) ++ [./patches/vhost-device-vsock-idle-connections.patch];
   });
-  path = with pkgs; [erofs-utils bash coreutils cpio findutils gawk gnused mtools nushell qemu_kvm socat swtpm util-linux vsock-device zstd];
+  relay = pkgs.runCommandCC "relay" {nativeBuildInputs = [pkgs.rustc];} ''
+    mkdir -p $out/bin
+    rustc --edition 2024 -O -o $out/bin/relay ${./relay.rs}
+  '';
+  # Takes one connection of the guest's journald, for the socat of run.nu.
+  relayJournal = pkgs.writeShellScript "relay-journal" ''
+    # socat sends it when the guest is gone, but the relay may not be done yet.
+    trap "" TERM
+    touch shm/journal.$$
+    set -o pipefail
+    relay 256 shm/held-up.$$ | socat -t 600 - UNIX-CONNECT:shm/journal.sock || touch shm/lost.$$
+    rm shm/journal.$$
+  '';
+  path = with pkgs; [erofs-utils bash coreutils cpio findutils gawk gnugrep gnused mtools nushell qemu_kvm relay socat swtpm util-linux vsock-device zstd];
 in rec {
   # boot NAME OUTPUT-DIRECTORY [--match-subtest RE] [--match-testcase RE] [--timeout SECONDS]
   boot = pkgs.writeShellScript "boot-systemd-test" ''
@@ -47,8 +60,11 @@ in rec {
     shift 2
     mkdir -p "$out"
     work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
+    # For what must not wait for a busy disk.
+    shm=$(mktemp -d -p /dev/shm)
+    trap 'cp "$shm"/*.txt "$out"/ 2>/dev/null; rm -rf "$work" "$shm"' EXIT
     cd "$work"
+    ln -s "$shm" shm
     export HOME=$work
     setpriv --pdeathsig TERM nu --no-config-file ${./run.nu} ${pristine}/integration-tests.json "$name" "$out" \
       --systemd ${pristine}/usr \
@@ -61,6 +77,7 @@ in rec {
       --patch-initrd ${patchInitrd}/initrd \
       --patch-check ${./patch} \
       --build-uki ${esp.buildUki} \
+      --relay-journal ${relayJournal} \
       "$@"
   '';
 

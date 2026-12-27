@@ -29,7 +29,12 @@
       '';
   });
 
-  python = pkgs.python3.withPackages (ps: with ps; [cryptography packaging pefile pexpect psutil]);
+  # TEST-87-AUX-UTILS-VM asks it whether libdw is recent enough.
+  pkgconf = pkgs.pkgconf-unwrapped.overrideAttrs (old: {
+    mesonFlags = (old.mesonFlags or []) ++ ["-Dwith-pkg-config-dir=/usr/lib/pkgconfig"];
+  });
+
+  python = pkgs.python3.withPackages (ps: with ps; [cryptography packaging pefile pexpect psutil pytest]);
 
   locales = pkgs.glibcLocales.override {
     allLocales = false;
@@ -59,6 +64,7 @@
     e2fsprogs
     elfutils
     erofs-utils
+    evemu
     file
     findutils
     gawk
@@ -96,6 +102,7 @@
     openssl
     p11-kit
     pciutils
+    pkgconf
     polkit
     procps
     psmisc
@@ -135,7 +142,7 @@ in
     shopt -s nullglob
     root=$1
     ${tree.base}
-    mkdir -p $root/{boot,efi} $root/usr/local/{bin,sbin,lib,share}
+    mkdir -p $root/{boot,efi} $root/usr/local/{bin,sbin,lib,share} $root/etc/dbus-1/system.d
     cp -r --no-preserve=ownership,mode ${./files}/. $root/
     ${tree.install tools (tools ++ [pristine])}
     ${tree.relocate}
@@ -161,6 +168,12 @@ in
     cp -rL --no-preserve=mode ${pkgs.cacert}/etc/ssl/certs $root/etc/ssl/certs
     cp --no-preserve=mode ${pkgs.openssl.out}/etc/ssl/openssl.cnf $root/etc/ssl/openssl.cnf
     cp -r --no-preserve=mode ${pkgs.tgt}/etc/tgt ${programs.dfuzzer}/etc/dfuzzer.conf $root/etc/
+    # test-recurse-dir walks through the manual pages.
+    cp -r --no-preserve=mode ${pkgs.util-linux.man}/share/man $root/usr/share/man
+    # What libdw.pc requires.
+    mkdir -p $root/usr/lib/pkgconfig
+    cp --no-preserve=mode ${pkgs.elfutils.dev}/lib/pkgconfig/{libdw,libelf}.pc ${pkgs.xz.dev}/lib/pkgconfig/liblzma.pc \
+      ${pkgs.zlib.dev}/share/pkgconfig/zlib.pc ${pkgs.zstd.dev}/lib/pkgconfig/libzstd.pc $root/usr/lib/pkgconfig/
     mkdir -p $root/usr/lib/locale
     cp --no-preserve=mode ${locales}/lib/locale/locale-archive $root/usr/lib/locale/
     cp -r --no-preserve=mode ${pkgs.glibc}/lib/locale/C.utf8 $root/usr/lib/locale/
@@ -204,7 +217,8 @@ in
     rm -rf $root/var/log/journal
     touch -r $root/usr $root/etc/.updated $root/var/.updated
 
-    mkfs.ext4 -q -L root -d $root root.ext4 8G
+    # It would date all files back to 1980, and with them clock-epoch.
+    env -u SOURCE_DATE_EPOCH mkfs.ext4 -q -L root -d $root root.ext4 8G
     BUILD
     fakeroot bash build.sh $PWD/root
 
