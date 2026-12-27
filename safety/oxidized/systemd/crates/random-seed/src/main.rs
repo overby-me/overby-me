@@ -1,552 +1,399 @@
-//! systemd-random-seed — Load/save the OS random seed across reboots.
-//!
-//! A drop-in replacement for `systemd-random-seed(8)`. This tool is invoked
-//! by the `systemd-random-seed.service` unit:
-//!
-//!   ExecStart=systemd-random-seed load   → credit saved seed to kernel RNG
-//!   ExecStop=systemd-random-seed save    → save kernel RNG state to disk
-//!
-//! The seed file is stored at `/var/lib/systemd/random-seed` (512 bytes).
-//!
-//! On `load`:
-//!   1. Read the saved seed file (if it exists).
-//!   2. Write the seed data to `/dev/urandom` to credit the kernel entropy pool.
-//!   3. Optionally use the `RNDADDENTROPY` ioctl to credit entropy bits.
-//!   4. Immediately refresh the seed file with new random data from `/dev/urandom`
-//!      so the same seed is never used twice.
-//!
-//! On `save`:
-//!   1. Read 512 bytes from `/dev/urandom`.
-//!   2. Write them to the seed file.
-//!
-//! The seed file is created with mode 0o600 and the directory with 0o755.
-//!
-//! Exit codes:
-//!   0 — success
-//!   1 — error
+//! systemd-random-seed: `src/random-seed/random-seed-tool.c`
 
-use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
-use std::process;
+use std::ffi::OsString;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::process::ExitCode;
 
-const SEED_DIR: &str = "/var/lib/systemd";
-const SEED_FILE: &str = "/var/lib/systemd/random-seed";
-const URANDOM_PATH: &str = "/dev/urandom";
-const SEED_SIZE: usize = 512;
+use nix::fcntl::{OFlag, open};
+use nix::sys::stat::{Mode, fstat, umask};
+use nix::unistd::{Whence, ftruncate, lseek};
+use sd_basic::errno::{errno_is_not_supported, errno_is_xattr_absent};
+use sd_basic::fs_util::fchmod_and_chown;
+use sd_basic::id128::sd_id128_get_machine;
+use sd_basic::initrd_util::in_first_boot;
+use sd_basic::io_util::{loop_read, loop_write};
+use sd_basic::log::{LOG_DEBUG, LOG_ERR, LOG_WARNING};
+use sd_basic::mkdir::mkdir_parents;
+use sd_basic::parse_util::parse_boolean;
+use sd_basic::random_util::{RANDOM_POOL_SIZE_MAX, random_pool_size, random_write_entropy};
+use sd_basic::sha256::Sha256;
+use sd_basic::sync_util::fsync_full;
+use sd_basic::xattr_util::getxattr_at_bool;
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno, log_notice,
+    log_warning_errno,
+};
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION};
+use sd_shared::verbs::{Cli, CommandDescription, Item, VERB_ANY, VerbFlags, command, verb};
+use sd_varlink::json::FormatFlags;
 
-/// The RNDADDENTROPY ioctl number (Linux).
-/// This credits entropy bits to the kernel random pool.
-/// struct rand_pool_info { int entropy_count; int buf_size; __u32 buf[0]; }
-#[cfg(target_os = "linux")]
-const RNDADDENTROPY: libc::c_ulong = 0x40085203;
+const RANDOM_SEED: &str = "/var/lib/systemd/random-seed";
+const CREDITABLE: &str = "user.random-seed-creditable";
+const CREDITABLE_C: &std::ffi::CStr = c"user.random-seed-creditable";
 
-/// Credit entropy to the kernel pool using the RNDADDENTROPY ioctl.
-///
-/// This tells the kernel that the data we wrote contains real entropy,
-/// which helps the RNG become initialized faster during early boot.
-#[cfg(target_os = "linux")]
-fn credit_entropy(data: &[u8]) -> io::Result<()> {
-    use std::os::unix::io::AsRawFd;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SeedAction {
+    Load,
+    Save,
+}
 
-    let f = fs::File::open(URANDOM_PATH)?;
-    let fd = f.as_raw_fd();
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CreditEntropy {
+    NoWay,
+    YesPlease,
+    YesForced,
+}
 
-    // Build the rand_pool_info structure:
-    //   int entropy_count  (in bits)
-    //   int buf_size        (in bytes)
-    //   __u32 buf[]
-    let entropy_bits = (data.len() * 8) as i32;
-    let buf_size = data.len() as i32;
+type Action = Option<SeedAction>;
 
-    // Allocate buffer: 2 ints (8 bytes) + data
-    let mut info = Vec::with_capacity(8 + data.len());
-    info.extend_from_slice(&entropy_bits.to_ne_bytes());
-    info.extend_from_slice(&buf_size.to_ne_bytes());
-    info.extend_from_slice(data);
+const ITEMS: &[Item<Action>] = &[
+    command(CommandDescription {
+        names: &["systemd-random-seed"],
+        abstract_: "Load and save the system random seed at boot and shutdown.",
+        man_pages: &["systemd-random-seed(8)"],
+        ..CommandDescription::EMPTY
+    }),
+    verb(
+        |_, _, action| {
+            *action = Some(SeedAction::Load);
+            Ok(0)
+        },
+        "load",
+        &[],
+        VERB_ANY,
+        1,
+        VerbFlags::empty(),
+        "Load a random seed saved on disk into the kernel entropy pool",
+    ),
+    verb(
+        |_, _, action| {
+            *action = Some(SeedAction::Save);
+            Ok(0)
+        },
+        "save",
+        &[],
+        VERB_ANY,
+        1,
+        VerbFlags::empty(),
+        "Save a new random seed on disk",
+    ),
+];
 
-    let ret = unsafe { libc::ioctl(fd, RNDADDENTROPY, info.as_ptr()) };
-    if ret < 0 {
-        Err(io::Error::last_os_error())
+const OPTIONS: &[Opt] = &[HELP, VERSION, INTROSPECT_CLI];
+
+static CLI: Cli<Action> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
+
+fn may_credit(seed_fd: BorrowedFd) -> CreditEntropy {
+    let Some(e) = std::env::var_os("SYSTEMD_RANDOM_SEED_CREDIT") else {
+        log_debug!("$SYSTEMD_RANDOM_SEED_CREDIT is not set, not crediting entropy.");
+        return CreditEntropy::NoWay;
+    };
+    let e = e.to_string_lossy();
+    if e == "force" {
+        log_debug!("$SYSTEMD_RANDOM_SEED_CREDIT is set to 'force', crediting entropy.");
+        return CreditEntropy::YesForced;
+    }
+    match parse_boolean(&e) {
+        Ok(true) => {}
+        Ok(false) => {
+            log_debug!(
+                "Crediting entropy is turned off via $SYSTEMD_RANDOM_SEED_CREDIT, not crediting entropy."
+            );
+            return CreditEntropy::NoWay;
+        }
+        Err(e) => {
+            log_warning_errno!(
+                e,
+                "Failed to parse $SYSTEMD_RANDOM_SEED_CREDIT, not crediting entropy"
+            );
+            return CreditEntropy::NoWay;
+        }
+    }
+
+    match getxattr_at_bool(seed_fd, "", CREDITABLE, 0) {
+        Ok(true) => {}
+        Ok(false) => {
+            log_debug!("Seed file is marked as not creditable, not crediting.");
+            return CreditEntropy::NoWay;
+        }
+        Err(e) if errno_is_xattr_absent(e) => {
+            log_debug!("Seed file is not marked as creditable, not crediting.");
+            return CreditEntropy::NoWay;
+        }
+        Err(e) => {
+            log_warning_errno!(e, "Failed to read extended attribute, ignoring");
+            return CreditEntropy::NoWay;
+        }
+    }
+
+    // "Golden" images may come with an empty /etc, but with a seed that is the same everywhere.
+    match in_first_boot() {
+        Ok(false) => CreditEntropy::YesPlease,
+        Ok(true) => {
+            log_debug!("Not crediting entropy, since booted in first-boot mode.");
+            CreditEntropy::NoWay
+        }
+        Err(e) => {
+            log_warning_errno!(
+                e,
+                "Failed to check whether we are in first-boot mode, not crediting entropy"
+            );
+            CreditEntropy::NoWay
+        }
+    }
+}
+
+/// A file that has more than the kernel needs keeps its size.
+fn random_seed_size(seed_fd: BorrowedFd) -> Result<usize> {
+    let st = fstat(seed_fd)
+        .map_err(|e| log_error_errno!(e, "Failed to stat seed file {RANDOM_SEED}"))?;
+    Ok((st.st_size as usize).clamp(random_pool_size(), RANDOM_POOL_SIZE_MAX))
+}
+
+/// Protects systems whose image was duplicated together with the seed, which is easily overlooked,
+/// while everybody notices if the machine ID is the same.
+fn load_machine_id(urandom_fd: BorrowedFd) {
+    let mid = match sd_id128_get_machine() {
+        Ok(mid) => mid,
+        Err(e) => {
+            log_debug_errno!(e, "Failed to get machine ID, ignoring");
+            return;
+        }
+    };
+    if let Err(e) = random_write_entropy(Some(urandom_fd), &mid.bytes, false) {
+        log_debug_errno!(e, "Failed to write machine ID to /dev/urandom, ignoring");
+    }
+}
+
+fn remove_creditable(seed_fd: BorrowedFd) -> Result {
+    let name = CREDITABLE_C.as_ptr();
+    // SAFETY: the name is a constant string.
+    Errno::result(unsafe { libc::fremovexattr(seed_fd.as_raw_fd(), name) }).map(drop)
+}
+
+fn set_creditable(seed_fd: BorrowedFd) -> Result {
+    let (name, value) = (CREDITABLE_C.as_ptr(), b"1".as_ptr().cast());
+    // SAFETY: the name is a constant string, and the value has the one byte that is read.
+    Errno::result(unsafe { libc::fsetxattr(seed_fd.as_raw_fd(), name, value, 1, 0) }).map(drop)
+}
+
+/// The length keeps the old and the new seed apart.
+fn hash_with_size(state: &mut Sha256, buf: &[u8]) {
+    state.process_bytes(buf.len().to_ne_bytes());
+    state.process_bytes(buf);
+}
+
+/// Returns a hash of the seed, for the next one.
+fn load_seed_file(seed_fd: BorrowedFd, urandom_fd: BorrowedFd, seed_size: usize) -> Option<Sha256> {
+    let mut buf = vec![0; seed_size];
+    match loop_read(seed_fd, &mut buf, false) {
+        Ok(0) => {
+            log_debug!("Seed file {RANDOM_SEED} not yet initialized, proceeding.");
+            return None;
+        }
+        Ok(k) => buf.truncate(k),
+        Err(e) => {
+            log_warning_errno!(e, "Failed to read seed from {RANDOM_SEED}");
+            return None;
+        }
+    }
+    let mut hash_state = Sha256::new();
+    hash_with_size(&mut hash_state, &buf);
+    let _ = lseek(seed_fd, 0, Whence::SeekSet);
+
+    let mut lets_credit = may_credit(seed_fd);
+
+    // The same seed must never be credited twice, even if we do not get to write a new one.
+    match remove_creditable(seed_fd) {
+        Ok(()) => {
+            if let Err(e) = fsync_full(seed_fd) {
+                log_warning_errno!(
+                    e,
+                    "Failed to synchronize seed to disk, not crediting entropy"
+                );
+                if lets_credit == CreditEntropy::YesPlease {
+                    lets_credit = CreditEntropy::NoWay;
+                }
+            }
+        }
+        Err(e) if errno_is_xattr_absent(e) => {}
+        Err(e) => {
+            log_warning_errno!(e, "Failed to remove extended attribute, ignoring");
+        }
+    }
+
+    if let Err(e) =
+        random_write_entropy(Some(urandom_fd), &buf, lets_credit != CreditEntropy::NoWay)
+    {
+        log_warning_errno!(e, "Failed to write seed to /dev/urandom");
+    }
+    Some(hash_state)
+}
+
+fn getrandom(buf: &mut [u8], flags: libc::c_uint) -> Result<usize> {
+    // SAFETY: the kernel writes at most as many bytes as there are.
+    let n = unsafe { libc::getrandom(buf.as_mut_ptr().cast(), buf.len(), flags) };
+    Errno::result(n).map(|n| n as usize)
+}
+
+/// Fills the buffer from the pool of the kernel. Returns whether that is good enough to be credited.
+/// `synchronous` makes this a barrier: it waits until the pool is initialized.
+fn read_new_seed(urandom_fd: BorrowedFd, buf: &mut Vec<u8>, synchronous: bool) -> Result<bool> {
+    let mut r = getrandom(buf, libc::GRND_NONBLOCK);
+    if r == Err(Errno::EAGAIN) && synchronous {
+        log_notice!("Kernel entropy pool is not initialized yet, waiting until it is.");
+        r = getrandom(buf, 0);
+    }
+    match r {
+        Ok(k) if k == buf.len() => return Ok(true),
+        Ok(_) => log_debug!("Short read from getrandom(), falling back to /dev/urandom."),
+        Err(e) => {
+            log_debug_errno!(
+                e,
+                "Failed to read random data with getrandom(), falling back to /dev/urandom"
+            );
+        }
+    }
+    let k = loop_read(urandom_fd, buf, false)
+        .map_err(|e| log_error_errno!(e, "Failed to read new seed from /dev/urandom"))?;
+    if k == 0 {
+        return Err(log_error_synthetic!(
+            Errno::EIO,
+            "Got EOF while reading from /dev/urandom."
+        ));
+    }
+    buf.truncate(k);
+    Ok(false)
+}
+
+fn save_seed_file(
+    seed_fd: BorrowedFd,
+    urandom_fd: BorrowedFd,
+    seed_size: usize,
+    synchronous: bool,
+    hash_state: Option<Sha256>,
+) -> Result {
+    fchmod_and_chown(seed_fd, 0o600, 0, 0)
+        .map_err(|e| log_error_errno!(e, "Failed to adjust seed file ownership and access mode"))?;
+
+    let mut buf = vec![0; seed_size];
+    let getrandom_worked = read_new_seed(urandom_fd, &mut buf, synchronous)?;
+
+    // With the old seed in its hash, the new one cannot have less entropy.
+    if let Some(mut hash_state) = hash_state {
+        hash_with_size(&mut hash_state, &buf);
+        let hash = hash_state.finish();
+        let l = buf.len().min(hash.len());
+        let start = buf.len() - l;
+        buf[start..].copy_from_slice(&hash[..l]);
+    }
+
+    loop_write(seed_fd, &buf)
+        .map_err(|e| log_error_errno!(e, "Failed to write new random seed file"))?;
+    ftruncate(seed_fd, buf.len() as i64)
+        .map_err(|e| log_error_errno!(e, "Failed to truncate random seed file"))?;
+    fsync_full(seed_fd).map_err(|e| log_error_errno!(e, "Failed to synchronize seed file"))?;
+
+    if getrandom_worked && let Err(e) = set_creditable(seed_fd) {
+        let level = if errno_is_not_supported(e) {
+            LOG_DEBUG
+        } else {
+            LOG_WARNING
+        };
+        log_full_errno!(level, e, "Failed to mark seed file as creditable, ignoring");
+    }
+    Ok(())
+}
+
+fn open_seed(flags: OFlag) -> Result<OwnedFd> {
+    open(
+        RANDOM_SEED,
+        flags | OFlag::O_CLOEXEC | OFlag::O_NOCTTY,
+        Mode::from_bits_truncate(0o600),
+    )
+}
+
+/// Loads the seed, and replaces it at once, so that the next boot gets another one.
+fn load(random_fd: BorrowedFd) -> Result {
+    load_machine_id(random_fd);
+
+    let (seed_fd, write_seed_file) = match open_seed(OFlag::O_RDWR | OFlag::O_CREAT) {
+        Ok(fd) => (fd, true),
+        Err(open_rw_error) => match open_seed(OFlag::O_RDONLY) {
+            Ok(fd) => (fd, false),
+            Err(e) => {
+                let missing = e == Errno::ENOENT;
+                let level = if missing { LOG_DEBUG } else { LOG_ERR };
+                log_full_errno!(
+                    level,
+                    open_rw_error,
+                    "Failed to open {RANDOM_SEED} for writing"
+                );
+                log_full_errno!(level, e, "Failed to open {RANDOM_SEED} for reading");
+                return if missing { Ok(()) } else { Err(e) };
+            }
+        },
+    };
+    let seed_fd = seed_fd.as_fd();
+    let seed_size = random_seed_size(seed_fd)?;
+    let hash_state = load_seed_file(seed_fd, random_fd, seed_size);
+    if write_seed_file {
+        save_seed_file(seed_fd, random_fd, seed_size, true, hash_state)
     } else {
         Ok(())
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn credit_entropy(_data: &[u8]) -> io::Result<()> {
-    Ok(())
+fn save(random_fd: BorrowedFd) -> Result {
+    let seed_fd = open_seed(OFlag::O_WRONLY | OFlag::O_CREAT)
+        .map_err(|e| log_error_errno!(e, "Failed to open {RANDOM_SEED}"))?;
+    let seed_size = random_seed_size(seed_fd.as_fd())?;
+    save_seed_file(seed_fd.as_fd(), random_fd, seed_size, false, None)
 }
 
-/// Ensure the seed directory exists with the correct permissions.
-fn ensure_seed_dir(dir: &Path) -> io::Result<()> {
-    if !dir.exists() {
-        fs::create_dir_all(dir)?;
-    }
-    Ok(())
-}
-
-/// Read the saved seed file. Returns the seed data or None if the file
-/// doesn't exist or can't be read.
-fn read_seed(seed_path: &Path) -> Option<Vec<u8>> {
-    match fs::read(seed_path) {
-        Ok(data) if !data.is_empty() => Some(data),
-        Ok(_) => {
-            eprintln!("Seed file {} is empty, ignoring.", seed_path.display());
-            None
+/// None if there is nothing left to do.
+fn parse_argv(argv: Vec<OsString>) -> Result<Action> {
+    let mut opts = CLI.option_parser(argv);
+    // Each of the options is the last thing we do.
+    match opts.option_parse()? {
+        None => {}
+        Some("help") => return CLI.command_print_help(None).map(|_| None),
+        Some("version") => {
+            sd_shared::build::version();
+            return Ok(None);
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            eprintln!(
-                "No seed file {} found, starting without saved entropy.",
-                seed_path.display()
-            );
-            None
-        }
-        Err(e) => {
-            eprintln!(
-                "Warning: failed to read seed file {}: {}",
-                seed_path.display(),
-                e
-            );
-            None
-        }
+        Some(_) => return CLI.introspect_cli(FormatFlags::OFF).map(|_| None),
     }
+    let mut action = None;
+    CLI.dispatch_verb(&opts.args(), &mut action)?;
+    Ok(action)
 }
 
-/// Write seed data to /dev/urandom to mix it into the kernel entropy pool.
-fn write_to_urandom(data: &[u8], urandom_path: &Path) -> io::Result<()> {
-    let mut f = fs::OpenOptions::new().write(true).open(urandom_path)?;
-    f.write_all(data)?;
-    Ok(())
-}
-
-/// Read random bytes from /dev/urandom.
-fn read_from_urandom(size: usize, urandom_path: &Path) -> io::Result<Vec<u8>> {
-    let mut f = fs::File::open(urandom_path)?;
-    let mut buf = vec![0u8; size];
-    f.read_exact(&mut buf)?;
-    Ok(buf)
-}
-
-/// Write a new seed file with the given data.
-fn write_seed(seed_path: &Path, data: &[u8]) -> io::Result<()> {
-    // Write atomically: write to a temp file, then rename.
-    let dir = seed_path
-        .parent()
-        .ok_or_else(|| io::Error::other("seed path has no parent"))?;
-    let tmp_path = dir.join(".random-seed.tmp");
-
-    {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp_path)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-    }
-
-    fs::rename(&tmp_path, seed_path)?;
-    Ok(())
-}
-
-/// Load the random seed: credit it to the kernel RNG and refresh the seed file.
-fn load(seed_path: &Path, urandom_path: &Path, seed_dir: &Path) -> i32 {
-    // Read the existing seed.
-    if let Some(seed_data) = read_seed(seed_path) {
-        // Write to /dev/urandom.
-        match write_to_urandom(&seed_data, urandom_path) {
-            Ok(()) => {
-                eprintln!(
-                    "Loaded {} bytes from {} into kernel entropy pool.",
-                    seed_data.len(),
-                    seed_path.display()
-                );
-            }
-            Err(e) => {
-                eprintln!(
-                    "Warning: failed to write seed to {}: {}",
-                    urandom_path.display(),
-                    e
-                );
-            }
-        }
-
-        // Try to credit entropy bits via ioctl (requires CAP_SYS_ADMIN).
-        match credit_entropy(&seed_data) {
-            Ok(()) => {
-                eprintln!(
-                    "Credited {} bits of entropy to the kernel.",
-                    seed_data.len() * 8
-                );
-            }
-            Err(e) => {
-                // This is expected to fail without CAP_SYS_ADMIN; not fatal.
-                eprintln!(
-                    "Note: could not credit entropy via ioctl: {} (not fatal)",
-                    e
-                );
-            }
-        }
-    }
-
-    // Immediately refresh the seed file with new random data so the
-    // same seed is never reused across boots.
-    if let Err(e) = ensure_seed_dir(seed_dir) {
-        eprintln!(
-            "Warning: failed to create seed directory {}: {}",
-            seed_dir.display(),
-            e
-        );
-        return 0; // Non-fatal
-    }
-
-    match read_from_urandom(SEED_SIZE, urandom_path) {
-        Ok(new_seed) => match write_seed(seed_path, &new_seed) {
-            Ok(()) => {
-                eprintln!(
-                    "Refreshed seed file {} with {} fresh bytes.",
-                    seed_path.display(),
-                    SEED_SIZE
-                );
-            }
-            Err(e) => {
-                eprintln!(
-                    "Warning: failed to refresh seed file {}: {}",
-                    seed_path.display(),
-                    e
-                );
-            }
-        },
-        Err(e) => {
-            eprintln!(
-                "Warning: failed to read from {}: {}",
-                urandom_path.display(),
-                e
-            );
-        }
-    }
-
-    0
-}
-
-/// Save the current kernel random state to the seed file.
-fn save(seed_path: &Path, urandom_path: &Path, seed_dir: &Path) -> i32 {
-    if let Err(e) = ensure_seed_dir(seed_dir) {
-        eprintln!(
-            "Error: failed to create seed directory {}: {}",
-            seed_dir.display(),
-            e
-        );
-        return 1;
-    }
-
-    match read_from_urandom(SEED_SIZE, urandom_path) {
-        Ok(data) => match write_seed(seed_path, &data) {
-            Ok(()) => {
-                eprintln!(
-                    "Saved {} bytes of random seed to {}.",
-                    SEED_SIZE,
-                    seed_path.display()
-                );
-                0
-            }
-            Err(e) => {
-                eprintln!(
-                    "Error: failed to write seed file {}: {}",
-                    seed_path.display(),
-                    e
-                );
-                1
-            }
-        },
-        Err(e) => {
-            eprintln!(
-                "Error: failed to read from {}: {}",
-                urandom_path.display(),
-                e
-            );
-            1
-        }
-    }
-}
-
-fn usage() -> ! {
-    eprintln!("Usage: systemd-random-seed {{load|save}}");
-    eprintln!();
-    eprintln!("  load   Credit saved random seed to kernel RNG and refresh seed file");
-    eprintln!("  save   Save kernel RNG state to seed file for next boot");
-    process::exit(1);
-}
-
-fn run(args: &[String], seed_path: &Path, urandom_path: &Path, seed_dir: &Path) -> i32 {
-    let command = match args.get(1) {
-        Some(cmd) => cmd.as_str(),
-        None => usage(),
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    let Some(action) = parse_argv(argv)? else {
+        return Ok(0);
     };
+    umask(Mode::from_bits_truncate(0o022));
 
-    match command {
-        "load" => load(seed_path, urandom_path, seed_dir),
-        "save" => save(seed_path, urandom_path, seed_dir),
-        other => {
-            eprintln!("Unknown command: {}", other);
-            usage();
-        }
+    mkdir_parents(RANDOM_SEED, 0o755)
+        .map_err(|e| log_error_errno!(e, "Failed to create directory {RANDOM_SEED}"))?;
+    let flags = OFlag::O_RDWR | OFlag::O_CLOEXEC | OFlag::O_NOCTTY;
+    let random_fd = open("/dev/urandom", flags, Mode::empty())
+        .map_err(|e| log_error_errno!(e, "Failed to open /dev/urandom"))?;
+
+    match action {
+        SeedAction::Load => load(random_fd.as_fd()),
+        SeedAction::Save => save(random_fd.as_fd()),
     }
+    .map(|()| 0)
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let seed_path = Path::new(SEED_FILE);
-    let urandom_path = Path::new(URANDOM_PATH);
-    let seed_dir = Path::new(SEED_DIR);
-
-    let code = run(&args, seed_path, urandom_path, seed_dir);
-    process::exit(code);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp_dir() -> tempfile::TempDir {
-        tempfile::tempdir().expect("failed to create temp dir")
-    }
-
-    #[test]
-    fn test_constants() {
-        assert_eq!(SEED_DIR, "/var/lib/systemd");
-        assert_eq!(SEED_FILE, "/var/lib/systemd/random-seed");
-        assert_eq!(URANDOM_PATH, "/dev/urandom");
-        assert_eq!(SEED_SIZE, 512);
-    }
-
-    #[test]
-    fn test_ensure_seed_dir_creates_missing() {
-        let dir = temp_dir();
-        let seed_dir = dir.path().join("a/b/c");
-        assert!(!seed_dir.exists());
-
-        ensure_seed_dir(&seed_dir).unwrap();
-        assert!(seed_dir.is_dir());
-    }
-
-    #[test]
-    fn test_ensure_seed_dir_existing_ok() {
-        let dir = temp_dir();
-        ensure_seed_dir(dir.path()).unwrap();
-        assert!(dir.path().is_dir());
-    }
-
-    #[test]
-    fn test_read_seed_existing() {
-        let dir = temp_dir();
-        let seed = dir.path().join("random-seed");
-        let data = vec![42u8; SEED_SIZE];
-        fs::write(&seed, &data).unwrap();
-
-        let result = read_seed(&seed);
-        assert!(result.is_some());
-        assert_eq!(result.unwrap(), data);
-    }
-
-    #[test]
-    fn test_read_seed_missing() {
-        let dir = temp_dir();
-        let seed = dir.path().join("nonexistent");
-        assert!(read_seed(&seed).is_none());
-    }
-
-    #[test]
-    fn test_read_seed_empty() {
-        let dir = temp_dir();
-        let seed = dir.path().join("empty-seed");
-        fs::write(&seed, b"").unwrap();
-        assert!(read_seed(&seed).is_none());
-    }
-
-    #[test]
-    fn test_write_seed_creates_file() {
-        let dir = temp_dir();
-        let seed = dir.path().join("random-seed");
-        let data = vec![0xAB; 64];
-
-        write_seed(&seed, &data).unwrap();
-        assert!(seed.exists());
-
-        let read_back = fs::read(&seed).unwrap();
-        assert_eq!(read_back, data);
-    }
-
-    #[test]
-    fn test_write_seed_overwrites() {
-        let dir = temp_dir();
-        let seed = dir.path().join("random-seed");
-        fs::write(&seed, b"old data").unwrap();
-
-        let new_data = vec![0xCD; 128];
-        write_seed(&seed, &new_data).unwrap();
-
-        let read_back = fs::read(&seed).unwrap();
-        assert_eq!(read_back, new_data);
-    }
-
-    #[test]
-    fn test_write_seed_permissions() {
-        let dir = temp_dir();
-        let seed = dir.path().join("random-seed");
-        write_seed(&seed, &[1, 2, 3]).unwrap();
-
-        use std::os::unix::fs::MetadataExt;
-        let meta = fs::metadata(&seed).unwrap();
-        let mode = meta.mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
-
-    #[test]
-    fn test_read_from_urandom() {
-        // /dev/urandom should be available on any Linux/macOS test host.
-        let urandom = Path::new("/dev/urandom");
-        if !urandom.exists() {
-            return; // Skip on systems without /dev/urandom
-        }
-
-        let data = read_from_urandom(64, urandom).unwrap();
-        assert_eq!(data.len(), 64);
-
-        // Very unlikely that 64 random bytes are all zeros.
-        assert!(data.iter().any(|&b| b != 0));
-    }
-
-    #[test]
-    fn test_write_to_urandom() {
-        let urandom = Path::new("/dev/urandom");
-        if !urandom.exists() {
-            return;
-        }
-
-        // Writing to /dev/urandom should succeed (it mixes data into the pool).
-        let data = vec![42u8; 32];
-        write_to_urandom(&data, urandom).unwrap();
-    }
-
-    #[test]
-    fn test_save_creates_seed() {
-        let dir = temp_dir();
-        let seed = dir.path().join("random-seed");
-        let urandom = Path::new("/dev/urandom");
-        if !urandom.exists() {
-            return;
-        }
-
-        let code = save(&seed, urandom, dir.path());
-        assert_eq!(code, 0);
-        assert!(seed.exists());
-
-        let data = fs::read(&seed).unwrap();
-        assert_eq!(data.len(), SEED_SIZE);
-    }
-
-    #[test]
-    fn test_load_no_existing_seed() {
-        let dir = temp_dir();
-        let seed = dir.path().join("random-seed");
-        let urandom = Path::new("/dev/urandom");
-        if !urandom.exists() {
-            return;
-        }
-
-        // Load with no existing seed should still succeed (just generate a new one).
-        let code = load(&seed, urandom, dir.path());
-        assert_eq!(code, 0);
-
-        // A new seed file should have been created.
-        assert!(seed.exists());
-        let data = fs::read(&seed).unwrap();
-        assert_eq!(data.len(), SEED_SIZE);
-    }
-
-    #[test]
-    fn test_load_with_existing_seed() {
-        let dir = temp_dir();
-        let seed = dir.path().join("random-seed");
-        let urandom = Path::new("/dev/urandom");
-        if !urandom.exists() {
-            return;
-        }
-
-        // Create an initial seed.
-        let initial = vec![0xFFu8; SEED_SIZE];
-        fs::write(&seed, &initial).unwrap();
-
-        let code = load(&seed, urandom, dir.path());
-        assert_eq!(code, 0);
-
-        // Seed should have been refreshed (different from initial).
-        let refreshed = fs::read(&seed).unwrap();
-        assert_eq!(refreshed.len(), SEED_SIZE);
-        // It's astronomically unlikely that 512 random bytes equal 512 0xFF bytes.
-        assert_ne!(refreshed, initial);
-    }
-
-    #[test]
-    fn test_load_then_save_roundtrip() {
-        let dir = temp_dir();
-        let seed = dir.path().join("random-seed");
-        let urandom = Path::new("/dev/urandom");
-        if !urandom.exists() {
-            return;
-        }
-
-        let code = load(&seed, urandom, dir.path());
-        assert_eq!(code, 0);
-
-        let after_load = fs::read(&seed).unwrap();
-
-        let code = save(&seed, urandom, dir.path());
-        assert_eq!(code, 0);
-
-        let after_save = fs::read(&seed).unwrap();
-        assert_eq!(after_save.len(), SEED_SIZE);
-        // Save should have written new random data.
-        assert_ne!(after_save, after_load);
-    }
-
-    #[test]
-    fn test_save_creates_missing_directory() {
-        let dir = temp_dir();
-        let seed_dir = dir.path().join("lib/systemd");
-        let seed = seed_dir.join("random-seed");
-        let urandom = Path::new("/dev/urandom");
-        if !urandom.exists() {
-            return;
-        }
-
-        let code = save(&seed, urandom, &seed_dir);
-        assert_eq!(code, 0);
-        assert!(seed_dir.is_dir());
-        assert!(seed.exists());
-    }
-
-    #[test]
-    fn test_seed_file_not_reused() {
-        let dir = temp_dir();
-        let seed = dir.path().join("random-seed");
-        let urandom = Path::new("/dev/urandom");
-        if !urandom.exists() {
-            return;
-        }
-
-        // Simulate two boots: save, then load.
-        save(&seed, urandom, dir.path());
-        let seed_after_save = fs::read(&seed).unwrap();
-
-        load(&seed, urandom, dir.path());
-        let seed_after_load = fs::read(&seed).unwrap();
-
-        // The seed must be different after load (to prevent reuse).
-        assert_ne!(seed_after_save, seed_after_load);
-    }
+fn main() -> ExitCode {
+    main_function(run)
 }

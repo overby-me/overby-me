@@ -1,0 +1,17 @@
+[package]
+name = "systemd-stdio-bridge"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[[bin]]
+name = "systemd-stdio-bridge"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

@@ -1,1050 +1,880 @@
-//! systemd-cgtop — Show top control groups by their resource usage.
-//!
-//! A drop-in replacement for `systemd-cgtop(1)`. Reads cgroup2 resource
-//! usage statistics from `/sys/fs/cgroup/` and displays them sorted by
-//! CPU, memory, or I/O usage. Supports both one-shot and continuous
-//! (refreshing) display modes.
+//! systemd-cgtop: `src/cgtop/cgtop.c`
 
-use clap::Parser;
+#[macro_use(print, println)]
+extern crate sd_basic;
+
+use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::fs;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::process;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{BufReader, Write, stdin, stdout};
+use std::process::ExitCode;
+use std::time::Duration;
 
-// ── CLI ───────────────────────────────────────────────────────────────────
+use nix::sys::signal::{SigHandler, Signal, signal};
+use sd_basic::ansi_color::{
+    ansi_highlight, ansi_highlight_underline, ansi_normal, ansi_underline, on_tty, terminal_is_dumb,
+};
+use sd_basic::cgroup_util::{
+    CGroupFlags, CGroupMask, cg_enumerate_processes, cg_enumerate_subgroups,
+    cg_get_attribute_as_uint64, cg_get_keyed_attribute_uint64, cg_get_path, cg_mask_supported,
+    cg_read_pid, cg_read_subgroup,
+};
+use sd_basic::cpu_set_util::cpus_online;
+use sd_basic::errno::errno_of;
+use sd_basic::fileio::{LONG_LINE_MAX, read_one_line_file, read_stripped_line};
+use sd_basic::format_util::format_bytes;
+use sd_basic::parse_util::{safe_atou, safe_atou64};
+use sd_basic::path_util::{
+    empty_or_root, empty_to_root, path_compare, path_is_normalized, path_join, path_simplify,
+    path_startswith,
+};
+use sd_basic::process_util::pid_is_kernel_thread;
+use sd_basic::procfs_util::{
+    procfs_cpu_get_usage, procfs_memory_get_used, procfs_tasks_get_current,
+};
 
-#[derive(Parser, Debug)]
-#[command(
-    name = "systemd-cgtop",
-    about = "Show top control groups by their resource usage",
-    version
-)]
-struct Cli {
-    /// Refresh interval (e.g. "1", "500ms", "2s")
-    #[arg(short = 'd', long, default_value = "1", value_parser = parse_delay)]
-    delay: f64,
+use sd_basic::string_util::ellipsize;
+use sd_basic::terminal_util::{
+    ANSI_HOME_CLEAR, columns, columns_lines_cache_reset, lines, read_one_char,
+};
+use sd_basic::time::{
+    NSEC_PER_USEC, Nsec, USEC_PER_MSEC, USEC_PER_SEC, Usec, format_timespan, now, now_nsec,
+    parse_sec, usec_add, usec_sub_unsigned, usleep_safe,
+};
+use sd_basic::virt::detect_container;
+use sd_basic::{Errno, Result, log_debug, log_error_errno, string_table};
+use sd_bus_shared::cgroup_show::show_cgroup_get_path_and_warn;
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{
+    HELP, INTROSPECT_CLI, MACHINE, Opt, VERSION, option, option_long, option_short,
+};
+use sd_shared::parse_argument::parse_boolean_argument;
+use sd_shared::verbs::{Cli, CommandDescription, Item, command};
+use sd_varlink::json::FormatFlags;
 
-    /// Number of iterations (0 = infinite)
-    #[arg(short = 'n', long, default_value_t = 1)]
-    iterations: u32,
-
-    /// Run a single iteration (equivalent to --iterations=1)
-    #[arg(short = '1', hide = true)]
-    one_shot: bool,
-
-    /// Sort by: cpu, memory, io, tasks, path
-    #[arg(short = 's', long, default_value = "cpu", value_parser = parse_order)]
-    order: String,
-
-    /// Show raw (bytes/usec) values instead of human-readable
-    #[arg(long)]
-    raw: bool,
-
-    /// Count only userspace processes instead of tasks (processes + kernel threads)
-    #[arg(short = 'P')]
-    count_userspace_processes: bool,
-
-    /// Include kernel threads in output
-    #[arg(short = 'k')]
-    kernel_threads: bool,
-
-    /// Do not pipe output into a pager
-    #[arg(long)]
-    no_pager: bool,
-
-    /// Show recursive resource usage (yes/no)
-    #[arg(long, default_value = "yes", default_missing_value = "yes", num_args = 0..=1, value_parser = parse_bool_arg)]
-    recursive: bool,
-
-    /// Limit depth of cgroup hierarchy shown
-    #[arg(long)]
-    depth: Option<usize>,
-
-    /// Show batch-mode output (no terminal control codes)
-    #[arg(short, long)]
-    batch: bool,
-
-    /// CPU display mode: percentage or time
-    #[arg(long, value_parser = parse_cpu_mode)]
-    cpu: Option<String>,
-
-    /// Order by path
-    #[arg(short = 'p', hide = true)]
-    order_path: bool,
-
-    /// Order by tasks
-    #[arg(short = 't', hide = true)]
-    order_tasks: bool,
-
-    /// Order by CPU
-    #[arg(short = 'c', hide = true)]
-    order_cpu: bool,
-
-    /// Order by memory
-    #[arg(short = 'm', hide = true)]
-    order_memory: bool,
-
-    /// Order by I/O
-    #[arg(short = 'i', hide = true)]
-    order_io: bool,
-
-    /// Specific cgroup path to show (default: /)
-    cgroup: Option<String>,
-}
-
-/// Parse a delay value with optional time suffix (ms, s, min, h, d, us, usec, msec).
-fn parse_delay(s: &str) -> Result<f64, String> {
-    // Try parsing as plain number (seconds)
-    if let Ok(v) = s.parse::<f64>() {
-        return Ok(v);
-    }
-
-    // Try with suffix
-    let s_lower = s.to_lowercase();
-    let (num_str, multiplier) = if let Some(n) = s_lower.strip_suffix("msec") {
-        (n, 0.001)
-    } else if let Some(n) = s_lower.strip_suffix("usec") {
-        (n, 0.000_001)
-    } else if let Some(n) = s_lower.strip_suffix("ms") {
-        (n, 0.001)
-    } else if let Some(n) = s_lower.strip_suffix("us") {
-        (n, 0.000_001)
-    } else if let Some(n) = s_lower.strip_suffix("min") {
-        (n, 60.0)
-    } else if let Some(n) = s_lower.strip_suffix('s') {
-        (n, 1.0)
-    } else if let Some(n) = s_lower.strip_suffix('h') {
-        (n, 3600.0)
-    } else if let Some(n) = s_lower.strip_suffix('d') {
-        (n, 86400.0)
-    } else {
-        return Err(format!("Failed to parse delay value: {s}"));
-    };
-
-    let num: f64 = num_str
-        .parse()
-        .map_err(|_| format!("Failed to parse delay value: {s}"))?;
-    Ok(num * multiplier)
-}
-
-/// Parse order value with validation.
-fn parse_order(s: &str) -> Result<String, String> {
-    match s.to_lowercase().as_str() {
-        "cpu" | "c" | "memory" | "mem" | "m" | "io" | "i" | "input" | "output" | "tasks" | "t"
-        | "task" | "path" | "p" | "name" => Ok(s.to_string()),
-        _ => Err(format!("Invalid order: {s}")),
-    }
-}
-
-/// Parse --cpu mode value.
-fn parse_cpu_mode(s: &str) -> Result<String, String> {
-    match s.to_lowercase().as_str() {
-        "percentage" | "time" => Ok(s.to_string()),
-        _ => Err(format!("Invalid CPU mode: {s}")),
-    }
-}
-
-/// Parse a boolean argument value (yes/no/true/false/1/0).
-fn parse_bool_arg(s: &str) -> Result<bool, String> {
-    match s.to_lowercase().as_str() {
-        "yes" | "true" | "1" => Ok(true),
-        "no" | "false" | "0" => Ok(false),
-        _ => Err(format!("Invalid boolean value: {s}")),
-    }
-}
-
-// ── Data structures ───────────────────────────────────────────────────────
-
-/// Resource usage snapshot for a single cgroup.
-#[derive(Debug, Clone)]
-struct CgroupUsage {
-    /// Cgroup path relative to the cgroup root
+#[derive(Default)]
+struct Group {
     path: String,
-    /// Number of tasks (processes + threads) in this cgroup
-    tasks: u64,
-    /// CPU usage in microseconds (from cpu.stat usage_usec)
-    cpu_usec: u64,
-    /// CPU percentage (computed from delta between snapshots)
-    cpu_percent: f64,
-    /// Memory usage in bytes (from memory.current)
-    memory_bytes: u64,
-    /// I/O bytes read (from io.stat)
-    io_read_bytes: u64,
-    /// I/O bytes written (from io.stat)
-    io_write_bytes: u64,
+
+    n_tasks: Option<u64>,
+
+    cpu_iteration: u32,
+    cpu_usage: Nsec,
+    cpu_timestamp: Nsec,
+    cpu_fraction: Option<f64>,
+
+    memory: Option<u64>,
+
+    io_iteration: u32,
+    io_input: u64,
+    io_output: u64,
+    io_timestamp: Nsec,
+    io_bps: Option<(u64, u64)>,
 }
 
-/// A snapshot of all cgroup resource usage at a point in time.
-#[derive(Debug, Clone)]
-struct Snapshot {
-    timestamp: Instant,
-    cgroups: HashMap<String, CgroupUsage>,
+/// From the least to the most. The last one needs the pids controller.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PidsCount {
+    UserspaceProcesses,
+    AllProcesses,
+    Pids,
 }
 
-// ── Sort order ────────────────────────────────────────────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SortOrder {
-    Cpu,
-    Memory,
-    Io,
-    Tasks,
-    Path,
-}
-
-impl SortOrder {
-    fn from_str(s: &str) -> Self {
-        match s.to_lowercase().as_str() {
-            "cpu" | "c" => SortOrder::Cpu,
-            "memory" | "mem" | "m" => SortOrder::Memory,
-            "io" | "i" | "input" | "output" => SortOrder::Io,
-            "tasks" | "t" | "task" => SortOrder::Tasks,
-            "path" | "p" | "name" => SortOrder::Path,
-            // Validated by CLI parser, should not reach here
-            other => {
-                eprintln!("Invalid order: {other}");
-                process::exit(1);
-            }
-        }
+string_table! {
+    enum Order {
+        Path = "path",
+        Tasks = "tasks",
+        Cpu = "cpu",
+        Memory = "memory",
+        Io = "io",
     }
 }
 
-// ── Cgroup reading ────────────────────────────────────────────────────────
-
-const CGROUP_ROOT: &str = "/sys/fs/cgroup";
-
-/// Read the number of tasks in a cgroup from `cgroup.procs` (or `pids.current`).
-fn read_task_count(cgroup_path: &Path) -> u64 {
-    // Try pids.current first (gives the count directly)
-    let pids_current = cgroup_path.join("pids.current");
-    if let Ok(content) = fs::read_to_string(&pids_current)
-        && let Ok(count) = content.trim().parse::<u64>()
-    {
-        return count;
-    }
-
-    // Fall back to counting lines in cgroup.procs
-    let procs_file = cgroup_path.join("cgroup.procs");
-    if let Ok(content) = fs::read_to_string(&procs_file) {
-        return content.lines().filter(|l| !l.trim().is_empty()).count() as u64;
-    }
-
-    0
-}
-
-/// Read CPU usage in microseconds from `cpu.stat`.
-fn read_cpu_usage(cgroup_path: &Path) -> u64 {
-    let stat_file = cgroup_path.join("cpu.stat");
-    if let Ok(content) = fs::read_to_string(&stat_file) {
-        for line in content.lines() {
-            if let Some(rest) = line.strip_prefix("usage_usec") {
-                let val = rest.trim();
-                if let Ok(usec) = val.parse::<u64>() {
-                    return usec;
-                }
-            }
-        }
-    }
-    0
-}
-
-/// Read memory usage in bytes from `memory.current`.
-fn read_memory_usage(cgroup_path: &Path) -> u64 {
-    let mem_file = cgroup_path.join("memory.current");
-    if let Ok(content) = fs::read_to_string(&mem_file)
-        && let Ok(bytes) = content.trim().parse::<u64>()
-    {
-        return bytes;
-    }
-    0
-}
-
-/// Read I/O statistics from `io.stat`.
-/// Returns (total_read_bytes, total_write_bytes) across all devices.
-fn read_io_usage(cgroup_path: &Path) -> (u64, u64) {
-    let io_file = cgroup_path.join("io.stat");
-    let mut total_read: u64 = 0;
-    let mut total_write: u64 = 0;
-
-    if let Ok(content) = fs::read_to_string(&io_file) {
-        for line in content.lines() {
-            for field in line.split_whitespace() {
-                if let Some(val) = field.strip_prefix("rbytes=") {
-                    if let Ok(v) = val.parse::<u64>() {
-                        total_read = total_read.saturating_add(v);
-                    }
-                } else if let Some(val) = field.strip_prefix("wbytes=")
-                    && let Ok(v) = val.parse::<u64>()
-                {
-                    total_write = total_write.saturating_add(v);
-                }
-            }
-        }
-    }
-
-    (total_read, total_write)
-}
-
-/// Recursively discover all cgroups under the given root.
-fn discover_cgroups(
-    root: &Path,
-    _base: &Path,
-    max_depth: Option<usize>,
-    current_depth: usize,
-    result: &mut Vec<PathBuf>,
-) {
-    result.push(root.to_path_buf());
-
-    if max_depth.is_some_and(|d| current_depth >= d) {
-        return;
-    }
-
-    if let Ok(entries) = fs::read_dir(root) {
-        let mut dirs: Vec<_> = entries
-            .flatten()
-            .filter(|e| e.path().is_dir() && e.path().join("cgroup.procs").exists())
-            .collect();
-
-        dirs.sort_by_key(|e| e.file_name());
-
-        for entry in dirs {
-            discover_cgroups(&entry.path(), _base, max_depth, current_depth + 1, result);
-        }
+string_table! {
+    enum CpuType {
+        Percentage = "percentage",
+        Time = "time",
     }
 }
 
-/// Take a snapshot of all cgroup resource usage.
-fn take_snapshot(cgroup_root: &Path, max_depth: Option<usize>) -> Snapshot {
-    let mut cgroup_paths = Vec::new();
-    discover_cgroups(cgroup_root, cgroup_root, max_depth, 0, &mut cgroup_paths);
-
-    let mut cgroups = HashMap::new();
-
-    for cg_path in &cgroup_paths {
-        let rel_path = cg_path
-            .strip_prefix(cgroup_root)
-            .unwrap_or(cg_path)
-            .to_string_lossy()
-            .to_string();
-
-        let display_path = if rel_path.is_empty() {
-            "/".to_string()
-        } else {
-            format!("/{}", rel_path)
-        };
-
-        let tasks = read_task_count(cg_path);
-        let cpu_usec = read_cpu_usage(cg_path);
-        let memory_bytes = read_memory_usage(cg_path);
-        let (io_read, io_write) = read_io_usage(cg_path);
-
-        let usage = CgroupUsage {
-            path: display_path.clone(),
-            tasks,
-            cpu_usec,
-            cpu_percent: 0.0,
-            memory_bytes,
-            io_read_bytes: io_read,
-            io_write_bytes: io_write,
-        };
-
-        cgroups.insert(display_path, usage);
-    }
-
-    Snapshot {
-        timestamp: Instant::now(),
-        cgroups,
-    }
-}
-
-/// Compute CPU percentages by comparing two snapshots.
-fn compute_cpu_percentages(prev: &Snapshot, curr: &mut Snapshot) {
-    let elapsed = curr.timestamp.duration_since(prev.timestamp);
-    let elapsed_usec = elapsed.as_micros() as f64;
-
-    if elapsed_usec <= 0.0 {
-        return;
-    }
-
-    // Get number of CPUs for proper percentage calculation
-    let num_cpus = num_cpus();
-
-    for (path, usage) in curr.cgroups.iter_mut() {
-        if let Some(prev_usage) = prev.cgroups.get(path) {
-            let delta_usec = usage.cpu_usec.saturating_sub(prev_usage.cpu_usec) as f64;
-            // CPU percentage: (delta_cpu_time / (elapsed_wall_time * num_cpus)) * 100
-            usage.cpu_percent = (delta_usec / (elapsed_usec * num_cpus as f64)) * 100.0;
-            // Clamp to reasonable range
-            if usage.cpu_percent > 100.0 * num_cpus as f64 {
-                usage.cpu_percent = 100.0 * num_cpus as f64;
-            }
-            if usage.cpu_percent < 0.0 {
-                usage.cpu_percent = 0.0;
-            }
-        }
-    }
-}
-
-/// Get the number of online CPUs.
-fn num_cpus() -> usize {
-    // Try /proc/stat — count lines starting with "cpu" (excluding "cpu " itself)
-    if let Ok(content) = fs::read_to_string("/proc/stat") {
-        let count = content
-            .lines()
-            .filter(|l| l.starts_with("cpu") && !l.starts_with("cpu "))
-            .count();
-        if count > 0 {
-            return count;
-        }
-    }
-
-    // Try /sys/devices/system/cpu/online
-    if let Ok(content) = fs::read_to_string("/sys/devices/system/cpu/online")
-        && let Some(count) = parse_cpu_range(&content)
-    {
-        return count;
-    }
-
-    // Fallback
-    1
-}
-
-/// Parse CPU range string like "0-7" or "0-3,5-7" and return the count.
-fn parse_cpu_range(s: &str) -> Option<usize> {
-    let mut count = 0usize;
-    for range in s.trim().split(',') {
-        let parts: Vec<&str> = range.split('-').collect();
-        match parts.len() {
-            1 => {
-                parts[0].trim().parse::<usize>().ok()?;
-                count += 1;
-            }
-            2 => {
-                let start: usize = parts[0].trim().parse().ok()?;
-                let end: usize = parts[1].trim().parse().ok()?;
-                count += end - start + 1;
-            }
-            _ => return None,
-        }
-    }
-    Some(count)
-}
-
-// ── Formatting ────────────────────────────────────────────────────────────
-
-/// Format bytes into a human-readable string.
-fn format_bytes(bytes: u64) -> String {
-    if bytes == 0 {
-        return "-".to_string();
-    }
-
-    const KIB: u64 = 1024;
-    const MIB: u64 = 1024 * KIB;
-    const GIB: u64 = 1024 * MIB;
-    const TIB: u64 = 1024 * GIB;
-
-    if bytes >= TIB {
-        format!("{:.1}T", bytes as f64 / TIB as f64)
-    } else if bytes >= GIB {
-        format!("{:.1}G", bytes as f64 / GIB as f64)
-    } else if bytes >= MIB {
-        format!("{:.1}M", bytes as f64 / MIB as f64)
-    } else if bytes >= KIB {
-        format!("{:.1}K", bytes as f64 / KIB as f64)
-    } else {
-        format!("{}B", bytes)
-    }
-}
-
-/// Format CPU percentage.
-fn format_cpu(percent: f64) -> String {
-    if percent < 0.05 {
-        "-".to_string()
-    } else if percent >= 100.0 {
-        format!("{:.0}%", percent)
-    } else {
-        format!("{:.1}%", percent)
-    }
-}
-
-/// Format task count.
-fn format_tasks(tasks: u64) -> String {
-    if tasks == 0 {
-        "-".to_string()
-    } else {
-        format!("{}", tasks)
-    }
-}
-
-// ── Display ───────────────────────────────────────────────────────────────
-
-/// Display a snapshot of cgroup resource usage.
-fn display_snapshot(
-    snapshot: &Snapshot,
-    order: SortOrder,
-    raw: bool,
-    only_with_tasks: bool,
+struct Args {
+    depth: u32,
+    iterations: Option<u32>,
     batch: bool,
-) {
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
-
-    // Collect and sort entries
-    let mut entries: Vec<&CgroupUsage> = snapshot.cgroups.values().collect();
-
-    // Filter if requested
-    if only_with_tasks {
-        entries.retain(|e| e.tasks > 0);
-    }
-
-    // Sort
-    match order {
-        SortOrder::Cpu => entries.sort_by(|a, b| {
-            b.cpu_percent
-                .partial_cmp(&a.cpu_percent)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        }),
-        SortOrder::Memory => entries.sort_by_key(|e| std::cmp::Reverse(e.memory_bytes)),
-        SortOrder::Io => entries.sort_by(|a, b| {
-            let a_total = a.io_read_bytes.saturating_add(a.io_write_bytes);
-            let b_total = b.io_read_bytes.saturating_add(b.io_write_bytes);
-            b_total.cmp(&a_total)
-        }),
-        SortOrder::Tasks => entries.sort_by_key(|e| std::cmp::Reverse(e.tasks)),
-        SortOrder::Path => entries.sort_by(|a, b| a.path.cmp(&b.path)),
-    }
-
-    // Clear screen for interactive mode
-    if !batch {
-        let _ = write!(out, "\x1b[2J\x1b[H");
-    }
-
-    // Header
-    let _ = writeln!(
-        out,
-        "{:<50} {:>7} {:>8} {:>10} {:>10}",
-        "Control Group", "Tasks", "%CPU", "Memory", "Input/s"
-    );
-
-    // Separator in batch mode
-    if batch {
-        let _ = writeln!(out, "{}", "-".repeat(89));
-    }
-
-    // Entries
-    for entry in &entries {
-        let path_display = if entry.path.len() > 50 {
-            let start = entry.path.len() - 47;
-            format!("...{}", &entry.path[start..])
-        } else {
-            entry.path.clone()
-        };
-
-        if raw {
-            let _ = writeln!(
-                out,
-                "{:<50} {:>7} {:>8} {:>10} {:>10}",
-                path_display,
-                entry.tasks,
-                format!("{:.1}%", entry.cpu_percent),
-                entry.memory_bytes,
-                entry.io_read_bytes.saturating_add(entry.io_write_bytes),
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "{:<50} {:>7} {:>8} {:>10} {:>10}",
-                path_display,
-                format_tasks(entry.tasks),
-                format_cpu(entry.cpu_percent),
-                format_bytes(entry.memory_bytes),
-                format_bytes(entry.io_read_bytes.saturating_add(entry.io_write_bytes)),
-            );
-        }
-    }
-
-    let _ = out.flush();
+    raw: bool,
+    delay: Usec,
+    machine: Option<String>,
+    root: Option<String>,
+    recursive: bool,
+    recursive_unset: bool,
+    count: PidsCount,
+    order: Order,
+    cpu_type: CpuType,
 }
 
-// ── Main ──────────────────────────────────────────────────────────────────
+const ITEMS: &[Item<()>] = &[command(CommandDescription {
+    names: &["systemd-cgtop"],
+    abstract_: "Show top control groups by their resource usage.",
+    argspec: &["[CGROUP]"],
+    man_pages: &["systemd-cgtop(1)"],
+    ..CommandDescription::EMPTY
+})];
 
-fn main() {
-    let cli = Cli::parse();
+const OPTIONS: &[Opt] = &[
+    HELP,
+    VERSION,
+    option_long(
+        "order",
+        "PROPERTY",
+        "Order by specified property (path, tasks, cpu, memory, io)",
+    ),
+    option_short("p", "", "Same as --order=path, order by path"),
+    option_short(
+        "t",
+        "",
+        "Same as --order=tasks, order by number of tasks/processes",
+    ),
+    option_short("c", "", "Same as --order=cpu, order by CPU load"),
+    option_short("m", "", "Same as --order=memory, order by memory load"),
+    option_short("i", "", "Same as --order=io, order by IO load"),
+    option("r", "raw", "", "Provide raw (not human-readable) numbers"),
+    option_long(
+        "cpu",
+        "percentage|time",
+        "Show CPU usage as percentage (default) or time",
+    )
+    .optional_arg(),
+    option_short(
+        "P",
+        "",
+        "Count userspace processes instead of tasks (excl. kernel)",
+    ),
+    option_short(
+        "k",
+        "",
+        "Count all processes instead of tasks (incl. kernel)",
+    ),
+    option_long("recursive", "BOOL", "Sum up process count recursively"),
+    option("d", "delay", "DELAY", "Delay between updates"),
+    option(
+        "n",
+        "iterations",
+        "N",
+        "Run for N iterations before exiting",
+    ),
+    option_short("1", "", "Shortcut for --iterations=1"),
+    option("b", "batch", "", "Run in batch mode, accepting no input"),
+    option_long("depth", "DEPTH", "Maximum traversal depth (default: 3)"),
+    MACHINE,
+    INTROSPECT_CLI,
+];
 
-    // Determine sort order: short flags take precedence over --order
-    let order = if cli.order_path {
-        SortOrder::Path
-    } else if cli.order_tasks {
-        SortOrder::Tasks
-    } else if cli.order_cpu {
-        SortOrder::Cpu
-    } else if cli.order_memory {
-        SortOrder::Memory
-    } else if cli.order_io {
-        SortOrder::Io
-    } else {
-        SortOrder::from_str(&cli.order)
+static CLI: Cli<()> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
+
+/// None if there is nothing left to do.
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let mut args = Args {
+        depth: 3,
+        iterations: None,
+        batch: false,
+        raw: false,
+        delay: USEC_PER_SEC,
+        machine: None,
+        root: None,
+        recursive: true,
+        recursive_unset: false,
+        count: PidsCount::Pids,
+        order: Order::Cpu,
+        cpu_type: CpuType::Percentage,
+    };
+    let number = |what: &str, s: &str| {
+        safe_atou(s).map_err(|e| log_error_errno!(e, "Failed to parse {what} parameter '{s}'"))
     };
 
-    // -1 flag forces one iteration
-    let iterations = if cli.one_shot { 1 } else { cli.iterations };
-
-    let cgroup_root = if let Some(ref cg) = cli.cgroup {
-        let cg = cg.trim_start_matches('/');
-        if cg.is_empty() {
-            PathBuf::from(CGROUP_ROOT)
-        } else {
-            PathBuf::from(CGROUP_ROOT).join(cg)
+    let mut opts = CLI.option_parser(argv);
+    while let Some(c) = opts.option_parse()? {
+        match c {
+            "help" => return CLI.command_print_help(None).map(|_| None),
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
+            }
+            "order" => {
+                args.order = Order::from_string(opts.arg()).ok_or_else(|| {
+                    log_error_synthetic!(
+                        Errno::EINVAL,
+                        "Invalid argument to --order=: {}",
+                        opts.arg()
+                    )
+                })?;
+            }
+            "p" => args.order = Order::Path,
+            "t" => args.order = Order::Tasks,
+            "c" => args.order = Order::Cpu,
+            "m" => args.order = Order::Memory,
+            "i" => args.order = Order::Io,
+            "raw" => args.raw = true,
+            "cpu" => {
+                args.cpu_type = match opts.optional_arg() {
+                    None => CpuType::Time,
+                    Some(s) => CpuType::from_string(s).ok_or_else(|| {
+                        log_error_synthetic!(Errno::EINVAL, "Unknown argument to --cpu=: {s}")
+                    })?,
+                }
+            }
+            "P" => args.count = PidsCount::UserspaceProcesses,
+            "k" => args.count = PidsCount::AllProcesses,
+            "recursive" => {
+                args.recursive = parse_boolean_argument("--recursive=", Some(opts.arg()))?;
+                args.recursive_unset = !args.recursive;
+            }
+            "delay" => {
+                let s = opts.arg();
+                args.delay = parse_sec(s)
+                    .map_err(|e| log_error_errno!(e, "Failed to parse delay parameter '{s}'"))?;
+                if args.delay == 0 {
+                    return Err(log_error_synthetic!(
+                        Errno::EINVAL,
+                        "Invalid delay parameter '{s}'"
+                    ));
+                }
+            }
+            "iterations" => args.iterations = Some(number("iterations", opts.arg())?),
+            "1" => args.iterations = Some(1),
+            "batch" => args.batch = true,
+            "depth" => args.depth = number("depth", opts.arg())?,
+            "machine" => args.machine = Some(opts.arg().into()),
+            "introspect-cli" => return CLI.introspect_cli(FormatFlags::OFF).map(|_| None),
+            #[expect(
+                clippy::unreachable,
+                reason = "the parser returns only options of the table"
+            )]
+            _ => unreachable!(),
         }
+    }
+
+    match &opts.args()[..] {
+        [] => {}
+        [p] => {
+            let root = path_simplify(p);
+            if !path_is_normalized(&root) {
+                return Err(log_error_synthetic!(
+                    Errno::EINVAL,
+                    "CGroup path '{p}' cannot be normalized."
+                ));
+            }
+            args.root = Some(root);
+        }
+        _ => return Err(log_error_synthetic!(Errno::EINVAL, "Too many arguments.")),
+    }
+    Ok(Some(args))
+}
+
+fn maybe_format_timespan(args: &Args, t: Usec) -> String {
+    if args.raw {
+        t.to_string()
     } else {
-        PathBuf::from(CGROUP_ROOT)
+        format_timespan(t, 0)
+    }
+}
+
+fn maybe_format_bytes(args: &Args, t: Option<u64>) -> String {
+    match t {
+        None => "-".into(),
+        Some(t) if args.raw => t.to_string(),
+        Some(t) => format_bytes(t),
+    }
+}
+
+/// The root has only few attributes, what they would tell is in /proc.
+///
+/// With a control group namespace the path looks the same for a group that is not the root. There
+/// is no nice way to tell, but container managers generally use these namespaces.
+fn is_root_cgroup(path: &str) -> bool {
+    !detect_container().is_ok_and(|v| v.is_container()) && empty_or_root(Some(path))
+}
+
+impl Group {
+    fn process_tasks(&mut self, count: PidsCount) -> Result {
+        if count == PidsCount::Pids {
+            if is_root_cgroup(&self.path) {
+                self.n_tasks = Some(procfs_tasks_get_current()?);
+                return Ok(());
+            }
+            match cg_get_attribute_as_uint64(&self.path, "pids.current") {
+                Ok(n) => self.n_tasks = Some(n).filter(|n| *n > 0),
+                Err(Errno::ENODATA) => {}
+                Err(e) => return Err(e),
+            }
+            return Ok(());
+        }
+
+        let mut f = match cg_enumerate_processes(&self.path) {
+            Ok(f) => f,
+            Err(Errno::ENOENT) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let mut n = 0;
+        while let Ok(Some(pid)) = cg_read_pid(&mut f, CGroupFlags::DONT_SKIP_UNMAPPED) {
+            if count == PidsCount::AllProcesses || pid_is_kernel_thread(pid) != Ok(true) {
+                n += 1;
+            }
+        }
+        self.n_tasks = Some(n).filter(|n| *n > 0);
+        Ok(())
+    }
+
+    fn process_memory(&mut self) -> Result {
+        let memory = if is_root_cgroup(&self.path) {
+            procfs_memory_get_used()?
+        } else {
+            match read_one_line_file(&cg_get_path(&self.path, Some("memory.current"))) {
+                Ok(v) => safe_atou64(&v)?,
+                Err(Errno::ENOENT) => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        };
+        self.memory = Some(memory).filter(|m| *m > 0);
+        Ok(())
+    }
+
+    fn process_io(&mut self, iteration: u32) -> Result {
+        let f = match File::open(cg_get_path(&self.path, Some("io.stat"))) {
+            Ok(f) => f,
+            Err(e) => {
+                return match errno_of(&e) {
+                    Errno::ENOENT => Ok(()),
+                    e => Err(e),
+                };
+            }
+        };
+        let mut f = BufReader::new(f);
+        let (mut rd, mut wr) = (0u64, 0u64);
+        while let Some(line) = read_stripped_line(&mut f, LONG_LINE_MAX)? {
+            // The first word is the device.
+            for word in line.split_ascii_whitespace().skip(1) {
+                if let Some(k) = word
+                    .strip_prefix("rbytes=")
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    rd = rd.wrapping_add(k);
+                } else if let Some(k) = word
+                    .strip_prefix("wbytes=")
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    wr = wr.wrapping_add(k);
+                }
+            }
+        }
+        let timestamp = now_nsec(libc::CLOCK_MONOTONIC);
+
+        if self.io_iteration == iteration.wrapping_sub(1) {
+            let x = u128::from(timestamp.wrapping_sub(self.io_timestamp).max(1));
+            let yr = rd.saturating_sub(self.io_input);
+            let yw = wr.saturating_sub(self.io_output);
+            if yr > 0 || yw > 0 {
+                let bps = |y: u64| (u128::from(y) * 1_000_000_000 / x) as u64;
+                self.io_bps = Some((bps(yr), bps(yw)));
+            }
+        }
+        self.io_input = rd;
+        self.io_output = wr;
+        self.io_timestamp = timestamp;
+        self.io_iteration = iteration;
+        Ok(())
+    }
+
+    fn process_cpu(&mut self, iteration: u32) -> Result {
+        let new_usage = if is_root_cgroup(&self.path) {
+            procfs_cpu_get_usage()?
+        } else {
+            match cg_get_keyed_attribute_uint64(&self.path, "cpu.stat", "usage_usec") {
+                Ok(u) => u.wrapping_mul(NSEC_PER_USEC),
+                Err(Errno::ENOENT | Errno::ENXIO) => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        };
+        let timestamp = now_nsec(libc::CLOCK_MONOTONIC);
+
+        if self.cpu_iteration == iteration.wrapping_sub(1) && new_usage > self.cpu_usage {
+            let x = timestamp.wrapping_sub(self.cpu_timestamp).max(1);
+            let y = new_usage - self.cpu_usage;
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a ratio that is shown with one decimal"
+            )]
+            let fraction = y as f64 / x as f64;
+            self.cpu_fraction = Some(fraction);
+        }
+        self.cpu_usage = new_usage;
+        self.cpu_timestamp = timestamp;
+        self.cpu_iteration = iteration;
+        Ok(())
+    }
+}
+
+type Groups = HashMap<String, Group>;
+
+/// Takes the group over from the last iteration if it was there.
+fn process(args: &Args, path: &str, last: &mut Groups, iteration: u32) -> Result<Group> {
+    let mut g = last.remove(path).unwrap_or_else(|| Group {
+        path: path.into(),
+        ..Default::default()
+    });
+    g.n_tasks = None;
+    g.cpu_fraction = None;
+    g.memory = None;
+    g.io_bps = None;
+
+    g.process_tasks(args.count)?;
+    g.process_memory()?;
+    g.process_io(iteration)?;
+    g.process_cpu(iteration)?;
+    Ok(g)
+}
+
+/// Returns the number of tasks if it is known.
+fn refresh(
+    args: &Args,
+    path: &str,
+    current: &mut Groups,
+    last: &mut Groups,
+    iteration: u32,
+    depth: u32,
+) -> Result<Option<u64>> {
+    if depth > args.depth {
+        return Ok(None);
+    }
+    let mut ours = process(args, path, last, iteration)?;
+    let mut d = match cg_enumerate_subgroups(path) {
+        Ok(d) => d,
+        Err(e) => {
+            current.insert(path.into(), ours);
+            return if e == Errno::ENOENT { Ok(None) } else { Err(e) };
+        }
+    };
+    while let Some(name) = cg_read_subgroup(&mut d)? {
+        let p = path_simplify(&path_join(&[path, &name]));
+        let n = refresh(args, &p, current, last, iteration, depth + 1)?;
+        if args.recursive
+            && args.count != PidsCount::Pids
+            && let Some(n) = n
+        {
+            ours.n_tasks = Some(ours.n_tasks.unwrap_or(0) + n);
+        }
+    }
+    let n = ours.n_tasks;
+    current.insert(path.into(), ours);
+    Ok(n)
+}
+
+/// The highest first, and those without a value last.
+fn compare_values<T: PartialOrd + Copy>(x: Option<T>, y: Option<T>) -> Ordering {
+    y.partial_cmp(&x).unwrap_or(Ordering::Equal)
+}
+
+fn group_compare(args: &Args, x: &Group, y: &Group) -> Ordering {
+    // The parent always comes before the child. Except by tasks when they are not summed up, since
+    // then a child may have more of them.
+    if args.order != Order::Tasks || args.recursive {
+        let (xp, yp) = (empty_to_root(Some(&x.path)), empty_to_root(Some(&y.path)));
+        if path_startswith(yp, xp).is_some() {
+            return Ordering::Less;
+        }
+        if path_startswith(xp, yp).is_some() {
+            return Ordering::Greater;
+        }
+    }
+    match args.order {
+        Order::Path => Ordering::Equal,
+        Order::Cpu if args.cpu_type == CpuType::Percentage => {
+            compare_values(x.cpu_fraction, y.cpu_fraction)
+        }
+        Order::Cpu => y.cpu_usage.cmp(&x.cpu_usage),
+        Order::Tasks => compare_values(x.n_tasks, y.n_tasks),
+        Order::Memory => compare_values(x.memory, y.memory),
+        Order::Io => {
+            let sum = |g: &Group| g.io_bps.map(|(i, o)| i.wrapping_add(o));
+            compare_values(sum(x), sum(y))
+        }
+    }
+    .then_with(|| path_compare(&x.path, &y.path))
+}
+
+/// This is no total order if a child has more than its parent, for which the sort of the standard
+/// library may panic.
+fn sort_groups<'a>(args: &Args, groups: impl Iterator<Item = &'a Group>) -> Vec<&'a Group> {
+    let mut sorted: Vec<&Group> = Vec::new();
+    for g in groups {
+        let i = sorted.partition_point(|other| group_compare(args, other, g).is_lt());
+        sorted.insert(i, g);
+    }
+    sorted
+}
+
+fn print_header(args: &Args, path_columns: usize, cpu_columns: usize) {
+    let column = |order: Order, title: String| {
+        if args.order == order {
+            format!("{}{title}{}", ansi_highlight_underline(), ansi_underline())
+        } else {
+            title
+        }
+    };
+    let tasks = match args.count {
+        PidsCount::Pids => "Tasks",
+        PidsCount::UserspaceProcesses => "Procs",
+        PidsCount::AllProcesses => "Proc+",
+    };
+    let cpu = if args.cpu_type == CpuType::Percentage {
+        "%CPU"
+    } else {
+        "CPU Time"
+    };
+    println!(
+        "{}{} {} {} {} {} {}{}",
+        ansi_underline(),
+        column(Order::Path, format!("{:<path_columns$}", "CGroup")),
+        column(Order::Tasks, format!("{tasks:>7}")),
+        column(Order::Cpu, format!("{cpu:>cpu_columns$}")),
+        column(Order::Memory, format!("{:>8}", "Memory")),
+        column(Order::Io, format!("{:>8}", "Input/s")),
+        column(Order::Io, format!("{:>8}", "Output/s")),
+        ansi_normal()
+    );
+}
+
+fn display(args: &Args, groups: &Groups) {
+    if !terminal_is_dumb() {
+        print!("{ANSI_HOME_CLEAR}");
+    }
+    let shown = groups.values().filter(|g| {
+        g.n_tasks.is_some() || g.cpu_fraction.is_some() || g.memory.is_some() || g.io_bps.is_some()
+    });
+    let array = sort_groups(args, shown);
+
+    let cpu_time = |g: &Group| maybe_format_timespan(args, g.cpu_usage / NSEC_PER_USEC);
+    let cpu_columns = match args.cpu_type {
+        CpuType::Time => array.iter().map(|g| cpu_time(g).len()).max().unwrap_or(0),
+        CpuType::Percentage => cpus_online()
+            .map_or(0, |n| n.to_string().len() + "00.0".len())
+            .max(6),
+    };
+    let path_columns = if on_tty() {
+        let path_columns = (columns() as usize)
+            .saturating_sub(36 + cpu_columns)
+            .max(10);
+        print_header(args, path_columns, cpu_columns);
+        path_columns
+    } else {
+        // Less than 3 is too short to be ellipsized.
+        array.iter().map(|g| g.path.len()).max().unwrap_or(0).max(3)
     };
 
-    if !cgroup_root.exists() {
-        eprintln!(
-            "Failed to access cgroup hierarchy at {}: No such file or directory",
-            cgroup_root.display()
-        );
-        process::exit(1);
-    }
-
-    let is_one_shot = iterations == 1 || cli.delay == 0.0;
-    let batch_mode = cli.batch || is_one_shot;
-
-    // Take initial snapshot
-    let mut prev_snapshot = take_snapshot(&cgroup_root, cli.depth);
-
-    if is_one_shot {
-        display_snapshot(
-            &prev_snapshot,
-            order,
-            cli.raw,
-            cli.count_userspace_processes,
-            batch_mode,
-        );
-        return;
-    }
-
-    let delay = Duration::from_secs_f64(cli.delay);
-    let mut iteration = 0u32;
-
-    loop {
-        thread::sleep(delay);
-
-        let mut curr_snapshot = take_snapshot(&cgroup_root, cli.depth);
-        compute_cpu_percentages(&prev_snapshot, &mut curr_snapshot);
-
-        display_snapshot(
-            &curr_snapshot,
-            order,
-            cli.raw,
-            cli.count_userspace_processes,
-            batch_mode,
-        );
-
-        prev_snapshot = curr_snapshot;
-        iteration += 1;
-
-        if iterations > 0 && iteration >= iterations {
+    let rows = lines().max(10) as usize;
+    for (j, g) in array.iter().enumerate() {
+        if on_tty() && j + 6 > rows {
             break;
         }
+        let path = empty_to_root(Some(&g.path));
+        let ellipsized = ellipsize(path, path_columns, 33).unwrap_or_else(|| path.into());
+        // Like printf(), which counts bytes and not characters.
+        let padding = path_columns.saturating_sub(ellipsized.len());
+        let n_tasks = g.n_tasks.map_or_else(|| "-".into(), |n| n.to_string());
+        let cpu = match args.cpu_type {
+            CpuType::Time => cpu_time(g),
+            CpuType::Percentage => g
+                .cpu_fraction
+                .map_or_else(|| "-".into(), |f| format!("{:.1}", f * 100.0)),
+        };
+        println!(
+            "{ellipsized}{:padding$} {n_tasks:>7} {cpu:>cpu_columns$} {:>8} {:>8} {:>8}",
+            "",
+            maybe_format_bytes(args, g.memory),
+            maybe_format_bytes(args, g.io_bps.map(|(input, _)| input)),
+            maybe_format_bytes(args, g.io_bps.map(|(_, output)| output)),
+        );
     }
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────
+fn counting_what(count: PidsCount) -> &'static str {
+    match count {
+        PidsCount::Pids => "tasks",
+        PidsCount::AllProcesses => "all processes (incl. kernel)",
+        PidsCount::UserspaceProcesses => "userspace processes (excl. kernel)",
+    }
+}
+
+fn show_message(message: &str, seconds: u64) {
+    print!("{message}");
+    let _ = stdout().flush();
+    std::thread::sleep(Duration::from_secs(seconds));
+}
+
+fn toggle_count(args: &mut Args, count: PidsCount) {
+    args.count = if args.count == count {
+        PidsCount::Pids
+    } else {
+        count
+    };
+    show_message(&format!("\nCounting: {}.", counting_what(args.count)), 1);
+}
+
+fn show_keys() {
+    let key = |k: &str| format!("<{}{k}{}>", ansi_highlight(), ansi_normal());
+    show_message(
+        &format!(
+            "\t{} By path; {} By tasks/procs; {} By CPU; {} By memory; {} By I/O\n\
+             \t{} Inc. delay; {} Dec. delay; {} Toggle time; {} Refresh\n\
+             \t{} Toggle count userspace processes; {} Toggle count all processes\n\
+             \t{} Count processes recursively; {} Quit",
+            key("p"),
+            key("t"),
+            key("c"),
+            key("m"),
+            key("i"),
+            key("+"),
+            key("-"),
+            key("%"),
+            key("SPACE"),
+            key("P"),
+            key("k"),
+            key("r"),
+            key("q"),
+        ),
+        3,
+    );
+}
+
+fn main_loop(args: &mut Args, root: &str) -> Result {
+    let mut last = Groups::new();
+    let mut iteration = 0u32;
+    let mut last_refresh = 0;
+    let mut immediate_refresh = false;
+
+    loop {
+        let t = now(libc::CLOCK_MONOTONIC);
+        if t >= usec_add(last_refresh, args.delay) || immediate_refresh {
+            let mut current = Groups::new();
+            refresh(args, root, &mut current, &mut last, iteration, 0)
+                .map_err(|e| log_error_errno!(e, "Failed to refresh"))?;
+            iteration = iteration.wrapping_add(1);
+            last = current;
+            last_refresh = t;
+            immediate_refresh = false;
+        }
+
+        display(args, &last);
+
+        if args.iterations.is_some_and(|n| n > 0 && iteration >= n) {
+            return Ok(());
+        }
+        if !on_tty() {
+            // Separates the iterations.
+            println!();
+        }
+        let _ = stdout().flush();
+
+        let timeout = usec_add(usec_sub_unsigned(last_refresh, t), args.delay);
+        let key = if args.batch {
+            let _ = usleep_safe(timeout);
+            None
+        } else {
+            match read_one_char(&mut stdin().lock(), timeout, false) {
+                Ok((key, _)) => Some(key),
+                Err(Errno::ETIMEDOUT) => continue,
+                Err(e) => return Err(log_error_errno!(e, "Couldn't read key")),
+            }
+        };
+        if on_tty() {
+            // Covers the key.
+            print!("\r \r");
+            let _ = stdout().flush();
+        }
+        let Some(key) = key else { continue };
+
+        match key {
+            b' ' => immediate_refresh = true,
+            b'q' => return Ok(()),
+            b'p' => args.order = Order::Path,
+            b't' => args.order = Order::Tasks,
+            b'c' => args.order = Order::Cpu,
+            b'm' => args.order = Order::Memory,
+            b'i' => args.order = Order::Io,
+            b'%' => {
+                args.cpu_type = if args.cpu_type == CpuType::Time {
+                    CpuType::Percentage
+                } else {
+                    CpuType::Time
+                };
+            }
+            b'k' => toggle_count(args, PidsCount::AllProcesses),
+            b'P' => toggle_count(args, PidsCount::UserspaceProcesses),
+            b'r' if args.count == PidsCount::Pids => show_message(
+                "\n\x07Cannot toggle recursive counting, not available in task counting mode.",
+                1,
+            ),
+            b'r' => {
+                args.recursive = !args.recursive;
+                let yes_no = if args.recursive { "yes" } else { "no" };
+                show_message(&format!("\nRecursive process counting: {yes_no}"), 1);
+            }
+            b'+' => {
+                let step = if args.delay < USEC_PER_SEC {
+                    USEC_PER_MSEC * 250
+                } else {
+                    USEC_PER_SEC
+                };
+                args.delay = usec_add(args.delay, step);
+                show_message(
+                    &format!("\nIncreased delay to {}.", format_timespan(args.delay, 0)),
+                    1,
+                );
+            }
+            b'-' => {
+                args.delay = if args.delay <= USEC_PER_MSEC * 500 {
+                    USEC_PER_MSEC * 250
+                } else if args.delay < USEC_PER_MSEC * 1250 {
+                    usec_sub_unsigned(args.delay, USEC_PER_MSEC * 250)
+                } else {
+                    usec_sub_unsigned(args.delay, USEC_PER_SEC)
+                };
+                show_message(
+                    &format!("\nDecreased delay to {}.", format_timespan(args.delay, 0)),
+                    1,
+                );
+            }
+            b'?' | b'h' => show_keys(),
+            b'!'..=b'\x7f' => {
+                show_message(&format!("\nUnknown key '{}'. Ignoring.", key as char), 1)
+            }
+            _ => show_message(&format!("\nUnknown key '\\x{key:x}'. Ignoring."), 1),
+        }
+    }
+}
+
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    let Some(mut args) = parse_argv(argv)? else {
+        return Ok(0);
+    };
+
+    let mask = cg_mask_supported()
+        .map_err(|e| log_error_errno!(e, "Failed to determine supported controllers"))?;
+    let possible_count = if mask.contains(CGroupMask::PIDS) {
+        PidsCount::Pids
+    } else {
+        PidsCount::AllProcesses
+    };
+    args.count = args.count.min(possible_count);
+
+    if args.recursive_unset && args.count == PidsCount::Pids {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "Non-recursive counting is only supported when counting processes, not tasks. Use -P or -k."
+        ));
+    }
+
+    let prefix = args.root.as_deref().map(|r| r.trim_start_matches('/'));
+    let root = show_cgroup_get_path_and_warn(args.machine.as_deref(), prefix)
+        .map_err(|e| log_error_errno!(e, "Failed to get root control group path"))?;
+    log_debug!("CGroup path: {root}");
+
+    // SAFETY: the handler only stores to atomics.
+    let _ = unsafe {
+        signal(
+            Signal::SIGWINCH,
+            SigHandler::Handler(columns_lines_cache_reset),
+        )
+    };
+
+    if args.iterations.is_none() && !on_tty() {
+        args.iterations = Some(1);
+    }
+    main_loop(&mut args, &root).map(|()| 0)
+}
+
+fn main() -> ExitCode {
+    main_function(run)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // SortOrder tests
+    fn args(argv: &[&str]) -> Args {
+        let argv = [&["systemd-cgtop"], argv].concat();
+        parse_argv(argv.iter().map(Into::into).collect())
+            .unwrap()
+            .unwrap()
+    }
 
-    #[test]
-    fn test_sort_order_from_str_cpu() {
-        assert_eq!(SortOrder::from_str("cpu"), SortOrder::Cpu);
-        assert_eq!(SortOrder::from_str("c"), SortOrder::Cpu);
-        assert_eq!(SortOrder::from_str("CPU"), SortOrder::Cpu);
+    fn sorted(args: &Args, memory: &[(&str, Option<u64>)]) -> Vec<String> {
+        let groups: Vec<Group> = memory
+            .iter()
+            .map(|(path, memory)| Group {
+                path: (*path).into(),
+                memory: *memory,
+                n_tasks: *memory,
+                ..Default::default()
+            })
+            .collect();
+        let sorted = sort_groups(args, groups.iter());
+        sorted.iter().map(|g| g.path.clone()).collect()
     }
 
     #[test]
-    fn test_sort_order_from_str_memory() {
-        assert_eq!(SortOrder::from_str("memory"), SortOrder::Memory);
-        assert_eq!(SortOrder::from_str("mem"), SortOrder::Memory);
-        assert_eq!(SortOrder::from_str("m"), SortOrder::Memory);
-    }
-
-    #[test]
-    fn test_sort_order_from_str_io() {
-        assert_eq!(SortOrder::from_str("io"), SortOrder::Io);
-        assert_eq!(SortOrder::from_str("i"), SortOrder::Io);
-    }
-
-    #[test]
-    fn test_sort_order_from_str_tasks() {
-        assert_eq!(SortOrder::from_str("tasks"), SortOrder::Tasks);
-        assert_eq!(SortOrder::from_str("t"), SortOrder::Tasks);
-    }
-
-    #[test]
-    fn test_sort_order_from_str_path() {
-        assert_eq!(SortOrder::from_str("path"), SortOrder::Path);
-        assert_eq!(SortOrder::from_str("p"), SortOrder::Path);
-        assert_eq!(SortOrder::from_str("name"), SortOrder::Path);
-    }
-
-    // Unknown order now exits with error (validated by CLI parser),
-    // so no unit test for unknown order fallback.
-
-    // Formatting tests
-
-    #[test]
-    fn test_format_bytes_zero() {
-        assert_eq!(format_bytes(0), "-");
-    }
-
-    #[test]
-    fn test_format_bytes_small() {
-        assert_eq!(format_bytes(512), "512B");
-    }
-
-    #[test]
-    fn test_format_bytes_kib() {
-        assert_eq!(format_bytes(1024), "1.0K");
-        assert_eq!(format_bytes(1536), "1.5K");
-    }
-
-    #[test]
-    fn test_format_bytes_mib() {
-        assert_eq!(format_bytes(1024 * 1024), "1.0M");
-        assert_eq!(format_bytes(10 * 1024 * 1024), "10.0M");
-    }
-
-    #[test]
-    fn test_format_bytes_gib() {
-        assert_eq!(format_bytes(1024 * 1024 * 1024), "1.0G");
-    }
-
-    #[test]
-    fn test_format_bytes_tib() {
-        assert_eq!(format_bytes(1024u64 * 1024 * 1024 * 1024), "1.0T");
-    }
-
-    #[test]
-    fn test_format_cpu_zero() {
-        assert_eq!(format_cpu(0.0), "-");
-    }
-
-    #[test]
-    fn test_format_cpu_small() {
-        assert_eq!(format_cpu(0.01), "-");
-    }
-
-    #[test]
-    fn test_format_cpu_normal() {
-        assert_eq!(format_cpu(5.5), "5.5%");
-    }
-
-    #[test]
-    fn test_format_cpu_high() {
-        assert_eq!(format_cpu(100.0), "100%");
-    }
-
-    #[test]
-    fn test_format_tasks_zero() {
-        assert_eq!(format_tasks(0), "-");
-    }
-
-    #[test]
-    fn test_format_tasks_nonzero() {
-        assert_eq!(format_tasks(42), "42");
-    }
-
-    // CPU range parsing tests
-
-    #[test]
-    fn test_parse_cpu_range_single() {
-        assert_eq!(parse_cpu_range("0"), Some(1));
-    }
-
-    #[test]
-    fn test_parse_cpu_range_range() {
-        assert_eq!(parse_cpu_range("0-3"), Some(4));
-    }
-
-    #[test]
-    fn test_parse_cpu_range_multiple() {
-        assert_eq!(parse_cpu_range("0-3,5-7"), Some(7));
-    }
-
-    #[test]
-    fn test_parse_cpu_range_mixed() {
-        assert_eq!(parse_cpu_range("0-1,3,5-7"), Some(6));
-    }
-
-    #[test]
-    fn test_parse_cpu_range_with_whitespace() {
-        assert_eq!(parse_cpu_range("0-7\n"), Some(8));
-    }
-
-    #[test]
-    fn test_parse_cpu_range_invalid() {
-        assert_eq!(parse_cpu_range("abc"), None);
-    }
-
-    // num_cpus test
-
-    #[test]
-    fn test_num_cpus_positive() {
-        let n = num_cpus();
-        assert!(n >= 1);
-    }
-
-    // Cgroup reading tests
-
-    #[test]
-    fn test_read_task_count_nonexistent() {
-        assert_eq!(read_task_count(Path::new("/nonexistent")), 0);
-    }
-
-    #[test]
-    fn test_read_cpu_usage_nonexistent() {
-        assert_eq!(read_cpu_usage(Path::new("/nonexistent")), 0);
-    }
-
-    #[test]
-    fn test_read_memory_usage_nonexistent() {
-        assert_eq!(read_memory_usage(Path::new("/nonexistent")), 0);
-    }
-
-    #[test]
-    fn test_read_io_usage_nonexistent() {
-        assert_eq!(read_io_usage(Path::new("/nonexistent")), (0, 0));
-    }
-
-    #[test]
-    fn test_read_task_count_root_cgroup() {
-        if Path::new(CGROUP_ROOT).exists() {
-            // Root cgroup should report some tasks on a running system
-            let count = read_task_count(Path::new(CGROUP_ROOT));
-            // Don't assert > 0 because root cgroup may have all tasks in children
-            let _ = count;
-        }
-    }
-
-    // Snapshot tests
-
-    #[test]
-    fn test_take_snapshot_no_panic() {
-        if Path::new(CGROUP_ROOT).exists() {
-            let snapshot = take_snapshot(Path::new(CGROUP_ROOT), Some(1));
-            assert!(!snapshot.cgroups.is_empty());
-        }
-    }
-
-    #[test]
-    fn test_take_snapshot_nonexistent() {
-        let snapshot = take_snapshot(Path::new("/nonexistent"), None);
-        // Should still have at least the root entry
-        assert!(snapshot.cgroups.len() <= 1);
-    }
-
-    #[test]
-    fn test_take_snapshot_depth_zero() {
-        if Path::new(CGROUP_ROOT).exists() {
-            let snapshot = take_snapshot(Path::new(CGROUP_ROOT), Some(0));
-            // With depth 0, should only have the root cgroup
-            assert_eq!(snapshot.cgroups.len(), 1);
-            assert!(snapshot.cgroups.contains_key("/"));
-        }
-    }
-
-    // CPU percentage computation tests
-
-    #[test]
-    fn test_compute_cpu_percentages_no_prev_entry() {
-        let prev = Snapshot {
-            timestamp: Instant::now(),
-            cgroups: HashMap::new(),
-        };
-
-        let mut curr = Snapshot {
-            timestamp: Instant::now(),
-            cgroups: HashMap::new(),
-        };
-        curr.cgroups.insert(
-            "/test".to_string(),
-            CgroupUsage {
-                path: "/test".to_string(),
-                tasks: 1,
-                cpu_usec: 1000,
-                cpu_percent: 0.0,
-                memory_bytes: 0,
-                io_read_bytes: 0,
-                io_write_bytes: 0,
-            },
+    fn parents_come_before_their_children() {
+        let groups = [
+            ("/b", Some(5)),
+            ("/a/x", Some(1)),
+            ("/a", Some(3)),
+            ("/c", None),
+            ("", Some(9)),
+            ("/a/w", Some(1)),
+        ];
+        assert_eq!(
+            sorted(&args(&["-m"]), &groups),
+            ["", "/b", "/a", "/a/w", "/a/x", "/c"]
         );
+        assert_eq!(
+            sorted(&args(&["-p"]), &groups),
+            ["", "/a", "/a/w", "/a/x", "/b", "/c"]
+        );
+    }
 
-        compute_cpu_percentages(&prev, &mut curr);
-        // No previous entry means cpu_percent stays at 0.0
-        assert_eq!(curr.cgroups["/test"].cpu_percent, 0.0);
+    /// A parent may have fewer tasks when they are not summed up.
+    #[test]
+    fn tasks_that_are_not_summed_up_order_by_number() {
+        let groups = [("", Some(1)), ("/a", Some(2)), ("/a/x", Some(7))];
+        let by_number = args(&["-t", "-P", "--recursive=no"]);
+        assert_eq!(sorted(&by_number, &groups), ["/a/x", "/a", ""]);
+        assert_eq!(sorted(&args(&["-t"]), &groups), ["", "/a", "/a/x"]);
     }
 
     #[test]
-    fn test_compute_cpu_percentages_same_timestamp() {
-        let now = Instant::now();
-
-        let mut prev_cgroups = HashMap::new();
-        prev_cgroups.insert(
-            "/test".to_string(),
-            CgroupUsage {
-                path: "/test".to_string(),
-                tasks: 1,
-                cpu_usec: 1000,
-                cpu_percent: 0.0,
-                memory_bytes: 0,
-                io_read_bytes: 0,
-                io_write_bytes: 0,
-            },
-        );
-
-        let prev = Snapshot {
-            timestamp: now,
-            cgroups: prev_cgroups,
-        };
-
-        let mut curr_cgroups = HashMap::new();
-        curr_cgroups.insert(
-            "/test".to_string(),
-            CgroupUsage {
-                path: "/test".to_string(),
-                tasks: 1,
-                cpu_usec: 2000,
-                cpu_percent: 0.0,
-                memory_bytes: 0,
-                io_read_bytes: 0,
-                io_write_bytes: 0,
-            },
-        );
-
-        let mut curr = Snapshot {
-            timestamp: now,
-            cgroups: curr_cgroups,
-        };
-
-        compute_cpu_percentages(&prev, &mut curr);
-        // Same timestamp means division by zero prevention — stays at 0
-        assert_eq!(curr.cgroups["/test"].cpu_percent, 0.0);
-    }
-
-    // Discover cgroups test
-
-    #[test]
-    fn test_discover_cgroups_nonexistent() {
-        let mut result = Vec::new();
-        discover_cgroups(
-            Path::new("/nonexistent"),
-            Path::new("/nonexistent"),
-            None,
-            0,
-            &mut result,
-        );
-        assert_eq!(result.len(), 1); // Still includes the root itself
-    }
-
-    #[test]
-    fn test_discover_cgroups_depth_zero() {
-        let mut result = Vec::new();
-        discover_cgroups(
-            Path::new(CGROUP_ROOT),
-            Path::new(CGROUP_ROOT),
-            Some(0),
-            0,
-            &mut result,
-        );
-        assert_eq!(result.len(), 1); // Only the root
-    }
-
-    #[test]
-    fn test_discover_cgroups_root() {
-        if Path::new(CGROUP_ROOT).exists() {
-            let mut result = Vec::new();
-            discover_cgroups(
-                Path::new(CGROUP_ROOT),
-                Path::new(CGROUP_ROOT),
-                Some(1),
-                0,
-                &mut result,
-            );
-            // Should have at least the root
-            assert!(!result.is_empty());
-        }
-    }
-
-    // Display test (just checking it doesn't panic)
-
-    #[test]
-    fn test_display_snapshot_no_panic() {
-        let mut cgroups = HashMap::new();
-        cgroups.insert(
-            "/".to_string(),
-            CgroupUsage {
-                path: "/".to_string(),
-                tasks: 100,
-                cpu_usec: 50000000,
-                cpu_percent: 15.3,
-                memory_bytes: 512 * 1024 * 1024,
-                io_read_bytes: 1024 * 1024,
-                io_write_bytes: 2048 * 1024,
-            },
-        );
-        cgroups.insert(
-            "/system.slice".to_string(),
-            CgroupUsage {
-                path: "/system.slice".to_string(),
-                tasks: 50,
-                cpu_usec: 30000000,
-                cpu_percent: 8.2,
-                memory_bytes: 256 * 1024 * 1024,
-                io_read_bytes: 512 * 1024,
-                io_write_bytes: 1024 * 1024,
-            },
-        );
-
-        let snapshot = Snapshot {
-            timestamp: Instant::now(),
-            cgroups,
-        };
-
-        display_snapshot(&snapshot, SortOrder::Cpu, false, false, true);
-        display_snapshot(&snapshot, SortOrder::Memory, true, false, true);
-        display_snapshot(&snapshot, SortOrder::Tasks, false, true, true);
-        display_snapshot(&snapshot, SortOrder::Path, false, false, true);
-        display_snapshot(&snapshot, SortOrder::Io, false, false, true);
-    }
-
-    // CgroupUsage construction test
-
-    #[test]
-    fn test_cgroup_usage_fields() {
-        let usage = CgroupUsage {
-            path: "/system.slice/sshd.service".to_string(),
-            tasks: 3,
-            cpu_usec: 1_000_000,
-            cpu_percent: 2.5,
-            memory_bytes: 10 * 1024 * 1024,
-            io_read_bytes: 4096,
-            io_write_bytes: 8192,
-        };
-
-        assert_eq!(usage.path, "/system.slice/sshd.service");
-        assert_eq!(usage.tasks, 3);
-        assert_eq!(usage.cpu_usec, 1_000_000);
-        assert!((usage.cpu_percent - 2.5).abs() < f64::EPSILON);
-        assert_eq!(usage.memory_bytes, 10 * 1024 * 1024);
-        assert_eq!(usage.io_read_bytes, 4096);
-        assert_eq!(usage.io_write_bytes, 8192);
+    fn sorting_survives_children_with_more_than_their_parents() {
+        let paths: Vec<String> = (0..200)
+            .map(|i: u64| match i % 3 {
+                0 => format!("/{}", i / 3),
+                1 => format!("/{}/x", i / 3),
+                _ => format!("/{}/x/y", i / 3),
+            })
+            .collect();
+        let value = |i: usize| Some((i as u64).wrapping_mul(2_654_435_761) % 97);
+        let groups: Vec<_> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.as_str(), value(i)))
+            .collect();
+        let mut all = sorted(&args(&["-m"]), &groups);
+        all.sort();
+        let mut expected = paths.clone();
+        expected.sort();
+        assert_eq!(all, expected);
     }
 }

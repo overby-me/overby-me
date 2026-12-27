@@ -1,1578 +1,1585 @@
-//! `systemd-fstab-generator` — read `/etc/fstab` and emit `.mount` / `.swap`
-//! unit files in the generator output directory.
+//! systemd-fstab-generator: `src/fstab-generator/fstab-generator.c`
 //!
-//! Invoked as `systemd-fstab-generator <normal_dir> <early_dir> <late_dir>`
-//! per the systemd generator protocol.  The three output directories are
-//! for "normal" (equivalent to /run/systemd/system), "early" (runs before
-//! /etc) and "late" (runs after /usr).  We only ever write to the normal
-//! directory — early/late are not relevant to fstab.
-//!
-//! Optionally, the `$SYSTEMD_FSTAB` environment variable overrides the
-//! fstab path.  This is what `TEST-81-GENERATORS.fstab-generator.sh`
-//! sets to point at a temporary test file.
-//!
-//! This is an MVP focused on passing the regular-mount cases of
-//! TEST-81-GENERATORS.fstab-generator (FSTAB_GENERAL subset).  Features
-//! not yet implemented: x-systemd.automount companion units, fsck
-//! handling, makefs/growfs/validatefs companion services,
-//! x-initrd.mount, SYSTEMD_SYSROOT_FSTAB, the
-//! systemd-sysroot-fstab-check alias, duplicate-mountpoint rejection.
+//! Turns fstab, that of the initrd and that of the host, into mount, automount and swap units, and so it does with what
+//! the kernel command line and credentials say about file systems. As systemd-sysroot-fstab-check it has the manager
+//! of the initrd reload if the host's fstab has something for it.
 
-use std::collections::BTreeSet;
-use std::env;
-use std::fs;
-use std::io;
-use std::os::unix::fs as unix_fs;
-use std::path::{Path, PathBuf};
+use std::cell::OnceCell;
+use std::ffi::OsString;
+use std::io::Write;
 use std::process::ExitCode;
 
-use libsystemd::unit_name::unit_name_path_escape;
+use nix::unistd::{AccessFlags, access};
+use sd_basic::argv_util::invoked_as;
+use sd_basic::chase::{ChaseFlags, chase};
+use sd_basic::creds_util::read_credential_with_decryption;
+use sd_basic::efi_loader::efi_measured_os;
+use sd_basic::env_util::secure_getenv_bool;
+use sd_basic::errno::errno_of;
+use sd_basic::extract_word::{ExtractFlags, extract_many_words};
+use sd_basic::fstab_util::{
+    fstab_filter_options, fstab_filter_options_values, fstab_is_bind, fstab_node_to_udev_node,
+    fstab_path, fstab_set_enabled, fstab_test_option, fstab_test_yes_no_option,
+};
+use sd_basic::in_addr_util::in_addr_from_string;
+use sd_basic::initrd_util::in_initrd;
+use sd_basic::libmount_util::{MountFs, parse_fstab_data};
+use sd_basic::log::{LOG_ERR, LOG_WARNING, log_setup};
+use sd_basic::mount_setup::{mount_point_ignore, mount_point_is_api};
+use sd_basic::mountpoint_util::{TMPFS_LIMITS_VAR, fstype_is_network};
+use sd_basic::parse_util::parse_boolean;
+use sd_basic::path_util::{
+    is_device_path, is_path, path_equal, path_in_set, path_is_absolute, path_is_valid, path_join,
+    path_simplify, path_startswith,
+};
+use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_parse, proc_cmdline_value_missing};
+use sd_basic::special::{
+    SPECIAL_INITRD_FS_TARGET, SPECIAL_INITRD_ROOT_FS_TARGET, SPECIAL_INITRD_USR_FS_TARGET,
+    SPECIAL_LOCAL_FS_TARGET, SPECIAL_REMOTE_FS_TARGET, SPECIAL_SWAP_TARGET,
+    SPECIAL_VOLATILE_ROOT_SERVICE,
+};
+use sd_basic::specifier::{specifier_escape, specifier_escape_strv};
+use sd_basic::stat_util::path_is_read_only_fs;
+use sd_basic::string_util::{empty_to_null, strextend_with_separator, strna, yes_no};
+use sd_basic::unit_name::{UnitNameMangle, unit_name_from_path, unit_name_mangle_with_suffix};
+use sd_basic::virt::{Virtualization, detect_container};
+use sd_basic::volatile_util::VolatileMode;
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno_field, log_info,
+    log_warning, log_warning_errno,
+};
+use sd_bus::bus_util::bus_connect_system_systemd;
+use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
+use sd_bus_shared::bus_unit_util::bus_service_manager_reload;
+use sd_shared::generator::{
+    GeneratorDirectories, GptAutoRoot, SYSTEM_DATA_UNIT_DIR, UnitFile, generator_add_symlink,
+    generator_enable_remount_fs_service, generator_hook_up_growfs, generator_hook_up_mkfs,
+    generator_hook_up_mkswap, generator_hook_up_pcrfs, generator_hook_up_quotacheck,
+    generator_hook_up_quotaon, generator_hook_up_validatefs, generator_open_unit_file,
+    generator_write_blockdev_dependency, generator_write_device_timeout, generator_write_fsck_deps,
+    generator_write_initrd_root_device_deps, generator_write_mount_timeout,
+    generator_write_network_device_deps, generator_write_unit_timeout, log_setup_generator,
+    parse_gpt_auto_root,
+};
+use sd_shared::main_func::main_function;
+use sd_shared::{log_error_synthetic, unit_write};
 
-/// Mount points that the generator must NEVER produce units for because
-/// they're managed by the kernel or the service manager core.
-const API_MOUNTS: &[&str] = &["/proc", "/sys", "/dev", "/run", "/tmp"];
+const PROC_CMDLINE: &str = "/proc/cmdline";
 
-fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
+bitflags::bitflags! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct MountPointFlags: u32 {
+        const NOAUTO = 1 << 0;
+        const NOFAIL = 1 << 1;
+        const AUTOMOUNT = 1 << 2;
+        const MAKEFS = 1 << 3;
+        const GROWFS = 1 << 4;
+        const RW_ONLY = 1 << 5;
+        const PCRFS = 1 << 6;
+        const QUOTA = 1 << 7;
+        const VALIDATEFS = 1 << 8;
+    }
+}
 
-    // Optional alias: when this binary is invoked as
-    // `systemd-sysroot-fstab-check`, it only validates the sysroot
-    // fstab (used by initrd).  Just skeleton for now — TEST-81 will
-    // exercise this eventually.
-    let arg0 = args
-        .first()
-        .and_then(|s| Path::new(s).file_name())
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    if arg0 == "systemd-sysroot-fstab-check" {
-        return sysroot_fstab_check(&args[1..]);
+/// One line of a fstab.
+#[derive(Clone, Copy)]
+struct Entry<'a> {
+    source: &'a str,
+    what: &'a str,
+    /// Swap has none.
+    where_: Option<&'a str>,
+    fstype: &'a str,
+    options: Option<&'a str>,
+    /// -1 for the default
+    passno: i32,
+}
+
+impl<'a> Entry<'a> {
+    fn new(source: &'a str, fs: &'a MountFs) -> Self {
+        Self {
+            source,
+            what: &fs.source,
+            where_: Some(&fs.target),
+            fstype: &fs.fstype,
+            options: Some(&fs.user_options),
+            passno: fs.passno,
+        }
+    }
+}
+
+/// From the kernel command line.
+struct Mount {
+    for_initrd: bool,
+    what: String,
+    where_: Option<String>,
+    fstype: String,
+    options: Option<String>,
+}
+
+impl Mount {
+    fn new(
+        for_initrd: bool,
+        what: String,
+        where_: Option<String>,
+        fstype: Option<String>,
+        options: Option<String>,
+    ) -> Self {
+        let fstype = fstype.filter(|t| !t.is_empty()).unwrap_or("auto".into());
+        Self {
+            for_initrd,
+            what,
+            where_: where_.filter(|_| fstype != "swap"),
+            fstype,
+            options,
+        }
     }
 
-    if args.len() < 4 {
-        eprintln!(
-            "Usage: {} <normal_dir> <early_dir> <late_dir>",
-            args.first()
-                .map(|s| s.as_str())
-                .unwrap_or("systemd-fstab-generator"),
+    /// `mount_array_add()`: WHAT:WHERE[:FSTYPE[:OPTIONS]]
+    fn parse(for_initrd: bool, s: &str) -> Result<Self> {
+        match split_colons(s)? {
+            [Some(what), Some(where_), fstype, options] => {
+                Ok(Self::new(for_initrd, what, Some(where_), fstype, options))
+            }
+            _ => Err(Errno::EINVAL),
+        }
+    }
+
+    /// `mount_array_add_swap()`: WHAT[:OPTIONS]
+    fn parse_swap(for_initrd: bool, s: &str) -> Result<Self> {
+        match split_colons(s)? {
+            [Some(what), options] => Ok(Self::new(
+                for_initrd,
+                what,
+                None,
+                Some("swap".into()),
+                options,
+            )),
+            _ => Err(Errno::EINVAL),
+        }
+    }
+}
+
+fn split_colons<const N: usize>(s: &str) -> Result<[Option<String>; N]> {
+    let mut p = Some(s);
+    let flags = ExtractFlags::CUNESCAPE | ExtractFlags::DONT_COALESCE_SEPARATORS;
+    let words = extract_many_words(&mut p, Some(":"), flags)?;
+    if p.is_none_or(str::is_empty) {
+        Ok(words)
+    } else {
+        Err(Errno::EINVAL)
+    }
+}
+
+fn write_options(f: &mut UnitFile, options: Option<&str>) {
+    if let Some(options) = options.filter(|o| !o.is_empty() && *o != "defaults") {
+        unit_write!(f, "Options={}\n", specifier_escape(options));
+    }
+}
+
+fn write_what(f: &mut UnitFile, what: &str) {
+    unit_write!(f, "What={}\n", specifier_escape(what));
+}
+
+fn mount_is_network(fstype: &str, options: Option<&str>) -> bool {
+    fstab_test_option(options, &["_netdev"]) || fstype_is_network(fstype)
+}
+
+fn mount_in_initrd(where_: Option<&str>, options: Option<&str>, accept_root: bool) -> bool {
+    fstab_test_option(options, &["x-initrd.mount"])
+        || where_.is_some_and(|w| path_equal(w, "/usr") || accept_root && path_equal(w, "/"))
+}
+
+fn write_dependency(
+    f: &mut UnitFile,
+    where_: &str,
+    opts: Option<&str>,
+    filter: &str,
+    unit_settings: &[&str],
+) -> Result {
+    let found = fstab_filter_options_values(opts, &[filter])
+        .map_err(|e| log_error_errno!(e, "Failed to parse options for '{where_}'"))?;
+    if found.name.is_none() {
+        return Ok(());
+    }
+    let mut units = Vec::new();
+    for s in &found.values {
+        let unit = unit_name_mangle_with_suffix(
+            s,
+            Some("as dependency"),
+            UnitNameMangle::empty(),
+            ".mount",
+        )
+        .map_err(|e| {
+            log_error_errno!(e, "Failed to generate dependency unit name for '{where_}'")
+        })?;
+        units.push(unit);
+    }
+    for setting in unit_settings {
+        unit_write!(f, "{setting}={}\n", units.join(" "));
+    }
+    Ok(())
+}
+
+fn write_mounts_for(
+    f: &mut UnitFile,
+    where_: &str,
+    opts: Option<&str>,
+    filter: &str,
+    unit_setting: &str,
+) -> Result {
+    let found = fstab_filter_options_values(opts, &[filter])
+        .map_err(|e| log_error_errno!(e, "Failed to parse options for '{where_}'"))?;
+    if found.name.is_some() {
+        let paths = specifier_escape_strv(&found.values);
+        unit_write!(f, "{unit_setting}={}\n", paths.join(" "));
+    }
+    Ok(())
+}
+
+fn write_extra_dependencies(f: &mut UnitFile, where_: &str, opts: Option<&str>) -> Result {
+    if opts.is_none_or(str::is_empty) {
+        return Ok(());
+    }
+    write_dependency(f, where_, opts, "x-systemd.after", &["After"])?;
+    write_dependency(
+        f,
+        where_,
+        opts,
+        "x-systemd.requires",
+        &["Requires", "After"],
+    )?;
+    write_dependency(f, where_, opts, "x-systemd.wants", &["Wants", "After"])?;
+    write_dependency(f, where_, opts, "x-systemd.before", &["Before"])?;
+    write_mounts_for(
+        f,
+        where_,
+        opts,
+        "x-systemd.requires-mounts-for",
+        "RequiresMountsFor",
+    )?;
+    write_mounts_for(
+        f,
+        where_,
+        opts,
+        "x-systemd.wants-mounts-for",
+        "WantsMountsFor",
+    )
+}
+
+/// Returns the options that are left.
+fn mandatory_mount_drop_unapplicable_options(
+    flags: &mut MountPointFlags,
+    where_: &str,
+    options: Option<&str>,
+) -> Result<Option<String>> {
+    let unapplicable =
+        MountPointFlags::NOAUTO | MountPointFlags::NOFAIL | MountPointFlags::AUTOMOUNT;
+    if !flags.intersects(unapplicable) {
+        return Ok(options.map(str::to_owned));
+    }
+    log_debug!(
+        "Mount '{where_}' is mandatory, ignoring 'noauto', 'nofail', and 'x-systemd.automount' options."
+    );
+    flags.remove(unapplicable);
+    let names = ["noauto", "nofail", "x-systemd.automount"];
+    fstab_filter_options(options, &names).map(|found| Some(found.filtered))
+}
+
+fn fstab_options_to_flags(options: Option<&str>, is_swap: bool) -> MountPointFlags {
+    let mut flags = MountPointFlags::empty();
+    let quota = [
+        "usrquota",
+        "grpquota",
+        "quota",
+        "usrjquota",
+        "grpjquota",
+        "prjquota",
+    ];
+    for (names, flag) in [
+        (&["x-systemd.makefs"][..], MountPointFlags::MAKEFS),
+        (&["x-systemd.growfs"], MountPointFlags::GROWFS),
+        (&["x-systemd.pcrfs"], MountPointFlags::PCRFS),
+        (&["x-systemd.validatefs"], MountPointFlags::VALIDATEFS),
+        (&quota, MountPointFlags::QUOTA),
+    ] {
+        flags.set(flag, fstab_test_option(options, names));
+    }
+    flags.set(
+        MountPointFlags::NOAUTO,
+        fstab_test_yes_no_option(options, "noauto", "auto"),
+    );
+    flags.set(
+        MountPointFlags::NOFAIL,
+        fstab_test_yes_no_option(options, "nofail", "fail"),
+    );
+    if !is_swap {
+        flags.set(
+            MountPointFlags::RW_ONLY,
+            fstab_test_option(options, &["x-systemd.rw-only"]),
         );
-        return ExitCode::from(1);
-    }
-
-    let normal_dir = PathBuf::from(&args[1]);
-    if let Err(e) = fs::create_dir_all(&normal_dir) {
-        eprintln!(
-            "systemd-fstab-generator: cannot create normal_dir {}: {e}",
-            normal_dir.display()
+        flags.set(
+            MountPointFlags::AUTOMOUNT,
+            fstab_test_option(
+                options,
+                &["comment=systemd.automount", "x-systemd.automount"],
+            ),
         );
-        return ExitCode::from(1);
     }
+    flags
+}
 
-    let fstab_path = env::var("SYSTEMD_FSTAB").unwrap_or_else(|_| "/etc/fstab".to_string());
-    let sysroot_fstab_path = env::var("SYSTEMD_SYSROOT_FSTAB").ok();
-    let in_initrd = env::var("SYSTEMD_IN_INITRD")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("yes"))
-        .unwrap_or(false);
-
-    // Parse kernel command-line flags that disable fstab processing.
-    //   `fstab=0`     — skip fstab in both normal boot and initrd
-    //   `rd.fstab=0`  — skip fstab only in initrd
-    //   `systemd.swap=0` — skip swap entries
-    let cmdline = env::var("SYSTEMD_PROC_CMDLINE")
-        .ok()
-        .or_else(|| fs::read_to_string("/proc/cmdline").ok())
-        .unwrap_or_default();
-    let fstab_disabled = cmdline_flag_off(&cmdline, "fstab");
-    let rd_fstab_disabled = cmdline_flag_off(&cmdline, "rd.fstab");
-    let swap_disabled = cmdline_flag_off(&cmdline, "systemd.swap");
-    let skip_fstab = fstab_disabled || (in_initrd && rd_fstab_disabled);
-    // `root=fstab` means the real root's filesystems are declared in the main
-    // fstab (via x-initrd.mount) and must be mounted under /sysroot in the
-    // initrd.  Without it, the main fstab is the initrd's OWN fstab and its
-    // entries are initrd-local (never /sysroot-prefixed).
-    let root_is_fstab = parse_cmdline_kv(&cmdline, "root=")
-        .map(|v| v == "fstab")
-        .unwrap_or(false);
-
-    // In initrd, we may have TWO fstabs to process:
-    //   * SYSTEMD_FSTAB — the initrd's own fstab (treated as regular entries)
-    //   * SYSTEMD_SYSROOT_FSTAB — the HOST root's fstab, applied to initrd
-    //     with `/sysroot` prefix.  Only entries with `x-initrd.mount` are
-    //     honored from this one.
-    let mut all_entries: Vec<(FstabEntry, bool /* prefix_sysroot */)> = Vec::new();
-
-    if fstab_path != "/dev/null" && !skip_fstab {
-        match load_fstab(&fstab_path) {
-            Ok(entries) => {
-                for e in entries {
-                    // Only with `root=fstab` is the main fstab the real root's
-                    // fstab, whose x-initrd.mount entries are mounted under
-                    // /sysroot (the `/` entry becoming sysroot.mount) before
-                    // switch-root.  Otherwise the main fstab is the initrd's
-                    // OWN fstab: its entries are initrd-local mounts used as-is
-                    // and are NEVER /sysroot-prefixed, even when flagged
-                    // x-initrd.mount.  TEST-81 initrd-initrd-fstab verifies
-                    // `/initrd/mount` → initrd-mount.mount (not sysroot-…);
-                    // the initrd_sysroot.rs test covers the root=fstab case.
-                    let prefix = in_initrd
-                        && root_is_fstab
-                        && parse_csv(&e.options).contains(&"x-initrd.mount");
-                    all_entries.push((e, prefix));
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => {
-                eprintln!("systemd-fstab-generator: cannot read {fstab_path}: {e}");
-                return ExitCode::from(1);
-            }
-        }
-    }
-
-    if in_initrd
-        && let Some(ref sr_path) = sysroot_fstab_path
-        && sr_path != "/dev/null"
-    {
-        match load_fstab(sr_path) {
-            Ok(entries) => {
-                for e in entries {
-                    // Host-fstab entries without x-initrd.mount are ignored
-                    // in initrd — they'll be handled by the host's own
-                    // fstab-generator run after switch-root.
-                    if parse_csv(&e.options).contains(&"x-initrd.mount") {
-                        all_entries.push((e, true));
-                    }
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => {
-                eprintln!("systemd-fstab-generator: cannot read {sr_path}: {e}");
-                return ExitCode::from(1);
-            }
-        }
-    }
-
-    let mut seen_mountpoints: BTreeSet<String> = BTreeSet::new();
-    let mut had_error = false;
-    for (entry, prefix_sysroot) in &all_entries {
-        if should_skip(entry) {
-            continue;
-        }
-        // Apply /sysroot prefix if this entry came from the host fstab
-        // in initrd mode.
-        let mut entry = entry.clone();
-        if *prefix_sysroot {
-            // "/" → "/sysroot" (the root mount, exactly), not "/sysroot/";
-            // "/nix/store" → "/sysroot/nix/store". The exact "/sysroot" is what
-            // routes to initrd-root-fs.target below.
-            entry.where_ = if entry.where_ == "/" {
-                "/sysroot".to_string()
+/// Returns the path, and whether it is another one now. `type_` is for the messages.
+fn canonicalize_mount_path(path: &str, type_: &str, prefix_sysroot: bool) -> (String, bool) {
+    let flags = ChaseFlags::PREFIX_ROOT | ChaseFlags::NONEXISTENT | ChaseFlags::NO_SYNC;
+    let p = match chase(path, prefix_sysroot.then_some("/sysroot"), flags) {
+        Ok(chased) => chased.path,
+        Err(e) => {
+            log_debug_errno!(e, "Failed to chase '{path}', using as-is");
+            if prefix_sysroot {
+                path_simplify(&path_join(&["/sysroot", path]))
             } else {
-                format!("/sysroot{}", entry.where_)
-            };
+                path_simplify(path)
+            }
         }
-        // Duplicate mountpoint detection — matches upstream. Only real mount
-        // points (absolute paths) are deduplicated; swap entries carry a
-        // pseudo target (`none`/`swap`) and are keyed by device, so C accepts
-        // many of them.
-        if entry.where_.starts_with('/') {
-            if seen_mountpoints.contains(&entry.where_) {
-                eprintln!(
-                    "systemd-fstab-generator: duplicate mountpoint {} in fstab, failing",
-                    entry.where_
-                );
-                had_error = true;
+    };
+    let changed = path != p;
+    if changed {
+        log_debug!("Canonicalized {type_}={path} to {p}");
+    }
+    (p, changed)
+}
+
+fn sysroot_fstab_path() -> String {
+    std::env::var("SYSTEMD_SYSROOT_FSTAB").unwrap_or("/sysroot/etc/fstab".into())
+}
+
+/// From dracut.cmdline(7):
+///
+/// - `root=[<server-ip>:]<root-dir>[:<nfs-options>]`
+/// - `root=nfs:[<server-ip>:]<root-dir>[:<nfs-options>]`, `root=nfs4:...`
+/// - `root={dhcp|dhcp6}`
+///
+/// Without a server the one that DHCP names is used. IPv6 addresses are in brackets.
+fn mount_source_is_nfsroot(what: &str) -> Result<bool> {
+    if path_equal(what, "/dev/nfs")
+        || matches!(what, "dhcp" | "dhcp6")
+        || what.starts_with("nfs:")
+        || what.starts_with("nfs4:")
+    {
+        return Ok(true);
+    }
+    if let Some(address) = what.strip_prefix('[') {
+        let (address, _) = address.split_once(']').ok_or(Errno::EINVAL)?;
+        return in_addr_from_string(libc::AF_INET6, address).map(|_| true);
+    }
+    if let Some((address, _)) = what.split_once(':')
+        && in_addr_from_string(libc::AF_INET, address).is_ok()
+    {
+        return Ok(true);
+    }
+    Ok(path_is_absolute(what) && path_startswith(what, "/dev").is_none())
+}
+
+/// Returns the source if it is for us to handle.
+fn validate_root_or_usr_mount_source<'a>(
+    what: Option<&'a str>,
+    switch_name: &str,
+) -> Option<&'a str> {
+    let Some(what) = what.filter(|w| !w.is_empty()) else {
+        log_debug!("No {switch_name} switch specified on the kernel command line.");
+        return None;
+    };
+    if what == "off" {
+        log_debug!("Skipping {switch_name} directory handling, as this was explicitly turned off.");
+        return None;
+    }
+    if parse_gpt_auto_root(switch_name, what) != GptAutoRoot::Off {
+        log_debug!("Skipping {switch_name} directory handling, as gpt-auto was requested.");
+        return None;
+    }
+    if what == "fstab" {
+        log_debug!("Using initrd's fstab for {switch_name} configuration.");
+        return None;
+    }
+    match mount_source_is_nfsroot(what) {
+        Err(e) => {
+            log_debug_errno!(
+                e,
+                "Failed to determine if the {switch_name} directory is on NFS, assuming not"
+            );
+        }
+        Ok(true) => {
+            log_debug!("Skipping {switch_name} directory handling, as root on NFS was requested.");
+            return None;
+        }
+        Ok(false) => {}
+    }
+    for (prefix, kind) in [
+        ("cifs://", "CIFS"),
+        ("iscsi:", "iSCSI"),
+        ("live:", "live image"),
+    ] {
+        if what.starts_with(prefix) {
+            log_debug!(
+                "Skipping {switch_name} directory handling, as root on {kind} was requested."
+            );
+            return None;
+        }
+    }
+    Some(what)
+}
+
+/// The path after `bind:`, `Err` if it is no good.
+fn parse_bind_source<'a>(
+    what: &'a str,
+    switch_name: &str,
+) -> std::result::Result<Option<&'a str>, ()> {
+    let Some(bind) = what.strip_prefix("bind:") else {
+        return Ok(None);
+    };
+    if path_is_valid(bind) && path_is_absolute(bind) {
+        return Ok(Some(bind));
+    }
+    log_debug!("Invalid {switch_name}bind: source path, ignoring: {bind}");
+    Err(())
+}
+
+fn do_daemon_reload() -> Result {
+    log_debug!("Calling org.freedesktop.systemd1.Manager.Reload()...");
+    let bus = bus_connect_system_systemd()
+        .map_err(|e| log_error_errno!(e, "Failed to get D-Bus connection"))?;
+    bus_service_manager_reload(&bus)?;
+
+    // The new units are among the dependencies of the targets, but were not when those were started.
+    let mut r = Ok(());
+    for unit in [SPECIAL_INITRD_FS_TARGET, SPECIAL_SWAP_TARGET] {
+        log_info!("Requesting {unit}/start/replace...");
+        let started = bus_call_method(&bus, &BUS_SYSTEMD_MGR, "StartUnit", &(unit, "replace"));
+        r = r.and(started.map(drop).map_err(|e| {
+            log_full_errno_field!(
+                LOG_ERR,
+                e.errno(),
+                "Failed to (re)start {unit}: {}",
+                e.bus_error_message()
+            )
+        }));
+    }
+    bus.flush_close();
+    r
+}
+
+/// What [`Generator::add_mount`] makes a unit of.
+struct MountUnit<'a> {
+    source: &'a str,
+    what: &'a str,
+    where_: &'a str,
+    /// If following symlinks led from there to `where_`.
+    original_where: Option<&'a str>,
+    fstype: Option<&'a str>,
+    opts: Option<&'a str>,
+    passno: i32,
+    flags: MountPointFlags,
+    target_unit: &'a str,
+    extra_after: Option<&'a str>,
+}
+
+#[derive(Default)]
+struct Args {
+    fstab_disabled: bool,
+    swap_disabled: bool,
+    verity_disabled: bool,
+    root_what: Option<String>,
+    root_fstype: Option<String>,
+    root_options: Option<String>,
+    root_hash: Option<String>,
+    root_rw: Option<bool>,
+    usr_what: Option<String>,
+    usr_fstype: Option<String>,
+    usr_options: Option<String>,
+    usr_hash: Option<String>,
+    volatile_mode: Option<VolatileMode>,
+    mounts: Vec<Mount>,
+}
+
+fn extend_options(options: &mut Option<String>, s: &str) {
+    strextend_with_separator(options.get_or_insert_default(), ",", s);
+}
+
+impl Args {
+    /// Of `root=`, `rootfstype=` and the like the last one counts, while `rootflags=` add up.
+    fn parse_proc_cmdline_item(&mut self, key: &str, value: Option<&str>) {
+        let non_empty = || empty_to_null(value).map(str::to_owned);
+        match key {
+            "fstab" | "rd.fstab" => match value.map_or(Ok(true), parse_boolean) {
+                Ok(b) => self.fstab_disabled = !fstab_set_enabled(b),
+                Err(_) => log_warning!(
+                    "Failed to parse fstab switch {}. Ignoring.",
+                    value.unwrap_or_default()
+                ),
+            },
+            "root" if !proc_cmdline_value_missing(key, value) => self.root_what = non_empty(),
+            "rootfstype" if !proc_cmdline_value_missing(key, value) => {
+                self.root_fstype = non_empty();
+            }
+            "rootflags" if !proc_cmdline_value_missing(key, value) => {
+                extend_options(&mut self.root_options, value.unwrap_or_default());
+            }
+            "roothash" if !proc_cmdline_value_missing(key, value) => self.root_hash = non_empty(),
+            "mount.usr" if !proc_cmdline_value_missing(key, value) => self.usr_what = non_empty(),
+            "mount.usrfstype" if !proc_cmdline_value_missing(key, value) => {
+                self.usr_fstype = non_empty();
+            }
+            "mount.usrflags" if !proc_cmdline_value_missing(key, value) => {
+                extend_options(&mut self.usr_options, value.unwrap_or_default());
+            }
+            "usrhash" if !proc_cmdline_value_missing(key, value) => self.usr_hash = non_empty(),
+            "rw" if value.is_none() => self.root_rw = Some(true),
+            "ro" if value.is_none() => self.root_rw = Some(false),
+            "systemd.volatile" => match value {
+                None => self.volatile_mode = Some(VolatileMode::Yes),
+                Some(value) => match VolatileMode::parse(value) {
+                    Some(mode) => self.volatile_mode = Some(mode),
+                    None => {
+                        log_full_errno_field!(
+                            LOG_WARNING,
+                            Errno::EINVAL,
+                            "Failed to parse systemd.volatile= argument: {value}"
+                        );
+                    }
+                },
+            },
+            "systemd.swap" => match value.map_or(Ok(true), parse_boolean) {
+                Ok(b) => self.swap_disabled = !b,
+                Err(_) => log_warning!(
+                    "Failed to parse systemd.swap switch {}. Ignoring.",
+                    value.unwrap_or_default()
+                ),
+            },
+            "systemd.verity" => match value.map_or(Ok(true), parse_boolean) {
+                Ok(b) => self.verity_disabled = !b,
+                Err(_) => log_warning!(
+                    "Failed to parse systemd.verity= kernel command line switch {}. Ignoring.",
+                    value.unwrap_or_default()
+                ),
+            },
+            "systemd.mount-extra" | "rd.systemd.mount-extra"
+                if !proc_cmdline_value_missing(key, value) =>
+            {
+                let value = value.unwrap_or_default();
+                match Mount::parse(key.starts_with("rd."), value) {
+                    Ok(m) => self.mounts.push(m),
+                    Err(_) => log_warning!(
+                        "Failed to parse systemd.mount-extra= option, ignoring: {value}"
+                    ),
+                }
+            }
+            "systemd.swap-extra" | "rd.systemd.swap-extra"
+                if !proc_cmdline_value_missing(key, value) =>
+            {
+                let value = value.unwrap_or_default();
+                match Mount::parse_swap(key.starts_with("rd."), value) {
+                    Ok(m) => self.mounts.push(m),
+                    Err(_) => log_warning!(
+                        "Failed to parse systemd.swap-extra= option, ignoring: {value}"
+                    ),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The device if there is a hash and no other device: that of Verity.
+    fn determine_device(&self, hash: Option<&str>, name: &str) -> Option<String> {
+        if hash.is_none() || self.verity_disabled {
+            return None;
+        }
+        let what = path_join(&["/dev/mapper/", name]);
+        log_info!("Using verity {name} device {what}.");
+        Some(what)
+    }
+
+    /// Verity is always read-only.
+    fn determine_root(&mut self) {
+        if self.root_what.is_none()
+            && let Some(what) = self.determine_device(self.root_hash.as_deref(), "root")
+        {
+            self.root_what = Some(what);
+            self.root_rw = Some(false);
+        }
+    }
+
+    fn determine_usr(&mut self) {
+        if self.usr_what.is_none()
+            && let Some(what) = self.determine_device(self.usr_hash.as_deref(), "usr")
+        {
+            self.usr_what = Some(what);
+            extend_options(&mut self.usr_options, "ro");
+        }
+    }
+}
+
+struct Generator {
+    args: Args,
+    dest: String,
+    dest_late: String,
+    /// Only look whether there is something in the host's fstab for the initrd.
+    sysroot_check: bool,
+    sysfs_check: OnceCell<bool>,
+}
+
+impl Generator {
+    /// Returns whether there is a unit now, or would be in the check mode. So do the others.
+    fn add_swap(
+        &self,
+        source: &str,
+        what: &str,
+        options: Option<&str>,
+        flags: MountPointFlags,
+    ) -> Result<bool> {
+        if access("/proc/swaps", AccessFlags::F_OK).is_err() {
+            log_info!("Swap not supported, ignoring swap entry for {what}.");
+            return Ok(false);
+        }
+        if detect_container().is_ok_and(|v| v != Virtualization::None) {
+            log_info!("Running in a container, ignoring swap entry for {what}.");
+            return Ok(false);
+        }
+        if self.sysroot_check {
+            log_info!("{what} should be enabled in the initrd, will request daemon-reload.");
+            return Ok(true);
+        }
+
+        let is_network = fstab_test_option(options, &["_netdev"]);
+        log_debug!(
+            "Found swap entry what={what} makefs={} growfs={} pcrfs={} validatefs={} noauto={} nofail={} netdev={}",
+            yes_no(flags.contains(MountPointFlags::MAKEFS)),
+            yes_no(flags.contains(MountPointFlags::GROWFS)),
+            yes_no(flags.contains(MountPointFlags::PCRFS)),
+            yes_no(flags.contains(MountPointFlags::VALIDATEFS)),
+            yes_no(flags.contains(MountPointFlags::NOAUTO)),
+            yes_no(flags.contains(MountPointFlags::NOFAIL)),
+            yes_no(is_network)
+        );
+
+        let name = unit_name_from_path(what, ".swap")
+            .map_err(|e| log_error_errno!(e, "Failed to generate unit name"))?;
+        let mut f = generator_open_unit_file(&self.dest, Some(source), &name)?;
+        unit_write!(
+            &mut f,
+            "[Unit]\n\
+             Documentation=man:fstab(5) man:systemd-fstab-generator(8)\n\
+             SourcePath={source}\n"
+        );
+        generator_write_blockdev_dependency(&mut f, what)?;
+        unit_write!(&mut f, "\n[Swap]\n");
+        write_what(&mut f, what);
+        write_options(&mut f, options);
+        flush(&mut f, &name)?;
+
+        generator_write_device_timeout(&self.dest, what, options)?;
+        if is_network {
+            generator_write_network_device_deps(&self.dest, what, None, options)?;
+        }
+        if flags.contains(MountPointFlags::MAKEFS) {
+            generator_hook_up_mkswap(&self.dest, what)?;
+        }
+        for (flag, doing) in [
+            (MountPointFlags::GROWFS, "growing"),
+            (MountPointFlags::PCRFS, "measuring"),
+            (MountPointFlags::VALIDATEFS, "validating"),
+        ] {
+            if flags.contains(flag) {
+                log_warning!("{what}: {doing} swap devices is currently unsupported.");
+            }
+        }
+        if !flags.contains(MountPointFlags::NOAUTO) {
+            let target = if is_network {
+                SPECIAL_REMOTE_FS_TARGET
+            } else {
+                SPECIAL_SWAP_TARGET
+            };
+            let dep_type = if flags.contains(MountPointFlags::NOFAIL) {
+                "wants"
+            } else {
+                "requires"
+            };
+            generator_add_symlink(&self.dest, target, dep_type, &name)?;
+        }
+        Ok(true)
+    }
+
+    fn add_mount(&self, dest: &str, m: &MountUnit) -> Result<bool> {
+        if m.fstype == Some("autofs") {
+            return Ok(false);
+        }
+        if !is_path(m.where_) {
+            log_warning!("Mount point {} is not a valid path, ignoring.", m.where_);
+            return Ok(false);
+        }
+        if mount_point_is_api(m.where_) || mount_point_ignore(m.where_) {
+            return Ok(false);
+        }
+        if self.sysroot_check {
+            log_info!(
+                "{} should be mounted in the initrd, will request daemon-reload.",
+                m.where_
+            );
+            return Ok(true);
+        }
+
+        let mut flags = m.flags;
+        let mut opts = m.opts.map(str::to_owned);
+        let mut wanted_by = fstab_filter_options_values(m.opts, &["x-systemd.wanted-by"])?.values;
+        let mut required_by =
+            fstab_filter_options_values(m.opts, &["x-systemd.required-by"])?.values;
+        if path_in_set(m.where_, &["/", "/usr"]) {
+            opts = mandatory_mount_drop_unapplicable_options(&mut flags, m.where_, m.opts)?;
+            if !wanted_by.is_empty() {
+                log_debug!("Ignoring 'x-systemd.wanted-by=' option for root/usr device.");
+            }
+            if !required_by.is_empty() {
+                log_debug!("Ignoring 'x-systemd.required-by=' option for root/usr device.");
+            }
+            required_by.clear();
+            wanted_by.clear();
+        }
+
+        let name = unit_name_from_path(m.where_, ".mount")
+            .map_err(|e| log_error_errno!(e, "Failed to generate unit name"))?;
+        let mut f = generator_open_unit_file(dest, Some(m.source), &name)?;
+        unit_write!(
+            &mut f,
+            "[Unit]\n\
+             Documentation=man:fstab(5) man:systemd-fstab-generator(8)\n\
+             SourcePath={}\n",
+            m.source
+        );
+
+        if matches!(m.fstype, Some("nfs" | "nfs4"))
+            && !flags.contains(MountPointFlags::AUTOMOUNT)
+            && fstab_test_yes_no_option(opts.as_deref(), "bg", "fg")
+        {
+            // The manager does what 'bg' is for, so mount.nfs gets 'fg'. The default of 'retry' of the
+            // former, 10000 minutes instead of 2, has to stay, and our timeout must not interfere. Being
+            // first, what fstab says overrides these.
+            opts = Some(format!(
+                "x-systemd.mount-timeout=infinity,retry=10000,nofail,{},fg",
+                opts.unwrap_or_default()
+            ));
+            flags.insert(MountPointFlags::NOFAIL);
+        }
+        let opts = opts.as_deref();
+
+        // Who says who wants the mount does not get the usual target.
+        let target_unit = (wanted_by.is_empty() && required_by.is_empty()).then_some(m.target_unit);
+        if target_unit.is_none() {
+            unit_write!(
+                &mut f,
+                "DefaultDependencies=no\n\
+                 Conflicts=umount.target\n\
+                 Before=umount.target\n"
+            );
+        }
+        write_extra_dependencies(&mut f, m.where_, opts)?;
+        // Explicit, in case the target has DefaultDependencies=no.
+        if let Some(target) = target_unit
+            && !flags.contains(MountPointFlags::NOFAIL)
+        {
+            unit_write!(&mut f, "Before={target}\n");
+        }
+        if let Some(after) = m.extra_after {
+            unit_write!(&mut f, "After={after}\n");
+        }
+        if m.passno != 0 {
+            generator_write_fsck_deps(&mut f, dest, m.what, m.where_, m.fstype, opts)?;
+        }
+        generator_write_blockdev_dependency(&mut f, m.what)?;
+
+        unit_write!(&mut f, "\n[Mount]\n");
+        write_what(&mut f, m.what);
+        if let Some(original) = m.original_where {
+            unit_write!(&mut f, "# Canonicalized from {original}\n");
+        }
+        let where_escaped = specifier_escape(m.where_);
+        unit_write!(&mut f, "Where={where_escaped}\n");
+        if let Some(t) = m.fstype.filter(|t| !t.is_empty() && *t != "auto") {
+            unit_write!(&mut f, "Type={}\n", specifier_escape(t));
+        }
+        let (_, filtered) = generator_write_device_timeout(dest, m.what, opts)?;
+        generator_write_network_device_deps(dest, m.what, Some(m.where_), opts)?;
+        if in_initrd() && path_equal(m.where_, "/sysroot") && is_device_path(m.what) {
+            generator_write_initrd_root_device_deps(dest, m.what)?;
+        }
+        generator_write_mount_timeout(&mut f, m.where_, opts)?;
+        write_options(&mut f, filtered.as_deref());
+        if flags.contains(MountPointFlags::RW_ONLY) {
+            unit_write!(&mut f, "ReadWriteOnly=yes\n");
+        }
+        flush(&mut f, &name)?;
+
+        hook_up_services(dest, m, flags, target_unit)?;
+
+        let automount_name = if flags.contains(MountPointFlags::AUTOMOUNT) {
+            Some(add_automount(dest, m, &where_escaped, opts)?)
+        } else {
+            None
+        };
+        let unit_name = automount_name.as_deref().unwrap_or(&name);
+        if let Some(target) = target_unit {
+            // With an automount unit it is that one that is started, which 'noauto' is not about.
+            if !flags.contains(MountPointFlags::NOAUTO) || automount_name.is_some() {
+                let dep_type = if flags.contains(MountPointFlags::NOFAIL) {
+                    "wants"
+                } else {
+                    "requires"
+                };
+                generator_add_symlink(dest, target, dep_type, unit_name)?;
+            }
+            return Ok(true);
+        }
+        for s in &wanted_by {
+            generator_add_symlink(dest, s, "wants", unit_name)?;
+        }
+        for s in &required_by {
+            generator_add_symlink(dest, s, "requires", unit_name)?;
+        }
+        if flags.intersects(MountPointFlags::NOAUTO | MountPointFlags::NOFAIL) {
+            log_warning!(
+                "x-systemd.wanted-by= and/or x-systemd.required-by= specified, 'noauto' and 'nofail' have no effect."
+            );
+        }
+        Ok(true)
+    }
+
+    fn sysfs_check(&self) -> bool {
+        *self
+            .sysfs_check
+            .get_or_init(|| match secure_getenv_bool("SYSTEMD_SYSFS_CHECK") {
+                Ok(b) => b,
+                Err(e) => {
+                    if e != Errno::ENXIO {
+                        log_debug_errno!(e, "Failed to parse $SYSTEMD_SYSFS_CHECK, ignoring");
+                    }
+                    true
+                }
+            })
+    }
+
+    fn add_sysusr_sysroot_usr_bind_mount(&self, source: &str, validatefs: bool) -> Result<bool> {
+        log_debug!(
+            "Synthesizing entry what=/sysusr/usr where=/sysroot/usr opts=bind validatefs={}",
+            yes_no(validatefs)
+        );
+        let mut flags = MountPointFlags::empty();
+        flags.set(MountPointFlags::VALIDATEFS, validatefs);
+        self.add_mount(
+            &self.dest,
+            &MountUnit {
+                source,
+                what: "/sysusr/usr",
+                where_: "/sysroot/usr",
+                original_where: None,
+                fstype: None,
+                opts: Some("bind"),
+                passno: 0,
+                flags,
+                target_unit: SPECIAL_INITRD_FS_TARGET,
+                extra_after: None,
+            },
+        )
+    }
+
+    /// `accept_root` only matters with `prefix_sysroot`.
+    fn parse_fstab_one(
+        &self,
+        entry: &Entry,
+        prefix_sysroot: bool,
+        accept_root: bool,
+        use_swap_enabled: bool,
+    ) -> Result<bool> {
+        let source = entry.source;
+        let mut options = entry.options;
+        if prefix_sysroot && !mount_in_initrd(entry.where_, options, accept_root) {
+            return Ok(false);
+        }
+
+        let is_swap = entry.fstype == "swap";
+        if is_swap && use_swap_enabled && self.args.swap_disabled {
+            log_info!(
+                "Swap unit generation disabled on kernel command line, ignoring swap entry for {}.",
+                entry.what
+            );
+            return Ok(false);
+        }
+
+        let mut what = fstab_node_to_udev_node(entry.what);
+        if path_is_read_only_fs("/sys").unwrap_or(false)
+            && (what == "sysfs" || self.sysfs_check() && is_device_path(&what))
+        {
+            log_info!("/sys/ is read-only (running in a container?), ignoring mount for {what}.");
+            return Ok(false);
+        }
+
+        let mut flags = fstab_options_to_flags(options, is_swap);
+        if is_swap {
+            return self.add_swap(source, &what, options, flags);
+        }
+
+        let passno = if entry.passno < 0 {
+            i32::from(is_device_path(&what))
+        } else {
+            entry.passno
+        };
+        let where_original = entry.where_.unwrap_or_default();
+        if !is_path(where_original) {
+            log_warning!("Mount point {where_original} is not a valid path, ignoring.");
+            return Ok(false);
+        }
+
+        // Symlinks in fstab have always worked, but not in mount units. They may lead to the mount point of
+        // another entry, which does not have to exist yet.
+        let (where_, where_changed) =
+            canonicalize_mount_path(where_original, "where", prefix_sysroot);
+        if prefix_sysroot && fstab_is_bind(options, Some(entry.fstype)) {
+            (what, _) = canonicalize_mount_path(&what, "what", prefix_sysroot);
+        }
+
+        log_debug!(
+            "Found entry what={what} where={where_} type={} makefs={} growfs={} pcrfs={} validatefs={} noauto={} nofail={}",
+            entry.fstype,
+            yes_no(flags.contains(MountPointFlags::MAKEFS)),
+            yes_no(flags.contains(MountPointFlags::GROWFS)),
+            yes_no(flags.contains(MountPointFlags::PCRFS)),
+            yes_no(flags.contains(MountPointFlags::VALIDATEFS)),
+            yes_no(flags.contains(MountPointFlags::NOAUTO)),
+            yes_no(flags.contains(MountPointFlags::NOFAIL))
+        );
+
+        let is_sysroot = in_initrd() && path_equal(&where_, "/sysroot");
+        // See add_sysroot_usr_mount() for why this goes to /sysusr/usr/ first.
+        let is_sysroot_usr = in_initrd() && path_equal(&where_, "/sysroot/usr");
+        let target_unit = if is_sysroot {
+            SPECIAL_INITRD_ROOT_FS_TARGET
+        } else if is_sysroot_usr {
+            SPECIAL_INITRD_USR_FS_TARGET
+        } else if prefix_sysroot {
+            SPECIAL_INITRD_FS_TARGET
+        } else if mount_is_network(entry.fstype, options) {
+            SPECIAL_REMOTE_FS_TARGET
+        } else {
+            SPECIAL_LOCAL_FS_TARGET
+        };
+
+        let mandatory_options;
+        if is_sysroot || is_sysroot_usr {
+            mandatory_options =
+                mandatory_mount_drop_unapplicable_options(&mut flags, &where_, options)?;
+            options = mandatory_options.as_deref();
+        }
+        let mut unit = MountUnit {
+            source,
+            what: &what,
+            where_: &where_,
+            original_where: where_changed.then_some(where_original),
+            fstype: Some(entry.fstype),
+            opts: options,
+            passno,
+            flags,
+            target_unit,
+            extra_after: None,
+        };
+        if is_sysroot_usr {
+            unit.where_ = "/sysusr/usr";
+            unit.original_where = None;
+            unit.flags.remove(MountPointFlags::VALIDATEFS);
+        }
+        if !self.add_mount(&self.dest, &unit)? {
+            return Ok(false);
+        }
+        if is_sysroot_usr {
+            let validatefs = flags.contains(MountPointFlags::VALIDATEFS);
+            self.add_sysusr_sysroot_usr_bind_mount(source, validatefs)?;
+        }
+        Ok(true)
+    }
+
+    fn parse_fstab(&self, prefix_sysroot: bool) -> Result<bool> {
+        let fstab = if prefix_sysroot {
+            sysroot_fstab_path()
+        } else {
+            fstab_path()
+        };
+        log_debug!("Parsing {fstab}...");
+        let data = match std::fs::read(&fstab).map_err(|e| errno_of(&e)) {
+            Ok(data) => data,
+            Err(Errno::ENOENT) => return Ok(false),
+            Err(e) => {
+                // libmount only notices when it reads.
+                let e = if e == Errno::EISDIR { Errno::EINVAL } else { e };
+                return Err(log_error_errno!(e, "Failed to parse '{fstab}'"));
+            }
+        };
+
+        let mut ret = Ok(false);
+        for fs in &parse_fstab_data(&data) {
+            let r = self.parse_fstab_one(&Entry::new(&fstab, fs), prefix_sysroot, false, true);
+            if self.sysroot_check && r == Ok(true) {
+                return Ok(true);
+            }
+            ret = ret.and(r.map(|_| false));
+        }
+        ret
+    }
+
+    fn add_sysroot_mount(&self) -> Result {
+        let args = &self.args;
+        let root = validate_root_or_usr_mount_source(args.root_what.as_deref(), "root=");
+        let Some(root) = root else { return Ok(()) };
+        let Ok(bind) = parse_bind_source(root, "root=") else {
+            return Ok(());
+        };
+
+        let mut fstype = args.root_fstype.as_deref();
+        let mut extra_opts = None;
+        let mut default_rw = true;
+        let what = if let Some(bind) = bind {
+            fstype = None;
+            extra_opts = Some("bind");
+            bind.to_owned()
+        } else if root == "tmpfs" {
+            fstype = fstype.or(Some("tmpfs"));
+            // Else everybody could write to it.
+            if fstype == Some("tmpfs")
+                && !fstab_test_option(args.root_options.as_deref(), &["mode"])
+            {
+                extra_opts = Some("mode=0755");
+            }
+            // Just for show, in /proc/self/mountinfo.
+            "rootfs".to_owned()
+        } else {
+            default_rw = false;
+            fstab_node_to_udev_node(root)
+        };
+
+        let mut options = args.root_options.clone();
+        if args.root_rw.is_some() || !fstab_test_option(options.as_deref(), &["ro", "rw"]) {
+            let rw = args.root_rw.unwrap_or(default_rw);
+            extend_options(&mut options, if rw { "rw" } else { "ro" });
+        }
+        if let Some(extra) = extra_opts {
+            extend_options(&mut options, extra);
+        }
+        // A bind mount inherits the flags of the file system that the source is on. That is often /run/, with
+        // nosuid and nodev, which would break the root file system of an OS.
+        if bind.is_some() {
+            for (add, test) in [
+                ("suid", ["suid", "nosuid"]),
+                ("dev", ["dev", "nodev"]),
+                ("exec", ["exec", "noexec"]),
+            ] {
+                if !fstab_test_option(options.as_deref(), &test) {
+                    extend_options(&mut options, add);
+                }
+            }
+        }
+        log_debug!(
+            "Found entry what={what} where=/sysroot type={} opts={}",
+            strna(fstype),
+            options.as_deref().unwrap_or_default()
+        );
+
+        let flags = fstab_options_to_flags(options.as_deref(), false)
+            & (MountPointFlags::MAKEFS | MountPointFlags::VALIDATEFS);
+        self.add_mount(
+            &self.dest,
+            &MountUnit {
+                source: PROC_CMDLINE,
+                what: &what,
+                where_: "/sysroot",
+                original_where: None,
+                fstype,
+                opts: options.as_deref(),
+                passno: i32::from(is_device_path(&what)),
+                flags,
+                target_unit: SPECIAL_INITRD_ROOT_FS_TARGET,
+                extra_after: Some("imports.target"),
+            },
+        )
+        .map(drop)
+    }
+
+    /// Returns whether there is a unit for /usr/.
+    ///
+    /// The file system is mounted to /sysusr/usr/ first, and bound to /sysroot/usr/ from there. There are systems that
+    /// only have /usr/ in the beginning, and systemd-repart creates the root file system as the configuration in
+    /// /usr/ says. Such software comes after initrd-usr-fs.target, before initrd-fs.target, and looks for its
+    /// configuration in both places.
+    fn add_sysroot_usr_mount(&mut self) -> Result<bool> {
+        let args = &mut self.args;
+        if args.usr_what.is_none() && args.usr_fstype.is_none() && args.usr_options.is_none() {
+            return Ok(false);
+        }
+        // /usr/ may only have another mount option, such as another subvolume.
+        args.usr_what = args.usr_what.take().or(args.root_what.clone());
+        args.usr_fstype = args.usr_fstype.take().or(args.root_fstype.clone());
+        args.usr_options = args.usr_options.take().or(args.root_options.clone());
+
+        let args = &self.args;
+        let usr = validate_root_or_usr_mount_source(args.usr_what.as_deref(), "mount.usr=");
+        let Some(usr) = usr else { return Ok(false) };
+        let Ok(bind) = parse_bind_source(usr, "mount.usr=") else {
+            return Ok(false);
+        };
+        let what = bind.map_or_else(|| fstab_node_to_udev_node(usr), str::to_owned);
+        let fstype = args.usr_fstype.as_deref();
+
+        let mut options = args.usr_options.clone();
+        if !fstab_test_option(options.as_deref(), &["ro", "rw"]) {
+            let rw = args.root_rw == Some(true);
+            extend_options(&mut options, if rw { "rw" } else { "ro" });
+        }
+        if bind.is_some() {
+            extend_options(&mut options, "bind");
+        }
+        let options = options.as_deref();
+        log_debug!(
+            "Found entry what={what} where=/sysusr/usr type={} opts={}",
+            strna(fstype),
+            options.unwrap_or_default()
+        );
+
+        let flags = fstab_options_to_flags(options, false);
+        self.add_mount(
+            &self.dest,
+            &MountUnit {
+                source: PROC_CMDLINE,
+                what: &what,
+                where_: "/sysusr/usr",
+                original_where: None,
+                fstype,
+                opts: options,
+                passno: i32::from(is_device_path(&what)),
+                flags: flags & MountPointFlags::MAKEFS,
+                target_unit: SPECIAL_INITRD_USR_FS_TARGET,
+                extra_after: Some("imports.target"),
+            },
+        )?;
+        let validatefs = flags.contains(MountPointFlags::VALIDATEFS);
+        self.add_sysusr_sysroot_usr_bind_mount(PROC_CMDLINE, validatefs)?;
+        Ok(true)
+    }
+
+    fn add_sysroot_usr_mount_or_fallback(&mut self) -> Result {
+        if self.add_sysroot_usr_mount()? {
+            return Ok(());
+        }
+        // /usr/ is on the root file system then, and initrd-usr-fs.target still has to mean that it is there.
+        generator_add_symlink(
+            &self.dest,
+            SPECIAL_INITRD_USR_FS_TARGET,
+            "requires",
+            "sysroot.mount",
+        )
+    }
+
+    /// The service replaces the root file system by a tmpfs, or puts one on top, and leaves /usr/.
+    fn add_volatile_root(&self) -> Result {
+        if !matches!(
+            self.args.volatile_mode,
+            Some(VolatileMode::Yes | VolatileMode::Overlay)
+        ) {
+            return Ok(());
+        }
+        generator_add_symlink(
+            &self.dest,
+            SPECIAL_INITRD_ROOT_FS_TARGET,
+            "requires",
+            &format!("{SYSTEM_DATA_UNIT_DIR}/{SPECIAL_VOLATILE_ROOT_SERVICE}"),
+        )
+    }
+
+    /// In the late directory, so that everything else takes precedence.
+    fn add_volatile_var(&self) -> Result {
+        if self.args.volatile_mode != Some(VolatileMode::State) {
+            return Ok(());
+        }
+        self.add_mount(
+            &self.dest_late,
+            &MountUnit {
+                source: PROC_CMDLINE,
+                what: "tmpfs",
+                where_: "/var",
+                original_where: None,
+                fstype: Some("tmpfs"),
+                opts: Some(&format!("mode=0755{TMPFS_LIMITS_VAR}")),
+                passno: 0,
+                flags: MountPointFlags::empty(),
+                target_unit: SPECIAL_LOCAL_FS_TARGET,
+                extra_after: None,
+            },
+        )
+        .map(drop)
+    }
+
+    fn add_mounts_from_cmdline(&self) -> Result {
+        let mut ret = Ok(());
+        for m in &self.args.mounts {
+            if m.for_initrd && !in_initrd() {
                 continue;
             }
-            seen_mountpoints.insert(entry.where_.clone());
+            let entry = Entry {
+                source: PROC_CMDLINE,
+                what: &m.what,
+                where_: m.where_.as_deref(),
+                fstype: &m.fstype,
+                options: m.options.as_deref(),
+                passno: -1,
+            };
+            let r = self.parse_fstab_one(&entry, !m.for_initrd && in_initrd(), true, false);
+            ret = ret.and(r.map(drop));
         }
+        ret
+    }
 
-        if swap_disabled && entry.fstype == "swap" {
-            continue;
-        }
-        // The unit's SourcePath is the fstab the entry came from: the sysroot
-        // fstab for /sysroot-prefixed (host) entries, otherwise the main fstab.
-        let source = if *prefix_sysroot {
-            sysroot_fstab_path.as_deref().unwrap_or(&fstab_path)
+    fn add_mounts_from_creds(&self, prefix_sysroot: bool) -> Result {
+        let cred = if in_initrd() && !prefix_sysroot {
+            "fstab.extra.initrd"
         } else {
-            &fstab_path
+            "fstab.extra"
         };
-        let result = if entry.fstype == "swap" {
-            emit_swap_unit(&normal_dir, &entry, source)
+        let Some(b) = read_credential_with_decryption(cred)? else {
+            return Ok(());
+        };
+        let mut ret = Ok(());
+        for fs in &parse_fstab_data(&b) {
+            let entry = Entry::new("/run/credentials", fs);
+            let r = self.parse_fstab_one(&entry, prefix_sysroot, true, true);
+            ret = ret.and(r.map(drop));
+        }
+        ret
+    }
+
+    /// The check has the manager reload if there is something, which starts us again as a generator, this time with
+    /// /sysroot/etc/fstab in place.
+    fn run(&mut self) -> Result {
+        let args = &mut self.args;
+        let parsed = proc_cmdline_parse(
+            |key: &str, value: Option<&str>| {
+                args.parse_proc_cmdline_item(key, value);
+                Ok(())
+            },
+            ProcCmdlineFlags::empty(),
+        );
+        if let Err(e) = parsed {
+            log_warning_errno!(e, "Failed to parse kernel command line, ignoring");
+        }
+        args.determine_root();
+        args.determine_usr();
+
+        if self.sysroot_check {
+            if self.parse_fstab(true)? {
+                return do_daemon_reload();
+            }
+            log_debug!("Nothing interesting found, not doing daemon-reload.");
+            return Ok(());
+        }
+
+        // Whatever goes wrong with one file system is no reason to leave out the others.
+        let mut r = Ok(());
+        if in_initrd() {
+            r = r.and(self.add_sysroot_mount());
+            r = r.and(self.add_sysroot_usr_mount_or_fallback());
+            r = r.and(self.add_volatile_root());
         } else {
-            emit_mount_unit(&normal_dir, &entry, in_initrd, source)
-        };
-        if let Err(e) = result {
-            eprintln!(
-                "systemd-fstab-generator: failed to emit unit for {}: {e}",
-                entry.where_
-            );
-            had_error = true;
+            r = r.and(self.add_volatile_var());
         }
-    }
-
-    // In a normal boot (not initrd), enable systemd-remount-fs.service so the
-    // root and /usr filesystems are remounted with their fstab options after
-    // the initial mount. C does this unconditionally whenever it processes an
-    // fstab outside the initrd (generator_enable_remount_fs_service).
-    if !in_initrd && !skip_fstab {
-        let wants_dir = normal_dir.join("local-fs.target.wants");
-        let result = fs::create_dir_all(&wants_dir).and_then(|()| {
-            let link = wants_dir.join("systemd-remount-fs.service");
-            let _ = fs::remove_file(&link);
-            unix_fs::symlink("/lib/systemd/system/systemd-remount-fs.service", &link)
-        });
-        if let Err(e) = result {
-            eprintln!("systemd-fstab-generator: cannot enable systemd-remount-fs.service: {e}");
-            had_error = true;
-        }
-    }
-
-    // Initrd `mount.usr=` / `mount.usrfstype=` / `mount.usrflags=`:
-    // generate a companion pair — `sysusr-usr.mount` mounts the device
-    // at `/sysusr/usr`, and `sysroot-usr.mount` bind-mounts that into
-    // `/sysroot/usr` so the switched-root system sees /usr.
-    if in_initrd && let Some(usr_dev) = parse_cmdline_kv(&cmdline, "mount.usr=") {
-        let usrfstype = parse_cmdline_kv(&cmdline, "mount.usrfstype=");
-        let usrflags = parse_cmdline_kv(&cmdline, "mount.usrflags=");
-        let resolved = resolve_disk_spec(&usr_dev);
-        if let Err(e) = emit_initrd_usr_mounts(
-            &normal_dir,
-            &resolved,
-            usrfstype.as_deref(),
-            usrflags.as_deref(),
-        ) {
-            eprintln!("systemd-fstab-generator: sysusr-usr.mount: {e}");
-            had_error = true;
-        }
-    }
-
-    // Initrd default: when running in initrd with no sysroot fstab to
-    // process, synthesize a `sysroot.mount` from `root=` on the kernel
-    // cmdline (or SYSTEMD_PROC_CMDLINE for tests).  The mount is wired
-    // into `initrd-root-fs.target.requires` so the initrd-switch-root
-    // sequence can find the real rootfs.
-    if in_initrd
-        && !seen_mountpoints.contains("/sysroot")
-        && let Some(root_dev) = parse_root_from_cmdline()
-    {
-        let entry = FstabEntry {
-            what: root_dev,
-            where_: "/sysroot".to_owned(),
-            fstype: "auto".to_owned(),
-            options: "defaults".to_owned(),
-            _dump: 0,
-            passno: 1,
-        };
-        // Force the file name to be `sysroot.mount` (not
-        // `-sysroot.mount`) — upstream emits the root mount with the
-        // conventional sysroot name.
-        if let Err(e) = emit_initrd_sysroot_mount(&normal_dir, &entry) {
-            eprintln!("systemd-fstab-generator: sysroot.mount: {e}");
-            had_error = true;
-        }
-        // systemd-fsck-root.service for the sysroot mount.
-        // Write the unit content directly (not a symlink) because the
-        // shipped unit might live at a prefix-specific path (NixOS:
-        // /nix/store/...) and `test -e` on a broken symlink fails.
-        // The `local-fs.target.wants/` entry uses `link_endswith` which
-        // is satisfied by either target.
-        if entry.passno >= 1 {
-            let direct = normal_dir.join("systemd-fsck-root.service");
-            let _ = fs::remove_file(&direct);
-            let fsck_unit = "# Automatically generated by systemd-fstab-generator\n\n\
-                [Unit]\n\
-                Description=File System Check on Root Device\n\
-                Documentation=man:systemd-fsck-root.service(8)\n\
-                DefaultDependencies=no\n\
-                BindsTo=dev-root.device\n\
-                After=initrd-root-device.target local-fs-pre.target\n\
-                Before=systemd-fsck@dev-root.service sysroot.mount local-fs.target shutdown.target\n\
-                Conflicts=shutdown.target\n\
-                ConditionPathIsReadWrite=!/\n\
-                \n\
-                [Service]\n\
-                Type=oneshot\n\
-                RemainAfterExit=yes\n\
-                ExecStart=/lib/systemd/systemd-fsck --root /dev/root\n\
-                TimeoutSec=0\n";
-            let _ = fs::write(&direct, fsck_unit);
-
-            let wants_dir = normal_dir.join("local-fs.target.wants");
-            let _ = fs::create_dir_all(&wants_dir);
-            let link_path = wants_dir.join("systemd-fsck-root.service");
-            let _ = fs::remove_file(&link_path);
-            let _ = unix_fs::symlink("/lib/systemd/system/systemd-fsck-root.service", &link_path);
-        }
-    }
-
-    if had_error {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
-/// Returns true if the given kernel cmdline contains `<key>=0` (or
-/// `<key>=false`/`no`) — used for `fstab=0`, `rd.fstab=0`,
-/// `systemd.swap=0` toggles.
-fn cmdline_flag_off(cmdline: &str, key: &str) -> bool {
-    for token in cmdline.split_whitespace() {
-        if let Some(v) = token.strip_prefix(&format!("{key}="))
-            && matches!(v, "0" | "false" | "no" | "off")
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn parse_cmdline_kv(cmdline: &str, key_with_eq: &str) -> Option<String> {
-    for token in cmdline.split_whitespace() {
-        if let Some(v) = token.strip_prefix(key_with_eq) {
-            let v = v.trim_matches('"');
-            if !v.is_empty() {
-                return Some(v.to_owned());
+        if !self.args.fstab_disabled {
+            r = r.and(self.parse_fstab(false).map(drop));
+            if in_initrd() {
+                r = r.and(self.parse_fstab(true).map(drop));
+            } else {
+                r = r.and(generator_enable_remount_fs_service(&self.dest));
             }
         }
+        r = r.and(self.add_mounts_from_cmdline());
+        r = r.and(self.add_mounts_from_creds(false));
+        if in_initrd() {
+            r = r.and(self.add_mounts_from_creds(true));
+        }
+        r
     }
-    None
 }
 
-/// Resolve UUID=/LABEL=/PARTUUID=/PARTLABEL= spec to the corresponding
-/// `/dev/disk/by-*/` path.  If already a device path, returns as-is.
-fn resolve_disk_spec(spec: &str) -> String {
-    if let Some(v) = spec.strip_prefix("LABEL=") {
-        format!("/dev/disk/by-label/{v}")
-    } else if let Some(v) = spec.strip_prefix("UUID=") {
-        format!("/dev/disk/by-uuid/{v}")
-    } else if let Some(v) = spec.strip_prefix("PARTUUID=") {
-        format!("/dev/disk/by-partuuid/{v}")
-    } else if let Some(v) = spec.strip_prefix("PARTLABEL=") {
-        format!("/dev/disk/by-partlabel/{v}")
+fn flush(f: &mut UnitFile, name: &str) -> Result {
+    f.flush()
+        .map_err(|e| log_error_errno!(errno_of(&e), "Failed to write unit file {name}"))
+}
+
+/// The services that format, grow, measure and check the file system.
+fn hook_up_services(
+    dest: &str,
+    m: &MountUnit,
+    flags: MountPointFlags,
+    target_unit: Option<&str>,
+) -> Result {
+    if flags.contains(MountPointFlags::MAKEFS) {
+        generator_hook_up_mkfs(dest, m.what, m.where_, m.fstype)?;
+    }
+    if flags.contains(MountPointFlags::GROWFS) {
+        generator_hook_up_growfs(dest, m.where_, target_unit)?;
+    }
+    if flags.contains(MountPointFlags::PCRFS) {
+        match efi_measured_os(LOG_WARNING) {
+            Ok(false) => log_debug!(
+                "OS measurements not explicitly requested and kernel stub did not measure kernel image into PCR, skipping userspace measurement, too."
+            ),
+            Ok(true) => generator_hook_up_pcrfs(dest, m.where_, target_unit)?,
+            // It was logged.
+            Err(_) => {}
+        }
+    }
+    if flags.contains(MountPointFlags::VALIDATEFS) {
+        generator_hook_up_validatefs(dest, m.where_, target_unit)?;
+    }
+    if flags.contains(MountPointFlags::QUOTA) {
+        match generator_hook_up_quotacheck(dest, m.what, m.where_, target_unit, m.fstype) {
+            Ok(true) => generator_hook_up_quotaon(dest, m.where_, target_unit)?,
+            Ok(false) | Err(Errno::EOPNOTSUPP) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Returns the name of the unit.
+fn add_automount(
+    dest: &str,
+    m: &MountUnit,
+    where_escaped: &str,
+    opts: Option<&str>,
+) -> Result<String> {
+    let name = unit_name_from_path(m.where_, ".automount")
+        .map_err(|e| log_error_errno!(e, "Failed to generate unit name"))?;
+    let mut f = generator_open_unit_file(dest, Some(m.source), &name)?;
+    unit_write!(
+        &mut f,
+        "[Unit]\n\
+         SourcePath={}\n\
+         Documentation=man:fstab(5) man:systemd-fstab-generator(8)\n\
+         \n\
+         [Automount]\n\
+         Where={where_escaped}\n",
+        m.source
+    );
+    generator_write_unit_timeout(
+        &mut f,
+        m.where_,
+        opts,
+        &["x-systemd.idle-timeout"],
+        "TimeoutIdleSec",
+    )?;
+    flush(&mut f, &name)?;
+    Ok(name)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "main_function() hands over the arguments"
+)]
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    let argv0 = argv.first().map(|a| a.to_string_lossy());
+    let sysroot_check = invoked_as(&argv0.unwrap_or_default(), "systemd-sysroot-fstab-check");
+    let dirs = if sysroot_check {
+        log_setup();
+        if argv.len() > 1 {
+            return Err(log_error_synthetic!(
+                Errno::EINVAL,
+                "This program takes no arguments."
+            ));
+        }
+        if !in_initrd() {
+            return Err(log_error_synthetic!(
+                Errno::EINVAL,
+                "This program is only useful in the initrd."
+            ));
+        }
+        GeneratorDirectories {
+            dest: String::new(),
+            early: String::new(),
+            late: String::new(),
+        }
     } else {
-        spec.to_owned()
-    }
-}
-
-/// If `node` is a `/dev/` device path, return its unit-name-escaped form for a
-/// `blockdev@<esc>.target` ordering dependency; otherwise None (tmpfs/network
-/// mounts get none). Mirrors C's generator_write_blockdev_dependency.
-fn blockdev_escape(node: &str) -> Option<String> {
-    node.starts_with("/dev/")
-        .then(|| unit_name_path_escape(node))
-}
-
-fn emit_initrd_usr_mounts(
-    out_dir: &Path,
-    device: &str,
-    fstype: Option<&str>,
-    flags: Option<&str>,
-) -> io::Result<()> {
-    // Options: add `ro` on top of whatever `mount.usrflags=` specified.
-    let opts = match flags {
-        Some(f) if !f.is_empty() => format!("{f},ro"),
-        _ => "ro".to_owned(),
+        log_setup_generator();
+        GeneratorDirectories::from_args(&argv)?
     };
-
-    // sysusr-usr.mount — the real device mount at /sysusr/usr.
-    let sysusr_path = out_dir.join("sysusr-usr.mount");
-    let mut sysusr = String::new();
-    sysusr.push_str("# Automatically generated by systemd-fstab-generator\n\n");
-    sysusr.push_str("[Unit]\n");
-    sysusr.push_str("Documentation=man:systemd-fstab-generator(8)\n");
-    sysusr.push_str("DefaultDependencies=no\n");
-    sysusr.push_str("Before=initrd-usr-fs.target\n");
-    sysusr.push_str("\n[Mount]\n");
-    sysusr.push_str(&format!("What={device}\n"));
-    sysusr.push_str("Where=/sysusr/usr\n");
-    if let Some(t) = fstype
-        && !t.is_empty()
-    {
-        sysusr.push_str(&format!("Type={t}\n"));
-    }
-    sysusr.push_str(&format!("Options={opts}\n"));
-    fs::write(&sysusr_path, sysusr)?;
-
-    // initrd-usr-fs.target.requires/sysusr-usr.mount
-    let req_dir = out_dir.join("initrd-usr-fs.target.requires");
-    fs::create_dir_all(&req_dir)?;
-    let link = req_dir.join("sysusr-usr.mount");
-    let _ = fs::remove_file(&link);
-    unix_fs::symlink("../sysusr-usr.mount", &link)?;
-
-    // sysroot-usr.mount — bind-mount /sysusr/usr into the real root's /usr.
-    let sysroot_path = out_dir.join("sysroot-usr.mount");
-    let mut sysroot = String::new();
-    sysroot.push_str("# Automatically generated by systemd-fstab-generator\n\n");
-    sysroot.push_str("[Unit]\n");
-    sysroot.push_str("Documentation=man:systemd-fstab-generator(8)\n");
-    sysroot.push_str("DefaultDependencies=no\n");
-    sysroot.push_str("After=sysusr-usr.mount\n");
-    sysroot.push_str("Requires=sysusr-usr.mount\n");
-    sysroot.push_str("Before=initrd-fs.target\n");
-    sysroot.push_str("\n[Mount]\n");
-    sysroot.push_str("What=/sysusr/usr\n");
-    sysroot.push_str("Where=/sysroot/usr\n");
-    sysroot.push_str("Options=bind\n");
-    fs::write(&sysroot_path, sysroot)?;
-
-    let req_dir = out_dir.join("initrd-fs.target.requires");
-    fs::create_dir_all(&req_dir)?;
-    let link = req_dir.join("sysroot-usr.mount");
-    let _ = fs::remove_file(&link);
-    unix_fs::symlink("../sysroot-usr.mount", &link)?;
-
-    Ok(())
-}
-
-fn parse_root_from_cmdline() -> Option<String> {
-    // Tests override via SYSTEMD_PROC_CMDLINE; production reads /proc/cmdline.
-    let cmdline = env::var("SYSTEMD_PROC_CMDLINE")
-        .ok()
-        .or_else(|| fs::read_to_string("/proc/cmdline").ok())?;
-    for token in cmdline.split_whitespace() {
-        if let Some(v) = token.strip_prefix("root=") {
-            let v = v.trim_matches('"');
-            if v.is_empty() {
-                return None;
-            }
-            // `root=fstab` / `root=gpt-auto` are not devices: they tell the
-            // initrd to take the root mount from /etc/fstab or gpt-auto-generator
-            // instead. Don't synthesize a bogus sysroot.mount for them.
-            if v == "fstab" || v == "gpt-auto" {
-                return None;
-            }
-            // Accept raw paths, LABEL=, UUID=, PARTUUID=, PARTLABEL=.
-            if let Some(s) = v.strip_prefix("LABEL=") {
-                return Some(format!("/dev/disk/by-label/{s}"));
-            } else if let Some(s) = v.strip_prefix("UUID=") {
-                return Some(format!("/dev/disk/by-uuid/{s}"));
-            } else if let Some(s) = v.strip_prefix("PARTUUID=") {
-                return Some(format!("/dev/disk/by-partuuid/{s}"));
-            } else if let Some(s) = v.strip_prefix("PARTLABEL=") {
-                return Some(format!("/dev/disk/by-partlabel/{s}"));
-            }
-            return Some(v.to_owned());
-        }
-    }
-    None
-}
-
-fn emit_initrd_sysroot_mount(out_dir: &Path, entry: &FstabEntry) -> io::Result<()> {
-    let unit_path = out_dir.join("sysroot.mount");
-    let mut unit = String::new();
-    unit.push_str("# Automatically generated by systemd-fstab-generator\n\n");
-    unit.push_str("[Unit]\n");
-    unit.push_str("Documentation=man:systemd-fstab-generator(8)\n");
-    unit.push_str("DefaultDependencies=no\n");
-    unit.push_str("Before=initrd-root-fs.target\n");
-    unit.push_str("\n[Mount]\n");
-    unit.push_str(&format!("What={}\n", entry.what));
-    unit.push_str("Where=/sysroot\n");
-    if entry.fstype != "auto" && !entry.fstype.is_empty() {
-        unit.push_str(&format!("Type={}\n", entry.fstype));
-    }
-    unit.push_str(&format!("Options={}\n", entry.options));
-    fs::write(&unit_path, unit)?;
-
-    // initrd-root-fs.target.requires/sysroot.mount
-    let reqs = out_dir.join("initrd-root-fs.target.requires");
-    fs::create_dir_all(&reqs)?;
-    let link = reqs.join("sysroot.mount");
-    let _ = fs::remove_file(&link);
-    unix_fs::symlink("../sysroot.mount", &link)?;
-    Ok(())
-}
-
-fn sysroot_fstab_check(args: &[String]) -> ExitCode {
-    // Require SYSTEMD_IN_INITRD=1 — this alias is only valid in initrd.
-    let in_initrd = env::var("SYSTEMD_IN_INITRD")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("yes"))
-        .unwrap_or(false);
-    if !in_initrd {
-        eprintln!("systemd-sysroot-fstab-check: only valid when SYSTEMD_IN_INITRD=1");
-        return ExitCode::from(1);
-    }
-    // Unexpected arguments → reject.
-    if !args.is_empty() {
-        eprintln!("systemd-sysroot-fstab-check takes no arguments");
-        return ExitCode::from(1);
-    }
-    let fstab_path =
-        env::var("SYSTEMD_SYSROOT_FSTAB").unwrap_or_else(|_| "/sysroot/etc/fstab".to_string());
-    match load_fstab(&fstab_path) {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("systemd-sysroot-fstab-check: {fstab_path}: {e}");
-            ExitCode::from(1)
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct FstabEntry {
-    what: String,
-    where_: String,
-    fstype: String,
-    options: String,
-    _dump: u32,
-    passno: u32,
-}
-
-fn load_fstab(path: &str) -> io::Result<Vec<FstabEntry>> {
-    let content = fs::read_to_string(path)?;
-    Ok(parse_fstab(&content))
-}
-
-fn parse_fstab(content: &str) -> Vec<FstabEntry> {
-    let mut out = Vec::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let fields: Vec<&str> = trimmed.split_whitespace().collect();
-        if fields.len() < 3 {
-            continue;
-        }
-        // fstab mount targets must be absolute paths or "none" / "swap"
-        // for swap entries.  Reject anything that doesn't look like a
-        // path — matches upstream's rejection of `not-a-path`.
-        let where_ = fields[1];
-        if !where_.starts_with('/') && where_ != "none" && where_ != "swap" {
-            continue;
-        }
-        let options = fields.get(3).copied().unwrap_or("defaults").to_owned();
-        let dump = fields.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
-        let passno = fields.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
-        out.push(FstabEntry {
-            what: fields[0].to_owned(),
-            where_: where_.to_owned(),
-            fstype: fields[2].to_owned(),
-            options,
-            _dump: dump,
-            passno,
-        });
-    }
-    out
-}
-
-/// Should we skip this fstab entry? Matches the upstream invalid/ignored list.
-fn should_skip(entry: &FstabEntry) -> bool {
-    // API filesystems — handled by the service manager, never by fstab.
-    for prefix in API_MOUNTS {
-        if entry.where_ == *prefix || entry.where_.starts_with(&format!("{prefix}/")) {
-            // /proc/cmdline, /sys/fs/…, /run/host/…: ignored.
-            // But we leave /tmp alone if it's a real tmpfs mount with
-            // explicit fstype.
-            if *prefix == "/tmp" && entry.fstype == "tmpfs" {
-                return false;
-            }
-            return true;
-        }
-    }
-    // autofs never goes through fstab generator.
-    if entry.fstype == "autofs" {
-        return true;
-    }
-    false
-}
-
-/// Check whether the fstype is a known network filesystem.
-fn is_network_fs(fstype: &str) -> bool {
-    matches!(
-        fstype,
-        "nfs"
-            | "nfs4"
-            | "cifs"
-            | "smbfs"
-            | "smb3"
-            | "ncpfs"
-            | "glusterfs"
-            | "ceph"
-            | "sshfs"
-            | "afs"
-            | "gfs"
-            | "gfs2"
-            | "ocfs2"
-            | "orangefs"
-            | "pvfs2"
-            | "davfs"
-            | "lustre"
-    )
-}
-
-fn parse_csv(opts: &str) -> Vec<&str> {
-    opts.split(',').filter(|s| !s.is_empty()).collect()
-}
-
-/// Split fstab's csv-options into (systemd-only x-options, plain mount options).
-/// The systemd-only ones are the x-systemd.* / x-initrd.* family plus
-/// noauto/nofail/_netdev — those are never passed to mount(2).
-fn split_options(opts: &str) -> (Vec<&str>, Vec<&str>) {
-    let mut systemd_opts = Vec::new();
-    let mut mount_opts = Vec::new();
-    for o in parse_csv(opts) {
-        let trimmed = o.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.starts_with("x-systemd.")
-            || trimmed.starts_with("x-initrd.")
-            || matches!(
-                trimmed,
-                "noauto" | "auto" | "nofail" | "_netdev" | "user" | "nouser" | "users" | "group"
-            )
-            || trimmed.starts_with("comment=")
-        {
-            systemd_opts.push(trimmed);
-        } else {
-            mount_opts.push(trimmed);
-        }
-    }
-    (systemd_opts, mount_opts)
-}
-
-fn get_opt_arg<'a>(opts: &'a [&str], prefix: &str) -> Option<&'a str> {
-    for o in opts {
-        if let Some(v) = o.strip_prefix(prefix) {
-            return Some(v);
-        }
-    }
-    None
-}
-
-fn has_opt(opts: &[&str], name: &str) -> bool {
-    opts.contains(&name)
-}
-
-/// Whether a `systemd-fsck@` dependency should be added for this mount,
-/// mirroring C's `generator_write_fsck_deps` structural checks. The
-/// fsck-existence check (`fsck.<fstype>` present) is environmental and omitted:
-/// it holds at real boot where rust and C agree.
-fn fsck_applies(entry: &FstabEntry, node: &str) -> bool {
-    // Only a real device node can be checked. This also covers the non-block
-    // pseudo and network file systems (tmpfs, nfs, cifs, 9p, ...), whose `what`
-    // is not a /dev path.
-    if !node.starts_with("/dev/") {
-        return false;
-    }
-    // Bind mounts have no backing device to check.
-    if parse_csv(&entry.options)
-        .iter()
-        .any(|o| *o == "bind" || *o == "rbind")
-    {
-        return false;
-    }
-    // Network file systems are never block-checked (guards a /dev-shaped nfs=).
-    if is_network_fs(&entry.fstype) {
-        return false;
-    }
-    // Read-only file systems are never checked.
-    !matches!(
-        entry.fstype.as_str(),
-        "DM_verity_hash" | "cramfs" | "erofs" | "iso9660" | "squashfs"
-    )
-}
-
-fn emit_mount_unit(
-    out_dir: &Path,
-    entry: &FstabEntry,
-    in_initrd: bool,
-    source: &str,
-) -> io::Result<()> {
-    let is_rootfs = entry.where_ == "/";
-    // When running in initrd and the entry has x-initrd.mount, prefix the
-    // target with /sysroot so the mount eventually lands in the sysroot.
-    // That behavior is NOT exercised yet (no initrd mode tests wired);
-    // leaving an inline branch so the hook is obvious.
-    let effective_where = entry.where_.clone();
-
-    // Canonicalize UUID=/LABEL=/PARTUUID=/PARTLABEL= to the /dev/disk/by-*/
-    // node (C's fstab_node_to_udev_node). The same node feeds What=, the
-    // blockdev@ ordering, and the fsck instance so they all agree.
-    let node = resolve_disk_spec(&entry.what);
-
-    let unit_name = format!("{}.mount", unit_name_path_escape(&effective_where));
-    let unit_path = out_dir.join(&unit_name);
-
-    let (systemd_opts, mount_opts) = split_options(&entry.options);
-
-    let mut unit = String::new();
-    unit.push_str("# Automatically generated by systemd-fstab-generator\n\n");
-    unit.push_str("[Unit]\n");
-    unit.push_str(&format!(
-        "Documentation=man:fstab(5) man:systemd-fstab-generator(8)\nSourcePath={source}\n"
-    ));
-    // x-systemd.requires/before/after → explicit deps
-    for opt in &systemd_opts {
-        if let Some(v) = opt.strip_prefix("x-systemd.requires=") {
-            unit.push_str(&format!("Requires={v}\nAfter={v}\n"));
-        } else if let Some(v) = opt.strip_prefix("x-systemd.before=") {
-            unit.push_str(&format!("Before={v}\n"));
-        } else if let Some(v) = opt.strip_prefix("x-systemd.after=") {
-            unit.push_str(&format!("After={v}\n"));
-        } else if let Some(v) = opt.strip_prefix("x-systemd.requires-mounts-for=") {
-            unit.push_str(&format!("RequiresMountsFor={v}\n"));
-        }
-    }
-    // Dependencies for mount target.
-    // When running in initrd and this entry came from the host fstab
-    // (path starts with `/sysroot`), the upstream generator pins the
-    // mount into `initrd-fs.target` rather than `local-fs.target` —
-    // the initrd target is what `initrd-switch-root` waits on.
-    let is_sysroot_prefixed =
-        effective_where == "/sysroot" || effective_where.starts_with("/sysroot/");
-    let target_fs = if in_initrd && effective_where == "/sysroot" {
-        // The real root mount itself gates the whole initrd → switch-root
-        // sequence: initrd-parse-etc.service Requires initrd-root-fs.target,
-        // which must pull in sysroot.mount. Children (/sysroot/usr, /sysroot/
-        // platform/nix/store, …) hang off initrd-fs.target instead.
-        "initrd-root-fs.target"
-    } else if in_initrd && is_sysroot_prefixed {
-        "initrd-fs.target"
-    } else if is_network_fs(&entry.fstype) || has_opt(&systemd_opts, "_netdev") {
-        "remote-fs.target"
-    } else {
-        "local-fs.target"
+    let mut generator = Generator {
+        args: Args::default(),
+        dest: dirs.dest,
+        dest_late: dirs.late,
+        sysroot_check,
+        sysfs_check: OnceCell::new(),
     };
-    if !is_rootfs {
-        unit.push_str(&format!("Before={target_fs}\n"));
-        // Implicit parent-mount ordering. systemd orders every mount after the
-        // mount that provides its parent directory. In the initrd the real root
-        // is `sysroot.mount`, so `/sysroot/nix/.ro-store`, `/sysroot/nix/store`,
-        // … must wait for it — otherwise they run against the initrd's tmpfs
-        // /sysroot (the mount point ends up on the wrong fs / the mount fails
-        // ENOENT), and the NixOS store (which holds the stage-2 init) never
-        // comes up so switch-root can't exec it.
-        if in_initrd && is_sysroot_prefixed && effective_where != "/sysroot" {
-            unit.push_str("After=sysroot.mount\n");
-            unit.push_str("RequiresMountsFor=/sysroot\n");
-        }
-    }
-    // Order after the device's blockdev@ target so the mount waits for the
-    // kernel to settle the device (C's generator_write_blockdev_dependency).
-    // Device-backed mounts only; applies to the root mount too.
-    if let Some(esc) = blockdev_escape(&node) {
-        unit.push_str(&format!("After=blockdev@{esc}.target\n"));
-    }
-    if !has_opt(&systemd_opts, "noauto") {
-        // The mount is auto-started; recorded via .wants/.requires
-        // symlink below, not DefaultDependencies here.
-    }
-
-    unit.push_str("\n[Mount]\n");
-    unit.push_str(&format!("What={node}\n"));
-    unit.push_str(&format!("Where={}\n", entry.where_));
-    if entry.fstype != "auto" && !entry.fstype.is_empty() {
-        unit.push_str(&format!("Type={}\n", entry.fstype));
-    }
-    // Build mount Options= — filter out fstab-only options that
-    // shouldn't be passed through.
-    // Special x-systemd options that DO go into Options=:
-    //   x-systemd.rw-only -> ReadWriteOnly=yes (separate key)
-    //   x-systemd.device-timeout -> handled via drop-in (future)
-    let mut opt_parts: Vec<String> = mount_opts.iter().map(|s| s.to_string()).collect();
-    // Pass through kernel/userland-recognised options that we put in
-    // systemd_opts for our own control-flow but still need to surface
-    // to the mount(2) via Options= (matches upstream behavior).
-    // x-systemd.*/x-initrd.*/comment= are markers for this generator;
-    // they stay in Options= so downstream tools (udisks2, check scripts)
-    // can still see them — mount(2) ignores unknown `x-` prefixes.
-    for opt in &systemd_opts {
-        // x-systemd.device-timeout is fully consumed into the <device>.device.d
-        // drop-in (JobRunningTimeoutSec), so C strips it from Options=. Every
-        // other x-systemd.*/x-initrd.*/comment= marker stays in Options= so
-        // downstream tools (udisks2, check scripts) can still see it; mount(2)
-        // ignores unknown `x-` prefixes.
-        if opt.starts_with("x-systemd.device-timeout=") {
-            continue;
-        }
-        if matches!(
-            *opt,
-            "nofail" | "noauto" | "auto" | "_netdev" | "user" | "users" | "nouser" | "group"
-        ) || opt.starts_with("x-systemd.")
-            || opt.starts_with("x-initrd.")
-            || opt.starts_with("comment=")
-        {
-            opt_parts.push((*opt).to_owned());
-        }
-    }
-
-    // NFS bg → fg rewrite: systemd performs its own job control via
-    // x-systemd.mount-timeout=infinity, so the kernel mount must block
-    // (fg).  Upstream keeps `bg` in the options AND adds `fg` so the
-    // mount behaviour is foreground while the `bg` marker remains
-    // visible to tooling.  TEST-81-GENERATORS.fstab-generator asserts
-    // both `bg` and `fg` appear in Options=.
-    let is_nfs = matches!(entry.fstype.as_str(), "nfs" | "nfs4");
-    if is_nfs && opt_parts.iter().any(|p| p == "bg") {
-        if !opt_parts.iter().any(|p| p == "fg") {
-            opt_parts.push("fg".to_owned());
-        }
-        if !opt_parts
-            .iter()
-            .any(|p| p.starts_with("x-systemd.mount-timeout="))
-        {
-            opt_parts.push("x-systemd.mount-timeout=infinity".to_owned());
-        }
-    }
-    // Upstream systemd-fstab-generator always emits Options= in
-    // [Mount] units (even when empty) so downstream tests
-    // (`grep -qE '^Options=' -.mount`) succeed.
-    let opt_value = if opt_parts.iter().any(|p| p != "defaults") {
-        opt_parts.join(",")
-    } else {
-        String::new()
-    };
-    unit.push_str(&format!("Options={}\n", opt_value));
-    if has_opt(&systemd_opts, "x-systemd.rw-only") {
-        unit.push_str("ReadWriteOnly=yes\n");
-    }
-
-    // fsck: when passno >= 1, add a systemd-fsck@ dependency -- but only for a
-    // real, checkable file system. C's generator_write_fsck_deps structurally
-    // skips non-block-backed (tmpfs/nfs/cifs/...), read-only (squashfs/iso9660/
-    // ...), bind, and non-device mounts; adding systemd-fsck@ for those emits a
-    // dependency that cannot be satisfied and would fail the mount. The instance
-    // is the canonical device node (same as What=), matching C.
-    let want_fsck = entry.passno >= 1 && fsck_applies(entry, &node);
-    if want_fsck && !is_rootfs && entry.where_ != "/usr" {
-        let fsck_unit = format!("systemd-fsck@{}.service", unit_name_path_escape(&node));
-        unit.push_str(&format!(
-            "\n[Unit]\nRequires={fsck_unit}\nAfter={fsck_unit}\n"
-        ));
-    } else if want_fsck && entry.where_ == "/usr" {
-        let fsck_unit = format!("systemd-fsck@{}.service", unit_name_path_escape(&node));
-        unit.push_str(&format!("\n[Unit]\nWants={fsck_unit}\nAfter={fsck_unit}\n"));
-    }
-
-    fs::write(&unit_path, unit)?;
-
-    // Rootfs fsck: upstream wires `local-fs.target.wants/systemd-fsck-root.service`
-    // pointing to the shipped unit at `/lib/systemd/system/systemd-fsck-root.service`.
-    // TEST-81-GENERATORS.fstab-generator asserts this symlink exists whenever
-    // the rootfs entry has `passno >= 1`.
-    if is_rootfs && entry.passno >= 1 {
-        let wants_dir = out_dir.join("local-fs.target.wants");
-        fs::create_dir_all(&wants_dir)?;
-        let link_path = wants_dir.join("systemd-fsck-root.service");
-        let _ = fs::remove_file(&link_path);
-        unix_fs::symlink("/lib/systemd/system/systemd-fsck-root.service", &link_path)?;
-    }
-
-    // Wire up the .target.{wants,requires} symlink so the mount is
-    // auto-started.  Skip if noauto.
-    // Upstream semantics (see TEST-81-GENERATORS.fstab-generator.sh:
-    // remote-fs.target for network / _netdev, local-fs.target otherwise;
-    // `.wants` when nofail OR (nfs && bg), else `.requires`).
-    // The root mount is wired in too (C's add_mount links every auto mount,
-    // including -.mount, into local-fs.target.requires).
-    if !has_opt(&systemd_opts, "noauto") && !has_opt(&systemd_opts, "x-systemd.automount") {
-        let is_nfs_bg = matches!(entry.fstype.as_str(), "nfs" | "nfs4")
-            && parse_csv(&entry.options).contains(&"bg");
-        let link_dir = if has_opt(&systemd_opts, "nofail") || is_nfs_bg {
-            out_dir.join(format!("{target_fs}.wants"))
-        } else {
-            out_dir.join(format!("{target_fs}.requires"))
-        };
-        fs::create_dir_all(&link_dir)?;
-        let link_path = link_dir.join(&unit_name);
-        // Use relative ../<unit> like upstream.
-        let _ = fs::remove_file(&link_path);
-        unix_fs::symlink(format!("../{unit_name}"), &link_path)?;
-    }
-
-    // x-systemd.wanted-by= / x-systemd.required-by= (skip for rootfs).
-    if !is_rootfs {
-        for opt in &systemd_opts {
-            if let Some(v) = opt.strip_prefix("x-systemd.wanted-by=") {
-                let link_dir = out_dir.join(format!("{v}.wants"));
-                fs::create_dir_all(&link_dir)?;
-                let link_path = link_dir.join(&unit_name);
-                let _ = fs::remove_file(&link_path);
-                unix_fs::symlink(format!("../{unit_name}"), &link_path)?;
-            } else if let Some(v) = opt.strip_prefix("x-systemd.required-by=") {
-                let link_dir = out_dir.join(format!("{v}.requires"));
-                fs::create_dir_all(&link_dir)?;
-                let link_path = link_dir.join(&unit_name);
-                let _ = fs::remove_file(&link_path);
-                unix_fs::symlink(format!("../{unit_name}"), &link_path)?;
-            }
-        }
-    }
-
-    // x-systemd.makefs: emit a companion `systemd-makefs@<device>.service`
-    // that runs `mkfs.<fstype>` on the device before mount.  The mount
-    // unit takes a `Requires=`/`After=` edge on it via a drop-in.
-    if has_opt(&systemd_opts, "x-systemd.makefs") {
-        let esc_dev = unit_name_path_escape(&entry.what);
-        let makefs_unit = format!("systemd-makefs@{esc_dev}.service");
-        let makefs_path = out_dir.join(&makefs_unit);
-        let mut makefs = String::new();
-        makefs.push_str("# Automatically generated by systemd-fstab-generator\n\n");
-        makefs.push_str("[Unit]\n");
-        makefs.push_str("Description=Make File System on %f\n");
-        makefs.push_str("Documentation=man:systemd-makefs@.service(8)\n");
-        makefs.push_str("DefaultDependencies=no\n");
-        makefs.push_str("BindsTo=%i.device\n");
-        makefs.push_str("Conflicts=shutdown.target\n");
-        makefs.push_str("After=%i.device\n");
-        makefs.push_str("Before=shutdown.target\n");
-        makefs.push_str("\n[Service]\nType=oneshot\nRemainAfterExit=yes\n");
-        makefs.push_str(&format!(
-            "ExecStart=/lib/systemd/systemd-makefs {} {}\n",
-            entry.fstype, entry.what
-        ));
-        makefs.push_str("TimeoutSec=0\n");
-        fs::write(&makefs_path, makefs)?;
-
-        let link_dir = out_dir.join(format!("{}.requires", &unit_name));
-        fs::create_dir_all(&link_dir)?;
-        let link_path = link_dir.join(&makefs_unit);
-        let _ = fs::remove_file(&link_path);
-        unix_fs::symlink(format!("../{makefs_unit}"), &link_path)?;
-    }
-
-    // x-systemd.device-timeout=<timespan>: emit a drop-in
-    // `<device>.device.d/50-device-timeout.conf` with
-    // `JobRunningTimeoutSec=<timespan>` so the device-unit activation
-    // can wait longer before timing out.
-    if let Some(timeout) = get_opt_arg(&systemd_opts, "x-systemd.device-timeout=") {
-        let device_unit = format!("{}.device", unit_name_path_escape(&entry.what));
-        let dropin_dir = out_dir.join(format!("{device_unit}.d"));
-        fs::create_dir_all(&dropin_dir)?;
-        let dropin_path = dropin_dir.join("50-device-timeout.conf");
-        fs::write(
-            &dropin_path,
-            format!("[Unit]\nJobRunningTimeoutSec={timeout}\n"),
-        )?;
-    }
-
-    // x-systemd.growfs / x-systemd.validatefs: wire a symlink into
-    // `<mount-unit>.wants` pointing at the shipped template service
-    // (systemd ships these under `/lib/systemd/system/`).  We don't
-    // emit the service file itself — TEST-81-GENERATORS.fstab-generator
-    // uses `link_endswith` which checks the symlink TARGET ends with
-    // `/lib/systemd/system/systemd-growfs@.service`.
-    for (opt_name, tmpl) in [
-        ("x-systemd.growfs", "systemd-growfs@"),
-        ("x-systemd.validatefs", "systemd-validatefs@"),
-    ] {
-        if has_opt(&systemd_opts, opt_name) {
-            let svc = format!("{tmpl}{}.service", unit_name_path_escape(&entry.where_));
-            let wants_dir = out_dir.join(format!("{}.wants", &unit_name));
-            fs::create_dir_all(&wants_dir)?;
-            let link_path = wants_dir.join(&svc);
-            let _ = fs::remove_file(&link_path);
-            unix_fs::symlink(format!("/lib/systemd/system/{tmpl}.service"), &link_path)?;
-        }
-    }
-
-    // x-systemd.automount: emit a companion `.automount` unit alongside
-    // the `.mount` unit.  The automount unit triggers on-access mount
-    // of the filesystem with an optional idle timeout.
-    // Upstream ignores this option for the root filesystem — you can't
-    // automount `/` itself.  TEST-81-GENERATORS.fstab-generator asserts
-    // the absence of `-.automount` even when `x-systemd.automount` is
-    // requested.
-    if has_opt(&systemd_opts, "x-systemd.automount") && !is_rootfs {
-        let automount_name = format!("{}.automount", unit_name_path_escape(&entry.where_));
-        let automount_path = out_dir.join(&automount_name);
-        let mut automount_unit = String::new();
-        automount_unit.push_str("# Automatically generated by systemd-fstab-generator\n\n");
-        automount_unit.push_str("[Unit]\n");
-        automount_unit.push_str("SourcePath=/etc/fstab\n");
-        automount_unit.push_str("Documentation=man:fstab(5) man:systemd-fstab-generator(8)\n");
-        automount_unit.push_str("\n[Automount]\n");
-        automount_unit.push_str(&format!("Where={}\n", entry.where_));
-        if let Some(v) = get_opt_arg(&systemd_opts, "x-systemd.idle-timeout=") {
-            automount_unit.push_str(&format!("TimeoutIdleSec={v}\n"));
-        }
-        fs::write(&automount_path, automount_unit)?;
-
-        // Wire the automount into local-fs.target: rootfs uses
-        // local-fs.target.requires, non-rootfs honors nofail for
-        // wants vs requires.
-        let link_dir = if is_rootfs || !has_opt(&systemd_opts, "nofail") {
-            out_dir.join(format!("{target_fs}.requires"))
-        } else {
-            out_dir.join(format!("{target_fs}.wants"))
-        };
-        fs::create_dir_all(&link_dir)?;
-        let link_path = link_dir.join(&automount_name);
-        let _ = fs::remove_file(&link_path);
-        unix_fs::symlink(format!("../{automount_name}"), &link_path)?;
-    }
-
-    Ok(())
+    generator.run().map(|()| 0)
 }
 
-fn emit_swap_unit(out_dir: &Path, entry: &FstabEntry, source: &str) -> io::Result<()> {
-    // Canonicalize UUID=/LABEL=/PARTUUID=/PARTLABEL= to /dev/disk/by-*/ like C;
-    // the swap unit name, What=, and mkswap device all reference this node.
-    let node = resolve_disk_spec(&entry.what);
-    let unit_name = format!("{}.swap", unit_name_path_escape(&node));
-    let unit_path = out_dir.join(&unit_name);
-
-    let (systemd_opts, _mount_opts) = split_options(&entry.options);
-
-    let mut unit = String::new();
-    unit.push_str("# Automatically generated by systemd-fstab-generator\n\n");
-    unit.push_str("[Unit]\n");
-    unit.push_str(&format!(
-        "Documentation=man:fstab(5) man:systemd-fstab-generator(8)\nSourcePath={source}\n"
-    ));
-    unit.push_str("Before=swap.target\n");
-    // Order after the device's blockdev@ target (C's blockdev dependency).
-    if let Some(esc) = blockdev_escape(&node) {
-        unit.push_str(&format!("After=blockdev@{esc}.target\n"));
-    }
-
-    unit.push_str("\n[Swap]\n");
-    unit.push_str(&format!("What={node}\n"));
-    // Upstream emits the raw fstab options verbatim into `Options=` on
-    // swap units (unlike mount units, it does not strip `defaults` or
-    // x-systemd.*).  TEST-81-GENERATORS.fstab-generator asserts the
-    // exact `Options=defaults,x-systemd.makefs` line for `sw` swap
-    // entries.
-    let swap_opts_raw = entry.options.trim();
-    if !swap_opts_raw.is_empty() {
-        unit.push_str(&format!("Options={}\n", swap_opts_raw));
-    }
-
-    fs::write(&unit_path, unit)?;
-
-    // x-systemd.makefs on a swap entry: emit
-    // `systemd-mkswap@<device>.service` (the swap-specific template —
-    // upstream uses a different name than the filesystem `systemd-makefs@`).
-    if has_opt(&systemd_opts, "x-systemd.makefs") {
-        let esc_dev = unit_name_path_escape(&node);
-        let mkswap_unit = format!("systemd-mkswap@{esc_dev}.service");
-        let mkswap_path = out_dir.join(&mkswap_unit);
-        let mut mkswap = String::new();
-        mkswap.push_str("# Automatically generated by systemd-fstab-generator\n\n");
-        mkswap.push_str("[Unit]\n");
-        mkswap.push_str("Description=Make Swap on %f\n");
-        mkswap.push_str("Documentation=man:systemd-mkswap@.service(8)\n");
-        mkswap.push_str("DefaultDependencies=no\n");
-        mkswap.push_str("BindsTo=%i.device\n");
-        mkswap.push_str("Conflicts=shutdown.target\n");
-        mkswap.push_str("After=%i.device\n");
-        mkswap.push_str("Before=shutdown.target\n");
-        mkswap.push_str("\n[Service]\nType=oneshot\nRemainAfterExit=yes\n");
-        mkswap.push_str(&format!(
-            "ExecStart=/lib/systemd/systemd-makefs swap {node}\n"
-        ));
-        mkswap.push_str("TimeoutSec=0\n");
-        fs::write(&mkswap_path, mkswap)?;
-        let link_dir = out_dir.join(format!("{}.requires", &unit_name));
-        fs::create_dir_all(&link_dir)?;
-        let link_path = link_dir.join(&mkswap_unit);
-        let _ = fs::remove_file(&link_path);
-        unix_fs::symlink(format!("../{mkswap_unit}"), &link_path)?;
-    }
-
-    if !has_opt(&systemd_opts, "noauto") {
-        let link_dir = if has_opt(&systemd_opts, "nofail") {
-            out_dir.join("swap.target.wants")
-        } else {
-            out_dir.join("swap.target.requires")
-        };
-        fs::create_dir_all(&link_dir)?;
-        let link_path = link_dir.join(&unit_name);
-        let _ = fs::remove_file(&link_path);
-        unix_fs::symlink(format!("../{unit_name}"), &link_path)?;
-    }
-
-    Ok(())
+fn main() -> ExitCode {
+    main_function(run)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_parse_fstab_basic() {
-        let input = "\
-# comment
-/dev/sda1 / ext4 defaults 0 1
-/dev/sda2 /home ext4 defaults 0 2
-";
-        let entries = parse_fstab(input);
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].where_, "/");
-        assert_eq!(entries[0].passno, 1);
-        assert_eq!(entries[1].where_, "/home");
-        assert_eq!(entries[1].passno, 2);
-    }
-
-    #[test]
-    fn test_parse_fstab_skips_comments_and_blanks() {
-        let input = "\n\
-# a comment\n\
-    # indented comment\n\
-\t\n\
-/dev/sda1 / ext4 defaults 0 0\n";
-        let entries = parse_fstab(input);
-        assert_eq!(entries.len(), 1);
-    }
-
-    #[test]
-    fn test_parse_fstab_missing_fields_defaults() {
-        // Only 3 fields: defaults for options/dump/passno.
-        let input = "/dev/sda1 /foo ext4";
-        let entries = parse_fstab(input);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].options, "defaults");
-        assert_eq!(entries[0].passno, 0);
-    }
-
-    #[test]
-    fn test_parse_fstab_rejects_nonpath_mountpoint() {
-        let input = "/dev/foo not-a-path ext4 defaults 0 0";
-        assert!(parse_fstab(input).is_empty());
-    }
-
-    #[test]
-    fn test_parse_fstab_accepts_swap() {
-        let input = "/dev/foo none swap defaults 0 0";
-        let entries = parse_fstab(input);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].fstype, "swap");
-    }
-
-    #[test]
-    fn test_should_skip_api_filesystems() {
-        let mk = |where_: &str, fstype: &str| FstabEntry {
-            what: "/dev/x".into(),
-            where_: where_.into(),
-            fstype: fstype.into(),
-            options: "defaults".into(),
-            _dump: 0,
-            passno: 0,
-        };
-        assert!(should_skip(&mk("/proc/cmdline", "ext4")));
-        assert!(should_skip(&mk("/sys/fs/cgroup/foo", "ext4")));
-        assert!(should_skip(&mk("/dev/console", "ext4")));
-        assert!(should_skip(&mk("/run/host/foo", "ext4")));
-        assert!(should_skip(&mk("/foo", "autofs")));
-        assert!(!should_skip(&mk("/tmp", "tmpfs")));
-        assert!(!should_skip(&mk("/home", "ext4")));
-    }
-
-    #[test]
-    fn test_split_options() {
-        let (sys, mount) = split_options("defaults,nofail,x-systemd.requires=foo.service,uid=1000");
-        assert!(sys.contains(&"nofail"));
-        assert!(sys.contains(&"x-systemd.requires=foo.service"));
-        assert!(mount.contains(&"defaults"));
-        assert!(mount.contains(&"uid=1000"));
-    }
-
-    #[test]
-    fn test_device_timeout_stripped_from_options() {
-        // x-systemd.device-timeout is fully consumed into the .device.d drop-in
-        // (JobRunningTimeoutSec), so it must not remain in Options=, matching C.
-        // Every other x-systemd.* stays in Options=.
-        let dir = std::env::temp_dir().join(format!("fstabgen-devto-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let entry = FstabEntry {
-            what: "/dev/sdx".into(),
-            where_: "/mnt/x".into(),
-            fstype: "ext4".into(),
-            options: "ro,x-systemd.device-timeout=5,x-systemd.automount".into(),
-            _dump: 0,
-            passno: 0,
-        };
-        emit_mount_unit(&dir, &entry, false, "/etc/fstab").unwrap();
-
-        let mount = std::fs::read_to_string(dir.join("mnt-x.mount")).unwrap();
-        let opts: Vec<&str> = mount
-            .lines()
-            .filter(|l| l.starts_with("Options="))
-            .collect();
-        assert_eq!(
-            opts,
-            vec!["Options=ro,x-systemd.automount"],
-            "device-timeout must be stripped from Options= (other x-systemd.* kept), got: {opts:?}"
-        );
-
-        let dropin =
-            std::fs::read_to_string(dir.join("dev-sdx.device.d/50-device-timeout.conf")).unwrap();
-        assert!(
-            dropin.contains("JobRunningTimeoutSec=5"),
-            "the timeout must land in the drop-in, got: {dropin}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_fsck_structural_skips() {
-        // A systemd-fsck@ dependency is added only for a real, checkable block
-        // file system, not for bind / pseudo / network / read-only mounts
-        // (matching C's generator_write_fsck_deps structural skips). A bogus
-        // fsck dependency would be unsatisfiable and fail the mount.
-        let mk = |what: &str, where_: &str, fstype: &str, options: &str| FstabEntry {
-            what: what.into(),
-            where_: where_.into(),
-            fstype: fstype.into(),
-            options: options.into(),
-            _dump: 0,
-            passno: 2,
-        };
-        let emit = |e: &FstabEntry| -> String {
-            let dir = std::env::temp_dir().join(format!(
-                "fstabgen-fsck-{}-{}",
-                std::process::id(),
-                e.where_.replace('/', "_")
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            emit_mount_unit(&dir, e, false, "/etc/fstab").unwrap();
-            let name = format!("{}.mount", unit_name_path_escape(&e.where_));
-            let s = std::fs::read_to_string(dir.join(&name)).unwrap();
-            let _ = std::fs::remove_dir_all(&dir);
-            s
-        };
-        // A real block file system is checked.
-        assert!(
-            emit(&mk("/dev/sda2", "/home", "ext4", "defaults")).contains("systemd-fsck@"),
-            "ext4"
-        );
-        // Structural skips: no fsck dependency.
-        assert!(
-            !emit(&mk("/src", "/dst", "none", "bind")).contains("systemd-fsck@"),
-            "bind"
-        );
-        assert!(
-            !emit(&mk("tmpfs", "/t", "tmpfs", "defaults")).contains("systemd-fsck@"),
-            "tmpfs"
-        );
-        assert!(
-            !emit(&mk("//srv/s", "/mnt", "cifs", "defaults")).contains("systemd-fsck@"),
-            "cifs"
-        );
-        assert!(
-            !emit(&mk("/dev/sda1", "/b", "squashfs", "defaults")).contains("systemd-fsck@"),
-            "squashfs"
-        );
-    }
-
-    #[test]
-    fn test_is_network_fs() {
-        assert!(is_network_fs("nfs"));
-        assert!(is_network_fs("nfs4"));
-        assert!(is_network_fs("cifs"));
-        assert!(is_network_fs("ceph"));
-        assert!(!is_network_fs("ext4"));
-        assert!(!is_network_fs("btrfs"));
-    }
-
-    #[test]
-    fn test_emit_mount_unit_basic() {
-        let tmp = tempfile::tempdir().unwrap();
-        let entry = FstabEntry {
-            what: "/dev/sda1".into(),
-            where_: "/home".into(),
-            fstype: "ext4".into(),
-            options: "defaults".into(),
-            _dump: 0,
-            passno: 0,
-        };
-        emit_mount_unit(tmp.path(), &entry, false, "/run/my.fstab").unwrap();
-        let unit_path = tmp.path().join("home.mount");
-        assert!(unit_path.exists());
-        let content = fs::read_to_string(&unit_path).unwrap();
-        assert!(content.contains("What=/dev/sda1"));
-        assert!(content.contains("Where=/home"));
-        assert!(content.contains("Type=ext4"));
-        // SourcePath reflects the actual fstab passed in, not a hardcoded path.
-        assert!(content.contains("SourcePath=/run/my.fstab\n"), "{content}");
-
-        // Must have local-fs.target.requires symlink to ../home.mount
-        let link = tmp.path().join("local-fs.target.requires/home.mount");
-        assert!(link.symlink_metadata().is_ok());
-    }
-
-    #[test]
-    fn test_emit_mount_unit_canonicalizes_device_spec() {
-        // UUID=/LABEL=/PARTUUID=/PARTLABEL= must resolve to /dev/disk/by-*/ in
-        // What= (and in the fsck instance name), matching C's
-        // fstab_node_to_udev_node.
-        let cases = [
-            ("UUID=1234", "/dev/disk/by-uuid/1234"),
-            ("LABEL=my-root", "/dev/disk/by-label/my-root"),
-            ("PARTUUID=DEAD99", "/dev/disk/by-partuuid/DEAD99"),
-            ("PARTLABEL=ESP", "/dev/disk/by-partlabel/ESP"),
-            ("/dev/sda5", "/dev/sda5"),
-        ];
-        for (spec, node) in cases {
-            let tmp = tempfile::tempdir().unwrap();
-            let entry = FstabEntry {
-                what: spec.into(),
-                where_: "/data".into(),
-                fstype: "ext4".into(),
-                options: "defaults".into(),
-                _dump: 0,
-                passno: 2,
-            };
-            emit_mount_unit(tmp.path(), &entry, false, "/etc/fstab").unwrap();
-            let content = fs::read_to_string(tmp.path().join("data.mount")).unwrap();
-            assert!(
-                content.contains(&format!("What={node}\n")),
-                "spec {spec}: missing What={node} in:\n{content}"
-            );
-            // The fsck instance references the same canonical node, never the
-            // raw spec.
-            assert!(
-                !content.contains("systemd-fsck@UUID"),
-                "spec {spec}: fsck used the raw spec:\n{content}"
-            );
-            let fsck = format!("systemd-fsck@{}.service", unit_name_path_escape(node));
-            assert!(
-                content.contains(&fsck),
-                "spec {spec}: missing {fsck} in:\n{content}"
-            );
-            // Device-backed mounts order after their blockdev@ target.
-            let blockdev = format!("After=blockdev@{}.target\n", unit_name_path_escape(node));
-            assert!(
-                content.contains(&blockdev),
-                "spec {spec}: missing {blockdev} in:\n{content}"
-            );
+    fn generator(dest: &std::path::Path) -> Generator {
+        let dest = dest.to_str().unwrap().to_owned();
+        Generator {
+            args: Args::default(),
+            dest_late: dest.clone(),
+            dest,
+            sysroot_check: false,
+            sysfs_check: OnceCell::new(),
         }
     }
 
     #[test]
-    fn test_emit_mount_unit_tmpfs_has_no_blockdev() {
-        // Non-device mounts (tmpfs, network) get no blockdev@ ordering.
-        let tmp = tempfile::tempdir().unwrap();
-        let entry = FstabEntry {
-            what: "tmpfs".into(),
-            where_: "/scratch".into(),
-            fstype: "tmpfs".into(),
-            options: "defaults".into(),
-            _dump: 0,
-            passno: 0,
-        };
-        emit_mount_unit(tmp.path(), &entry, false, "/etc/fstab").unwrap();
-        let content = fs::read_to_string(tmp.path().join("scratch.mount")).unwrap();
-        assert!(!content.contains("blockdev@"), "{content}");
-    }
+    fn mounts_of_the_kernel_command_line() {
+        let m = Mount::parse(false, "/dev/sda1:/mnt/a").unwrap();
+        assert_eq!((m.what.as_str(), m.fstype.as_str()), ("/dev/sda1", "auto"));
+        assert_eq!((m.where_.as_deref(), m.options), (Some("/mnt/a"), None));
+        let m = Mount::parse(false, r"a\x3ab:/mnt::ro").unwrap();
+        assert_eq!((m.what.as_str(), m.fstype.as_str()), ("a:b", "auto"));
+        assert_eq!(m.options.as_deref(), Some("ro"));
+        assert!(Mount::parse(false, "x:none:swap").unwrap().where_.is_none());
+        for s in ["", "a", "a:b:c:d:e"] {
+            assert!(Mount::parse(false, s).is_err(), "{s}");
+        }
 
-    #[test]
-    fn test_emit_swap_unit_canonicalizes_device_spec() {
-        // Swap unit name and What= are both keyed off the canonical device.
-        let tmp = tempfile::tempdir().unwrap();
-        let entry = FstabEntry {
-            what: "UUID=swap-1".into(),
-            where_: "none".into(),
-            fstype: "swap".into(),
-            options: "sw".into(),
-            _dump: 0,
-            passno: 0,
-        };
-        emit_swap_unit(tmp.path(), &entry, "/etc/fstab").unwrap();
-        let unit = tmp.path().join("dev-disk-by\\x2duuid-swap\\x2d1.swap");
-        let content = fs::read_to_string(&unit)
-            .unwrap_or_else(|_| panic!("expected canonical swap unit at {}", unit.display()));
-        assert!(
-            content.contains("What=/dev/disk/by-uuid/swap-1\n"),
-            "{content}"
+        let m = Mount::parse_swap(true, "/dev/sda1:pri=1,nofail").unwrap();
+        assert_eq!(
+            (m.fstype.as_str(), m.options.as_deref()),
+            ("swap", Some("pri=1,nofail"))
         );
+        assert!(Mount::parse_swap(false, "a:b:c").is_err());
     }
 
     #[test]
-    fn test_emit_mount_unit_nofail_uses_wants() {
-        let tmp = tempfile::tempdir().unwrap();
-        let entry = FstabEntry {
-            what: "/dev/sda1".into(),
-            where_: "/home".into(),
-            fstype: "ext4".into(),
-            options: "defaults,nofail".into(),
-            _dump: 0,
-            passno: 0,
-        };
-        emit_mount_unit(tmp.path(), &entry, false, "/etc/fstab").unwrap();
-        // nofail → wants/ not requires/
-        assert!(
-            tmp.path()
-                .join("local-fs.target.wants/home.mount")
-                .symlink_metadata()
-                .is_ok()
+    fn root_on_nfs() {
+        for s in [
+            "/dev/nfs",
+            "dhcp6",
+            "nfs:srv:/x",
+            "nfs4:/x",
+            "[fe80::1]:/x",
+            "1.2.3.4:/x",
+            "/srv/x",
+            "/devices",
+        ] {
+            assert_eq!(mount_source_is_nfsroot(s), Ok(true), "{s}");
+        }
+        for s in ["/dev/sda1", "UUID=x", "srv:/x", "tank/root", "/dev"] {
+            assert_eq!(mount_source_is_nfsroot(s), Ok(false), "{s}");
+        }
+        for s in ["[fe80::1", "[nonsense]:/x"] {
+            assert_eq!(mount_source_is_nfsroot(s), Err(Errno::EINVAL), "{s}");
+        }
+    }
+
+    #[test]
+    fn options_of_mandatory_mounts() {
+        let options = Some("noauto,ro,nofail,x-systemd.automount,x-systemd.growfs");
+        let mut flags = fstab_options_to_flags(options, false);
+        let left = mandatory_mount_drop_unapplicable_options(&mut flags, "/usr", options);
+        assert_eq!(left.unwrap().as_deref(), Some("ro,x-systemd.growfs"));
+        assert_eq!(flags, MountPointFlags::GROWFS);
+    }
+
+    #[test]
+    fn the_last_of_two_options_that_exclude_each_other_counts() {
+        let flags = |s| fstab_options_to_flags(Some(s), false);
+        assert_eq!(flags("noauto,auto"), MountPointFlags::empty());
+        assert_eq!(flags("auto,noauto,fail"), MountPointFlags::NOAUTO);
+        assert_eq!(
+            flags("nofail,usrquota"),
+            MountPointFlags::NOFAIL | MountPointFlags::QUOTA
         );
-        assert!(
-            !tmp.path()
-                .join("local-fs.target.requires/home.mount")
-                .exists()
-        );
+        let swap = fstab_options_to_flags(Some("x-systemd.automount,nofail"), true);
+        assert_eq!(swap, MountPointFlags::NOFAIL);
     }
 
+    /// The early boot depends on this program, so nothing in a fstab may make it panic.
     #[test]
-    fn test_emit_mount_unit_network_fs_uses_remote_target() {
-        let tmp = tempfile::tempdir().unwrap();
-        let entry = FstabEntry {
-            what: "server:/export".into(),
-            where_: "/mnt/nfs".into(),
-            fstype: "nfs".into(),
-            options: "defaults".into(),
-            _dump: 0,
-            passno: 0,
-        };
-        emit_mount_unit(tmp.path(), &entry, false, "/etc/fstab").unwrap();
-        assert!(
-            tmp.path()
-                .join("remote-fs.target.requires/mnt-nfs.mount")
-                .symlink_metadata()
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn test_emit_mount_unit_noauto_skips_target_link() {
-        let tmp = tempfile::tempdir().unwrap();
-        let entry = FstabEntry {
-            what: "/dev/sda1".into(),
-            where_: "/home".into(),
-            fstype: "ext4".into(),
-            options: "defaults,noauto".into(),
-            _dump: 0,
-            passno: 0,
-        };
-        emit_mount_unit(tmp.path(), &entry, false, "/etc/fstab").unwrap();
-        assert!(tmp.path().join("home.mount").exists());
-        assert!(
-            !tmp.path()
-                .join("local-fs.target.requires/home.mount")
-                .exists()
-        );
-        assert!(!tmp.path().join("local-fs.target.wants/home.mount").exists());
-    }
-
-    #[test]
-    fn test_emit_mount_unit_x_systemd_requires() {
-        let tmp = tempfile::tempdir().unwrap();
-        let entry = FstabEntry {
-            what: "/dev/sda1".into(),
-            where_: "/home".into(),
-            fstype: "ext4".into(),
-            options: "x-systemd.requires=foo.service".into(),
-            _dump: 0,
-            passno: 0,
-        };
-        emit_mount_unit(tmp.path(), &entry, false, "/etc/fstab").unwrap();
-        let content = fs::read_to_string(tmp.path().join("home.mount")).unwrap();
-        assert!(content.contains("Requires=foo.service"));
-        assert!(content.contains("After=foo.service"));
-    }
-
-    #[test]
-    fn test_emit_swap_unit() {
-        let tmp = tempfile::tempdir().unwrap();
-        let entry = FstabEntry {
-            what: "/dev/sdb1".into(),
-            where_: "none".into(),
-            fstype: "swap".into(),
-            options: "defaults".into(),
-            _dump: 0,
-            passno: 0,
-        };
-        emit_swap_unit(tmp.path(), &entry, "/etc/fstab").unwrap();
-        let unit = fs::read_to_string(tmp.path().join("dev-sdb1.swap")).unwrap();
-        assert!(unit.contains("What=/dev/sdb1"));
-        assert!(unit.contains("[Swap]"));
-        assert!(
-            tmp.path()
-                .join("swap.target.requires/dev-sdb1.swap")
-                .symlink_metadata()
-                .is_ok()
-        );
-    }
-
-    /// Robustness fuzz (task #22): fstab content is fully untrusted. `parse_fstab`
-    /// must not panic on any bytes, and emitting the parsed entries must not
-    /// panic either (device canonicalization, unit-name escaping, option
-    /// splitting, passno/fsck handling). Feed deterministic random field soup.
-    #[test]
-    fn fuzz_fstab_parser_and_emit_never_panic() {
+    fn random_entries_do_no_harm() {
         const TOKENS: &[&str] = &[
             "/dev/sda1",
             "UUID=x",
             "LABEL=y",
-            "PARTUUID=z",
-            "PARTLABEL=w",
+            "LABEL=\"",
+            "UUID=",
             "tmpfs",
             "none",
             "swap",
             "/",
             "/home",
-            "/boot",
             "/usr",
+            "/usr/../..",
             "ext4",
-            "vfat",
-            "auto",
             "nfs",
+            "auto",
+            "autofs",
             "defaults",
             "noauto,nofail",
-            "sw",
             "x-systemd.makefs",
             "bg",
             "ro",
-            "rw",
             "0",
             "1",
             "2",
+            "-1",
             "#c",
-            "",
-            " ",
             ":",
             ",",
             "=",
             "-",
             "/dev/",
-            "UUID=",
             "999999999999",
             "x-systemd.automount",
-            "x-systemd.rw-only",
+            "x-systemd.after=",
+            "x-systemd.requires=a,b",
+            "x-systemd.wanted-by=/",
+            "x-systemd.device-timeout=x",
+            "x-systemd.requires-mounts-for=\"",
+            "usrquota",
+            "_netdev",
+            "bind",
+            "\\040",
+            "\\",
+            "%",
         ];
         let mut state: u64 = 0x0fed_cba9_8765_4321;
-        let mut next = || {
+        let mut next = |n: usize| {
             state = state
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
-            (state >> 33) as u32
+            (state >> 33) as usize % n
         };
-        let tmp = tempfile::tempdir().unwrap();
-        for _ in 0..20_000u32 {
-            let nlines = (next() % 3) as usize;
-            let mut content = String::new();
-            for _ in 0..nlines {
-                let nfields = (next() % 8) as usize;
-                for f in 0..nfields {
-                    if f > 0 {
-                        content.push(' ');
-                    }
-                    if next() % 9 == 0 {
-                        content.push(char::from_u32(next() % 0x100).unwrap_or('?'));
-                    } else {
-                        content.push_str(TOKENS[(next() as usize) % TOKENS.len()]);
-                    }
+        let dir = tempfile::tempdir().unwrap();
+        let generator = generator(dir.path());
+        let mut units = 0;
+        for _ in 0..5_000 {
+            let mut line = Vec::new();
+            for _ in 0..3 + next(4) {
+                line.extend_from_slice(TOKENS[next(TOKENS.len())].as_bytes());
+                if next(9) == 0 {
+                    line.push(next(256) as u8);
                 }
-                content.push('\n');
+                line.push(b' ');
             }
-            let buf = content.clone();
-            let dir = tmp.path().to_path_buf();
-            let res = std::panic::catch_unwind(move || {
-                for entry in parse_fstab(&content) {
-                    let _ = if entry.fstype == "swap" {
-                        emit_swap_unit(&dir, &entry, "/etc/fstab")
-                    } else {
-                        emit_mount_unit(&dir, &entry, false, "/etc/fstab")
-                    };
-                }
-            });
-            assert!(res.is_ok(), "fstab parser/emit panicked on: {buf:?}");
+            for fs in &parse_fstab_data(&line) {
+                let entry = Entry::new("/etc/fstab", fs);
+                let r = generator.parse_fstab_one(&entry, next(2) == 0, true, true);
+                units += usize::from(r == Ok(true));
+            }
         }
+        assert!(units > 20, "{units}");
     }
 }

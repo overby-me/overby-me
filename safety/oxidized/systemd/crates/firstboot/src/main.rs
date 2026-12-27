@@ -1,3262 +1,1261 @@
-//! systemd-firstboot — Initialize basic system settings on or before the first boot.
-//!
-//! A drop-in replacement for `systemd-firstboot(8)`. This tool is used to
-//! initialize basic system settings before or during the first boot of a
-//! newly installed system. It can set:
-//!
-//!   - Machine ID (`/etc/machine-id`)
-//!   - Locale (`/etc/locale.conf`)
-//!   - Keymap (`/etc/vconsole.conf`)
-//!   - Timezone (`/etc/localtime` symlink)
-//!   - Hostname (`/etc/hostname`)
-//!   - Root password/hash (`/etc/shadow`)
-//!   - Root shell (`/etc/passwd`)
-//!   - Kernel command line (`/etc/kernel/cmdline`)
-//!
-//! Each setting can be provided via command-line options or read from
-//! credential files via `$CREDENTIALS_DIRECTORY`. Settings are only
-//! applied if the target file does not already exist (unless `--force`
-//! is used) and the system has not been booted before (unless
-//! `--force` is used).
-//!
-//! Modes of operation:
-//!
-//!   systemd-firstboot --locale=en_US.UTF-8
-//!       Set the system locale non-interactively.
-//!
-//!   systemd-firstboot --prompt
-//!       Prompt for all unset settings interactively.
-//!
-//!   systemd-firstboot --copy-locale --copy-timezone
-//!       Copy settings from the host system to the image.
-//!
-//!   systemd-firstboot --root=/sysroot --hostname=myhost
-//!       Apply settings to a specific root filesystem path.
-//!
-//!   systemd-firstboot --reset-locale --reset-hostname
-//!       Remove configuration files to reset settings.
-//!
-//! Exit codes:
-//!   0 — success
-//!   1 — error
+//! systemd-firstboot: `src/firstboot/firstboot.c`
 
-use std::collections::HashMap;
-use std::fs;
-use std::io::{self, BufRead, Read, Write};
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
-use std::process;
+#[macro_use(print, println)]
+extern crate sd_basic;
 
-#[cfg(target_os = "linux")]
-use std::os::unix::fs::PermissionsExt;
+mod root_account;
 
-// ---------------------------------------------------------------------------
-// Settings
-// ---------------------------------------------------------------------------
+use std::ffi::OsString;
+use std::io::{BufReader, Write, stdout};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::process::ExitCode;
 
-/// All the configurable first-boot settings.
-#[derive(Debug, Clone, Default)]
-struct Settings {
+use nix::fcntl::{OFlag, open, openat};
+use nix::sys::stat::{Mode, umask};
+use nix::unistd::{UnlinkatFlags, unlinkat};
+use sd_basic::ansi_color::{ANSI_HIGHLIGHT, ANSI_NORMAL, ansi_grey, ansi_normal, colors_enabled};
+use sd_basic::chase::{ChaseFlags, chase_and_open_parent_at};
+use sd_basic::copy::{CopyFlags, copy_file_atomic_at};
+use sd_basic::creds_util::read_credential_string;
+use sd_basic::env_file::{WriteEnvFileFlags, write_env_file, write_vconsole_conf};
+use sd_basic::fd_util::{AT_FDCWD, stdio_fds};
+use sd_basic::fileio::{WriteStringFileFlags, read_one_line_file, write_string_file_at};
+use sd_basic::firstboot_util::{FirstBootMode, firstboot_mode_from_cmdline};
+use sd_basic::fs_util::{SymlinkFlags, access_nofollow_at, readlink_malloc, symlinkat_atomic_full};
+use sd_basic::glyph_util::{Glyph, emoji_enabled, glyph};
+use sd_basic::hostname_setup::hostname_substitute_wildcards;
+use sd_basic::hostname_util::{
+    HOSTNAME_WILDCARDS, ValidHostnameFlags, etc_hostname, hostname_cleanup, hostname_is_valid,
+    machine_tags_from_string,
+};
+use sd_basic::id128::{Id128, sd_id128_from_string, sd_id128_randomize};
+use sd_basic::image_policy::{ImagePolicy, parse_image_policy_argument};
+use sd_basic::kbd_util::{get_keymaps, keymap_exists, keymap_is_valid};
+use sd_basic::label_util::mac_init;
+use sd_basic::locale_setup::{
+    LocaleLangFromEfiFlags, SYSTEMD_DEFAULT_LOCALE, etc_locale_conf, etc_vconsole_conf,
+    locale_lang_from_efi,
+};
+use sd_basic::locale_util::{get_locales, locale_is_installed, locale_is_valid};
+use sd_basic::log::{LOG_DEBUG, LogPrefix};
+use sd_basic::os_util::{
+    os_release_pretty_name, parse_os_release_at, unescape_fancy_name, use_fancy_name,
+};
+use sd_basic::path_util::{empty_to_root, path_make_relative_parent};
+use sd_basic::plymouth_util::plymouth_hide_splash;
+use sd_basic::prompt_util::{Prompt, PromptFlags, chrome_hide, chrome_show, prompt_loop};
+use sd_basic::stat_util::dir_fd_is_root;
+use sd_basic::terminal_util::{
+    TerminalResetFlags, getttyname_harder, terminal_reset_defensive_locked, tty_is_vc_resolve,
+};
+use sd_basic::time::{etc_localtime, get_timezones, timezone_is_valid, verify_timezone};
+use sd_basic::user_util::{
+    PASSWORD_SEE_SHADOW, PASSWORD_UNPROVISIONED, fgetpwent_sane, fgetspent_sane,
+};
+use sd_basic::vconsole_util::{
+    VCContext, vconsole_convert_to_x11, vconsole_keymap_from_efi, vconsole_serialize,
+};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno_field, log_info,
+    log_warning, log_warning_errno,
+};
+use sd_bus::Bus;
+use sd_bus::RuntimeScope;
+use sd_bus::bus_util::{BusTransport, bus_connect_transport_systemd, bus_log_connect_error};
+use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
+use sd_bus_shared::bus_unit_util::bus_service_manager_reload;
+use sd_bus_shared::bus_wait_for_jobs::{
+    WaitJobsFlags, bus_wait_for_jobs_new, bus_wait_for_jobs_one,
+};
+use sd_dissect::dissect_image::{DissectImageFlags, mount_image_privately_interactively};
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION, option_long};
+use sd_shared::parse_argument::{parse_boolean_argument, parse_path_argument};
+use sd_shared::pretty_print::terminal_urlify;
+use sd_shared::prompt_util::mute_console;
+use sd_shared::verbs::{Cli, CommandDescription, Item, command};
+use sd_varlink::json::{Builder, FormatFlags};
+use sd_varlink::{Varlink, error_to_errno};
+
+/// How new files replace what is there.
+const REPLACE_FILE: WriteStringFileFlags = WriteStringFileFlags::CREATE
+    .union(WriteStringFileFlags::SYNC)
+    .union(WriteStringFileFlags::ATOMIC)
+    .union(WriteStringFileFlags::LABEL);
+
+#[derive(Default)]
+struct Args {
+    root: Option<String>,
+    image: Option<String>,
+    image_policy: Option<ImagePolicy>,
     locale: Option<String>,
     locale_messages: Option<String>,
     keymap: Option<String>,
     timezone: Option<String>,
     hostname: Option<String>,
-    machine_id: Option<String>,
+    machine_id: Option<Id128>,
+    machine_tags: Option<Vec<String>>,
     root_password: Option<String>,
-    root_password_hashed: Option<bool>,
+    root_password_is_hashed: bool,
     root_shell: Option<String>,
     kernel_cmdline: Option<String>,
-}
-
-/// Parsed command-line arguments.
-#[derive(Debug, Clone, Default)]
-struct Args {
-    root: PathBuf,
-    image: Option<String>,
-    force: bool,
-    delete_root_password: bool,
-    welcome: bool,
-
-    // Prompt flags
-    prompt: bool,
     prompt_locale: bool,
     prompt_keymap: bool,
+    prompt_keymap_auto: bool,
     prompt_timezone: bool,
     prompt_hostname: bool,
     prompt_root_password: bool,
     prompt_root_shell: bool,
-
-    // Copy flags
+    headless: bool,
     copy_locale: bool,
     copy_keymap: bool,
     copy_timezone: bool,
     copy_root_password: bool,
     copy_root_shell: bool,
-
-    // Reset flags
-    reset_locale: bool,
-    reset_keymap: bool,
-    reset_timezone: bool,
-    reset_hostname: bool,
-    reset_machine_id: bool,
-    reset_root_password: bool,
-    reset_root_shell: bool,
-    reset_kernel_cmdline: bool,
-
-    // Direct value flags
-    settings: Settings,
+    force: bool,
+    delete_root_password: bool,
+    no_welcome: bool,
+    no_chrome: bool,
+    mute_console: bool,
+    reset: bool,
 }
 
-// ---------------------------------------------------------------------------
-// Argument parsing
-// ---------------------------------------------------------------------------
+const ITEMS: &[Item<()>] = &[command(CommandDescription {
+    names: &["systemd-firstboot"],
+    abstract_: "Configure basic settings of the system.",
+    man_pages: &["systemd-firstboot(1)"],
+    ..CommandDescription::EMPTY
+})];
 
-fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut parsed = Args {
-        root: PathBuf::from("/"),
-        welcome: true,
-        ..Default::default()
+const OPTIONS: &[Opt] = &[
+    HELP,
+    VERSION,
+    option_long("root", "PATH", "Operate on an alternate filesystem root"),
+    option_long("image", "PATH", "Operate on disk image as filesystem root"),
+    option_long(
+        "image-policy",
+        "POLICY",
+        "Specify disk image dissection policy",
+    ),
+    option_long("locale", "LOCALE", "Set primary locale (LANG=)"),
+    option_long(
+        "locale-messages",
+        "LOCALE",
+        "Set message locale (LC_MESSAGES=)",
+    ),
+    option_long("keymap", "KEYMAP", "Set keymap"),
+    option_long("timezone", "TIMEZONE", "Set timezone"),
+    option_long("hostname", "NAME", "Set hostname"),
+    option_long("setup-machine-id", "", "Set a random machine ID"),
+    option_long("machine-id", "ID", "Set specified machine ID"),
+    option_long("machine-tags", "TAG[:…]", "Set machine tags"),
+    option_long(
+        "root-password",
+        "PASSWORD",
+        "Set root password from plaintext password",
+    ),
+    option_long("root-password-file", "FILE", "Set root password from file"),
+    option_long(
+        "root-password-hashed",
+        "HASH",
+        "Set root password from hashed password",
+    ),
+    option_long("root-shell", "SHELL", "Set root shell"),
+    option_long("kernel-command-line", "CMDLINE", "Set kernel command line"),
+    option_long("prompt-locale", "", "Prompt the user for locale settings"),
+    option_long("prompt-keymap", "", "Prompt the user for keymap settings"),
+    option_long(
+        "prompt-keymap-auto",
+        "",
+        "Prompt the user for keymap settings if invoked on local console",
+    ),
+    option_long("prompt-timezone", "", "Prompt the user for timezone"),
+    option_long("prompt-hostname", "", "Prompt the user for hostname"),
+    option_long(
+        "prompt-root-password",
+        "",
+        "Prompt the user for root password",
+    ),
+    option_long("prompt-root-shell", "", "Prompt the user for root shell"),
+    option_long("prompt", "", "Prompt for all of the above"),
+    option_long("copy-locale", "", "Copy locale from host"),
+    option_long("copy-keymap", "", "Copy keymap from host"),
+    option_long("copy-timezone", "", "Copy timezone from host"),
+    option_long("copy-root-password", "", "Copy root password from host"),
+    option_long("copy-root-shell", "", "Copy root shell from host"),
+    option_long("copy", "", "Copy all of the above"),
+    option_long("force", "", "Overwrite existing files"),
+    option_long("delete-root-password", "", "Delete root password"),
+    option_long("welcome", "BOOL", "Whether to show the welcome text"),
+    option_long(
+        "chrome",
+        "BOOL",
+        "Whether to show a color bar at top and bottom of terminal",
+    ),
+    option_long(
+        "mute-console",
+        "BOOL",
+        "Whether to disallow kernel/PID 1 writes to the console while running",
+    ),
+    option_long("reset", "", "Remove existing files"),
+    INTROSPECT_CLI,
+];
+
+static CLI: Cli<()> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
+
+/// None if there is nothing left to do.
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let mut a = Args::default();
+    let mut opts = CLI.option_parser(argv);
+    while let Some(c) = opts.option_parse()? {
+        // Most options are just stored.
+        let value = || Some(opts.arg().to_owned());
+        match c {
+            "help" => return CLI.command_print_help(None).map(|_| None),
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
+            }
+            "root" => a.root = parse_path_argument(opts.arg(), true)?,
+            "image" => a.image = parse_path_argument(opts.arg(), false)?,
+            "image-policy" => a.image_policy = Some(parse_image_policy_argument(opts.arg())?),
+            "locale" => a.locale = value(),
+            "locale-messages" => a.locale_messages = value(),
+            "keymap" => {
+                if !keymap_is_valid(opts.arg()) {
+                    return Err(log_error_synthetic!(
+                        Errno::EINVAL,
+                        "Keymap {} is not valid.",
+                        opts.arg()
+                    ));
+                }
+                a.keymap = value();
+            }
+            "timezone" => {
+                if verify_timezone(opts.arg(), libc::LOG_ERR).is_err() {
+                    return Err(log_error_synthetic!(
+                        Errno::EINVAL,
+                        "Timezone {} is not valid.",
+                        opts.arg()
+                    ));
+                }
+                a.timezone = value();
+            }
+            "hostname" => {
+                let name = opts.arg();
+                if !hostname_is_valid(name, ValidHostnameFlags::TRAILING_DOT | HOSTNAME_WILDCARDS) {
+                    return Err(log_error_synthetic!(
+                        Errno::EINVAL,
+                        "Host name {name} is not valid."
+                    ));
+                }
+                a.hostname = Some(hostname_cleanup(name));
+            }
+            "setup-machine-id" => a.machine_id = Some(sd_id128_randomize()),
+            "machine-id" => {
+                a.machine_id = Some(sd_id128_from_string(opts.arg()).map_err(|e| {
+                    log_error_synthetic!(e, "Failed to parse machine id {}.", opts.arg())
+                })?)
+                .filter(|id| !id.is_null());
+            }
+            "machine-tags" => {
+                a.machine_tags =
+                    Some(machine_tags_from_string(opts.arg(), false).map_err(|e| {
+                        log_error_errno!(e, "Failed to parse machine tags '{}'", opts.arg())
+                    })?)
+                    .filter(|l| !l.is_empty());
+            }
+            "root-password" => (a.root_password, a.root_password_is_hashed) = (value(), false),
+            "root-password-file" => {
+                let password = read_one_line_file(opts.arg())
+                    .map_err(|e| log_error_errno!(e, "Failed to read {}", opts.arg()))?;
+                (a.root_password, a.root_password_is_hashed) = (Some(password), false);
+            }
+            "root-password-hashed" => {
+                (a.root_password, a.root_password_is_hashed) = (value(), true)
+            }
+            "root-shell" => a.root_shell = value(),
+            "kernel-command-line" => a.kernel_cmdline = value(),
+            "prompt-locale" => a.prompt_locale = true,
+            "prompt-keymap" => (a.prompt_keymap, a.prompt_keymap_auto) = (true, false),
+            "prompt-keymap-auto" => a.prompt_keymap_auto = true,
+            "prompt-timezone" => a.prompt_timezone = true,
+            "prompt-hostname" => a.prompt_hostname = true,
+            "prompt-root-password" => a.prompt_root_password = true,
+            "prompt-root-shell" => a.prompt_root_shell = true,
+            "prompt" => a.set_prompts(true),
+            "copy-locale" => a.copy_locale = true,
+            "copy-keymap" => a.copy_keymap = true,
+            "copy-timezone" => a.copy_timezone = true,
+            "copy-root-password" => a.copy_root_password = true,
+            "copy-root-shell" => a.copy_root_shell = true,
+            "copy" => {
+                a.copy_locale = true;
+                a.copy_keymap = true;
+                a.copy_timezone = true;
+                a.copy_root_password = true;
+                a.copy_root_shell = true;
+            }
+            "force" => a.force = true,
+            "delete-root-password" => a.delete_root_password = true,
+            "welcome" => a.no_welcome = !parse_boolean_argument("--welcome=", Some(opts.arg()))?,
+            "chrome" => a.no_chrome = !parse_boolean_argument("--chrome=", Some(opts.arg()))?,
+            "mute-console" => {
+                a.mute_console = parse_boolean_argument("--mute-console=", Some(opts.arg()))?;
+            }
+            "reset" => a.reset = true,
+            "introspect-cli" => return CLI.introspect_cli(FormatFlags::OFF).map(|_| None),
+            #[expect(
+                clippy::unreachable,
+                reason = "the parser returns only options of the table"
+            )]
+            _ => unreachable!(),
+        }
+    }
+
+    if a.delete_root_password
+        && (a.copy_root_password || a.root_password.is_some() || a.prompt_root_password)
+    {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "--delete-root-password cannot be combined with other root password options."
+        ));
+    }
+    if a.image.is_some() && a.root.is_some() {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "--root= and --image= cannot be used together."
+        ));
+    }
+    if a.machine_id.is_some() && a.image.is_none() && a.root.is_none() && !a.force {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "--machine-id=/--setup-machine-id only works with --root= or --image=."
+        ));
+    }
+    Ok(Some(a))
+}
+
+impl Args {
+    fn set_prompts(&mut self, b: bool) {
+        self.prompt_locale = b;
+        self.prompt_keymap = b;
+        self.prompt_keymap_auto = false;
+        self.prompt_timezone = b;
+        self.prompt_hostname = b;
+        self.prompt_root_password = b;
+        self.prompt_root_shell = b;
+    }
+}
+
+/// The value unless it is empty.
+fn non_empty(s: &Option<String>) -> Option<&str> {
+    s.as_deref().filter(|s| !s.is_empty())
+}
+
+fn read_credential_or_debug(name: &str) -> Option<String> {
+    read_credential_string(name)
+        .inspect_err(|e| {
+            log_debug_errno!(*e, "Failed to read credential {name}, ignoring");
+        })
+        .ok()
+}
+
+/// Whether to do something about the file, i.e. it is missing, or `--force` was given.
+fn should_configure(args: &Args, dir_fd: BorrowedFd, filename: &str) -> Result<bool> {
+    let open_file = |name: &str| {
+        let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
+        openat(dir_fd, name, flags, Mode::empty()).map(|fd| BufReader::new(std::fs::File::from(fd)))
     };
+    let cannot_access = |e: Errno| log_error_errno!(e, "Failed to access {filename}");
 
-    let mut i = 0;
-    while i < args.len() {
-        let arg = &args[i];
-
-        // Handle --option=value forms
-        let (key, value) = if let Some(pos) = arg.find('=') {
-            (&arg[..pos], Some(arg[pos + 1..].to_string()))
-        } else {
-            (arg.as_str(), None)
+    if filename != "passwd" || args.force {
+        return match access_nofollow_at(dir_fd, filename, libc::F_OK) {
+            Ok(()) => Ok(args.force),
+            Err(Errno::ENOENT) => Ok(true),
+            Err(e) => Err(cannot_access(e)),
         };
-
-        match key {
-            "--help" | "-h" => {
-                print_usage();
-                process::exit(0);
-            }
-            "--version" => {
-                println!("systemd-firstboot (rust-systemd)");
-                process::exit(0);
-            }
-            "--root" => {
-                let v = value_or_next(args, &mut i, value, "--root")?;
-                parsed.root = PathBuf::from(v);
-            }
-            "--image" => {
-                let v = value_or_next(args, &mut i, value, "--image")?;
-                parsed.image = Some(v);
-            }
-            "--locale" => {
-                let v = value_or_next(args, &mut i, value, "--locale")?;
-                parsed.settings.locale = Some(v);
-            }
-            "--locale-messages" => {
-                let v = value_or_next(args, &mut i, value, "--locale-messages")?;
-                parsed.settings.locale_messages = Some(v);
-            }
-            "--keymap" => {
-                let v = value_or_next(args, &mut i, value, "--keymap")?;
-                parsed.settings.keymap = Some(v);
-            }
-            "--timezone" => {
-                let v = value_or_next(args, &mut i, value, "--timezone")?;
-                parsed.settings.timezone = Some(v);
-            }
-            "--hostname" => {
-                let v = value_or_next(args, &mut i, value, "--hostname")?;
-                parsed.settings.hostname = Some(v);
-            }
-            "--machine-id" => {
-                let v = value_or_next(args, &mut i, value, "--machine-id")?;
-                parsed.settings.machine_id = Some(v);
-            }
-            "--root-password" => {
-                let v = value_or_next(args, &mut i, value, "--root-password")?;
-                parsed.settings.root_password = Some(v);
-                parsed.settings.root_password_hashed = Some(false);
-            }
-            "--root-password-hashed" => {
-                let v = value_or_next(args, &mut i, value, "--root-password-hashed")?;
-                parsed.settings.root_password = Some(v);
-                parsed.settings.root_password_hashed = Some(true);
-            }
-            "--root-password-file" => {
-                let v = value_or_next(args, &mut i, value, "--root-password-file")?;
-                let content = fs::read_to_string(&v)
-                    .map_err(|e| format!("Failed to read password file {}: {}", v, e))?;
-                parsed.settings.root_password = Some(content.trim().to_string());
-                parsed.settings.root_password_hashed = Some(false);
-            }
-            "--root-shell" => {
-                let v = value_or_next(args, &mut i, value, "--root-shell")?;
-                parsed.settings.root_shell = Some(v);
-            }
-            "--kernel-command-line" => {
-                let v = value_or_next(args, &mut i, value, "--kernel-command-line")?;
-                parsed.settings.kernel_cmdline = Some(v);
-            }
-            "--force" => parsed.force = true,
-            "--delete-root-password" => parsed.delete_root_password = true,
-            "--welcome" => {
-                // --welcome=BOOL
-                if let Some(v) = value {
-                    parsed.welcome = parse_bool(&v);
-                } else {
-                    parsed.welcome = true;
-                }
-            }
-            "--prompt" => parsed.prompt = true,
-            "--prompt-locale" => parsed.prompt_locale = true,
-            "--prompt-keymap" => parsed.prompt_keymap = true,
-            "--prompt-timezone" => parsed.prompt_timezone = true,
-            "--prompt-hostname" => parsed.prompt_hostname = true,
-            "--prompt-root-password" => parsed.prompt_root_password = true,
-            "--prompt-root-shell" => parsed.prompt_root_shell = true,
-
-            // Upstream's ARG_COPY sets exactly these five. Unlike --reset,
-            // which leaves the root account alone, --copy does include the
-            // root password and shell.
-            "--copy" => {
-                parsed.copy_locale = true;
-                parsed.copy_keymap = true;
-                parsed.copy_timezone = true;
-                parsed.copy_root_password = true;
-                parsed.copy_root_shell = true;
-            }
-            "--copy-locale" => parsed.copy_locale = true,
-            "--copy-keymap" => parsed.copy_keymap = true,
-            "--copy-timezone" => parsed.copy_timezone = true,
-            "--copy-root-password" => parsed.copy_root_password = true,
-            "--copy-root-shell" => parsed.copy_root_shell = true,
-
-            // Upstream's process_reset() removes exactly locale.conf,
-            // vconsole.conf, hostname, machine-id, kernel/cmdline and
-            // localtime. It deliberately leaves the root account alone, so
-            // this is NOT simply every --reset-* flag at once.
-            "--reset" => {
-                parsed.reset_locale = true;
-                parsed.reset_keymap = true;
-                parsed.reset_timezone = true;
-                parsed.reset_hostname = true;
-                parsed.reset_machine_id = true;
-                parsed.reset_kernel_cmdline = true;
-            }
-            "--reset-locale" => parsed.reset_locale = true,
-            "--reset-keymap" => parsed.reset_keymap = true,
-            "--reset-timezone" => parsed.reset_timezone = true,
-            "--reset-hostname" => parsed.reset_hostname = true,
-            "--reset-machine-id" => parsed.reset_machine_id = true,
-            "--reset-root-password" => parsed.reset_root_password = true,
-            "--reset-root-shell" => parsed.reset_root_shell = true,
-            "--reset-kernel-cmdline" => parsed.reset_kernel_cmdline = true,
-
-            // Silently accept --setup-machine-id as an alias
-            "--setup-machine-id" => {
-                // Auto-generate a machine ID
-                parsed.settings.machine_id = Some(generate_machine_id());
-            }
-
-            other => {
-                return Err(format!("Unknown option: {}", other));
-            }
-        }
-
-        i += 1;
     }
 
-    Ok(parsed)
-}
-
-fn value_or_next(
-    args: &[String],
-    i: &mut usize,
-    value: Option<String>,
-    name: &str,
-) -> Result<String, String> {
-    if let Some(v) = value {
-        Ok(v)
-    } else if *i + 1 < args.len() {
-        *i += 1;
-        Ok(args[*i].clone())
-    } else {
-        Err(format!("Option {} requires an argument", name))
-    }
-}
-
-fn parse_bool(s: &str) -> bool {
-    matches!(s.to_lowercase().as_str(), "1" | "yes" | "true" | "on" | "y")
-}
-
-// ---------------------------------------------------------------------------
-// Machine ID generation
-// ---------------------------------------------------------------------------
-
-fn generate_machine_id() -> String {
-    // Try /proc/sys/kernel/random/uuid first
-    if let Ok(uuid) = fs::read_to_string("/proc/sys/kernel/random/uuid") {
-        let hex: String = uuid.trim().chars().filter(|c| *c != '-').collect();
-        if hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return hex.to_lowercase();
-        }
-    }
-
-    // Fallback: read from /dev/urandom
-    if let Ok(mut f) = fs::File::open("/dev/urandom") {
-        let mut buf = [0u8; 16];
-        if f.read_exact(&mut buf).is_ok() {
-            return buf.iter().map(|b| format!("{:02x}", b)).collect();
-        }
-    }
-
-    // Last resort: timestamp-based (not cryptographically random)
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    format!("{:032x}", now.as_nanos())
-}
-
-fn is_valid_machine_id(id: &str) -> bool {
-    id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-// ---------------------------------------------------------------------------
-// Hostname validation
-// ---------------------------------------------------------------------------
-
-fn is_valid_hostname(name: &str) -> bool {
-    if name.is_empty() || name.len() > 64 {
-        return false;
-    }
-    // Must not start or end with dot or hyphen
-    if name.starts_with('.') || name.starts_with('-') || name.ends_with('.') || name.ends_with('-')
-    {
-        return false;
-    }
-    // Only allow alphanumeric, dot, hyphen
-    name.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
-}
-
-// ---------------------------------------------------------------------------
-// Timezone validation
-// ---------------------------------------------------------------------------
-
-#[allow(dead_code)]
-fn is_valid_timezone(tz: &str, root: &Path) -> bool {
-    if tz.is_empty() || tz.starts_with('/') || tz.contains("..") {
-        return false;
-    }
-
-    // Check that the zoneinfo file exists
-    let zoneinfo = root.join("usr/share/zoneinfo").join(tz);
-    zoneinfo.exists()
-        || Path::new("/usr/share/zoneinfo").join(tz).exists()
-        || tz == "UTC"
-        || tz == "Etc/UTC"
-}
-
-// ---------------------------------------------------------------------------
-// Locale helpers
-// ---------------------------------------------------------------------------
-
-#[allow(dead_code)]
-fn list_available_locales() -> Vec<String> {
-    let mut locales = Vec::new();
-
-    // Parse /usr/share/i18n/SUPPORTED or /etc/locale.gen
-    for path in &[
-        "/usr/share/i18n/SUPPORTED",
-        "/etc/locale.gen",
-        "/usr/share/i18n/locales",
-    ] {
-        if let Ok(content) = fs::read_to_string(path) {
-            for line in content.lines() {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                // Take just the locale name (before any whitespace)
-                if let Some(name) = line.split_whitespace().next() {
-                    locales.push(name.to_string());
-                }
-            }
-            break;
-        }
-    }
-
-    if locales.is_empty() {
-        // Common fallbacks
-        locales.push("C".to_string());
-        locales.push("C.UTF-8".to_string());
-        locales.push("POSIX".to_string());
-        locales.push("en_US.UTF-8".to_string());
-    }
-
-    locales.sort();
-    locales.dedup();
-    locales
-}
-
-// ---------------------------------------------------------------------------
-// Keymap helpers
-// ---------------------------------------------------------------------------
-
-#[allow(dead_code)]
-fn list_available_keymaps() -> Vec<String> {
-    let mut keymaps = Vec::new();
-
-    let search_dirs = [
-        "/usr/share/keymaps",
-        "/usr/share/kbd/keymaps",
-        "/usr/lib/kbd/keymaps",
-    ];
-
-    for dir in &search_dirs {
-        if let Ok(()) = collect_keymaps(Path::new(dir), &mut keymaps) {
-            break;
-        }
-    }
-
-    // Also try localectl-style listing from /usr/share/X11/xkb/rules/base.lst
-    if keymaps.is_empty() {
-        // Common fallbacks
-        keymaps.push("us".to_string());
-        keymaps.push("de".to_string());
-        keymaps.push("fr".to_string());
-        keymaps.push("uk".to_string());
-    }
-
-    keymaps.sort();
-    keymaps.dedup();
-    keymaps
-}
-
-#[allow(dead_code)]
-fn collect_keymaps(dir: &Path, keymaps: &mut Vec<String>) -> io::Result<()> {
-    if !dir.is_dir() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "not a directory"));
-    }
-
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            let _ = collect_keymaps(&path, keymaps);
-        } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            // Strip .map.gz, .map, .kmap.gz, .kmap extensions
-            let name = name
-                .strip_suffix(".map.gz")
-                .or_else(|| name.strip_suffix(".kmap.gz"))
-                .or_else(|| name.strip_suffix(".map"))
-                .or_else(|| name.strip_suffix(".kmap"))
-                .unwrap_or(name);
-            if !name.is_empty() {
-                keymaps.push(name.to_string());
-            }
-        }
-    }
-
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Shell helpers
-// ---------------------------------------------------------------------------
-
-#[allow(dead_code)]
-fn list_available_shells() -> Vec<String> {
-    let mut shells = Vec::new();
-
-    if let Ok(content) = fs::read_to_string("/etc/shells") {
-        for line in content.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            shells.push(line.to_string());
-        }
-    }
-
-    if shells.is_empty() {
-        shells.push("/bin/bash".to_string());
-        shells.push("/bin/sh".to_string());
-    }
-
-    shells
-}
-
-// ---------------------------------------------------------------------------
-// Credential loading
-// ---------------------------------------------------------------------------
-
-fn load_credential_from_dir(dir: &Path, name: &str) -> Option<String> {
-    let path = dir.join(name);
-    if let Ok(content) = fs::read_to_string(&path) {
-        let trimmed = content.trim().to_string();
-        if !trimmed.is_empty() {
-            return Some(trimmed);
-        }
-    }
-    None
-}
-
-#[allow(dead_code)]
-fn load_credential(name: &str) -> Option<String> {
-    if let Ok(cred_dir) = std::env::var("CREDENTIALS_DIRECTORY") {
-        return load_credential_from_dir(Path::new(&cred_dir), name);
-    }
-    None
-}
-
-fn load_settings_from_credentials_dir(settings: &mut Settings, dir: &Path) {
-    if settings.locale.is_none() {
-        settings.locale = load_credential_from_dir(dir, "firstboot.locale");
-    }
-    if settings.locale_messages.is_none() {
-        settings.locale_messages = load_credential_from_dir(dir, "firstboot.locale-messages");
-    }
-    if settings.keymap.is_none() {
-        settings.keymap = load_credential_from_dir(dir, "firstboot.keymap");
-    }
-    if settings.timezone.is_none() {
-        settings.timezone = load_credential_from_dir(dir, "firstboot.timezone");
-    }
-    if settings.hostname.is_none() {
-        settings.hostname = load_credential_from_dir(dir, "firstboot.hostname");
-    }
-    if settings.machine_id.is_none() {
-        settings.machine_id = load_credential_from_dir(dir, "firstboot.machine-id");
-    }
-    if settings.root_password.is_none() {
-        if let Some(hash) = load_credential_from_dir(dir, "firstboot.root-password-hashed") {
-            settings.root_password = Some(hash);
-            settings.root_password_hashed = Some(true);
-        } else if let Some(pw) = load_credential_from_dir(dir, "firstboot.root-password") {
-            settings.root_password = Some(pw);
-            settings.root_password_hashed = Some(false);
-        }
-    }
-    if settings.root_shell.is_none() {
-        settings.root_shell = load_credential_from_dir(dir, "firstboot.root-shell");
-    }
-    if settings.kernel_cmdline.is_none() {
-        settings.kernel_cmdline = load_credential_from_dir(dir, "firstboot.kernel-command-line");
-    }
-}
-
-fn load_settings_from_credentials(settings: &mut Settings) {
-    if let Ok(cred_dir) = std::env::var("CREDENTIALS_DIRECTORY") {
-        load_settings_from_credentials_dir(settings, Path::new(&cred_dir));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Copy from host
-// ---------------------------------------------------------------------------
-
-/// Format C's firstboot copy line: "<root>: Copied host's /<relative>." (the
-/// "<root>: " prefix is dropped when root is "/", like written_message).
-fn copied_message(root: &Path, relative: &str) -> String {
-    if root == Path::new("/") {
-        format!("Copied host's /{relative}.")
-    } else {
-        format!("{}: Copied host's /{relative}.", root.display())
-    }
-}
-
-/// Copy `/<relative>` from the host into `<root>/<relative>`, byte for byte.
-///
-/// Returns false when there is nothing to copy, either because the host has no
-/// such file or because the target is already configured and --force was not
-/// given, so the caller can fall back to reconstructing the file from parsed
-/// values.
-fn copy_host_file_verbatim(root: &Path, relative: &str, force: bool) -> io::Result<bool> {
-    let host = Path::new("/").join(relative);
-    let Ok(content) = fs::read(&host) else {
-        return Ok(false);
+    // The root account may exist without having been configured.
+    let mut passwd = match open_file(filename) {
+        Ok(f) => f,
+        Err(Errno::ENOENT) => return Ok(true),
+        Err(e) => return Err(cannot_access(e)),
     };
-    if !should_apply(root, relative, force) {
-        return Ok(false);
-    }
-    let dest = root.join(relative);
-    ensure_parent_dir(&dest)?;
-    fs::write(&dest, content)?;
-    #[cfg(target_os = "linux")]
-    {
-        fs::set_permissions(&dest, fs::Permissions::from_mode(0o644))?;
-    }
-    eprintln!("{}", copied_message(root, relative));
-    Ok(true)
-}
-
-fn copy_locale_from_host(settings: &mut Settings) {
-    if settings.locale.is_some() {
-        return;
-    }
-    if let Ok(content) = fs::read_to_string("/etc/locale.conf") {
-        let vars = parse_env_file(&content);
-        if let Some(v) = vars.get("LANG") {
-            settings.locale = Some(v.clone());
-        }
-        if settings.locale_messages.is_none()
-            && let Some(v) = vars.get("LC_MESSAGES")
-        {
-            settings.locale_messages = Some(v.clone());
-        }
-    }
-}
-
-fn copy_keymap_from_host(settings: &mut Settings) {
-    if settings.keymap.is_some() {
-        return;
-    }
-    if let Ok(content) = fs::read_to_string("/etc/vconsole.conf") {
-        let vars = parse_env_file(&content);
-        if let Some(v) = vars.get("KEYMAP") {
-            settings.keymap = Some(v.clone());
-        }
-    }
-}
-
-fn copy_timezone_from_host(settings: &mut Settings) {
-    if settings.timezone.is_some() {
-        return;
-    }
-    // /etc/localtime is typically a symlink into /usr/share/zoneinfo/
-    if let Ok(target) = fs::read_link("/etc/localtime") {
-        let target_str = target.to_string_lossy();
-        if let Some(tz) = target_str.strip_prefix("/usr/share/zoneinfo/") {
-            settings.timezone = Some(tz.to_string());
-        } else if let Some(tz) = target_str.strip_prefix("../usr/share/zoneinfo/") {
-            settings.timezone = Some(tz.to_string());
-        }
-    }
-}
-
-fn copy_root_password_from_host(settings: &mut Settings) {
-    if settings.root_password.is_some() {
-        return;
-    }
-    // Copy the field VERBATIM, including a locked or empty one.
-    // read_root_password_hash() deliberately skips those, which is right when
-    // asking "does root have a usable password", but wrong here: a copy that
-    // silently drops a locked password leaves the account to be filled in with
-    // something else, and the test diffs the copied field against the host's.
-    if let Some(field) = read_root_password_field_raw("/etc/shadow") {
-        settings.root_password = Some(field);
-        settings.root_password_hashed = Some(true);
-    }
-}
-
-/// The root password hash, if root has a usable one.
-///
-/// This is the "is root's password usable" predicate: locked and placeholder
-/// values are not hashes and are skipped. No longer on the binary's path,
-/// since the only former caller was the --copy-root-password path and a copy
-/// must reproduce even a locked field, but kept with its unit coverage because
-/// it answers a different question from read_root_password_field_raw() below
-/// and the distinction is exactly what caused a bug once already.
-#[allow(dead_code)]
-fn read_root_password_hash(path: &str) -> Option<String> {
-    let content = fs::read_to_string(path).ok()?;
-    for line in content.lines() {
-        let fields: Vec<&str> = line.split(':').collect();
-        if fields.len() >= 2 && fields[0] == "root" {
-            let hash = fields[1];
-            // Skip locked/empty passwords
-            if !hash.is_empty() && hash != "!" && hash != "!!" && hash != "*" && hash != "x" {
-                return Some(hash.to_string());
+    loop {
+        match fgetpwent_sane(&mut passwd) {
+            Ok(Some(i)) if i.name != "root" => {}
+            Ok(Some(i)) if i.passwd == PASSWORD_SEE_SHADOW => break,
+            Ok(Some(_)) => {
+                log_debug!(
+                    "passwd: root account with non-shadow password found, treating root as configured"
+                );
+                return Ok(false);
             }
+            Ok(None) => {
+                log_debug!("No root account found in {filename}, assuming root is not configured.");
+                return Ok(true);
+            }
+            Err(e) => return Err(log_error_errno!(e, "Failed to read {filename}")),
         }
     }
-    None
+
+    let mut shadow = match open_file("shadow") {
+        Ok(f) => f,
+        Err(Errno::ENOENT) => {
+            log_debug!("No shadow file found, assuming root is not configured.");
+            return Ok(true);
+        }
+        Err(e) => return Err(log_error_errno!(e, "Failed to access shadow")),
+    };
+    loop {
+        match fgetspent_sane(&mut shadow) {
+            Ok(Some(j)) if j.name != "root" => {}
+            Ok(Some(j)) => {
+                let unprovisioned = j.passwd == PASSWORD_UNPROVISIONED;
+                log_debug!(
+                    "Root account found, {}.",
+                    if unprovisioned {
+                        "with unprovisioned password, treating root as not configured"
+                    } else {
+                        "treating root as configured"
+                    }
+                );
+                return Ok(unprovisioned);
+            }
+            Ok(None) => {
+                log_debug!("No root account found in shadow, assuming root is not configured.");
+                return Ok(true);
+            }
+            Err(e) => return Err(log_error_errno!(e, "Failed to read shadow")),
+        }
+    }
 }
 
-/// The root password field from a shadow file exactly as written, with no
-/// judgement about whether it is a usable hash.
-fn read_root_password_field_raw(path: &str) -> Option<String> {
-    let content = fs::read_to_string(path).ok()?;
-    content.lines().find_map(|line| {
-        let fields: Vec<&str> = line.split(':').collect();
-        (fields.len() >= 2 && fields[0] == "root").then(|| fields[1].to_string())
+fn is_host_root(rfd: BorrowedFd) -> bool {
+    dir_fd_is_root(rfd).unwrap_or_else(|e| {
+        log_debug_errno!(
+            e,
+            "Unable to determine if operating on host root directory, assuming we are"
+        );
+        true
     })
 }
 
-fn copy_root_shell_from_host(settings: &mut Settings) {
-    if settings.root_shell.is_some() {
-        return;
-    }
-    if let Some(shell) = read_root_shell("/etc/passwd") {
-        settings.root_shell = Some(shell);
-    }
-}
-
-fn read_root_shell(path: &str) -> Option<String> {
-    let content = fs::read_to_string(path).ok()?;
-    for line in content.lines() {
-        let fields: Vec<&str> = line.split(':').collect();
-        if fields.len() >= 7 && fields[0] == "root" {
-            let shell = fields[6];
-            if !shell.is_empty() {
-                return Some(shell.to_string());
-            }
-        }
-    }
-    None
-}
-
-// ---------------------------------------------------------------------------
-// Environment file helpers
-// ---------------------------------------------------------------------------
-
-fn parse_env_file(content: &str) -> HashMap<String, String> {
-    let mut vars = HashMap::new();
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some(pos) = line.find('=') {
-            let key = line[..pos].trim().to_string();
-            let mut value = line[pos + 1..].trim().to_string();
-            // Strip quotes
-            if (value.starts_with('"') && value.ends_with('"'))
-                || (value.starts_with('\'') && value.ends_with('\''))
-            {
-                value = value[1..value.len() - 1].to_string();
-            }
-            vars.insert(key, value);
-        }
-    }
-    vars
-}
-
-fn format_env_file(vars: &[(&str, &str)]) -> String {
-    let mut out = String::new();
-    for (key, value) in vars {
-        // Quote value if it contains spaces or special characters
-        if value.contains(' ')
-            || value.contains('\t')
-            || value.contains('#')
-            || value.contains('\'')
-        {
-            out.push_str(&format!("{}=\"{}\"\n", key, value));
-        } else {
-            out.push_str(&format!("{}={}\n", key, value));
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
-// Password hashing
-// ---------------------------------------------------------------------------
-
-/// Hash a password by invoking the `mkpasswd` or `openssl` command,
-/// or fall back to storing the plaintext prefixed with `{PLAIN}` so the
-/// caller can re-hash it later. For production use, pass pre-hashed
-/// passwords via `--root-password-hashed` instead.
-fn hash_password(password: &str) -> String {
-    // Try mkpasswd (from whois package) — produces $6$ hashes
-    if let Ok(output) = std::process::Command::new("mkpasswd")
-        .args(["--method=sha-512", "--stdin"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .and_then(|mut child| {
-            if let Some(ref mut stdin) = child.stdin {
-                let _ = stdin.write_all(password.as_bytes());
-            }
-            child.wait_with_output()
-        })
-        && output.status.success()
-    {
-        let hash = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if hash.starts_with("$6$") {
-            return hash;
-        }
-    }
-
-    // Try openssl passwd
-    if let Ok(output) = std::process::Command::new("openssl")
-        .args(["passwd", "-6", "-stdin"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .and_then(|mut child| {
-            if let Some(ref mut stdin) = child.stdin {
-                let _ = stdin.write_all(password.as_bytes());
-            }
-            child.wait_with_output()
-        })
-        && output.status.success()
-    {
-        let hash = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if hash.starts_with("$") {
-            return hash;
-        }
-    }
-
-    // No hashing tool available — store as locked password with a warning.
-    // The caller should use --root-password-hashed with a pre-hashed value.
-    eprintln!("Warning: No password hashing tool (mkpasswd, openssl) found.");
-    eprintln!("Use --root-password-hashed to provide a pre-hashed password.");
-    "!".to_string()
-}
-
-// ---------------------------------------------------------------------------
-// File target checking
-// ---------------------------------------------------------------------------
-
-/// Check whether the system has already been booted (machine-id is initialized).
-fn system_already_booted(root: &Path) -> bool {
-    let machine_id = root.join("etc/machine-id");
-    if let Ok(content) = fs::read_to_string(&machine_id) {
-        let trimmed = content.trim();
-        if !trimmed.is_empty() && trimmed != "uninitialized" {
-            return true;
-        }
-    }
-    false
-}
-
-/// Check whether a target config file already exists and is non-empty.
-fn target_exists(root: &Path, relative: &str) -> bool {
-    let path = root.join(relative);
-    if path.is_symlink() {
-        return true;
-    }
-    if let Ok(meta) = fs::metadata(&path) {
-        meta.len() > 0
+fn locale_is_ok(rfd: BorrowedFd, name: &str) -> bool {
+    if is_host_root(rfd) {
+        locale_is_installed(name) == Ok(true)
     } else {
-        false
+        locale_is_valid(name)
     }
 }
 
-fn should_apply(root: &Path, relative: &str, force: bool) -> bool {
-    if force {
-        return true;
-    }
-    !target_exists(root, relative)
-}
-
-// ---------------------------------------------------------------------------
-// Prompting (interactive mode)
-// ---------------------------------------------------------------------------
-
-fn prompt_value(prompt: &str, default: Option<&str>) -> Option<String> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut stdout = stdout.lock();
-
-    if let Some(d) = default {
-        write!(stdout, "{} [{}]: ", prompt, d).ok();
+fn keymap_is_ok(rfd: BorrowedFd, name: &str) -> bool {
+    if is_host_root(rfd) {
+        keymap_exists(name) == Ok(true)
     } else {
-        write!(stdout, "{}: ", prompt).ok();
-    }
-    stdout.flush().ok();
-
-    let mut line = String::new();
-    if stdin.lock().read_line(&mut line).is_err() {
-        return None;
-    }
-
-    let trimmed = line.trim().to_string();
-    if trimmed.is_empty() {
-        default.map(|d| d.to_string())
-    } else {
-        Some(trimmed)
+        keymap_is_valid(name)
     }
 }
 
-fn prompt_password(prompt: &str) -> Option<String> {
-    let stdout = io::stdout();
-    let mut stdout = stdout.lock();
+struct FirstBoot {
+    args: Args,
+    rfd: OwnedFd,
+    welcome_done: bool,
+    mute_console_link: Option<Varlink>,
+    bus: Option<Bus>,
+}
 
-    write!(stdout, "{}: ", prompt).ok();
-    stdout.flush().ok();
-
-    // Disable echo using termios
-    let echo_disabled = disable_echo();
-
-    let stdin = io::stdin();
-    let mut line = String::new();
-    let result = if stdin.lock().read_line(&mut line).is_ok() {
-        let trimmed = line.trim().to_string();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed)
+impl FirstBoot {
+    /// Call this before asking anything.
+    fn print_welcome(&mut self) {
+        // Muting the console first would garble the screen.
+        if !self.args.no_welcome {
+            let _ = plymouth_hide_splash();
         }
-    } else {
-        None
-    };
-
-    if echo_disabled {
-        restore_echo();
-        writeln!(stdout).ok();
-    }
-
-    result
-}
-
-fn disable_echo() -> bool {
-    // In non-interactive / CI contexts we just skip echo control
-    false
-}
-
-fn restore_echo() {
-    // No-op: echo control not implemented without libc termios
-}
-
-// ---------------------------------------------------------------------------
-// Apply settings
-// ---------------------------------------------------------------------------
-
-fn apply_locale(root: &Path, settings: &Settings, force: bool) -> io::Result<bool> {
-    if settings.locale.is_none() && settings.locale_messages.is_none() {
-        return Ok(false);
-    }
-
-    if !should_apply(root, "etc/locale.conf", force) {
-        return Ok(false);
-    }
-
-    let mut vars = Vec::new();
-    if let Some(ref locale) = settings.locale {
-        vars.push(("LANG", locale.as_str()));
-    }
-    if let Some(ref lm) = settings.locale_messages {
-        vars.push(("LC_MESSAGES", lm.as_str()));
-    }
-
-    let path = root.join("etc/locale.conf");
-    ensure_parent_dir(&path)?;
-    fs::write(&path, format_env_file(&vars))?;
-    eprintln!("{}", written_message(root, &path, true));
-    Ok(true)
-}
-
-fn apply_keymap(root: &Path, settings: &Settings, force: bool) -> io::Result<bool> {
-    let keymap = match &settings.keymap {
-        Some(k) => k,
-        None => return Ok(false),
-    };
-
-    if !should_apply(root, "etc/vconsole.conf", force) {
-        return Ok(false);
-    }
-
-    let path = root.join("etc/vconsole.conf");
-    ensure_parent_dir(&path)?;
-
-    // Preserve existing entries, just update/add KEYMAP
-    let mut vars = HashMap::new();
-    if let Ok(existing) = fs::read_to_string(&path) {
-        vars = parse_env_file(&existing);
-    }
-    vars.insert("KEYMAP".to_string(), keymap.clone());
-
-    // C (systemd-localed's write_vconsole_conf, shared by firstboot) prefixes
-    // vconsole.conf with this fixed header; locale.conf gets none.
-    let mut content = String::from(
-        "# Written by systemd-localed(8) or systemd-firstboot(1), read by systemd-localed\n\
-         # and systemd-vconsole-setup(8). Use localectl(1) to update this file.\n",
-    );
-    let mut keys: Vec<&String> = vars.keys().collect();
-    keys.sort();
-    for key in keys {
-        content.push_str(&format!("{}={}\n", key, vars[key]));
-    }
-    fs::write(&path, content)?;
-    eprintln!("{}", written_message(root, &path, true));
-    Ok(true)
-}
-
-/// Format the "written" line the way C's systemd-firstboot does. C logs
-/// "<etc-path> written." and systemd's logging prepends "<root>: " when a
-/// `--root` other than `/` is in effect. The localtime symlink drops the
-/// trailing period (a separate C code path).
-fn written_message(root: &Path, path: &Path, trailing_period: bool) -> String {
-    let etc = path
-        .strip_prefix(root)
-        .ok()
-        .map(|p| format!("/{}", p.display()))
-        .unwrap_or_else(|| path.display().to_string());
-    let dot = if trailing_period { "." } else { "" };
-    if root == Path::new("/") {
-        format!("{etc} written{dot}")
-    } else {
-        format!("{}: {etc} written{dot}", root.display())
-    }
-}
-
-fn apply_timezone(root: &Path, settings: &Settings, force: bool) -> io::Result<bool> {
-    let tz = match &settings.timezone {
-        Some(t) => t,
-        None => return Ok(false),
-    };
-
-    if !should_apply(root, "etc/localtime", force) {
-        return Ok(false);
-    }
-
-    let link_path = root.join("etc/localtime");
-    ensure_parent_dir(&link_path)?;
-
-    // Remove existing symlink/file
-    let _ = fs::remove_file(&link_path);
-
-    let target = format!("../usr/share/zoneinfo/{}", tz);
-    symlink(&target, &link_path)?;
-    eprintln!("{}", written_message(root, &link_path, false));
-    Ok(true)
-}
-
-fn apply_hostname(root: &Path, settings: &Settings, force: bool) -> io::Result<bool> {
-    let hostname = match &settings.hostname {
-        Some(h) => h,
-        None => return Ok(false),
-    };
-
-    if !should_apply(root, "etc/hostname", force) {
-        return Ok(false);
-    }
-
-    let path = root.join("etc/hostname");
-    ensure_parent_dir(&path)?;
-    fs::write(&path, format!("{}\n", hostname))?;
-    eprintln!("{}", written_message(root, &path, true));
-    Ok(true)
-}
-
-fn apply_machine_id(root: &Path, settings: &Settings, force: bool) -> io::Result<bool> {
-    let machine_id = match &settings.machine_id {
-        Some(id) => id,
-        None => return Ok(false),
-    };
-
-    if !should_apply(root, "etc/machine-id", force) {
-        return Ok(false);
-    }
-
-    if !is_valid_machine_id(machine_id) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("Invalid machine ID: {}", machine_id),
-        ));
-    }
-
-    let path = root.join("etc/machine-id");
-    ensure_parent_dir(&path)?;
-    fs::write(&path, format!("{}\n", machine_id))?;
-    eprintln!("{}", written_message(root, &path, true));
-    Ok(true)
-}
-
-fn apply_root_password(
-    root: &Path,
-    settings: &Settings,
-    force: bool,
-    delete: bool,
-) -> io::Result<bool> {
-    // Determine the hash to set
-    let hash = if delete {
-        String::new() // Empty password field = no password
-    } else if let Some(ref pw) = settings.root_password {
-        if settings.root_password_hashed == Some(true) {
-            pw.clone()
-        } else {
-            hash_password(pw)
+        if self.mute_console_link.is_none() && self.args.mute_console {
+            self.mute_console_link = mute_console().ok();
         }
-    } else {
-        return Ok(false);
-    };
-
-    // Leave an already-provisioned root account alone. Deleting a password is
-    // an explicit request, so it is not gated on this.
-    if !delete && !should_configure_root(root, force) {
-        return Ok(false);
-    }
-
-    let shadow_path = root.join("etc/shadow");
-    ensure_parent_dir(&shadow_path)?;
-
-    // Read existing shadow file if it exists
-    let existing = fs::read_to_string(&shadow_path).unwrap_or_default();
-    let mut found_root = false;
-    let mut lines: Vec<String> = Vec::new();
-
-    for line in existing.lines() {
-        let fields: Vec<&str> = line.split(':').collect();
-        if fields.len() >= 2 && fields[0] == "root" {
-            found_root = true;
-            // Replace password hash (field 1), preserve rest
-            let mut new_fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
-            new_fields[1] = hash.clone();
-            lines.push(new_fields.join(":"));
-        } else {
-            lines.push(line.to_string());
+        if self.args.no_welcome {
+            return;
         }
-    }
-
-    if !found_root {
-        // Create a minimal root entry
-        // root:HASH:days_since_epoch:0:99999:7:::
-        let days = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            / 86400;
-        lines.push(format!("root:{}:{}:0:99999:7:::", hash, days));
-    }
-
-    let content = lines.join("\n") + "\n";
-    fs::write(&shadow_path, content)?;
-
-    // Set shadow file permissions to 0o640
-    #[cfg(target_os = "linux")]
-    {
-        fs::set_permissions(&shadow_path, fs::Permissions::from_mode(0o640))?;
-    }
-
-    // A password in shadow is useless without the matching passwd entry, and
-    // the account may not exist yet: TEST-74-AUX-UTILS.firstboot deletes both
-    // files and then expects --root-password= alone to recreate them. Upstream
-    // does the same, writing passwd and shadow together in
-    // process_root_account() via write_root_passwd(), and logs both (passwd
-    // first, then shadow, each as "<path> written.") for set and delete alike.
-    write_root_passwd_entry(root, settings.root_shell.as_deref())?;
-    eprintln!("{}", written_message(root, &shadow_path, true));
-
-    Ok(true)
-}
-
-/// `struct passwd`'s password field meaning "look in the shadow file".
-const PASSWORD_SEE_SHADOW: &str = "x";
-/// What sysusers leaves in shadow to mean "firstboot should fill this in".
-/// Note this is NOT the same as a locked password ("!*"): a root entry locked
-/// with anything else, say "!test", counts as already configured.
-const PASSWORD_UNPROVISIONED: &str = "!unprovisioned";
-
-/// Whether the root account should be (re)configured, mirroring upstream's
-/// should_configure() for passwd/shadow.
-///
-/// An already-provisioned root password must survive `--root-password=` unless
-/// --force is given: TEST-74-AUX-UTILS.firstboot seeds `root:!test:` and then
-/// requires it to still be there afterwards.
-fn should_configure_root(root: &Path, force: bool) -> bool {
-    if force {
-        return true;
-    }
-    let Ok(passwd) = fs::read_to_string(root.join("etc/passwd")) else {
-        return true; // missing
-    };
-    let mut saw_root = false;
-    for line in passwd.lines() {
-        let f: Vec<&str> = line.split(':').collect();
-        if f.first() != Some(&"root") {
-            continue;
+        if self.welcome_done {
+            println!();
+            return;
         }
-        saw_root = true;
-        // A root password held directly in passwd, rather than delegated to
-        // shadow, means the account is already configured.
-        if f.get(1).copied() != Some(PASSWORD_SEE_SHADOW) {
+
+        let _ = terminal_reset_defensive_locked(stdio_fds()[1], TerminalResetFlags::empty());
+        if !self.args.no_chrome {
+            chrome_show("Initial Setup", None, terminal_urlify);
+        }
+
+        let keys = ["PRETTY_NAME", "FANCY_NAME", "NAME", "ANSI_COLOR"];
+        let [pretty_name, fancy_name, os_name, ansi_color] =
+            parse_os_release_at(self.rfd.as_fd(), keys).unwrap_or_else(|e| {
+                if e == Errno::ENOENT {
+                    log_debug_errno!(e, "Failed to read os-release file, ignoring");
+                } else {
+                    log_warning_errno!(e, "Failed to read os-release file, ignoring");
+                }
+                Default::default()
+            });
+        let pn = os_release_pretty_name(pretty_name.as_deref(), os_name.as_deref());
+        let ac = non_empty(&ansi_color).unwrap_or("0");
+        let fancy_name = fancy_name.and_then(|name| unescape_fancy_name(&name));
+        let name = match &fancy_name {
+            Some(name) if use_fancy_name(Some(name)) => Some(name.clone()),
+            _ if colors_enabled() => Some(format!("\x1b[{ac}m{pn}")),
+            _ => None,
+        };
+        match name {
+            Some(name) => println!(
+                "{ANSI_HIGHLIGHT}Welcome to {ANSI_NORMAL}{name}{ANSI_HIGHLIGHT}!{ANSI_NORMAL}"
+            ),
+            None => println!("Welcome to {pn}!"),
+        }
+        println!();
+        if emoji_enabled() {
+            print!("{} ", glyph(Glyph::Sparkles));
+        }
+        println!("Please configure the system!\n");
+        self.welcome_done = true;
+    }
+
+    /// Whether to ask for something, given that it was requested.
+    fn may_prompt_for(&self, what: &str, requested: bool) -> bool {
+        if !requested {
+            log_debug!("Prompting for {what} was not requested.");
             return false;
         }
-        break;
-    }
-    if !saw_root {
-        return true;
-    }
-    let Ok(shadow) = fs::read_to_string(root.join("etc/shadow")) else {
-        return true; // missing
-    };
-    for line in shadow.lines() {
-        let f: Vec<&str> = line.split(':').collect();
-        if f.first() != Some(&"root") {
-            continue;
+        if self.args.headless {
+            log_debug!("Running headless, not prompting for {what}.");
+            return false;
         }
-        return f.get(1).copied() == Some(PASSWORD_UNPROVISIONED);
+        true
     }
-    true
-}
 
-/// Shell used for a freshly created root account when none was configured.
-/// Upstream resolves this per-root via default_root_shell_at(); /bin/sh is the
-/// portable fallback it ends up at when nothing else is configured.
-const DEFAULT_ROOT_SHELL: &str = "/bin/sh";
+    /// Opens the directory of a file below the root.
+    fn open_parent(&self, path: &str, what: &str) -> Result<(String, OwnedFd)> {
+        let flags = ChaseFlags::MKDIR_0755 | ChaseFlags::WARN | ChaseFlags::NOFOLLOW;
+        chase_and_open_parent_at(self.rfd.as_fd(), self.rfd.as_fd(), path, flags)
+            .map_err(|e| log_error_errno!(e, "Failed to chase {what}"))
+    }
 
-/// Ensure `<root>/etc/passwd` has a root account, creating the file if needed.
-///
-/// An existing root line keeps its GECOS and home so only what firstboot owns
-/// changes: the password field becomes "x" (the real hash lives in shadow) and
-/// the shell is replaced when one was configured. Other accounts are left
-/// untouched. Mirrors upstream's write_root_passwd().
-fn write_root_passwd_entry(root: &Path, shell: Option<&str>) -> io::Result<()> {
-    let passwd_path = root.join("etc/passwd");
-    ensure_parent_dir(&passwd_path)?;
+    /// What to configure, None if it is there already.
+    fn open_unconfigured(
+        &self,
+        path: &str,
+        name: &str,
+        what: &str,
+    ) -> Result<Option<(String, OwnedFd)>> {
+        let (f, pfd) = self.open_parent(path, name)?;
+        if !should_configure(&self.args, pfd.as_fd(), &f)? {
+            log_debug!("Found {name}, assuming {what} configured.");
+            return Ok(None);
+        }
+        Ok(Some((f, pfd)))
+    }
 
-    let existing = fs::read_to_string(&passwd_path).unwrap_or_default();
-    let mut lines: Vec<String> = Vec::new();
-    let mut found_root = false;
+    /// Whether to take the file of the host, which makes no sense if that is what we configure.
+    fn may_copy(&self, requested: bool) -> Result<bool> {
+        let is_root = dir_fd_is_root(self.rfd.as_fd()).map_err(|e| {
+            log_error_errno!(e, "Failed to check if directory file descriptor is root")
+        })?;
+        Ok(requested && !is_root)
+    }
 
-    for line in existing.lines() {
-        if line.starts_with("root:") {
-            found_root = true;
-            // name:passwd:uid:gid:gecos:dir:shell
-            let f: Vec<&str> = line.split(':').collect();
-            let gecos = f.get(4).copied().unwrap_or("");
-            let dir = f.get(5).copied().unwrap_or("/root");
-            let old_shell = f.get(6).copied().unwrap_or(DEFAULT_ROOT_SHELL);
-            let sh = shell.unwrap_or(old_shell);
-            lines.push(format!("root:x:0:0:{gecos}:{dir}:{sh}"));
-        } else {
-            lines.push(line.to_string());
+    fn copy_from_host(source: &str, pfd: BorrowedFd, f: &str, name: &str) -> Result<bool> {
+        match copy_file_atomic_at(AT_FDCWD, source, pfd, f, 0o644, CopyFlags::empty()) {
+            Ok(()) => {
+                log_info!("Copied host's {name}.");
+                Ok(true)
+            }
+            Err(Errno::ENOENT) => Ok(false),
+            Err(e) => Err(log_error_errno!(e, "Failed to copy host's {name}")),
         }
     }
 
-    if !found_root {
-        let sh = shell.unwrap_or(DEFAULT_ROOT_SHELL);
-        // Upstream puts root first when it creates the file.
-        lines.insert(0, format!("root:x:0:0::/root:{sh}"));
+    fn write_file(pfd: BorrowedFd, f: &str, contents: &str, name: &str) -> Result {
+        write_string_file_at(pfd, f, contents, REPLACE_FILE)
+            .map_err(|e| log_error_errno!(e, "Failed to write {name}"))?;
+        log_info!("{name} written.");
+        Ok(())
     }
 
-    let content = lines.join("\n") + "\n";
-    fs::write(&passwd_path, content)?;
-    #[cfg(target_os = "linux")]
-    {
-        fs::set_permissions(&passwd_path, fs::Permissions::from_mode(0o644))?;
-    }
-    eprintln!("{}", written_message(root, &passwd_path, true));
-    Ok(())
-}
-
-fn apply_root_shell(root: &Path, settings: &Settings, force: bool) -> io::Result<bool> {
-    let shell = match &settings.root_shell {
-        Some(s) => s,
-        None => return Ok(false),
-    };
-
-    // Gate on the same rule as the password, which is what upstream does:
-    // process_root_account() decides once via should_configure() and then
-    // writes the shell and the password together.
-    //
-    // This replaced a `!passwd_path.exists() && !force` early return that was
-    // wrong in both directions. A missing passwd means the account still needs
-    // creating, not that there is nothing to do, so `--root-shell=X` against a
-    // tree with no passwd silently dropped the shell. But simply dropping that
-    // check went too far the other way and let an already-configured root shell
-    // be overwritten, which the test catches: it configures /bin/fooshell, then
-    // runs firstboot again with --root-shell=shell-overwrite and requires
-    // /bin/fooshell to survive.
-    if !should_configure_root(root, force) {
-        return Ok(false);
-    }
-
-    let passwd_path = root.join("etc/passwd");
-    ensure_parent_dir(&passwd_path)?;
-
-    let existing = fs::read_to_string(&passwd_path).unwrap_or_default();
-    let mut found_root = false;
-    let mut lines: Vec<String> = Vec::new();
-
-    for line in existing.lines() {
-        let fields: Vec<&str> = line.split(':').collect();
-        if fields.len() >= 7 && fields[0] == "root" {
-            found_root = true;
-            let mut new_fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
-            new_fields[6] = shell.clone();
-            lines.push(new_fields.join(":"));
-        } else {
-            lines.push(line.to_string());
+    fn prompt_locale(&mut self) -> Result {
+        if self.args.locale.is_some() || self.args.locale_messages.is_some() {
+            return Ok(());
         }
+        self.args.locale = read_credential_or_debug("firstboot.locale");
+        self.args.locale_messages = read_credential_or_debug("firstboot.locale-messages");
+        if self.args.locale.is_some() || self.args.locale_messages.is_some() {
+            log_debug!("Acquired locale from credentials.");
+            return Ok(());
+        }
+        if !self.args.prompt_locale {
+            log_debug!("Prompting for locale was not requested.");
+            return Ok(());
+        }
+
+        let locales =
+            get_locales().map_err(|e| log_error_errno!(e, "Cannot query locales list"))?;
+        match &locales[..] {
+            [] => {
+                log_debug!("No locales found, skipping locale selection.");
+                return Ok(());
+            }
+            [l] if l == SYSTEMD_DEFAULT_LOCALE => {
+                log_debug!(
+                    "Only installed locale is default locale anyway, not setting locale explicitly."
+                );
+                return Ok(());
+            }
+            [l] => {
+                log_debug!("Only a single locale available ({l}), selecting it as default.");
+                self.args.locale = Some(l.clone());
+                return Ok(());
+            }
+            _ => {}
+        }
+        if !self.may_prompt_for("locale", true) {
+            return Ok(());
+        }
+        self.print_welcome();
+
+        let flags =
+            LocaleLangFromEfiFlags::REQUIRE_INSTALLED | LocaleLangFromEfiFlags::SUPPRESS_EN_US;
+        let prefill = locale_lang_from_efi(flags).ok().flatten();
+        let ask = |text: &str, prefill: Option<&str>| {
+            prompt_loop(Prompt {
+                text,
+                emoji: Some(Glyph::World),
+                prefill,
+                menu: &locales,
+                ellipsize_percentage: 60,
+                n_columns: Some(3),
+                column_width: Some(20),
+                is_valid: Some(&mut |name| Ok(locale_is_ok(self.rfd.as_fd(), name))),
+                flags: PromptFlags::MAY_SKIP | PromptFlags::SHOW_MENU,
+                ..Default::default()
+            })
+        };
+        let locale = ask(
+            "Please enter the new system locale name or number",
+            prefill.as_deref(),
+        )?;
+        let mut messages = None;
+        if locale.is_some() {
+            messages = ask(
+                "Please enter the new system message locale name or number",
+                None,
+            )?;
+        }
+        // The same is what they are by default.
+        self.args.locale_messages = messages.filter(|m| Some(m) != locale.as_ref());
+        self.args.locale = locale;
+        Ok(())
     }
 
-    let created_root = !found_root;
-    if !found_root {
-        // Create minimal root entry
-        lines.push(format!("root:x:0:0:root:/root:{}", shell));
-    }
+    /// Returns whether the file was written.
+    fn process_locale(&mut self) -> Result<bool> {
+        const NAME: &str = "/etc/locale.conf";
+        let Some((f, pfd)) =
+            self.open_unconfigured(etc_locale_conf(), NAME, "locale information has been")?
+        else {
+            return Ok(false);
+        };
+        if self.may_copy(self.args.copy_locale)?
+            && Self::copy_from_host(etc_locale_conf(), pfd.as_fd(), &f, NAME)?
+        {
+            return Ok(false);
+        }
+        self.prompt_locale()?;
 
-    let content = lines.join("\n") + "\n";
-    fs::write(&passwd_path, content)?;
-    eprintln!("Set root shell to {} in {}.", shell, passwd_path.display());
-
-    // An account created here has no password, and passwd only says "see
-    // shadow". Leaving shadow without a matching entry would describe a root
-    // account whose password is simply unknown, so give it an explicitly
-    // locked, invalid one, as upstream does when no password was requested.
-    if created_root {
-        ensure_root_shadow_locked(root)?;
-    }
-    Ok(true)
-}
-
-/// A locked *and* invalid password, upstream's PASSWORD_LOCKED_AND_INVALID.
-const PASSWORD_LOCKED_AND_INVALID: &str = "!*";
-
-/// Give root a locked shadow entry, but only if it has none: an existing
-/// password, provisioned or not, is left exactly as it is.
-fn ensure_root_shadow_locked(root: &Path) -> io::Result<()> {
-    let shadow_path = root.join("etc/shadow");
-    let existing = fs::read_to_string(&shadow_path).unwrap_or_default();
-    if existing
-        .lines()
-        .any(|l| l.split(':').next() == Some("root"))
-    {
-        return Ok(());
-    }
-
-    ensure_parent_dir(&shadow_path)?;
-    let days = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        / 86400;
-    let mut lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
-    lines.push(format!(
-        "root:{PASSWORD_LOCKED_AND_INVALID}:{days}:0:99999:7:::"
-    ));
-    fs::write(&shadow_path, lines.join("\n") + "\n")?;
-    #[cfg(target_os = "linux")]
-    {
-        fs::set_permissions(&shadow_path, fs::Permissions::from_mode(0o640))?;
-    }
-    Ok(())
-}
-
-fn apply_kernel_cmdline(root: &Path, settings: &Settings, force: bool) -> io::Result<bool> {
-    let cmdline = match &settings.kernel_cmdline {
-        Some(c) => c,
-        None => return Ok(false),
-    };
-
-    if !should_apply(root, "etc/kernel/cmdline", force) {
-        return Ok(false);
-    }
-
-    let path = root.join("etc/kernel/cmdline");
-    ensure_parent_dir(&path)?;
-    fs::write(&path, format!("{}\n", cmdline))?;
-    eprintln!("{}", written_message(root, &path, true));
-    Ok(true)
-}
-
-// ---------------------------------------------------------------------------
-// Reset settings
-// ---------------------------------------------------------------------------
-
-fn reset_file(root: &Path, relative: &str) -> io::Result<bool> {
-    let path = root.join(relative);
-    if path.exists() || path.is_symlink() {
-        fs::remove_file(&path)?;
-        eprintln!("Removed {}.", path.display());
+        let mut locales = Vec::new();
+        if let Some(l) = non_empty(&self.args.locale) {
+            locales.push(format!("LANG={l}"));
+        }
+        if let Some(l) = non_empty(&self.args.locale_messages)
+            && self.args.locale != self.args.locale_messages
+        {
+            locales.push(format!("LC_MESSAGES={l}"));
+        }
+        if locales.is_empty() {
+            return Ok(false);
+        }
+        write_env_file::<&str, _>(pfd.as_fd(), &f, &[], &locales, WriteEnvFileFlags::LABEL)
+            .map_err(|e| log_error_errno!(e, "Failed to write {NAME}"))?;
+        log_info!("{NAME} written.");
         Ok(true)
+    }
+
+    /// Whether the terminal is a virtual one, for which the keymap matters.
+    fn on_local_console() -> bool {
+        match getttyname_harder(stdio_fds()[1]) {
+            Ok(ttyname) => {
+                let b = tty_is_vc_resolve(&ttyname);
+                log_debug!(
+                    "Detected connection to local console: {}",
+                    if b { "yes" } else { "no" }
+                );
+                b
+            }
+            Err(e) => {
+                log_debug_errno!(e, "Cannot determine TTY we are connected, ignoring");
+                false
+            }
+        }
+    }
+
+    fn prompt_keymap(&mut self) -> Result {
+        if self.args.keymap.is_some() {
+            return Ok(());
+        }
+        if let Some(km) = read_credential_or_debug("firstboot.keymap") {
+            if keymap_is_valid(&km) {
+                log_debug!("Acquired keymap from credential.");
+                self.args.keymap = Some(km);
+                return Ok(());
+            }
+            log_warning!("Keymap '{km}' supplied via credential is not valid, ignoring.");
+        }
+
+        let requested = if self.args.prompt_keymap_auto {
+            Self::on_local_console()
+        } else {
+            self.args.prompt_keymap
+        };
+        if !self.may_prompt_for("keymap", requested) {
+            return Ok(());
+        }
+        let kmaps = match get_keymaps() {
+            Ok(kmaps) => kmaps,
+            Err(e @ Errno::ENOENT) => {
+                log_full_errno_field!(LOG_DEBUG, e, "No keymaps are installed.");
+                return Ok(());
+            }
+            Err(e) => return Err(log_error_errno!(e, "Failed to read keymaps")),
+        };
+        self.print_welcome();
+
+        let prefill = vconsole_keymap_from_efi().ok().flatten();
+        self.args.keymap = prompt_loop(Prompt {
+            text: "Please enter the new keymap name or number",
+            emoji: Some(Glyph::Keyboard),
+            prefill: prefill.as_deref(),
+            menu: &kmaps,
+            ellipsize_percentage: 60,
+            n_columns: Some(3),
+            column_width: Some(20),
+            is_valid: Some(&mut |name| Ok(keymap_is_ok(self.rfd.as_fd(), name))),
+            flags: PromptFlags::MAY_SKIP | PromptFlags::SHOW_MENU,
+            ..Default::default()
+        })?;
+        Ok(())
+    }
+
+    /// Returns whether the file was written.
+    fn process_keymap(&mut self) -> Result<bool> {
+        const NAME: &str = "/etc/vconsole.conf";
+        let Some((f, pfd)) =
+            self.open_unconfigured(etc_vconsole_conf(), NAME, "console has been")?
+        else {
+            return Ok(false);
+        };
+        if self.may_copy(self.args.copy_keymap)?
+            && Self::copy_from_host(etc_vconsole_conf(), pfd.as_fd(), &f, NAME)?
+        {
+            return Ok(false);
+        }
+        self.prompt_keymap()?;
+        if non_empty(&self.args.keymap).is_none() {
+            return Ok(false);
+        }
+
+        let vc = VCContext {
+            keymap: self.args.keymap.clone(),
+            toggle: None,
+        };
+        let xc = vconsole_convert_to_x11(&vc, None)
+            .map_err(|e| log_error_errno!(e, "Failed to convert keymap data"))?;
+        let mut keymap = Vec::new();
+        vconsole_serialize(&vc, &xc, &mut keymap)
+            .map_err(|e| log_error_errno!(e, "Failed to serialize keymap data"))?;
+        write_vconsole_conf(pfd.as_fd(), &f, &keymap)
+            .map_err(|e| log_error_errno!(e, "Failed to write {NAME}"))?;
+        log_info!("{NAME} written.");
+        Ok(true)
+    }
+
+    fn prompt_timezone(&mut self) -> Result {
+        if self.args.timezone.is_some() {
+            return Ok(());
+        }
+        if let Some(tz) = read_credential_or_debug("firstboot.timezone") {
+            if timezone_is_valid(&tz) {
+                log_debug!("Acquired timezone from credential.");
+                self.args.timezone = Some(tz);
+                return Ok(());
+            }
+            log_warning!("Timezone '{tz}' supplied via credential is not valid, ignoring.");
+        }
+        if !self.may_prompt_for("timezone", self.args.prompt_timezone) {
+            return Ok(());
+        }
+        let zones =
+            get_timezones().map_err(|e| log_error_errno!(e, "Cannot query timezone list"))?;
+        self.print_welcome();
+
+        self.args.timezone = prompt_loop(Prompt {
+            text: "Please enter the new timezone name or number",
+            emoji: Some(Glyph::Clock),
+            menu: &zones,
+            ellipsize_percentage: 30,
+            n_columns: Some(3),
+            column_width: Some(20),
+            is_valid: Some(&mut |name| Ok(timezone_is_valid(name))),
+            flags: PromptFlags::MAY_SKIP | PromptFlags::SHOW_MENU,
+            ..Default::default()
+        })?;
+        Ok(())
+    }
+
+    fn process_timezone(&mut self) -> Result {
+        let Some((f, pfd)) =
+            self.open_unconfigured(etc_localtime(), "/etc/localtime", "timezone has been")?
+        else {
+            return Ok(());
+        };
+        let create = |target: &str| {
+            symlinkat_atomic_full(target, pfd.as_fd(), &f, SymlinkFlags::LABEL)
+                .map_err(|e| log_error_errno!(e, "Failed to create /etc/localtime symlink"))
+        };
+        if self.may_copy(self.args.copy_timezone)? {
+            match readlink_malloc(etc_localtime()) {
+                Ok(s) => {
+                    create(&s)?;
+                    log_info!("Copied host's /etc/localtime.");
+                    return Ok(());
+                }
+                Err(Errno::ENOENT) => {}
+                Err(e) => return Err(log_error_errno!(e, "Failed to read host's /etc/localtime")),
+            }
+        }
+        self.prompt_timezone()?;
+        let Some(tz) = non_empty(&self.args.timezone) else {
+            return Ok(());
+        };
+
+        create(&path_make_relative_parent(
+            etc_localtime(),
+            &format!("/usr/share/zoneinfo/{tz}"),
+        )?)?;
+        log_info!("/etc/localtime written");
+        Ok(())
+    }
+
+    fn prompt_hostname(&mut self) -> Result {
+        if self.args.hostname.is_some() {
+            return Ok(());
+        }
+        if let Some(hn) = read_credential_or_debug("firstboot.hostname") {
+            if hostname_is_valid(&hn, ValidHostnameFlags::TRAILING_DOT | HOSTNAME_WILDCARDS) {
+                log_debug!("Acquired hostname from credentials.");
+                self.args.hostname = Some(hostname_cleanup(&hn));
+                return Ok(());
+            }
+            log_warning!("Hostname '{hn}' supplied via credential is not valid, ignoring.");
+        }
+        if !self.may_prompt_for("hostname", self.args.prompt_hostname) {
+            return Ok(());
+        }
+        self.print_welcome();
+
+        let hostname = prompt_loop(Prompt {
+            text: "Please enter the new hostname",
+            emoji: Some(Glyph::Label),
+            ellipsize_percentage: 100,
+            n_columns: Some(3),
+            column_width: Some(20),
+            is_valid: Some(&mut |name| {
+                Ok(hostname_is_valid(name, ValidHostnameFlags::TRAILING_DOT))
+            }),
+            flags: PromptFlags::MAY_SKIP,
+            ..Default::default()
+        })?;
+        self.args.hostname = hostname.map(|h| hostname_cleanup(&h));
+        Ok(())
+    }
+
+    /// With the wildcards replaced, so that later changes of the word lists do not change the name.
+    fn resolve_hostname(template: &str) -> Option<String> {
+        let resolved = match hostname_substitute_wildcards(template) {
+            Ok(resolved) => resolved,
+            Err(e) => {
+                log_warning_errno!(
+                    e,
+                    "Failed to resolve wildcards in hostname '{template}', writing it verbatim"
+                );
+                return None;
+            }
+        };
+        if !hostname_is_valid(&resolved, ValidHostnameFlags::TRAILING_DOT) {
+            log_warning!(
+                "Resolved hostname '{resolved}' is invalid, writing template '{template}' verbatim instead."
+            );
+            return None;
+        }
+        Some(resolved)
+    }
+
+    fn set_via_hostnamed(hostname: &str) -> bool {
+        let mut vl = match Varlink::connect_address("/run/systemd/io.systemd.Hostname") {
+            Ok(vl) => vl,
+            Err(e) => {
+                log_warning_errno!(
+                    e,
+                    "Failed to connect to systemd-hostnamed, writing /etc/hostname directly"
+                );
+                return false;
+            }
+        };
+        let parameters = Builder::new().string("newValue", hostname);
+        match vl.call_full("io.systemd.Hostname.SetStaticHostname", parameters) {
+            Err(e) => {
+                log_warning_errno!(
+                    e,
+                    "Failed to call io.systemd.Hostname.SetStaticHostname, writing /etc/hostname directly"
+                );
+                false
+            }
+            Ok(reply) => match reply.error_id {
+                Some(id) => {
+                    let _ = error_to_errno(&id, &reply.parameters);
+                    log_warning!(
+                        "Failed to set static hostname, writing /etc/hostname directly: {id}"
+                    );
+                    false
+                }
+                None => {
+                    log_info!("Static hostname configured via systemd-hostnamed.");
+                    true
+                }
+            },
+        }
+    }
+
+    fn process_hostname(&mut self) -> Result {
+        const NAME: &str = "/etc/hostname";
+        // Unlike the others this may be a symlink.
+        let flags = ChaseFlags::MKDIR_0755 | ChaseFlags::WARN;
+        let (f, pfd) =
+            chase_and_open_parent_at(self.rfd.as_fd(), self.rfd.as_fd(), etc_hostname(), flags)
+                .map_err(|e| log_error_errno!(e, "Failed to chase {NAME}"))?;
+        if !should_configure(&self.args, pfd.as_fd(), &f)? {
+            log_debug!("Found {NAME}, assuming hostname has been configured.");
+            return Ok(());
+        }
+        self.prompt_hostname()?;
+        let Some(template) = non_empty(&self.args.hostname) else {
+            return Ok(());
+        };
+
+        // Another system has another machine ID, so its name is resolved at each boot instead.
+        let resolved = if self.args.root.is_none() {
+            Self::resolve_hostname(template)
+        } else {
+            None
+        };
+        if let Some(resolved) = &resolved
+            && Self::set_via_hostnamed(resolved)
+        {
+            return Ok(());
+        }
+        Self::write_file(
+            pfd.as_fd(),
+            &f,
+            resolved.as_deref().unwrap_or(template),
+            NAME,
+        )
+    }
+
+    fn process_machine_id(&self) -> Result {
+        const NAME: &str = "/etc/machine-id";
+        let Some((_, pfd)) = self.open_unconfigured(NAME, NAME, "machine-id has been")? else {
+            return Ok(());
+        };
+        let Some(id) = &self.args.machine_id else {
+            log_debug!("Initialization of machine-id was not requested, skipping.");
+            return Ok(());
+        };
+        Self::write_file(pfd.as_fd(), "machine-id", &id.to_string(), NAME)
+    }
+
+    fn process_machine_tags(&mut self) -> Result {
+        const NAME: &str = "/etc/machine-info";
+        let (f, pfd) = self.open_parent(NAME, "/etc/machine-info parent")?;
+        if !should_configure(&self.args, pfd.as_fd(), &f)? {
+            log_debug!("Found {NAME}, assuming machine tags have been configured.");
+            return Ok(());
+        }
+        if self.args.machine_tags.is_none()
+            && let Some(tags) = read_credential_or_debug("firstboot.machine-tags")
+        {
+            match machine_tags_from_string(&tags, false) {
+                Ok(l) => {
+                    log_debug!("Acquired machine tags list from credentials.");
+                    self.args.machine_tags = Some(l).filter(|l| !l.is_empty());
+                }
+                Err(e) => {
+                    log_warning_errno!(
+                        e,
+                        "Failed to parse machine tags '{tags}', ignoring credential"
+                    );
+                }
+            }
+        }
+        let Some(tags) = &self.args.machine_tags else {
+            log_debug!("Initialization of machine tags was not requested, skipping.");
+            return Ok(());
+        };
+        let c = format!("TAGS=\"{}\"\n", tags.join(":"));
+        Self::write_file(pfd.as_fd(), "machine-info", &c, NAME)
+    }
+
+    fn process_kernel_cmdline(&self) -> Result {
+        const NAME: &str = "/etc/kernel/cmdline";
+        let Some((_, pfd)) = self.open_unconfigured(NAME, NAME, "kernel command line has been")?
+        else {
+            return Ok(());
+        };
+        let Some(cmdline) = &self.args.kernel_cmdline else {
+            log_debug!("Creation of {NAME} was not requested, skipping.");
+            return Ok(());
+        };
+        Self::write_file(pfd.as_fd(), "cmdline", cmdline, NAME)
+    }
+
+    fn reset_one(&self, path: &str) -> Result {
+        let flags = ChaseFlags::WARN | ChaseFlags::NOFOLLOW;
+        let (f, pfd) =
+            match chase_and_open_parent_at(self.rfd.as_fd(), self.rfd.as_fd(), path, flags) {
+                Ok(r) => r,
+                Err(Errno::ENOENT) => return Ok(()),
+                Err(e) => return Err(log_error_errno!(e, "Failed to resolve {path}")),
+            };
+        match unlinkat(&pfd, f.as_str(), UnlinkatFlags::NoRemoveDir) {
+            Ok(()) => {
+                log_info!("Removed {path}");
+                Ok(())
+            }
+            Err(Errno::ENOENT) => Ok(()),
+            Err(e) => Err(log_error_errno!(e, "Failed to remove {path}")),
+        }
+    }
+
+    fn process_reset(&self) -> Result {
+        if !self.args.reset {
+            return Ok(());
+        }
+        [
+            etc_locale_conf(),
+            etc_vconsole_conf(),
+            etc_hostname(),
+            "/etc/machine-id",
+            "/etc/kernel/cmdline",
+            etc_localtime(),
+        ]
+        .iter()
+        .try_for_each(|p| self.reset_one(p))
+    }
+
+    fn bus(&mut self) -> Result<&Bus> {
+        match &mut self.bus {
+            Some(bus) => Ok(bus),
+            bus => {
+                let (transport, scope) = (BusTransport::Local, RuntimeScope::System);
+                Ok(bus.insert(
+                    bus_connect_transport_systemd(transport, None, scope)
+                        .map_err(|e| bus_log_connect_error(e, transport, scope))?,
+                ))
+            }
+        }
+    }
+
+    fn reload_system_manager(&mut self) -> Result {
+        bus_service_manager_reload(self.bus()?)?;
+        log_info!("Requested manager reload to apply locale configuration.");
+        Ok(())
+    }
+
+    fn reload_vconsole(&mut self) -> Result {
+        let bus = self.bus()?;
+        let mut w =
+            bus_wait_for_jobs_new(bus).map_err(|e| log_error_errno!(e, "Could not watch jobs"))?;
+        let args = ("systemd-vconsole-setup.service", "replace");
+        let reply = bus_call_method(bus, &BUS_SYSTEMD_MGR, "RestartUnit", &args).map_err(|e| {
+            log_error_synthetic!(
+                e.errno(),
+                "Failed to issue method call: {}",
+                e.bus_error_message()
+            )
+        })?;
+        let object: String = reply
+            .read()
+            .map_err(|e| log_error_errno!(e, "Failed to parse bus message"))?;
+        bus_wait_for_jobs_one(&mut w, &object, WaitJobsFlags::LOG_ERROR, &[]).map_err(|e| {
+            log_error_errno!(
+                e,
+                "Failed to wait for systemd-vconsole-setup.service/restart"
+            )
+        })
+    }
+
+    fn process(&mut self, offline: bool) -> Result {
+        // This depends on the root directory.
+        let rfd = self.rfd.as_fd();
+        if let Some(keymap) = self
+            .args
+            .keymap
+            .as_deref()
+            .filter(|k| !keymap_is_ok(rfd, k))
+        {
+            return Err(log_error_synthetic!(
+                Errno::EINVAL,
+                "Keymap {keymap} is not installed."
+            ));
+        }
+        for locale in [&self.args.locale, &self.args.locale_messages]
+            .into_iter()
+            .flatten()
+        {
+            if !locale_is_ok(rfd, locale) {
+                return Err(log_error_synthetic!(
+                    Errno::EINVAL,
+                    "Locale {locale} is not installed."
+                ));
+            }
+        }
+        if let Some(shell) = &self.args.root_shell {
+            root_account::find_shell(rfd, shell)?;
+        }
+
+        self.process_reset()?;
+        if self.process_locale()? && !offline {
+            let _ = self.reload_system_manager();
+        }
+        if self.process_keymap()? && !offline {
+            let _ = self.reload_vconsole();
+        }
+        self.process_timezone()?;
+        self.process_hostname()?;
+        self.process_root_account()?;
+        self.process_kernel_cmdline()?;
+        self.process_machine_id()?;
+        self.process_machine_tags()
+    }
+}
+
+/// The kernel command line tells whether to ask when the system itself is set up, as opposed to some
+/// other tree.
+fn honor_kernel_command_line(args: &mut Args) -> Result {
+    let mode = firstboot_mode_from_cmdline().map_err(|(e, bad)| {
+        let bad = bad
+            .map(|bad| format!(" (invalid value '{bad}')"))
+            .unwrap_or_default();
+        log_error_errno!(
+            e,
+            "Failed to parse systemd.firstboot= kernel command line argument{bad}"
+        )
+    })?;
+    match mode {
+        FirstBootMode::No => {
+            log_debug!(
+                "Found systemd.firstboot=no kernel command line argument, turning off all prompts."
+            );
+            args.set_prompts(false);
+        }
+        FirstBootMode::Headless => {
+            log_debug!(
+                "Found systemd.firstboot=headless kernel command line argument, skipping interactive prompts but keeping non-interactive auto-configuration."
+            );
+            args.headless = true;
+        }
+        FirstBootMode::Interactive => {}
+    }
+    Ok(())
+}
+
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    let Some(mut args) = parse_argv(argv)? else {
+        return Ok(0);
+    };
+    log_setup();
+    umask(Mode::from_bits_truncate(0o022));
+
+    let offline = args.root.is_some() || args.image.is_some();
+    if !offline {
+        honor_kernel_command_line(&mut args)?;
+    }
+    mac_init()?;
+
+    let mut _loop_device = None;
+    let rfd = if let Some(image) = &args.image {
+        let flags = DissectImageFlags::GENERIC_ROOT
+            | DissectImageFlags::REQUIRE_ROOT
+            | DissectImageFlags::VALIDATE_OS
+            | DissectImageFlags::RELAX_VAR_CHECK
+            | DissectImageFlags::FSCK
+            | DissectImageFlags::GROWFS
+            | DissectImageFlags::ALLOW_USERSPACE_VERITY;
+        let (mounted_dir, rfd, device) =
+            mount_image_privately_interactively(image, args.image_policy.as_ref(), flags)?;
+        args.root = Some(mounted_dir);
+        _loop_device = Some(device);
+        rfd
     } else {
-        Ok(false)
+        let root = empty_to_root(args.root.as_deref());
+        open(root, OFlag::O_DIRECTORY | OFlag::O_CLOEXEC, Mode::empty())
+            .map_err(|e| log_error_errno!(e, "Failed to open {root}"))?
+    };
+    let _prefix = args
+        .image
+        .as_ref()
+        .or(args.root.as_ref())
+        .map(|p| LogPrefix::set(p));
+
+    let mut c = FirstBoot {
+        args,
+        rfd,
+        welcome_done: false,
+        mute_console_link: None,
+        bus: None,
+    };
+    let r = c.process(offline);
+
+    if let Some(mut link) = c.mute_console_link.take() {
+        let _ = link.flush();
     }
+    chrome_hide();
+    if c.welcome_done {
+        println!(
+            "\n{}Exiting first boot settings tool.{}\n",
+            ansi_grey(),
+            ansi_normal()
+        );
+        let _ = stdout().flush();
+    }
+    if let Some(bus) = c.bus.take() {
+        bus.flush_close();
+    }
+    r.map(|()| 0)
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-fn ensure_parent_dir(path: &Path) -> io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.exists()
-    {
-        fs::create_dir_all(parent)?;
-    }
-    Ok(())
-}
-
-fn print_usage() {
-    eprintln!(
-        "\
-Usage: systemd-firstboot [OPTIONS...]
-
-Initialize basic system settings on or before the first boot.
-
-Options:
-     --root=PATH              Operate on an alternate root filesystem
-     --image=PATH             Operate on a disk image (not yet supported)
-     --locale=LOCALE          Set system locale (LANG)
-     --locale-messages=LOCALE Set message locale (LC_MESSAGES)
-     --keymap=KEYMAP          Set console keymap
-     --timezone=TIMEZONE      Set system timezone
-     --hostname=NAME          Set system hostname
-     --machine-id=ID          Set machine ID
-     --root-password=PW       Set root password
-     --root-password-hashed=H Set root password (pre-hashed)
-     --root-password-file=F   Read root password from file
-     --root-shell=SHELL       Set root login shell
-     --kernel-command-line=CL Set kernel command line
-     --setup-machine-id       Generate and set a new machine ID
-     --delete-root-password   Delete root password
-     --force                  Overwrite existing configuration files
-     --prompt                 Prompt for all unconfigured settings
-     --prompt-locale          Prompt for locale
-     --prompt-keymap          Prompt for keymap
-     --prompt-timezone        Prompt for timezone
-     --prompt-hostname        Prompt for hostname
-     --prompt-root-password   Prompt for root password
-     --prompt-root-shell      Prompt for root shell
-     --copy-locale            Copy locale from host
-     --copy-keymap            Copy keymap from host
-     --copy-timezone          Copy timezone from host
-     --copy-root-password     Copy root password from host
-     --copy-root-shell        Copy root shell from host
-     --reset-locale           Remove locale configuration
-     --reset-keymap           Remove keymap configuration
-     --reset-timezone         Remove timezone configuration
-     --reset-hostname         Remove hostname configuration
-     --reset-machine-id       Remove machine ID
-     --reset-root-password    Remove root password from shadow
-     --reset-root-shell       Reset root shell in passwd
-     --reset-kernel-cmdline   Remove kernel cmdline configuration
-     --welcome=BOOL           Show welcome message (default: true)
-  -h --help                   Show this help
-     --version                Show version"
-    );
-}
-
-fn print_welcome() {
-    eprintln!();
-    eprintln!("Welcome to your new installation!");
-    eprintln!();
-    eprintln!("Please configure basic system settings. These can be changed");
-    eprintln!("at any time by editing the respective configuration files.");
-    eprintln!();
-}
-
-// ---------------------------------------------------------------------------
-// Main logic
-// ---------------------------------------------------------------------------
-
-fn run(argv: &[String]) -> Result<(), String> {
-    let args = parse_args(argv)?;
-
-    if args.image.is_some() {
-        return Err("--image is not yet supported".to_string());
-    }
-
-    let root = &args.root;
-
-    // Ensure root exists
-    if !root.exists() {
-        return Err(format!("Root directory does not exist: {}", root.display()));
-    }
-
-    // Process resets first
-    let mut any_reset = false;
-    if args.reset_locale {
-        reset_file(root, "etc/locale.conf").map_err(|e| e.to_string())?;
-        any_reset = true;
-    }
-    if args.reset_keymap {
-        reset_file(root, "etc/vconsole.conf").map_err(|e| e.to_string())?;
-        any_reset = true;
-    }
-    if args.reset_timezone {
-        reset_file(root, "etc/localtime").map_err(|e| e.to_string())?;
-        any_reset = true;
-    }
-    if args.reset_hostname {
-        reset_file(root, "etc/hostname").map_err(|e| e.to_string())?;
-        any_reset = true;
-    }
-    if args.reset_machine_id {
-        reset_file(root, "etc/machine-id").map_err(|e| e.to_string())?;
-        any_reset = true;
-    }
-    if args.reset_root_password {
-        // Reset root password to locked
-        let shadow_path = root.join("etc/shadow");
-        if shadow_path.exists() {
-            let content = fs::read_to_string(&shadow_path).map_err(|e| e.to_string())?;
-            let mut lines: Vec<String> = Vec::new();
-            for line in content.lines() {
-                let fields: Vec<&str> = line.split(':').collect();
-                if fields.len() >= 2 && fields[0] == "root" {
-                    let mut new_fields: Vec<String> =
-                        fields.iter().map(|f| f.to_string()).collect();
-                    new_fields[1] = "!".to_string();
-                    lines.push(new_fields.join(":"));
-                } else {
-                    lines.push(line.to_string());
-                }
-            }
-            fs::write(&shadow_path, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
-            eprintln!("Reset root password in {}.", shadow_path.display());
-        }
-        any_reset = true;
-    }
-    if args.reset_root_shell {
-        // Reset root shell to /bin/bash
-        let passwd_path = root.join("etc/passwd");
-        if passwd_path.exists() {
-            let content = fs::read_to_string(&passwd_path).map_err(|e| e.to_string())?;
-            let mut lines: Vec<String> = Vec::new();
-            for line in content.lines() {
-                let fields: Vec<&str> = line.split(':').collect();
-                if fields.len() >= 7 && fields[0] == "root" {
-                    let mut new_fields: Vec<String> =
-                        fields.iter().map(|f| f.to_string()).collect();
-                    new_fields[6] = "/bin/bash".to_string();
-                    lines.push(new_fields.join(":"));
-                } else {
-                    lines.push(line.to_string());
-                }
-            }
-            fs::write(&passwd_path, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
-            eprintln!("Reset root shell in {}.", passwd_path.display());
-        }
-        any_reset = true;
-    }
-    if args.reset_kernel_cmdline {
-        reset_file(root, "etc/kernel/cmdline").map_err(|e| e.to_string())?;
-        any_reset = true;
-    }
-
-    // If only resets were requested, we're done
-    if any_reset
-        && args.settings.locale.is_none()
-        && args.settings.locale_messages.is_none()
-        && args.settings.keymap.is_none()
-        && args.settings.timezone.is_none()
-        && args.settings.hostname.is_none()
-        && args.settings.machine_id.is_none()
-        && args.settings.root_password.is_none()
-        && args.settings.root_shell.is_none()
-        && args.settings.kernel_cmdline.is_none()
-        && !args.prompt
-        && !args.prompt_locale
-        && !args.prompt_keymap
-        && !args.prompt_timezone
-        && !args.prompt_hostname
-        && !args.prompt_root_password
-        && !args.prompt_root_shell
-        && !args.copy_locale
-        && !args.copy_keymap
-        && !args.copy_timezone
-        && !args.copy_root_password
-        && !args.copy_root_shell
-        && !args.delete_root_password
-    {
-        return Ok(());
-    }
-
-    // Check if system was already booted.
-    //
-    // Only for the RUNNING system. Applied to an arbitrary --root tree this is
-    // wrong and quietly destructive of intent: the check is "does <root>/etc/
-    // machine-id hold a real id", so as soon as anything sets a machine-id in
-    // that tree, every later firstboot call against it silently does nothing.
-    // TEST-74-AUX-UTILS.firstboot walks straight into that, setting
-    // --machine-id= and then finding --root-password= ignored.
-    //
-    // Upstream has no such blanket guard in firstboot itself; first-boot-ness
-    // gates the SERVICE via ConditionFirstBoot=, while the tool applies what it
-    // was asked for and each step decides on its own file.
-    if root == Path::new("/") && system_already_booted(root) && !args.force {
-        eprintln!("System already booted, skipping firstboot configuration.");
-        eprintln!("Use --force to override.");
-        return Ok(());
-    }
-
-    let mut settings = args.settings.clone();
-
-    // Load credentials
-    load_settings_from_credentials(&mut settings);
-
-    // Copy from host.
-    //
-    // For locale and keymap this is a VERBATIM file copy, as upstream does with
-    // copy_file_atomic_at(). Reconstructing the file from the LANG/LC_MESSAGES
-    // or KEYMAP values it happens to parse would drop every other variable, and
-    // any comments and formatting with them; the test diffs the copy against
-    // the host file, so it has to match byte for byte. Parsing into settings
-    // remains the fallback for when the host has no such file.
-    // A successful verbatim copy writes the file directly (bypassing the
-    // apply_* path that sets any_applied), so track it so the "nothing to do"
-    // message is not printed after a copy actually happened.
-    let mut any_copied = false;
-    if args.copy_locale {
-        if copy_host_file_verbatim(root, "etc/locale.conf", args.force)
-            .map_err(|e| e.to_string())?
-        {
-            any_copied = true;
-        } else {
-            copy_locale_from_host(&mut settings);
-        }
-    }
-    if args.copy_keymap {
-        if copy_host_file_verbatim(root, "etc/vconsole.conf", args.force)
-            .map_err(|e| e.to_string())?
-        {
-            any_copied = true;
-        } else {
-            copy_keymap_from_host(&mut settings);
-        }
-    }
-    if args.copy_timezone {
-        copy_timezone_from_host(&mut settings);
-    }
-    if args.copy_root_password {
-        copy_root_password_from_host(&mut settings);
-    }
-    if args.copy_root_shell {
-        copy_root_shell_from_host(&mut settings);
-    }
-
-    // Interactive prompts
-    let prompting = args.prompt
-        || args.prompt_locale
-        || args.prompt_keymap
-        || args.prompt_timezone
-        || args.prompt_hostname
-        || args.prompt_root_password
-        || args.prompt_root_shell;
-
-    if prompting && args.welcome {
-        print_welcome();
-    }
-
-    if (args.prompt || args.prompt_locale) && settings.locale.is_none() {
-        settings.locale = prompt_value("System locale (LANG)", Some("C.UTF-8"));
-    }
-
-    // Upstream asks for LC_MESSAGES straight after LANG, so --prompt-locale
-    // consumes TWO answers, not one. Only asking for LANG left the second line
-    // of input unread and LC_MESSAGES unset.
-    if (args.prompt || args.prompt_locale) && settings.locale_messages.is_none() {
-        settings.locale_messages = prompt_value("System message locale (LC_MESSAGES)", None);
-    }
-
-    if (args.prompt || args.prompt_keymap) && settings.keymap.is_none() {
-        settings.keymap = prompt_value("Console keymap", Some("us"));
-    }
-
-    if (args.prompt || args.prompt_timezone) && settings.timezone.is_none() {
-        settings.timezone = prompt_value("Timezone", Some("UTC"));
-    }
-
-    if (args.prompt || args.prompt_hostname) && settings.hostname.is_none() {
-        loop {
-            let input = prompt_value("Hostname", Some("localhost"));
-            match input {
-                Some(ref h) if is_valid_hostname(h) => {
-                    settings.hostname = input;
-                    break;
-                }
-                Some(ref h) => {
-                    eprintln!("Invalid hostname: {}", h);
-                }
-                None => break,
-            }
-        }
-    }
-
-    if (args.prompt || args.prompt_root_password)
-        && settings.root_password.is_none()
-        && !args.delete_root_password
-    {
-        loop {
-            let pw1 = prompt_password("Root password");
-            if pw1.is_none() {
-                break;
-            }
-            let pw2 = prompt_password("Repeat root password");
-            if pw1 == pw2 {
-                settings.root_password = pw1;
-                settings.root_password_hashed = Some(false);
-                break;
-            } else {
-                eprintln!("Passwords do not match, please try again.");
-            }
-        }
-    }
-
-    if (args.prompt || args.prompt_root_shell) && settings.root_shell.is_none() {
-        settings.root_shell = prompt_value("Root shell", Some("/bin/bash"));
-    }
-
-    // Apply settings
-    let mut any_applied = false;
-
-    // Being asked for a root password and declining to give one is still an
-    // answer: upstream creates a LOCKED root account rather than leaving the
-    // tree with no root entry at all. Without this, `--prompt-root-password
-    // </dev/null` succeeded while writing nothing.
-    if (args.prompt || args.prompt_root_password)
-        && settings.root_password.is_none()
-        && !args.delete_root_password
-        && should_configure_root(root, args.force)
-    {
-        write_root_passwd_entry(root, settings.root_shell.as_deref()).map_err(|e| e.to_string())?;
-        ensure_root_shadow_locked(root).map_err(|e| e.to_string())?;
-        any_applied = true;
-    }
-
-    if apply_locale(root, &settings, args.force).map_err(|e| e.to_string())? {
-        any_applied = true;
-    }
-    if apply_keymap(root, &settings, args.force).map_err(|e| e.to_string())? {
-        any_applied = true;
-    }
-    if apply_timezone(root, &settings, args.force).map_err(|e| e.to_string())? {
-        any_applied = true;
-    }
-    if apply_hostname(root, &settings, args.force).map_err(|e| e.to_string())? {
-        any_applied = true;
-    }
-    if apply_machine_id(root, &settings, args.force).map_err(|e| e.to_string())? {
-        any_applied = true;
-    }
-    if apply_root_password(root, &settings, args.force, args.delete_root_password)
-        .map_err(|e| e.to_string())?
-    {
-        any_applied = true;
-    }
-    if apply_root_shell(root, &settings, args.force).map_err(|e| e.to_string())? {
-        any_applied = true;
-    }
-    if apply_kernel_cmdline(root, &settings, args.force).map_err(|e| e.to_string())? {
-        any_applied = true;
-    }
-
-    if !any_applied && !any_reset && !any_copied && !prompting {
-        eprintln!("No settings to apply.");
-    }
-
-    Ok(())
-}
-
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Err(e) = run(&args) {
-        eprintln!("systemd-firstboot: {}", e);
-        process::exit(1);
-    }
-}
-
-// ===========================================================================
-// Tests
-// ===========================================================================
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    fn temp_dir() -> TempDir {
-        TempDir::new().expect("failed to create temp dir")
-    }
-
-    fn setup_root(root: &Path) {
-        fs::create_dir_all(root.join("etc")).unwrap();
-    }
-
-    // -----------------------------------------------------------------------
-    // parse_args tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_parse_args_empty() {
-        let args = parse_args(&[]).unwrap();
-        assert_eq!(args.root, PathBuf::from("/"));
-        assert!(!args.force);
-        assert!(!args.prompt);
-        assert!(args.settings.locale.is_none());
-    }
-
-    #[test]
-    fn test_parse_args_locale() {
-        let args = parse_args(&["--locale=en_US.UTF-8".to_string()]).unwrap();
-        assert_eq!(args.settings.locale, Some("en_US.UTF-8".to_string()));
-    }
-
-    #[test]
-    fn test_parse_args_locale_separate() {
-        let args = parse_args(&["--locale".to_string(), "en_US.UTF-8".to_string()]).unwrap();
-        assert_eq!(args.settings.locale, Some("en_US.UTF-8".to_string()));
-    }
-
-    #[test]
-    fn test_parse_args_root() {
-        let args = parse_args(&["--root=/sysroot".to_string()]).unwrap();
-        assert_eq!(args.root, PathBuf::from("/sysroot"));
-    }
-
-    #[test]
-    fn test_parse_args_force() {
-        let args = parse_args(&["--force".to_string()]).unwrap();
-        assert!(args.force);
-    }
-
-    #[test]
-    fn test_parse_args_prompt() {
-        let args = parse_args(&["--prompt".to_string()]).unwrap();
-        assert!(args.prompt);
-    }
-
-    #[test]
-    fn test_parse_args_prompt_locale() {
-        let args = parse_args(&["--prompt-locale".to_string()]).unwrap();
-        assert!(args.prompt_locale);
-    }
-
-    #[test]
-    fn test_parse_args_copy_locale() {
-        let args = parse_args(&["--copy-locale".to_string()]).unwrap();
-        assert!(args.copy_locale);
-    }
-
-    #[test]
-    fn test_parse_args_reset_locale() {
-        let args = parse_args(&["--reset-locale".to_string()]).unwrap();
-        assert!(args.reset_locale);
-    }
-
-    #[test]
-    fn test_parse_args_hostname() {
-        let args = parse_args(&["--hostname=myhost".to_string()]).unwrap();
-        assert_eq!(args.settings.hostname, Some("myhost".to_string()));
-    }
-
-    #[test]
-    fn test_parse_args_timezone() {
-        let args = parse_args(&["--timezone=Europe/Berlin".to_string()]).unwrap();
-        assert_eq!(args.settings.timezone, Some("Europe/Berlin".to_string()));
-    }
-
-    #[test]
-    fn test_parse_args_machine_id() {
-        let args =
-            parse_args(&["--machine-id=0123456789abcdef0123456789abcdef".to_string()]).unwrap();
-        assert_eq!(
-            args.settings.machine_id,
-            Some("0123456789abcdef0123456789abcdef".to_string())
-        );
-    }
-
-    #[test]
-    fn test_parse_args_keymap() {
-        let args = parse_args(&["--keymap=de".to_string()]).unwrap();
-        assert_eq!(args.settings.keymap, Some("de".to_string()));
-    }
-
-    #[test]
-    fn test_parse_args_root_password() {
-        let args = parse_args(&["--root-password=secret".to_string()]).unwrap();
-        assert_eq!(args.settings.root_password, Some("secret".to_string()));
-        assert_eq!(args.settings.root_password_hashed, Some(false));
-    }
-
-    #[test]
-    fn test_parse_args_root_password_hashed() {
-        let args = parse_args(&["--root-password-hashed=$6$salt$hash".to_string()]).unwrap();
-        assert_eq!(
-            args.settings.root_password,
-            Some("$6$salt$hash".to_string())
-        );
-        assert_eq!(args.settings.root_password_hashed, Some(true));
-    }
-
-    #[test]
-    fn test_parse_args_root_shell() {
-        let args = parse_args(&["--root-shell=/bin/zsh".to_string()]).unwrap();
-        assert_eq!(args.settings.root_shell, Some("/bin/zsh".to_string()));
-    }
-
-    #[test]
-    fn test_parse_args_kernel_cmdline() {
-        let args = parse_args(&["--kernel-command-line=quiet splash".to_string()]).unwrap();
-        assert_eq!(
-            args.settings.kernel_cmdline,
-            Some("quiet splash".to_string())
-        );
-    }
-
-    #[test]
-    fn test_parse_args_delete_root_password() {
-        let args = parse_args(&["--delete-root-password".to_string()]).unwrap();
-        assert!(args.delete_root_password);
-    }
-
-    #[test]
-    fn test_parse_args_welcome_false() {
-        let args = parse_args(&["--welcome=false".to_string()]).unwrap();
-        assert!(!args.welcome);
-    }
-
-    #[test]
-    fn test_parse_args_welcome_true() {
-        let args = parse_args(&["--welcome=yes".to_string()]).unwrap();
-        assert!(args.welcome);
-    }
-
-    #[test]
-    fn test_parse_args_setup_machine_id() {
-        let args = parse_args(&["--setup-machine-id".to_string()]).unwrap();
-        assert!(args.settings.machine_id.is_some());
-        assert!(is_valid_machine_id(
-            args.settings.machine_id.as_ref().unwrap()
-        ));
-    }
-
-    #[test]
-    fn test_parse_args_multiple_options() {
-        let args = parse_args(&[
-            "--locale=en_US.UTF-8".to_string(),
-            "--hostname=myhost".to_string(),
-            "--timezone=UTC".to_string(),
-            "--force".to_string(),
-        ])
-        .unwrap();
-        assert_eq!(args.settings.locale, Some("en_US.UTF-8".to_string()));
-        assert_eq!(args.settings.hostname, Some("myhost".to_string()));
-        assert_eq!(args.settings.timezone, Some("UTC".to_string()));
-        assert!(args.force);
-    }
-
-    #[test]
-    fn test_parse_args_unknown_option() {
-        let result = parse_args(&["--nonexistent".to_string()]);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_parse_args_missing_value() {
-        let result = parse_args(&["--locale".to_string()]);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_parse_args_all_resets() {
-        let args = parse_args(&[
-            "--reset-locale".to_string(),
-            "--reset-keymap".to_string(),
-            "--reset-timezone".to_string(),
-            "--reset-hostname".to_string(),
-            "--reset-machine-id".to_string(),
-            "--reset-root-password".to_string(),
-            "--reset-root-shell".to_string(),
-            "--reset-kernel-cmdline".to_string(),
-        ])
-        .unwrap();
-        assert!(args.reset_locale);
-        assert!(args.reset_keymap);
-        assert!(args.reset_timezone);
-        assert!(args.reset_hostname);
-        assert!(args.reset_machine_id);
-        assert!(args.reset_root_password);
-        assert!(args.reset_root_shell);
-        assert!(args.reset_kernel_cmdline);
-    }
-
-    #[test]
-    fn test_parse_args_all_copies() {
-        let args = parse_args(&[
-            "--copy-locale".to_string(),
-            "--copy-keymap".to_string(),
-            "--copy-timezone".to_string(),
-            "--copy-root-password".to_string(),
-            "--copy-root-shell".to_string(),
-        ])
-        .unwrap();
-        assert!(args.copy_locale);
-        assert!(args.copy_keymap);
-        assert!(args.copy_timezone);
-        assert!(args.copy_root_password);
-        assert!(args.copy_root_shell);
-    }
-
-    #[test]
-    fn test_parse_args_all_prompts() {
-        let args = parse_args(&[
-            "--prompt-locale".to_string(),
-            "--prompt-keymap".to_string(),
-            "--prompt-timezone".to_string(),
-            "--prompt-hostname".to_string(),
-            "--prompt-root-password".to_string(),
-            "--prompt-root-shell".to_string(),
-        ])
-        .unwrap();
-        assert!(args.prompt_locale);
-        assert!(args.prompt_keymap);
-        assert!(args.prompt_timezone);
-        assert!(args.prompt_hostname);
-        assert!(args.prompt_root_password);
-        assert!(args.prompt_root_shell);
-    }
-
-    // -----------------------------------------------------------------------
-    // parse_bool tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_parse_bool() {
-        assert!(parse_bool("1"));
-        assert!(parse_bool("yes"));
-        assert!(parse_bool("true"));
-        assert!(parse_bool("on"));
-        assert!(parse_bool("y"));
-        assert!(parse_bool("YES"));
-        assert!(parse_bool("True"));
-        assert!(!parse_bool("0"));
-        assert!(!parse_bool("no"));
-        assert!(!parse_bool("false"));
-        assert!(!parse_bool("off"));
-        assert!(!parse_bool(""));
-    }
-
-    // -----------------------------------------------------------------------
-    // Machine ID tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_generate_machine_id_valid() {
-        let id = generate_machine_id();
-        assert!(is_valid_machine_id(&id), "Generated ID '{}' is invalid", id);
-    }
-
-    #[test]
-    fn test_generate_machine_id_uniqueness() {
-        let id1 = generate_machine_id();
-        let id2 = generate_machine_id();
-        assert_ne!(id1, id2);
-    }
-
-    #[test]
-    fn test_is_valid_machine_id_valid() {
-        assert!(is_valid_machine_id("0123456789abcdef0123456789abcdef"));
-        assert!(is_valid_machine_id("AABBCCDD00112233AABBCCDD00112233"));
-    }
-
-    #[test]
-    fn test_is_valid_machine_id_invalid() {
-        assert!(!is_valid_machine_id(""));
-        assert!(!is_valid_machine_id("too-short"));
-        assert!(!is_valid_machine_id("0123456789abcdef0123456789abcdeg")); // 'g'
-        assert!(!is_valid_machine_id("0123456789abcdef0123456789abcdef0")); // too long
-        assert!(!is_valid_machine_id("0123456789abcdef0123456789abcde")); // too short
-    }
-
-    // -----------------------------------------------------------------------
-    // Hostname validation tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_is_valid_hostname_valid() {
-        assert!(is_valid_hostname("myhost"));
-        assert!(is_valid_hostname("my-host"));
-        assert!(is_valid_hostname("my.host.com"));
-        assert!(is_valid_hostname("host123"));
-        assert!(is_valid_hostname("A"));
-    }
-
-    #[test]
-    fn test_is_valid_hostname_invalid() {
-        assert!(!is_valid_hostname(""));
-        assert!(!is_valid_hostname("-myhost"));
-        assert!(!is_valid_hostname("myhost-"));
-        assert!(!is_valid_hostname(".myhost"));
-        assert!(!is_valid_hostname("myhost."));
-        assert!(!is_valid_hostname("my host")); // space
-        assert!(!is_valid_hostname("my_host")); // underscore
-        assert!(!is_valid_hostname(
-            &"a".repeat(65) // too long
-        ));
-    }
-
-    #[test]
-    fn test_is_valid_hostname_exactly_64() {
-        assert!(is_valid_hostname(&"a".repeat(64)));
-    }
-
-    // -----------------------------------------------------------------------
-    // Environment file parsing tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_parse_env_file_basic() {
-        let content = "LANG=en_US.UTF-8\nLC_MESSAGES=C\n";
-        let vars = parse_env_file(content);
-        assert_eq!(vars.get("LANG"), Some(&"en_US.UTF-8".to_string()));
-        assert_eq!(vars.get("LC_MESSAGES"), Some(&"C".to_string()));
-    }
-
-    #[test]
-    fn test_parse_env_file_quoted() {
-        let content = "LANG=\"en_US.UTF-8\"\nLC_MESSAGES='C'\n";
-        let vars = parse_env_file(content);
-        assert_eq!(vars.get("LANG"), Some(&"en_US.UTF-8".to_string()));
-        assert_eq!(vars.get("LC_MESSAGES"), Some(&"C".to_string()));
-    }
-
-    #[test]
-    fn test_parse_env_file_comments_and_blanks() {
-        let content = "# Comment\n\nLANG=C\n   # Another comment\n";
-        let vars = parse_env_file(content);
-        assert_eq!(vars.len(), 1);
-        assert_eq!(vars.get("LANG"), Some(&"C".to_string()));
-    }
-
-    #[test]
-    fn test_parse_env_file_empty() {
-        let vars = parse_env_file("");
-        assert!(vars.is_empty());
-    }
-
-    #[test]
-    fn test_parse_env_file_whitespace() {
-        let content = "  LANG = en_US.UTF-8  \n";
-        let vars = parse_env_file(content);
-        assert_eq!(vars.get("LANG"), Some(&"en_US.UTF-8".to_string()));
-    }
-
-    // -----------------------------------------------------------------------
-    // format_env_file tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_format_env_file_simple() {
-        let result = format_env_file(&[("LANG", "C")]);
-        assert_eq!(result, "LANG=C\n");
-    }
-
-    #[test]
-    fn test_format_env_file_with_spaces() {
-        let result = format_env_file(&[("KEY", "value with spaces")]);
-        assert_eq!(result, "KEY=\"value with spaces\"\n");
-    }
-
-    #[test]
-    fn test_format_env_file_multiple() {
-        let result = format_env_file(&[("LANG", "C"), ("LC_MESSAGES", "en_US.UTF-8")]);
-        assert_eq!(result, "LANG=C\nLC_MESSAGES=en_US.UTF-8\n");
-    }
-
-    // -----------------------------------------------------------------------
-    // apply_locale tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_apply_locale_none() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings::default();
-        let result = apply_locale(tmp.path(), &settings, false).unwrap();
-        assert!(!result);
-        assert!(!tmp.path().join("etc/locale.conf").exists());
-    }
-
-    #[test]
-    fn test_apply_locale_basic() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings {
-            locale: Some("en_US.UTF-8".to_string()),
-            ..Default::default()
-        };
-        let result = apply_locale(tmp.path(), &settings, false).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/locale.conf")).unwrap();
-        assert!(content.contains("LANG=en_US.UTF-8"));
-    }
-
-    #[test]
-    fn test_apply_locale_with_messages() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings {
-            locale: Some("en_US.UTF-8".to_string()),
-            locale_messages: Some("C".to_string()),
-            ..Default::default()
-        };
-        let result = apply_locale(tmp.path(), &settings, false).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/locale.conf")).unwrap();
-        assert!(content.contains("LANG=en_US.UTF-8"));
-        assert!(content.contains("LC_MESSAGES=C"));
-    }
-
-    #[test]
-    fn test_apply_locale_no_overwrite() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/locale.conf"), "LANG=C\n").unwrap();
-        let settings = Settings {
-            locale: Some("en_US.UTF-8".to_string()),
-            ..Default::default()
-        };
-        let result = apply_locale(tmp.path(), &settings, false).unwrap();
-        assert!(!result);
-        let content = fs::read_to_string(tmp.path().join("etc/locale.conf")).unwrap();
-        assert_eq!(content, "LANG=C\n"); // unchanged
-    }
-
-    #[test]
-    fn test_apply_locale_force_overwrite() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/locale.conf"), "LANG=C\n").unwrap();
-        let settings = Settings {
-            locale: Some("en_US.UTF-8".to_string()),
-            ..Default::default()
-        };
-        let result = apply_locale(tmp.path(), &settings, true).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/locale.conf")).unwrap();
-        assert!(content.contains("LANG=en_US.UTF-8"));
-    }
-
-    // -----------------------------------------------------------------------
-    // apply_keymap tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_apply_keymap_none() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings::default();
-        let result = apply_keymap(tmp.path(), &settings, false).unwrap();
-        assert!(!result);
-    }
-
-    #[test]
-    fn test_apply_keymap_basic() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings {
-            keymap: Some("de".to_string()),
-            ..Default::default()
-        };
-        let result = apply_keymap(tmp.path(), &settings, false).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/vconsole.conf")).unwrap();
-        assert!(content.contains("KEYMAP=de"));
-        // C prefixes vconsole.conf with the systemd-localed header; match it.
-        assert!(
-            content.starts_with(
-                "# Written by systemd-localed(8) or systemd-firstboot(1), read by systemd-localed\n"
-            ),
-            "{content}"
-        );
-    }
-
-    #[test]
-    fn test_written_message_matches_c() {
-        // Under --root, C emits "<root>: <etc-path> written." (localtime has no
-        // trailing period); with root "/", the "<root>: " prefix is dropped.
-        let root = Path::new("/mnt/img");
-        assert_eq!(
-            written_message(root, &root.join("etc/hostname"), true),
-            "/mnt/img: /etc/hostname written."
-        );
-        assert_eq!(
-            written_message(root, &root.join("etc/kernel/cmdline"), true),
-            "/mnt/img: /etc/kernel/cmdline written."
-        );
-        assert_eq!(
-            written_message(root, &root.join("etc/localtime"), false),
-            "/mnt/img: /etc/localtime written"
-        );
-        assert_eq!(
-            written_message(Path::new("/"), Path::new("/etc/hostname"), true),
-            "/etc/hostname written."
-        );
-    }
-
-    #[test]
-    fn test_copied_message_matches_c() {
-        // C logs "<root>: Copied host's /<relative>." (prefix dropped for "/").
-        assert_eq!(
-            copied_message(Path::new("/mnt/img"), "etc/locale.conf"),
-            "/mnt/img: Copied host's /etc/locale.conf."
-        );
-        assert_eq!(
-            copied_message(Path::new("/"), "etc/vconsole.conf"),
-            "Copied host's /etc/vconsole.conf."
-        );
-    }
-
-    #[test]
-    fn test_apply_keymap_preserves_existing() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        // The file is non-empty so should_apply returns false
-        fs::write(
-            tmp.path().join("etc/vconsole.conf"),
-            "FONT=Lat2-Terminus16\n",
-        )
-        .unwrap();
-        let settings = Settings {
-            keymap: Some("de".to_string()),
-            ..Default::default()
-        };
-        // Without force, won't overwrite
-        let result = apply_keymap(tmp.path(), &settings, false).unwrap();
-        assert!(!result);
-    }
-
-    #[test]
-    fn test_apply_keymap_force_merges() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(
-            tmp.path().join("etc/vconsole.conf"),
-            "FONT=Lat2-Terminus16\n",
-        )
-        .unwrap();
-        let settings = Settings {
-            keymap: Some("de".to_string()),
-            ..Default::default()
-        };
-        let result = apply_keymap(tmp.path(), &settings, true).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/vconsole.conf")).unwrap();
-        assert!(content.contains("KEYMAP=de"));
-        assert!(content.contains("FONT=Lat2-Terminus16"));
-    }
-
-    // -----------------------------------------------------------------------
-    // apply_timezone tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_apply_timezone_none() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings::default();
-        let result = apply_timezone(tmp.path(), &settings, false).unwrap();
-        assert!(!result);
-    }
-
-    #[test]
-    fn test_apply_timezone_basic() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings {
-            timezone: Some("Europe/Berlin".to_string()),
-            ..Default::default()
-        };
-        let result = apply_timezone(tmp.path(), &settings, false).unwrap();
-        assert!(result);
-        let link = fs::read_link(tmp.path().join("etc/localtime")).unwrap();
-        assert_eq!(
-            link.to_string_lossy(),
-            "../usr/share/zoneinfo/Europe/Berlin"
-        );
-    }
-
-    #[test]
-    fn test_apply_timezone_no_overwrite_symlink() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let link_path = tmp.path().join("etc/localtime");
-        symlink("../usr/share/zoneinfo/UTC", &link_path).unwrap();
-        let settings = Settings {
-            timezone: Some("Europe/Berlin".to_string()),
-            ..Default::default()
-        };
-        let result = apply_timezone(tmp.path(), &settings, false).unwrap();
-        assert!(!result);
-        let link = fs::read_link(&link_path).unwrap();
-        assert_eq!(link.to_string_lossy(), "../usr/share/zoneinfo/UTC");
-    }
-
-    #[test]
-    fn test_apply_timezone_force_overwrite() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let link_path = tmp.path().join("etc/localtime");
-        symlink("../usr/share/zoneinfo/UTC", &link_path).unwrap();
-        let settings = Settings {
-            timezone: Some("Europe/Berlin".to_string()),
-            ..Default::default()
-        };
-        let result = apply_timezone(tmp.path(), &settings, true).unwrap();
-        assert!(result);
-        let link = fs::read_link(&link_path).unwrap();
-        assert_eq!(
-            link.to_string_lossy(),
-            "../usr/share/zoneinfo/Europe/Berlin"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // apply_hostname tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_apply_hostname_none() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings::default();
-        let result = apply_hostname(tmp.path(), &settings, false).unwrap();
-        assert!(!result);
-    }
-
-    #[test]
-    fn test_apply_hostname_basic() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings {
-            hostname: Some("myhost".to_string()),
-            ..Default::default()
-        };
-        let result = apply_hostname(tmp.path(), &settings, false).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/hostname")).unwrap();
-        assert_eq!(content, "myhost\n");
-    }
-
-    #[test]
-    fn test_apply_hostname_no_overwrite() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/hostname"), "existing\n").unwrap();
-        let settings = Settings {
-            hostname: Some("myhost".to_string()),
-            ..Default::default()
-        };
-        let result = apply_hostname(tmp.path(), &settings, false).unwrap();
-        assert!(!result);
-    }
-
-    #[test]
-    fn test_apply_hostname_force() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/hostname"), "existing\n").unwrap();
-        let settings = Settings {
-            hostname: Some("myhost".to_string()),
-            ..Default::default()
-        };
-        let result = apply_hostname(tmp.path(), &settings, true).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/hostname")).unwrap();
-        assert_eq!(content, "myhost\n");
-    }
-
-    // -----------------------------------------------------------------------
-    // apply_machine_id tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_apply_machine_id_none() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings::default();
-        let result = apply_machine_id(tmp.path(), &settings, false).unwrap();
-        assert!(!result);
-    }
-
-    #[test]
-    fn test_apply_machine_id_valid() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings {
-            machine_id: Some("0123456789abcdef0123456789abcdef".to_string()),
-            ..Default::default()
-        };
-        let result = apply_machine_id(tmp.path(), &settings, false).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/machine-id")).unwrap();
-        assert_eq!(content, "0123456789abcdef0123456789abcdef\n");
-    }
-
-    #[test]
-    fn test_apply_machine_id_invalid() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings {
-            machine_id: Some("invalid".to_string()),
-            ..Default::default()
-        };
-        let result = apply_machine_id(tmp.path(), &settings, false);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_apply_machine_id_no_overwrite() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(
-            tmp.path().join("etc/machine-id"),
-            "aabbccddaabbccddaabbccddaabbccdd\n",
-        )
-        .unwrap();
-        let settings = Settings {
-            machine_id: Some("0123456789abcdef0123456789abcdef".to_string()),
-            ..Default::default()
-        };
-        let result = apply_machine_id(tmp.path(), &settings, false).unwrap();
-        assert!(!result);
-    }
-
-    // -----------------------------------------------------------------------
-    // apply_root_password tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_apply_root_password_none() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings::default();
-        let result = apply_root_password(tmp.path(), &settings, false, false).unwrap();
-        assert!(!result);
-    }
-
-    #[test]
-    fn test_apply_root_password_hashed() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings {
-            root_password: Some("$6$salt$hashvalue".to_string()),
-            root_password_hashed: Some(true),
-            ..Default::default()
-        };
-        let result = apply_root_password(tmp.path(), &settings, false, false).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/shadow")).unwrap();
-        assert!(content.contains("root:$6$salt$hashvalue:"));
-    }
-
-    #[test]
-    fn test_apply_root_password_updates_existing() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(
-            tmp.path().join("etc/shadow"),
-            "root:!:19000:0:99999:7:::\nnobody:*:19000:0:99999:7:::\n",
-        )
-        .unwrap();
-        let settings = Settings {
-            root_password: Some("$6$new$newhash".to_string()),
-            root_password_hashed: Some(true),
-            ..Default::default()
-        };
-        let result = apply_root_password(tmp.path(), &settings, true, false).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/shadow")).unwrap();
-        assert!(content.contains("root:$6$new$newhash:"));
-        assert!(content.contains("nobody:*:"));
-    }
-
-    #[test]
-    fn test_apply_root_password_delete() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(
-            tmp.path().join("etc/shadow"),
-            "root:$6$existing$hash:19000:0:99999:7:::\n",
-        )
-        .unwrap();
-        let settings = Settings::default();
-        let result = apply_root_password(tmp.path(), &settings, true, true).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/shadow")).unwrap();
-        assert!(content.contains("root::"));
-    }
-
-    // -----------------------------------------------------------------------
-    // apply_root_shell tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_apply_root_shell_none() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings::default();
-        let result = apply_root_shell(tmp.path(), &settings, false).unwrap();
-        assert!(!result);
-    }
-
-    #[test]
-    fn test_apply_root_shell_updates_existing() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(
-            tmp.path().join("etc/passwd"),
-            "root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:Nobody:/:/usr/bin/nologin\n",
-        )
-        .unwrap();
-        let settings = Settings {
-            root_shell: Some("/bin/zsh".to_string()),
-            ..Default::default()
-        };
-        let result = apply_root_shell(tmp.path(), &settings, true).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/passwd")).unwrap();
-        assert!(content.contains("root:x:0:0:root:/root:/bin/zsh"));
-        assert!(content.contains("nobody:x:65534:65534:Nobody:/:/usr/bin/nologin"));
-    }
-
-    #[test]
-    fn test_apply_root_shell_creates_entry() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings {
-            root_shell: Some("/bin/zsh".to_string()),
-            ..Default::default()
-        };
-        // Create an empty passwd file
-        fs::write(tmp.path().join("etc/passwd"), "").unwrap();
-        let result = apply_root_shell(tmp.path(), &settings, true).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/passwd")).unwrap();
-        assert!(content.contains("root:x:0:0:root:/root:/bin/zsh"));
-    }
-
-    // -----------------------------------------------------------------------
-    // apply_kernel_cmdline tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_apply_kernel_cmdline_none() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings::default();
-        let result = apply_kernel_cmdline(tmp.path(), &settings, false).unwrap();
-        assert!(!result);
-    }
-
-    #[test]
-    fn test_apply_kernel_cmdline_basic() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let settings = Settings {
-            kernel_cmdline: Some("quiet splash".to_string()),
-            ..Default::default()
-        };
-        let result = apply_kernel_cmdline(tmp.path(), &settings, false).unwrap();
-        assert!(result);
-        let content = fs::read_to_string(tmp.path().join("etc/kernel/cmdline")).unwrap();
-        assert_eq!(content, "quiet splash\n");
-    }
-
-    #[test]
-    fn test_apply_kernel_cmdline_creates_parent_dir() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        // Don't create etc/kernel/ — should be auto-created
-        let settings = Settings {
-            kernel_cmdline: Some("root=/dev/sda1".to_string()),
-            ..Default::default()
-        };
-        let result = apply_kernel_cmdline(tmp.path(), &settings, false).unwrap();
-        assert!(result);
-        assert!(tmp.path().join("etc/kernel/cmdline").exists());
-    }
-
-    // -----------------------------------------------------------------------
-    // reset_file tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_reset_file_exists() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/hostname"), "myhost\n").unwrap();
-        let result = reset_file(tmp.path(), "etc/hostname").unwrap();
-        assert!(result);
-        assert!(!tmp.path().join("etc/hostname").exists());
-    }
-
-    #[test]
-    fn test_reset_file_not_exists() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let result = reset_file(tmp.path(), "etc/hostname").unwrap();
-        assert!(!result);
-    }
-
-    #[test]
-    fn test_reset_file_symlink() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        symlink(
-            "../usr/share/zoneinfo/UTC",
-            tmp.path().join("etc/localtime"),
-        )
-        .unwrap();
-        let result = reset_file(tmp.path(), "etc/localtime").unwrap();
-        assert!(result);
-        assert!(!tmp.path().join("etc/localtime").exists());
-    }
-
-    // -----------------------------------------------------------------------
-    // system_already_booted tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_system_already_booted_no_file() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        assert!(!system_already_booted(tmp.path()));
-    }
-
-    #[test]
-    fn test_system_already_booted_empty() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/machine-id"), "").unwrap();
-        assert!(!system_already_booted(tmp.path()));
-    }
-
-    #[test]
-    fn test_system_already_booted_uninitialized() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/machine-id"), "uninitialized\n").unwrap();
-        assert!(!system_already_booted(tmp.path()));
-    }
-
-    #[test]
-    fn test_system_already_booted_valid() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(
-            tmp.path().join("etc/machine-id"),
-            "0123456789abcdef0123456789abcdef\n",
-        )
-        .unwrap();
-        assert!(system_already_booted(tmp.path()));
-    }
-
-    // -----------------------------------------------------------------------
-    // target_exists / should_apply tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_target_exists_no_file() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        assert!(!target_exists(tmp.path(), "etc/hostname"));
-    }
-
-    #[test]
-    fn test_target_exists_empty_file() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/hostname"), "").unwrap();
-        assert!(!target_exists(tmp.path(), "etc/hostname"));
-    }
-
-    #[test]
-    fn test_target_exists_nonempty_file() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/hostname"), "myhost\n").unwrap();
-        assert!(target_exists(tmp.path(), "etc/hostname"));
-    }
-
-    #[test]
-    fn test_target_exists_symlink() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        symlink(
-            "../usr/share/zoneinfo/UTC",
-            tmp.path().join("etc/localtime"),
-        )
-        .unwrap();
-        assert!(target_exists(tmp.path(), "etc/localtime"));
-    }
-
-    #[test]
-    fn test_should_apply_no_file() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        assert!(should_apply(tmp.path(), "etc/hostname", false));
-    }
-
-    #[test]
-    fn test_should_apply_file_exists() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/hostname"), "myhost\n").unwrap();
-        assert!(!should_apply(tmp.path(), "etc/hostname", false));
-    }
-
-    #[test]
-    fn test_should_apply_force() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/hostname"), "myhost\n").unwrap();
-        assert!(should_apply(tmp.path(), "etc/hostname", true));
-    }
-
-    // -----------------------------------------------------------------------
-    // read_root_password_hash tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_read_root_password_hash_valid() {
-        let tmp = temp_dir();
-        let shadow = tmp.path().join("shadow");
-        fs::write(
-            &shadow,
-            "root:$6$salt$hash:19000:0:99999:7:::\nnobody:*:19000:0:99999:7:::\n",
-        )
-        .unwrap();
-        let hash = read_root_password_hash(shadow.to_str().unwrap());
-        assert_eq!(hash, Some("$6$salt$hash".to_string()));
-    }
-
-    #[test]
-    fn test_read_root_password_hash_locked() {
-        let tmp = temp_dir();
-        let shadow = tmp.path().join("shadow");
-        fs::write(&shadow, "root:!:19000:0:99999:7:::\n").unwrap();
-        let hash = read_root_password_hash(shadow.to_str().unwrap());
-        assert!(hash.is_none());
-    }
-
-    #[test]
-    fn test_read_root_password_hash_x() {
-        let tmp = temp_dir();
-        let shadow = tmp.path().join("shadow");
-        fs::write(&shadow, "root:x:19000:0:99999:7:::\n").unwrap();
-        let hash = read_root_password_hash(shadow.to_str().unwrap());
-        assert!(hash.is_none());
-    }
-
-    #[test]
-    fn test_read_root_password_hash_empty() {
-        let tmp = temp_dir();
-        let shadow = tmp.path().join("shadow");
-        fs::write(&shadow, "root::19000:0:99999:7:::\n").unwrap();
-        let hash = read_root_password_hash(shadow.to_str().unwrap());
-        assert!(hash.is_none());
-    }
-
-    #[test]
-    fn test_read_root_password_hash_missing_file() {
-        let hash = read_root_password_hash("/nonexistent/shadow");
-        assert!(hash.is_none());
-    }
-
-    // -----------------------------------------------------------------------
-    // read_root_shell tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_read_root_shell_basic() {
-        let tmp = temp_dir();
-        let passwd = tmp.path().join("passwd");
-        fs::write(
-            &passwd,
-            "root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:Nobody:/:/usr/bin/nologin\n",
-        )
-        .unwrap();
-        let shell = read_root_shell(passwd.to_str().unwrap());
-        assert_eq!(shell, Some("/bin/bash".to_string()));
-    }
-
-    #[test]
-    fn test_read_root_shell_not_root() {
-        let tmp = temp_dir();
-        let passwd = tmp.path().join("passwd");
-        fs::write(&passwd, "nobody:x:65534:65534:Nobody:/:/usr/bin/nologin\n").unwrap();
-        let shell = read_root_shell(passwd.to_str().unwrap());
-        assert!(shell.is_none());
-    }
-
-    #[test]
-    fn test_read_root_shell_missing() {
-        let shell = read_root_shell("/nonexistent/passwd");
-        assert!(shell.is_none());
-    }
-
-    // -----------------------------------------------------------------------
-    // Credential loading tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_load_credential_from_dir_basic() {
-        let tmp = temp_dir();
-        fs::write(tmp.path().join("firstboot.locale"), "en_US.UTF-8\n").unwrap();
-        let result = load_credential_from_dir(tmp.path(), "firstboot.locale");
-        assert_eq!(result, Some("en_US.UTF-8".to_string()));
-    }
-
-    #[test]
-    fn test_load_credential_from_dir_missing() {
-        let tmp = temp_dir();
-        let result = load_credential_from_dir(tmp.path(), "firstboot.nonexistent");
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_load_credential_from_dir_empty() {
-        let tmp = temp_dir();
-        fs::write(tmp.path().join("firstboot.locale"), "  \n").unwrap();
-        let result = load_credential_from_dir(tmp.path(), "firstboot.locale");
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_load_credential_from_dir_nonexistent_dir() {
-        let result = load_credential_from_dir(Path::new("/nonexistent/dir"), "firstboot.locale");
-        assert!(result.is_none());
-    }
-
-    // -----------------------------------------------------------------------
-    // load_settings_from_credentials tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_load_settings_from_credentials_all() {
-        let tmp = temp_dir();
-        fs::write(tmp.path().join("firstboot.locale"), "de_DE.UTF-8").unwrap();
-        fs::write(tmp.path().join("firstboot.locale-messages"), "en_US.UTF-8").unwrap();
-        fs::write(tmp.path().join("firstboot.keymap"), "de").unwrap();
-        fs::write(tmp.path().join("firstboot.timezone"), "Europe/Berlin").unwrap();
-        fs::write(tmp.path().join("firstboot.hostname"), "myhost").unwrap();
-        fs::write(
-            tmp.path().join("firstboot.machine-id"),
-            "aabbccddaabbccddaabbccddaabbccdd",
-        )
-        .unwrap();
-        fs::write(tmp.path().join("firstboot.root-shell"), "/bin/zsh").unwrap();
-        fs::write(
-            tmp.path().join("firstboot.kernel-command-line"),
-            "quiet splash",
-        )
-        .unwrap();
-        fs::write(
-            tmp.path().join("firstboot.root-password-hashed"),
-            "$6$salt$hash",
-        )
-        .unwrap();
-
-        let mut settings = Settings::default();
-        load_settings_from_credentials_dir(&mut settings, tmp.path());
-
-        assert_eq!(settings.locale, Some("de_DE.UTF-8".to_string()));
-        assert_eq!(settings.locale_messages, Some("en_US.UTF-8".to_string()));
-        assert_eq!(settings.keymap, Some("de".to_string()));
-        assert_eq!(settings.timezone, Some("Europe/Berlin".to_string()));
-        assert_eq!(settings.hostname, Some("myhost".to_string()));
-        assert_eq!(
-            settings.machine_id,
-            Some("aabbccddaabbccddaabbccddaabbccdd".to_string())
-        );
-        assert_eq!(settings.root_shell, Some("/bin/zsh".to_string()));
-        assert_eq!(settings.kernel_cmdline, Some("quiet splash".to_string()));
-        assert_eq!(settings.root_password, Some("$6$salt$hash".to_string()));
-        assert_eq!(settings.root_password_hashed, Some(true));
-    }
-
-    #[test]
-    fn test_load_settings_from_credentials_no_overwrite() {
-        let tmp = temp_dir();
-        fs::write(tmp.path().join("firstboot.locale"), "de_DE.UTF-8").unwrap();
-
-        let mut settings = Settings {
-            locale: Some("en_US.UTF-8".to_string()),
-            ..Default::default()
-        };
-        load_settings_from_credentials_dir(&mut settings, tmp.path());
-
-        // Pre-set value should not be overwritten
-        assert_eq!(settings.locale, Some("en_US.UTF-8".to_string()));
-    }
-
-    // -----------------------------------------------------------------------
-    // Timezone validation tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_is_valid_timezone_utc() {
-        assert!(is_valid_timezone("UTC", Path::new("/")));
-        assert!(is_valid_timezone("Etc/UTC", Path::new("/")));
-    }
-
-    #[test]
-    fn test_is_valid_timezone_empty() {
-        assert!(!is_valid_timezone("", Path::new("/")));
-    }
-
-    #[test]
-    fn test_is_valid_timezone_absolute() {
-        assert!(!is_valid_timezone("/etc/localtime", Path::new("/")));
-    }
-
-    #[test]
-    fn test_is_valid_timezone_dotdot() {
-        assert!(!is_valid_timezone("../etc/shadow", Path::new("/")));
-    }
-
-    // -----------------------------------------------------------------------
-    // Salt/password generation tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_hash_password_returns_something() {
-        // hash_password should return either a proper hash or "!" if no tool available
-        let result = hash_password("test");
-        assert!(!result.is_empty());
-        // Either a $6$ hash or locked "!"
-        assert!(result.starts_with("$") || result == "!");
-    }
-
-    // -----------------------------------------------------------------------
-    // run() integration tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_run_locale_and_hostname() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let args = vec![
-            format!("--root={}", tmp.path().display()),
-            "--locale=en_US.UTF-8".to_string(),
-            "--hostname=testhost".to_string(),
-            "--force".to_string(),
-        ];
-        run(&args).unwrap();
-        let locale = fs::read_to_string(tmp.path().join("etc/locale.conf")).unwrap();
-        assert!(locale.contains("LANG=en_US.UTF-8"));
-        let hostname = fs::read_to_string(tmp.path().join("etc/hostname")).unwrap();
-        assert_eq!(hostname, "testhost\n");
-    }
-
-    #[test]
-    fn test_run_reset_hostname() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/hostname"), "myhost\n").unwrap();
-        let args = vec![
-            format!("--root={}", tmp.path().display()),
-            "--reset-hostname".to_string(),
-        ];
-        run(&args).unwrap();
-        assert!(!tmp.path().join("etc/hostname").exists());
-    }
-
-    #[test]
-    fn test_run_nonexistent_root() {
-        let args = vec!["--root=/nonexistent/path/xyz".to_string()];
-        let result = run(&args);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    /// A machine-id in an explicit --root tree must NOT suppress configuration.
-    ///
-    /// This asserted the opposite until 2026-07-28. The already-booted check is
-    /// about the running system, and applying it to a --root tree meant that
-    /// once anything wrote a machine-id there, every later firstboot call
-    /// against that tree silently did nothing.
-    /// TEST-74-AUX-UTILS.firstboot does exactly that: it sets --machine-id= and
-    /// then finds --root-password= ignored. Upstream has no such blanket guard;
-    /// first-boot-ness gates the service via ConditionFirstBoot=.
-    fn test_run_already_booted_root_still_applies() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(
-            tmp.path().join("etc/machine-id"),
-            "0123456789abcdef0123456789abcdef\n",
-        )
-        .unwrap();
-        let args = vec![
-            format!("--root={}", tmp.path().display()),
-            "--locale=en_US.UTF-8".to_string(),
-        ];
-        run(&args).unwrap();
-        let content = fs::read_to_string(tmp.path().join("etc/locale.conf")).unwrap();
-        assert!(content.contains("en_US.UTF-8"));
-    }
-
-    #[test]
-    fn test_run_already_booted_force() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(
-            tmp.path().join("etc/machine-id"),
-            "0123456789abcdef0123456789abcdef\n",
-        )
-        .unwrap();
-        let args = vec![
-            format!("--root={}", tmp.path().display()),
-            "--locale=en_US.UTF-8".to_string(),
-            "--force".to_string(),
-        ];
-        run(&args).unwrap();
-        assert!(tmp.path().join("etc/locale.conf").exists());
-    }
-
-    #[test]
-    fn test_run_machine_id() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let args = vec![
-            format!("--root={}", tmp.path().display()),
-            "--machine-id=aabbccddaabbccddaabbccddaabbccdd".to_string(),
-        ];
-        run(&args).unwrap();
-        let content = fs::read_to_string(tmp.path().join("etc/machine-id")).unwrap();
-        assert_eq!(content, "aabbccddaabbccddaabbccddaabbccdd\n");
-    }
-
-    #[test]
-    fn test_run_timezone() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let args = vec![
-            format!("--root={}", tmp.path().display()),
-            "--timezone=Europe/Berlin".to_string(),
-        ];
-        run(&args).unwrap();
-        let link = fs::read_link(tmp.path().join("etc/localtime")).unwrap();
-        assert_eq!(
-            link.to_string_lossy(),
-            "../usr/share/zoneinfo/Europe/Berlin"
-        );
-    }
-
-    #[test]
-    fn test_run_kernel_cmdline() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let args = vec![
-            format!("--root={}", tmp.path().display()),
-            "--kernel-command-line=quiet splash".to_string(),
-        ];
-        run(&args).unwrap();
-        let content = fs::read_to_string(tmp.path().join("etc/kernel/cmdline")).unwrap();
-        assert_eq!(content, "quiet splash\n");
-    }
-
-    #[test]
-    fn test_run_setup_machine_id() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let args = vec![
-            format!("--root={}", tmp.path().display()),
-            "--setup-machine-id".to_string(),
-        ];
-        run(&args).unwrap();
-        let content = fs::read_to_string(tmp.path().join("etc/machine-id")).unwrap();
-        assert!(is_valid_machine_id(content.trim()));
-    }
-
-    #[test]
-    fn test_run_delete_root_password() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(
-            tmp.path().join("etc/shadow"),
-            "root:$6$existing$hash:19000:0:99999:7:::\n",
-        )
-        .unwrap();
-        let args = vec![
-            format!("--root={}", tmp.path().display()),
-            "--delete-root-password".to_string(),
-            "--force".to_string(),
-        ];
-        run(&args).unwrap();
-        let content = fs::read_to_string(tmp.path().join("etc/shadow")).unwrap();
-        assert!(content.contains("root::"));
-    }
-
-    #[test]
-    fn test_run_root_shell() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(
-            tmp.path().join("etc/passwd"),
-            "root:x:0:0:root:/root:/bin/bash\n",
-        )
-        .unwrap();
-        let args = vec![
-            format!("--root={}", tmp.path().display()),
-            "--root-shell=/bin/zsh".to_string(),
-            "--force".to_string(),
-        ];
-        run(&args).unwrap();
-        let content = fs::read_to_string(tmp.path().join("etc/passwd")).unwrap();
-        assert!(content.contains("/bin/zsh"));
-    }
-
-    #[test]
-    fn test_run_multiple_resets() {
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        fs::write(tmp.path().join("etc/hostname"), "myhost\n").unwrap();
-        fs::write(tmp.path().join("etc/locale.conf"), "LANG=C\n").unwrap();
-        let link_path = tmp.path().join("etc/localtime");
-        symlink("../usr/share/zoneinfo/UTC", &link_path).unwrap();
-
-        let args = vec![
-            format!("--root={}", tmp.path().display()),
-            "--reset-hostname".to_string(),
-            "--reset-locale".to_string(),
-            "--reset-timezone".to_string(),
-        ];
-        run(&args).unwrap();
-        assert!(!tmp.path().join("etc/hostname").exists());
-        assert!(!tmp.path().join("etc/locale.conf").exists());
-        assert!(!tmp.path().join("etc/localtime").exists());
-    }
-
-    #[test]
-    fn test_run_empty_args_succeeds() {
-        // When no settings, no resets, no prompts, the root is /
-        // which exists, but system is already booted. Should just skip.
-        // Since we pass a tempdir without machine-id it should just say "no settings"
-        let tmp = temp_dir();
-        setup_root(tmp.path());
-        let args = vec![format!("--root={}", tmp.path().display())];
-        run(&args).unwrap();
-    }
-
-    // -----------------------------------------------------------------------
-    // ensure_parent_dir tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_ensure_parent_dir_creates() {
-        let tmp = temp_dir();
-        let path = tmp.path().join("a/b/c/file.txt");
-        ensure_parent_dir(&path).unwrap();
-        assert!(tmp.path().join("a/b/c").is_dir());
-    }
-
-    #[test]
-    fn test_ensure_parent_dir_existing() {
-        let tmp = temp_dir();
-        fs::create_dir_all(tmp.path().join("a/b")).unwrap();
-        let path = tmp.path().join("a/b/file.txt");
-        ensure_parent_dir(&path).unwrap();
-        assert!(tmp.path().join("a/b").is_dir());
-    }
-
-    // -----------------------------------------------------------------------
-    // list_available_shells tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_list_available_shells_returns_nonzero() {
-        let shells = list_available_shells();
-        assert!(!shells.is_empty());
-    }
-
-    // -----------------------------------------------------------------------
-    // list_available_locales tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_list_available_locales_returns_nonzero() {
-        let locales = list_available_locales();
-        assert!(!locales.is_empty());
-    }
+fn main() -> ExitCode {
+    main_function(run)
 }

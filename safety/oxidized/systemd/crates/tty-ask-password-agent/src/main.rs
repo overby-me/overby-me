@@ -1,1651 +1,657 @@
-//! systemd-tty-ask-password-agent — Process system password requests on the TTY.
-//!
-//! A drop-in replacement for `systemd-tty-ask-password-agent(1)`. This tool
-//! monitors `/run/systemd/ask-password/` for password question files created
-//! by `systemd-ask-password` (or other systemd components), displays the
-//! password prompt on the controlling TTY, reads the user's input, and sends
-//! the response back through the Unix socket specified in the question file.
-//!
-//! Modes of operation:
-//!
-//! - `--query`  — Process all pending password questions once, then exit.
-//! - `--watch`  — Continuously watch for new questions (using inotify) and
-//!   process them as they appear.
-//! - `--wall`   — Send wall messages for pending password questions instead
-//!   of querying on the TTY.
-//! - `--list`   — List all currently pending password questions.
-//!
-//! ## inotify-based watching
-//!
-//! In `--watch` mode, the agent uses Linux inotify to monitor the
-//! `/run/systemd/ask-password/` directory for `IN_CLOSE_WRITE`,
-//! `IN_MOVED_TO`, and `IN_CREATE` events on `ask.*` files. This provides
-//! near-instant detection of new password questions without polling.
-//! If inotify is unavailable (e.g. in restricted containers), the agent
-//! falls back to 500ms polling.
-//!
-//! ## Plymouth integration
-//!
-//! When `--plymouth` is given, the agent forwards password queries to the
-//! Plymouth graphical boot splash via its Unix socket protocol at
-//! `/run/plymouth/plymouthd`. Plymouth displays the prompt on the graphical
-//! splash screen and returns the user's input. This enables password entry
-//! during early boot when only the splash screen is visible.
-//!
-//! The Plymouth protocol:
-//!   - Request: `[type_byte][NUL-terminated prompt]`
-//!     - `'*'` — password request (no echo)
-//!     - `'C'` — cached password request
-//!     - `'W'` — question (with echo)
-//!   - Response: `[status_byte][NUL-terminated password]`
-//!     - `0x02` — ACK (success, password follows)
-//!     - `0x05` — NAK (failure/cancellation)
-//!
-//! The password query protocol:
-//!
-//! Question files are INI-style files in `/run/systemd/ask-password/` with
-//! an `[Ask]` section containing:
-//!   - `PID=`          — PID of the process asking
-//!   - `Socket=`       — Unix socket path to send the password to
-//!   - `Message=`      — Human-readable prompt
-//!   - `Icon=`         — Icon name (informational)
-//!   - `Id=`           — Identifier for caching
-//!   - `NotAfter=`     — Monotonic timestamp (usec) after which the question expires
-//!   - `AcceptCached=` — Whether to accept cached/empty passwords
-//!   - `Echo=`         — Whether to echo input
-//!
-//! The response is sent as a datagram to the specified socket:
-//!   - `+<password>` for a successful response
-//!   - `-` for cancellation
+//! systemd-tty-ask-password-agent: `src/tty-ask-password-agent/tty-ask-password-agent.c`
 
-use clap::Parser;
-use std::collections::HashSet;
-use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::net::{UnixDatagram, UnixStream};
-use std::path::{Path, PathBuf};
-use std::process;
-use std::time::Duration;
+#[macro_use(println)]
+extern crate sd_basic;
 
-use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+use std::ffi::{CString, OsString};
+use std::fs::File;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::process::ExitCode;
 
-/// The directory where password query files are placed.
-const ASK_PASSWORD_DIR: &str = "/run/systemd/ask-password";
+use nix::dir::Type;
+use nix::fcntl::{OFlag, open, openat};
+use nix::sys::stat::{Mode, lstat, umask};
+use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
+use nix::unistd::{AccessFlags, access};
+use sd_basic::ask_password_api::{
+    AskPasswordFlags, AskPasswordRequest, Passwords, acquire_user_ask_password_directory,
+    ask_password_plymouth, ask_password_tty,
+};
+use sd_basic::conf_parser::{
+    ConfigParseFlags, ConfigParseStringFlags, config_item_perf_lookup, config_parse,
+    config_parse_bool, config_parse_pid, config_parse_string, config_parse_uint64,
+};
+use sd_basic::daemon_util::{NOTIFY_READY_MESSAGE, NOTIFY_STOPPING_MESSAGE, notify_start};
+use sd_basic::env_util::secure_getenv;
+use sd_basic::exit_status::{ExitClean, is_clean_exit};
+use sd_basic::inotify_util::{inotify_add_watch_and_warn, inotify_init1};
+use sd_basic::io_util::{flush_fd, ppoll_usec};
+use sd_basic::log::program_name;
+use sd_basic::memory_util::explicit_bzero_safe;
+use sd_basic::mkdir::{mkdir_p_label, mkdir_parents_label};
+use sd_basic::path_util::{path_is_absolute, path_join};
+use sd_basic::process_util::{ForkFlags, ForkResult, pid_is_alive, pidref_safe_fork};
+use sd_basic::signal_util::{signalfd_new, sigprocmask, sigset_new};
+use sd_basic::terminal_util::{
+    AcquireTerminalFlags, TerminalResetFlags, acquire_terminal, get_ctty_devnr,
+    get_kernel_consoles, release_terminal, terminal_detach_session,
+    terminal_reset_defensive_locked,
+};
+use sd_basic::time::{USEC_INFINITY, Usec, now};
+use sd_basic::wall::wall;
+use sd_basic::{
+    Errno, Result, config_items, log_debug, log_debug_errno, log_error, log_error_errno, log_info,
+    log_warning, log_warning_errno,
+};
+use sd_shared::daemon_util::sd_notify;
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION, option_long};
+use sd_shared::verbs::{Cli, CommandDescription, Item, command};
+use sd_varlink::json::FormatFlags;
 
-/// Plymouth daemon socket path.
-const PLYMOUTH_SOCKET_PATH: &str = "/run/plymouth/plymouthd";
+const DIRECTORY: &str = "/run/systemd/ask-password";
+const BINARY_PATH: &str = "/usr/bin/systemd-tty-ask-password-agent";
 
-/// Plymouth protocol answer types.
-const PLYMOUTH_ANSWER_ACK: u8 = 0x02;
-const PLYMOUTH_ANSWER_NAK: u8 = 0x05;
-
-/// inotify flags for watching the ask-password directory.
-const WATCH_FLAGS: AddWatchFlags = AddWatchFlags::from_bits_truncate(
-    AddWatchFlags::IN_CLOSE_WRITE.bits()
-        | AddWatchFlags::IN_MOVED_TO.bits()
-        | AddWatchFlags::IN_CREATE.bits()
-        | AddWatchFlags::IN_DELETE.bits()
-        | AddWatchFlags::IN_DONT_FOLLOW.bits(),
-);
-
-/// Poll timeout when using inotify (milliseconds). We wake up periodically
-/// to do bookkeeping even when no inotify events arrive.
-const INOTIFY_POLL_TIMEOUT_MS: i32 = 2000;
-
-/// Poll interval when inotify is not available (milliseconds).
-const POLL_FALLBACK_INTERVAL: Duration = Duration::from_millis(500);
-
-/// Plymouth connect/read timeout.
-const PLYMOUTH_TIMEOUT: Duration = Duration::from_secs(30);
-
-#[derive(Parser, Debug)]
-#[command(
-    name = "systemd-tty-ask-password-agent",
-    about = "Process system password requests",
-    version
-)]
-struct Cli {
-    /// Process all currently pending password questions, then exit.
-    #[arg(long, group = "mode")]
-    query: bool,
-
-    /// Continuously watch for password questions and process them.
-    #[arg(long, group = "mode")]
-    watch: bool,
-
-    /// Send wall messages for pending password questions.
-    #[arg(long, group = "mode")]
-    wall: bool,
-
-    /// List currently pending password questions.
-    #[arg(long, group = "mode")]
-    list: bool,
-
-    /// Forward password queries to the Plymouth graphical boot splash.
-    /// Optionally takes a socket path (defaults to /run/plymouth/plymouthd).
-    #[arg(long, value_name = "PATH")]
-    plymouth: Option<Option<String>>,
-
-    /// Use the specified TTY console for password queries.
-    #[arg(long, value_name = "PATH")]
-    console: Option<String>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    List,
+    Query,
+    Watch,
+    Wall,
 }
 
-impl Cli {
-    /// Whether Plymouth mode is active (--plymouth was passed, with or without a value).
-    fn use_plymouth(&self) -> bool {
-        self.plymouth.is_some()
+struct Args {
+    action: Action,
+    plymouth: bool,
+    console: bool,
+    device: Option<String>,
+}
+
+const ITEMS: &[Item<()>] = &[command(CommandDescription {
+    names: &["systemd-tty-ask-password-agent"],
+    abstract_: "Process system password requests.",
+    man_pages: &["systemd-tty-ask-password-agent(1)"],
+    ..CommandDescription::EMPTY
+})];
+
+const OPTIONS: &[Opt] = &[
+    HELP,
+    VERSION,
+    option_long("list", "", "Show pending password requests"),
+    option_long("query", "", "Process pending password requests"),
+    option_long("watch", "", "Continuously process password requests"),
+    option_long("wall", "", "Continuously forward password requests to wall"),
+    option_long(
+        "plymouth",
+        "",
+        "Ask question with Plymouth instead of on TTY",
+    ),
+    option_long(
+        "console",
+        "DEVICE",
+        "Ask question on /dev/console (or DEVICE if specified) instead of the current TTY",
+    )
+    .optional_arg(),
+    INTROSPECT_CLI,
+];
+
+static CLI: Cli<()> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
+
+/// None if there is nothing left to do.
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let mut args = Args {
+        action: Action::Query,
+        plymouth: false,
+        console: false,
+        device: None,
+    };
+    let mut opts = CLI.option_parser(argv);
+    while let Some(c) = opts.option_parse()? {
+        match c {
+            "help" => return CLI.command_print_help(None).map(|_| None),
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
+            }
+            "list" => args.action = Action::List,
+            "query" => args.action = Action::Query,
+            "watch" => args.action = Action::Watch,
+            "wall" => args.action = Action::Wall,
+            "plymouth" => args.plymouth = true,
+            "console" => {
+                args.console = true;
+                match opts.optional_arg() {
+                    None => {}
+                    Some("") => {
+                        return Err(log_error_synthetic!(
+                            Errno::EINVAL,
+                            "Empty console device path is not allowed."
+                        ));
+                    }
+                    Some(device) => args.device = Some(device.into()),
+                }
+            }
+            "introspect-cli" => return CLI.introspect_cli(FormatFlags::OFF).map(|_| None),
+            #[expect(
+                clippy::unreachable,
+                reason = "the parser returns only options of the table"
+            )]
+            _ => unreachable!(),
+        }
     }
 
-    /// The Plymouth socket path to use.
-    fn plymouth_socket_path(&self) -> &str {
-        match &self.plymouth {
-            Some(Some(path)) => path.as_str(),
-            _ => PLYMOUTH_SOCKET_PATH,
+    if opts.n_args() > 0 {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "{} takes no arguments.",
+            program_name()
+        ));
+    }
+    if (args.plymouth || args.console) && !matches!(args.action, Action::Query | Action::Watch) {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "Options --query and --watch conflict."
+        ));
+    }
+    if args.plymouth && args.console {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "Options --plymouth and --console conflict."
+        ));
+    }
+    Ok(Some(args))
+}
+
+fn send_passwords(socket_name: &str, passwords: &Passwords) -> Result {
+    use nix::sys::socket::{AddressFamily, MsgFlags, SockFlag, SockType, UnixAddr, sendto, socket};
+
+    let address = UnixAddr::new(socket_name)?;
+    let mut packet = vec![b'+'];
+    // So that no copy is left behind while it grows.
+    packet.reserve_exact(passwords.iter().map(|p| p.len() + 1).sum());
+    for p in passwords.iter() {
+        packet.extend_from_slice(p.as_bytes());
+        packet.push(0);
+    }
+
+    let r = socket(
+        AddressFamily::Unix,
+        SockType::Datagram,
+        SockFlag::SOCK_CLOEXEC,
+        None,
+    )
+    .map_err(|e| log_debug_errno!(e, "socket()"))
+    .and_then(|fd| {
+        sendto(fd.as_raw_fd(), &packet, &address, MsgFlags::MSG_NOSIGNAL)
+            .map_err(|e| log_debug_errno!(e, "sendto()"))
+    });
+    explicit_bzero_safe(&mut packet);
+    r.map(drop)
+}
+
+/// The pipe by which an agent keeps messages off the terminal it is asking on.
+fn wall_block_path(devnr: libc::dev_t) -> String {
+    format!(
+        "/run/systemd/ask-password-block/{}:{}",
+        libc::major(devnr),
+        libc::minor(devnr)
+    )
+}
+
+/// Opening a pipe for writing without blocking only works if somebody reads from it. If that process
+/// dies, no matter how, the terminal is not blocked any more.
+fn wall_tty_match(path: &str, _is_local: bool) -> bool {
+    assert!(path_is_absolute(path), "'{path}' has to be absolute");
+    let st = match lstat(path) {
+        Ok(st) => st,
+        Err(e) => {
+            log_debug_errno!(e, "Failed to stat TTY '{path}', not restricting wall");
+            return true;
+        }
+    };
+    if st.st_mode & libc::S_IFMT != libc::S_IFCHR {
+        log_debug!("TTY '{path}' is not a character device, not restricting wall.");
+        return true;
+    }
+    let flags = OFlag::O_WRONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK | OFlag::O_NOCTTY;
+    match open(wall_block_path(st.st_rdev).as_str(), flags, Mode::empty()) {
+        Ok(_) => false,
+        Err(e) => {
+            log_debug_errno!(
+                e,
+                "Failed to open the wall pipe for TTY '{path}', not restricting wall"
+            );
+            true
         }
     }
 }
 
-/// A parsed password question from a question file.
-#[derive(Debug)]
-struct PasswordQuestion {
-    /// Path to the question file itself.
-    file_path: PathBuf,
-    /// PID of the asking process.
-    pid: Option<u32>,
-    /// Unix socket path to send the answer to.
-    socket: Option<PathBuf>,
-    /// Human-readable prompt message.
-    message: String,
-    /// Icon name (informational).
-    icon: Option<String>,
-    /// Identifier for caching.
-    id: Option<String>,
-    /// Monotonic deadline in microseconds; 0 means no deadline.
+fn wall_tty_block() -> Result<OwnedFd> {
+    let devnr = match get_ctty_devnr(0) {
+        Ok(devnr) => devnr,
+        Err(Errno::ENXIO) => return Err(Errno::ENOTTY),
+        Err(e) => return Err(log_error_errno!(e, "Failed to get controlling TTY")),
+    };
+    let p = wall_block_path(devnr);
+    let _ = mkdir_parents_label(&p, 0o700);
+    let _ = nix::unistd::mkfifo(p.as_str(), Mode::from_bits_truncate(0o600));
+    let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK | OFlag::O_NOCTTY;
+    open(p.as_str(), flags, Mode::empty()).map_err(|e| log_debug_errno!(e, "Failed to open {p}"))
+}
+
+fn agent_ask_password_tty(
+    args: &Args,
+    message: Option<&str>,
+    until: Usec,
+    flags: AskPasswordFlags,
+    flag_file: &str,
+) -> Result<Passwords> {
+    let con = args.device.as_deref().unwrap_or("/dev/console");
+    let mut tty = None;
+    if args.console {
+        let flags = AcquireTerminalFlags::WAIT | AcquireTerminalFlags::WATCH_SIGTERM;
+        let fd = acquire_terminal(con, flags, USEC_INFINITY)
+            .map_err(|e| log_error_errno!(e, "Failed to acquire {con}"))?;
+        let _ = terminal_reset_defensive_locked(fd.as_fd(), TerminalResetFlags::SWITCH_TO_TEXT);
+        log_info!("Starting password query on {con}.");
+        tty = Some(fd);
+    }
+
+    let req = AskPasswordRequest {
+        tty_fd: tty.as_ref().map(|fd| fd.as_fd()),
+        message,
+        flag_file: Some(flag_file),
+        until,
+        ..Default::default()
+    };
+    let r = ask_password_tty(&req, flags);
+
+    if tty.take().is_some() {
+        let _ = release_terminal();
+        if r.is_ok() {
+            log_info!("Password query on {con} finished successfully.");
+        }
+    }
+    r
+}
+
+#[derive(Default)]
+struct Question {
+    socket_name: Option<String>,
     not_after: u64,
-    /// Whether cached/empty passwords are accepted.
+    message: Option<String>,
+    pid: libc::pid_t,
     accept_cached: bool,
-    /// Whether to echo input.
     echo: bool,
+    silent: bool,
 }
 
-impl PasswordQuestion {
-    /// Parse a question file.
-    fn from_file(path: &Path) -> io::Result<Self> {
-        let content = fs::read_to_string(path)?;
-        let mut pid = None;
-        let mut socket = None;
-        let mut message = String::from("Password:");
-        let mut icon = None;
-        let mut id = None;
-        let mut not_after = 0u64;
-        let mut accept_cached = false;
-        let mut echo = false;
-
-        let mut in_ask_section = false;
-
-        for line in content.lines() {
-            let line = line.trim();
-
-            if line == "[Ask]" {
-                in_ask_section = true;
-                continue;
-            }
-
-            if line.starts_with('[') {
-                in_ask_section = false;
-                continue;
-            }
-
-            if !in_ask_section {
-                continue;
-            }
-
-            if let Some((key, value)) = line.split_once('=') {
-                let key = key.trim();
-                let value = value.trim();
-
-                match key {
-                    "PID" => pid = value.parse().ok(),
-                    "Socket" => socket = Some(PathBuf::from(value)),
-                    "Message" => message = value.to_string(),
-                    "Icon" => icon = Some(value.to_string()),
-                    "Id" => id = Some(value.to_string()),
-                    "NotAfter" => not_after = value.parse().unwrap_or(0),
-                    "AcceptCached" => accept_cached = value == "yes" || value == "1",
-                    "Echo" => echo = value == "yes" || value == "1",
-                    _ => {}
-                }
-            }
-        }
-
-        Ok(PasswordQuestion {
-            file_path: path.to_path_buf(),
-            pid,
-            socket,
-            message,
-            icon,
-            id,
-            not_after,
-            accept_cached,
-            echo,
-        })
-    }
-
-    /// Check if this question has expired based on the monotonic clock.
-    fn is_expired(&self) -> bool {
-        if self.not_after == 0 {
-            return false;
-        }
-
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        let ret = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
-        if ret != 0 {
-            return false;
-        }
-
-        let now_usec = ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1_000;
-        now_usec > self.not_after
-    }
-
-    /// Send a password response to the asking process via the socket.
-    fn send_response(&self, password: &str) -> io::Result<()> {
-        let socket_path = self.socket.as_ref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "no socket path in question file",
-            )
-        })?;
-
-        let sock = UnixDatagram::unbound()?;
-
-        // Send "+<password>" for success
-        let msg = format!("+{password}");
-        sock.send_to(msg.as_bytes(), socket_path)?;
-
-        Ok(())
-    }
-
-    /// Send a cancellation response to the asking process.
-    fn send_cancel(&self) -> io::Result<()> {
-        let socket_path = self.socket.as_ref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "no socket path in question file",
-            )
-        })?;
-
-        let sock = UnixDatagram::unbound()?;
-        sock.send_to(b"-", socket_path)?;
-
-        Ok(())
+config_items! {
+    fn question_lookup(q: &mut Question) {
+        "Ask.Socket": config_parse_string, ConfigParseStringFlags::SAFE.bits() => q.socket_name;
+        "Ask.NotAfter": config_parse_uint64 => q.not_after;
+        "Ask.Message": config_parse_string => q.message;
+        "Ask.PID": config_parse_pid => q.pid;
+        "Ask.AcceptCached": config_parse_bool => q.accept_cached;
+        "Ask.Echo": config_parse_bool => q.echo;
+        "Ask.Silent": config_parse_bool => q.silent;
     }
 }
 
-/// Enumerate all pending password questions.
-fn enumerate_questions() -> Vec<PasswordQuestion> {
-    let dir = Path::new(ASK_PASSWORD_DIR);
-    let mut questions = Vec::new();
-
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return questions,
+fn process_one_password_file(args: &Args, filename: &str, f: File) -> Result {
+    let mut q = Question::default();
+    config_parse(
+        None,
+        filename,
+        Some(f),
+        Some(&["Ask"]),
+        &config_item_perf_lookup(question_lookup),
+        ConfigParseFlags::RELAXED | ConfigParseFlags::WARN,
+        &mut q,
+    )?;
+    let Some(socket_name) = &q.socket_name else {
+        return Err(log_error_synthetic!(
+            Errno::EBADMSG,
+            "Invalid password file {filename}"
+        ));
     };
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
+    // Too late, or the one who asked is gone.
+    if q.not_after > 0 && now(libc::CLOCK_MONOTONIC) > q.not_after {
+        return Ok(());
+    }
+    if q.pid > 0 && pid_is_alive(q.pid) != Ok(true) {
+        return Ok(());
+    }
 
-        // Only process "ask.*" files
-        if !name_str.starts_with("ask.") {
-            continue;
+    let message = q.message.as_deref();
+    let shown = message.unwrap_or("n/a");
+    match args.action {
+        Action::List => println!("'{shown}' (PID {})", q.pid),
+        Action::Wall => {
+            let msg = format!(
+                "Password entry required for '{shown}' (PID {}).\r\n\
+                 Please enter password with the systemd-tty-ask-password-agent tool.",
+                q.pid
+            );
+            let _ = wall(&msg, None, None, Some(&mut wall_tty_match));
         }
-
-        match PasswordQuestion::from_file(&path) {
-            Ok(q) => {
-                if !q.is_expired() {
-                    questions.push(q);
+        Action::Query | Action::Watch => {
+            if access(socket_name.as_str(), AccessFlags::W_OK).is_err() {
+                if args.action == Action::Query {
+                    log_info!(
+                        "Not querying '{shown}' (PID {}), lacking privileges.",
+                        q.pid
+                    );
                 }
+                return Ok(());
             }
-            Err(e) => {
-                eprintln!(
-                    "Warning: failed to parse question file {}: {e}",
-                    path.display()
-                );
-            }
+
+            let mut flags = AskPasswordFlags::empty();
+            flags.set(AskPasswordFlags::ACCEPT_CACHED, q.accept_cached);
+            flags.set(AskPasswordFlags::CONSOLE_COLOR, args.console);
+            flags.set(AskPasswordFlags::ECHO, q.echo);
+            flags.set(AskPasswordFlags::SILENT, q.silent);
+
+            // For debugging
+            let r = if let Some(e) = secure_getenv("SYSTEMD_ASK_PASSWORD_AGENT_PASSWORD") {
+                Ok(vec![e].into())
+            } else if args.plymouth {
+                let req = AskPasswordRequest {
+                    message,
+                    flag_file: Some(filename),
+                    until: q.not_after,
+                    ..Default::default()
+                };
+                ask_password_plymouth(&req, flags)
+            } else {
+                agent_ask_password_tty(args, message, q.not_after, flags, filename)
+            };
+            let passwords = match r {
+                Ok(passwords) => passwords,
+                // Somebody else answered, or nobody waits any more.
+                Err(Errno::ETIME | Errno::ENOENT) => return Ok(()),
+                Err(e) => return Err(log_error_errno!(e, "Failed to query password")),
+            };
+            send_passwords(socket_name, &passwords)
+                .map_err(|e| log_error_errno!(e, "Failed to send"))?;
         }
     }
-
-    questions
-}
-
-// ---------------------------------------------------------------------------
-// Plymouth integration
-// ---------------------------------------------------------------------------
-
-/// Check if Plymouth is running by testing if its socket exists.
-fn plymouth_is_running(socket_path: &str) -> bool {
-    Path::new(socket_path).exists()
-}
-
-/// Connect to the Plymouth daemon socket.
-fn plymouth_connect(socket_path: &str) -> io::Result<UnixStream> {
-    let stream = UnixStream::connect(socket_path)?;
-    stream.set_read_timeout(Some(PLYMOUTH_TIMEOUT))?;
-    stream.set_write_timeout(Some(PLYMOUTH_TIMEOUT))?;
-    Ok(stream)
-}
-
-/// Check if Plymouth is responsive by sending a ping.
-///
-/// Used at watch-mode startup to verify Plymouth connectivity before
-/// committing to Plymouth-based password queries.
-fn plymouth_ping(socket_path: &str) -> io::Result<bool> {
-    let mut stream = plymouth_connect(socket_path)?;
-
-    // Send ping: 'P' followed by NUL
-    stream.write_all(b"P\0")?;
-    stream.flush()?;
-
-    // Read response — first byte is status
-    let mut buf = [0u8; 1];
-    match stream.read_exact(&mut buf) {
-        Ok(()) => Ok(buf[0] == PLYMOUTH_ANSWER_ACK),
-        Err(_) => Ok(false),
-    }
-}
-
-/// Ask Plymouth to display a password prompt and return the user's input.
-///
-/// # Protocol
-///
-/// Request: `[type_byte][prompt_string][NUL]`
-///   - `'*'` for password (no echo)
-///   - `'C'` for cached password
-///   - `'W'` for question (with echo)
-///
-/// Response: `[status_byte][password_string...]`
-///   - `0x02` (ACK) followed by the NUL-terminated password
-///   - `0x05` (NAK) for failure/cancellation
-fn plymouth_ask_password(
-    socket_path: &str,
-    prompt: &str,
-    echo: bool,
-    accept_cached: bool,
-) -> io::Result<Option<String>> {
-    let mut stream = plymouth_connect(socket_path)?;
-
-    // Determine request type
-    let type_byte: u8 = if accept_cached {
-        b'C' // Cached password request
-    } else if echo {
-        b'W' // Question (with echo)
-    } else {
-        b'*' // Password (no echo)
-    };
-
-    // Build packet: [type_byte][prompt][NUL]
-    let mut packet = Vec::with_capacity(1 + prompt.len() + 1);
-    packet.push(type_byte);
-    packet.extend_from_slice(prompt.as_bytes());
-    packet.push(0);
-
-    stream.write_all(&packet)?;
-    stream.flush()?;
-
-    // Read response
-    let mut buf = vec![0u8; 4096];
-    let n = stream.read(&mut buf)?;
-
-    if n == 0 {
-        return Ok(None);
-    }
-
-    let status = buf[0];
-
-    if status == PLYMOUTH_ANSWER_NAK {
-        return Ok(None);
-    }
-
-    if status == PLYMOUTH_ANSWER_ACK && n > 1 {
-        // Password follows, NUL-terminated
-        let password_bytes = &buf[1..n];
-        // Strip trailing NUL if present
-        let password_bytes = if password_bytes.last() == Some(&0) {
-            &password_bytes[..password_bytes.len() - 1]
-        } else {
-            password_bytes
-        };
-        let password = String::from_utf8_lossy(password_bytes).to_string();
-        return Ok(Some(password));
-    }
-
-    // ACK with no data — treat as empty password
-    if status == PLYMOUTH_ANSWER_ACK {
-        return Ok(Some(String::new()));
-    }
-
-    Ok(None)
-}
-
-/// Display a message on Plymouth without requesting input.
-///
-/// Used in `--wall` mode to forward pending password question messages
-/// to the Plymouth graphical boot splash.
-fn plymouth_display_message(socket_path: &str, message: &str) -> io::Result<()> {
-    let mut stream = plymouth_connect(socket_path)?;
-
-    // Build packet: 'M' + NUL-terminated message
-    let mut packet = Vec::with_capacity(1 + message.len() + 1);
-    packet.push(b'M');
-    packet.extend_from_slice(message.as_bytes());
-    packet.push(0);
-
-    stream.write_all(&packet)?;
-    stream.flush()?;
-
-    // Read ACK/NAK (best-effort)
-    let mut buf = [0u8; 1];
-    let _ = stream.read(&mut buf);
-
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// TTY password reading
-// ---------------------------------------------------------------------------
+fn process_password_files(args: &Args, path: &str) -> Result {
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+    let mut d = match nix::dir::Dir::open(path, flags, Mode::empty()) {
+        Ok(d) => d,
+        Err(Errno::ENOENT) => return Ok(()),
+        Err(e) => return Err(log_error_errno!(e, "Failed to open '{path}'")),
+    };
+    let entries: Vec<_> = d
+        .iter()
+        .collect::<nix::Result<_>>()
+        .map_err(|e| log_error_errno!(e, "Failed to read directory '{path}'"))?;
 
-/// Read a password from the TTY.
-///
-/// Opens `/dev/tty` (or the specified console) and reads a line, optionally
-/// with echo disabled.
-fn read_password_tty(prompt: &str, echo: bool, console: Option<&str>) -> io::Result<String> {
-    let tty_path = console.unwrap_or("/dev/tty");
-    let tty_cstr = std::ffi::CString::new(tty_path)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let fd = unsafe { libc::open(tty_cstr.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    // Write prompt
-    let prompt_msg = format!("{prompt} ");
-    unsafe {
-        libc::write(fd, prompt_msg.as_ptr().cast(), prompt_msg.len());
-    }
-
-    // Save terminal settings and optionally disable echo
-    let mut old_termios: libc::termios = unsafe { std::mem::zeroed() };
-    let termios_saved = unsafe { libc::tcgetattr(fd, &mut old_termios) } == 0;
-
-    if !echo && termios_saved {
-        let mut new_termios = old_termios;
-        new_termios.c_lflag &= !(libc::ECHO);
-        unsafe {
-            libc::tcsetattr(fd, libc::TCSANOW, &new_termios);
-        }
-    }
-
-    // Read line
-    let mut password = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        let n = unsafe { libc::read(fd, byte.as_mut_ptr().cast(), 1) };
-        if n <= 0 {
-            break;
-        }
-        if byte[0] == b'\n' || byte[0] == b'\r' {
-            break;
-        }
-        // Handle backspace
-        if byte[0] == 0x7f || byte[0] == 0x08 {
-            password.pop();
+    let mut ret = Ok(());
+    for de in entries {
+        let name = de.file_name().to_string_lossy();
+        if !matches!(de.file_type(), Some(Type::File) | None) || !name.starts_with("ask.") {
             continue;
         }
-        // Ctrl-C / Ctrl-D
-        if byte[0] == 0x03 || byte[0] == 0x04 {
-            if !echo && termios_saved {
-                unsafe {
-                    libc::tcsetattr(fd, libc::TCSANOW, &old_termios);
-                }
-            }
-            unsafe {
-                libc::write(fd, b"\n".as_ptr().cast(), 1);
-                libc::close(fd);
-            }
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-        }
-        password.push(byte[0]);
-    }
-
-    // Restore terminal settings
-    if !echo && termios_saved {
-        unsafe {
-            libc::tcsetattr(fd, libc::TCSANOW, &old_termios);
-            libc::write(fd, b"\n".as_ptr().cast(), 1);
-        }
-    }
-
-    unsafe {
-        libc::close(fd);
-    }
-
-    String::from_utf8(password).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
-// ---------------------------------------------------------------------------
-// Question processing
-// ---------------------------------------------------------------------------
-
-/// Process a single password question by prompting on the TTY.
-fn process_question(question: &PasswordQuestion, console: Option<&str>) -> bool {
-    if question.is_expired() {
-        return false;
-    }
-
-    if question.socket.is_none() {
-        eprintln!(
-            "Warning: question file {} has no socket, skipping",
-            question.file_path.display()
-        );
-        return false;
-    }
-
-    // Automation hook: if $SYSTEMD_ASK_PASSWORD_AGENT_PASSWORD is set, reply to
-    // every question with its value instead of prompting on the console.
-    // Mirrors upstream systemd-tty-ask-password-agent.
-    if let Ok(canned) = std::env::var("SYSTEMD_ASK_PASSWORD_AGENT_PASSWORD") {
-        return match question.send_response(&canned) {
-            Ok(()) => true,
+        let p = path_join(&[path, &name]);
+        match openat(
+            &d,
+            &*name,
+            OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+            Mode::empty(),
+        ) {
+            Ok(fd) => ret = ret.and(process_one_password_file(args, &p, File::from(fd))),
             Err(e) => {
-                eprintln!("Failed to send password response: {e}");
-                false
+                log_warning_errno!(e, "Failed to open '{p}', ignoring");
             }
+        }
+    }
+    ret
+}
+
+fn process_and_watch_password_files(args: &Args, watch: bool) -> Result {
+    let _tty_block_fd = wall_tty_block();
+
+    let _ = mkdir_p_label(DIRECTORY, 0o755);
+    let user_directory = acquire_user_ask_password_directory()
+        .map_err(|e| log_error_errno!(e, "Failed to determine per-user password directory"))?;
+    if let Some(d) = &user_directory {
+        let _ = mkdir_p_label(d, 0o755);
+    }
+
+    sigprocmask(libc::SIG_SETMASK, Some(&sigset_new(&[libc::SIGTERM])?))?;
+
+    let mut fds = None;
+    if watch {
+        let signal_fd = signalfd_new(&[libc::SIGTERM], libc::SFD_NONBLOCK | libc::SFD_CLOEXEC)
+            .map_err(|e| log_error_errno!(e, "Failed to allocate signal file descriptor"))?;
+        let notify = inotify_init1(libc::IN_CLOEXEC)
+            .map_err(|e| log_error_errno!(e, "Failed to allocate directory watch"))?;
+        let mask = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_ONLYDIR;
+        inotify_add_watch_and_warn(notify.as_fd(), DIRECTORY, mask)?;
+        if let Some(d) = &user_directory {
+            inotify_add_watch_and_warn(notify.as_fd(), d, mask)?;
+        }
+        fds = Some((signal_fd, notify));
+    }
+
+    let _notify = notify_start(NOTIFY_READY_MESSAGE, NOTIFY_STOPPING_MESSAGE);
+
+    loop {
+        let mut timeout = USEC_INFINITY;
+        let mut r = process_password_files(args, DIRECTORY);
+        if let Some(d) = &user_directory {
+            r = r.and(process_password_files(args, d));
+        }
+        match r {
+            // A question was skipped, about which there will be no event.
+            Err(Errno::ECANCELED) => timeout = 0,
+            Err(e) => {
+                log_warning_errno!(e, "Failed to process password, ignoring");
+            }
+            Ok(()) => {}
+        }
+
+        let Some((signal_fd, notify)) = &fds else {
+            return Ok(());
         };
-    }
-
-    let prompt = if let Some(pid) = question.pid {
-        format!("{} (PID {})", question.message, pid)
-    } else {
-        question.message.clone()
-    };
-
-    match read_password_tty(&prompt, question.echo, console) {
-        Ok(password) => {
-            if password.is_empty() && !question.accept_cached {
-                eprintln!("Empty password not accepted.");
-                if let Err(e) = question.send_cancel() {
-                    eprintln!("Failed to send cancellation: {e}");
-                }
-                return false;
-            }
-            match question.send_response(&password) {
-                Ok(()) => true,
-                Err(e) => {
-                    eprintln!("Failed to send password response: {e}");
-                    false
-                }
-            }
+        let mut pollfd = [signal_fd.as_raw_fd(), notify.as_raw_fd()].map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        match ppoll_usec(&mut pollfd, timeout) {
+            Ok(_) => {}
+            Err(Errno::EINTR) => continue,
+            Err(e) => return Err(e),
         }
-        Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-            let _ = question.send_cancel();
-            false
+        if pollfd[1].revents != 0 {
+            let _ = flush_fd(notify.as_fd());
         }
-        Err(e) => {
-            eprintln!("Failed to read password: {e}");
-            let _ = question.send_cancel();
-            false
+        if pollfd[0].revents != 0 {
+            return Ok(());
         }
     }
 }
 
-/// Process a single password question via Plymouth.
-fn process_question_plymouth(question: &PasswordQuestion, socket_path: &str) -> bool {
-    if question.is_expired() {
-        return false;
-    }
+extern "C" fn nop_signal_handler(_: libc::c_int) {}
 
-    if question.socket.is_none() {
-        eprintln!(
-            "Warning: question file {} has no socket, skipping",
-            question.file_path.display()
-        );
-        return false;
-    }
+fn ask_on_this_console(tty: &str, argv: &[OsString]) -> Result<libc::pid_t> {
+    use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal, sigaction};
 
-    let prompt = if let Some(pid) = question.pid {
-        format!("{} (PID {})", question.message, pid)
-    } else {
-        question.message.clone()
-    };
-
-    match plymouth_ask_password(socket_path, &prompt, question.echo, question.accept_cached) {
-        Ok(Some(password)) => {
-            if password.is_empty() && !question.accept_cached {
-                eprintln!("Empty password not accepted.");
-                if let Err(e) = question.send_cancel() {
-                    eprintln!("Failed to send cancellation: {e}");
-                }
-                return false;
-            }
-            match question.send_response(&password) {
-                Ok(()) => true,
-                Err(e) => {
-                    eprintln!("Failed to send password response: {e}");
-                    false
-                }
-            }
-        }
-        Ok(None) => {
-            let _ = question.send_cancel();
-            false
-        }
-        Err(e) => {
-            eprintln!("Plymouth password query failed: {e}");
-            let _ = question.send_cancel();
-            false
-        }
-    }
-}
-
-/// List all pending password questions.
-fn list_questions() {
-    let questions = enumerate_questions();
-
-    if questions.is_empty() {
-        println!("No pending password questions.");
-        return;
-    }
-
-    for (i, q) in questions.iter().enumerate() {
-        println!("{}. {}", i + 1, q.message);
-        if let Some(pid) = q.pid {
-            println!("   PID: {pid}");
-        }
-        if let Some(ref id) = q.id {
-            println!("   ID: {id}");
-        }
-        if let Some(ref icon) = q.icon {
-            println!("   Icon: {icon}");
-        }
-        println!("   Echo: {}", if q.echo { "yes" } else { "no" });
-        println!(
-            "   Accept Cached: {}",
-            if q.accept_cached { "yes" } else { "no" }
-        );
-        if q.not_after > 0 {
-            println!("   Not After: {} usec", q.not_after);
-        }
-        if let Some(ref socket) = q.socket {
-            println!("   Socket: {}", socket.display());
-        }
-        println!("   File: {}", q.file_path.display());
-        println!();
-    }
-}
-
-/// Send wall messages about pending password questions.
-fn wall_questions() {
-    let questions = enumerate_questions();
-
-    if questions.is_empty() {
-        return;
-    }
-
-    for q in &questions {
-        let msg = if let Some(pid) = q.pid {
-            format!(
-                "Password entry required for '{}' (PID {}).\r\n\
-                 Please enter password with the systemd-tty-ask-password-agent tool.",
-                q.message, pid
-            )
-        } else {
-            format!(
-                "Password entry required for '{}'.\r\n\
-                 Please enter password with the systemd-tty-ask-password-agent tool.",
-                q.message
-            )
-        };
-
-        // Try to write wall message via utmp/write to all terminals
-        send_wall_message(&msg);
-    }
-}
-
-/// Send a wall message to all logged-in TTYs.
-fn send_wall_message(msg: &str) {
-    // Read /dev/pts/* and /dev/tty* to find active terminals
-    let mut ttys = Vec::new();
-
-    // Check /dev/pts/
-    if let Ok(entries) = fs::read_dir("/dev/pts") {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                // Skip ptmx
-                if name == "ptmx" {
-                    continue;
-                }
-                // Only process numeric entries (pty slaves)
-                if name.chars().all(|c| c.is_ascii_digit()) {
-                    ttys.push(path);
-                }
-            }
-        }
-    }
-
-    // Also check /dev/tty[1-63]
-    for i in 1..=63 {
-        let path = PathBuf::from(format!("/dev/tty{i}"));
-        if path.exists() {
-            ttys.push(path);
-        }
-    }
-
-    let wall_msg = format!(
-        "\r\n\
-         \r\nBroadcast message from systemd-tty-ask-password-agent:\r\n\
-         \r\n{msg}\r\n\r\n"
+    let nop = SigAction::new(
+        SigHandler::Handler(nop_signal_handler),
+        SaFlags::SA_NOCLDSTOP,
+        SigSet::empty(),
     );
+    let default = SigAction::new(SigHandler::SigDfl, SaFlags::SA_RESTART, SigSet::empty());
+    // SAFETY: the handler does nothing, so it cannot do anything a handler must not do.
+    unsafe { sigaction(Signal::SIGCHLD, &nop) }?;
+    // SAFETY: this only restores the default action.
+    unsafe { sigaction(Signal::SIGHUP, &default) }?;
+    let mask: SigSet = [Signal::SIGHUP, Signal::SIGCHLD].into_iter().collect();
+    nix::sys::signal::sigprocmask(SigmaskHow::SIG_UNBLOCK, Some(&mask), None)?;
 
-    for tty in &ttys {
-        let tty_cstr = match std::ffi::CString::new(tty.to_str().unwrap_or_default()) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-
-        let fd = unsafe {
-            libc::open(
-                tty_cstr.as_ptr(),
-                libc::O_WRONLY | libc::O_NOCTTY | libc::O_NONBLOCK,
-            )
-        };
-        if fd < 0 {
-            continue;
-        }
-
-        unsafe {
-            libc::write(fd, wall_msg.as_ptr().cast(), wall_msg.len());
-            libc::close(fd);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// inotify-based watching
-// ---------------------------------------------------------------------------
-
-/// Set up an inotify instance to watch the ask-password directory.
-///
-/// Returns `None` if inotify initialization fails, allowing the caller to
-/// fall back to polling.
-fn setup_inotify_watch() -> Option<Inotify> {
-    let inotify = match Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC) {
-        Ok(i) => i,
-        Err(e) => {
-            eprintln!("inotify_init1 failed, will use polling fallback: {e}");
-            return None;
-        }
-    };
-
-    let dir = Path::new(ASK_PASSWORD_DIR);
-
-    // Ensure the directory exists before watching
-    let _ = fs::create_dir_all(dir);
-
-    match inotify.add_watch(dir, WATCH_FLAGS) {
-        Ok(_wd) => Some(inotify),
-        Err(e) => {
-            eprintln!(
-                "Failed to add inotify watch on {ASK_PASSWORD_DIR}, will use polling fallback: {e}"
-            );
-            None
+    let flags = ForkFlags::RESET_SIGNALS | ForkFlags::KEEP_NOTIFY_SOCKET | ForkFlags::LOG;
+    match pidref_safe_fork("(sd-passwd)", flags)? {
+        ForkResult::Parent(child) => Ok(child.pid),
+        ForkResult::Child(_) => {
+            let args: Vec<CString> = argv
+                .iter()
+                .map(|a| {
+                    if a == "--console" {
+                        OsString::from(format!("--console={tty}"))
+                    } else {
+                        a.clone()
+                    }
+                })
+                .filter_map(|a| CString::new(a.as_bytes().to_vec()).ok())
+                .collect();
+            let path = CString::new(BINARY_PATH).unwrap_or_default();
+            // SAFETY: the call takes numbers only.
+            unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGHUP, 0, 0, 0) };
+            let _ = nix::unistd::execv(&path, &args);
+            // SAFETY: ends the process at once, since the exit handlers are the parent's.
+            unsafe { libc::_exit(1) }
         }
     }
 }
 
-/// Wait for inotify events using poll(2), returning true if events are ready.
-fn wait_for_inotify_events(inotify: &Inotify) -> bool {
-    use std::os::fd::{AsFd, AsRawFd};
-
-    let mut pollfd = libc::pollfd {
-        fd: inotify.as_fd().as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-
-    let ret = unsafe { libc::poll(&mut pollfd, 1, INOTIFY_POLL_TIMEOUT_MS) };
-
-    ret > 0 && (pollfd.revents & libc::POLLIN) != 0
-}
-
-/// Drain all pending inotify events, returning whether any `ask.*` file
-/// events were observed.
-fn drain_inotify_events(inotify: &Inotify) -> bool {
-    match inotify.read_events() {
-        Ok(events) => events.iter().any(|ev| {
-            ev.name
-                .as_ref()
-                .and_then(|n| n.to_str())
-                .is_some_and(|name| name.starts_with("ask."))
-        }),
-        Err(_) => false,
-    }
-}
-
-/// Watch for new password question files using inotify, with polling fallback.
-///
-/// Uses Linux inotify to efficiently detect new `ask.*` files in
-/// `/run/systemd/ask-password/`. When inotify is unavailable (restricted
-/// containers, non-Linux, etc.) falls back to 500ms polling.
-fn watch_and_process(console: Option<&str>, use_plymouth: bool, plymouth_socket: &str) {
-    let dir = Path::new(ASK_PASSWORD_DIR);
-    let mut processed: HashSet<PathBuf> = HashSet::new();
-
-    // Ensure the directory exists
-    let _ = fs::create_dir_all(dir);
-
-    // Try to set up inotify
-    let inotify = setup_inotify_watch();
-    let use_inotify = inotify.is_some();
-
-    if use_inotify {
-        eprintln!("Watching {ASK_PASSWORD_DIR} for password questions (inotify)...");
-    } else {
-        eprintln!("Watching {ASK_PASSWORD_DIR} for password questions (polling fallback)...");
-    }
-
-    // If Plymouth mode is active, verify connectivity at startup
-    if use_plymouth {
-        match plymouth_ping(plymouth_socket) {
-            Ok(true) => eprintln!("Plymouth is running and responsive."),
-            Ok(false) => eprintln!("Warning: Plymouth ping returned NAK, will retry per-question."),
-            Err(e) => eprintln!("Warning: Plymouth not reachable ({e}), will fall back to TTY."),
-        }
-    }
-
-    // Process any already-pending questions before entering the watch loop
-    process_pending_questions(&mut processed, console, use_plymouth, plymouth_socket);
-
-    loop {
-        let should_check = if let Some(ref ino) = inotify {
-            // Wait for inotify events (with timeout for periodic bookkeeping)
-            let events_ready = wait_for_inotify_events(ino);
-
-            if events_ready {
-                // Drain events and check if any are ask.* files.
-                // Even if no ask.* events, still check periodically for
-                // edge cases (race between readdir and inotify)
-                drain_inotify_events(ino)
+/// Waits for any child, returns its PID, and how it ended as `si_code` and `si_status`. None if
+/// there is nothing to wait for with `WNOHANG`.
+fn wait_any(options: WaitPidFlag) -> Result<Option<(libc::pid_t, i32, i32)>> {
+    Ok(match waitid(Id::All, WaitPidFlag::WEXITED | options)? {
+        WaitStatus::Exited(pid, status) => Some((pid.as_raw(), libc::CLD_EXITED, status)),
+        WaitStatus::Signaled(pid, signal, dumped) => {
+            let code = if dumped {
+                libc::CLD_DUMPED
             } else {
-                // Timeout — do a periodic check anyway
-                true
+                libc::CLD_KILLED
+            };
+            Some((pid.as_raw(), code, signal as i32))
+        }
+        _ => None,
+    })
+}
+
+/// The others are not needed any more. Those that do not go in time are killed.
+fn terminate_agents(mut pids: Vec<libc::pid_t>) -> Result {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    for pid in &pids {
+        let _ = kill(Pid::from_raw(*pid), Signal::SIGTERM);
+    }
+    let set = sigset_new(&[libc::SIGCHLD])?;
+    while !pids.is_empty() {
+        match wait_any(WaitPidFlag::WNOHANG) {
+            Err(Errno::EINTR) => continue,
+            Ok(Some((pid, ..))) => {
+                pids.retain(|p| *p != pid);
+                continue;
             }
-        } else {
-            // Polling fallback
-            std::thread::sleep(POLL_FALLBACK_INTERVAL);
-            true
-        };
-
-        if should_check {
-            process_pending_questions(&mut processed, console, use_plymouth, plymouth_socket);
+            _ => {}
         }
-    }
-}
-
-/// Process all pending questions that haven't been processed yet.
-fn process_pending_questions(
-    processed: &mut HashSet<PathBuf>,
-    console: Option<&str>,
-    use_plymouth: bool,
-    plymouth_socket: &str,
-) {
-    let questions = enumerate_questions();
-
-    for q in &questions {
-        if processed.contains(&q.file_path) {
-            continue;
-        }
-
-        let success = if use_plymouth && plymouth_is_running(plymouth_socket) {
-            process_question_plymouth(q, plymouth_socket)
-        } else {
-            process_question(q, console)
+        let timeout = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 50_000_000,
         };
-
-        if success {
-            processed.insert(q.file_path.clone());
-        } else {
-            // If the question expired or was cancelled, mark it as
-            // processed so we don't keep retrying.
-            if q.is_expired() {
-                processed.insert(q.file_path.clone());
-            }
-        }
-    }
-
-    // Clean up processed entries for files that no longer exist
-    processed.retain(|p| p.exists());
-}
-
-/// Process all pending questions once.
-fn query_once(console: Option<&str>, use_plymouth: bool, plymouth_socket: &str) -> bool {
-    let questions = enumerate_questions();
-
-    if questions.is_empty() {
-        return true;
-    }
-
-    let mut all_ok = true;
-    for q in &questions {
-        let success = if use_plymouth && plymouth_is_running(plymouth_socket) {
-            process_question_plymouth(q, plymouth_socket)
-        } else {
-            process_question(q, console)
-        };
-
-        if !success {
-            all_ok = false;
-        }
-    }
-
-    all_ok
-}
-
-fn main() {
-    let cli = Cli::parse();
-
-    // Determine the console to use
-    let console = cli.console.as_deref();
-    let use_plymouth = cli.use_plymouth();
-    let plymouth_socket = cli.plymouth_socket_path().to_string();
-
-    if cli.list {
-        list_questions();
-        process::exit(0);
-    }
-
-    if cli.wall {
-        if use_plymouth && plymouth_is_running(&plymouth_socket) {
-            // Forward wall messages to Plymouth's graphical splash
-            let questions = enumerate_questions();
-            for q in &questions {
-                let msg = if let Some(pid) = q.pid {
-                    format!("{} (PID {})", q.message, pid)
-                } else {
-                    q.message.clone()
-                };
-                if let Err(e) = plymouth_display_message(&plymouth_socket, &msg) {
-                    eprintln!("Warning: failed to send message to Plymouth: {e}");
-                }
-            }
-        } else {
-            wall_questions();
-        }
-        process::exit(0);
-    }
-
-    if cli.watch {
-        watch_and_process(console, use_plymouth, &plymouth_socket);
-        // watch_and_process runs forever, but just in case:
-        process::exit(0);
-    }
-
-    // Default to --query if no mode specified, or --query was explicit
-    if cli.query || (!cli.watch && !cli.wall && !cli.list) {
-        let ok = query_once(console, use_plymouth, &plymouth_socket);
-        process::exit(if ok { 0 } else { 1 });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_enumerate_questions_empty() {
-        // In a test environment, /run/systemd/ask-password/ likely doesn't
-        // exist or is empty. This should not panic.
-        let questions = enumerate_questions();
-        // We can't assert the count, but at least it shouldn't crash
-        let _ = questions;
-    }
-
-    #[test]
-    fn test_parse_question_file() {
-        let dir = std::env::temp_dir().join("tty-agent-test");
-        let _ = fs::create_dir_all(&dir);
-
-        let content = "\
-[Ask]
-PID=12345
-Socket=/run/systemd/ask-password/sck.test
-Message=Enter LUKS passphrase for /dev/sda2:
-Icon=drive-harddisk
-Id=cryptsetup:/dev/sda2
-NotAfter=0
-AcceptCached=no
-Echo=no
-";
-        let path = dir.join("ask.test");
-        fs::write(&path, content).unwrap();
-
-        let q = PasswordQuestion::from_file(&path).unwrap();
-        assert_eq!(q.pid, Some(12345));
-        assert_eq!(
-            q.socket,
-            Some(PathBuf::from("/run/systemd/ask-password/sck.test"))
-        );
-        assert_eq!(q.message, "Enter LUKS passphrase for /dev/sda2:");
-        assert_eq!(q.icon, Some("drive-harddisk".to_string()));
-        assert_eq!(q.id, Some("cryptsetup:/dev/sda2".to_string()));
-        assert_eq!(q.not_after, 0);
-        assert!(!q.accept_cached);
-        assert!(!q.echo);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_parse_question_file_minimal() {
-        let dir = std::env::temp_dir().join("tty-agent-test-minimal");
-        let _ = fs::create_dir_all(&dir);
-
-        let content = "\
-[Ask]
-Socket=/tmp/test.sock
-Message=Password:
-";
-        let path = dir.join("ask.minimal");
-        fs::write(&path, content).unwrap();
-
-        let q = PasswordQuestion::from_file(&path).unwrap();
-        assert_eq!(q.pid, None);
-        assert_eq!(q.socket, Some(PathBuf::from("/tmp/test.sock")));
-        assert_eq!(q.message, "Password:");
-        assert_eq!(q.icon, None);
-        assert_eq!(q.id, None);
-        assert_eq!(q.not_after, 0);
-        assert!(!q.accept_cached);
-        assert!(!q.echo);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_not_expired_when_zero() {
-        let q = PasswordQuestion {
-            file_path: PathBuf::from("/tmp/test"),
-            pid: None,
-            socket: None,
-            message: String::new(),
-            icon: None,
-            id: None,
-            not_after: 0,
-            accept_cached: false,
-            echo: false,
-        };
-        assert!(!q.is_expired());
-    }
-
-    #[test]
-    fn test_expired_in_past() {
-        let q = PasswordQuestion {
-            file_path: PathBuf::from("/tmp/test"),
-            pid: None,
-            socket: None,
-            message: String::new(),
-            icon: None,
-            id: None,
-            not_after: 1, // 1 microsecond since boot — definitely in the past
-            accept_cached: false,
-            echo: false,
-        };
-        assert!(q.is_expired());
-    }
-
-    #[test]
-    fn test_not_expired_in_future() {
-        // Set NotAfter far in the future (year 2100 equivalent in usec)
-        let q = PasswordQuestion {
-            file_path: PathBuf::from("/tmp/test"),
-            pid: None,
-            socket: None,
-            message: String::new(),
-            icon: None,
-            id: None,
-            not_after: u64::MAX / 2,
-            accept_cached: false,
-            echo: false,
-        };
-        assert!(!q.is_expired());
-    }
-
-    #[test]
-    fn test_ask_password_dir_constant() {
-        assert_eq!(ASK_PASSWORD_DIR, "/run/systemd/ask-password");
-    }
-
-    #[test]
-    fn test_parse_with_echo_yes() {
-        let dir = std::env::temp_dir().join("tty-agent-test-echo");
-        let _ = fs::create_dir_all(&dir);
-
-        let content = "\
-[Ask]
-Socket=/tmp/test.sock
-Message=Username:
-Echo=yes
-AcceptCached=1
-";
-        let path = dir.join("ask.echo");
-        fs::write(&path, content).unwrap();
-
-        let q = PasswordQuestion::from_file(&path).unwrap();
-        assert!(q.echo);
-        assert!(q.accept_cached);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_parse_ignores_other_sections() {
-        let dir = std::env::temp_dir().join("tty-agent-test-sections");
-        let _ = fs::create_dir_all(&dir);
-
-        let content = "\
-[Other]
-Socket=/wrong/path
-Message=Wrong message
-
-[Ask]
-Socket=/right/path
-Message=Right message
-
-[Another]
-Message=Also wrong
-";
-        let path = dir.join("ask.sections");
-        fs::write(&path, content).unwrap();
-
-        let q = PasswordQuestion::from_file(&path).unwrap();
-        assert_eq!(q.socket, Some(PathBuf::from("/right/path")));
-        assert_eq!(q.message, "Right message");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    // -----------------------------------------------------------------------
-    // inotify-based watching tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_inotify_setup_succeeds() {
-        // On Linux, inotify should always be available.
-        // We watch a temp directory since /run/systemd/ask-password may not exist.
-        let ino = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC);
-        assert!(ino.is_ok(), "inotify should be available on Linux");
-    }
-
-    #[test]
-    fn test_inotify_watch_temp_dir() {
-        let dir = std::env::temp_dir().join("tty-agent-test-inotify-watch");
-        let _ = fs::create_dir_all(&dir);
-
-        let ino =
-            Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC).expect("inotify init");
-        let wd = ino.add_watch(&dir, WATCH_FLAGS);
-        assert!(wd.is_ok(), "should be able to watch temp directory");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_inotify_detects_file_creation() {
-        let dir = std::env::temp_dir().join("tty-agent-test-inotify-create");
-        let _ = fs::create_dir_all(&dir);
-
-        let ino =
-            Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC).expect("inotify init");
-        let _wd = ino
-            .add_watch(&dir, WATCH_FLAGS)
-            .expect("add watch should succeed");
-
-        // Create a file in the watched directory
-        let file_path = dir.join("ask.test-inotify");
-        fs::write(&file_path, "test").unwrap();
-
-        // Give the kernel a moment to deliver the event
-        std::thread::sleep(Duration::from_millis(50));
-
-        let events = ino.read_events();
-        assert!(events.is_ok(), "should be able to read inotify events");
-        let events = events.unwrap();
-        assert!(!events.is_empty(), "should have received creation event");
-
-        // Check that at least one event references our ask.* file
-        let has_ask = events.iter().any(|ev| {
-            ev.name
-                .as_ref()
-                .and_then(|n| n.to_str())
-                .is_some_and(|name| name.starts_with("ask."))
+        // SAFETY: both structures outlive the call.
+        let r = Errno::result(unsafe {
+            libc::sigtimedwait(&raw const set, std::ptr::null_mut(), &raw const timeout)
         });
-        assert!(has_ask, "should have an event for ask.* file");
+        if let Err(e) = r {
+            if e != Errno::EAGAIN {
+                log_error_errno!(e, "sigtimedwait() failed");
+            }
+            break;
+        }
+    }
+    for pid in pids {
+        log_warning!("Failed to terminate child {pid}, killing it");
+        let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+    }
+    Ok(())
+}
 
-        let _ = fs::remove_dir_all(&dir);
+/// With more than one console an agent asks on each, since each needs a session and a controlling
+/// terminal of its own. The first one that gets an answer ends all. None if that was it, or the only
+/// console there is.
+fn ask_on_consoles(argv: &[OsString]) -> Result<Option<String>> {
+    let (consoles, _) = get_kernel_consoles()
+        .map_err(|e| log_error_errno!(e, "Failed to determine devices of /dev/console"))?;
+    if consoles.len() <= 1 {
+        return Ok(Some(
+            consoles
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "/dev/console".into()),
+        ));
     }
 
-    #[test]
-    fn test_inotify_detects_file_deletion() {
-        let dir = std::env::temp_dir().join("tty-agent-test-inotify-delete");
-        let _ = fs::create_dir_all(&dir);
+    // Any of them may tell when it is ready. That it is stopping is just as true for us then.
+    sd_notify("NOTIFYACCESS=all");
 
-        // Create the file first
-        let file_path = dir.join("ask.test-delete");
-        fs::write(&file_path, "test").unwrap();
-
-        let ino =
-            Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC).expect("inotify init");
-        let _wd = ino.add_watch(&dir, WATCH_FLAGS).expect("add watch");
-
-        // Delete the file
-        fs::remove_file(&file_path).unwrap();
-
-        std::thread::sleep(Duration::from_millis(50));
-
-        let events = ino.read_events();
-        assert!(events.is_ok(), "should be able to read inotify events");
-        let events = events.unwrap();
-        assert!(
-            !events.is_empty(),
-            "should have received deletion event from inotify"
-        );
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_inotify_nonblocking_returns_empty() {
-        // Verify that reading from a non-blocking inotify fd with no
-        // pending events does not block.
-        let dir = std::env::temp_dir().join("tty-agent-test-inotify-noblock");
-        let _ = fs::create_dir_all(&dir);
-
-        let ino =
-            Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC).expect("inotify init");
-        let _wd = ino.add_watch(&dir, WATCH_FLAGS).expect("add watch");
-
-        // No events pending — should return empty or EAGAIN
-        match ino.read_events() {
-            Ok(events) => assert!(events.is_empty(), "should have no events"),
+    let mut pids = consoles
+        .iter()
+        .map(|tty| ask_on_this_console(tty, argv))
+        .collect::<Result<Vec<_>>>()?;
+    let (pid, code, status) = loop {
+        match wait_any(WaitPidFlag::empty()) {
+            Ok(Some(child)) => break child,
+            Ok(None) | Err(Errno::EINTR) => {}
             Err(e) => {
-                // EAGAIN is expected for non-blocking reads with no data
-                assert!(
-                    e == nix::errno::Errno::EAGAIN,
-                    "unexpected inotify error: {e}"
-                );
+                return Err(log_error_errno!(
+                    e,
+                    "Failed to wait for console ask-password agent"
+                ));
             }
         }
+    };
+    if !is_clean_exit(code, status, ExitClean::Daemon, None) {
+        log_error!("Password agent failed with: {status}");
+    }
+    pids.retain(|p| *p != pid);
+    terminate_agents(pids)?;
+    Ok(None)
+}
 
-        let _ = fs::remove_dir_all(&dir);
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "main_function() hands over the arguments"
+)]
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    umask(Mode::from_bits_truncate(0o022));
+
+    let Some(mut args) = parse_argv(argv.clone())? else {
+        return Ok(0);
+    };
+    if args.console && args.device.is_none() {
+        args.device = ask_on_consoles(&argv)?;
+        if args.device.is_none() {
+            return Ok(0);
+        }
+    }
+    if args.device.is_some() {
+        // To get a controlling terminal, we have to be the leader of a session without one.
+        terminal_detach_session();
     }
 
-    #[test]
-    fn test_drain_inotify_events_filters_ask_files() {
-        let dir = std::env::temp_dir().join("tty-agent-test-inotify-filter");
-        let _ = fs::create_dir_all(&dir);
-
-        let ino =
-            Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC).expect("inotify init");
-        let _wd = ino.add_watch(&dir, WATCH_FLAGS).expect("add watch");
-
-        // Create a non-ask file — should not be counted
-        fs::write(dir.join("sck.something"), "test").unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-
-        let has_ask = drain_inotify_events(&ino);
-        assert!(!has_ask, "non-ask file should not trigger ask detection");
-
-        // Now create an ask file
-        fs::write(dir.join("ask.something"), "test").unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-
-        let has_ask = drain_inotify_events(&ino);
-        assert!(has_ask, "ask file should trigger ask detection");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_watch_flags_include_expected() {
-        // Verify our watch flags include the events we need
-        assert!(WATCH_FLAGS.contains(AddWatchFlags::IN_CLOSE_WRITE));
-        assert!(WATCH_FLAGS.contains(AddWatchFlags::IN_MOVED_TO));
-        assert!(WATCH_FLAGS.contains(AddWatchFlags::IN_CREATE));
-        assert!(WATCH_FLAGS.contains(AddWatchFlags::IN_DELETE));
-        assert!(WATCH_FLAGS.contains(AddWatchFlags::IN_DONT_FOLLOW));
-    }
-
-    #[test]
-    fn test_inotify_poll_timeout_constant() {
-        assert!(
-            INOTIFY_POLL_TIMEOUT_MS > 0,
-            "inotify poll timeout should be positive"
-        );
-        assert!(
-            INOTIFY_POLL_TIMEOUT_MS <= 10000,
-            "inotify poll timeout should be reasonable"
-        );
-    }
-
-    #[test]
-    fn test_poll_fallback_interval() {
-        assert!(
-            POLL_FALLBACK_INTERVAL.as_millis() > 0,
-            "poll fallback interval should be positive"
-        );
-        assert!(
-            POLL_FALLBACK_INTERVAL.as_millis() <= 5000,
-            "poll fallback interval should be reasonable"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // Plymouth integration tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_plymouth_socket_path_constant() {
-        assert_eq!(PLYMOUTH_SOCKET_PATH, "/run/plymouth/plymouthd");
-    }
-
-    #[test]
-    fn test_plymouth_answer_constants() {
-        assert_eq!(PLYMOUTH_ANSWER_ACK, 0x02);
-        assert_eq!(PLYMOUTH_ANSWER_NAK, 0x05);
-    }
-
-    #[test]
-    fn test_plymouth_is_running_false() {
-        // On most test systems, Plymouth is not running
-        let running = plymouth_is_running("/run/plymouth/plymouthd-nonexistent");
-        assert!(!running);
-    }
-
-    #[test]
-    fn test_plymouth_connect_fails_when_not_running() {
-        // Should fail gracefully when Plymouth is not available
-        let result = plymouth_connect("/run/plymouth/plymouthd-nonexistent");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_plymouth_ping_fails_when_not_running() {
-        let result = plymouth_ping("/run/plymouth/plymouthd-nonexistent");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_plymouth_ask_password_fails_when_not_running() {
-        let result =
-            plymouth_ask_password("/run/plymouth/plymouthd-nonexistent", "Test:", false, false);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_plymouth_display_message_fails_when_not_running() {
-        let result = plymouth_display_message("/run/plymouth/plymouthd-nonexistent", "Test");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_plymouth_protocol_packet_format_password() {
-        // Verify the packet we'd send for a password request
-        let prompt = "Enter passphrase:";
-        let type_byte = b'*';
-
-        let mut packet = Vec::with_capacity(1 + prompt.len() + 1);
-        packet.push(type_byte);
-        packet.extend_from_slice(prompt.as_bytes());
-        packet.push(0);
-
-        assert_eq!(packet[0], b'*');
-        assert_eq!(&packet[1..packet.len() - 1], prompt.as_bytes());
-        assert_eq!(*packet.last().unwrap(), 0);
-    }
-
-    #[test]
-    fn test_plymouth_protocol_packet_format_cached() {
-        // Cached password request uses 'C'
-        let prompt = "Enter passphrase:";
-        let type_byte = b'C';
-
-        let mut packet = Vec::new();
-        packet.push(type_byte);
-        packet.extend_from_slice(prompt.as_bytes());
-        packet.push(0);
-
-        assert_eq!(packet[0], b'C');
-    }
-
-    #[test]
-    fn test_plymouth_protocol_packet_format_echo() {
-        // Echo (question) request uses 'W'
-        let prompt = "Username:";
-        let type_byte = b'W';
-
-        let mut packet = Vec::new();
-        packet.push(type_byte);
-        packet.extend_from_slice(prompt.as_bytes());
-        packet.push(0);
-
-        assert_eq!(packet[0], b'W');
-    }
-
-    #[test]
-    fn test_plymouth_response_parsing_ack_with_password() {
-        // Simulate an ACK response with a password
-        let response = [PLYMOUTH_ANSWER_ACK, b's', b'e', b'c', b'r', b'e', b't', 0];
-        let status = response[0];
-        assert_eq!(status, PLYMOUTH_ANSWER_ACK);
-
-        let password_bytes = &response[1..];
-        let password_bytes = if password_bytes.last() == Some(&0) {
-            &password_bytes[..password_bytes.len() - 1]
-        } else {
-            password_bytes
-        };
-        let password = String::from_utf8_lossy(password_bytes).to_string();
-        assert_eq!(password, "secret");
-    }
-
-    #[test]
-    fn test_plymouth_response_parsing_nak() {
-        let response = [PLYMOUTH_ANSWER_NAK];
-        assert_eq!(response[0], PLYMOUTH_ANSWER_NAK);
-    }
-
-    #[test]
-    fn test_plymouth_response_parsing_ack_empty() {
-        // ACK with no data means empty password
-        let response = [PLYMOUTH_ANSWER_ACK];
-        let status = response[0];
-        assert_eq!(status, PLYMOUTH_ANSWER_ACK);
-        // n == 1, no password data
-    }
-
-    #[test]
-    fn test_plymouth_timeout_constant() {
-        assert!(
-            PLYMOUTH_TIMEOUT.as_secs() > 0,
-            "Plymouth timeout should be positive"
-        );
-        assert!(
-            PLYMOUTH_TIMEOUT.as_secs() <= 120,
-            "Plymouth timeout should be reasonable"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // Plymouth mock server test
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_plymouth_protocol_with_mock_server() {
-        use std::os::unix::net::UnixListener;
-
-        let dir = std::env::temp_dir().join("tty-agent-test-plymouth-mock");
-        let _ = fs::create_dir_all(&dir);
-        let socket_path = dir.join("plymouthd.sock");
-        let _ = fs::remove_file(&socket_path);
-
-        let listener = UnixListener::bind(&socket_path).expect("bind mock plymouth socket");
-
-        let server_thread = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept connection");
-            let mut buf = [0u8; 256];
-            let n = stream.read(&mut buf).expect("read request");
-
-            // Verify request format
-            assert!(n >= 2, "request should have at least type byte + NUL");
-            assert_eq!(buf[0], b'*', "should be password request");
-
-            // Send ACK + password
-            let mut response = Vec::new();
-            response.push(PLYMOUTH_ANSWER_ACK);
-            response.extend_from_slice(b"mock-password");
-            response.push(0);
-            stream.write_all(&response).expect("write response");
-        });
-
-        let result = plymouth_ask_password(
-            socket_path.to_str().unwrap(),
-            "Enter passphrase:",
-            false,
-            false,
-        );
-
-        server_thread.join().expect("server thread should finish");
-
-        assert!(result.is_ok(), "plymouth_ask_password should succeed");
-        let password = result.unwrap();
-        assert_eq!(password, Some("mock-password".to_string()));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_plymouth_protocol_nak_with_mock_server() {
-        use std::os::unix::net::UnixListener;
-
-        let dir = std::env::temp_dir().join("tty-agent-test-plymouth-nak");
-        let _ = fs::create_dir_all(&dir);
-        let socket_path = dir.join("plymouthd.sock");
-        let _ = fs::remove_file(&socket_path);
-
-        let listener = UnixListener::bind(&socket_path).expect("bind mock plymouth socket");
-
-        let server_thread = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept connection");
-            let mut buf = [0u8; 256];
-            let _n = stream.read(&mut buf).expect("read request");
-
-            // Send NAK (cancellation)
-            stream.write_all(&[PLYMOUTH_ANSWER_NAK]).expect("write NAK");
-        });
-
-        let result = plymouth_ask_password(
-            socket_path.to_str().unwrap(),
-            "Enter passphrase:",
-            false,
-            false,
-        );
-
-        server_thread.join().expect("server thread should finish");
-
-        assert!(result.is_ok(), "should not error on NAK");
-        assert_eq!(result.unwrap(), None, "NAK should return None");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_plymouth_cached_request_type() {
-        use std::os::unix::net::UnixListener;
-
-        let dir = std::env::temp_dir().join("tty-agent-test-plymouth-cached");
-        let _ = fs::create_dir_all(&dir);
-        let socket_path = dir.join("plymouthd.sock");
-        let _ = fs::remove_file(&socket_path);
-
-        let listener = UnixListener::bind(&socket_path).expect("bind");
-
-        let server_thread = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut buf = [0u8; 256];
-            let n = stream.read(&mut buf).expect("read");
-            assert!(n >= 2);
-            assert_eq!(buf[0], b'C', "accept_cached should use 'C' type");
-
-            let mut response = Vec::new();
-            response.push(PLYMOUTH_ANSWER_ACK);
-            response.extend_from_slice(b"cached-pw");
-            response.push(0);
-            stream.write_all(&response).expect("write");
-        });
-
-        let result = plymouth_ask_password(
-            socket_path.to_str().unwrap(),
-            "Passphrase:",
-            false,
-            true, // accept_cached = true
-        );
-
-        server_thread.join().expect("join");
-        assert_eq!(result.unwrap(), Some("cached-pw".to_string()));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_plymouth_echo_request_type() {
-        use std::os::unix::net::UnixListener;
-
-        let dir = std::env::temp_dir().join("tty-agent-test-plymouth-echo");
-        let _ = fs::create_dir_all(&dir);
-        let socket_path = dir.join("plymouthd.sock");
-        let _ = fs::remove_file(&socket_path);
-
-        let listener = UnixListener::bind(&socket_path).expect("bind");
-
-        let server_thread = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut buf = [0u8; 256];
-            let n = stream.read(&mut buf).expect("read");
-            assert!(n >= 2);
-            assert_eq!(buf[0], b'W', "echo mode should use 'W' type");
-
-            let mut response = Vec::new();
-            response.push(PLYMOUTH_ANSWER_ACK);
-            response.extend_from_slice(b"user123");
-            response.push(0);
-            stream.write_all(&response).expect("write");
-        });
-
-        let result = plymouth_ask_password(
-            socket_path.to_str().unwrap(),
-            "Username:",
-            true, // echo = true
-            false,
-        );
-
-        server_thread.join().expect("join");
-        assert_eq!(result.unwrap(), Some("user123".to_string()));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
+    let watch = !matches!(args.action, Action::Query | Action::List);
+    process_and_watch_password_files(&args, watch).map(|()| 0)
+}
+
+fn main() -> ExitCode {
+    main_function(run)
 }

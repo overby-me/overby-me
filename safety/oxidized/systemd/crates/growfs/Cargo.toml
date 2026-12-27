@@ -1,0 +1,22 @@
+[package]
+name = "growfs"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[[bin]]
+name = "systemd-growfs"
+path = "src/growfs.rs"
+
+[[bin]]
+name = "systemd-makefs"
+path = "src/makefs.rs"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-device = { path = "../sd-device" }
+sd-dissect = { path = "../sd-dissect" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

@@ -9,6 +9,9 @@ name = "systemd-pstore"
 path = "src/main.rs"
 
 [dependencies]
-
-[dev-dependencies]
-tempfile = "3"
+libc = "0.2"
+nix = { version = "0.31", features = ["dir", "fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-journal = { path = "../sd-journal" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

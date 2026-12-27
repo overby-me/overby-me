@@ -1,0 +1,26 @@
+[package]
+name = "systemd-bless-boot"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[[bin]]
+name = "systemd-bless-boot"
+path = "src/bless_boot.rs"
+
+[[bin]]
+name = "systemd-bless-boot-generator"
+path = "src/bless_boot_generator.rs"
+
+[[bin]]
+name = "systemd-boot-check-no-failures"
+path = "src/boot_check_no_failures.rs"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-boot-shared = { path = "../sd-boot-shared" }
+sd-bus = { path = "../sd-bus" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

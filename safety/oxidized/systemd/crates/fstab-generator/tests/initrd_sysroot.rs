@@ -32,7 +32,7 @@ fn initrd_sysroot_mount_generated_and_wired() {
         .arg(&late)
         .env("SYSTEMD_IN_INITRD", "1")
         .env("SYSTEMD_PROC_CMDLINE", "root=fstab")
-        .env("SYSTEMD_FSTAB", &fstab)
+        .env("SYSTEMD_SYSROOT_FSTAB", &fstab)
         .status()
         .unwrap();
     assert!(status.success(), "generator exited with failure");

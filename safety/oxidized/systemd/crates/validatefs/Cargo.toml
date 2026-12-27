@@ -1,0 +1,18 @@
+[package]
+name = "validatefs"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[[bin]]
+name = "systemd-validatefs"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-device = { path = "../sd-device" }
+sd-dissect = { path = "../sd-dissect" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

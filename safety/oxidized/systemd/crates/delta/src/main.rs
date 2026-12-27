@@ -1,787 +1,454 @@
-//! systemd-delta — Show overridden, extended, masked and redirected unit files.
-//!
-//! A drop-in replacement for `systemd-delta(1)`. This tool scans the
-//! systemd unit search directories and identifies unit files that:
-//!
-//! - **[OVERRIDDEN]** — A higher-priority directory provides a file with the
-//!   same name, completely replacing the lower-priority version.
-//! - **[EXTENDED]** — Drop-in directories (`.d/`) contain `.conf` files that
-//!   extend the base unit.
-//! - **[MASKED]** — A unit file is a symlink to `/dev/null`, preventing the
-//!   unit from being loaded.
-//! - **[REDIRECTED]** — A unit file is a symlink to another unit file.
-//! - **[EQUIVALENT]** — Two files in different directories have identical
-//!   content.
-//!
-//! Supported options:
-//!
-//! - `--type=TYPE`    — Filter by override type (overridden, extended, masked,
-//!   redirected, equivalent). Can be specified multiple times.
-//! - `--diff`         — Show a unified diff for overridden files (default: true)
-//! - `--no-pager`     — Do not pipe output into a pager
-//! - `PREFIX...`      — Limit output to unit directories matching these prefixes
+//! systemd-delta: `src/delta/delta.c`
 
-use clap::Parser;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process;
+#[macro_use(println)]
+extern crate sd_basic;
 
-#[derive(Parser, Debug)]
-#[command(
-    name = "systemd-delta",
-    about = "Find overridden, extended, masked and redirected configuration files",
-    version
-)]
-struct Cli {
-    /// Show only a specific type of difference. Can be specified multiple
-    /// times. Valid values: overridden, extended, masked, redirected,
-    /// equivalent.
-    #[arg(long = "type", value_name = "TYPE", num_args = 1)]
-    filter_type: Vec<String>,
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io::{Write, stdout};
+use std::process::ExitCode;
 
-    /// Show a unified diff for overridden files.
-    #[arg(long, default_value = "true", num_args = 0..=1, default_missing_value = "true", value_parser = clap::builder::BoolishValueParser::new())]
-    diff: bool,
+use indexmap::IndexMap;
+use nix::dir::Dir;
+use nix::fcntl::OFlag;
+use nix::sys::stat::Mode;
+use sd_basic::ansi_color::{ansi_highlight, ansi_highlight_green, ansi_highlight_red, ansi_normal};
+use sd_basic::chase::{ChaseFlags, chase};
+use sd_basic::dirent_util::read_entries_all;
+use sd_basic::extract_word::{ExtractFlags, extract_first_word};
+use sd_basic::fs_util::{get_files_in_directory, readlink_malloc};
+use sd_basic::glyph_util::{Glyph, glyph};
+use sd_basic::log::log_open;
+use sd_basic::path_util::{path_equal, path_is_absolute, path_join, path_simplify};
+use sd_basic::process_util::{
+    ForkFlags, ForkResult, WaitFlags, pidref_safe_fork, pidref_wait_for_terminate_and_check,
+};
+use sd_basic::stat_util::null_or_empty_path;
+use sd_basic::{Errno, Result, log_debug, log_error_errno};
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{HELP, INTROSPECT_CLI, NO_PAGER, Opt, VERSION, option, option_long};
+use sd_shared::pager::{PagerFlags, pager_open};
+use sd_shared::parse_argument::parse_boolean_argument;
+use sd_shared::verbs::{Cli, CommandDescription, Item, command};
+use sd_varlink::json::FormatFlags;
 
-    /// Do not pipe output through a pager.
-    #[arg(long)]
-    no_pager: bool,
-
-    /// Limit output to directories matching these prefixes (e.g. /etc /run).
-    prefixes: Vec<String>,
-}
-
-/// The well-known systemd unit search directories, listed from highest
-/// priority to lowest. A unit file in a higher-priority directory
-/// overrides one with the same name in a lower-priority directory.
-const SYSTEM_UNIT_DIRS: &[&str] = &[
-    "/etc/systemd/system",
-    "/run/systemd/system",
-    "/usr/local/lib/systemd/system",
-    "/usr/lib/systemd/system",
-    "/lib/systemd/system",
+const PREFIXES: &[&str] = &[
+    "/etc",
+    "/run",
+    "/usr/local/lib",
+    "/usr/local/share",
+    "/usr/lib",
+    "/usr/share",
 ];
 
-/// Configuration directories (non-unit, but also searched by systemd-delta).
-const SYSTEM_CONF_DIRS: &[&str] = &["/etc/systemd", "/run/systemd", "/usr/lib/systemd"];
-
-/// Tmpfiles directories.
-const TMPFILES_DIRS: &[&str] = &["/etc/tmpfiles.d", "/run/tmpfiles.d", "/usr/lib/tmpfiles.d"];
-
-/// Sysusers directories.
-const SYSUSERS_DIRS: &[&str] = &["/etc/sysusers.d", "/run/sysusers.d", "/usr/lib/sysusers.d"];
-
-/// Sysctl directories.
-const SYSCTL_DIRS: &[&str] = &["/etc/sysctl.d", "/run/sysctl.d", "/usr/lib/sysctl.d"];
-
-/// Udev rules directories.
-const UDEV_RULES_DIRS: &[&str] = &[
-    "/etc/udev/rules.d",
-    "/run/udev/rules.d",
-    "/usr/lib/udev/rules.d",
+const SUFFIXES: &[&str] = &[
+    "sysctl.d",
+    "tmpfiles.d",
+    "modules-load.d",
+    "binfmt.d",
+    "systemd/system",
+    "systemd/user",
+    "systemd/system-preset",
+    "systemd/user-preset",
+    "udev/rules.d",
+    "modprobe.d",
 ];
 
-/// Modules-load directories.
-const MODULES_LOAD_DIRS: &[&str] = &[
-    "/etc/modules-load.d",
-    "/run/modules-load.d",
-    "/usr/lib/modules-load.d",
+const HAVE_DROPINS: &[&str] = &["systemd/system", "systemd/user"];
+
+bitflags::bitflags! {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct Show: u32 {
+        const MASKED = 1 << 0;
+        const EQUIVALENT = 1 << 1;
+        const REDIRECTED = 1 << 2;
+        const OVERRIDDEN = 1 << 3;
+        const UNCHANGED = 1 << 4;
+        const EXTENDED = 1 << 5;
+        const DEFAULTS = Self::MASKED.bits() | Self::EQUIVALENT.bits() | Self::REDIRECTED.bits()
+            | Self::OVERRIDDEN.bits() | Self::EXTENDED.bits();
+    }
+}
+
+struct Args {
+    pager_flags: PagerFlags,
+    diff: Option<bool>,
+    flags: Show,
+    suffixes: Vec<String>,
+}
+
+const ITEMS: &[Item<()>] = &[command(CommandDescription {
+    names: &["systemd-delta"],
+    abstract_: "Find overridden configuration files.",
+    argspec: &["[SUFFIX…]"],
+    man_pages: &["systemd-delta(1)"],
+    ..CommandDescription::EMPTY
+})];
+
+const OPTIONS: &[Opt] = &[
+    HELP,
+    VERSION,
+    NO_PAGER,
+    option(
+        "t",
+        "type",
+        "TYPE...",
+        "Only display a selected set of override types",
+    ),
+    option_long("diff", "yes|no", "Show a diff when overridden files differ").optional_arg(),
+    INTROSPECT_CLI,
 ];
 
-/// Binfmt directories.
-const BINFMT_DIRS: &[&str] = &["/etc/binfmt.d", "/run/binfmt.d", "/usr/lib/binfmt.d"];
+static CLI: Cli<()> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DeltaType {
-    Overridden,
-    Extended,
-    Masked,
-    Redirected,
-    Equivalent,
-    Unchanged,
+fn equivalent(a: &str, b: &str) -> Result<bool> {
+    let resolve = |p| chase(p, None, ChaseFlags::TRAIL_SLASH).map(|c| c.path);
+    Ok(path_equal(&resolve(a)?, &resolve(b)?))
 }
 
-impl DeltaType {
-    fn label(self) -> &'static str {
-        match self {
-            DeltaType::Overridden => "[OVERRIDDEN]",
-            DeltaType::Extended => "[EXTENDED]",
-            DeltaType::Masked => "[MASKED]",
-            DeltaType::Redirected => "[REDIRECTED]",
-            DeltaType::Equivalent => "[EQUIVALENT]",
-            DeltaType::Unchanged => "[UNCHANGED]",
-        }
-    }
+/// Paths by name, in the order they were found.
+type Paths = IndexMap<String, String>;
 
-    fn color_code(self) -> &'static str {
-        match self {
-            DeltaType::Overridden => "\x1b[31m", // red
-            DeltaType::Extended => "\x1b[32m",   // green
-            DeltaType::Masked => "\x1b[33m",     // yellow
-            DeltaType::Redirected => "\x1b[36m", // cyan
-            DeltaType::Equivalent => "\x1b[90m", // gray
-            DeltaType::Unchanged => "\x1b[90m",  // gray
-        }
-    }
-
-    fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            "overridden" => Some(DeltaType::Overridden),
-            "extended" => Some(DeltaType::Extended),
-            "masked" => Some(DeltaType::Masked),
-            "redirected" => Some(DeltaType::Redirected),
-            "equivalent" => Some(DeltaType::Equivalent),
-            "unchanged" => Some(DeltaType::Unchanged),
-            _ => None,
-        }
-    }
+/// The file with the highest and with the lowest priority of each name, and the drop-ins by the name
+/// of the unit.
+#[derive(Default)]
+struct Found {
+    top: Paths,
+    bottom: Paths,
+    drops: HashMap<String, Paths>,
 }
 
-struct DeltaEntry {
-    delta_type: DeltaType,
-    top_path: PathBuf,
-    bottom_path: Option<PathBuf>,
-}
+impl Found {
+    fn add(&mut self, dir: &str, name: &str) -> String {
+        let p = path_join(&[dir, name]);
+        log_debug!("Adding at top: {name} {} {p}", glyph(Glyph::ArrowRight));
+        self.top.entry(name.into()).or_insert_with(|| p.clone());
 
-/// Check if a file is masked (symlink to /dev/null).
-fn is_masked(path: &Path) -> bool {
-    if let Ok(target) = fs::read_link(path) {
-        target == Path::new("/dev/null")
-    } else {
-        false
-    }
-}
-
-/// Check if a file is a symlink to another real file (redirected).
-fn is_redirected(path: &Path) -> bool {
-    if let Ok(target) = fs::read_link(path) {
-        target != Path::new("/dev/null") && target.exists()
-    } else {
-        false
-    }
-}
-
-/// Compare two files for byte-equality.
-fn files_equal(a: &Path, b: &Path) -> bool {
-    match (fs::read(a), fs::read(b)) {
-        (Ok(content_a), Ok(content_b)) => content_a == content_b,
-        _ => false,
-    }
-}
-
-/// Find drop-in directories for a unit file name.
-///
-/// For a unit named `foo.service`, drop-in directories are
-/// `foo.service.d/` in each search directory.
-fn find_dropins(name: &str, dirs: &[&str]) -> Vec<PathBuf> {
-    let dropin_dir_name = format!("{name}.d");
-    let mut results = Vec::new();
-
-    for dir in dirs {
-        let dropin_path = Path::new(dir).join(&dropin_dir_name);
-        if dropin_path.is_dir()
-            && let Ok(entries) = fs::read_dir(&dropin_path)
-        {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.extension().is_some_and(|e| e == "conf") && p.is_file() {
-                    results.push(p);
-                }
-            }
-        }
+        log_debug!("Adding at bottom: {name} {} {p}", glyph(Glyph::ArrowRight));
+        self.bottom.insert(name.into(), p.clone());
+        p
     }
 
-    results
-}
+    fn enumerate_dir_d(&mut self, toppath: &str, drop: &str) -> Result {
+        let path = path_join(&[toppath, drop]);
+        log_debug!("Looking at {path}");
+        let unit = drop.rsplit_once('.').ok_or(Errno::EINVAL)?.0;
 
-/// Scan a set of ordered directories (highest priority first) and find
-/// all delta relationships between files with the same name.
-fn scan_dirs(dirs: &[&str], prefix_filter: &[String]) -> Vec<DeltaEntry> {
-    let mut entries = Vec::new();
-
-    // Filter directories by prefix if specified
-    let effective_dirs: Vec<&str> = if prefix_filter.is_empty() {
-        dirs.to_vec()
-    } else {
-        dirs.iter()
-            .filter(|d| prefix_filter.iter().any(|p| d.starts_with(p.as_str())))
-            .copied()
-            .collect()
-    };
-
-    if effective_dirs.is_empty() {
-        return entries;
-    }
-
-    // Collect all filenames and which directories they appear in.
-    // Map: filename -> list of (priority_index, full_path)
-    let mut file_map: BTreeMap<String, Vec<(usize, PathBuf)>> = BTreeMap::new();
-    let mut seen_names: BTreeSet<String> = BTreeSet::new();
-
-    for (priority, dir) in effective_dirs.iter().enumerate() {
-        let dir_path = Path::new(dir);
-        if !dir_path.is_dir() {
-            continue;
-        }
-
-        let read_dir = match fs::read_dir(dir_path) {
-            Ok(rd) => rd,
-            Err(_) => continue,
-        };
-
-        for entry in read_dir.flatten() {
-            let file_name = entry.file_name().to_string_lossy().to_string();
-
-            // Skip drop-in directories (they're handled separately)
-            if file_name.ends_with(".d") && entry.path().is_dir() {
-                continue;
-            }
-
-            // Only consider regular files and symlinks
-            let path = entry.path();
-            if !path.is_file() && !path.is_symlink() {
-                continue;
-            }
-
-            file_map
-                .entry(file_name.clone())
+        let mut list = get_files_in_directory(&path)
+            .map_err(|e| log_error_errno!(e, "Failed to enumerate {path}"))?;
+        list.sort();
+        for file in list.iter().filter(|f| f.ends_with(".conf")) {
+            let p = self.add(&path, file);
+            log_debug!(
+                "Adding to drops: {unit} {0} {file} {0} {p}",
+                glyph(Glyph::ArrowRight)
+            );
+            self.drops
+                .entry(unit.into())
                 .or_default()
-                .push((priority, path));
-            seen_names.insert(file_name);
+                .entry(file.clone())
+                .or_insert(p);
         }
+        Ok(())
     }
 
-    // Now analyze each file
-    for (name, locations) in &file_map {
-        if locations.len() < 2 {
-            // Check for masked or redirected even with a single location
-            if locations.len() == 1 {
-                let path = &locations[0].1;
-                if is_masked(path) {
-                    entries.push(DeltaEntry {
-                        delta_type: DeltaType::Masked,
-                        top_path: path.clone(),
-                        bottom_path: None,
-                    });
-                } else if is_redirected(path)
-                    && let Ok(target) = fs::read_link(path)
-                {
-                    entries.push(DeltaEntry {
-                        delta_type: DeltaType::Redirected,
-                        top_path: path.clone(),
-                        bottom_path: Some(target),
-                    });
-                }
+    fn enumerate_dir(&mut self, path: &str, dropins: bool) -> Result {
+        log_debug!("Looking at {path}");
+        let mut d = match Dir::open(path, OFlag::O_DIRECTORY | OFlag::O_CLOEXEC, Mode::empty()) {
+            Ok(d) => d,
+            Err(Errno::ENOENT) => return Ok(()),
+            Err(e) => return Err(log_error_errno!(e, "Failed to open {path}")),
+        };
+        let (mut dirs, mut files) = (Vec::new(), Vec::new());
+        for de in read_entries_all(&mut d)? {
+            let Some(name) = de.name() else { continue };
+            if dropins && de.kind == libc::DT_DIR && name.ends_with(".d") {
+                dirs.push(name.to_owned());
             }
-        } else {
-            // Multiple locations: the highest priority (lowest index) wins
-            let top = &locations[0]; // highest priority
-            let bottom = &locations[locations.len() - 1]; // lowest priority
+            if de.is_file() {
+                files.push(name.to_owned());
+            }
+        }
+        dirs.sort();
+        files.sort();
 
-            if is_masked(&top.1) {
-                entries.push(DeltaEntry {
-                    delta_type: DeltaType::Masked,
-                    top_path: top.1.clone(),
-                    bottom_path: Some(bottom.1.clone()),
-                });
-            } else if is_redirected(&top.1) {
-                if let Ok(target) = fs::read_link(&top.1) {
-                    entries.push(DeltaEntry {
-                        delta_type: DeltaType::Redirected,
-                        top_path: top.1.clone(),
-                        bottom_path: Some(target),
-                    });
-                }
-            } else if files_equal(&top.1, &bottom.1) {
-                entries.push(DeltaEntry {
-                    delta_type: DeltaType::Equivalent,
-                    top_path: top.1.clone(),
-                    bottom_path: Some(bottom.1.clone()),
-                });
+        for t in &dirs {
+            self.enumerate_dir_d(path, t)?;
+        }
+        for t in &files {
+            self.add(path, t);
+        }
+        Ok(())
+    }
+}
+
+struct Delta {
+    flags: Show,
+    diff: bool,
+}
+
+impl Delta {
+    fn notify_override(&self, kind: Show, top: &str, bottom: &str) -> bool {
+        if !self.flags.contains(kind) {
+            return false;
+        }
+        // The spaces align the paths with those of the most frequent kinds.
+        let (color, label, space) = match kind {
+            Show::MASKED => (ansi_highlight_red(), "[MASKED]", "     "),
+            Show::EQUIVALENT => (ansi_highlight_green(), "[EQUIVALENT]", " "),
+            Show::REDIRECTED => (ansi_highlight(), "[REDIRECTED]", " "),
+            Show::EXTENDED => (ansi_highlight(), "[EXTENDED]", "   "),
+            _ => (ansi_highlight(), "[OVERRIDDEN]", " "),
+        };
+        println!(
+            "{color}{label}{}{space}{top} {} {bottom}",
+            ansi_normal(),
+            glyph(Glyph::ArrowRight)
+        );
+        true
+    }
+
+    /// Returns whether it is counted.
+    fn found_override(&self, top: &str, bottom: &str) -> Result<bool> {
+        if null_or_empty_path(top) == Ok(true) {
+            return Ok(self.notify_override(Show::MASKED, top, bottom));
+        }
+        if let Ok(dest) = readlink_malloc(top) {
+            let kind = if equivalent(&dest, bottom) == Ok(true) {
+                Show::EQUIVALENT
             } else {
-                entries.push(DeltaEntry {
-                    delta_type: DeltaType::Overridden,
-                    top_path: top.1.clone(),
-                    bottom_path: Some(bottom.1.clone()),
-                });
-            }
-        }
-
-        // Check for drop-in extensions
-        let dropins = find_dropins(name, &effective_dirs);
-        if !dropins.is_empty() {
-            // Find the base unit path (from any location)
-            let base_path = &locations[0].1;
-            for dropin in &dropins {
-                entries.push(DeltaEntry {
-                    delta_type: DeltaType::Extended,
-                    top_path: dropin.clone(),
-                    bottom_path: Some(base_path.clone()),
-                });
-            }
-        }
-    }
-
-    // Also scan for drop-in directories where the base unit doesn't exist
-    // in the current scan (orphaned drop-ins)
-    for dir in &effective_dirs {
-        let dir_path = Path::new(dir);
-        if !dir_path.is_dir() {
-            continue;
-        }
-        if let Ok(read_dir) = fs::read_dir(dir_path) {
-            for entry in read_dir.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.ends_with(".d") && entry.path().is_dir() {
-                    let base_name = &name[..name.len() - 2];
-                    if !seen_names.contains(base_name) {
-                        // Drop-in dir exists but no base unit found in our scan
-                        let dropins = find_dropins(base_name, &effective_dirs);
-                        for dropin in &dropins {
-                            entries.push(DeltaEntry {
-                                delta_type: DeltaType::Extended,
-                                top_path: dropin.clone(),
-                                bottom_path: None,
-                            });
-                        }
-                        seen_names.insert(base_name.to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    entries
-}
-
-/// Produce a simple unified diff between two files.
-fn simple_diff(old_path: &Path, new_path: &Path) -> String {
-    let old_content = fs::read_to_string(old_path).unwrap_or_default();
-    let new_content = fs::read_to_string(new_path).unwrap_or_default();
-
-    let old_lines: Vec<&str> = old_content.lines().collect();
-    let new_lines: Vec<&str> = new_content.lines().collect();
-
-    let mut output = String::new();
-    output.push_str(&format!(
-        "--- {}\n+++ {}\n",
-        old_path.display(),
-        new_path.display()
-    ));
-
-    // Simple line-by-line comparison (not a real unified diff algorithm,
-    // but sufficient for showing what changed)
-    let _max_len = old_lines.len().max(new_lines.len());
-    let mut in_hunk = false;
-    let mut hunk = String::new();
-    let mut hunk_start_old = 0;
-    let mut hunk_start_new = 0;
-    let mut hunk_count_old = 0;
-    let mut hunk_count_new = 0;
-
-    let flush_hunk = |output: &mut String,
-                      hunk: &mut String,
-                      start_old: usize,
-                      count_old: usize,
-                      start_new: usize,
-                      count_new: usize| {
-        if !hunk.is_empty() {
-            output.push_str(&format!(
-                "@@ -{},{} +{},{} @@\n",
-                start_old + 1,
-                count_old,
-                start_new + 1,
-                count_new
-            ));
-            output.push_str(hunk);
-            hunk.clear();
-        }
-    };
-
-    let context = 3;
-    let mut i = 0;
-    let mut j = 0;
-
-    // Very simple: just show removed and added lines
-    while i < old_lines.len() || j < new_lines.len() {
-        if i < old_lines.len() && j < new_lines.len() && old_lines[i] == new_lines[j] {
-            if in_hunk {
-                hunk.push_str(&format!(" {}\n", old_lines[i]));
-                hunk_count_old += 1;
-                hunk_count_new += 1;
-            }
-            i += 1;
-            j += 1;
-        } else {
-            if !in_hunk {
-                in_hunk = true;
-                hunk_start_old = i.saturating_sub(context);
-                hunk_start_new = j.saturating_sub(context);
-                hunk_count_old = 0;
-                hunk_count_new = 0;
-                // Add context before
-                let ctx_start = i.saturating_sub(context);
-                for k in ctx_start..i {
-                    if k < old_lines.len() {
-                        hunk.push_str(&format!(" {}\n", old_lines[k]));
-                        hunk_count_old += 1;
-                        hunk_count_new += 1;
-                    }
-                }
-            }
-
-            // Consume differing lines
-            if i < old_lines.len()
-                && (j >= new_lines.len() || old_lines[i] != *new_lines.get(j).unwrap_or(&""))
-            {
-                hunk.push_str(&format!("-{}\n", old_lines[i]));
-                hunk_count_old += 1;
-                i += 1;
-            } else if j < new_lines.len() {
-                hunk.push_str(&format!("+{}\n", new_lines[j]));
-                hunk_count_new += 1;
-                j += 1;
-            }
-        }
-    }
-
-    flush_hunk(
-        &mut output,
-        &mut hunk,
-        hunk_start_old,
-        hunk_count_old,
-        hunk_start_new,
-        hunk_count_new,
-    );
-
-    output
-}
-
-/// Check if the terminal supports colors.
-fn use_colors() -> bool {
-    std::env::var("NO_COLOR").is_err() && std::env::var("TERM").map(|t| t != "dumb").unwrap_or(true)
-}
-
-fn main() {
-    let cli = Cli::parse();
-
-    // Parse type filters
-    let type_filters: Vec<DeltaType> = if cli.filter_type.is_empty() {
-        vec![] // empty = show all
-    } else {
-        let mut filters = Vec::new();
-        for t in &cli.filter_type {
-            // Support comma-separated values too
-            for part in t.split(',') {
-                match DeltaType::from_str(part.trim()) {
-                    Some(dt) => filters.push(dt),
-                    None => {
-                        eprintln!(
-                            "Unknown type: {part}. Valid types: overridden, extended, masked, redirected, equivalent, unchanged"
-                        );
-                        process::exit(1);
-                    }
-                }
-            }
-        }
-        filters
-    };
-
-    let should_show =
-        |dt: DeltaType| -> bool { type_filters.is_empty() || type_filters.contains(&dt) };
-
-    let colors = use_colors();
-    let reset = if colors { "\x1b[0m" } else { "" };
-
-    // Scan all known directory sets
-    let dir_sets: Vec<&[&str]> = vec![
-        SYSTEM_UNIT_DIRS,
-        SYSTEM_CONF_DIRS,
-        TMPFILES_DIRS,
-        SYSUSERS_DIRS,
-        SYSCTL_DIRS,
-        UDEV_RULES_DIRS,
-        MODULES_LOAD_DIRS,
-        BINFMT_DIRS,
-    ];
-
-    let mut total_found = 0;
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-
-    for dirs in &dir_sets {
-        let deltas = scan_dirs(dirs, &cli.prefixes);
-
-        for entry in &deltas {
-            if !should_show(entry.delta_type) {
-                continue;
-            }
-
-            total_found += 1;
-            *counts.entry(entry.delta_type.label()).or_insert(0) += 1;
-
-            let color = if colors {
-                entry.delta_type.color_code()
-            } else {
-                ""
+                Show::REDIRECTED
             };
+            return Ok(self.notify_override(kind, top, bottom));
+        }
 
-            match (&entry.delta_type, &entry.bottom_path) {
-                (_, Some(bottom)) => {
-                    println!(
-                        "{color}{}{reset} {} -> {}",
-                        entry.delta_type.label(),
-                        entry.top_path.display(),
-                        bottom.display()
-                    );
-                }
-                (_, None) => {
-                    println!(
-                        "{color}{}{reset} {}",
-                        entry.delta_type.label(),
-                        entry.top_path.display()
-                    );
-                }
+        let shown = self.notify_override(Show::OVERRIDDEN, top, bottom);
+        if !self.diff {
+            return Ok(shown);
+        }
+        println!();
+        let _ = stdout().flush();
+
+        let flags = ForkFlags::RESET_SIGNALS
+            | ForkFlags::DEATHSIG_SIGTERM
+            | ForkFlags::CLOSE_ALL_FDS
+            | ForkFlags::RLIMIT_NOFILE_SAFE
+            | ForkFlags::LOG;
+        match pidref_safe_fork("(diff)", flags)? {
+            ForkResult::Parent(child) => {
+                let _ = pidref_wait_for_terminate_and_check(
+                    Some("diff"),
+                    &child,
+                    WaitFlags::LOG_ABNORMAL,
+                );
+                println!();
+                Ok(true)
             }
+            ForkResult::Child(_) => {
+                use std::os::unix::process::CommandExt;
 
-            // Show diff for overridden files
-            if cli.diff
-                && entry.delta_type == DeltaType::Overridden
-                && let Some(bottom) = &entry.bottom_path
-            {
-                let diff = simple_diff(bottom, &entry.top_path);
-                if !diff.is_empty() {
-                    println!();
-                    println!("{diff}");
-                }
+                let e = std::process::Command::new("diff")
+                    .args(["-us", "--", bottom, top])
+                    .exec();
+                let _ = log_open();
+                log_error_errno!(sd_basic::errno::errno_of(&e), "Failed to execute diff");
+                // SAFETY: ends the process at once, since the exit handlers are the parent's.
+                unsafe { libc::_exit(libc::EXIT_FAILURE) }
             }
         }
     }
 
-    // Print summary
-    if total_found > 0 {
-        println!();
-        let parts: Vec<String> = counts
-            .iter()
-            .map(|(label, count)| format!("{count} {label}"))
-            .collect();
-        println!("{} {}", total_found, parts.join(", "));
-    } else if cli.prefixes.is_empty() && type_filters.is_empty() {
-        // Nothing found at all — inform the user
-        println!("No overridden or extended unit files found.");
+    /// Returns the number of overrides.
+    fn process_suffix(&self, suffix: &str, onlyprefix: Option<&str>) -> Result<usize> {
+        let dropins = HAVE_DROPINS.contains(&suffix);
+        let mut ret = Ok(());
+        let mut found = Found::default();
+        for p in PREFIXES {
+            ret = ret.and(found.enumerate_dir(&path_join(&[p, suffix]), dropins));
+        }
+
+        let selected = |p: &str| onlyprefix.is_none_or(|prefix| p.starts_with(prefix));
+        let mut n_found = 0;
+        for (key, f) in &found.top {
+            let o = &found.bottom[key];
+            if selected(o) {
+                if path_equal(o, f) {
+                    if self.flags.contains(Show::UNCHANGED) {
+                        println!("[UNCHANGED]  {f}");
+                    }
+                } else {
+                    match self.found_override(f, o) {
+                        Ok(counted) => n_found += usize::from(counted),
+                        Err(e) => ret = ret.and(Err(e)),
+                    }
+                }
+            }
+            for o in found
+                .drops
+                .get(key)
+                .into_iter()
+                .flat_map(Paths::values)
+                .filter(|o| selected(o))
+            {
+                n_found += usize::from(self.notify_override(Show::EXTENDED, f, o));
+            }
+        }
+        ret.map(|()| n_found)
     }
+
+    fn process_suffixes(&self, onlyprefix: Option<&str>) -> Result<usize> {
+        SUFFIXES
+            .iter()
+            .map(|n| self.process_suffix(n, onlyprefix))
+            .sum()
+    }
+
+    fn process_suffix_chop(&self, arg: &str) -> Result<usize> {
+        if !path_is_absolute(arg) {
+            return self.process_suffix(arg, None);
+        }
+        for p in PREFIXES {
+            if let Some(suffix) = arg.strip_prefix(p) {
+                return match suffix.trim_start_matches('/') {
+                    "" => self.process_suffixes(Some(arg)),
+                    suffix => self.process_suffix(suffix, Some(p)),
+                };
+            }
+        }
+        Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "Invalid suffix specification {arg}."
+        ))
+    }
+}
+
+fn parse_flags(flag_str: &str, mut flags: Show) -> Result<Show> {
+    let mut p = Some(flag_str);
+    while let Some(word) =
+        extract_first_word(&mut p, Some(","), ExtractFlags::DONT_COALESCE_SEPARATORS)?
+    {
+        flags |= match word.as_str() {
+            "masked" => Show::MASKED,
+            "equivalent" => Show::EQUIVALENT,
+            "redirected" => Show::REDIRECTED,
+            "overridden" => Show::OVERRIDDEN,
+            "unchanged" => Show::UNCHANGED,
+            "extended" => Show::EXTENDED,
+            "default" => Show::DEFAULTS,
+            _ => return Err(Errno::EINVAL),
+        };
+    }
+    Ok(flags)
+}
+
+/// None if there is nothing left to do.
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let mut args = Args {
+        pager_flags: PagerFlags::empty(),
+        diff: None,
+        flags: Show::empty(),
+        suffixes: Vec::new(),
+    };
+    let mut opts = CLI.option_parser(argv);
+    while let Some(c) = opts.option_parse()? {
+        match c {
+            "help" => return CLI.command_print_help(Some(args.pager_flags)).map(|_| None),
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
+            }
+            "no-pager" => args.pager_flags |= PagerFlags::DISABLE,
+            "type" => {
+                args.flags = parse_flags(opts.arg(), args.flags).map_err(|_e| {
+                    log_error_synthetic!(Errno::EINVAL, "Failed to parse flags field.")
+                })?;
+            }
+            "diff" => args.diff = Some(parse_boolean_argument("--diff", opts.optional_arg())?),
+            "introspect-cli" => return CLI.introspect_cli(FormatFlags::OFF).map(|_| None),
+            #[expect(
+                clippy::unreachable,
+                reason = "the parser returns only options of the table"
+            )]
+            _ => unreachable!(),
+        }
+    }
+    args.suffixes = opts.args().iter().map(|s| path_simplify(s)).collect();
+    Ok(Some(args))
+}
+
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    let Some(args) = parse_argv(argv)? else {
+        return Ok(0);
+    };
+
+    let mut flags = args.flags;
+    if flags.is_empty() {
+        flags = Show::DEFAULTS;
+    }
+    if args.diff == Some(true) {
+        flags |= Show::OVERRIDDEN;
+    }
+    let delta = Delta {
+        flags,
+        diff: args.diff.unwrap_or(flags.contains(Show::OVERRIDDEN)),
+    };
+
+    pager_open(args.pager_flags);
+
+    let mut r = Ok(0);
+    let mut n_found = 0;
+    let mut count = |k: Result<usize>| match k {
+        Ok(k) => n_found += k,
+        Err(e) => r = Err(e),
+    };
+    if args.suffixes.is_empty() {
+        count(delta.process_suffixes(None));
+    }
+    for i in &args.suffixes {
+        count(delta.process_suffix_chop(i));
+    }
+    if r.is_ok() {
+        let separator = if n_found > 0 { "\n" } else { "" };
+        println!("{separator}{n_found} overridden configuration files found.");
+    }
+    r
+}
+
+fn main() -> ExitCode {
+    main_function(run)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
-    fn test_delta_type_from_str() {
-        assert_eq!(
-            DeltaType::from_str("overridden"),
-            Some(DeltaType::Overridden)
-        );
-        assert_eq!(DeltaType::from_str("extended"), Some(DeltaType::Extended));
-        assert_eq!(DeltaType::from_str("masked"), Some(DeltaType::Masked));
-        assert_eq!(
-            DeltaType::from_str("redirected"),
-            Some(DeltaType::Redirected)
-        );
-        assert_eq!(
-            DeltaType::from_str("equivalent"),
-            Some(DeltaType::Equivalent)
-        );
-        assert_eq!(
-            DeltaType::from_str("OVERRIDDEN"),
-            Some(DeltaType::Overridden)
-        );
-        assert_eq!(DeltaType::from_str("unknown"), None);
-    }
-
-    #[test]
-    fn test_delta_type_label() {
-        assert_eq!(DeltaType::Overridden.label(), "[OVERRIDDEN]");
-        assert_eq!(DeltaType::Extended.label(), "[EXTENDED]");
-        assert_eq!(DeltaType::Masked.label(), "[MASKED]");
-        assert_eq!(DeltaType::Redirected.label(), "[REDIRECTED]");
-        assert_eq!(DeltaType::Equivalent.label(), "[EQUIVALENT]");
-    }
-
-    #[test]
-    fn test_is_masked_not_symlink() {
-        // A regular file is not masked
-        let dir = std::env::temp_dir().join("systemd-delta-test-masked");
-        let _ = fs::create_dir_all(&dir);
-        let file = dir.join("test.service");
-        fs::write(&file, "content").unwrap();
-        assert!(!is_masked(&file));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_is_masked_symlink_to_dev_null() {
-        let dir = std::env::temp_dir().join("systemd-delta-test-masked2");
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::create_dir_all(&dir);
-        let link = dir.join("test.service");
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("/dev/null", &link).unwrap();
-            assert!(is_masked(&link));
+    fn flags_add_up() {
+        let masked = parse_flags("masked", Show::empty()).unwrap();
+        assert!(masked == Show::MASKED);
+        assert!(parse_flags("extended", masked).unwrap() == Show::MASKED | Show::EXTENDED);
+        let default = parse_flags("default,unchanged", Show::empty()).unwrap();
+        assert!(default == Show::all());
+        for s in ["nonsense", "masked,", "masked,,extended"] {
+            assert!(parse_flags(s, Show::empty()).is_err(), "{s}");
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn test_files_equal_same_content() {
-        let dir = std::env::temp_dir().join("systemd-delta-test-equal");
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::create_dir_all(&dir);
-        let a = dir.join("a.conf");
-        let b = dir.join("b.conf");
-        fs::write(&a, "same content").unwrap();
-        fs::write(&b, "same content").unwrap();
-        assert!(files_equal(&a, &b));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_files_equal_different_content() {
-        let dir = std::env::temp_dir().join("systemd-delta-test-diff");
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::create_dir_all(&dir);
-        let a = dir.join("a.conf");
-        let b = dir.join("b.conf");
-        fs::write(&a, "content A").unwrap();
-        fs::write(&b, "content B").unwrap();
-        assert!(!files_equal(&a, &b));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_scan_empty_dirs() {
-        let entries = scan_dirs(&["/nonexistent/path/that/should/not/exist"], &[]);
-        assert!(entries.is_empty());
-    }
-
-    #[test]
-    fn test_scan_with_overrides() {
-        let base = std::env::temp_dir().join("systemd-delta-test-scan");
-        let _ = fs::remove_dir_all(&base);
-
-        let high = base.join("high");
-        let low = base.join("low");
-        let _ = fs::create_dir_all(&high);
-        let _ = fs::create_dir_all(&low);
-
-        // Same name, different content -> OVERRIDDEN
-        fs::write(high.join("test.conf"), "high priority").unwrap();
-        fs::write(low.join("test.conf"), "low priority").unwrap();
-
-        // Same name, same content -> EQUIVALENT
-        fs::write(high.join("same.conf"), "identical").unwrap();
-        fs::write(low.join("same.conf"), "identical").unwrap();
-
-        let high_str = high.to_string_lossy().to_string();
-        let low_str = low.to_string_lossy().to_string();
-        let dirs: Vec<&str> = vec![high_str.as_str(), low_str.as_str()];
-
-        let entries = scan_dirs(&dirs, &[]);
-
-        let has_overridden = entries
-            .iter()
-            .any(|e| e.delta_type == DeltaType::Overridden);
-        let has_equivalent = entries
-            .iter()
-            .any(|e| e.delta_type == DeltaType::Equivalent);
-
-        assert!(has_overridden, "Should detect overridden file");
-        assert!(has_equivalent, "Should detect equivalent file");
-
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn test_find_dropins_none() {
-        let dropins = find_dropins(
-            "nonexistent.service",
-            &["/nonexistent/path/that/should/not/exist"],
-        );
-        assert!(dropins.is_empty());
-    }
-
-    #[test]
-    fn test_find_dropins_found() {
-        let base = std::env::temp_dir().join("systemd-delta-test-dropins");
-        let _ = fs::remove_dir_all(&base);
-
-        let dir = base.join("system");
-        let dropin_dir = dir.join("test.service.d");
-        let _ = fs::create_dir_all(&dropin_dir);
-        fs::write(
-            dropin_dir.join("override.conf"),
-            "[Service]\nRestart=always\n",
-        )
-        .unwrap();
-        fs::write(dropin_dir.join("not-a-conf.txt"), "ignored").unwrap();
-
-        let dir_str = dir.to_string_lossy().to_string();
-        let dropins = find_dropins("test.service", &[dir_str.as_str()]);
-
-        assert_eq!(dropins.len(), 1);
-        assert!(
-            dropins[0]
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .ends_with(".conf")
-        );
-
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn test_simple_diff_identical() {
-        let dir = std::env::temp_dir().join("systemd-delta-test-diff-id");
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::create_dir_all(&dir);
-
-        let a = dir.join("a.conf");
-        let b = dir.join("b.conf");
-        fs::write(&a, "same\n").unwrap();
-        fs::write(&b, "same\n").unwrap();
-
-        let diff = simple_diff(&a, &b);
-        // Should contain header but no +/- lines
-        assert!(diff.contains("---"));
-        assert!(diff.contains("+++"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_simple_diff_different() {
-        let dir = std::env::temp_dir().join("systemd-delta-test-diff-diff");
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::create_dir_all(&dir);
-
-        let a = dir.join("old.conf");
-        let b = dir.join("new.conf");
-        fs::write(&a, "old line\n").unwrap();
-        fs::write(&b, "new line\n").unwrap();
-
-        let diff = simple_diff(&a, &b);
-        assert!(diff.contains("-old line"));
-        assert!(diff.contains("+new line"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_use_colors_no_panic() {
-        // Just ensure it doesn't panic
-        let _ = use_colors();
+    fn symlinks_are_equivalent_but_not_hard_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        std::fs::write(path("a"), "x").unwrap();
+        std::fs::write(path("copy"), "x").unwrap();
+        std::fs::hard_link(path("a"), path("hard")).unwrap();
+        std::os::unix::fs::symlink("a", path("soft")).unwrap();
+        assert_eq!(equivalent(&path("a"), &path("soft")), Ok(true));
+        assert_eq!(equivalent(&path("a"), &path("hard")), Ok(false));
+        assert_eq!(equivalent(&path("a"), &path("copy")), Ok(false));
     }
 }

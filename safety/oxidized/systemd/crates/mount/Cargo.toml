@@ -9,4 +9,11 @@ name = "systemd-mount"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
+libc = "0.2"
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-device = { path = "../sd-device" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

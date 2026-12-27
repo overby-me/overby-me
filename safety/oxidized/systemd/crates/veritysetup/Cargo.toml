@@ -8,8 +8,16 @@ edition = "2024"
 name = "systemd-veritysetup"
 path = "src/main.rs"
 
+[[bin]]
+name = "systemd-veritysetup-generator"
+path = "src/veritysetup_generator.rs"
+
 [dependencies]
 libc = "0.2"
-
-[dev-dependencies]
-tempfile = "3"
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-device = { path = "../sd-device" }
+sd-dissect = { path = "../sd-dissect" }
+sd-shared = { path = "../sd-shared" }
+sd-tpm2 = { path = "../sd-tpm2" }
+sd-varlink = { path = "../sd-varlink" }

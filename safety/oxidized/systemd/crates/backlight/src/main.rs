@@ -1,522 +1,454 @@
-//! systemd-backlight — Save and restore backlight brightness across reboots
-//!
-//! This is a drop-in replacement for systemd-backlight@.service.
-//!
-//! Usage:
-//!   systemd-backlight save <device>
-//!   systemd-backlight load <device>
-//!
-//! The <device> argument is the sysfs device path suffix, typically in the form
-//! "backlight:acpi_video0" or "leds:input3::scrolllock". The tool operates on
-//! devices under /sys/class/backlight/ or /sys/class/leds/.
-//!
-//! Saved state is stored in /var/lib/systemd/backlight/.
-//!
-//! On `save`, the current brightness is read from sysfs and written to the state file.
-//! On `load`, the saved brightness is read from the state file and written to sysfs.
+//! systemd-backlight: `src/backlight/backlight.c`
 
-use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::ffi::OsString;
 use std::process::ExitCode;
 
-use clap::Parser;
+use nix::sys::stat::{Mode, umask};
+use sd_basic::escape::cescape;
+use sd_basic::fileio::{WriteStringFileFlags, read_one_line_file, write_string_file};
+use sd_basic::log::LOG_WARNING;
+use sd_basic::parse_util::{parse_boolean, safe_atou};
+use sd_basic::percent_util::parse_percent;
+use sd_basic::reboot_util::shall_restore_state;
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno};
+use sd_device::{
+    Device, DeviceEnumerator, log_device_debug, log_device_debug_errno, log_device_error_errno,
+    log_device_full_errno_field, log_device_info, log_device_warning, log_device_warning_errno,
+};
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION};
+use sd_shared::verbs::{Cli, CommandDescription, Item, VERB_ANY, VerbFlags, command, verb};
+use sd_varlink::json::FormatFlags;
 
-const EXIT_SUCCESS: u8 = 0;
-const EXIT_FAILURE: u8 = 1;
+const PCI_CLASS_GRAPHICS_CARD: u32 = 0x30000;
 
-/// Base directory for saving backlight state.
-const STATE_DIR: &str = "/var/lib/systemd/backlight";
+/// For backlights, and for `ID_BACKLIGHT_CLAMP=yes` and `ID_LEDS_CLAMP=yes`.
+const DEFAULT_CLAMP_PERCENT: u32 = 1;
 
-/// sysfs base paths for backlight and LED devices.
-const SYSFS_BACKLIGHT: &str = "/sys/class/backlight";
-const SYSFS_LEDS: &str = "/sys/class/leds";
+const ITEMS: &[Item<()>] = &[
+    command(CommandDescription {
+        names: &["systemd-backlight"],
+        abstract_: "Save and restore backlight brightness at shutdown and boot.",
+        argspec: &["COMMAND [backlight|leds]:DEVICE"],
+        man_pages: &["systemd-backlight(8)"],
+        ..CommandDescription::EMPTY
+    }),
+    verb(
+        verb_load,
+        "load",
+        &["[backlight|leds]:DEVICE"],
+        2,
+        2,
+        VerbFlags::ONLINE_ONLY,
+        "Set brightness to be the previously saved value",
+    ),
+    verb(
+        verb_save,
+        "save",
+        &["[backlight|leds]:DEVICE"],
+        2,
+        2,
+        VerbFlags::ONLINE_ONLY,
+        "Save current brightness",
+    ),
+    verb(
+        verb_help,
+        "help",
+        &[],
+        VERB_ANY,
+        VERB_ANY,
+        VerbFlags::empty(),
+        "",
+    ),
+];
 
-/// systemd-backlight — Save and restore backlight/LED brightness across reboots
-#[derive(Parser, Debug)]
-#[command(name = "systemd-backlight", version, about)]
-struct Cli {
-    /// Action to perform: "save" or "load"
-    action: String,
+const OPTIONS: &[Opt] = &[HELP, VERSION, INTROSPECT_CLI];
 
-    /// Device identifier, e.g. "backlight:acpi_video0" or "leds:input3::capslock"
-    device: String,
+static CLI: Cli<()> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
+
+fn has_multiple_graphics_cards() -> Result<bool> {
+    let mut e = DeviceEnumerator::new();
+    e.allow_uninitialized();
+    e.add_match_subsystem("pci", true);
+    e.add_match_sysattr("class", None, true);
+    let cards = e
+        .devices()
+        .iter()
+        .filter(|dev| dev.sysattr_unsigned_full("class", 0) == Ok(PCI_CLASS_GRAPHICS_CARD))
+        .count();
+    Ok(cards > 1)
 }
 
-/// Parsed device specification.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DeviceSpec {
-    /// The subsystem class: "backlight" or "leds"
-    subsystem: String,
-    /// The device name within that subsystem
-    name: String,
-}
+fn find_pci_or_platform_parent(device: &Device) -> Result<Device> {
+    let mut device = device.clone();
+    loop {
+        device = device.parent()?;
 
-impl DeviceSpec {
-    /// Parse a device identifier like "backlight:acpi_video0" or "leds:tpacpi::kbd_backlight".
-    fn parse(device: &str) -> Option<Self> {
-        let (subsystem, name) = device.split_once(':')?;
-        if subsystem.is_empty() || name.is_empty() {
-            return None;
-        }
-        Some(DeviceSpec {
-            subsystem: subsystem.to_string(),
-            name: name.to_string(),
-        })
-    }
-
-    /// Get the sysfs base path for this device's subsystem.
-    fn sysfs_base(&self) -> &str {
-        match self.subsystem.as_str() {
-            "backlight" => SYSFS_BACKLIGHT,
-            "leds" => SYSFS_LEDS,
-            _ => SYSFS_BACKLIGHT,
-        }
-    }
-
-    /// Get the full sysfs path for this device.
-    fn sysfs_path(&self) -> PathBuf {
-        PathBuf::from(self.sysfs_base()).join(&self.name)
-    }
-
-    /// Get the brightness file path in sysfs.
-    fn brightness_path(&self) -> PathBuf {
-        self.sysfs_path().join("brightness")
-    }
-
-    /// Get the max_brightness file path in sysfs.
-    fn max_brightness_path(&self) -> PathBuf {
-        self.sysfs_path().join("max_brightness")
-    }
-
-    /// Get the actual_brightness file path in sysfs (preferred for reading).
-    fn actual_brightness_path(&self) -> PathBuf {
-        self.sysfs_path().join("actual_brightness")
-    }
-
-    /// Get the state file path for saving/loading.
-    fn state_file_path(&self) -> PathBuf {
-        // Use the full device spec as the filename, replacing ':' with '-'
-        // to avoid filesystem issues
-        let filename = format!("{}-{}", self.subsystem, self.name.replace(':', "-"));
-        PathBuf::from(STATE_DIR).join(filename)
-    }
-}
-
-/// Read the current brightness from sysfs.
-/// Prefers actual_brightness if available, falls back to brightness.
-fn read_current_brightness(spec: &DeviceSpec) -> io::Result<u64> {
-    // Try actual_brightness first (more accurate, reflects hardware state)
-    let actual_path = spec.actual_brightness_path();
-    let brightness_path = spec.brightness_path();
-
-    let path = if actual_path.exists() {
-        &actual_path
-    } else {
-        &brightness_path
-    };
-
-    let content = fs::read_to_string(path)?;
-    let value = content
-        .trim()
-        .parse::<u64>()
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    Ok(value)
-}
-
-/// Read the maximum brightness from sysfs.
-fn read_max_brightness(spec: &DeviceSpec) -> io::Result<u64> {
-    let path = spec.max_brightness_path();
-    let content = fs::read_to_string(path)?;
-    let value = content
-        .trim()
-        .parse::<u64>()
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    Ok(value)
-}
-
-/// Write a brightness value to sysfs.
-fn write_brightness(spec: &DeviceSpec, value: u64) -> io::Result<()> {
-    let path = spec.brightness_path();
-    fs::write(path, format!("{}\n", value))
-}
-
-/// Clamp a brightness value to be within valid range.
-/// Ensures the value is at least 1 (or 0 if max is 0) and at most max_brightness.
-fn clamp_brightness(value: u64, max_brightness: u64) -> u64 {
-    if max_brightness == 0 {
-        return 0;
-    }
-    // systemd-backlight ensures we don't restore to 0 brightness (which would
-    // leave the user with an invisible screen) unless max is also 0.
-    // However, for LEDs this restriction doesn't apply, so we use a minimum of 0.
-    value.min(max_brightness)
-}
-
-/// Save the current brightness to the state file.
-fn do_save(spec: &DeviceSpec, verbose: bool) -> u8 {
-    let sysfs_path = spec.sysfs_path();
-    if !sysfs_path.exists() {
-        eprintln!(
-            "systemd-backlight: Device '{}' not found at {}",
-            spec.name,
-            sysfs_path.display()
-        );
-        return EXIT_FAILURE;
-    }
-
-    let brightness = match read_current_brightness(spec) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!(
-                "systemd-backlight: Failed to read brightness for '{}': {}",
-                spec.name, e
-            );
-            return EXIT_FAILURE;
-        }
-    };
-
-    if verbose {
-        eprintln!(
-            "systemd-backlight: Current brightness for '{}': {}",
-            spec.name, brightness
-        );
-    }
-
-    // Ensure the state directory exists
-    if let Err(e) = fs::create_dir_all(STATE_DIR) {
-        eprintln!(
-            "systemd-backlight: Failed to create state directory {}: {}",
-            STATE_DIR, e
-        );
-        return EXIT_FAILURE;
-    }
-
-    let state_path = spec.state_file_path();
-    if let Err(e) = fs::write(&state_path, format!("{}\n", brightness)) {
-        eprintln!(
-            "systemd-backlight: Failed to save brightness to {}: {}",
-            state_path.display(),
-            e
-        );
-        return EXIT_FAILURE;
-    }
-
-    if verbose {
-        eprintln!(
-            "systemd-backlight: Saved brightness {} to {}",
-            brightness,
-            state_path.display()
-        );
-    }
-
-    EXIT_SUCCESS
-}
-
-/// Load the saved brightness from the state file and apply it.
-fn do_load(spec: &DeviceSpec, verbose: bool) -> u8 {
-    let sysfs_path = spec.sysfs_path();
-    if !sysfs_path.exists() {
-        eprintln!(
-            "systemd-backlight: Device '{}' not found at {}",
-            spec.name,
-            sysfs_path.display()
-        );
-        return EXIT_FAILURE;
-    }
-
-    let state_path = spec.state_file_path();
-    if !state_path.exists() {
-        if verbose {
-            eprintln!(
-                "systemd-backlight: No saved state for '{}' at {}, skipping.",
-                spec.name,
-                state_path.display()
-            );
-        }
-        return EXIT_SUCCESS;
-    }
-
-    // Read saved brightness
-    let saved_brightness = match fs::read_to_string(&state_path) {
-        Ok(content) => match content.trim().parse::<u64>() {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!(
-                    "systemd-backlight: Invalid brightness value in {}: {}",
-                    state_path.display(),
-                    e
-                );
-                return EXIT_FAILURE;
+        if device.in_subsystem(&["drm"])? {
+            let s = device
+                .sysname_startswith(&["card"])?
+                .ok_or(Errno::ENODATA)?;
+            let connector = s.trim_start_matches(|c: char| c.is_ascii_digit());
+            // Of the connectors only those of built-in screens have a backlight.
+            let built_in = ["-LVDS-", "-Embedded DisplayPort-", "-eDP-"];
+            if connector.starts_with('-') && !built_in.iter().any(|c| connector.starts_with(c)) {
+                return Err(Errno::EOPNOTSUPP);
             }
-        },
-        Err(e) => {
-            eprintln!(
-                "systemd-backlight: Failed to read saved state from {}: {}",
-                state_path.display(),
-                e
-            );
-            return EXIT_FAILURE;
+        } else if device.in_subsystem(&["pci"])? {
+            match device.sysattr_unsigned_full("class", 0) {
+                Ok(PCI_CLASS_GRAPHICS_CARD) => return Ok(device),
+                Ok(_) | Err(Errno::ENOENT) => {}
+                Err(e) => return Err(e),
+            }
+        } else if device.in_subsystem(&["platform"])? {
+            return Ok(device);
         }
-    };
-
-    // Read max brightness for clamping
-    let max_brightness = match read_max_brightness(spec) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!(
-                "systemd-backlight: Failed to read max_brightness for '{}': {}",
-                spec.name, e
-            );
-            return EXIT_FAILURE;
-        }
-    };
-
-    // Clamp to valid range
-    let brightness = clamp_brightness(saved_brightness, max_brightness);
-
-    // For backlight devices (not LEDs), avoid restoring brightness to 0
-    // as this would leave the screen completely dark and the user unable
-    // to see anything. Ensure at least brightness 1 (or 5% of max, whichever
-    // is larger) for backlight devices.
-    let brightness = if spec.subsystem == "backlight" && brightness == 0 && max_brightness > 0 {
-        let min_brightness = std::cmp::max(1, max_brightness / 20);
-        if verbose {
-            eprintln!(
-                "systemd-backlight: Saved brightness was 0, using minimum {} for safety.",
-                min_brightness
-            );
-        }
-        min_brightness
-    } else {
-        brightness
-    };
-
-    if verbose {
-        eprintln!(
-            "systemd-backlight: Restoring brightness for '{}': {} (saved: {}, max: {})",
-            spec.name, brightness, saved_brightness, max_brightness
-        );
     }
-
-    // Check current brightness — if the BIOS or firmware already set a reasonable
-    // brightness, we might not want to override it. systemd does this check:
-    // if the current brightness is already nonzero and differs from 0, skip
-    // restoration. We implement a simpler policy: always restore.
-    if let Err(e) = write_brightness(spec, brightness) {
-        eprintln!(
-            "systemd-backlight: Failed to write brightness {} for '{}': {}",
-            brightness, spec.name, e
-        );
-        return EXIT_FAILURE;
-    }
-
-    if verbose {
-        eprintln!(
-            "systemd-backlight: Successfully restored brightness for '{}'.",
-            spec.name
-        );
-    }
-
-    EXIT_SUCCESS
 }
 
-fn run() -> u8 {
-    let cli = Cli::parse();
+fn same_device(a: &Device, b: &Device) -> Result<bool> {
+    Ok(a.subsystem()? == b.subsystem()? && a.sysname()? == b.sysname()?)
+}
 
-    let verbose = std::env::var("SYSTEMD_LOG_LEVEL")
-        .map(|v| v == "debug" || v == "info")
-        .unwrap_or(false);
+/// Whether to care for the device at all.
+///
+/// The same light can show up as "firmware" (ACPI), as "platform" (the embedded controller), and as
+/// "raw" (the graphics card). The kernel offers only one of the first two, which are the ones to use,
+/// so as not to confuse the firmware. That leaves "raw" devices to be ignored if there is another one
+/// for the same light.
+fn validate_device(device: &Device) -> Result<bool> {
+    let sysname = device
+        .sysname()
+        .map_err(|e| log_device_debug_errno!(device, e, "Failed to get sysname"))?;
+    let is_led = device.in_subsystem(&["leds"]).map_err(|e| {
+        log_device_debug_errno!(device, e, "Failed to check if device is in leds subsystem")
+    })?;
+    if is_led {
+        return Ok(true);
+    }
+    let is_raw = device
+        .sysattr_streq("type", "raw")
+        .map_err(|e| log_device_debug_errno!(device, e, "Failed to read 'type' sysattr"))?;
+    if !is_raw {
+        return Ok(true);
+    }
 
-    let spec = match DeviceSpec::parse(&cli.device) {
-        Some(s) => s,
-        None => {
-            eprintln!(
-                "systemd-backlight: Invalid device specification '{}'. \
-                 Expected format: subsystem:name (e.g. backlight:acpi_video0)",
-                cli.device
+    let parent = find_pci_or_platform_parent(device)
+        .map_err(|e| log_device_debug_errno!(device, e, "Failed to find PCI or platform parent"))?;
+    log_device_debug!(
+        device,
+        "Found {} parent device: {}",
+        parent.subsystem().as_deref().unwrap_or("n/a"),
+        parent.syspath()
+    );
+    let parent_is_pci = parent.in_subsystem(&["pci"]) == Ok(true);
+
+    let mut enumerate = DeviceEnumerator::new();
+    enumerate.allow_uninitialized();
+    enumerate.add_match_subsystem("backlight", true);
+    enumerate.add_nomatch_sysname(&sysname);
+    enumerate.add_match_sysattr("type", Some("platform"), true);
+    enumerate.add_match_sysattr("type", Some("firmware"), true);
+    if parent_is_pci {
+        let multiple = has_multiple_graphics_cards().map_err(|e| {
+            log_debug_errno!(
+                e,
+                "Failed to check if the system has multiple graphics cards"
+            )
+        })?;
+        if multiple {
+            // Then there is no way to tell which card a device on another bus, especially WMI, is for.
+            log_debug!(
+                "Found multiple graphics cards on PCI bus; \
+                 skipping deduplication of platform backlight devices not on PCI bus."
             );
-            return EXIT_FAILURE;
+            enumerate.add_match_parent(&parent);
+        }
+    }
+
+    for other in enumerate.devices() {
+        let other_parent = match find_pci_or_platform_parent(&other) {
+            Ok(other_parent) => other_parent,
+            Err(e) => {
+                log_device_debug_errno!(
+                    &other,
+                    e,
+                    "Failed to get PCI or platform parent, ignoring"
+                );
+                continue;
+            }
+        };
+        let or_na = |r: Result<String>| r.unwrap_or_else(|_| "n/a".into());
+        let name = or_na(other.sysname());
+        if same_device(&parent, &other_parent) == Ok(true) {
+            log_device_debug!(
+                device,
+                "Found another {} backlight device {name} on the same PCI, skipping.",
+                or_na(other.sysattr_safe_string("type"))
+            );
+            return Ok(false);
+        }
+        if parent_is_pci && other_parent.in_subsystem(&["platform"]) == Ok(true) {
+            log_device_debug!(
+                device,
+                "Found another {} backlight device {name}, which has higher precedence, skipping.",
+                or_na(other.sysattr_safe_string("type"))
+            );
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// None if there is no light. That happens on desktops, with mainboards for which eeepc-wmi is loaded.
+fn read_max_brightness(device: &Device) -> Result<Option<u32>> {
+    let max_brightness = device.sysattr_unsigned("max_brightness").map_err(|e| {
+        log_device_warning_errno!(device, e, "Failed to read 'max_brightness' attribute")
+    })?;
+    if max_brightness == 0 {
+        log_device_warning!(device, "Maximum brightness is 0, ignoring device.");
+        return Ok(None);
+    }
+    log_device_debug!(device, "Maximum brightness is {max_brightness}");
+    Ok(Some(max_brightness))
+}
+
+/// At the lowest levels some screens are so dark that nobody could turn the brightness up again.
+fn clamp_brightness(
+    device: &Device,
+    percent: u32,
+    saved: bool,
+    max_brightness: u32,
+    brightness: u32,
+) -> Result<u32> {
+    let share = u64::from(max_brightness) * u64::from(percent) / 100;
+    let mut min_brightness = u32::try_from(share).unwrap_or(max_brightness);
+    if device.in_subsystem(&["backlight"])? {
+        min_brightness = min_brightness.max(1);
+    }
+
+    let new_brightness = brightness.clamp(min_brightness.min(max_brightness), max_brightness);
+    if new_brightness != brightness {
+        log_device_info!(
+            device,
+            "{} brightness {brightness} is {} to {new_brightness}.",
+            if saved { "Saved" } else { "Current" },
+            if new_brightness > brightness {
+                "too low; increasing"
+            } else {
+                "too high; decreasing"
+            }
+        );
+    }
+    Ok(new_brightness)
+}
+
+/// The percentage below which not to go, None if anything will do.
+fn shall_clamp(device: &Device) -> Result<Option<u32>> {
+    let (property, default) = if device.in_subsystem(&["backlight"])? {
+        ("ID_BACKLIGHT_CLAMP", Some(DEFAULT_CLAMP_PERCENT))
+    } else {
+        ("ID_LEDS_CLAMP", None)
+    };
+    let s = match device.property_value(property) {
+        Ok(s) => s,
+        Err(e) => {
+            if e != Errno::ENOENT {
+                log_device_debug_errno!(device, e, "Failed to get {property} property, ignoring");
+            }
+            return Ok(default);
         }
     };
-
-    // Validate subsystem
-    match spec.subsystem.as_str() {
-        "backlight" | "leds" => {}
-        other => {
-            eprintln!(
-                "systemd-backlight: Unknown subsystem '{}'. Expected 'backlight' or 'leds'.",
-                other
-            );
-            return EXIT_FAILURE;
+    if let Ok(b) = parse_boolean(&s) {
+        return Ok(b.then_some(DEFAULT_CLAMP_PERCENT));
+    }
+    match parse_percent(&s).map(u32::try_from) {
+        Ok(Ok(percent)) => Ok(Some(percent)),
+        Ok(Err(_)) => Ok(default),
+        Err(e) => {
+            log_device_debug_errno!(device, e, "Failed to parse {property} property, ignoring");
+            Ok(default)
         }
     }
+}
 
-    match cli.action.as_str() {
-        "save" => do_save(&spec, verbose),
-        "load" => do_load(&spec, verbose),
-        other => {
-            eprintln!(
-                "systemd-backlight: Unknown action '{}'. Expected 'save' or 'load'.",
-                other
-            );
-            EXIT_FAILURE
-        }
+fn read_brightness(device: &Device, max_brightness: u32) -> Result<u32> {
+    let brightness = device
+        .sysattr_unsigned("brightness")
+        .map_err(|e| log_device_debug_errno!(device, e, "Failed to read 'brightness' attribute"))?;
+    if brightness > max_brightness {
+        log_device_debug!(
+            device,
+            "brightness={brightness} is larger than max_brightness={max_brightness}"
+        );
+        return Err(Errno::EINVAL);
     }
+    log_device_debug!(device, "Current brightness is {brightness}");
+    Ok(brightness)
+}
+
+fn build_save_file_path(device: &Device) -> Result<String> {
+    let subsystem = device
+        .subsystem()
+        .map_err(|e| log_device_error_errno!(device, e, "Failed to get subsystem"))?;
+    let sysname = device
+        .sysname()
+        .map_err(|e| log_device_error_errno!(device, e, "Failed to get sysname"))?;
+    let id_path = device
+        .property_value("ID_PATH")
+        .map(|s| format!("{}:", cescape(s)))
+        .unwrap_or_default();
+    Ok(format!(
+        "/var/lib/systemd/backlight/{id_path}{}:{}",
+        cescape(subsystem),
+        cescape(sysname)
+    ))
+}
+
+fn read_saved_brightness(device: &Device) -> Result<u32> {
+    let path = build_save_file_path(device)?;
+    let value = read_one_line_file(&path).inspect_err(|e| {
+        if *e != Errno::ENOENT {
+            log_device_error_errno!(device, *e, "Failed to read {path}");
+        }
+    })?;
+    let brightness = safe_atou(&value).inspect_err(|e| {
+        log_device_full_errno_field!(
+            device,
+            LOG_WARNING,
+            *e,
+            "Failed to parse saved brightness '{value}', removing {path}."
+        );
+        let _ = nix::unistd::unlink(path.as_str());
+    })?;
+    log_device_debug!(device, "Using saved brightness {brightness}.");
+    Ok(brightness)
+}
+
+/// None if the device is gone. Some drivers remove the one of ACPI soon after it was added, see
+/// <https://github.com/systemd/systemd/issues/21997>.
+fn device_new_from_arg(s: &str) -> Result<Option<Device>> {
+    let Some((subsystem, sysname)) = s.split_once(':') else {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "Requires a subsystem and sysname pair specifying a backlight or LED device."
+        ));
+    };
+    if !matches!(subsystem, "backlight" | "leds") {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "Not a backlight or LED device: '{subsystem}:{sysname}'"
+        ));
+    }
+    match Device::new_from_subsystem_sysname(subsystem, sysname) {
+        Ok(device) => Ok(Some(device)),
+        Err(e @ Errno::ENODEV) => {
+            log_debug_errno!(
+                e,
+                "Failed to get backlight or LED device '{subsystem}:{sysname}', ignoring"
+            );
+            Ok(None)
+        }
+        Err(e) => Err(log_error_errno!(
+            e,
+            "Failed to get backlight or LED device '{subsystem}:{sysname}'"
+        )),
+    }
+}
+
+fn read_current_brightness(device: &Device, max_brightness: u32) -> Result<u32> {
+    read_brightness(device, max_brightness)
+        .map_err(|e| log_device_error_errno!(device, e, "Failed to read current brightness"))
+}
+
+fn verb_load(argv: &[String], _: usize, (): &mut ()) -> Result<i32> {
+    if !shall_restore_state() {
+        return Ok(0);
+    }
+    let Some(device) = &device_new_from_arg(&argv[1])? else {
+        return Ok(0);
+    };
+    let Some(max_brightness) = read_max_brightness(device)? else {
+        return Ok(0);
+    };
+    // If that cannot be found out, the device is used.
+    if validate_device(device) == Ok(false) {
+        return Ok(0);
+    }
+
+    let clamp = shall_clamp(device)?;
+    let (mut brightness, saved) = match (read_saved_brightness(device), clamp) {
+        (Ok(brightness), _) => (brightness, true),
+        (Err(_), None) => return Ok(0),
+        (Err(_), Some(_)) => (read_current_brightness(device, max_brightness)?, false),
+    };
+    if let Some(percent) = clamp {
+        brightness = clamp_brightness(device, percent, saved, max_brightness, brightness)
+            .unwrap_or(brightness);
+    }
+    device
+        .set_sysattr_value("brightness", Some(&brightness.to_string()))
+        .map_err(|e| {
+            log_device_error_errno!(device, e, "Failed to write system 'brightness' attribute")
+        })?;
+    Ok(0)
+}
+
+fn verb_save(argv: &[String], _: usize, (): &mut ()) -> Result<i32> {
+    let Some(device) = &device_new_from_arg(&argv[1])? else {
+        return Ok(0);
+    };
+    let Some(max_brightness) = read_max_brightness(device)? else {
+        return Ok(0);
+    };
+    let path = build_save_file_path(device)?;
+
+    // During boot the device that takes precedence may not be there yet, so it is now that a file
+    // which should not exist has to go.
+    if validate_device(device) == Ok(false) {
+        let _ = nix::unistd::unlink(path.as_str());
+        return Ok(0);
+    }
+
+    let brightness = read_current_brightness(device, max_brightness)?;
+    let flags = WriteStringFileFlags::CREATE | WriteStringFileFlags::MKDIR_0755;
+    write_string_file(&path, &brightness.to_string(), flags)
+        .map_err(|e| log_device_error_errno!(device, e, "Failed to write {path}"))?;
+    Ok(0)
+}
+
+fn verb_help(_: &[String], _: usize, (): &mut ()) -> Result<i32> {
+    CLI.command_print_help(None)
+}
+
+/// None if there is nothing left to do.
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Vec<String>>> {
+    let mut opts = CLI.option_parser(argv);
+    // Each of the options is the last thing we do.
+    match opts.option_parse()? {
+        None => Ok(Some(opts.args())),
+        Some("help") => CLI.command_print_help(None).map(|_| None),
+        Some("version") => {
+            sd_shared::build::version();
+            Ok(None)
+        }
+        Some(_) => CLI.introspect_cli(FormatFlags::OFF).map(|_| None),
+    }
+}
+
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    umask(Mode::from_bits_truncate(0o022));
+    let Some(args) = parse_argv(argv)? else {
+        return Ok(0);
+    };
+    CLI.dispatch_verb(&args, &mut ())
 }
 
 fn main() -> ExitCode {
-    ExitCode::from(run())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_device_spec_parse_backlight() {
-        let spec = DeviceSpec::parse("backlight:acpi_video0").unwrap();
-        assert_eq!(spec.subsystem, "backlight");
-        assert_eq!(spec.name, "acpi_video0");
-    }
-
-    #[test]
-    fn test_device_spec_parse_leds() {
-        let spec = DeviceSpec::parse("leds:input3::capslock").unwrap();
-        assert_eq!(spec.subsystem, "leds");
-        assert_eq!(spec.name, "input3::capslock");
-    }
-
-    #[test]
-    fn test_device_spec_parse_invalid() {
-        assert!(DeviceSpec::parse("").is_none());
-        assert!(DeviceSpec::parse("nocolon").is_none());
-        assert!(DeviceSpec::parse(":nosubsystem").is_none());
-        assert!(DeviceSpec::parse("noname:").is_none());
-    }
-
-    #[test]
-    fn test_device_spec_sysfs_path() {
-        let spec = DeviceSpec::parse("backlight:acpi_video0").unwrap();
-        assert_eq!(
-            spec.sysfs_path(),
-            PathBuf::from("/sys/class/backlight/acpi_video0")
-        );
-
-        let spec = DeviceSpec::parse("leds:input3::capslock").unwrap();
-        assert_eq!(
-            spec.sysfs_path(),
-            PathBuf::from("/sys/class/leds/input3::capslock")
-        );
-    }
-
-    #[test]
-    fn test_device_spec_brightness_path() {
-        let spec = DeviceSpec::parse("backlight:acpi_video0").unwrap();
-        assert_eq!(
-            spec.brightness_path(),
-            PathBuf::from("/sys/class/backlight/acpi_video0/brightness")
-        );
-    }
-
-    #[test]
-    fn test_device_spec_max_brightness_path() {
-        let spec = DeviceSpec::parse("backlight:acpi_video0").unwrap();
-        assert_eq!(
-            spec.max_brightness_path(),
-            PathBuf::from("/sys/class/backlight/acpi_video0/max_brightness")
-        );
-    }
-
-    #[test]
-    fn test_device_spec_actual_brightness_path() {
-        let spec = DeviceSpec::parse("backlight:acpi_video0").unwrap();
-        assert_eq!(
-            spec.actual_brightness_path(),
-            PathBuf::from("/sys/class/backlight/acpi_video0/actual_brightness")
-        );
-    }
-
-    #[test]
-    fn test_device_spec_state_file_path() {
-        let spec = DeviceSpec::parse("backlight:acpi_video0").unwrap();
-        assert_eq!(
-            spec.state_file_path(),
-            PathBuf::from("/var/lib/systemd/backlight/backlight-acpi_video0")
-        );
-    }
-
-    #[test]
-    fn test_device_spec_state_file_path_colons() {
-        let spec = DeviceSpec::parse("leds:input3::capslock").unwrap();
-        assert_eq!(
-            spec.state_file_path(),
-            PathBuf::from("/var/lib/systemd/backlight/leds-input3--capslock")
-        );
-    }
-
-    #[test]
-    fn test_clamp_brightness() {
-        assert_eq!(clamp_brightness(50, 100), 50);
-        assert_eq!(clamp_brightness(150, 100), 100);
-        assert_eq!(clamp_brightness(0, 100), 0);
-        assert_eq!(clamp_brightness(100, 100), 100);
-        assert_eq!(clamp_brightness(0, 0), 0);
-        assert_eq!(clamp_brightness(50, 0), 0);
-    }
-
-    #[test]
-    fn test_clamp_brightness_boundary() {
-        assert_eq!(clamp_brightness(255, 255), 255);
-        assert_eq!(clamp_brightness(256, 255), 255);
-        assert_eq!(clamp_brightness(1, 1), 1);
-    }
-
-    #[test]
-    fn test_sysfs_base_backlight() {
-        let spec = DeviceSpec::parse("backlight:foo").unwrap();
-        assert_eq!(spec.sysfs_base(), "/sys/class/backlight");
-    }
-
-    #[test]
-    fn test_sysfs_base_leds() {
-        let spec = DeviceSpec::parse("leds:foo").unwrap();
-        assert_eq!(spec.sysfs_base(), "/sys/class/leds");
-    }
-
-    #[test]
-    fn test_save_nonexistent_device() {
-        let spec = DeviceSpec::parse("backlight:zzzz_nonexistent_device_99999").unwrap();
-        let result = do_save(&spec, false);
-        assert_eq!(result, EXIT_FAILURE);
-    }
-
-    #[test]
-    fn test_load_nonexistent_device() {
-        let spec = DeviceSpec::parse("backlight:zzzz_nonexistent_device_99999").unwrap();
-        let result = do_load(&spec, false);
-        assert_eq!(result, EXIT_FAILURE);
-    }
-
-    #[test]
-    fn test_save_and_load_with_tempdir() {
-        // This test verifies the state file round-trip using a temporary directory.
-        // We can't test actual sysfs interaction without root, but we can test
-        // the state file mechanism.
-        let dir = std::env::temp_dir().join("systemd-backlight-test-roundtrip");
-        let _ = fs::create_dir_all(&dir);
-
-        let state_file = dir.join("test-brightness");
-        let brightness: u64 = 42;
-
-        // Write state
-        fs::write(&state_file, format!("{}\n", brightness)).unwrap();
-
-        // Read it back
-        let content = fs::read_to_string(&state_file).unwrap();
-        let restored: u64 = content.trim().parse().unwrap();
-        assert_eq!(restored, brightness);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
+    main_function(run)
 }

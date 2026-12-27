@@ -1,0 +1,48 @@
+[package]
+name = "systemd-import"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[lib]
+name = "systemd_import"
+path = "src/lib.rs"
+
+[[bin]]
+name = "systemd-import"
+path = "src/import.rs"
+
+[[bin]]
+name = "systemd-import-fs"
+path = "src/import_fs.rs"
+
+[[bin]]
+name = "systemd-import-generator"
+path = "src/import_generator.rs"
+
+[[bin]]
+name = "systemd-importd"
+path = "src/importd.rs"
+
+[[bin]]
+name = "importctl"
+path = "src/importctl.rs"
+
+[[bin]]
+name = "systemd-export"
+path = "src/export.rs"
+
+[dependencies]
+bitflags = "2"
+indexmap = "2"
+libc = "0.2"
+nix = { version = "0.31", features = ["dir", "fs", "process", "sched", "signal", "socket", "uio", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-dissect = { path = "../sd-dissect" }
+sd-event = { path = "../sd-event" }
+sd-machine-shared = { path = "../sd-machine-shared" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

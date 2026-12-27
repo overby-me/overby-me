@@ -9,3 +9,5 @@ name = "test-sleep"
 path = "src/main.rs"
 
 [dependencies]
+sd-basic = { path = "../sd-basic" }
+sd-shared = { path = "../sd-shared" }

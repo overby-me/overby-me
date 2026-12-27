@@ -1,1193 +1,1090 @@
-#![allow(dead_code)]
-//! systemd-mount — Establish and destroy transient mount or auto-mount points.
-//!
-//! A drop-in replacement for `systemd-mount(1)` and `systemd-umount(1)`.
-//! When invoked as `systemd-mount`, creates transient `.mount` or `.automount`
-//! units. When invoked as `systemd-umount`, unmounts the specified mount points.
-//! Can also list active mount points with `--list`.
+//! systemd-mount and systemd-umount: `src/mount/mount-tool.c`
 
-use clap::Parser;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::ffi::OsString;
+use std::os::fd::AsFd;
+use std::process::ExitCode;
 
-// ── CLI ───────────────────────────────────────────────────────────────────
+use nix::sys::stat::{fstat, stat};
+use sd_basic::argv_util::invoked_as;
+use sd_basic::chase::{ChaseFlags, chase};
+use sd_basic::env_util::secure_getenv;
+use sd_basic::escape::xescape;
+use sd_basic::fstab_util::{fstab_filter_options, fstab_node_to_udev_node};
+use sd_basic::libmount_util::libmount_parse_mountinfo;
+use sd_basic::log::{LOG_DEBUG, LOG_NOTICE};
+use sd_basic::mountpoint_util::{
+    NESTED_TMPFS_LIMITS, fstype_can_uid_gid, fstype_is_blockdev_backed, is_mount_point_at,
+};
+use sd_basic::parse_util::parse_boolean;
+use sd_basic::path_util::{
+    filename_is_valid, fsck_exists_for_fstype, is_device_path, path_equal, path_extract_filename,
+    path_is_absolute, path_is_normalized, path_join, path_simplify,
+};
+use sd_basic::polkit_agent::polkit_agent_open_if_enabled;
+use sd_basic::process_util::get_process_umask;
+use sd_basic::stat_util::{inode_same, stat_verify_block};
+use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, Usec, parse_sec};
+use sd_basic::unit_def::UnitType;
+use sd_basic::unit_name::{unit_name_from_path, unit_name_from_path_instance};
+use sd_basic::user_util::{UserCredsFlags, get_user_creds_ids};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full, log_info,
+    log_warning, log_warning_errno,
+};
+use sd_bus::bus_util::{BusTransport, bus_log_connect_error};
+use sd_bus::{Bus, BusResult, Encode, Message, ObjectPath, RuntimeScope, Variant};
+use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_message_new_method_call};
+use sd_bus_shared::bus_unit_util::bus_append_unit_property_assignment_many;
+use sd_bus_shared::bus_util::{
+    bus_connect_transport_systemd, bus_log_create_error, bus_log_parse_error,
+};
+use sd_bus_shared::bus_wait_for_jobs::{
+    BusWaitForJobs, WaitJobsFlags, bus_wait_for_jobs_new, bus_wait_for_jobs_one,
+};
+use sd_bus_shared::parse_argument::parse_machine_argument;
+use sd_device::{
+    Device, DeviceEnumerator, log_device_debug_errno, log_device_error, log_device_error_errno,
+};
+use sd_shared::ansi_color::{ansi_highlight, ansi_normal};
+use sd_shared::format_table::{Cell, Table, TableErsatz};
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{
+    HELP, HOST, INTROSPECT_CLI, JSON, MACHINE, NO_ASK_PASSWORD, NO_LEGEND, NO_PAGER, Opt, VERSION,
+    option, option_group, option_long, option_short,
+};
+use sd_shared::pager::PagerFlags;
+use sd_shared::parse_argument::{parse_boolean_argument, parse_json_argument};
+use sd_shared::verbs::{Cli, CommandDescription, CommandFlags, Item, command};
+use sd_varlink::json::FormatFlags;
 
-#[derive(Parser, Debug)]
-#[command(
-    name = "systemd-mount",
-    about = "Establish and destroy transient mount or auto-mount points",
-    version
-)]
-struct Cli {
-    /// List active mount points
-    #[arg(long)]
-    list: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Default,
+    Mount,
+    Automount,
+    Umount,
+    List,
+}
 
-    /// Don't truncate output (no-op for our compact `--list` output, but
-    /// accepted for upstream-systemd CLI parity).
-    #[arg(long)]
-    full: bool,
-
-    /// Disable colored output.  Accepted for parity; ignored.
-    #[arg(long)]
-    no_legend: bool,
-
-    /// Suppress informational output.  Accepted for parity; ignored.
-    #[arg(short, long)]
-    quiet: bool,
-
-    /// Output format selector.  `pretty`/`short` JSON output, otherwise the
-    /// flag is accepted-but-ignored (`--json=off`).  Currently treated as
-    /// a no-op for `--list` (we always print plain table).
-    #[arg(long, value_name = "MODE")]
-    json: Option<String>,
-
-    /// Mount type (e.g., ext4, tmpfs, nfs)
-    #[arg(short = 't', long = "type")]
-    fstype: Option<String>,
-
-    /// Mount a tmpfs at the given path (WHERE only, no source needed)
-    #[arg(long)]
-    tmpfs: bool,
-
-    /// Canonicalize the mount path, resolving symlinks and `..` (default yes).
-    /// With `=no`, refuse to mount through a symlink or `..` component.
-    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "yes")]
-    canonicalize: Option<String>,
-
-    /// Mount options (comma-separated)
-    #[arg(short, long)]
-    options: Option<String>,
-
-    /// Description for the transient unit
-    #[arg(long)]
-    description: Option<String>,
-
-    /// Create an automount unit instead of a mount unit
-    #[arg(
-        short = 'A',
-        long,
-        num_args = 0..=1,
-        require_equals = true,
-        default_value = "no",
-        default_missing_value = "yes",
-        value_parser = parse_systemd_bool
-    )]
-    automount: bool,
-
-    /// Automount idle timeout
-    #[arg(long)]
-    timeout_idle_sec: Option<String>,
-
-    /// Do not block waiting for the mount to complete
-    #[arg(long)]
+struct Args {
+    action: Action,
     no_block: bool,
-
-    /// Do not ask for authentication
-    #[arg(long)]
-    no_ask_password: bool,
-
-    /// Mount the filesystem read-only
-    #[arg(long)]
-    read_only: bool,
-
-    /// Create the mount point directory if it does not exist
-    #[arg(long)]
-    mkdir: bool,
-
-    /// Owner UID for the created mount point directory
-    #[arg(long)]
-    owner: Option<String>,
-
-    /// Collect mount unit garbage collection
-    #[arg(long)]
-    collect: bool,
-
-    /// Run a file-system check before mounting (default yes). Accepted for
-    /// compatibility with systemd-mount callers; the transient mount does not
-    /// currently pull in a separate systemd-fsck@ unit.
-    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "yes")]
-    fsck: Option<String>,
-
-    /// Unmount mode (when invoked as systemd-umount)
-    #[arg(short, long)]
-    umount: bool,
-
-    /// Do not pipe output into a pager
-    #[arg(long)]
-    no_pager: bool,
-
-    /// Force unmount (lazy unmount)
-    #[arg(short, long)]
-    force: bool,
-
-    /// Lazy unmount
-    #[arg(short = 'l', long)]
-    lazy: bool,
-
-    /// Operate on the system instance (default)
-    #[arg(long)]
-    system: bool,
-
-    /// Operate on the user instance
-    #[arg(long)]
-    user: bool,
-
-    /// Property to set on the transient unit (KEY=VALUE)
-    #[arg(short, long)]
-    property: Vec<String>,
-
-    /// Probe the device before mounting to discover its filesystem type and
-    /// labels.  Accepted for compatibility; when a WHERE is given the mount
-    /// proceeds letting the kernel auto-detect the type (as without `--type=`).
-    #[arg(long)]
+    pager_flags: PagerFlags,
+    legend: bool,
+    full: bool,
+    ask_password: bool,
+    quiet: bool,
+    transport: BusTransport,
+    runtime_scope: RuntimeScope,
+    host: Option<String>,
     discover: bool,
-
-    /// Operate on the given machine/container (`.host` is the local system).
-    /// Accepted for parity; only the local system is supported.
-    #[arg(short = 'M', long, value_name = "NAME")]
-    machine: Option<String>,
-
-    /// For an automount, bind its lifetime to the backing device unit.
-    /// Accepted for compatibility.
-    #[arg(long)]
-    bind_device: bool,
-
-    /// Property to set on the generated automount unit (KEY=VALUE).  Accepted
-    /// for compatibility.
-    #[arg(long)]
+    mount_what: String,
+    mount_where: Option<String>,
+    mount_type: Option<String>,
+    mount_options: Option<String>,
+    description: Option<String>,
+    property: Vec<String>,
+    timeout_idle: Option<Usec>,
     automount_property: Vec<String>,
-
-    /// Positional arguments: WHAT [WHERE] for mount, WHERE for umount
+    bind_device: Option<bool>,
+    owner: Option<(libc::uid_t, libc::gid_t)>,
+    fsck: bool,
+    aggressive_gc: bool,
+    tmpfs: bool,
+    json_format_flags: FormatFlags,
+    canonicalize: bool,
+    /// What to unmount.
     args: Vec<String>,
 }
 
-// ── Mount entry from /proc/self/mountinfo ──────────────────────────────────
+const ITEMS: &[Item<()>] = &[
+    command(CommandDescription {
+        names: &["systemd-mount"],
+        abstract_: "Establish a mount or auto-mount point.",
+        argspec: &[
+            "WHAT [WHERE]",
+            "--tmpfs [NAME] WHERE",
+            "--list",
+            "--umount WHAT|WHERE…",
+        ],
+        option_groups: Some(&["Common options", "Mount options"]),
+        man_pages: &["systemd-mount(1)"],
+        flags: CommandFlags::VERBS_SHARED,
+        ..CommandDescription::EMPTY
+    }),
+    command(CommandDescription {
+        names: &["systemd-umount"],
+        abstract_: "Unmount one or more mount points.",
+        argspec: &["WHAT|WHERE…"],
+        option_groups: Some(&["Common options"]),
+        man_pages: &["systemd-mount(1)"],
+        flags: CommandFlags::VERBS_SHARED,
+        ..CommandDescription::EMPTY
+    }),
+];
 
-#[derive(Debug, Clone)]
-struct MountEntry {
-    mount_id: u32,
-    parent_id: u32,
-    source: String,
-    mount_point: String,
-    fstype: String,
-    options: String,
+const OPTIONS: &[Opt] = &[
+    option_group("Common options"),
+    HELP,
+    VERSION,
+    option_long("user", "", "Run as user unit"),
+    option_long("system", "", ""),
+    HOST,
+    MACHINE,
+    option_long(
+        "canonicalize",
+        "BOOL",
+        "Whether to canonicalize path before operation",
+    ),
+    option_long("no-block", "", "Do not wait until operation finished"),
+    NO_PAGER,
+    NO_LEGEND,
+    option("l", "full", "", "Do not ellipsize output"),
+    NO_ASK_PASSWORD,
+    option(
+        "q",
+        "quiet",
+        "",
+        "Suppress informational messages during runtime",
+    ),
+    JSON,
+    INTROSPECT_CLI,
+    option_group("Mount options"),
+    option_long("discover", "", "Discover mount device metadata"),
+    option("t", "type", "TYPE", "File system type"),
+    option("o", "options", "OPTIONS", "Mount options"),
+    option_long("owner", "USER", "Add uid= and gid= options for USER"),
+    option_long("fsck", "BOOL", "Run a file system check before mount"),
+    option_long("description", "TEXT", "Description for unit"),
+    option("p", "property", "NAME=VALUE", "Set mount unit property"),
+    option_short("A", "", "Same as --automount=yes"),
+    option_long("automount", "BOOL", "Create an automount point"),
+    option_long("timeout-idle-sec", "SEC", "Specify automount idle timeout"),
+    option_long(
+        "automount-property",
+        "NAME=VALUE",
+        "Set automount unit property",
+    ),
+    option_long("bind-device", "", "Bind automount unit to device"),
+    option_long("list", "", "List mountable block devices"),
+    option("u", "umount", "", "Unmount mount points"),
+    option_long("unmount", "", ""),
+    option(
+        "G",
+        "collect",
+        "",
+        "Unload unit after it stopped, even when failed",
+    ),
+    option("T", "tmpfs", "", "Create a new tmpfs on the mount point"),
+];
+
+static CLI: Cli<()> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
+
+/// For `return log_error_errno(SYNTHETIC_ERRNO(EINVAL), ...)`.
+macro_rules! invalid {
+    ($($arg:tt)+) => { return Err(log_error_synthetic!(Errno::EINVAL, $($arg)+)) };
 }
 
-/// Parse /proc/self/mountinfo into a list of MountEntry.
-fn parse_mountinfo() -> Vec<MountEntry> {
-    let content = match fs::read_to_string("/proc/self/mountinfo") {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
+impl Args {
+    /// Whether we look at the paths, or leave that to a service manager with other files.
+    fn resolve_paths(&self) -> bool {
+        self.transport == BusTransport::Local && self.canonicalize
+    }
+
+    fn require_absolute(&self, path: &str) -> Result<String> {
+        if !path_is_absolute(path) {
+            invalid!(
+                "Path must be absolute when operating remotely or when canonicalization is turned off: {path}"
+            );
+        }
+        Ok(path_simplify(path))
+    }
+
+    fn parse_where(&self, input: &str) -> Result<String> {
+        if !self.resolve_paths() {
+            return self.require_absolute(input);
+        }
+        chase(
+            input,
+            None,
+            ChaseFlags::NONEXISTENT | ChaseFlags::TRIGGER_AUTOFS,
+        )
+        .map(|c| c.path)
+        .map_err(|e| log_error_errno!(e, "Failed to make path {input} absolute"))
+    }
+
+    fn parse_what(&self, input: &str) -> Result<String> {
+        if self
+            .mount_type
+            .as_deref()
+            .is_some_and(|t| !fstype_is_blockdev_backed(t))
+        {
+            return Ok(input.to_string());
+        }
+        let p = if self.canonicalize {
+            fstab_node_to_udev_node(input)
+        } else {
+            input.to_string()
+        };
+        if !self.resolve_paths() {
+            return self.require_absolute(&p);
+        }
+        chase(&p, None, ChaseFlags::TRIGGER_AUTOFS)
+            .map(|c| c.path)
+            .map_err(|e| log_error_errno!(e, "Failed to chase path '{p}'"))
+    }
+}
+
+/// None if there is nothing left to do.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm for each option, like in C's parse_argv()"
+)]
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let name = secure_getenv("SYSTEMD_INVOKED_AS").filter(|e| !e.is_empty());
+    let name = name
+        .or_else(|| argv.first().map(|a| a.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    let is_umount = invoked_as(&name, "systemd-umount");
+    let name = if is_umount {
+        "systemd-umount"
+    } else {
+        "systemd-mount"
     };
 
-    let mut entries = Vec::new();
-
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-
-        // mountinfo format:
-        // mount_id parent_id major:minor root mount_point mount_options optional_fields - fs_type mount_source super_options
-        let parts: Vec<&str> = line.splitn(7, ' ').collect();
-        if parts.len() < 6 {
-            continue;
-        }
-
-        let mount_id: u32 = parts[0].parse().unwrap_or(0);
-        let parent_id: u32 = parts[1].parse().unwrap_or(0);
-        // parts[2] = major:minor
-        // parts[3] = root
-        let mount_point = unescape_mountinfo(parts[4]);
-        let mount_options = parts[5].to_string();
-
-        // Find the separator " - " to get fs_type and source
-        let rest = parts.get(6).unwrap_or(&"");
-        let (fstype, source) = if let Some(sep_pos) = rest.find(" - ") {
-            let after_sep = &rest[sep_pos + 3..];
-            let fields: Vec<&str> = after_sep.splitn(3, ' ').collect();
-            let fs = fields.first().unwrap_or(&"").to_string();
-            let src = fields.get(1).unwrap_or(&"").to_string();
-            (fs, src)
+    let mut args = Args {
+        action: if is_umount {
+            Action::Umount
         } else {
-            (String::new(), String::new())
-        };
-
-        entries.push(MountEntry {
-            mount_id,
-            parent_id,
-            source,
-            mount_point,
-            fstype,
-            options: mount_options,
-        });
-    }
-
-    entries
-}
-
-/// Unescape octal escape sequences in mountinfo paths (e.g., \040 for space).
-fn unescape_mountinfo(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut chars = s.chars();
-
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            // Try to read 3 octal digits
-            let mut octal = String::with_capacity(3);
-            for _ in 0..3 {
-                if let Some(&next) = chars.as_str().as_bytes().first() {
-                    if (b'0'..=b'7').contains(&next) {
-                        octal.push(next as char);
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-            }
-
-            if octal.len() == 3
-                && let Ok(val) = u8::from_str_radix(&octal, 8)
-            {
-                result.push(val as char);
-                continue;
-            }
-
-            // If not a valid octal escape, put the backslash back
-            result.push('\\');
-            result.push_str(&octal);
-        } else {
-            result.push(c);
-        }
-    }
-
-    result
-}
-
-/// Parse /proc/self/mounts (simpler format) as fallback.
-fn parse_mounts() -> Vec<MountEntry> {
-    let content = match fs::read_to_string("/proc/self/mounts") {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
+            Action::Default
+        },
+        no_block: false,
+        pager_flags: PagerFlags::empty(),
+        legend: true,
+        full: false,
+        ask_password: true,
+        quiet: false,
+        transport: BusTransport::Local,
+        runtime_scope: RuntimeScope::System,
+        host: None,
+        discover: false,
+        mount_what: String::new(),
+        mount_where: None,
+        mount_type: None,
+        mount_options: None,
+        description: None,
+        property: Vec::new(),
+        timeout_idle: None,
+        automount_property: Vec::new(),
+        bind_device: None,
+        owner: None,
+        fsck: true,
+        aggressive_gc: false,
+        tmpfs: false,
+        json_format_flags: FormatFlags::OFF,
+        canonicalize: true,
+        args: Vec::new(),
     };
 
-    let mut entries = Vec::new();
-    let mut id = 1u32;
-
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 4 {
-            continue;
-        }
-
-        entries.push(MountEntry {
-            mount_id: id,
-            parent_id: 0,
-            source: unescape_mountinfo(parts[0]),
-            mount_point: unescape_mountinfo(parts[1]),
-            fstype: parts[2].to_string(),
-            options: parts[3].to_string(),
-        });
-
-        id += 1;
-    }
-
-    entries
-}
-
-// ── Unit name escaping ────────────────────────────────────────────────────
-
-/// Escape a mount point path into a systemd unit name.
-/// e.g., "/home/user/data" -> "home-user-data.mount"
-fn path_to_unit_name(path: &str, suffix: &str) -> String {
-    let path = path.trim_start_matches('/').trim_end_matches('/');
-    if path.is_empty() {
-        return format!("-.{suffix}");
-    }
-
-    let mut escaped = String::new();
-    for (i, c) in path.chars().enumerate() {
-        if c == '/' {
-            escaped.push('-');
-        } else if c == '-' {
-            escaped.push_str("\\x2d");
-        } else if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
-            escaped.push(c);
-        } else {
-            escaped.push_str(&format!("\\x{:02x}", c as u32));
-        }
-        let _ = i;
-    }
-
-    format!("{escaped}.{suffix}")
-}
-
-// ── Transient unit creation ───────────────────────────────────────────────
-
-/// Parse a systemd-style boolean (used for `--automount=BOOL`). Matches the
-/// vocabulary accepted by upstream `parse_boolean`: yes/true/1/on and
-/// no/false/0/off (case-insensitive).
-fn parse_systemd_bool(s: &str) -> Result<bool, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "yes" | "true" | "1" | "on" => Ok(true),
-        "no" | "false" | "0" | "off" => Ok(false),
-        other => Err(format!("invalid boolean value '{other}'")),
-    }
-}
-
-/// Probe an ext2/3/4 filesystem's volume label directly from the superblock.
-/// Used by `--discover` to derive the transient unit Description, matching
-/// upstream systemd-mount which reads the discovered fs label. Returns None for
-/// non-ext filesystems or an unlabeled/unreadable device.
-fn probe_ext_label(devnode: &str) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = fs::File::open(devnode).ok()?;
-    // The ext superblock begins at offset 1024; s_magic (0xEF53) is at +0x38,
-    // s_volume_name (16 bytes, NUL-padded) at +0x78.
-    let mut magic = [0u8; 2];
-    f.seek(SeekFrom::Start(1024 + 0x38)).ok()?;
-    f.read_exact(&mut magic).ok()?;
-    if u16::from_le_bytes(magic) != 0xEF53 {
-        return None;
-    }
-    let mut label = [0u8; 16];
-    f.seek(SeekFrom::Start(1024 + 0x78)).ok()?;
-    f.read_exact(&mut label).ok()?;
-    let end = label.iter().position(|&b| b == 0).unwrap_or(label.len());
-    if end == 0 {
-        return None;
-    }
-    std::str::from_utf8(&label[..end]).ok().map(str::to_string)
-}
-
-/// Generate a transient mount unit file content.
-fn generate_mount_unit(
-    what: &str,
-    where_: &str,
-    fstype: Option<&str>,
-    options: Option<&str>,
-    description: Option<&str>,
-    read_only: bool,
-    properties: &[String],
-) -> String {
-    let mut unit = String::new();
-
-    unit.push_str("[Unit]\n");
-    if let Some(desc) = description {
-        unit.push_str(&format!("Description={}\n", desc));
-    } else {
-        unit.push_str(&format!("Description=Mount {} on {}\n", what, where_));
-    }
-    unit.push('\n');
-
-    unit.push_str("[Mount]\n");
-    unit.push_str(&format!("What={}\n", what));
-    unit.push_str(&format!("Where={}\n", where_));
-
-    if let Some(ft) = fstype {
-        unit.push_str(&format!("Type={}\n", ft));
-    }
-
-    let mut opts = Vec::new();
-    if let Some(o) = options {
-        opts.push(o.to_string());
-    }
-    if read_only {
-        opts.push("ro".to_string());
-    }
-    if !opts.is_empty() {
-        unit.push_str(&format!("Options={}\n", opts.join(",")));
-    }
-
-    // Add custom properties
-    for prop in properties {
-        if let Some((key, val)) = prop.split_once('=') {
-            unit.push_str(&format!("{}={}\n", key, val));
-        }
-    }
-
-    unit
-}
-
-/// Generate a transient automount unit file content.
-fn generate_automount_unit(
-    where_: &str,
-    description: Option<&str>,
-    timeout_idle: Option<&str>,
-) -> String {
-    let mut unit = String::new();
-
-    unit.push_str("[Unit]\n");
-    if let Some(desc) = description {
-        unit.push_str(&format!("Description={}\n", desc));
-    } else {
-        unit.push_str(&format!("Description=Automount {}\n", where_));
-    }
-    unit.push('\n');
-
-    unit.push_str("[Automount]\n");
-    unit.push_str(&format!("Where={}\n", where_));
-
-    if let Some(timeout) = timeout_idle {
-        unit.push_str(&format!("TimeoutIdleSec={}\n", timeout));
-    }
-
-    unit
-}
-
-/// Create ExecDirectory= directories requested via `-p` (ConfigurationDirectory=,
-/// RuntimeDirectory=, StateDirectory=, CacheDirectory=, LogsDirectory=) under
-/// their base paths. `systemd-mount` mounts directly, bypassing PID 1's
-/// activate_mount, so it creates these itself; PID 1's mount unit handling
-/// (with RuntimeDirectoryPreserve=) takes over on later stop/restart.
-fn create_exec_dirs_from_properties(properties: &[String]) {
-    let bases = [
-        ("ConfigurationDirectory", "/etc"),
-        ("RuntimeDirectory", "/run"),
-        ("StateDirectory", "/var/lib"),
-        ("CacheDirectory", "/var/cache"),
-        ("LogsDirectory", "/var/log"),
-    ];
-    for prop in properties {
-        let Some((key, val)) = prop.split_once('=') else {
-            continue;
-        };
-        let Some((_, base)) = bases.iter().find(|(k, _)| *k == key.trim()) else {
-            continue;
-        };
-        for name in val.split_whitespace() {
-            let path = std::path::Path::new(base).join(name);
-            if std::fs::create_dir_all(&path).is_ok() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+    #[expect(
+        clippy::expect_used,
+        reason = "both names are in the table, C has an assertion here"
+    )]
+    let command = CLI
+        .find_command(Some(name))
+        .expect("the command is declared");
+    let mut opts = CLI.option_parser(argv).option_groups(command.option_groups);
+    while let Some(c) = opts.option_parse()? {
+        let arg = opts.optional_arg().unwrap_or("").to_string();
+        match c {
+            "help" => {
+                return CLI
+                    .command_print_help_name(name, Some(args.pager_flags))
+                    .map(|_| None);
+            }
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
+            }
+            "user" => args.runtime_scope = RuntimeScope::User,
+            "system" => args.runtime_scope = RuntimeScope::System,
+            "host" => (args.transport, args.host) = (BusTransport::Remote, Some(arg)),
+            "machine" => {
+                (args.transport, args.host) =
+                    (BusTransport::Machine, Some(parse_machine_argument(&arg)?));
+            }
+            "canonicalize" => {
+                args.canonicalize = parse_boolean_argument("--canonicalize=", Some(&arg))?
+            }
+            "no-block" => args.no_block = true,
+            "no-pager" => args.pager_flags |= PagerFlags::DISABLE,
+            "no-legend" => args.legend = false,
+            "full" => args.full = true,
+            "no-ask-password" => args.ask_password = false,
+            "quiet" => args.quiet = true,
+            "json" => match parse_json_argument(&arg)? {
+                Some(flags) => args.json_format_flags = flags,
+                None => return Ok(None),
+            },
+            "introspect-cli" => return CLI.introspect_cli(args.json_format_flags).map(|_| None),
+            "discover" => args.discover = true,
+            "type" => args.mount_type = Some(arg),
+            "options" => args.mount_options = Some(arg),
+            "owner" => match get_user_creds_ids(&arg, UserCredsFlags::empty()) {
+                Ok((_, uid, gid)) => args.owner = Some((uid, gid)),
+                Err(e @ Errno::EBADMSG) => {
+                    return Err(log_error_synthetic!(
+                        e,
+                        "UID or GID of user {arg} are invalid."
+                    ));
                 }
+                Err(e) => return Err(log_error_errno!(e, "Cannot use \"{arg}\" as owner")),
+            },
+            "fsck" => args.fsck = parse_boolean_argument("--fsck=", Some(&arg))?,
+            "description" => args.description = Some(arg),
+            "property" => args.property.push(arg),
+            "A" => args.action = Action::Automount,
+            "automount" => {
+                let b = parse_boolean_argument("--automount=", Some(&arg))?;
+                args.action = if b { Action::Automount } else { Action::Mount };
             }
-        }
-    }
-}
-
-// ── Mount / Unmount operations ────────────────────────────────────────────
-
-/// Mount a filesystem using the `mount` command as a fallback.
-fn do_mount(
-    what: &str,
-    where_: &str,
-    fstype: Option<&str>,
-    options: Option<&str>,
-    read_only: bool,
-    _mkdir: bool,
-) -> Result<(), String> {
-    // Auto-create the mount point inode if it does not exist, matching upstream
-    // systemd-mount (which sets up the mount point itself). For a bind mount of
-    // a regular file, create a file; otherwise create a directory.
-    if !Path::new(where_).exists() {
-        let is_file_bind = options
-            .map(|o| o.split(',').any(|x| x == "bind"))
-            .unwrap_or(false)
-            && Path::new(what).is_file();
-        let res = if is_file_bind {
-            match Path::new(where_).parent() {
-                Some(parent) => {
-                    fs::create_dir_all(parent).and_then(|_| fs::File::create(where_).map(|_| ()))
-                }
-                None => fs::File::create(where_).map(|_| ()),
+            "timeout-idle-sec" => {
+                let t = parse_sec(&arg)
+                    .inspect_err(|_| log_error!("Failed to parse timeout: {arg}"))?;
+                args.timeout_idle = Some(t);
             }
-        } else {
-            fs::create_dir_all(where_)
-        };
-        if let Err(e) = res {
-            return Err(format!("Failed to create mount point {}: {}", where_, e));
+            "automount-property" => args.automount_property.push(arg),
+            "bind-device" => args.bind_device = Some(true),
+            "list" => args.action = Action::List,
+            "umount" | "unmount" => args.action = Action::Umount,
+            "collect" => args.aggressive_gc = true,
+            "tmpfs" => args.tmpfs = true,
+            #[expect(
+                clippy::unreachable,
+                reason = "the parser returns only options of the table"
+            )]
+            _ => unreachable!(),
+        }
+    }
+    args.args = opts.args();
+    let local = args.transport == BusTransport::Local;
+
+    if args.runtime_scope == RuntimeScope::User {
+        args.ask_password = false;
+        if !local {
+            invalid!("Execution in user context is not supported on non-local systems.");
         }
     }
 
-    // For overlay mounts, create the upperdir and workdir referenced in the
-    // options if they do not exist yet: the overlay driver requires them to
-    // exist, and the caller normally does not pre-create them.
-    if fstype == Some("overlay")
-        && let Some(opts) = options
-    {
-        for opt in opts.split(',') {
-            if let Some(dir) = opt
-                .strip_prefix("upperdir=")
-                .or_else(|| opt.strip_prefix("workdir="))
-            {
-                let _ = fs::create_dir_all(dir);
+    match args.action {
+        Action::List => {
+            if !args.args.is_empty() {
+                invalid!("Too many arguments.");
             }
-        }
-    }
-
-    let mut cmd = Command::new("mount");
-
-    // Use the explicit `--bind` form for bind mounts: passing `-o bind` alone
-    // lets util-linux fall through to loop-mounting a file source, which fails.
-    let is_bind = options
-        .map(|o| o.split(',').any(|x| x.trim() == "bind"))
-        .unwrap_or(false);
-    if is_bind {
-        cmd.arg("--bind");
-    } else if let Some(ft) = fstype {
-        cmd.arg("-t").arg(ft);
-    }
-
-    // Collect the remaining mount options, dropping the `bind` pseudo-option
-    // (already handled via --bind above).
-    let mut mount_opts = Vec::new();
-    if let Some(o) = options {
-        for opt in o.split(',') {
-            if opt.trim() != "bind" {
-                mount_opts.push(opt.to_string());
-            }
-        }
-    }
-    if read_only {
-        mount_opts.push("ro".to_string());
-    }
-    if !mount_opts.is_empty() {
-        cmd.arg("-o").arg(mount_opts.join(","));
-    }
-
-    cmd.arg(what).arg(where_);
-
-    match cmd.status() {
-        Ok(status) => {
-            if status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "mount command failed with exit code {}",
-                    status.code().unwrap_or(-1)
-                ))
-            }
-        }
-        Err(e) => Err(format!("Failed to execute mount: {}", e)),
-    }
-}
-
-/// Unmount a filesystem.
-fn do_umount(where_: &str, force: bool, lazy: bool) -> Result<(), String> {
-    let mut cmd = Command::new("umount");
-
-    if force {
-        cmd.arg("-f");
-    }
-    if lazy {
-        cmd.arg("-l");
-    }
-
-    cmd.arg(where_);
-
-    match cmd.status() {
-        Ok(status) => {
-            if status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "umount command failed with exit code {}",
-                    status.code().unwrap_or(-1)
-                ))
-            }
-        }
-        Err(e) => Err(format!("Failed to execute umount: {}", e)),
-    }
-}
-
-// ── Display ───────────────────────────────────────────────────────────────
-
-/// Display the current mount table.
-fn display_mounts() {
-    let mut entries = parse_mountinfo();
-    if entries.is_empty() {
-        entries = parse_mounts();
-    }
-
-    if entries.is_empty() {
-        println!("No mounts found.");
-        return;
-    }
-
-    // Header
-    println!("{:<50} {:<30} {:<12} OPTIONS", "WHAT", "WHERE", "TYPE");
-
-    // Sort by mount point for consistent output
-    entries.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
-
-    for entry in &entries {
-        // Truncate long fields for display
-        let what = if entry.source.len() > 50 {
-            format!("...{}", &entry.source[entry.source.len() - 47..])
-        } else {
-            entry.source.clone()
-        };
-
-        let where_ = if entry.mount_point.len() > 30 {
-            format!("...{}", &entry.mount_point[entry.mount_point.len() - 27..])
-        } else {
-            entry.mount_point.clone()
-        };
-
-        let options = if entry.options.len() > 40 {
-            format!("{}...", &entry.options[..37])
-        } else {
-            entry.options.clone()
-        };
-
-        println!(
-            "{:<50} {:<30} {:<12} {}",
-            what, where_, entry.fstype, options
-        );
-    }
-
-    println!("\n{} mounts listed.", entries.len());
-}
-
-// ── Main ──────────────────────────────────────────────────────────────────
-
-/// Resolve/validate the mount-point path per `--canonicalize`.
-///
-/// With `canonicalize=true` (default) symlinks and `..` in the existing prefix
-/// are resolved. With `canonicalize=false` we refuse to operate through a
-/// symlinked ancestor or a `..` component, matching upstream's safety check.
-fn resolve_mount_point(where_: &str, canonicalize: bool) -> Result<String, String> {
-    use std::path::Component;
-    let path = Path::new(where_);
-    if !canonicalize {
-        if path.components().any(|c| matches!(c, Component::ParentDir)) {
-            return Err(format!(
-                "Path \"{}\" contains \"..\"; refusing with --canonicalize=no",
-                where_
-            ));
-        }
-        let mut cur = PathBuf::new();
-        for comp in path.components() {
-            cur.push(comp.as_os_str());
-            if let Ok(md) = fs::symlink_metadata(&cur)
-                && md.file_type().is_symlink()
-            {
-                return Err(format!(
-                    "Path component \"{}\" is a symlink; refusing with --canonicalize=no",
-                    cur.display()
+            if !local {
+                return Err(log_error_synthetic!(
+                    Errno::EOPNOTSUPP,
+                    "Listing devices only supported locally."
                 ));
             }
         }
-        Ok(where_.to_string())
-    } else {
-        // Canonicalize the deepest existing ancestor, then re-append the
-        // not-yet-existing trailing components.
-        let mut tail: Vec<std::ffi::OsString> = Vec::new();
-        let mut base = path.to_path_buf();
-        while !base.exists() {
-            match base.file_name() {
-                Some(name) => {
-                    tail.push(name.to_os_string());
-                    match base.parent() {
-                        Some(p) => base = p.to_path_buf(),
-                        None => break,
-                    }
+        Action::Umount => {
+            if args.args.is_empty() {
+                invalid!("At least one argument required.");
+            }
+            if !args.resolve_paths() {
+                for a in &args.args {
+                    args.require_absolute(a)?;
                 }
-                None => break,
             }
         }
-        let mut resolved = if base.as_os_str().is_empty() {
-            fs::canonicalize(".").map_err(|e| format!("canonicalize: {e}"))?
-        } else {
-            fs::canonicalize(&base).map_err(|e| format!("canonicalize {}: {e}", base.display()))?
-        };
-        for name in tail.iter().rev() {
-            resolved.push(name);
+        _ => parse_mount_arguments(&mut args, local)?,
+    }
+    Ok(Some(args))
+}
+
+fn parse_mount_arguments(args: &mut Args, local: bool) -> Result {
+    let (first, second) = match args.args.as_slice() {
+        [] => invalid!("At least one argument required."),
+        [first] => (first.clone(), None),
+        [first, second] => (first.clone(), Some(second.clone())),
+        _ => invalid!("More than two arguments are not allowed."),
+    };
+
+    if args.tmpfs {
+        if args.discover {
+            invalid!("--discover cannot be used in conjunction with --tmpfs.");
         }
-        Ok(resolved.to_string_lossy().into_owned())
+        if second.is_none() {
+            args.mount_what = "tmpfs".into();
+            args.mount_where = Some(args.parse_where(&first)?);
+        } else {
+            args.mount_what = first;
+        }
+        let t = args.mount_type.get_or_insert_with(|| "tmpfs".into());
+        if t != "tmpfs" {
+            invalid!("--tmpfs requested with incompatible --type=, refusing: {t}");
+        }
+    } else {
+        args.mount_what = args.parse_what(&first)?;
+    }
+
+    if let Some(second) = second {
+        args.mount_where = Some(args.parse_where(&second)?);
+    } else if !args.tmpfs {
+        args.discover = true;
+    }
+    if args.discover && !local {
+        return Err(log_error_synthetic!(
+            Errno::EOPNOTSUPP,
+            "Automatic mount location discovery is only supported locally."
+        ));
+    }
+
+    let bound = fstab_filter_options(args.mount_options.as_deref(), &["x-systemd.device-bound"])
+        .map_err(|e| {
+            log_error_errno!(
+                e,
+                "Failed to parse mount options for x-systemd.device-bound="
+            )
+        })?;
+    if let Some(value) = bound.values.first().filter(|v| !v.is_empty()) {
+        let bound = parse_boolean(value).map_err(|e| {
+            log_error_synthetic!(e, "Invalid x-systemd.device-bound= option: {value}")
+        })?;
+        // Then the automount unit shall not be bound to it either.
+        if !bound {
+            let level = if args.bind_device == Some(true) {
+                LOG_NOTICE
+            } else {
+                LOG_DEBUG
+            };
+            log_full!(
+                level,
+                "x-systemd.device-bound=no set, automatically disabling --bind-device."
+            );
+            args.bind_device = Some(false);
+        }
+    }
+    Ok(())
+}
+
+/// Appends an element of an array of properties.
+fn append<T: Encode>(m: &mut Message, name: &str, value: T) -> Result {
+    m.append(&(name, Variant(value)))
+}
+
+fn transient_unit_set_properties(
+    args: &Args,
+    m: &mut Message,
+    t: UnitType,
+    properties: &[String],
+) -> Result {
+    if let Some(d) = args.description.as_deref().filter(|d| !d.is_empty()) {
+        append(m, "Description", d)?;
+    }
+    if args.bind_device == Some(true) && is_device_path(&args.mount_what) {
+        let device_unit = unit_name_from_path(&args.mount_what, ".device")?;
+        append(m, "After", [device_unit.as_str()])?;
+        append(m, "BindsTo", [device_unit.as_str()])?;
+    }
+    if args.aggressive_gc {
+        append(m, "CollectMode", "inactive-or-failed")?;
+    }
+    bus_append_unit_property_assignment_many(m, t, properties)
+}
+
+fn transient_mount_set_properties(args: &Args, m: &mut Message) -> Result {
+    transient_unit_set_properties(args, m, UnitType::Mount, &args.property)?;
+    append(m, "What", args.mount_what.as_str())?;
+    if let Some(t) = &args.mount_type {
+        append(m, "Type", t.as_str())?;
+    }
+
+    let mut options = Vec::new();
+    if let Some((uid, gid)) = args.owner {
+        options.push(format!("uid={uid},gid={gid}"));
+    }
+    if args.tmpfs {
+        // The kernel's default is that of /tmp, which is wrong for most other directories. This is the
+        // mode that mkdir would use, and there are limits.
+        let mode = 0o777 & !get_process_umask(0)?;
+        options.push(format!("mode=0{mode:o},nodev,nosuid{NESTED_TMPFS_LIMITS}"));
+    }
+    options.extend(args.mount_options.clone());
+    if options.is_empty() {
+        log_debug!("Not using any mount options");
+    } else {
+        let options = options.join(",");
+        log_debug!("Using mount options: {options}");
+        append(m, "Options", options)?;
+    }
+
+    if args.fsck {
+        let fsck = unit_name_from_path_instance("systemd-fsck", &args.mount_what, ".service")?;
+        append(m, "Requires", [fsck.as_str()])?;
+        append(m, "After", [fsck.as_str()])?;
+    }
+    Ok(())
+}
+
+fn transient_automount_set_properties(args: &Args, m: &mut Message) -> Result {
+    transient_unit_set_properties(args, m, UnitType::Automount, &args.automount_property)?;
+    match args.timeout_idle {
+        Some(t) if t != USEC_INFINITY => append(m, "TimeoutIdleUSec", t),
+        _ => Ok(()),
     }
 }
 
-fn main() {
-    let cli = Cli::parse();
+/// How to wait for a job, unless we do not want to. To be set up before the call that enqueues it.
+fn watch_jobs(args: &Args, bus: &Bus) -> Result<Option<BusWaitForJobs>> {
+    if args.no_block {
+        return Ok(None);
+    }
+    bus_wait_for_jobs_new(bus)
+        .map(Some)
+        .map_err(|e| log_error_errno!(e, "Could not watch jobs"))
+}
 
-    // Detect if invoked as systemd-umount
-    let argv0 = std::env::args().next().unwrap_or_default();
-    let is_umount = argv0.ends_with("systemd-umount") || argv0.ends_with("umount") || cli.umount;
+fn wait_for_job(args: &Args, w: Option<BusWaitForJobs>, reply: &Message) -> Result {
+    let Some(mut w) = w else { return Ok(()) };
+    let object = reply.read::<ObjectPath>().map_err(bus_log_parse_error)?;
+    let flags = if args.quiet {
+        WaitJobsFlags::empty()
+    } else {
+        WaitJobsFlags::LOG_ERROR
+    };
+    bus_wait_for_jobs_one(&mut w, object.as_str(), flags, &[])
+}
 
-    // List mode
-    if cli.list {
-        display_mounts();
+fn log_unit(args: &Args, what: &str, unit: &str, path: &str) {
+    if !args.quiet {
+        let (on, off) = (ansi_highlight(), ansi_normal());
+        log_info!("{what} unit {on}{unit}{off} for mount point: {on}{path}{off}");
+    }
+}
+
+fn open_agent(args: &Args) {
+    let _ = polkit_agent_open_if_enabled(args.transport == BusTransport::Local, args.ask_password);
+}
+
+fn start_transient(args: &Args, bus: &Bus, path: &str, automount: bool) -> Result {
+    let w = watch_jobs(args, bus)?;
+    let mount_unit = unit_name_from_path(path, ".mount");
+    let (kind, unit) = if automount {
+        let unit = unit_name_from_path(path, ".automount")
+            .map_err(|e| log_error_errno!(e, "Failed to make automount unit name"))?;
+        ("automount", unit)
+    } else {
+        (
+            "mount",
+            mount_unit
+                .clone()
+                .map_err(|e| log_error_errno!(e, "Failed to make mount unit name"))?,
+        )
+    };
+    let mount_unit =
+        mount_unit.map_err(|e| log_error_errno!(e, "Failed to make mount unit name"))?;
+
+    let mut m = bus_message_new_method_call(bus, &BUS_SYSTEMD_MGR, "StartTransientUnit")
+        .map_err(bus_log_create_error)?;
+    let r = (|| -> Result {
+        m.append(unit.as_str())?;
+        m.append("fail")?;
+        m.with_container(b'a', "(sv)", |m| {
+            if automount {
+                transient_automount_set_properties(args, m)
+            } else {
+                transient_mount_set_properties(args, m)
+            }
+        })?;
+        m.with_container(b'a', "(sa(sv))", |m| {
+            if !automount {
+                return Ok(());
+            }
+            m.with_container(b'r', "sa(sv)", |m| {
+                m.append(mount_unit.as_str())?;
+                m.with_container(b'a', "(sv)", |m| transient_mount_set_properties(args, m))
+            })
+        })
+    })();
+    r.map_err(bus_log_create_error)?;
+
+    open_agent(args);
+    let reply = bus.call(m, 0).map_err(|e| {
+        log_error_synthetic!(
+            e.errno(),
+            "Failed to start transient {kind} unit: {}",
+            e.bus_error_message()
+        )
+    })?;
+    wait_for_job(args, w, &reply)?;
+    log_unit(args, "Started", &unit, path);
+    Ok(())
+}
+
+fn find_mount_points_by_source(what: &str) -> Result<Vec<String>> {
+    let table = libmount_parse_mountinfo()
+        .map_err(|e| log_error_errno!(e, "Failed to parse /proc/self/mountinfo"))?;
+    Ok(table
+        .into_iter()
+        .filter(|fs| path_equal(&fs.source, what))
+        .map(|fs| fs.target)
+        .collect())
+}
+
+fn find_loop_device(backing_file: &str) -> Result<Device> {
+    let mut e = DeviceEnumerator::new();
+    e.add_match_subsystem("block", true);
+    e.add_match_property("ID_FS_USAGE", Some("filesystem"));
+    e.add_match_sysname("loop*");
+    e.add_match_sysattr("loop/backing_file", None, true);
+    for dev in e.devices() {
+        match dev.sysattr_safe_string("loop/backing_file") {
+            Ok(s) if inode_same(&s, backing_file, 0) == Ok(true) => return Ok(dev),
+            Ok(_) => {}
+            Err(e) => {
+                log_device_debug_errno!(
+                    &dev,
+                    e,
+                    "Failed to read \"loop/backing_file\" sysattr, ignoring"
+                );
+            }
+        }
+    }
+    Err(Errno::ENXIO)
+}
+
+fn stop_mount(args: &Args, bus: &Bus, path: &str, suffix: &str) -> Result {
+    let w = watch_jobs(args, bus)?;
+    let kind = &suffix[1..];
+    let unit = unit_name_from_path(path, suffix)
+        .map_err(|e| log_error_errno!(e, "Failed to make {kind} unit name from path '{path}'"))?;
+
+    let mut m = bus_message_new_method_call(bus, &BUS_SYSTEMD_MGR, "StopUnit")
+        .map_err(bus_log_create_error)?;
+    m.append(unit.as_str())
+        .and_then(|()| m.append("fail"))
+        .map_err(bus_log_create_error)?;
+
+    open_agent(args);
+    let reply: BusResult<Message> = bus.call(m, 0);
+    let reply = match reply {
+        Ok(reply) => reply,
+        // Not every mount point has one.
+        Err(e) if kind == "automount" && e.has_name("org.freedesktop.systemd1.NoSuchUnit") => {
+            return Ok(());
+        }
+        Err(e) => {
+            return Err(log_error_synthetic!(
+                e.errno(),
+                "Failed to stop {kind} unit: {}",
+                e.bus_error_message()
+            ));
+        }
+    };
+    wait_for_job(args, w, &reply)?;
+    log_unit(args, "Stopped", &unit, path);
+    Ok(())
+}
+
+fn stop_mounts(args: &Args, bus: &Bus, path: &str) -> Result {
+    if path_equal(path, "/") {
+        invalid!("Refusing to unmount root directory.");
+    }
+    if !path_is_normalized(path) {
+        invalid!("Path contains non-normalized components: {path}");
+    }
+    stop_mount(args, bus, path, ".mount")?;
+    stop_mount(args, bus, path, ".automount")
+}
+
+fn umount_by_device(args: &Args, bus: &Bus, dev: &Device) -> Result {
+    let mut ret = Ok(());
+    if let Ok(path) = dev.property_value("SYSTEMD_MOUNT_WHERE") {
+        ret = stop_mounts(args, bus, &path);
+    }
+    for path in find_mount_points_by_source(&dev.devname()?)? {
+        ret = ret.and(stop_mounts(args, bus, &path));
+    }
+    ret
+}
+
+fn umount_by_device_node(args: &Args, bus: &Bus, node: &str) -> Result {
+    let dev = Device::new_from_devname(node)
+        .map_err(|e| log_error_errno!(e, "Failed to get device from {node}"))?;
+    let usage = dev.property_value("ID_FS_USAGE").map_err(|e| {
+        log_device_error_errno!(&dev, e, "Failed to get \"ID_FS_USAGE\" device property")
+    })?;
+    if usage != "filesystem" {
+        log_device_error!(&dev, "{node} does not contain a known file system.");
+        return Err(Errno::EINVAL);
+    }
+    umount_by_device(args, bus, &dev)
+}
+
+fn umount_loop(args: &Args, bus: &Bus, backing_file: &str) -> Result {
+    let dev = find_loop_device(backing_file).map_err(|e| {
+        if e == Errno::ENXIO {
+            log_error_synthetic!(e, "File {backing_file} is not mounted.")
+        } else {
+            log_error_errno!(e, "Can't get loop device for {backing_file}")
+        }
+    })?;
+    umount_by_device(args, bus, &dev)
+}
+
+fn action_umount(args: &Args, bus: &Bus) -> Result {
+    if !args.resolve_paths() {
+        let mut r = Ok(());
+        for arg in &args.args {
+            r = r.and(stop_mounts(args, bus, &path_simplify(arg)));
+        }
+        return r;
+    }
+
+    let mut ret = Ok(());
+    for arg in &args.args {
+        let u = fstab_node_to_udev_node(arg);
+        let (p, fd) = match chase(&u, None, ChaseFlags::TRIGGER_AUTOFS) {
+            Ok(c) => (c.path, c.fd.ok_or(Errno::ENOENT)?),
+            Err(e) => {
+                ret = ret.and(Err(log_error_errno!(e, "Failed to chase path '{u}'")));
+                continue;
+            }
+        };
+        let st = fstat(&fd).map_err(|e| log_error_errno!(e, "Can't stat '{p}' (from {arg})"))?;
+        let is_mount_point = is_mount_point_at(fd.as_fd(), "", 0);
+        // It would keep the file system busy.
+        drop(fd);
+
+        let r = if is_mount_point == Ok(true) {
+            stop_mounts(args, bus, &p)
+        } else {
+            if let Err(e) = is_mount_point {
+                log_warning_errno!(e, "Failed to determine if '{u}' is a mount point, ignoring");
+            }
+            match st.st_mode & libc::S_IFMT {
+                libc::S_IFDIR => stop_mounts(args, bus, &p),
+                libc::S_IFBLK => umount_by_device_node(args, bus, &p),
+                libc::S_IFREG => umount_loop(args, bus, &p),
+                _ => Err(log_error_synthetic!(
+                    Errno::EINVAL,
+                    "Unknown file type for unmounting: {p} (from {arg})"
+                )),
+            }
+        };
+        ret = ret.and(r);
+    }
+    ret
+}
+
+fn get_label(d: &Device) -> Option<String> {
+    d.property_value("ID_FS_LABEL")
+        .or_else(|_| d.property_value("ID_PART_ENTRY_NAME"))
+        .ok()
+}
+
+/// What the properties of the device say about anything that was not specified.
+fn acquire_from_properties(args: &mut Args, d: &Device) {
+    if args.mount_type.is_none()
+        && let Ok(v) = d.property_value("ID_FS_TYPE")
+    {
+        log_debug!("Discovered type={v}");
+        args.mount_type = Some(v);
+    }
+    if args.mount_options.is_none()
+        && let Ok(v) = d.property_value("SYSTEMD_MOUNT_OPTIONS")
+    {
+        log_debug!("Discovered options={v}");
+        args.mount_options = Some(v);
+    }
+}
+
+fn acquire_mount_where(args: &mut Args, d: &Device) -> Result {
+    if args.mount_where.is_some() {
+        return Ok(());
+    }
+    let path = match d.property_value("SYSTEMD_MOUNT_WHERE") {
+        Ok(v) => v,
+        Err(_) => {
+            let name = match get_label(d).or_else(|| d.model_string().ok()) {
+                Some(name) => name,
+                None => {
+                    let Ok(dn) = d.devname() else { return Ok(()) };
+                    path_extract_filename(&dn).map_err(|e| {
+                        log_error_errno!(e, "Failed to extract file name from '{dn}'")
+                    })?
+                }
+            };
+            let escaped = xescape(name, "\\");
+            if !filename_is_valid(&escaped) {
+                return Ok(());
+            }
+            path_join(&["/run/media/system", &escaped])
+        }
+    };
+    log_debug!("Discovered where={path}");
+    args.mount_where = Some(path);
+    Ok(())
+}
+
+fn acquire_mount_where_for_loop_dev(args: &mut Args, dev: &Device) -> Result {
+    if args.mount_where.is_some() {
+        return Ok(());
+    }
+    let node = dev.devname()?;
+    let list = find_mount_points_by_source(&node)?;
+    let [path] = list.as_slice() else {
+        if list.is_empty() {
+            log_device_error!(
+                dev,
+                "Can't find mount point of {node}. It is expected that {node} is already mounted on a place."
+            );
+        } else {
+            log_device_error!(
+                dev,
+                "{node} is mounted on {} places. It is expected that {node} is mounted on a place.",
+                list.len()
+            );
+        }
+        return Err(Errno::EINVAL);
+    };
+    log_debug!("Discovered where={path}");
+    args.mount_where = Some(path.clone());
+    Ok(())
+}
+
+fn acquire_description(args: &mut Args, d: &Device) {
+    if args.description.is_some() {
         return;
     }
-
-    if is_umount {
-        // Unmount mode
-        if cli.args.is_empty() {
-            eprintln!("Usage: systemd-umount MOUNTPOINT...");
-            process::exit(1);
-        }
-
-        let mut any_failed = false;
-        for mount_point in &cli.args {
-            eprintln!("Unmounting {}...", mount_point);
-            if let Err(e) = do_umount(mount_point, cli.force, cli.lazy) {
-                eprintln!("Failed to unmount {}: {}", mount_point, e);
-                any_failed = true;
-            }
-        }
-
-        if any_failed {
-            process::exit(1);
-        }
-    } else {
-        // Mount mode
-        if cli.args.is_empty() {
-            eprintln!("Usage: systemd-mount WHAT [WHERE]");
-            eprintln!("       systemd-mount --list");
-            process::exit(1);
-        }
-
-        let canonicalize = cli
-            .canonicalize
-            .as_deref()
-            .map(|v| v != "no")
-            .unwrap_or(true);
-
-        // With --tmpfs the single positional is WHERE and the source is a
-        // synthetic "tmpfs"; otherwise the first positional is WHAT and the
-        // optional second is WHERE.
-        let (what_string, where_raw) = if cli.tmpfs {
-            ("tmpfs".to_string(), cli.args[0].clone())
-        } else if cli.args.len() >= 2 {
-            (cli.args[0].clone(), cli.args[1].clone())
-        } else {
-            let what = cli.args[0].clone();
-            // No WHERE given: name the mount directory after the filesystem
-            // label (as upstream systemd-mount does), falling back to the
-            // device basename when there is no label.
-            let base = probe_ext_label(&what).unwrap_or_else(|| {
-                Path::new(&what)
-                    .file_name()
-                    .map(|f| f.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "unknown".to_string())
-            });
-            (what, format!("/run/media/system/{}", base))
-        };
-        let what = what_string.as_str();
-
-        // `--discover` (no explicit --description) sets the unit Description to
-        // the discovered filesystem label, matching upstream systemd-mount.
-        let discovered_label = if cli.discover && cli.description.is_none() {
-            probe_ext_label(what)
-        } else {
-            None
-        };
-        // A Description can also arrive via `--property=Description=...`.
-        let property_description = cli
-            .property
-            .iter()
-            .find_map(|p| p.strip_prefix("Description=").map(str::to_owned));
-        let effective_description = cli
-            .description
-            .as_deref()
-            .or(property_description.as_deref())
-            .or(discovered_label.as_deref());
-
-        // Resolve/validate WHERE according to --canonicalize.
-        let where_ = match resolve_mount_point(&where_raw, canonicalize) {
-            Ok(w) => w,
-            Err(e) => {
-                eprintln!("{}", e);
-                process::exit(1);
-            }
-        };
-
-        let effective_fstype = if cli.tmpfs {
-            Some("tmpfs")
-        } else {
-            cli.fstype.as_deref()
-        };
-
-        // Generate unit name for informational purposes
-        let unit_name = path_to_unit_name(&where_, "mount");
-        eprintln!("Mounting {} on {} (unit: {})...", what, where_, unit_name);
-
-        if cli.automount {
-            let automount_name = path_to_unit_name(&where_, "automount");
-            let mount_content = generate_mount_unit(
-                what,
-                &where_,
-                effective_fstype,
-                cli.options.as_deref(),
-                effective_description,
-                cli.read_only,
-                &cli.property,
-            );
-            let automount_content = generate_automount_unit(
-                &where_,
-                effective_description,
-                cli.timeout_idle_sec.as_deref(),
-            );
-
-            eprintln!("Generated mount unit ({}):", unit_name);
-            eprintln!("{}", mount_content);
-            eprintln!("Generated automount unit ({}):", automount_name);
-            eprintln!("{}", automount_content);
-
-            // Write transient units
-            let transient_dir = PathBuf::from("/run/systemd/transient");
-            if let Err(e) = fs::create_dir_all(&transient_dir) {
-                eprintln!("Warning: Failed to create transient dir: {}", e);
-            }
-
-            let mount_path = transient_dir.join(&unit_name);
-            if let Err(e) = fs::write(&mount_path, &mount_content) {
-                eprintln!("Warning: Failed to write {}: {}", mount_path.display(), e);
-            }
-
-            let automount_path = transient_dir.join(&automount_name);
-            if let Err(e) = fs::write(&automount_path, &automount_content) {
-                eprintln!(
-                    "Warning: Failed to write {}: {}",
-                    automount_path.display(),
-                    e
-                );
-            }
-
-            // Fall back to direct mount since we can't reliably start transient units
-            if let Err(e) = do_mount(
-                what,
-                &where_,
-                effective_fstype,
-                cli.options.as_deref(),
-                cli.read_only,
-                cli.mkdir,
-            ) {
-                eprintln!("Failed to mount: {}", e);
-                process::exit(1);
-            }
-        } else {
-            // Register a .mount fragment in /run/systemd/system BEFORE mounting,
-            // so PID 1 knows the unit (with its Description — e.g. the
-            // `--discover` filesystem label, or an explicit --description) before
-            // the mount appears in /proc/self/mountinfo, and reflects it via
-            // `systemctl show`. Additive: the direct mount below still
-            // establishes the mount, so plain-mount behavior is unchanged.
-            if effective_description.is_some() || cli.options.is_some() || !cli.property.is_empty()
-            {
-                let content = generate_mount_unit(
-                    what,
-                    &where_,
-                    effective_fstype,
-                    cli.options.as_deref(),
-                    effective_description,
-                    cli.read_only,
-                    &cli.property,
-                );
-                let sysdir = PathBuf::from("/run/systemd/system");
-                let _ = fs::create_dir_all(&sysdir);
-                if fs::write(sysdir.join(&unit_name), &content).is_ok() {
-                    let _ = Command::new("systemctl").arg("daemon-reload").status();
-                }
-            }
-
-            // Direct mount
-            if let Err(e) = do_mount(
-                what,
-                &where_,
-                effective_fstype,
-                cli.options.as_deref(),
-                cli.read_only,
-                cli.mkdir,
-            ) {
-                eprintln!("Failed to mount: {}", e);
-                process::exit(1);
-            }
-            // Direct mount bypasses PID 1's activate_mount, so create the
-            // ExecDirectory= dirs (ConfigurationDirectory=/RuntimeDirectory=/…)
-            // requested via -p here. PID 1 handles RuntimeDirectoryPreserve= on
-            // subsequent stop/restart of the fragment.
-            create_exec_dirs_from_properties(&cli.property);
-        }
-
-        println!("Mounted {} on {}.", what, where_);
+    let model = d.model_string().ok();
+    let label = get_label(d).or_else(|| d.property_value("ID_PART_ENTRY_NUMBER").ok());
+    let description = [model, label]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !description.is_empty() {
+        log_debug!("Discovered description={description}");
+        args.description = Some(description);
     }
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Unit name escaping tests
-
-    #[test]
-    fn test_path_to_unit_name_root() {
-        assert_eq!(path_to_unit_name("/", "mount"), "-.mount");
+/// Something that can be unplugged gets an automount point, so that it is rarely mounted.
+fn acquire_removable(args: &mut Args, d: &Device) -> Result {
+    if args.action != Action::Default && args.timeout_idle.is_some() && args.bind_device.is_some() {
+        return Ok(());
     }
-
-    #[test]
-    fn test_path_to_unit_name_simple() {
-        assert_eq!(path_to_unit_name("/home", "mount"), "home.mount");
-    }
-
-    #[test]
-    fn test_path_to_unit_name_nested() {
-        assert_eq!(
-            path_to_unit_name("/home/user/data", "mount"),
-            "home-user-data.mount"
-        );
-    }
-
-    #[test]
-    fn test_path_to_unit_name_with_dash() {
-        let name = path_to_unit_name("/my-path", "mount");
-        assert!(name.contains("\\x2d"));
-        assert!(name.ends_with(".mount"));
-    }
-
-    #[test]
-    fn test_path_to_unit_name_trailing_slash() {
-        assert_eq!(path_to_unit_name("/home/", "mount"), "home.mount");
-    }
-
-    #[test]
-    fn test_path_to_unit_name_automount() {
-        assert_eq!(
-            path_to_unit_name("/mnt/usb", "automount"),
-            "mnt-usb.automount"
-        );
-    }
-
-    // Mount unit generation tests
-
-    #[test]
-    fn test_generate_mount_unit_basic() {
-        let unit = generate_mount_unit("/dev/sdb1", "/mnt/data", None, None, None, false, &[]);
-        assert!(unit.contains("[Unit]"));
-        assert!(unit.contains("[Mount]"));
-        assert!(unit.contains("What=/dev/sdb1"));
-        assert!(unit.contains("Where=/mnt/data"));
-    }
-
-    #[test]
-    fn test_generate_mount_unit_with_type() {
-        let unit = generate_mount_unit(
-            "/dev/sdb1",
-            "/mnt/data",
-            Some("ext4"),
-            None,
-            None,
-            false,
-            &[],
-        );
-        assert!(unit.contains("Type=ext4"));
-    }
-
-    #[test]
-    fn test_generate_mount_unit_with_options() {
-        let unit = generate_mount_unit(
-            "/dev/sdb1",
-            "/mnt/data",
-            None,
-            Some("noatime,nodiratime"),
-            None,
-            false,
-            &[],
-        );
-        assert!(unit.contains("Options=noatime,nodiratime"));
-    }
-
-    #[test]
-    fn test_generate_mount_unit_read_only() {
-        let unit = generate_mount_unit("/dev/sdb1", "/mnt/data", None, None, None, true, &[]);
-        assert!(unit.contains("Options=ro"));
-    }
-
-    #[test]
-    fn test_generate_mount_unit_read_only_with_options() {
-        let unit = generate_mount_unit(
-            "/dev/sdb1",
-            "/mnt/data",
-            None,
-            Some("noatime"),
-            None,
-            true,
-            &[],
-        );
-        assert!(unit.contains("Options=noatime,ro"));
-    }
-
-    #[test]
-    fn test_generate_mount_unit_with_description() {
-        let unit = generate_mount_unit(
-            "/dev/sdb1",
-            "/mnt/data",
-            None,
-            None,
-            Some("My custom mount"),
-            false,
-            &[],
-        );
-        assert!(unit.contains("Description=My custom mount"));
-    }
-
-    #[test]
-    fn test_generate_mount_unit_with_properties() {
-        let props = vec![
-            "DirectoryMode=0755".to_string(),
-            "SloppyOptions=yes".to_string(),
-        ];
-        let unit = generate_mount_unit("/dev/sdb1", "/mnt/data", None, None, None, false, &props);
-        assert!(unit.contains("DirectoryMode=0755"));
-        assert!(unit.contains("SloppyOptions=yes"));
-    }
-
-    // Automount unit generation tests
-
-    #[test]
-    fn test_generate_automount_unit_basic() {
-        let unit = generate_automount_unit("/mnt/data", None, None);
-        assert!(unit.contains("[Unit]"));
-        assert!(unit.contains("[Automount]"));
-        assert!(unit.contains("Where=/mnt/data"));
-    }
-
-    #[test]
-    fn test_generate_automount_unit_with_timeout() {
-        let unit = generate_automount_unit("/mnt/data", None, Some("300"));
-        assert!(unit.contains("TimeoutIdleSec=300"));
-    }
-
-    #[test]
-    fn test_generate_automount_unit_with_description() {
-        let unit = generate_automount_unit("/mnt/data", Some("Auto mount data"), None);
-        assert!(unit.contains("Description=Auto mount data"));
-    }
-
-    // Unescape mountinfo tests
-
-    #[test]
-    fn test_unescape_mountinfo_plain() {
-        assert_eq!(unescape_mountinfo("/home/user"), "/home/user");
-    }
-
-    #[test]
-    fn test_unescape_mountinfo_space() {
-        assert_eq!(unescape_mountinfo("/home/my\\040folder"), "/home/my folder");
-    }
-
-    #[test]
-    fn test_unescape_mountinfo_tab() {
-        assert_eq!(
-            unescape_mountinfo("/home/my\\011folder"),
-            "/home/my\tfolder"
-        );
-    }
-
-    #[test]
-    fn test_unescape_mountinfo_backslash() {
-        assert_eq!(
-            unescape_mountinfo("/home/my\\134folder"),
-            "/home/my\\folder"
-        );
-    }
-
-    #[test]
-    fn test_unescape_mountinfo_no_escape() {
-        assert_eq!(unescape_mountinfo("/"), "/");
-    }
-
-    #[test]
-    fn test_unescape_mountinfo_empty() {
-        assert_eq!(unescape_mountinfo(""), "");
-    }
-
-    // Parse mounts tests
-
-    #[test]
-    fn test_parse_mountinfo_no_panic() {
-        let entries = parse_mountinfo();
-        // Should parse without panicking; may be empty in some test envs
-        let _ = entries;
-    }
-
-    #[test]
-    fn test_parse_mounts_no_panic() {
-        let entries = parse_mounts();
-        let _ = entries;
-    }
-
-    #[test]
-    fn test_parse_mountinfo_has_entries() {
-        let entries = parse_mountinfo();
-        // On a real Linux system, there should be at least a few mounts
-        if Path::new("/proc/self/mountinfo").exists() {
-            assert!(!entries.is_empty(), "Expected at least one mount entry");
+    let mut d = d.clone();
+    loop {
+        match d.sysattr_bool("removable") {
+            Ok(false) => return Ok(()),
+            Ok(true) => break,
+            Err(Errno::ENOENT) => {}
+            Err(e) => {
+                return Err(log_device_debug_errno!(
+                    &d,
+                    e,
+                    "Failed to read 'removable' sysattr"
+                ));
+            }
         }
-    }
-
-    #[test]
-    fn test_parse_mountinfo_has_root() {
-        let entries = parse_mountinfo();
-        if !entries.is_empty() {
-            assert!(
-                entries.iter().any(|e| e.mount_point == "/"),
-                "Expected root mount point"
-            );
-        }
-    }
-
-    // MountEntry tests
-
-    #[test]
-    fn test_mount_entry_fields() {
-        let entry = MountEntry {
-            mount_id: 1,
-            parent_id: 0,
-            source: "/dev/sda1".to_string(),
-            mount_point: "/".to_string(),
-            fstype: "ext4".to_string(),
-            options: "rw,relatime".to_string(),
+        d = match d.parent() {
+            Ok(parent) => parent,
+            Err(Errno::ENODEV) => return Ok(()),
+            Err(e) => return Err(e),
         };
-        assert_eq!(entry.mount_id, 1);
-        assert_eq!(entry.parent_id, 0);
-        assert_eq!(entry.source, "/dev/sda1");
-        assert_eq!(entry.mount_point, "/");
-        assert_eq!(entry.fstype, "ext4");
-        assert_eq!(entry.options, "rw,relatime");
+        if !d.in_subsystem(&["block"])? {
+            return Ok(());
+        }
     }
 
-    // Display test
-
-    #[test]
-    fn test_display_mounts_no_panic() {
-        display_mounts();
+    log_debug!("Discovered removable device.");
+    if args.action == Action::Default {
+        log_debug!("Automatically turning on automount.");
+        args.action = Action::Automount;
     }
+    if args.timeout_idle.is_none() {
+        log_debug!("Setting idle timeout to 1s.");
+        args.timeout_idle = Some(USEC_PER_SEC);
+    }
+    if args.bind_device.is_none() {
+        log_debug!("Binding automount unit to device.");
+        args.bind_device = Some(true);
+    }
+    Ok(())
+}
 
-    // Do mount/umount with nonexistent paths (should fail gracefully)
+fn discover_loop_backing_file(args: &mut Args) -> Result {
+    let what = args.mount_what.clone();
+    match find_loop_device(&what) {
+        Ok(d) => {
+            acquire_from_properties(args, &d);
+            acquire_mount_where_for_loop_dev(args, &d)?;
+            acquire_description(args, &d);
+        }
+        Err(Errno::ENXIO) => {
+            if args.mount_where.is_some() {
+                return Ok(());
+            }
+            let bn = path_extract_filename(&what).map_err(|e| {
+                log_error_errno!(
+                    e,
+                    "Failed to extract file name from backing file path '{what}'"
+                )
+            })?;
+            let escaped = xescape(bn, "\\");
+            if !filename_is_valid(&escaped) {
+                invalid!("Escaped name {escaped} is not a valid filename.");
+            }
+            let path = path_join(&["/run/media/system", &escaped]);
+            log_debug!("Discovered where={path}");
+            args.mount_where = Some(path);
+        }
+        Err(e) => return Err(log_error_errno!(e, "Can't get loop device for {what}")),
+    }
+    Ok(())
+}
 
-    #[test]
-    fn test_do_mount_no_mount_point() {
-        let result = do_mount(
-            "/dev/null",
-            "/nonexistent/mount/point/xyz",
-            None,
-            None,
-            false,
-            false,
+fn discover_device(args: &mut Args) -> Result {
+    let what = args.mount_what.clone();
+    let st = stat(what.as_str()).map_err(|e| log_error_errno!(e, "Can't stat {what}"))?;
+    if st.st_mode & libc::S_IFMT == libc::S_IFREG {
+        return discover_loop_backing_file(args);
+    }
+    stat_verify_block(&st).map_err(|e| {
+        log_error_synthetic!(e, "Unsupported mount source type for --discover: {what}")
+    })?;
+    let d = Device::new_from_stat_rdev(&st)
+        .map_err(|e| log_error_errno!(e, "Failed to get device from device number"))?;
+    if d.property_value("ID_FS_USAGE").as_deref() != Ok("filesystem") {
+        invalid!("{what} does not contain a known file system.");
+    }
+    acquire_from_properties(args, &d);
+    acquire_mount_where(args, &d)?;
+    acquire_description(args, &d);
+    acquire_removable(args, &d)
+}
+
+fn list_devices(args: &Args) -> Result {
+    let mut e = DeviceEnumerator::new();
+    e.add_match_subsystem("block", true);
+    e.add_match_property("ID_FS_USAGE", Some("filesystem"));
+
+    let mut table = Table::new(&[
+        "node", "diskseq", "path", "model", "wwn", "fstype", "label", "uuid",
+    ]);
+    if args.full {
+        table.set_width(0);
+    }
+    table.set_sort(&[0]);
+    table.set_ersatz_string(TableErsatz::Dash);
+
+    for d in e.devices() {
+        let property = |name: &str| Cell::opt_string(d.property_value(name).ok());
+        table.add_many([
+            d.devname().map_or_else(|_| Cell::empty(), Cell::path),
+            d.diskseq().map_or_else(
+                |e| {
+                    log_debug_errno!(e, "Failed to get diskseq of block device, ignoring");
+                    Cell::empty()
+                },
+                Cell::uint,
+            ),
+            property("ID_PATH"),
+            Cell::opt_string(d.model_string().ok()),
+            property("ID_WWN"),
+            property("ID_FS_TYPE"),
+            Cell::opt_string(get_label(&d)),
+            property("ID_FS_UUID"),
+        ]);
+    }
+    table.print_with_pager(args.json_format_flags, args.pager_flags, args.legend)
+}
+
+fn action_mount(args: &mut Args, bus: &Bus) -> Result {
+    let is_path = args
+        .mount_type
+        .as_deref()
+        .is_none_or(fstype_is_blockdev_backed);
+    if is_path && !path_is_normalized(&args.mount_what) {
+        invalid!(
+            "Path contains non-normalized components: {}",
+            args.mount_what
         );
-        assert!(result.is_err());
+    }
+    if args.discover {
+        discover_device(args)?;
     }
 
-    #[test]
-    fn test_do_umount_not_mounted() {
-        let result = do_umount("/tmp", false, false);
-        // This will likely fail since /tmp is usually not a separate mount
-        // or will succeed if it is — either way it should not panic
-        let _ = result;
+    let Some(path) = args.mount_where.clone() else {
+        invalid!("Can't figure out where to mount {}.", args.mount_what);
+    };
+    if path_equal(&path, "/") {
+        invalid!("Refusing to operate on root directory.");
     }
+    if !path_is_normalized(&path) {
+        invalid!("Path contains non-normalized components: {path}");
+    }
+
+    args.mount_type.take_if(|t| t == "auto");
+    args.mount_options.take_if(|o| o == "defaults");
+    if !is_device_path(&args.mount_what) {
+        args.fsck = false;
+    }
+    if let Some(t) = &args.mount_type {
+        if args.fsck && args.transport == BusTransport::Local {
+            match fsck_exists_for_fstype(t) {
+                Ok(true) => {}
+                Ok(false) => {
+                    log_debug!("Disabling file system check as fsck for {t} doesn't exist.");
+                    args.fsck = false;
+                }
+                Err(_) => log_warning!(
+                    "Couldn't determine whether fsck for {t} exists, proceeding anyway."
+                ),
+            }
+        }
+        // Not every file system refuses options it does not know.
+        if args.owner.is_some() && !fstype_can_uid_gid(t) {
+            return Err(log_error_synthetic!(
+                Errno::EOPNOTSUPP,
+                "File system type {t} is not known to support uid=/gid=, refusing."
+            ));
+        }
+    }
+    start_transient(args, bus, &path, args.action == Action::Automount)
+}
+
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    let Some(mut args) = parse_argv(argv)? else {
+        return Ok(0);
+    };
+    if args.action == Action::List {
+        return list_devices(&args).map(|()| 0);
+    }
+
+    let bus =
+        bus_connect_transport_systemd(args.transport, args.host.as_deref(), args.runtime_scope)
+            .map_err(|e| bus_log_connect_error(e, args.transport, args.runtime_scope))?;
+    bus.set_allow_interactive_authorization(args.ask_password);
+
+    let r = if args.action == Action::Umount {
+        action_umount(&args, &bus)
+    } else {
+        action_mount(&mut args, &bus)
+    };
+    bus.flush_close();
+    r.map(|()| 0)
+}
+
+fn main() -> ExitCode {
+    main_function(run)
 }

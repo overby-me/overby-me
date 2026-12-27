@@ -1,358 +1,347 @@
-//! systemd-rfkill — Save and restore RF kill switch state across reboots
-//!
-//! This is a drop-in replacement for systemd-rfkill.service.
-//!
-//! Usage:
-//!   systemd-rfkill save
-//!   systemd-rfkill load
-//!
-//! On `save`, the current soft-block state of all RF kill switches is read from
-//! /sys/class/rfkill/rfkillN/soft and saved to /var/lib/systemd/rfkill/.
-//!
-//! On `load`, the saved soft-block state is read from the state files and written
-//! back to the corresponding sysfs entries, restoring the RF state from before reboot.
-//!
-//! Each rfkill device is identified by its type (e.g. "wlan", "bluetooth") and
-//! its persistent device path when available. The state file name encodes both
-//! the type and hardware identity so that state is correctly restored even if
-//! rfkill indices change across reboots.
+//! systemd-rfkill: `src/rfkill/rfkill.c`
 
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::process::ExitCode;
 
-use clap::Parser;
+use nix::fcntl::{OFlag, open};
+use nix::sys::stat::{Mode, umask};
+use sd_basic::errno::errno_is_device_absent;
+use sd_basic::escape::cescape;
+use sd_basic::fd_util::fd_nonblock;
+use sd_basic::fileio::{WriteStringFileFlags, read_one_line_file, write_string_file};
+use sd_basic::io_util::fd_wait_for_event;
+use sd_basic::log::{LOG_DEBUG, LOG_ERR};
+use sd_basic::parse_util::parse_boolean;
+use sd_basic::reboot_util::shall_restore_state;
+use sd_basic::sd_daemon::{SD_LISTEN_FDS_START, sd_listen_fds};
+use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, Usec};
+use sd_basic::{
+    Errno, Result, log_debug, log_error_errno, log_full_errno, log_full_errno_field,
+    log_warning_errno,
+};
+use sd_device::{Device, log_device_debug, log_device_debug_errno};
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use systemd_udev::udev_util::device_wait_for_initialization;
 
-const EXIT_SUCCESS: u8 = 0;
-const EXIT_FAILURE: u8 = 1;
+/// Changes are only written when we exit, and not at all for devices that are gone by then.
+const EXIT_USEC: Usec = 5 * USEC_PER_SEC;
 
-/// Base directory for saving rfkill state.
-const STATE_DIR: &str = "/var/lib/systemd/rfkill";
+/// `struct rfkill_event`. The kernel leaves out what it added later if there is no room for it.
+const RFKILL_EVENT_SIZE: usize = 8;
 
-/// sysfs base path for rfkill devices.
-const SYSFS_RFKILL: &str = "/sys/class/rfkill";
+const RFKILL_OP_ADD: u8 = 0;
+const RFKILL_OP_DEL: u8 = 1;
+const RFKILL_OP_CHANGE: u8 = 2;
 
-/// systemd-rfkill — Save and restore RF kill switch state across reboots
-#[derive(Parser, Debug)]
-#[command(name = "systemd-rfkill", version, about)]
-struct Cli {
-    /// Action to perform: "save" or "load"
-    action: String,
+/// `enum rfkill_type`
+const RFKILL_TYPES: &[&str] = &[
+    "all",
+    "wlan",
+    "bluetooth",
+    "uwb",
+    "wimax",
+    "wwan",
+    "gps",
+    "fm",
+    "nfc",
+];
+
+#[derive(Clone, Copy)]
+struct RfkillEvent {
+    idx: u32,
+    type_: u8,
+    op: u8,
+    soft: bool,
 }
 
-/// Information about a single rfkill device.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RfkillDevice {
-    /// The rfkill index name (e.g. "rfkill0")
-    index_name: String,
-    /// The sysfs path (e.g. /sys/class/rfkill/rfkill0)
-    sysfs_path: PathBuf,
-    /// The rfkill type (e.g. "wlan", "bluetooth", "wwan", "gps", "fm", "nfc")
-    device_type: String,
-    /// The device name (e.g. "phy0", "hci0")
-    name: String,
-    /// Current soft-block state: true = blocked, false = unblocked
-    soft_blocked: bool,
-    /// Current hard-block state (informational, we can't change this)
-    hard_blocked: bool,
-}
-
-impl RfkillDevice {
-    /// Read an rfkill device's information from sysfs.
-    fn from_sysfs(index_name: &str) -> io::Result<Self> {
-        let sysfs_path = PathBuf::from(SYSFS_RFKILL).join(index_name);
-
-        let device_type = read_sysfs_attr(&sysfs_path, "type")?;
-        let name = read_sysfs_attr(&sysfs_path, "name").unwrap_or_default();
-        let soft = read_sysfs_attr(&sysfs_path, "soft")?;
-        let hard = read_sysfs_attr(&sysfs_path, "hard").unwrap_or_else(|_| "0".to_string());
-
-        let soft_blocked = soft.trim() == "1";
-        let hard_blocked = hard.trim() == "1";
-
-        Ok(RfkillDevice {
-            index_name: index_name.to_string(),
-            sysfs_path,
-            device_type,
-            name,
-            soft_blocked,
-            hard_blocked,
+impl RfkillEvent {
+    fn from_bytes(b: &[u8]) -> Option<Self> {
+        let (idx, rest) = b.split_first_chunk()?;
+        let [type_, op, soft, _hard] = *rest.first_chunk()?;
+        Some(Self {
+            idx: u32::from_ne_bytes(*idx),
+            type_,
+            op,
+            soft: soft != 0,
         })
     }
 
-    /// Compute a stable identifier for this device, used as the state file name.
-    /// We use the device type + name to create a persistent identifier that
-    /// survives rfkill index renumbering across reboots.
-    fn state_id(&self) -> String {
-        if self.name.is_empty() {
-            // Fall back to type + index if name is not available
-            format!("{}:{}", self.device_type, self.index_name)
+    fn to_bytes(self) -> [u8; RFKILL_EVENT_SIZE] {
+        let mut b = [0; RFKILL_EVENT_SIZE];
+        b[..4].copy_from_slice(&self.idx.to_ne_bytes());
+        b[4] = self.type_;
+        b[5] = self.op;
+        b[6] = self.soft.into();
+        b
+    }
+
+    fn type_name(self) -> Option<&'static str> {
+        RFKILL_TYPES.get(usize::from(self.type_)).copied()
+    }
+}
+
+struct WriteQueueItem {
+    rfkill_idx: u32,
+    file: String,
+    state: bool,
+}
+
+/// Saves what is left in the queue in the end, whatever the reason for that is.
+struct Context {
+    write_queue: Vec<WriteQueueItem>,
+    rfkill_fd: OwnedFd,
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        for item in &self.write_queue {
+            let _ = save_state_write(&item.file, item.state);
+        }
+    }
+}
+
+fn one_zero(b: bool) -> &'static str {
+    if b { "1" } else { "0" }
+}
+
+fn save_state_write(file: &str, state: bool) -> Result {
+    let flags = WriteStringFileFlags::CREATE
+        | WriteStringFileFlags::ATOMIC
+        | WriteStringFileFlags::MKDIR_0755;
+    write_string_file(file, one_zero(state), flags)
+        .map_err(|e| log_error_errno!(e, "Failed to write state file {file}"))?;
+    log_debug!("Saved state '{}' to {file}.", one_zero(state));
+    Ok(())
+}
+
+fn find_device(event: RfkillEvent) -> Result<Device> {
+    let sysname = format!("rfkill{}", event.idx);
+    let device = Device::new_from_subsystem_sysname("rfkill", &sysname).map_err(|e| {
+        let level = if errno_is_device_absent(e) {
+            LOG_DEBUG
         } else {
-            format!("{}:{}", self.device_type, self.name)
+            LOG_ERR
+        };
+        log_full_errno!(level, e, "Failed to open device '{sysname}'")
+    })?;
+    let name = device
+        .sysattr_safe_string("name")
+        .map_err(|e| log_device_debug_errno!(&device, e, "Device has no name, ignoring"))?;
+    log_device_debug!(&device, "Operating on rfkill device '{name}'.");
+    Ok(device)
+}
+
+fn determine_state_file(event: RfkillEvent) -> Result<String> {
+    const DIRECTORY: &str = "/var/lib/systemd/rfkill";
+
+    let d = find_device(event)?;
+    let device = device_wait_for_initialization(&d, Some("rfkill"), USEC_INFINITY)?;
+    let type_ = event.type_name().ok_or(Errno::EINVAL)?;
+    Ok(match device.property_value("ID_PATH") {
+        Ok(path_id) => format!("{DIRECTORY}/{}:{type_}", cescape(path_id)),
+        Err(_) => format!("{DIRECTORY}/{type_}"),
+    })
+}
+
+impl Context {
+    fn load_state(&self, event: RfkillEvent) -> Result {
+        if !shall_restore_state() {
+            return Ok(());
         }
+        let state_file = determine_state_file(event)?;
+        let value = match read_one_line_file(&state_file) {
+            Ok(value) if !value.is_empty() => value,
+            // There is nothing to restore yet, or the file was cut off.
+            Ok(_) | Err(Errno::ENOENT) => return save_state_write(&state_file, event.soft),
+            Err(e) => {
+                return Err(log_error_errno!(
+                    e,
+                    "Failed to read state file {state_file}"
+                ));
+            }
+        };
+        let b = parse_boolean(&value)
+            .map_err(|e| log_error_errno!(e, "Failed to parse state file {state_file}"))?;
+
+        let we = RfkillEvent {
+            idx: event.idx,
+            type_: 0,
+            op: RFKILL_OP_CHANGE,
+            soft: b,
+        };
+        let l = nix::unistd::write(&self.rfkill_fd, &we.to_bytes())
+            .map_err(|e| log_error_errno!(e, "Failed to restore rfkill state for {}", event.idx))?;
+        if l < RFKILL_EVENT_SIZE {
+            return Err(log_error_synthetic!(
+                Errno::EIO,
+                "Couldn't write rfkill event structure, too short (wrote {l} of {RFKILL_EVENT_SIZE} bytes)."
+            ));
+        }
+        log_debug!("Writing struct rfkill_event successful ({l} of {RFKILL_EVENT_SIZE} bytes).");
+        log_debug!("Loaded state '{}' from {state_file}.", one_zero(b));
+        Ok(())
     }
 
-    /// Get the state file path for saving/loading.
-    fn state_file_path(&self) -> PathBuf {
-        // Replace characters that are problematic in filenames
-        let id = self.state_id().replace(['/', '\\'], "-").replace('\0', "");
-        PathBuf::from(STATE_DIR).join(id)
+    fn save_state_queue_remove(&mut self, idx: u32, state_file: Option<&str>) {
+        self.write_queue.retain(|item| {
+            let obsolete = state_file == Some(&item.file) || idx == item.rfkill_idx;
+            if obsolete {
+                log_debug!(
+                    "Canceled previous save state of '{}' to {}.",
+                    one_zero(item.state),
+                    item.file
+                );
+            }
+            !obsolete
+        });
     }
 
-    /// Write the soft-block state to sysfs.
-    fn set_soft_blocked(&self, blocked: bool) -> io::Result<()> {
-        let value = if blocked { "1" } else { "0" };
-        let soft_path = self.sysfs_path.join("soft");
-        fs::write(&soft_path, value)
+    fn save_state_queue(&mut self, event: RfkillEvent) -> Result {
+        let file = determine_state_file(event)?;
+        self.save_state_queue_remove(event.idx, Some(&file));
+        self.write_queue.push(WriteQueueItem {
+            rfkill_idx: event.idx,
+            file,
+            state: event.soft,
+        });
+        Ok(())
+    }
+
+    fn save_state_cancel(&mut self, event: RfkillEvent) -> Result {
+        let r = determine_state_file(event);
+        self.save_state_queue_remove(event.idx, r.as_deref().ok());
+        r.map(drop)
+    }
+
+    /// Returns whether there may be more, None if there is nothing for the moment.
+    fn process_event(&mut self) -> Result<Option<()>> {
+        let mut buf = [0; RFKILL_EVENT_SIZE];
+        let l = match nix::unistd::read(&self.rfkill_fd, &mut buf) {
+            Ok(l) => l,
+            Err(Errno::EAGAIN) => return Ok(None),
+            Err(e) => return Err(log_error_errno!(e, "Failed to read from /dev/rfkill")),
+        };
+        let Some(event) = RfkillEvent::from_bytes(&buf[..l]) else {
+            return Err(log_error_synthetic!(
+                Errno::EIO,
+                "Short read of struct rfkill_event: ({l} < {RFKILL_EVENT_SIZE})"
+            ));
+        };
+        log_debug!("Reading struct rfkill_event: got {l} bytes.");
+
+        let RfkillEvent { idx, op, .. } = event;
+        let Some(type_) = event.type_name() else {
+            log_debug!(
+                "An rfkill device of unknown type {} discovered, ignoring.",
+                event.type_
+            );
+            return Ok(Some(()));
+        };
+        // Whatever goes wrong with one device has been logged, and does not matter to the others.
+        match op {
+            RFKILL_OP_ADD => {
+                log_debug!("A new rfkill device has been added with index {idx} and type {type_}.");
+                let _ = self.load_state(event);
+            }
+            RFKILL_OP_DEL => {
+                log_debug!("An rfkill device has been removed with index {idx} and type {type_}");
+                let _ = self.save_state_cancel(event);
+            }
+            RFKILL_OP_CHANGE => {
+                log_debug!("An rfkill device has changed state with index {idx} and type {type_}");
+                let _ = self.save_state_queue(event);
+            }
+            _ => log_debug!(
+                "Unknown event {op} from /dev/rfkill for index {idx} and type {type_}, ignoring."
+            ),
+        }
+        Ok(Some(()))
     }
 }
 
-/// Read a sysfs attribute file and return its trimmed contents.
-fn read_sysfs_attr(device_path: &Path, attr: &str) -> io::Result<String> {
-    let path = device_path.join(attr);
-    let content = fs::read_to_string(&path)?;
-    Ok(content.trim().to_string())
-}
-
-/// Enumerate all rfkill devices from sysfs.
-fn enumerate_rfkill_devices() -> Vec<RfkillDevice> {
-    let rfkill_dir = Path::new(SYSFS_RFKILL);
-    if !rfkill_dir.is_dir() {
-        return Vec::new();
+fn open_rfkill() -> Result<Option<OwnedFd>> {
+    let n = sd_listen_fds(false).map_err(|e| {
+        log_error_errno!(
+            e,
+            "Failed to determine whether we got any file descriptors passed"
+        )
+    })?;
+    if n > 1 {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "Got too many file descriptors."
+        ));
+    }
+    if n == 1 {
+        // SAFETY: by the protocol this descriptor is ours, and nothing else in here takes it.
+        let fd = unsafe { OwnedFd::from_raw_fd(SD_LISTEN_FDS_START) };
+        fd_nonblock(fd.as_fd(), true)
+            .map_err(|e| log_error_errno!(e, "Failed to make /dev/rfkill socket non-blocking"))?;
+        return Ok(Some(fd));
     }
 
-    let mut devices = Vec::new();
-
-    let entries = match fs::read_dir(rfkill_dir) {
-        Ok(rd) => rd,
-        Err(e) => {
-            eprintln!("systemd-rfkill: Failed to read {}: {}", SYSFS_RFKILL, e);
-            return devices;
+    let flags = OFlag::O_RDWR | OFlag::O_CLOEXEC | OFlag::O_NOCTTY | OFlag::O_NONBLOCK;
+    match open("/dev/rfkill", flags, Mode::empty()) {
+        Ok(fd) => Ok(Some(fd)),
+        Err(e @ Errno::ENOENT) => {
+            log_full_errno_field!(
+                LOG_DEBUG,
+                e,
+                "Missing rfkill subsystem, or no device present, exiting."
+            );
+            Ok(None)
         }
+        Err(e) => Err(log_error_errno!(e, "Failed to open /dev/rfkill")),
+    }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "main_function() hands over the arguments"
+)]
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    if argv.len() > 1 {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "This program requires no arguments."
+        ));
+    }
+    log_setup();
+    umask(Mode::from_bits_truncate(0o022));
+
+    let Some(rfkill_fd) = open_rfkill()? else {
+        return Ok(0);
     };
-
-    let mut names: Vec<String> = entries
-        .filter_map(|e| e.ok())
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|name| name.starts_with("rfkill"))
-        .collect();
-    names.sort();
-
-    for name in &names {
-        match RfkillDevice::from_sysfs(name) {
-            Ok(dev) => devices.push(dev),
-            Err(e) => {
-                eprintln!(
-                    "systemd-rfkill: Failed to read rfkill device '{}': {}",
-                    name, e
-                );
-            }
-        }
-    }
-
-    devices
-}
-
-/// Save the current soft-block state of all rfkill devices.
-fn do_save(verbose: bool) -> u8 {
-    let devices = enumerate_rfkill_devices();
-
-    if devices.is_empty() {
-        if verbose {
-            eprintln!("systemd-rfkill: No rfkill devices found, nothing to save.");
-        }
-        return EXIT_SUCCESS;
-    }
-
-    // Ensure the state directory exists
-    if let Err(e) = fs::create_dir_all(STATE_DIR) {
-        eprintln!(
-            "systemd-rfkill: Failed to create state directory {}: {}",
-            STATE_DIR, e
-        );
-        return EXIT_FAILURE;
-    }
-
-    let mut any_failed = false;
-
-    for dev in &devices {
-        let state_path = dev.state_file_path();
-        let value = if dev.soft_blocked { "1" } else { "0" };
-
-        if verbose {
-            eprintln!(
-                "systemd-rfkill: Saving {} '{}' ({}): soft_blocked={}",
-                dev.device_type, dev.name, dev.index_name, dev.soft_blocked,
-            );
-        }
-
-        match fs::write(&state_path, format!("{}\n", value)) {
-            Ok(()) => {
-                if verbose {
-                    eprintln!("systemd-rfkill: Saved state to {}", state_path.display());
-                }
-            }
-            Err(e) => {
-                eprintln!(
-                    "systemd-rfkill: Failed to save state for '{}' to {}: {}",
-                    dev.state_id(),
-                    state_path.display(),
-                    e
-                );
-                any_failed = true;
-            }
-        }
-    }
-
-    if any_failed {
-        EXIT_FAILURE
-    } else {
-        EXIT_SUCCESS
-    }
-}
-
-/// Load the saved soft-block state and apply it to all rfkill devices.
-fn do_load(verbose: bool) -> u8 {
-    let devices = enumerate_rfkill_devices();
-
-    if devices.is_empty() {
-        if verbose {
-            eprintln!("systemd-rfkill: No rfkill devices found, nothing to load.");
-        }
-        return EXIT_SUCCESS;
-    }
-
-    let state_dir = Path::new(STATE_DIR);
-    if !state_dir.is_dir() {
-        if verbose {
-            eprintln!(
-                "systemd-rfkill: State directory {} does not exist, nothing to restore.",
-                STATE_DIR
-            );
-        }
-        return EXIT_SUCCESS;
-    }
-
-    let mut any_failed = false;
-
-    for dev in &devices {
-        let state_path = dev.state_file_path();
-
-        if !state_path.exists() {
-            if verbose {
-                eprintln!(
-                    "systemd-rfkill: No saved state for {} '{}' ({}), skipping.",
-                    dev.device_type, dev.name, dev.index_name,
-                );
-            }
+    let mut c = Context {
+        write_queue: Vec::new(),
+        rfkill_fd,
+    };
+    let mut ready = false;
+    loop {
+        if c.process_event()?.is_some() {
             continue;
         }
-
-        // Don't try to change soft state if hard-blocked
-        if dev.hard_blocked {
-            if verbose {
-                eprintln!(
-                    "systemd-rfkill: {} '{}' ({}) is hard-blocked, skipping restore.",
-                    dev.device_type, dev.name, dev.index_name,
-                );
+        if !ready {
+            // All that was queued when we were started is done.
+            if let Err(e) = sd_basic::sd_daemon::sd_notify(false, "READY=1") {
+                log_warning_errno!(e, "Failed to send readiness notification, ignoring");
             }
-            continue;
+            ready = true;
         }
-
-        let saved_state = match fs::read_to_string(&state_path) {
-            Ok(content) => content.trim().to_string(),
-            Err(e) => {
-                eprintln!(
-                    "systemd-rfkill: Failed to read saved state from {}: {}",
-                    state_path.display(),
-                    e
-                );
-                any_failed = true;
-                continue;
-            }
-        };
-
-        let should_block = match saved_state.as_str() {
-            "1" => true,
-            "0" => false,
-            other => {
-                eprintln!(
-                    "systemd-rfkill: Invalid saved state '{}' in {}, expected '0' or '1'.",
-                    other,
-                    state_path.display()
-                );
-                any_failed = true;
-                continue;
-            }
-        };
-
-        // Skip if the current state already matches
-        if dev.soft_blocked == should_block {
-            if verbose {
-                eprintln!(
-                    "systemd-rfkill: {} '{}' ({}) already in desired state (soft_blocked={}).",
-                    dev.device_type, dev.name, dev.index_name, should_block,
-                );
-            }
-            continue;
-        }
-
-        if verbose {
-            eprintln!(
-                "systemd-rfkill: Restoring {} '{}' ({}): soft_blocked={} -> {}",
-                dev.device_type, dev.name, dev.index_name, dev.soft_blocked, should_block,
-            );
-        }
-
-        match dev.set_soft_blocked(should_block) {
-            Ok(()) => {
-                if verbose {
-                    eprintln!(
-                        "systemd-rfkill: Successfully restored state for {} '{}'.",
-                        dev.device_type, dev.name,
-                    );
-                }
-            }
-            Err(e) => {
-                eprintln!(
-                    "systemd-rfkill: Failed to set soft_blocked={} for {} '{}' ({}): {}",
-                    should_block, dev.device_type, dev.name, dev.index_name, e,
-                );
-                any_failed = true;
-            }
+        match fd_wait_for_event(c.rfkill_fd.as_fd(), libc::POLLIN, EXIT_USEC) {
+            Ok(0) => break,
+            Ok(_) | Err(Errno::EINTR) => {}
+            Err(e) => return Err(log_error_errno!(e, "Failed to poll() on device")),
         }
     }
-
-    if any_failed {
-        EXIT_FAILURE
-    } else {
-        EXIT_SUCCESS
-    }
-}
-
-fn run() -> u8 {
-    let cli = Cli::parse();
-
-    let verbose = std::env::var("SYSTEMD_LOG_LEVEL")
-        .map(|v| v == "debug" || v == "info")
-        .unwrap_or(false);
-
-    match cli.action.as_str() {
-        "save" => do_save(verbose),
-        "load" => do_load(verbose),
-        other => {
-            eprintln!(
-                "systemd-rfkill: Unknown action '{}'. Expected 'save' or 'load'.",
-                other
-            );
-            EXIT_FAILURE
-        }
-    }
+    log_debug!("All events read and idle, exiting.");
+    Ok(0)
 }
 
 fn main() -> ExitCode {
-    ExitCode::from(run())
+    main_function(run)
 }
 
 #[cfg(test)]
@@ -360,153 +349,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_state_id_with_name() {
-        let dev = RfkillDevice {
-            index_name: "rfkill0".to_string(),
-            sysfs_path: PathBuf::from("/sys/class/rfkill/rfkill0"),
-            device_type: "wlan".to_string(),
-            name: "phy0".to_string(),
-            soft_blocked: false,
-            hard_blocked: false,
+    fn event_layout() {
+        let event = RfkillEvent {
+            idx: 0x0102_0304,
+            type_: 2,
+            op: RFKILL_OP_CHANGE,
+            soft: true,
         };
-        assert_eq!(dev.state_id(), "wlan:phy0");
-    }
+        let b = event.to_bytes();
+        assert_eq!(b[..4], 0x0102_0304u32.to_ne_bytes());
+        assert_eq!(b[4..], [2, 2, 1, 0]);
 
-    #[test]
-    fn test_state_id_without_name() {
-        let dev = RfkillDevice {
-            index_name: "rfkill1".to_string(),
-            sysfs_path: PathBuf::from("/sys/class/rfkill/rfkill1"),
-            device_type: "bluetooth".to_string(),
-            name: "".to_string(),
-            soft_blocked: false,
-            hard_blocked: false,
-        };
-        assert_eq!(dev.state_id(), "bluetooth:rfkill1");
-    }
-
-    #[test]
-    fn test_state_file_path() {
-        let dev = RfkillDevice {
-            index_name: "rfkill0".to_string(),
-            sysfs_path: PathBuf::from("/sys/class/rfkill/rfkill0"),
-            device_type: "wlan".to_string(),
-            name: "phy0".to_string(),
-            soft_blocked: false,
-            hard_blocked: false,
-        };
+        let read = RfkillEvent::from_bytes(&b).unwrap();
         assert_eq!(
-            dev.state_file_path(),
-            PathBuf::from("/var/lib/systemd/rfkill/wlan:phy0")
+            (read.idx, read.type_name(), read.op, read.soft),
+            (0x0102_0304, Some("bluetooth"), RFKILL_OP_CHANGE, true)
         );
-    }
-
-    #[test]
-    fn test_state_file_path_special_chars() {
-        let dev = RfkillDevice {
-            index_name: "rfkill2".to_string(),
-            sysfs_path: PathBuf::from("/sys/class/rfkill/rfkill2"),
-            device_type: "wwan".to_string(),
-            name: "device/with/slashes".to_string(),
-            soft_blocked: true,
-            hard_blocked: false,
-        };
-        assert_eq!(
-            dev.state_file_path(),
-            PathBuf::from("/var/lib/systemd/rfkill/wwan:device-with-slashes")
-        );
-    }
-
-    #[test]
-    fn test_enumerate_no_crash() {
-        // Just ensure enumerate doesn't panic even if /sys/class/rfkill doesn't exist
-        let _devices = enumerate_rfkill_devices();
-    }
-
-    #[test]
-    fn test_rfkill_device_equality() {
-        let dev1 = RfkillDevice {
-            index_name: "rfkill0".to_string(),
-            sysfs_path: PathBuf::from("/sys/class/rfkill/rfkill0"),
-            device_type: "wlan".to_string(),
-            name: "phy0".to_string(),
-            soft_blocked: false,
-            hard_blocked: false,
-        };
-        let dev2 = dev1.clone();
-        assert_eq!(dev1, dev2);
-    }
-
-    #[test]
-    fn test_rfkill_device_different_state() {
-        let dev1 = RfkillDevice {
-            index_name: "rfkill0".to_string(),
-            sysfs_path: PathBuf::from("/sys/class/rfkill/rfkill0"),
-            device_type: "wlan".to_string(),
-            name: "phy0".to_string(),
-            soft_blocked: false,
-            hard_blocked: false,
-        };
-        let dev2 = RfkillDevice {
-            soft_blocked: true,
-            ..dev1.clone()
-        };
-        assert_ne!(dev1, dev2);
-    }
-
-    #[test]
-    fn test_state_roundtrip() {
-        // Test that we can write and read a state value
-        let dir = std::env::temp_dir().join("systemd-rfkill-test-roundtrip");
-        let _ = fs::create_dir_all(&dir);
-        let state_file = dir.join("test-state");
-
-        // Save blocked state
-        fs::write(&state_file, "1\n").unwrap();
-        let content = fs::read_to_string(&state_file).unwrap();
-        assert_eq!(content.trim(), "1");
-
-        // Save unblocked state
-        fs::write(&state_file, "0\n").unwrap();
-        let content = fs::read_to_string(&state_file).unwrap();
-        assert_eq!(content.trim(), "0");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_from_sysfs_nonexistent() {
-        let result = RfkillDevice::from_sysfs("rfkill_nonexistent_99999");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_do_save_no_devices() {
-        // On a system with no rfkill devices (like a VM), save should succeed
-        // This test may or may not find devices depending on the test environment
-        // but it should never panic
-        let _result = do_save(false);
-    }
-
-    #[test]
-    fn test_do_load_no_state_dir() {
-        // Loading when there's no state directory should succeed (nothing to restore)
-        // This is a no-op test that verifies no panic occurs
-        let _result = do_load(false);
-    }
-
-    #[test]
-    fn test_state_id_deterministic() {
-        let dev = RfkillDevice {
-            index_name: "rfkill0".to_string(),
-            sysfs_path: PathBuf::from("/sys/class/rfkill/rfkill0"),
-            device_type: "bluetooth".to_string(),
-            name: "hci0".to_string(),
-            soft_blocked: false,
-            hard_blocked: false,
-        };
-        // Calling state_id multiple times should return the same result
-        assert_eq!(dev.state_id(), dev.state_id());
-        assert_eq!(dev.state_file_path(), dev.state_file_path());
+        assert!(RfkillEvent::from_bytes(&b[..7]).is_none());
     }
 }

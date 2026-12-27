@@ -9,13 +9,10 @@ name = "systemd-shutdown"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
 libc = "0.2"
-log = "0.4"
-nix = { version = "0.31", features = [
-  "fs",
-  "mount",
-  "process",
-  "reboot",
-  "signal",
-] }
+nix = { version = "0.31", features = ["fs", "mount", "reboot"] }
+sd-basic = { path = "../sd-basic" }
+sd-device = { path = "../sd-device" }
+sd-dissect = { path = "../sd-dissect" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

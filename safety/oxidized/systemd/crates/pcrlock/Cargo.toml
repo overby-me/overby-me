@@ -1,0 +1,21 @@
+[package]
+name = "systemd-pcrlock"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[[bin]]
+name = "systemd-pcrlock"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["fs", "uio"] }
+sd-basic = { path = "../sd-basic" }
+sd-boot-shared = { path = "../sd-boot-shared" }
+sd-device = { path = "../sd-device" }
+sd-dissect = { path = "../sd-dissect" }
+sd-shared = { path = "../sd-shared" }
+sd-tpm2 = { path = "../sd-tpm2" }
+sd-varlink = { path = "../sd-varlink" }
+sha2 = "0.10"

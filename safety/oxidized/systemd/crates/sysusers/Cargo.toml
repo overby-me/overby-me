@@ -9,6 +9,10 @@ name = "systemd-sysusers"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
+indexmap = "2"
 libc = "0.2"
-log = "0.4"
+nix = { version = "0.31", features = ["fs", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-dissect = { path = "../sd-dissect" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

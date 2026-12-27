@@ -1,0 +1,18 @@
+[package]
+name = "cryptsetup-token-tpm2"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+# Installed as lib/cryptsetup/libcryptsetup-token-systemd-tpm2.so, see build.rs
+[[bin]]
+name = "cryptsetup-token-systemd-tpm2"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+libc = "0.2"
+sd-basic = { path = "../sd-basic" }
+sd-shared = { path = "../sd-shared" }
+sd-tpm2 = { path = "../sd-tpm2" }
+sd-varlink = { path = "../sd-varlink" }

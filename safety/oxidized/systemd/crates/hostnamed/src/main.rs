@@ -1,64 +1,487 @@
-//! systemd-hostnamed — hostname management daemon
-//!
-//! Manages three types of hostname:
-//! - **Static hostname**: stored in `/etc/hostname`, persists across reboots
-//! - **Pretty hostname**: human-readable, stored in `/etc/machine-info` as `PRETTY_HOSTNAME=`
-//! - **Transient hostname**: the live kernel hostname, set via `sethostname(2)`
-//!
-//! Also manages machine metadata from `/etc/machine-info`:
-//! - `CHASSIS=` — form factor (desktop, laptop, server, tablet, etc.)
-//! - `DEPLOYMENT=` — deployment environment (development, staging, production, etc.)
-//! - `LOCATION=` — physical location description
-//! - `ICON_NAME=` — icon name for the machine
-//! - `HARDWARE_VENDOR=` — hardware vendor name
-//! - `HARDWARE_MODEL=` — hardware model name
-//!
-//! The daemon listens for SIGTERM/SIGINT to shut down and SIGHUP to reload
-//! configuration. It sends sd_notify READY/STATUS/STOPPING messages.
+//! systemd-hostnamed: `src/hostname/hostnamed.c`
 
-use std::collections::BTreeMap;
-use std::env;
-use std::fs;
-use std::io::{self, Write};
-use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::ffi::OsString;
+use std::process::ExitCode;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use sd_basic::constants::DEFAULT_EXIT_USEC;
+use sd_basic::daemon_util::NOTIFY_READY_MESSAGE;
+use sd_basic::env_file::{
+    WriteEnvFileFlags, load_env_file, load_env_file_pairs, parse_env_file, write_env_file,
+};
+use sd_basic::env_util::{env_name_is_valid, getenv_bool, strv_env_assign, strv_env_get_merged};
+use sd_basic::errno::{errno_is_device_absent, errno_is_privilege};
+use sd_basic::extract_word::{ExtractFlags, extract_many_words};
+use sd_basic::fileio::{WriteStringFileFlags, write_string_file};
+use sd_basic::hostname_setup::{
+    GetHostnameFlags, HostnameSource, get_default_hostname_or_fallback, gethostname_full,
+    gethostname_strict, hostname_matches_default, hostname_substitute_wildcards,
+    hostname_update_source_hint, read_etc_hostname, sethostname_idempotent,
+};
+use sd_basic::hostname_util::{
+    MACHINE_TAGS_MAX, ValidHostnameFlags, etc_hostname, etc_machine_info, hostname_is_valid,
+    machine_tag_list_is_valid, machine_tags_from_string,
+};
+use sd_basic::id128::{Id128, id128_get_product, sd_id128_get_boot, sd_id128_get_machine};
+use sd_basic::label_util::mac_init;
+use sd_basic::log::{LOG_DEBUG, LOG_WARNING};
+use sd_basic::os_util::{
+    load_os_release_pairs, os_release_pretty_name, os_release_support_ended, parse_os_release,
+    unescape_fancy_name,
+};
+use sd_basic::parse_util::{
+    SAFE_ATO_REFUSE_LEADING_WHITESPACE, SAFE_ATO_REFUSE_PLUS_MINUS, safe_atou_full,
+};
+use sd_basic::sd_daemon::sd_notify;
+use sd_basic::stat_util::{FileStat, stat_inode_unmodified};
+use sd_basic::string_util::{StringSafeFlags, string_is_safe};
+use sd_basic::strv::strv_sort_uniq;
+use sd_basic::time::{USEC_INFINITY, Usec, mktime_or_timegm_usec};
+use sd_basic::virt::{Virtualization, detect_container, detect_virtualization};
+use sd_basic::vsock_util::vsock_get_local_cid;
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno, log_info,
+    log_warning, log_warning_errno,
+};
+use sd_bus::bus_objects::{
+    Arg, SD_BUS_VTABLE_PROPERTY_CONST as CONST,
+    SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE as EMITS_CHANGE,
+    SD_BUS_VTABLE_UNPRIVILEGED as UNPRIVILEGED,
+};
+use sd_bus::bus_polkit::PolkitFlags;
+use sd_bus::bus_util::bus_open_system_watch_bind_with_description;
+use sd_bus::names::{
+    BUS_ERROR_FIELD_NOT_SET, BUS_ERROR_FILE_IS_PROTECTED, BUS_ERROR_NO_HARDWARE_SERIAL,
+    BUS_ERROR_NO_PRODUCT_UUID, BUS_ERROR_READ_ONLY_FILESYSTEM, SD_BUS_ERROR_INVALID_ARGS,
+};
+use sd_bus::{Bus, BusResult, Error, Message, Vtable};
+use sd_daemon_shared::bus_event::{
+    bus_attach_event, bus_emit_properties_changed, bus_request_name_async,
+};
+use sd_daemon_shared::bus_log_control_api::log_control_object;
+use sd_daemon_shared::bus_object::{BusObjectImplementation, bus_add_implementation};
+use sd_daemon_shared::bus_polkit::{
+    bus_verify_polkit_async_full, varlink_dispatch_polkit_only, varlink_verify_polkit_async,
+    varlink_verify_polkit_async_full,
+};
+use sd_daemon_shared::daemon::{bus_event_loop_with_idle, set_signal_exit};
+use sd_daemon_shared::event_source::{add_memory_pressure, add_sigrtmin18};
+use sd_daemon_shared::service_util::{
+    OPTION_GROUPS_BUS, service_cli, service_command, service_parse_argv,
+};
+use sd_daemon_shared::{AttachedServer, Daemon, VarlinkLink, application};
+use sd_device::{Device, log_device_debug, log_device_debug_errno};
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::verbs::{Cli, Item};
+use sd_varlink::interfaces::varlink_io_systemd_hostname::VL_INTERFACE_IO_SYSTEMD_HOSTNAME;
+use sd_varlink::interfaces::varlink_io_systemd_service::{
+    VL_INTERFACE_IO_SYSTEMD_SERVICE, varlink_method_get_environment, varlink_method_get_log_level,
+    varlink_method_ping, varlink_method_set_log_level,
+};
+use sd_varlink::json::{self, Builder, DispatchField, NULLABLE, Value, VariantType};
+use sd_varlink::varlink_util::varlink_server_new;
+use sd_varlink::{MethodFlags, MethodFn, ServerFlags, dispatch_table};
 
-use zbus::blocking::Connection;
+const PATH: &str = "/org/freedesktop/hostname1";
+const INTERFACE: &str = "org.freedesktop.hostname1";
 
-// ---------------------------------------------------------------------------
-// Paths
-// ---------------------------------------------------------------------------
+const POLKIT_SET_HOSTNAME: &str = "org.freedesktop.hostname1.set-hostname";
+const POLKIT_SET_STATIC_HOSTNAME: &str = "org.freedesktop.hostname1.set-static-hostname";
+const POLKIT_SET_MACHINE_INFO: &str = "org.freedesktop.hostname1.set-machine-info";
+const POLKIT_GET_HARDWARE_SERIAL: &str = "org.freedesktop.hostname1.get-hardware-serial";
 
-const HOSTNAME_PATH: &str = "/etc/hostname";
-const MACHINE_INFO_PATH: &str = "/etc/machine-info";
-const OS_RELEASE_PATH: &str = "/etc/os-release";
-const OS_RELEASE_USR_PATH: &str = "/usr/lib/os-release";
-const DMI_CHASSIS_TYPE_PATH: &str = "/sys/class/dmi/id/chassis_type";
-const DMI_VENDOR_PATH: &str = "/sys/class/dmi/id/sys_vendor";
-const DMI_MODEL_PATH: &str = "/sys/class/dmi/id/product_name";
-const CONTROL_SOCKET_PATH: &str = "/run/systemd/hostnamed.sock";
-
-/// Return the effective hostname file path, honoring `SYSTEMD_ETC_HOSTNAME`.
-fn hostname_path() -> String {
-    env::var("SYSTEMD_ETC_HOSTNAME").unwrap_or_else(|_| HOSTNAME_PATH.to_string())
+/// What is cached, all of it strings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+enum Property {
+    // From /etc/hostname
+    StaticHostname,
+    StaticHostnameSubstitutedWildcards,
+    // From /etc/machine-info
+    PrettyHostname,
+    IconName,
+    Chassis,
+    Deployment,
+    Location,
+    Tags,
+    HardwareVendor,
+    HardwareModel,
+    HardwareSku,
+    HardwareVersion,
+    // From /etc/os-release
+    OsPrettyName,
+    OsFancyName,
+    OsCpeName,
+    OsHomeUrl,
+    OsSupportEnd,
+    OsImageId,
+    OsImageVersion,
 }
 
-/// Return the effective machine-info file path, honoring `SYSTEMD_ETC_MACHINE_INFO`.
-fn machine_info_path() -> String {
-    env::var("SYSTEMD_ETC_MACHINE_INFO").unwrap_or_else(|_| MACHINE_INFO_PATH.to_string())
+const PROPERTY_MAX: usize = Property::OsImageVersion as usize + 1;
+
+/// The fields of /etc/machine-info, of which the first ones can be set.
+const MACHINE_INFO_FIELDS: [(&str, Property); 10] = [
+    ("PRETTY_HOSTNAME", Property::PrettyHostname),
+    ("ICON_NAME", Property::IconName),
+    ("CHASSIS", Property::Chassis),
+    ("DEPLOYMENT", Property::Deployment),
+    ("LOCATION", Property::Location),
+    ("TAGS", Property::Tags),
+    ("HARDWARE_VENDOR", Property::HardwareVendor),
+    ("HARDWARE_MODEL", Property::HardwareModel),
+    ("HARDWARE_SKU", Property::HardwareSku),
+    ("HARDWARE_VERSION", Property::HardwareVersion),
+];
+const N_MACHINE_INFO_SETTABLE: usize = 6;
+
+struct Context {
+    daemon: Daemon<Context>,
+    data: [Option<String>; PROPERTY_MAX],
+    hostname_source: Option<HostnameSource>,
+    etc_hostname_stat: Option<FileStat>,
+    etc_os_release_stat: Option<FileStat>,
+    etc_machine_info_stat: Option<FileStat>,
+    bus: Option<Bus>,
+    varlink_server: Option<AttachedServer<Context>>,
+    device_dmi: Option<Device>,
+    device_acpi: Option<Device>,
+    device_tree: Option<Device>,
 }
 
-const DBUS_NAME: &str = "org.freedesktop.hostname1";
-const DBUS_PATH: &str = "/org/freedesktop/hostname1";
+application!(Context, daemon);
 
-/// Known chassis type strings accepted by systemd-hostnamed.
-const VALID_CHASSIS: &[&str] = &[
+fn non_empty(s: Option<&str>) -> Option<&str> {
+    s.filter(|s| !s.is_empty())
+}
+
+fn stat(path: &str) -> Option<FileStat> {
+    nix::sys::stat::stat(path).ok()
+}
+
+fn is_unmodified(old: Option<&FileStat>, new: Option<&FileStat>) -> bool {
+    old.zip(new)
+        .is_some_and(|(old, new)| stat_inode_unmodified(old, new))
+}
+
+impl Context {
+    fn get(&self, p: Property) -> Option<&str> {
+        self.data[p as usize].as_deref()
+    }
+
+    /// The property unless it is empty.
+    fn get_set(&self, p: Property) -> Option<&str> {
+        non_empty(self.get(p))
+    }
+
+    fn set(&mut self, p: Property, value: Option<String>) {
+        self.data[p as usize] = value;
+    }
+
+    #[expect(clippy::expect_used, reason = "an assertion in C, too")]
+    fn bus(&self) -> Bus {
+        self.bus.clone().expect("set before the loop runs")
+    }
+}
+
+fn context_read_etc_hostname(c: &mut Context) {
+    let current = stat(etc_hostname());
+    if is_unmodified(c.etc_hostname_stat.as_ref(), current.as_ref()) {
+        return;
+    }
+
+    c.set(Property::StaticHostname, None);
+    c.set(Property::StaticHostnameSubstitutedWildcards, None);
+
+    match read_etc_hostname(None, false) {
+        Err(Errno::ENOENT) => (),
+        Err(e) => drop(log_warning_errno!(
+            e,
+            "Failed to read /etc/hostname, ignoring"
+        )),
+        Ok(name) => {
+            match hostname_substitute_wildcards(&name) {
+                Err(e) => {
+                    log_warning_errno!(
+                        e,
+                        "Failed to substitute wildcards in /etc/hostname, ignoring"
+                    );
+                }
+                Ok(s) if !hostname_is_valid(&s, ValidHostnameFlags::TRAILING_DOT) => {
+                    log_warning!(
+                        "Hostname '{s}' in /etc/hostname is invalid after expansion, ignoring."
+                    );
+                }
+                Ok(s) => c.set(Property::StaticHostnameSubstitutedWildcards, Some(s)),
+            }
+            c.set(Property::StaticHostname, Some(name));
+        }
+    }
+    c.etc_hostname_stat = current;
+}
+
+fn context_read_machine_info(c: &mut Context) {
+    let current = stat(etc_machine_info());
+    if is_unmodified(c.etc_machine_info_stat.as_ref(), current.as_ref()) {
+        return;
+    }
+
+    let values = match parse_env_file(
+        etc_machine_info(),
+        MACHINE_INFO_FIELDS.map(|(name, _)| name),
+    ) {
+        Ok(values) => values,
+        Err(e) => {
+            if e != Errno::ENOENT {
+                log_warning_errno!(e, "Failed to read /etc/machine-info, ignoring");
+            }
+            [const { None }; 10]
+        }
+    };
+    for ((_, p), value) in MACHINE_INFO_FIELDS.into_iter().zip(values) {
+        c.set(p, value);
+    }
+    c.etc_machine_info_stat = current;
+}
+
+fn context_read_os_release(c: &mut Context) {
+    let current = stat("/etc/os-release").or_else(|| stat("/usr/lib/os-release"));
+    if is_unmodified(c.etc_os_release_stat.as_ref(), current.as_ref()) {
+        return;
+    }
+
+    let keys = [
+        "PRETTY_NAME",
+        "FANCY_NAME",
+        "ANSI_COLOR",
+        "NAME",
+        "CPE_NAME",
+        "HOME_URL",
+        "SUPPORT_END",
+        "IMAGE_ID",
+        "IMAGE_VERSION",
+    ];
+    let [
+        pretty_name,
+        fancy_name,
+        ansi_color,
+        name,
+        cpe_name,
+        home_url,
+        support_end,
+        image_id,
+        image_version,
+    ] = parse_os_release(None, keys).unwrap_or_else(|e| {
+        if e != Errno::ENOENT {
+            log_warning_errno!(e, "Failed to read os-release file, ignoring");
+        }
+        [const { None }; 9]
+    });
+
+    let pretty_name = os_release_pretty_name(pretty_name.as_deref(), name.as_deref()).to_owned();
+    let fancy_name = fancy_name
+        .and_then(|n| unescape_fancy_name(&n))
+        .filter(|n| !n.is_empty());
+    let fancy_name = fancy_name.unwrap_or_else(|| match non_empty(ansi_color.as_deref()) {
+        Some(color) => format!("\x1B[{color}m{pretty_name}"),
+        None => pretty_name.clone(),
+    });
+    c.set(Property::OsPrettyName, Some(pretty_name));
+    c.set(Property::OsFancyName, Some(fancy_name));
+    c.set(Property::OsCpeName, cpe_name);
+    c.set(Property::OsHomeUrl, home_url);
+    c.set(Property::OsSupportEnd, support_end);
+    c.set(Property::OsImageId, image_id);
+    c.set(Property::OsImageVersion, image_version);
+    c.etc_os_release_stat = current;
+}
+
+// Hardware
+
+fn use_dmi_data() -> bool {
+    match getenv_bool("SYSTEMD_HOSTNAME_FORCE_DMI") {
+        Ok(b) => {
+            log_debug!(
+                "Honouring $SYSTEMD_HOSTNAME_FORCE_DMI override: {}",
+                if b { "yes" } else { "no" }
+            );
+            return b;
+        }
+        Err(Errno::ENXIO) => (),
+        Err(e) => drop(log_debug_errno!(
+            e,
+            "Failed to parse $SYSTEMD_HOSTNAME_FORCE_DMI, ignoring"
+        )),
+    }
+    if detect_container().is_ok_and(|v| v != Virtualization::None) {
+        log_debug!("Running in a container, not using DMI hardware data.");
+        return false;
+    }
+    true
+}
+
+/// `None` if there is no such device.
+fn acquire_device(path: &str, r: Result<Device>) -> Result<Option<Device>> {
+    match r {
+        Ok(device) => Ok(Some(device)),
+        Err(e) if errno_is_device_absent(e) => {
+            log_debug_errno!(e, "Failed to open {path} device, ignoring");
+            Ok(None)
+        }
+        Err(e) => Err(log_error_errno!(e, "Failed to open {path} device")),
+    }
+}
+
+const SAFE_FOR_BUS: StringSafeFlags = StringSafeFlags::ALLOW_EMPTY
+    .union(StringSafeFlags::ALLOW_BACKSLASHES)
+    .union(StringSafeFlags::ALLOW_QUOTES)
+    .union(StringSafeFlags::ALLOW_GLOBS);
+
+fn get_dmi_property(c: &Context, key: &str) -> Result<String> {
+    let s = c
+        .device_dmi
+        .as_ref()
+        .ok_or(Errno::ENODEV)?
+        .property_value(key)?;
+    if string_is_safe(&s, SAFE_FOR_BUS) {
+        Ok(s)
+    } else {
+        Err(Errno::ENXIO)
+    }
+}
+
+fn get_dmi_properties(c: &Context, keys: &[&str]) -> Result<String> {
+    let mut r = Err(Errno::ENOENT);
+    for key in keys {
+        r = get_dmi_property(c, key);
+        if !matches!(&r, Err(e) if errno_is_device_absent(*e)) {
+            break;
+        }
+    }
+    r
+}
+
+fn get_chassis_asset_tag(c: &Context) -> Result<String> {
+    get_dmi_property(c, "ID_CHASSIS_ASSET_TAG")
+}
+
+fn get_hardware_vendor(c: &Context) -> Result<String> {
+    get_dmi_properties(c, &["ID_VENDOR_FROM_DATABASE", "ID_VENDOR"])
+}
+
+fn get_hardware_model(c: &Context) -> Result<String> {
+    get_dmi_properties(c, &["ID_MODEL_FROM_DATABASE", "ID_MODEL"])
+}
+
+/// ENOENT if it is the same as the model, which it is on various systems.
+fn get_hardware_sku(c: &Context) -> Result<String> {
+    let sku = get_dmi_property(c, "ID_SKU")?;
+    match get_hardware_model(c) {
+        Ok(model) if model == sku => Err(Errno::ENOENT),
+        Ok(_) | Err(Errno::ENOENT) => Ok(sku),
+        Err(e) => Err(e),
+    }
+}
+
+/// ENOENT if it is the same as the model or the SKU.
+fn get_hardware_version(c: &Context) -> Result<String> {
+    let version = get_dmi_property(c, "ID_HARDWARE_VERSION")?;
+    for getter in [get_hardware_model, get_hardware_sku] {
+        match getter(c) {
+            Ok(value) if value == version => return Err(Errno::ENOENT),
+            Ok(_) | Err(Errno::ENOENT) => (),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(version)
+}
+
+fn get_sysattr(device: Option<&Device>, key: &str) -> Result<Option<String>> {
+    let device = device.ok_or(Errno::ENODEV)?;
+    let s = device
+        .sysattr_safe_string(key)
+        .map_err(|e| log_device_debug_errno!(device, e, "Failed to read '{key}' attribute"))?;
+    if !string_is_safe(&s, SAFE_FOR_BUS) {
+        log_device_debug!(
+            device,
+            "'{key}' attribute is not safe for exposing through DBus: {s}"
+        );
+        return Err(Errno::ENXIO);
+    }
+    Ok(Some(s).filter(|s| !s.is_empty()))
+}
+
+fn get_hardware_serial(c: &Context) -> Result<Option<String>> {
+    for attr in ["product_serial", "board_serial"] {
+        match get_sysattr(c.device_dmi.as_ref(), attr) {
+            Err(e) if errno_is_device_absent(e) => (),
+            r => return r,
+        }
+    }
+    get_sysattr(c.device_tree.as_ref(), "serial-number")
+}
+
+fn get_firmware_version(c: &Context) -> Option<String> {
+    get_sysattr(c.device_dmi.as_ref(), "bios_version").ok()?
+}
+
+fn get_firmware_vendor(c: &Context) -> Option<String> {
+    get_sysattr(c.device_dmi.as_ref(), "bios_vendor").ok()?
+}
+
+/// Parses what is always written as month/day/year.
+fn parse_firmware_date(date: &str) -> Result<Usec> {
+    let mut p = Some(date);
+    let [Some(month), Some(day), Some(year)] =
+        extract_many_words(&mut p, Some("/"), ExtractFlags::DONT_COALESCE_SEPARATORS)?
+    else {
+        return Err(Errno::EINVAL);
+    };
+    if p.is_some_and(|p| !p.is_empty()) {
+        return Err(Errno::EINVAL);
+    }
+    let number = |s: &str| {
+        safe_atou_full(
+            s,
+            10 | SAFE_ATO_REFUSE_PLUS_MINUS | SAFE_ATO_REFUSE_LEADING_WHITESPACE,
+        )
+    };
+    let m = number(&month)?;
+    if !(1..=12).contains(&m) {
+        return Err(Errno::EINVAL);
+    }
+    let d = number(&day)?;
+    if !(1..=31).contains(&d) {
+        return Err(Errno::EINVAL);
+    }
+    let y = number(&year)?;
+    if !(1970..=i32::MAX as u32).contains(&y) {
+        return Err(Errno::EINVAL);
+    }
+
+    // SAFETY: all zeros is a valid value.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let wanted = (d as i32, m as i32 - 1, y as i32 - 1900);
+    (tm.tm_mday, tm.tm_mon, tm.tm_year) = wanted;
+    let v = mktime_or_timegm_usec(&mut tm, true)?;
+    // Something like the 30th of February was turned into another day.
+    if (tm.tm_mday, tm.tm_mon, tm.tm_year) != wanted {
+        return Err(Errno::EINVAL);
+    }
+    Ok(v)
+}
+
+fn get_firmware_date(c: &Context) -> Usec {
+    match get_sysattr(c.device_dmi.as_ref(), "bios_date") {
+        Ok(Some(date)) => parse_firmware_date(&date).unwrap_or(USEC_INFINITY),
+        _ => USEC_INFINITY,
+    }
+}
+
+// Validation
+
+const CHASSIS: [&str; 10] = [
+    "vm",
+    "container",
     "desktop",
     "laptop",
     "convertible",
@@ -67,1889 +490,1518 @@ const VALID_CHASSIS: &[&str] = &[
     "handset",
     "watch",
     "embedded",
-    "vm",
-    "container",
 ];
 
-// ---------------------------------------------------------------------------
-// Data model
-// ---------------------------------------------------------------------------
-
-/// All hostname and machine-info state held by the daemon.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct HostnameState {
-    /// Static hostname (from /etc/hostname).
-    pub static_hostname: String,
-    /// Pretty (human-readable) hostname (from PRETTY_HOSTNAME in /etc/machine-info).
-    pub pretty_hostname: String,
-    /// Transient hostname (live kernel hostname).
-    pub transient_hostname: String,
-    /// Chassis type.
-    pub chassis: String,
-    /// Deployment environment.
-    pub deployment: String,
-    /// Physical location.
-    pub location: String,
-    /// Icon name.
-    pub icon_name: String,
-    /// Hardware vendor (from DMI or machine-info).
-    pub hardware_vendor: String,
-    /// Hardware model (from DMI or machine-info).
-    pub hardware_model: String,
-    /// Operating system pretty name.
-    pub os_pretty_name: String,
-    /// Operating system CPE name.
-    pub os_cpe_name: String,
-    /// Operating system home URL.
-    pub os_home_url: String,
-    /// Kernel name (uname -s).
-    pub kernel_name: String,
-    /// Kernel release (uname -r).
-    pub kernel_release: String,
+fn chassis_is_valid(chassis: &str) -> Option<&'static str> {
+    CHASSIS.into_iter().find(|c| *c == chassis)
 }
 
-// ---------------------------------------------------------------------------
-// Reading state
-// ---------------------------------------------------------------------------
-
-impl HostnameState {
-    /// Load all hostname state from the filesystem.
-    pub fn load() -> Self {
-        Self::load_from(
-            &hostname_path(),
-            &machine_info_path(),
-            OS_RELEASE_PATH,
-            OS_RELEASE_USR_PATH,
-            DMI_CHASSIS_TYPE_PATH,
-            DMI_VENDOR_PATH,
-            DMI_MODEL_PATH,
-        )
-    }
-
-    /// Load state from custom paths (for testing).
-    pub fn load_from(
-        hostname_path: &str,
-        machine_info_path: &str,
-        os_release_path: &str,
-        os_release_usr_path: &str,
-        dmi_chassis_path: &str,
-        dmi_vendor_path: &str,
-        dmi_model_path: &str,
-    ) -> Self {
-        let mut state = HostnameState {
-            static_hostname: read_trimmed(hostname_path).unwrap_or_default(),
-            transient_hostname: get_kernel_hostname(),
-            ..Default::default()
-        };
-
-        // Machine-info
-        let mi = parse_env_file(machine_info_path);
-        state.pretty_hostname = mi.get("PRETTY_HOSTNAME").cloned().unwrap_or_default();
-        state.chassis = mi
-            .get("CHASSIS")
-            .cloned()
-            .unwrap_or_default()
-            .to_lowercase();
-        state.deployment = mi.get("DEPLOYMENT").cloned().unwrap_or_default();
-        state.location = mi.get("LOCATION").cloned().unwrap_or_default();
-        state.icon_name = mi.get("ICON_NAME").cloned().unwrap_or_default();
-
-        // Hardware info: prefer machine-info, fall back to DMI
-        state.hardware_vendor = mi
-            .get("HARDWARE_VENDOR")
-            .cloned()
-            .or_else(|| read_trimmed(dmi_vendor_path))
-            .unwrap_or_default();
-        state.hardware_model = mi
-            .get("HARDWARE_MODEL")
-            .cloned()
-            .or_else(|| read_trimmed(dmi_model_path))
-            .unwrap_or_default();
-
-        // If no chassis in machine-info, try to auto-detect from DMI
-        if state.chassis.is_empty() {
-            state.chassis = detect_chassis_from_dmi(dmi_chassis_path);
-        }
-
-        // OS release info
-        let osr = if Path::new(os_release_path).exists() {
-            parse_env_file(os_release_path)
-        } else {
-            parse_env_file(os_release_usr_path)
-        };
-        state.os_pretty_name = osr.get("PRETTY_NAME").cloned().unwrap_or_default();
-        state.os_cpe_name = osr.get("CPE_NAME").cloned().unwrap_or_default();
-        state.os_home_url = osr.get("HOME_URL").cloned().unwrap_or_default();
-
-        // Kernel info
-        let uname = get_uname();
-        state.kernel_name = uname.0;
-        state.kernel_release = uname.1;
-
-        state
-    }
-
-    /// Return the "effective" hostname: transient if non-empty, else static,
-    /// else "localhost".
-    pub fn hostname(&self) -> &str {
-        if !self.transient_hostname.is_empty() {
-            &self.transient_hostname
-        } else if !self.static_hostname.is_empty() {
-            &self.static_hostname
-        } else {
-            "localhost"
-        }
-    }
-
-    /// Return the effective icon name. If none is set, derive one from the
-    /// chassis type.
-    pub fn effective_icon_name(&self) -> String {
-        if !self.icon_name.is_empty() {
-            return self.icon_name.clone();
-        }
-        match self.chassis.as_str() {
-            "laptop" | "convertible" => "computer-laptop".to_string(),
-            "tablet" => "computer-tablet".to_string(),
-            "handset" => "phone".to_string(),
-            "watch" => "watch".to_string(),
-            "server" => "computer-server".to_string(),
-            "desktop" => "computer".to_string(),
-            "vm" => "computer-vm".to_string(),
-            "container" => "container".to_string(),
-            _ => "computer".to_string(),
-        }
-    }
-
-    /// Format the state as a key=value status block (one per line).
-    pub fn format_status(&self) -> String {
-        let mut out = String::new();
-        out.push_str(&format!(
-            "   Static hostname: {}\n",
-            if self.static_hostname.is_empty() {
-                "(unset)"
-            } else {
-                &self.static_hostname
-            }
-        ));
-        if !self.pretty_hostname.is_empty() {
-            out.push_str(&format!("   Pretty hostname: {}\n", self.pretty_hostname));
-        }
-        if !self.transient_hostname.is_empty() && self.transient_hostname != self.static_hostname {
-            out.push_str(&format!(
-                "Transient hostname: {}\n",
-                self.transient_hostname
-            ));
-        }
-        out.push_str(&format!(
-            "         Icon name: {}\n",
-            self.effective_icon_name()
-        ));
-        if !self.chassis.is_empty() {
-            out.push_str(&format!("           Chassis: {}\n", self.chassis));
-        }
-        if !self.deployment.is_empty() {
-            out.push_str(&format!("        Deployment: {}\n", self.deployment));
-        }
-        if !self.location.is_empty() {
-            out.push_str(&format!("          Location: {}\n", self.location));
-        }
-        if !self.os_pretty_name.is_empty() {
-            out.push_str(&format!("  Operating System: {}\n", self.os_pretty_name));
-        }
-        if !self.os_cpe_name.is_empty() {
-            out.push_str(&format!("CPE OS Name: {}\n", self.os_cpe_name));
-        }
-        if !self.os_home_url.is_empty() {
-            out.push_str(&format!("  Home URL: {}\n", self.os_home_url));
-        }
-        if !self.kernel_name.is_empty() || !self.kernel_release.is_empty() {
-            out.push_str(&format!(
-                "            Kernel: {} {}\n",
-                self.kernel_name, self.kernel_release
-            ));
-        }
-        if !self.hardware_vendor.is_empty() {
-            out.push_str(&format!("  Hardware Vendor: {}\n", self.hardware_vendor));
-        }
-        if !self.hardware_model.is_empty() {
-            out.push_str(&format!("  Hardware Model: {}\n", self.hardware_model));
-        }
-        out
-    }
-
-    /// Format state as machine-readable `key=value` pairs (for `hostnamectl show`).
-    pub fn format_show(&self) -> String {
-        let mut out = String::new();
-        out.push_str(&format!("Hostname={}\n", self.hostname()));
-        out.push_str(&format!("StaticHostname={}\n", self.static_hostname));
-        out.push_str(&format!("PrettyHostname={}\n", self.pretty_hostname));
-        out.push_str(&format!("TransientHostname={}\n", self.transient_hostname));
-        out.push_str(&format!("IconName={}\n", self.effective_icon_name()));
-        out.push_str(&format!("Chassis={}\n", self.chassis));
-        out.push_str(&format!("Deployment={}\n", self.deployment));
-        out.push_str(&format!("Location={}\n", self.location));
-        out.push_str(&format!(
-            "OperatingSystemPrettyName={}\n",
-            self.os_pretty_name
-        ));
-        out.push_str(&format!("OperatingSystemCPEName={}\n", self.os_cpe_name));
-        out.push_str(&format!("OperatingSystemHomeURL={}\n", self.os_home_url));
-        out.push_str(&format!("KernelName={}\n", self.kernel_name));
-        out.push_str(&format!("KernelRelease={}\n", self.kernel_release));
-        out.push_str(&format!("HardwareVendor={}\n", self.hardware_vendor));
-        out.push_str(&format!("HardwareModel={}\n", self.hardware_model));
-        out
-    }
+fn deployment_is_valid(deployment: &str) -> bool {
+    !deployment.is_empty()
+        && deployment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-.:".contains(&b))
 }
 
-// ---------------------------------------------------------------------------
-// Writing state
-// ---------------------------------------------------------------------------
-
-/// Set the static hostname: write to /etc/hostname and optionally set the
-/// kernel hostname too.
-pub fn set_static_hostname(hostname: &str) -> io::Result<()> {
-    set_static_hostname_at(hostname, &hostname_path())
+fn text_is_valid(s: &str) -> bool {
+    string_is_safe(s, SAFE_FOR_BUS - StringSafeFlags::ALLOW_EMPTY)
 }
 
-pub fn set_static_hostname_at(hostname: &str, path: &str) -> io::Result<()> {
-    let clean = hostname.trim();
-    if clean.is_empty() {
-        // Remove the file if the hostname is being unset
-        match fs::remove_file(path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+fn icon_name_is_valid(icon_name: &str) -> bool {
+    string_is_safe(icon_name, StringSafeFlags::FILENAME)
+}
+
+/// What is special about a field of /etc/machine-info that can be set.
+struct MachineInfoField {
+    is_valid: fn(&str) -> bool,
+    bus_property: &'static str,
+    human_name: &'static str,
+    polkit_action: &'static str,
+}
+
+fn machine_info_field(prop: Property) -> MachineInfoField {
+    let (is_valid, bus_property, human_name): (fn(&str) -> bool, _, _) = match prop {
+        Property::PrettyHostname => (text_is_valid, "PrettyHostname", "pretty hostname"),
+        Property::IconName => (icon_name_is_valid, "IconName", "icon name"),
+        Property::Chassis => (|c| chassis_is_valid(c).is_some(), "Chassis", "chassis"),
+        Property::Deployment => (deployment_is_valid, "Deployment", "deployment"),
+        Property::Location => (text_is_valid, "Location", "location"),
+        #[expect(
+            clippy::unreachable,
+            reason = "only called for the fields above, an assertion in C, too"
+        )]
+        _ => unreachable!("cannot be set this way"),
+    };
+    // It could be mistaken for the static one.
+    let polkit_action = if prop == Property::PrettyHostname {
+        POLKIT_SET_STATIC_HOSTNAME
     } else {
-        let mut f = fs::File::create(path)?;
-        writeln!(f, "{}", clean)?;
+        POLKIT_SET_MACHINE_INFO
+    };
+    MachineInfoField {
+        is_valid,
+        bus_property,
+        human_name,
+        polkit_action,
     }
+}
+
+// Chassis
+
+fn fallback_chassis_by_virtualization() -> Option<&'static str> {
+    let v = detect_virtualization()
+        .map_err(|e| log_debug_errno!(e, "Failed to detect virtualization, ignoring"))
+        .ok()?;
+    if v.is_vm() {
+        Some("vm")
+    } else if v.is_container() {
+        Some("container")
+    } else {
+        None
+    }
+}
+
+/// Only the really obvious cases, since the data is not that reliable. The values are from the SMBIOS specification
+/// 3.5.0, section 7.4.1.
+fn chassis_by_dmi_type(t: u32) -> Option<&'static str> {
+    match t {
+        0x03 | 0x04 | 0x06 | 0x07 | 0x0D | 0x23 | 0x24 => Some("desktop"),
+        0x08 | 0x09 | 0x0A | 0x0E => Some("laptop"),
+        0x0B => Some("handset"),
+        0x11 | 0x1C | 0x1D => Some("server"),
+        0x1E => Some("tablet"),
+        0x1F | 0x20 => Some("convertible"),
+        0x21 | 0x22 => Some("embedded"),
+        _ => {
+            log_debug!("Unhandled DMI chassis type 0x{t:02x}, ignoring.");
+            None
+        }
+    }
+}
+
+fn fallback_chassis_by_dmi(c: &Context) -> Option<&'static str> {
+    let t = c.device_dmi.as_ref()?.sysattr_unsigned("chassis_type");
+    chassis_by_dmi_type(
+        t.map_err(|e| log_debug_errno!(e, "Failed to read/parse DMI chassis type, ignoring"))
+            .ok()?,
+    )
+}
+
+/// The values are from the ACPI specification 5.0, section 5.2.9.1.
+fn chassis_by_acpi_profile(t: u32) -> Option<&'static str> {
+    match t {
+        1 | 3 | 6 => Some("desktop"),
+        2 => Some("laptop"),
+        4 | 5 | 7 => Some("server"),
+        8 => Some("tablet"),
+        _ => {
+            log_debug!("Unhandled ACPI PM profile 0x{t:02x}, ignoring.");
+            None
+        }
+    }
+}
+
+fn fallback_chassis_by_acpi(c: &Context) -> Option<&'static str> {
+    let t = c.device_acpi.as_ref()?.sysattr_unsigned("pm_profile");
+    chassis_by_acpi_profile(
+        t.map_err(|e| log_debug_errno!(e, "Failed to read/parse ACPI PM profile, ignoring"))
+            .ok()?,
+    )
+}
+
+/// The specification of device trees uses the same words as we do.
+fn fallback_chassis_by_device_tree(c: &Context) -> Option<&'static str> {
+    let t = c
+        .device_tree
+        .as_ref()?
+        .sysattr_safe_string("chassis-type")
+        .map_err(|e| log_debug_errno!(e, "Failed to read device-tree chassis type, ignoring"))
+        .ok()?;
+    let chassis = chassis_is_valid(&t);
+    if chassis.is_none() {
+        log_debug!("Invalid device-tree chassis type \"{t}\", ignoring.");
+    }
+    chassis
+}
+
+fn context_get_chassis(c: &Context) -> Option<String> {
+    if let Some(chassis) = c.get_set(Property::Chassis) {
+        return Some(chassis.into());
+    }
+    if let Ok(chassis) = get_dmi_property(c, "ID_CHASSIS") {
+        return Some(chassis);
+    }
+    fallback_chassis_by_virtualization()
+        .or_else(|| fallback_chassis_by_dmi(c))
+        .or_else(|| fallback_chassis_by_acpi(c))
+        .or_else(|| fallback_chassis_by_device_tree(c))
+        .map(Into::into)
+}
+
+fn context_get_icon_name(c: &Context) -> String {
+    match (c.get_set(Property::IconName), context_get_chassis(c)) {
+        (Some(name), _) => name.into(),
+        (None, Some(chassis)) => format!("computer-{chassis}"),
+        (None, None) => "computer".into(),
+    }
+}
+
+// Setting
+
+/// Returns whether anything was changed.
+fn context_update_kernel_hostname(
+    c: &mut Context,
+    transient_hostname: Option<&str>,
+) -> Result<bool> {
+    // /etc/hostname comes first, then the transient one, e.g. from DHCP.
+    let (hn, source) = match (
+        c.get(Property::StaticHostnameSubstitutedWildcards),
+        transient_hostname,
+    ) {
+        (Some(hn), _) => (hn.to_owned(), HostnameSource::Static),
+        (None, Some(hn)) => (hn.to_owned(), HostnameSource::Transient),
+        (None, None) => (get_default_hostname_or_fallback(), HostnameSource::Default),
+    };
+
+    let mut changed =
+        sethostname_idempotent(&hn).map_err(|e| log_error_errno!(e, "Failed to set hostname"))?;
+    if c.hostname_source != Some(source) {
+        c.hostname_source = Some(source);
+        changed = true;
+    }
+    if changed {
+        log_info!("Hostname set to <{hn}> ({source})");
+        hostname_update_source_hint(&hn, source);
+    } else {
+        log_debug!("Hostname was already set to <{hn}>.");
+    }
+    Ok(changed)
+}
+
+fn unlink(path: &str) -> Result {
+    match nix::unistd::unlink(path) {
+        Err(Errno::ENOENT) => Ok(()),
+        r => r,
+    }
+}
+
+/// After a failure the cached values are not those of the file, so that they are read again.
+fn context_write_data_static_hostname(c: &mut Context) -> Result {
+    let stat = c.etc_hostname_stat.take();
+
+    let path = etc_hostname();
+    match c.get_set(Property::StaticHostname) {
+        None => unlink(path).map_err(|e| log_error_errno!(e, "Failed to remove '{path}'"))?,
+        Some(name) => {
+            let flags = WriteStringFileFlags::CREATE
+                | WriteStringFileFlags::ATOMIC
+                | WriteStringFileFlags::LABEL;
+            write_string_file(path, name, flags)
+                .map_err(|e| log_error_errno!(e, "Failed to write '{path}'"))?;
+        }
+    }
+    c.etc_hostname_stat = stat;
     Ok(())
 }
 
-/// Set the transient (kernel) hostname via `sethostname(2)`.
-pub fn set_transient_hostname(hostname: &str) -> io::Result<()> {
-    nix::unistd::sethostname(hostname).map_err(|e| io::Error::other(e.to_string()))
-}
+/// The same about failures.
+fn context_write_data_machine_info(c: &mut Context) -> Result {
+    let stat = c.etc_machine_info_stat.take();
 
-/// Update a key in /etc/machine-info. If value is empty, the key is removed.
-pub fn set_machine_info_key(key: &str, value: &str) -> io::Result<()> {
-    set_machine_info_key_at(key, value, &machine_info_path())
-}
-
-pub fn set_machine_info_key_at(key: &str, value: &str, path: &str) -> io::Result<()> {
-    let mut entries = parse_env_file(path);
-
-    if value.is_empty() {
-        entries.remove(key);
-    } else {
-        entries.insert(key.to_string(), value.to_string());
+    let path = etc_machine_info();
+    let mut l = match load_env_file(path) {
+        Ok(l) => l,
+        Err(Errno::ENOENT) => Vec::new(),
+        Err(e) => return Err(log_error_errno!(e, "Failed to read '{path}'")),
+    };
+    for (name, p) in &MACHINE_INFO_FIELDS[..N_MACHINE_INFO_SETTABLE] {
+        strv_env_assign(&mut l, name, c.get_set(*p))?;
     }
-
-    write_env_file(path, &entries)
+    if l.is_empty() {
+        unlink(path).map_err(|e| log_error_errno!(e, "Failed to unlink '{path}'"))?;
+    } else {
+        write_env_file::<&str, _>(
+            sd_basic::fd_util::AT_FDCWD,
+            path,
+            &[],
+            &l,
+            WriteEnvFileFlags::LABEL,
+        )
+        .map_err(|e| log_error_errno!(e, "Failed to write '{path}'"))?;
+    }
+    c.etc_machine_info_stat = stat;
+    Ok(())
 }
 
-/// Write all machine-info entries to a file in `KEY="value"` format.
-fn write_env_file(path: &str, entries: &BTreeMap<String, String>) -> io::Result<()> {
-    if entries.is_empty() {
-        // Remove the file if there are no entries
-        match fs::remove_file(path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+fn context_determine_hostname_source(c: &mut Context) {
+    if c.hostname_source.is_some() {
+        return;
+    }
+    let hostname = gethostname_full(GetHostnameFlags::ALLOW_LOCALHOST).ok();
+    if hostname.as_deref() == c.get(Property::StaticHostnameSubstitutedWildcards) {
+        c.hostname_source = Some(HostnameSource::Static);
+        return;
+    }
+    // Somebody else may have set another one since the default was recorded.
+    let is_default = hostname_matches_default(hostname.as_deref()).unwrap_or_else(|e| {
+        log_warning_errno!(
+            e,
+            "Failed to check whether hostname is the recorded default, assuming not"
+        );
+        false
+    });
+    c.hostname_source = Some(if is_default {
+        HostnameSource::Default
+    } else {
+        HostnameSource::Transient
+    });
+}
+
+// Properties
+
+type Reply<'a> = &'a mut Message;
+
+fn append_string(reply: Reply<'_>, s: Option<&str>) -> BusResult {
+    Ok(reply.append(s.unwrap_or(""))?)
+}
+
+macro_rules! hardware_property {
+    ($name:ident, $property:ident, $getter:ident) => {
+        fn $name(c: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+            context_read_machine_info(c);
+            match c.get_set(Property::$property) {
+                Some(s) => append_string(reply, Some(s)),
+                None => append_string(reply, $getter(c).ok().as_deref()),
+            }
         }
+    };
+}
+hardware_property!(
+    property_get_hardware_vendor,
+    HardwareVendor,
+    get_hardware_vendor
+);
+hardware_property!(
+    property_get_hardware_model,
+    HardwareModel,
+    get_hardware_model
+);
+hardware_property!(property_get_hardware_sku, HardwareSku, get_hardware_sku);
+hardware_property!(
+    property_get_hardware_version,
+    HardwareVersion,
+    get_hardware_version
+);
+
+fn property_get_firmware_version(c: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    append_string(reply, get_firmware_version(c).as_deref())
+}
+
+fn property_get_firmware_vendor(c: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    append_string(reply, get_firmware_vendor(c).as_deref())
+}
+
+fn property_get_firmware_date(c: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    Ok(reply.append(&get_firmware_date(c))?)
+}
+
+fn property_get_chassis_asset_tag(c: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    append_string(reply, get_chassis_asset_tag(c).ok().as_deref())
+}
+
+fn property_get_hostname(_: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    let hn = match gethostname_strict() {
+        Err(Errno::ENXIO) => get_default_hostname_or_fallback(),
+        r => r?,
+    };
+    append_string(reply, Some(&hn))
+}
+
+fn property_get_static_hostname(c: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    context_read_etc_hostname(c);
+    append_string(reply, c.get(Property::StaticHostnameSubstitutedWildcards))
+}
+
+fn property_get_default_hostname(_: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    append_string(reply, Some(&get_default_hostname_or_fallback()))
+}
+
+fn property_get_hostname_source(c: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    context_read_etc_hostname(c);
+    context_determine_hostname_source(c);
+    append_string(reply, c.hostname_source.map(HostnameSource::as_str))
+}
+
+fn property_get_machine_info_field<const P: usize>(
+    c: &mut Context,
+    _: &(),
+    reply: Reply<'_>,
+) -> BusResult {
+    context_read_machine_info(c);
+    append_string(reply, c.data[P].as_deref())
+}
+
+fn current_tags(c: &Context) -> Result<Vec<String>> {
+    machine_tags_from_string(c.get(Property::Tags).unwrap_or(""), true)
+}
+
+fn current_tags_or_warn(c: &Context) -> Vec<String> {
+    current_tags(c).unwrap_or_else(|e| {
+        let tags = c.get(Property::Tags).unwrap_or("(null)");
+        log_warning_errno!(e, "Failed to parse machine tags '{tags}', ignoring");
+        Vec::new()
+    })
+}
+
+fn property_get_tags(c: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    context_read_machine_info(c);
+    Ok(reply.append(&current_tags_or_warn(c))?)
+}
+
+fn property_get_os_release_field<const P: usize>(
+    c: &mut Context,
+    _: &(),
+    reply: Reply<'_>,
+) -> BusResult {
+    context_read_os_release(c);
+    append_string(reply, c.data[P].as_deref())
+}
+
+fn get_os_support_end(c: &Context) -> Usec {
+    let end = c
+        .get(Property::OsSupportEnd)
+        .map(|s| os_release_support_ended(Some(s), false));
+    end.and_then(Result::ok)
+        .map_or(USEC_INFINITY, |(_, eol)| eol)
+}
+
+fn property_get_os_support_end(c: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    context_read_os_release(c);
+    Ok(reply.append(&get_os_support_end(c))?)
+}
+
+fn property_get_icon_name(c: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    context_read_machine_info(c);
+    append_string(reply, Some(&context_get_icon_name(c)))
+}
+
+fn property_get_chassis(c: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    context_read_machine_info(c);
+    append_string(reply, context_get_chassis(c).as_deref())
+}
+
+struct Uname {
+    sysname: String,
+    release: String,
+    version: String,
+}
+
+fn uname() -> Result<Uname> {
+    let u = nix::sys::utsname::uname()?;
+    let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
+    Ok(Uname {
+        sysname: text(u.sysname()),
+        release: text(u.release()),
+        version: text(u.version()),
+    })
+}
+
+fn property_get_kernel_name(_: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    append_string(reply, Some(&uname()?.sysname))
+}
+
+fn property_get_kernel_release(_: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    append_string(reply, Some(&uname()?.release))
+}
+
+fn property_get_kernel_version(_: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    append_string(reply, Some(&uname()?.version))
+}
+
+fn append_id128(reply: Reply<'_>, id: Id128) -> BusResult {
+    Ok(reply.append(&id.bytes[..])?)
+}
+
+fn property_get_machine_id(_: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    append_id128(reply, sd_id128_get_machine()?)
+}
+
+fn property_get_boot_id(_: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    append_id128(reply, sd_id128_get_boot()?)
+}
+
+fn property_get_vsock_cid(_: &mut Context, _: &(), reply: Reply<'_>) -> BusResult {
+    Ok(reply.append(&vsock_get_local_cid().unwrap_or(libc::VMADDR_CID_ANY))?)
+}
+
+// Methods
+
+/// EUCLEAN if the name is not valid.
+fn validate_and_substitute_hostname(name: Option<&str>) -> Result<Option<String>> {
+    let Some(name) = name else { return Ok(None) };
+    let s = hostname_substitute_wildcards(name)
+        .map_err(|e| log_error_errno!(e, "Failed to substitute wildcards in hostname"))?;
+    if hostname_is_valid(&s, ValidHostnameFlags::empty()) {
+        Ok(Some(s))
+    } else {
+        Err(Errno::EUCLEAN)
+    }
+}
+
+fn invalid_args(message: String) -> Error {
+    Error::new(SD_BUS_ERROR_INVALID_ARGS, message)
+}
+
+fn bus_validate_and_substitute_hostname(name: Option<&str>) -> BusResult<Option<String>> {
+    validate_and_substitute_hostname(name).map_err(|e| match (e, name) {
+        (Errno::EUCLEAN, Some(name)) => invalid_args(format!("Invalid hostname '{name}'")),
+        _ => e.into(),
+    })
+}
+
+fn failed(what: &str) -> impl Fn(Errno) -> Error {
+    move |e| Error::from_errno(e, format!("{what}: {}", sd_basic::errno::strerror(e)))
+}
+
+/// An error from writing `file`. `what` is the message for everything that has no name of its own.
+fn write_error(e: Errno, file: &str, what: &str) -> Error {
+    if errno_is_privilege(e) {
+        Error::new(
+            BUS_ERROR_FILE_IS_PROTECTED,
+            format!("Not allowed to update {file}."),
+        )
+    } else if e == Errno::EROFS {
+        Error::new(
+            BUS_ERROR_READ_ONLY_FILESYSTEM,
+            format!("{file} is in a read-only filesystem."),
+        )
+    } else {
+        failed(what)(e)
+    }
+}
+
+/// Returns whether the method may go on. If not the reply comes later.
+fn bus_verify(c: &mut Context, m: &Message, action: &str, interactive: bool) -> BusResult<bool> {
+    let flags = if interactive {
+        PolkitFlags::ALLOW_INTERACTIVE
+    } else {
+        PolkitFlags::empty()
+    };
+    Ok(bus_verify_polkit_async_full(c, m, action, &[], None, flags)?.is_some())
+}
+
+fn emit_changed(c: &mut Context, names: &[&str]) {
+    let bus = c.bus();
+    bus_emit_properties_changed(c, &bus, PATH, INTERFACE, names);
+}
+
+fn method_set_hostname(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    let (name, interactive): (&str, bool) = m.read_args()?;
+    let name = bus_validate_and_substitute_hostname(non_empty(Some(name)))?;
+
+    if !bus_verify(c, m, POLKIT_SET_HOSTNAME, interactive)? {
         return Ok(());
     }
 
-    let mut f = fs::File::create(path)?;
-    for (k, v) in entries {
-        // Quote values that contain spaces or special characters
-        if v.contains(|c: char| c.is_whitespace() || c == '"' || c == '\\' || c == '$') {
-            let escaped = v.replace('\\', "\\\\").replace('"', "\\\"");
-            writeln!(f, "{}=\"{}\"", k, escaped)?;
-        } else {
-            writeln!(f, "{}={}", k, v)?;
-        }
+    context_read_etc_hostname(c);
+    if context_update_kernel_hostname(c, name.as_deref())
+        .map_err(failed("Failed to set hostname"))?
+    {
+        emit_changed(c, &["Hostname", "HostnameSource"]);
     }
+    Ok(m.reply_method_return(&())?)
+}
+
+fn method_set_static_hostname(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    let (name, interactive): (&str, bool) = m.read_args()?;
+    let name = non_empty(Some(name));
+
+    context_read_etc_hostname(c);
+    if name == c.get(Property::StaticHostname) {
+        return Ok(m.reply_method_return(&())?);
+    }
+    let substituted = bus_validate_and_substitute_hostname(name)?;
+
+    if !bus_verify(c, m, POLKIT_SET_STATIC_HOSTNAME, interactive)? {
+        return Ok(());
+    }
+
+    c.set(Property::StaticHostname, name.map(Into::into));
+    c.set(Property::StaticHostnameSubstitutedWildcards, substituted);
+    context_write_data_static_hostname(c)
+        .map_err(|e| write_error(e, "/etc/hostname", "Failed to set static hostname"))?;
+    context_update_kernel_hostname(c, None).map_err(failed("Failed to set hostname"))?;
+
+    emit_changed(c, &["StaticHostname", "Hostname", "HostnameSource"]);
+    Ok(m.reply_method_return(&())?)
+}
+
+fn context_set_machine_info(
+    c: &mut Context,
+    prop: Property,
+    field: &MachineInfoField,
+    name: Option<&str>,
+) -> Result {
+    c.set(prop, name.map(Into::into));
+    context_write_data_machine_info(c)?;
+    log_info!(
+        "Changed {} to '{}'",
+        field.human_name,
+        name.unwrap_or("n/a")
+    );
+    emit_changed(c, &[field.bus_property]);
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+fn set_machine_info(c: &mut Context, m: &Message, prop: Property) -> BusResult {
+    let (name, interactive): (&str, bool) = m.read_args()?;
+    let name = non_empty(Some(name));
+    let field = machine_info_field(prop);
 
-/// Read a file and return its trimmed contents, or None on error.
-fn read_trimmed(path: &str) -> Option<String> {
-    fs::read_to_string(path).ok().map(|s| s.trim().to_string())
+    context_read_machine_info(c);
+    if name == c.get(prop) {
+        return Ok(m.reply_method_return(&())?);
+    }
+    if let Some(name) = name.filter(|n| !(field.is_valid)(n)) {
+        return Err(invalid_args(format!(
+            "Invalid {} '{name}'",
+            field.human_name
+        )));
+    }
+    if !bus_verify(c, m, field.polkit_action, interactive)? {
+        return Ok(());
+    }
+
+    context_set_machine_info(c, prop, &field, name)
+        .map_err(|e| write_error(e, "/etc/machine-info", "Failed to write machine info"))?;
+    Ok(m.reply_method_return(&())?)
 }
 
-/// Parse an environment-style file (`KEY=VALUE` or `KEY="VALUE"` per line).
-fn parse_env_file(path: &str) -> BTreeMap<String, String> {
-    parse_env_file_content(&fs::read_to_string(path).unwrap_or_default())
+fn method_set_pretty_hostname(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    set_machine_info(c, m, Property::PrettyHostname)
 }
 
-/// Parse environment file content.
-fn parse_env_file_content(content: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim();
-            let mut value = value.trim().to_string();
-            // Strip surrounding quotes
-            if (value.starts_with('"') && value.ends_with('"'))
-                || (value.starts_with('\'') && value.ends_with('\''))
-            {
-                value = value[1..value.len() - 1].to_string();
-            }
-            // Unescape common escape sequences
-            value = value.replace("\\\"", "\"").replace("\\\\", "\\");
-            if !key.is_empty() {
-                map.insert(key.to_string(), value);
-            }
-        }
-    }
-    map
+fn method_set_icon_name(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    set_machine_info(c, m, Property::IconName)
 }
 
-/// Get the kernel hostname via `gethostname(2)`.
-fn get_kernel_hostname() -> String {
-    nix::unistd::gethostname()
-        .ok()
-        .and_then(|s| s.into_string().ok())
-        .unwrap_or_default()
+fn method_set_chassis(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    set_machine_info(c, m, Property::Chassis)
 }
 
-/// Get uname sysname and release.
-fn get_uname() -> (String, String) {
-    let info = nix::sys::utsname::uname();
-    match info {
-        Ok(u) => (
-            u.sysname().to_string_lossy().to_string(),
-            u.release().to_string_lossy().to_string(),
-        ),
-        Err(_) => ("Linux".to_string(), String::new()),
-    }
+fn method_set_deployment(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    set_machine_info(c, m, Property::Deployment)
 }
 
-/// Detect chassis type from DMI chassis_type value.
-/// See SMBIOS spec for chassis type numbers.
-fn detect_chassis_from_dmi(dmi_chassis_path: &str) -> String {
-    let raw = match read_trimmed(dmi_chassis_path) {
-        Some(s) => s,
-        None => return String::new(),
-    };
-    let chassis_type: u32 = match raw.parse() {
-        Ok(v) => v,
-        Err(_) => return String::new(),
-    };
-    match chassis_type {
-        1 | 2 => "desktop".to_string(), // Other, Unknown -> default to desktop
-        3 | 4 | 5 | 6 | 7 | 24 => "desktop".to_string(), // Desktop, LP Desktop, Pizza Box, Mini Tower, Tower, Sealed-Case PC
-        8..=10 => "laptop".to_string(),                  // Portable, Laptop, Notebook
-        11 => "handset".to_string(),                     // Hand Held
-        12 => "laptop".to_string(), // Docking Station -> associated with laptops
-        13 => "desktop".to_string(), // All In One
-        14 => "laptop".to_string(), // Sub Notebook
-        15 | 16 => "desktop".to_string(), // Space-saving, Lunch Box
-        17 => "server".to_string(), // Main Server Chassis
-        23 => "server".to_string(), // Rack Mount Chassis
-        25 => "server".to_string(), // Blade
-        28 => "server".to_string(), // Blade Enclosure
-        30 => "tablet".to_string(), // Tablet
-        31 => "convertible".to_string(), // Convertible
-        32 => "laptop".to_string(), // Detachable
-        _ => String::new(),
-    }
+fn method_set_location(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    set_machine_info(c, m, Property::Location)
 }
 
-/// Validate a chassis string.
-fn is_valid_chassis(chassis: &str) -> bool {
-    chassis.is_empty() || VALID_CHASSIS.contains(&chassis)
+fn context_store_tags(c: &mut Context, tags: &[String]) -> Result {
+    c.set(
+        Property::Tags,
+        Some(tags.join(":")).filter(|t| !t.is_empty()),
+    );
+    context_write_data_machine_info(c)?;
+    log_info!("Changed tags to '{}'", c.get(Property::Tags).unwrap_or(""));
+    emit_changed(c, &["Tags"]);
+    Ok(())
 }
 
-/// Validate a hostname string. Must be non-empty, <= 64 chars, contain only
-/// alphanumerics, hyphens, and dots, and not start/end with a hyphen or dot.
-fn is_valid_hostname(name: &str) -> bool {
-    if name.is_empty() || name.len() > 64 {
-        return false;
+fn bus_store_tags(c: &mut Context, m: &Message, tags: &[String]) -> BusResult {
+    if !bus_verify(c, m, POLKIT_SET_MACHINE_INFO, false)? {
+        return Ok(());
     }
-    if name.starts_with('.') || name.starts_with('-') {
-        return false;
-    }
-    if name.ends_with('.') || name.ends_with('-') {
-        return false;
-    }
-    name.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    context_store_tags(c, tags).map_err(|e| {
+        log_error_errno!(e, "Failed to write machine info");
+        write_error(e, "/etc/machine-info", "Failed to write machine info")
+    })?;
+    Ok(m.reply_method_return(&())?)
 }
 
-// ---------------------------------------------------------------------------
-// Shared state for D-Bus
-// ---------------------------------------------------------------------------
-
-type SharedState = Arc<Mutex<HostnameState>>;
-
-// ---------------------------------------------------------------------------
-// D-Bus interface: org.freedesktop.hostname1
-// ---------------------------------------------------------------------------
-
-/// D-Bus interface struct for org.freedesktop.hostname1.
-///
-/// Properties (all read-only, matching upstream systemd):
-///   Hostname, StaticHostname, PrettyHostname, IconName, Chassis,
-///   Deployment, Location, KernelName, KernelRelease,
-///   OperatingSystemPrettyName, OperatingSystemCPEName,
-///   OperatingSystemHomeURL, HardwareVendor, HardwareModel,
-///   HostnameSource
-///
-/// Methods:
-///   SetHostname(s hostname, b interactive) → sets transient hostname
-///   SetStaticHostname(s hostname, b interactive) → sets static hostname
-///   SetPrettyHostname(s hostname, b interactive)
-///   SetIconName(s icon, b interactive)
-///   SetChassis(s chassis, b interactive)
-///   SetDeployment(s deployment, b interactive)
-///   SetLocation(s location, b interactive)
-///   GetProductUUID(b interactive) → ay
-///   Describe() → s (JSON description)
-struct Hostname1Manager {
-    state: SharedState,
+fn too_many_tags() -> Error {
+    invalid_args("Too many machine tags specified.".into())
 }
 
-#[zbus::interface(name = "org.freedesktop.hostname1")]
-impl Hostname1Manager {
-    // --- Properties (read-only) ---
-
-    #[zbus(property, name = "Hostname")]
-    fn hostname(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.hostname().to_string()
+fn method_set_tags(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    let mut tags: Vec<String> = m.read_strv()?.into_iter().map(Into::into).collect();
+    strv_sort_uniq(&mut tags);
+    if tags.len() > MACHINE_TAGS_MAX {
+        return Err(too_many_tags());
+    }
+    if !machine_tag_list_is_valid(&tags) {
+        return Err(invalid_args(format!("Invalid tags '{}'", tags.join(":"))));
     }
 
-    #[zbus(property, name = "StaticHostname")]
-    fn static_hostname(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.static_hostname.clone()
+    context_read_machine_info(c);
+    let current =
+        current_tags(c).map_err(|e| log_error_errno!(e, "Failed to parse current machine tags"))?;
+    if current == tags {
+        return Ok(m.reply_method_return(&())?);
     }
-
-    #[zbus(property, name = "PrettyHostname")]
-    fn pretty_hostname(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.pretty_hostname.clone()
-    }
-
-    #[zbus(property, name = "IconName")]
-    fn icon_name(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.effective_icon_name()
-    }
-
-    #[zbus(property, name = "Chassis")]
-    fn chassis(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.chassis.clone()
-    }
-
-    #[zbus(property, name = "Deployment")]
-    fn deployment(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.deployment.clone()
-    }
-
-    #[zbus(property, name = "Location")]
-    fn location(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.location.clone()
-    }
-
-    #[zbus(property, name = "KernelName")]
-    fn kernel_name(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.kernel_name.clone()
-    }
-
-    #[zbus(property, name = "KernelRelease")]
-    fn kernel_release(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.kernel_release.clone()
-    }
-
-    #[zbus(property, name = "OperatingSystemPrettyName")]
-    fn operating_system_pretty_name(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.os_pretty_name.clone()
-    }
-
-    #[zbus(property, name = "OperatingSystemCPEName")]
-    fn operating_system_cpe_name(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.os_cpe_name.clone()
-    }
-
-    #[zbus(property, name = "OperatingSystemHomeURL")]
-    fn operating_system_home_url(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.os_home_url.clone()
-    }
-
-    #[zbus(property, name = "HardwareVendor")]
-    fn hardware_vendor(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.hardware_vendor.clone()
-    }
-
-    #[zbus(property, name = "HardwareModel")]
-    fn hardware_model(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.hardware_model.clone()
-    }
-
-    #[zbus(property, name = "HostnameSource")]
-    fn hostname_source(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let source = if !s.static_hostname.is_empty() {
-            "static"
-        } else if !s.transient_hostname.is_empty() {
-            "transient"
-        } else {
-            "default"
-        };
-        source.to_string()
-    }
-
-    // --- Methods ---
-
-    fn set_hostname(&self, hostname: String, _interactive: bool) -> zbus::fdo::Result<()> {
-        if !hostname.is_empty() && !is_valid_hostname(&hostname) {
-            return Err(zbus::fdo::Error::Failed(format!(
-                "Invalid hostname '{}'",
-                hostname
-            )));
-        }
-        if let Err(e) = set_transient_hostname(&hostname) {
-            return Err(zbus::fdo::Error::Failed(format!(
-                "Failed to set transient hostname: {}",
-                e
-            )));
-        }
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.transient_hostname = if hostname.is_empty() {
-            get_kernel_hostname()
-        } else {
-            hostname
-        };
-        Ok(())
-    }
-
-    fn set_static_hostname(&self, hostname: String, _interactive: bool) -> zbus::fdo::Result<()> {
-        if !hostname.is_empty() && !is_valid_hostname(&hostname) {
-            return Err(zbus::fdo::Error::Failed(format!(
-                "Invalid hostname '{}'",
-                hostname
-            )));
-        }
-        if let Err(e) = set_static_hostname(&hostname) {
-            return Err(zbus::fdo::Error::Failed(format!(
-                "Failed to set static hostname: {}",
-                e
-            )));
-        }
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.static_hostname = hostname;
-        Ok(())
-    }
-
-    fn set_pretty_hostname(&self, hostname: String, _interactive: bool) -> zbus::fdo::Result<()> {
-        if let Err(e) = set_machine_info_key("PRETTY_HOSTNAME", &hostname) {
-            return Err(zbus::fdo::Error::Failed(format!(
-                "Failed to set pretty hostname: {}",
-                e
-            )));
-        }
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.pretty_hostname = hostname;
-        Ok(())
-    }
-
-    fn set_icon_name(&self, icon: String, _interactive: bool) -> zbus::fdo::Result<()> {
-        if let Err(e) = set_machine_info_key("ICON_NAME", &icon) {
-            return Err(zbus::fdo::Error::Failed(format!(
-                "Failed to set icon name: {}",
-                e
-            )));
-        }
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.icon_name = icon;
-        Ok(())
-    }
-
-    fn set_chassis(&self, chassis: String, _interactive: bool) -> zbus::fdo::Result<()> {
-        let chassis = chassis.to_lowercase();
-        if !is_valid_chassis(&chassis) {
-            return Err(zbus::fdo::Error::Failed(format!(
-                "Invalid chassis '{}'. Valid values: {}",
-                chassis,
-                VALID_CHASSIS.join(", ")
-            )));
-        }
-        if let Err(e) = set_machine_info_key("CHASSIS", &chassis) {
-            return Err(zbus::fdo::Error::Failed(format!(
-                "Failed to set chassis: {}",
-                e
-            )));
-        }
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.chassis = chassis;
-        Ok(())
-    }
-
-    fn set_deployment(&self, deployment: String, _interactive: bool) -> zbus::fdo::Result<()> {
-        if let Err(e) = set_machine_info_key("DEPLOYMENT", &deployment) {
-            return Err(zbus::fdo::Error::Failed(format!(
-                "Failed to set deployment: {}",
-                e
-            )));
-        }
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.deployment = deployment;
-        Ok(())
-    }
-
-    fn set_location(&self, location: String, _interactive: bool) -> zbus::fdo::Result<()> {
-        if let Err(e) = set_machine_info_key("LOCATION", &location) {
-            return Err(zbus::fdo::Error::Failed(format!(
-                "Failed to set location: {}",
-                e
-            )));
-        }
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.location = location;
-        Ok(())
-    }
-
-    fn get_product_uuid(&self, _interactive: bool) -> Vec<u8> {
-        match fs::read_to_string("/sys/class/dmi/id/product_uuid") {
-            Ok(s) => {
-                let hex: String = s.trim().replace('-', "");
-                let mut bytes = Vec::with_capacity(16);
-                let mut i = 0;
-                while i + 1 < hex.len() && bytes.len() < 16 {
-                    if let Ok(b) = u8::from_str_radix(&hex[i..i + 2], 16) {
-                        bytes.push(b);
-                    }
-                    i += 2;
-                }
-                bytes
-            }
-            Err(_) => vec![0u8; 16],
-        }
-    }
-
-    fn describe(&self) -> String {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let hostname_source = if !s.static_hostname.is_empty() {
-            "static"
-        } else if !s.transient_hostname.is_empty() {
-            "transient"
-        } else {
-            "default"
-        };
-        format!(
-            concat!(
-                "{{",
-                "\"Hostname\":\"{}\",",
-                "\"StaticHostname\":\"{}\",",
-                "\"PrettyHostname\":\"{}\",",
-                "\"IconName\":\"{}\",",
-                "\"Chassis\":\"{}\",",
-                "\"Deployment\":\"{}\",",
-                "\"Location\":\"{}\",",
-                "\"KernelName\":\"{}\",",
-                "\"KernelRelease\":\"{}\",",
-                "\"OperatingSystemPrettyName\":\"{}\",",
-                "\"OperatingSystemCPEName\":\"{}\",",
-                "\"OperatingSystemHomeURL\":\"{}\",",
-                "\"HardwareVendor\":\"{}\",",
-                "\"HardwareModel\":\"{}\",",
-                "\"HostnameSource\":\"{}\"",
-                "}}"
-            ),
-            json_escape(s.hostname()),
-            json_escape(&s.static_hostname),
-            json_escape(&s.pretty_hostname),
-            json_escape(&s.effective_icon_name()),
-            json_escape(&s.chassis),
-            json_escape(&s.deployment),
-            json_escape(&s.location),
-            json_escape(&s.kernel_name),
-            json_escape(&s.kernel_release),
-            json_escape(&s.os_pretty_name),
-            json_escape(&s.os_cpe_name),
-            json_escape(&s.os_home_url),
-            json_escape(&s.hardware_vendor),
-            json_escape(&s.hardware_model),
-            hostname_source,
-        )
-    }
+    bus_store_tags(c, m, &tags)
 }
 
-/// Escape a string for embedding in a JSON value.
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c < '\x20' => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// Set up the D-Bus connection and register the hostname1 interface.
-///
-/// Uses zbus's blocking connection which dispatches messages automatically
-/// in a background thread. The returned `Connection` must be kept alive
-/// for as long as we want to serve D-Bus requests.
-fn setup_dbus(shared: SharedState) -> Result<Connection, String> {
-    let iface = Hostname1Manager { state: shared };
-    let conn = zbus::blocking::connection::Builder::system()
-        .map_err(|e| format!("D-Bus builder failed: {}", e))?
-        .name(DBUS_NAME)
-        .map_err(|e| format!("D-Bus name request failed: {}", e))?
-        .serve_at(DBUS_PATH, iface)
-        .map_err(|e| format!("D-Bus serve_at failed: {}", e))?
-        .build()
-        .map_err(|e| format!("D-Bus connection failed: {}", e))?;
-    Ok(conn)
-}
-
-// ---------------------------------------------------------------------------
-// Control socket protocol
-// ---------------------------------------------------------------------------
-
-/// Handle a single command received on the control socket.
-/// Commands are simple line-based: `COMMAND [ARGS...]`
-fn handle_control_command(line: &str) -> String {
-    let parts: Vec<&str> = line.trim().splitn(3, ' ').collect();
-    let cmd = parts.first().copied().unwrap_or("");
-
-    match cmd {
-        "STATUS" | "status" => {
-            let state = HostnameState::load();
-            state.format_status()
-        }
-        "SHOW" | "show" => {
-            let state = HostnameState::load();
-            state.format_show()
-        }
-        "SET-HOSTNAME" | "set-hostname" => {
-            let hostname = parts.get(1).unwrap_or(&"");
-            if hostname.is_empty() {
-                // Unset static hostname
-                if let Err(e) = set_static_hostname("") {
-                    return format!("ERROR: {}\n", e);
-                }
-            } else if !is_valid_hostname(hostname) {
-                return format!("ERROR: Invalid hostname '{}'\n", hostname);
-            } else {
-                if let Err(e) = set_static_hostname(hostname) {
-                    return format!("ERROR: {}\n", e);
-                }
-                if let Err(e) = set_transient_hostname(hostname) {
-                    return format!("ERROR: {}\n", e);
-                }
-            }
-            "OK\n".to_string()
-        }
-        "SET-STATIC-HOSTNAME" | "set-static-hostname" => {
-            let hostname = parts.get(1).unwrap_or(&"");
-            if !hostname.is_empty() && !is_valid_hostname(hostname) {
-                return format!("ERROR: Invalid hostname '{}'\n", hostname);
-            }
-            match set_static_hostname(hostname) {
-                Ok(()) => "OK\n".to_string(),
-                Err(e) => format!("ERROR: {}\n", e),
-            }
-        }
-        "SET-TRANSIENT-HOSTNAME" | "set-transient-hostname" => {
-            let hostname = parts.get(1).unwrap_or(&"");
-            if !hostname.is_empty() && !is_valid_hostname(hostname) {
-                return format!("ERROR: Invalid hostname '{}'\n", hostname);
-            }
-            match set_transient_hostname(hostname) {
-                Ok(()) => "OK\n".to_string(),
-                Err(e) => format!("ERROR: {}\n", e),
-            }
-        }
-        "SET-PRETTY-HOSTNAME" | "set-pretty-hostname" => {
-            // Pretty hostname can contain spaces, so use everything after the command
-            let pretty = if parts.len() >= 2 {
-                line.trim().split_once(' ').map(|x| x.1).unwrap_or("")
-            } else {
-                ""
-            };
-            match set_machine_info_key("PRETTY_HOSTNAME", pretty) {
-                Ok(()) => "OK\n".to_string(),
-                Err(e) => format!("ERROR: {}\n", e),
-            }
-        }
-        "SET-CHASSIS" | "set-chassis" => {
-            let chassis = parts.get(1).unwrap_or(&"").to_lowercase();
-            if !is_valid_chassis(&chassis) {
-                return format!(
-                    "ERROR: Invalid chassis '{}'. Valid values: {}\n",
-                    chassis,
-                    VALID_CHASSIS.join(", ")
-                );
-            }
-            match set_machine_info_key("CHASSIS", &chassis) {
-                Ok(()) => "OK\n".to_string(),
-                Err(e) => format!("ERROR: {}\n", e),
-            }
-        }
-        "SET-DEPLOYMENT" | "set-deployment" => {
-            let deployment = parts.get(1).unwrap_or(&"");
-            match set_machine_info_key("DEPLOYMENT", deployment) {
-                Ok(()) => "OK\n".to_string(),
-                Err(e) => format!("ERROR: {}\n", e),
-            }
-        }
-        "SET-LOCATION" | "set-location" => {
-            let location = if parts.len() >= 2 {
-                line.trim().split_once(' ').map(|x| x.1).unwrap_or("")
-            } else {
-                ""
-            };
-            match set_machine_info_key("LOCATION", location) {
-                Ok(()) => "OK\n".to_string(),
-                Err(e) => format!("ERROR: {}\n", e),
-            }
-        }
-        "SET-ICON-NAME" | "set-icon-name" => {
-            let icon = parts.get(1).unwrap_or(&"");
-            match set_machine_info_key("ICON_NAME", icon) {
-                Ok(()) => "OK\n".to_string(),
-                Err(e) => format!("ERROR: {}\n", e),
-            }
-        }
-        "SET-MACHINE-INFO" | "set-machine-info" => {
-            // SET-MACHINE-INFO KEY VALUE
-            let key = parts.get(1).unwrap_or(&"");
-            let value = if parts.len() >= 3 {
-                // Everything after "SET-MACHINE-INFO KEY " is the value
-                let prefix = format!("{} {} ", cmd, key);
-                let trimmed = line.trim();
-                if trimmed.len() > prefix.len() {
-                    &trimmed[prefix.len()..]
-                } else {
-                    ""
-                }
-            } else {
-                ""
-            };
-            if key.is_empty() {
-                return "ERROR: Key argument required\n".to_string();
-            }
-            match set_machine_info_key(key, value) {
-                Ok(()) => "OK\n".to_string(),
-                Err(e) => format!("ERROR: {}\n", e),
-            }
-        }
-        _ => format!("ERROR: Unknown command '{}'\n", cmd),
-    }
-}
-
-/// Handle a client connection on the control socket.
-fn handle_client(stream: &mut UnixStream) {
-    use std::io::{BufRead, BufReader};
-
-    let reader = BufReader::new(stream.try_clone().unwrap_or_else(|_| {
-        // Can't clone; just return — client will get EOF
-        stream.try_clone().expect("stream clone failed twice")
-    }));
-
-    for line in reader.lines() {
-        match line {
-            Ok(l) if l.trim().is_empty() => continue,
-            Ok(l) => {
-                let response = handle_control_command(&l);
-                let _ = stream.write_all(response.as_bytes());
-                let _ = stream.flush();
-            }
-            Err(_) => break,
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// sd_notify helper
-// ---------------------------------------------------------------------------
-
-fn sd_notify(msg: &str) {
-    let sock_path = match env::var("NOTIFY_SOCKET") {
-        Ok(p) => p,
-        Err(_) => return,
-    };
-
-    let path = if let Some(stripped) = sock_path.strip_prefix('@') {
-        // Abstract socket — use nul byte prefix
-        format!("\0{}", stripped)
+/// E2BIG if there are too many. `remove` wins over `add`.
+fn machine_tags_add_remove(
+    base: &[String],
+    add: &[String],
+    remove: &[String],
+) -> Result<Vec<String>> {
+    let mut tags: Vec<String> = base
+        .iter()
+        .chain(add)
+        .filter(|t| !remove.contains(t))
+        .cloned()
+        .collect();
+    strv_sort_uniq(&mut tags);
+    if tags.len() > MACHINE_TAGS_MAX {
+        Err(Errno::E2BIG)
     } else {
-        sock_path
+        Ok(tags)
+    }
+}
+
+fn method_add_and_remove_tags(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    let read =
+        || -> Result<Vec<String>> { Ok(m.read_strv()?.into_iter().map(Into::into).collect()) };
+    let (add, remove) = (read()?, read()?);
+    if !machine_tag_list_is_valid(&add) {
+        return Err(invalid_args(format!(
+            "Invalid tags to add '{}'",
+            add.join(":")
+        )));
+    }
+    if !machine_tag_list_is_valid(&remove) {
+        return Err(invalid_args(format!(
+            "Invalid tags to remove '{}'",
+            remove.join(":")
+        )));
+    }
+
+    context_read_machine_info(c);
+    let current =
+        current_tags(c).map_err(|e| log_error_errno!(e, "Failed to parse current machine tags"))?;
+    let tags = machine_tags_add_remove(&current, &add, &remove)
+        .ok()
+        .ok_or_else(too_many_tags)?;
+    if current == tags {
+        return Ok(m.reply_method_return(&())?);
+    }
+    bus_store_tags(c, m, &tags)
+}
+
+fn method_get_product_uuid(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    let interactive: bool = m.read()?;
+    if !bus_verify(
+        c,
+        m,
+        "org.freedesktop.hostname1.get-product-uuid",
+        interactive,
+    )? {
+        return Ok(());
+    }
+    let uuid = id128_get_product().map_err(|e| {
+        if e == Errno::EADDRNOTAVAIL {
+            log_debug!("DMI product UUID is all 0x00 or all 0xFF, ignoring.");
+        } else {
+            let level = if e == Errno::ENOENT {
+                LOG_DEBUG
+            } else {
+                LOG_WARNING
+            };
+            log_full_errno!(level, e, "Failed to read product UUID, ignoring");
+        }
+        Error::new(
+            BUS_ERROR_NO_PRODUCT_UUID,
+            "Failed to read product UUID from firmware.",
+        )
+    })?;
+    Ok(m.reply_method_return(&(&uuid.bytes[..],))?)
+}
+
+fn method_get_hardware_serial(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    if !bus_verify(c, m, POLKIT_GET_HARDWARE_SERIAL, false)? {
+        return Ok(());
+    }
+    let serial = get_hardware_serial(c).ok().ok_or_else(|| {
+        Error::new(
+            BUS_ERROR_NO_HARDWARE_SERIAL,
+            "Failed to read hardware serial from firmware.",
+        )
+    })?;
+    Ok(m.reply_method_return(&(serial.as_deref().unwrap_or(""),))?)
+}
+
+fn method_get_machine_info(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    let field: &str = m.read()?;
+    if field.is_empty() {
+        return Err(invalid_args("Field name must not be empty.".into()));
+    }
+    if !env_name_is_valid(field) {
+        return Err(invalid_args(format!("Invalid field name '{field}'.")));
+    }
+
+    let value = match MACHINE_INFO_FIELDS.iter().find(|(name, _)| *name == field) {
+        Some((_, p)) => {
+            context_read_machine_info(c);
+            c.get(*p).map(Into::into)
+        }
+        None => match parse_env_file(etc_machine_info(), [field]) {
+            Ok([value]) => value,
+            Err(Errno::ENOENT) => None,
+            Err(e) => return Err(failed("Failed to read /etc/machine-info")(e)),
+        },
+    };
+    let value = value.filter(|v: &String| !v.is_empty()).ok_or_else(|| {
+        let message = format!("Field '{field}' is not set or empty in /etc/machine-info.");
+        Error::new(BUS_ERROR_FIELD_NOT_SET, message)
+    })?;
+    Ok(m.reply_method_return(&(value.as_str(),))?)
+}
+
+fn build_describe_response(c: &mut Context, privileged: bool) -> Result<Value> {
+    context_read_etc_hostname(c);
+    context_read_machine_info(c);
+    context_read_os_release(c);
+    context_determine_hostname_source(c);
+
+    let dhn = get_default_hostname_or_fallback();
+    let hn = match gethostname_strict() {
+        Ok(hn) => hn,
+        Err(Errno::ENXIO) => dhn.clone(),
+        Err(e) => return Err(log_error_errno!(e, "Failed to read local host name")),
+    };
+    let u = uname()?;
+
+    let hardware = |p, getter: fn(&Context) -> Result<String>| match c.get_set(p) {
+        Some(s) => Some(s.to_owned()),
+        None => getter(c).ok().or_else(|| c.get(p).map(Into::into)),
+    };
+    let vendor = hardware(Property::HardwareVendor, get_hardware_vendor);
+    let model = hardware(Property::HardwareModel, get_hardware_model);
+    let sku = hardware(Property::HardwareSku, get_hardware_sku);
+    let version = hardware(Property::HardwareVersion, get_hardware_version);
+
+    // Both are only for root to read in /sys.
+    let product_uuid = if privileged {
+        id128_get_product().unwrap_or(Id128::NULL)
+    } else {
+        Id128::NULL
+    };
+    let serial = if privileged {
+        get_hardware_serial(c).unwrap_or(None)
+    } else {
+        None
     };
 
-    let sock = match std::os::unix::net::UnixDatagram::unbound() {
-        Ok(s) => s,
-        Err(_) => return,
+    let machine_id =
+        sd_id128_get_machine().map_err(|e| log_error_errno!(e, "Failed to get machine ID"))?;
+    let boot_id = sd_id128_get_boot().map_err(|e| log_error_errno!(e, "Failed to get boot ID"))?;
+    let local_cid = vsock_get_local_cid()
+        .ok()
+        .filter(|cid| *cid != libc::VMADDR_CID_ANY);
+    let os_release = load_os_release_pairs(None).unwrap_or_default();
+    let machine_info = load_env_file_pairs(etc_machine_info()).unwrap_or_default();
+
+    let v = Builder::new()
+        .string("Hostname", hn.as_str())
+        .string(
+            "StaticHostname",
+            c.get(Property::StaticHostnameSubstitutedWildcards),
+        )
+        .string("PrettyHostname", c.get(Property::PrettyHostname))
+        .string("DefaultHostname", dhn.as_str())
+        .string(
+            "HostnameSource",
+            c.hostname_source.map(HostnameSource::as_str),
+        )
+        .string("IconName", context_get_icon_name(c).as_str())
+        .string("Chassis", context_get_chassis(c).as_deref())
+        .string("ChassisAssetTag", get_chassis_asset_tag(c).ok().as_deref())
+        .string("Deployment", c.get(Property::Deployment))
+        .string("Location", c.get(Property::Location))
+        .string("KernelName", u.sysname.as_str())
+        .string("KernelRelease", u.release.as_str())
+        .string("KernelVersion", u.version.as_str())
+        .string("OperatingSystemPrettyName", c.get(Property::OsPrettyName))
+        .string("OperatingSystemFancyName", c.get(Property::OsFancyName))
+        .string("OperatingSystemCPEName", c.get(Property::OsCpeName))
+        .string("OperatingSystemHomeURL", c.get(Property::OsHomeUrl))
+        .finite_usec("OperatingSystemSupportEnd", get_os_support_end(c))
+        .strv(
+            "OperatingSystemReleaseData",
+            strv_env_get_merged(&os_release),
+        )
+        .string("OperatingSystemImageID", c.get(Property::OsImageId))
+        .string(
+            "OperatingSystemImageVersion",
+            c.get(Property::OsImageVersion),
+        )
+        .strv("MachineInformationData", strv_env_get_merged(&machine_info))
+        .strv("MachineTags", current_tags_or_warn(c))
+        .string("HardwareVendor", vendor.as_deref())
+        .string("HardwareModel", model.as_deref())
+        .string("HardwareSerial", serial.as_deref())
+        .string("HardwareSKU", sku.as_deref())
+        .string("HardwareVersion", version.as_deref())
+        .string("FirmwareVersion", get_firmware_version(c).as_deref())
+        .string("FirmwareVendor", get_firmware_vendor(c).as_deref())
+        .finite_usec("FirmwareDate", get_firmware_date(c))
+        .id128("MachineID", &machine_id.bytes)
+        .id128("BootID", &boot_id.bytes)
+        .pair(
+            "ProductUUID",
+            if product_uuid == Id128::NULL {
+                Value::Null
+            } else {
+                json::id128(&product_uuid.bytes)
+            },
+        )
+        .pair("VSockCID", local_cid.map_or(Value::Null, Into::into));
+    Ok(v.build())
+}
+
+fn method_describe(c: &mut Context, _: &(), m: &Message) -> BusResult {
+    let r = bus_verify_polkit_async_full(
+        c,
+        m,
+        "org.freedesktop.hostname1.get-description",
+        &[],
+        None,
+        PolkitFlags::empty(),
+    );
+    // Who is not allowed gets the rest.
+    let privileged = match r {
+        Ok(None) => return Ok(()),
+        r => r.is_ok(),
     };
-
-    let _ = sock.send_to(msg.as_bytes(), &path);
+    let v = build_describe_response(c, privileged)?;
+    let text = json::format(&v, json::FormatFlags::empty())
+        .map_err(|e| log_error_errno!(e, "Failed to format JSON data"))?;
+    Ok(m.reply_method_return(&(text.as_str(),))?)
 }
 
-// ---------------------------------------------------------------------------
-// Signal handling
-// ---------------------------------------------------------------------------
+const NAME_ARGS: &[Arg] = &[("s", "hostname"), ("b", "interactive")];
 
-static SHUTDOWN: AtomicBool = AtomicBool::new(false);
-static RELOAD: AtomicBool = AtomicBool::new(false);
+static HOSTNAME_VTABLE: Vtable<Context, ()> = Vtable::new(
+    0,
+    &[
+        Vtable::property("Hostname", "s", property_get_hostname, EMITS_CHANGE),
+        Vtable::property(
+            "StaticHostname",
+            "s",
+            property_get_static_hostname,
+            EMITS_CHANGE,
+        ),
+        Vtable::property(
+            "PrettyHostname",
+            "s",
+            property_get_machine_info_field::<{ Property::PrettyHostname as usize }>,
+            EMITS_CHANGE,
+        ),
+        Vtable::property("DefaultHostname", "s", property_get_default_hostname, CONST),
+        Vtable::property(
+            "HostnameSource",
+            "s",
+            property_get_hostname_source,
+            EMITS_CHANGE,
+        ),
+        Vtable::property("IconName", "s", property_get_icon_name, EMITS_CHANGE),
+        Vtable::property("Chassis", "s", property_get_chassis, EMITS_CHANGE),
+        Vtable::property(
+            "Deployment",
+            "s",
+            property_get_machine_info_field::<{ Property::Deployment as usize }>,
+            EMITS_CHANGE,
+        ),
+        Vtable::property(
+            "Location",
+            "s",
+            property_get_machine_info_field::<{ Property::Location as usize }>,
+            EMITS_CHANGE,
+        ),
+        Vtable::property("Tags", "as", property_get_tags, EMITS_CHANGE),
+        Vtable::property("KernelName", "s", property_get_kernel_name, CONST),
+        Vtable::property("KernelRelease", "s", property_get_kernel_release, CONST),
+        Vtable::property("KernelVersion", "s", property_get_kernel_version, CONST),
+        Vtable::property(
+            "OperatingSystemPrettyName",
+            "s",
+            property_get_os_release_field::<{ Property::OsPrettyName as usize }>,
+            CONST,
+        ),
+        Vtable::property(
+            "OperatingSystemFancyName",
+            "s",
+            property_get_os_release_field::<{ Property::OsFancyName as usize }>,
+            CONST,
+        ),
+        Vtable::property(
+            "OperatingSystemCPEName",
+            "s",
+            property_get_os_release_field::<{ Property::OsCpeName as usize }>,
+            CONST,
+        ),
+        Vtable::property(
+            "OperatingSystemSupportEnd",
+            "t",
+            property_get_os_support_end,
+            CONST,
+        ),
+        Vtable::property(
+            "HomeURL",
+            "s",
+            property_get_os_release_field::<{ Property::OsHomeUrl as usize }>,
+            CONST,
+        ),
+        Vtable::property(
+            "OperatingSystemImageID",
+            "s",
+            property_get_os_release_field::<{ Property::OsImageId as usize }>,
+            CONST,
+        ),
+        Vtable::property(
+            "OperatingSystemImageVersion",
+            "s",
+            property_get_os_release_field::<{ Property::OsImageVersion as usize }>,
+            CONST,
+        ),
+        Vtable::property("HardwareVendor", "s", property_get_hardware_vendor, CONST),
+        Vtable::property("HardwareModel", "s", property_get_hardware_model, CONST),
+        Vtable::property("HardwareSKU", "s", property_get_hardware_sku, CONST),
+        Vtable::property("HardwareVersion", "s", property_get_hardware_version, CONST),
+        Vtable::property("FirmwareVersion", "s", property_get_firmware_version, CONST),
+        Vtable::property("FirmwareVendor", "s", property_get_firmware_vendor, CONST),
+        Vtable::property("FirmwareDate", "t", property_get_firmware_date, CONST),
+        Vtable::property("MachineID", "ay", property_get_machine_id, CONST),
+        Vtable::property("BootID", "ay", property_get_boot_id, CONST),
+        Vtable::property("VSockCID", "u", property_get_vsock_cid, CONST),
+        Vtable::property(
+            "ChassisAssetTag",
+            "s",
+            property_get_chassis_asset_tag,
+            CONST,
+        ),
+        Vtable::method(
+            "SetHostname",
+            NAME_ARGS,
+            &[],
+            method_set_hostname,
+            UNPRIVILEGED,
+        ),
+        Vtable::method(
+            "SetStaticHostname",
+            NAME_ARGS,
+            &[],
+            method_set_static_hostname,
+            UNPRIVILEGED,
+        ),
+        Vtable::method(
+            "SetPrettyHostname",
+            NAME_ARGS,
+            &[],
+            method_set_pretty_hostname,
+            UNPRIVILEGED,
+        ),
+        Vtable::method(
+            "SetIconName",
+            &[("s", "icon"), ("b", "interactive")],
+            &[],
+            method_set_icon_name,
+            UNPRIVILEGED,
+        ),
+        Vtable::method(
+            "SetChassis",
+            &[("s", "chassis"), ("b", "interactive")],
+            &[],
+            method_set_chassis,
+            UNPRIVILEGED,
+        ),
+        Vtable::method(
+            "SetDeployment",
+            &[("s", "deployment"), ("b", "interactive")],
+            &[],
+            method_set_deployment,
+            UNPRIVILEGED,
+        ),
+        Vtable::method(
+            "SetLocation",
+            &[("s", "location"), ("b", "interactive")],
+            &[],
+            method_set_location,
+            UNPRIVILEGED,
+        ),
+        Vtable::method(
+            "SetTags",
+            &[("as", "tags")],
+            &[],
+            method_set_tags,
+            UNPRIVILEGED,
+        ),
+        Vtable::method(
+            "AddAndRemoveTags",
+            &[("as", "add"), ("as", "remove")],
+            &[],
+            method_add_and_remove_tags,
+            UNPRIVILEGED,
+        ),
+        Vtable::method(
+            "GetProductUUID",
+            &[("b", "interactive")],
+            &[("ay", "uuid")],
+            method_get_product_uuid,
+            UNPRIVILEGED,
+        ),
+        Vtable::method(
+            "GetHardwareSerial",
+            &[],
+            &[("s", "serial")],
+            method_get_hardware_serial,
+            UNPRIVILEGED,
+        ),
+        Vtable::method(
+            "Describe",
+            &[],
+            &[("s", "json")],
+            method_describe,
+            UNPRIVILEGED,
+        ),
+        Vtable::method(
+            "GetMachineInfo",
+            &[("s", "field")],
+            &[("s", "value")],
+            method_get_machine_info,
+            UNPRIVILEGED,
+        ),
+    ],
+);
 
-extern "C" fn handle_sigterm(_: libc::c_int) {
-    SHUTDOWN.store(true, Ordering::SeqCst);
+static BUS_OBJECTS: [BusObjectImplementation<Context, ()>; 2] = [
+    BusObjectImplementation {
+        vtables: &[&HOSTNAME_VTABLE],
+        ..BusObjectImplementation::new(PATH, INTERFACE)
+    },
+    log_control_object(),
+];
+
+fn connect_bus(c: &mut Context) -> Result {
+    let bus = bus_open_system_watch_bind_with_description(Some("bus-api-hostname"))
+        .map_err(|e| log_error_errno!(e, "Failed to get system bus connection"))?;
+    c.bus = Some(bus.clone());
+    let objects = c.daemon.bus_event.objects.clone();
+    BUS_OBJECTS
+        .iter()
+        .try_for_each(|i| bus_add_implementation(&objects, i, &()))?;
+    bus_attach_event(c, &bus, 0)
+        .map_err(|e| log_error_errno!(e, "Failed to attach bus to event loop"))?;
+    bus_request_name_async(c, &bus, INTERFACE, 0)
+        .map_err(|e| log_error_errno!(e, "Failed to request name"))
 }
 
-extern "C" fn handle_sigint(_: libc::c_int) {
-    SHUTDOWN.store(true, Ordering::SeqCst);
-}
+// Varlink
 
-extern "C" fn handle_sighup(_: libc::c_int) {
-    RELOAD.store(true, Ordering::SeqCst);
-}
+type Link = VarlinkLink<Context>;
 
-fn setup_signal_handlers() {
-    unsafe {
-        libc::signal(
-            libc::SIGTERM,
-            handle_sigterm as extern "C" fn(libc::c_int) as libc::sighandler_t,
-        );
-        libc::signal(
-            libc::SIGINT,
-            handle_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t,
-        );
-        libc::signal(
-            libc::SIGHUP,
-            handle_sighup as extern "C" fn(libc::c_int) as libc::sighandler_t,
-        );
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Logging
-// ---------------------------------------------------------------------------
-
-fn init_logging() {
-    struct StderrLogger;
-
-    impl log::Log for StderrLogger {
-        fn enabled(&self, _metadata: &log::Metadata) -> bool {
-            true
-        }
-
-        fn log(&self, record: &log::Record) {
-            if self.enabled(record.metadata()) {
-                let now = chrono_lite_timestamp();
-                eprintln!(
-                    "[{}][systemd-hostnamed][{}] {}",
-                    now,
-                    record.level(),
-                    record.args()
-                );
-            }
-        }
-
-        fn flush(&self) {}
-    }
-
-    static LOGGER: StderrLogger = StderrLogger;
-    let _ = log::set_logger(&LOGGER);
-    log::set_max_level(log::LevelFilter::Info);
-}
-
-/// Minimal timestamp without pulling in chrono.
-fn chrono_lite_timestamp() -> String {
-    // Use libc to get wall-clock time
-    let mut tv: libc::timeval = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::gettimeofday(&mut tv, std::ptr::null_mut());
-    }
-
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::localtime_r(&tv.tv_sec, &mut tm);
-    }
-
-    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
-}
-
-// ---------------------------------------------------------------------------
-// main
-// ---------------------------------------------------------------------------
-
-/// Parse `WATCHDOG_USEC` from the environment and return the interval at which
-/// we should send `WATCHDOG=1` (half the watchdog timeout). Returns `None` if
-/// the variable is absent or unparsable.
-fn watchdog_interval() -> Option<Duration> {
-    let usec: u64 = env::var("WATCHDOG_USEC").ok()?.parse().ok()?;
-    if usec == 0 {
-        return None;
-    }
-    // Notify at half the watchdog period so we have margin
-    Some(Duration::from_micros(usec / 2))
-}
-
-fn main() {
-    init_logging();
-    setup_signal_handlers();
-
-    log::info!("systemd-hostnamed starting");
-
-    // Load initial state into shared state for D-Bus and control socket
-    let initial_state = HostnameState::load();
-    log::info!("Hostname: {}", initial_state.hostname());
-    let shared_state: SharedState = Arc::new(Mutex::new(initial_state.clone()));
-
-    // Watchdog support — send WATCHDOG=1 at half the configured interval
-    let wd_interval = watchdog_interval();
-    if let Some(ref iv) = wd_interval {
-        log::info!("Watchdog enabled, interval {:?}", iv);
-    }
-    let mut last_watchdog = Instant::now();
-
-    // D-Bus connection is deferred to after READY=1 so we don't block
-    // early boot waiting for dbus-daemon.  zbus dispatches messages
-    // automatically in a background thread — we just keep the connection alive.
-    let mut _dbus_conn: Option<Connection> = None;
-    let mut dbus_attempted = false;
-
-    // Ensure /run/systemd exists
-    let _ = fs::create_dir_all(Path::new(CONTROL_SOCKET_PATH).parent().unwrap());
-
-    // Remove stale socket
-    let _ = fs::remove_file(CONTROL_SOCKET_PATH);
-
-    // Bind control socket
-    let listener = match UnixListener::bind(CONTROL_SOCKET_PATH) {
-        Ok(l) => {
-            log::info!("Listening on {}", CONTROL_SOCKET_PATH);
-            Some(l)
-        }
-        Err(e) => {
-            log::error!(
-                "Failed to bind control socket {}: {}",
-                CONTROL_SOCKET_PATH,
-                e
-            );
-            None
-        }
+fn vl_method_describe(c: &mut Context, link: &Link, parameters: &Value, _: MethodFlags) -> Result {
+    varlink_dispatch_polkit_only(link, parameters)?;
+    let bus = c.bus();
+    let r = varlink_verify_polkit_async_full(
+        c,
+        link,
+        Some(&bus),
+        POLKIT_GET_HARDWARE_SERIAL,
+        &[],
+        None,
+        PolkitFlags::DONT_REPLY,
+    );
+    let privileged = match r {
+        Ok(None) => return Ok(()),
+        r => r.is_ok(),
     };
-
-    // Set socket to non-blocking so we can check SHUTDOWN flag periodically
-    if let Some(ref l) = listener {
-        l.set_nonblocking(true).expect("Failed to set non-blocking");
-    }
-
-    let hostname_display = initial_state.hostname().to_string();
-    sd_notify(&format!("READY=1\nSTATUS=Hostname: {}", hostname_display));
-
-    log::info!("systemd-hostnamed ready");
-
-    // Main loop
-    loop {
-        if SHUTDOWN.load(Ordering::SeqCst) {
-            log::info!("Received shutdown signal");
-            break;
-        }
-
-        if RELOAD.load(Ordering::SeqCst) {
-            RELOAD.store(false, Ordering::SeqCst);
-            let new_state = HostnameState::load();
-            log::info!("Reloaded configuration, hostname: {}", new_state.hostname());
-            {
-                let mut s = shared_state.lock().unwrap_or_else(|e| e.into_inner());
-                *s = new_state.clone();
-            }
-            sd_notify(&format!("STATUS=Hostname: {}", new_state.hostname()));
-        }
-
-        // Send watchdog keepalive
-        if let Some(ref iv) = wd_interval
-            && last_watchdog.elapsed() >= *iv
-        {
-            sd_notify("WATCHDOG=1");
-            last_watchdog = Instant::now();
-        }
-
-        // Attempt D-Bus registration once (deferred from startup so we don't
-        // block early boot before dbus-daemon is running).
-        // zbus handles message dispatch in a background thread automatically.
-        if !dbus_attempted {
-            dbus_attempted = true;
-            match setup_dbus(shared_state.clone()) {
-                Ok(conn) => {
-                    log::info!("D-Bus interface registered: {} at {}", DBUS_NAME, DBUS_PATH);
-                    _dbus_conn = Some(conn);
-                    sd_notify(&format!(
-                        "STATUS=Hostname: {} (D-Bus active)",
-                        hostname_display
-                    ));
-                }
-                Err(e) => {
-                    log::warn!(
-                        "Failed to register D-Bus interface ({}); control socket only",
-                        e
-                    );
-                }
-            }
-        }
-
-        // Accept control socket connections
-        if let Some(ref listener) = listener {
-            match listener.accept() {
-                Ok((mut stream, _addr)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                    handle_client(&mut stream);
-                    let _ = stream.shutdown(Shutdown::Both);
-                }
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    // No connection waiting
-                }
-                Err(e) => {
-                    log::warn!("Accept error: {}", e);
-                }
-            }
-        }
-
-        // Brief sleep to avoid busy-looping when there's no work
-        thread::sleep(Duration::from_millis(50));
-    }
-
-    // Cleanup
-    let _ = fs::remove_file(CONTROL_SOCKET_PATH);
-    sd_notify("STOPPING=1");
-    log::info!("systemd-hostnamed stopped");
+    link.reply(build_describe_response(c, privileged)?)
 }
 
-// ===========================================================================
-// Tests
-// ===========================================================================
+#[derive(Default)]
+struct NewValue {
+    new_value: Option<String>,
+}
+
+const NEW_VALUE_TABLE: &[DispatchField<NewValue>] = dispatch_table! { NewValue;
+    "newValue", VariantType::String, json::dispatch_string, new_value, NULLABLE;
+    "allowInteractiveAuthentication", VariantType::Boolean;
+};
+
+/// `None` for null and for the empty string.
+fn dispatch_new_value(link: &Link, parameters: &Value) -> Result<Option<String>> {
+    let mut p = NewValue::default();
+    link.dispatch(parameters, NEW_VALUE_TABLE, &mut p)?;
+    Ok(p.new_value.filter(|s| !s.is_empty()))
+}
+
+fn vl_verify(c: &mut Context, link: &Link, action: &str) -> Result<bool> {
+    let bus = c.bus();
+    varlink_verify_polkit_async(c, link, Some(&bus), action, &[])
+}
+
+fn vl_validate_and_substitute_hostname(link: &Link, name: Option<&str>) -> Result<Option<String>> {
+    match validate_and_substitute_hostname(name) {
+        Err(Errno::EUCLEAN) => link.error_invalid_parameter_name("newValue").map(|()| None),
+        r => r,
+    }
+}
+
+fn vl_method_set_hostname(
+    c: &mut Context,
+    link: &Link,
+    parameters: &Value,
+    _: MethodFlags,
+) -> Result {
+    let name = dispatch_new_value(link, parameters)?;
+    let name = vl_validate_and_substitute_hostname(link, name.as_deref())?;
+
+    if !vl_verify(c, link, POLKIT_SET_HOSTNAME)? {
+        return Ok(());
+    }
+
+    context_read_etc_hostname(c);
+    if context_update_kernel_hostname(c, name.as_deref())? {
+        emit_changed(c, &["Hostname", "HostnameSource"]);
+    }
+    link.reply(())
+}
+
+fn vl_method_set_static_hostname(
+    c: &mut Context,
+    link: &Link,
+    parameters: &Value,
+    _: MethodFlags,
+) -> Result {
+    let name = dispatch_new_value(link, parameters)?;
+
+    context_read_etc_hostname(c);
+    if name.as_deref() == c.get(Property::StaticHostname) {
+        return link.reply(());
+    }
+    let substituted = vl_validate_and_substitute_hostname(link, name.as_deref())?;
+
+    if !vl_verify(c, link, POLKIT_SET_STATIC_HOSTNAME)? {
+        return Ok(());
+    }
+
+    c.set(Property::StaticHostname, name);
+    c.set(Property::StaticHostnameSubstitutedWildcards, substituted);
+    context_write_data_static_hostname(c)?;
+    context_update_kernel_hostname(c, None)?;
+
+    emit_changed(c, &["StaticHostname", "Hostname", "HostnameSource"]);
+    link.reply(())
+}
+
+fn vl_set_machine_info(c: &mut Context, link: &Link, parameters: &Value, prop: Property) -> Result {
+    let name = dispatch_new_value(link, parameters)?;
+    let field = machine_info_field(prop);
+    if name.as_deref().is_some_and(|n| !(field.is_valid)(n)) {
+        return link.error_invalid_parameter_name("newValue");
+    }
+
+    context_read_machine_info(c);
+    if name.as_deref() == c.get(prop) {
+        return link.reply(());
+    }
+    if !vl_verify(c, link, field.polkit_action)? {
+        return Ok(());
+    }
+    context_set_machine_info(c, prop, &field, name.as_deref())?;
+    link.reply(())
+}
+
+fn vl_method_set_pretty_hostname(
+    c: &mut Context,
+    link: &Link,
+    parameters: &Value,
+    _: MethodFlags,
+) -> Result {
+    vl_set_machine_info(c, link, parameters, Property::PrettyHostname)
+}
+
+fn vl_method_set_icon_name(
+    c: &mut Context,
+    link: &Link,
+    parameters: &Value,
+    _: MethodFlags,
+) -> Result {
+    vl_set_machine_info(c, link, parameters, Property::IconName)
+}
+
+fn vl_method_set_chassis(
+    c: &mut Context,
+    link: &Link,
+    parameters: &Value,
+    _: MethodFlags,
+) -> Result {
+    vl_set_machine_info(c, link, parameters, Property::Chassis)
+}
+
+fn vl_method_set_deployment(
+    c: &mut Context,
+    link: &Link,
+    parameters: &Value,
+    _: MethodFlags,
+) -> Result {
+    vl_set_machine_info(c, link, parameters, Property::Deployment)
+}
+
+fn vl_method_set_location(
+    c: &mut Context,
+    link: &Link,
+    parameters: &Value,
+    _: MethodFlags,
+) -> Result {
+    vl_set_machine_info(c, link, parameters, Property::Location)
+}
+
+fn vl_method_set_tags(c: &mut Context, link: &Link, parameters: &Value, _: MethodFlags) -> Result {
+    #[derive(Default)]
+    struct Parameters {
+        set: Vec<String>,
+        add: Vec<String>,
+        remove: Vec<String>,
+    }
+    const TABLE: &[DispatchField<Parameters>] = dispatch_table! { Parameters;
+        "set", VariantType::Array, json::dispatch_strv, set, NULLABLE;
+        "add", VariantType::Array, json::dispatch_strv, add, NULLABLE;
+        "remove", VariantType::Array, json::dispatch_strv, remove, NULLABLE;
+        "allowInteractiveAuthentication", VariantType::Boolean;
+    };
+    let mut p = Parameters::default();
+    link.dispatch(parameters, TABLE, &mut p)?;
+
+    // Even an empty or null list takes the place of the current one.
+    let reset = parameters.get("set").is_some();
+    for (name, list, check) in [
+        ("set", &p.set, reset),
+        ("add", &p.add, true),
+        ("remove", &p.remove, true),
+    ] {
+        if check && !machine_tag_list_is_valid(list) {
+            return link.error_invalid_parameter_name(name);
+        }
+    }
+
+    context_read_machine_info(c);
+    let current = current_tags(c)?;
+    let tags =
+        match machine_tags_add_remove(if reset { &p.set } else { &current }, &p.add, &p.remove) {
+            Err(Errno::E2BIG) => return link.error_invalid_parameter_name("add"),
+            r => r?,
+        };
+    if tags == current {
+        return link.reply(());
+    }
+    if !vl_verify(c, link, POLKIT_SET_MACHINE_INFO)? {
+        return Ok(());
+    }
+    context_store_tags(c, &tags)?;
+    link.reply(())
+}
+
+const VARLINK_METHODS: &[(&str, MethodFn<Context, sd_daemon_shared::LinkState<()>>)] = &[
+    ("io.systemd.Hostname.Describe", vl_method_describe),
+    ("io.systemd.Hostname.SetHostname", vl_method_set_hostname),
+    (
+        "io.systemd.Hostname.SetStaticHostname",
+        vl_method_set_static_hostname,
+    ),
+    (
+        "io.systemd.Hostname.SetPrettyHostname",
+        vl_method_set_pretty_hostname,
+    ),
+    ("io.systemd.Hostname.SetIconName", vl_method_set_icon_name),
+    ("io.systemd.Hostname.SetChassis", vl_method_set_chassis),
+    (
+        "io.systemd.Hostname.SetDeployment",
+        vl_method_set_deployment,
+    ),
+    ("io.systemd.Hostname.SetLocation", vl_method_set_location),
+    ("io.systemd.Hostname.SetTags", vl_method_set_tags),
+    ("io.systemd.service.Ping", varlink_method_ping),
+    (
+        "io.systemd.service.SetLogLevel",
+        varlink_method_set_log_level,
+    ),
+    (
+        "io.systemd.service.GetLogLevel",
+        varlink_method_get_log_level,
+    ),
+    (
+        "io.systemd.service.GetEnvironment",
+        varlink_method_get_environment,
+    ),
+];
+
+fn connect_varlink(c: &mut Context) -> Result {
+    let server = varlink_server_new(ServerFlags::ACCOUNT_UID | ServerFlags::INHERIT_USERDATA);
+    server
+        .add_interface_many(&[
+            &VL_INTERFACE_IO_SYSTEMD_HOSTNAME,
+            &VL_INTERFACE_IO_SYSTEMD_SERVICE,
+        ])
+        .map_err(|e| log_error_errno!(e, "Failed to add Hostname interface to Varlink server"))?;
+    server
+        .bind_method_many(VARLINK_METHODS)
+        .map_err(|e| log_error_errno!(e, "Failed to bind Varlink method calls"))?;
+    let n = server
+        .listen_auto()
+        .map_err(|e| log_error_errno!(e, "Failed to bind to passed Varlink sockets"))?;
+    if n == 0 {
+        server
+            .listen_address("/run/systemd/io.systemd.Hostname", 0o666)
+            .map_err(|e| log_error_errno!(e, "Failed to bind to Varlink socket"))?;
+    }
+    let mut attached = AttachedServer::new(server, 0, None);
+    attached
+        .watch_sockets(&mut c.daemon.event)
+        .and_then(|()| attached.attach_connections(c))
+        .map_err(|e| log_error_errno!(e, "Failed to attach Varlink server to event loop"))?;
+    c.varlink_server = Some(attached);
+    Ok(())
+}
+
+fn context_check_idle(c: &mut Context) -> bool {
+    c.varlink_server
+        .as_ref()
+        .is_none_or(|s| s.server.current_connections() == 0)
+        && c.daemon.bus_event.polkit_registry.is_empty()
+}
+
+const ITEMS: &[Item<()>] = &[service_command(
+    &["systemd-hostnamed"],
+    "Manage the system hostname and related metadata.",
+    &["systemd-hostnamed.service(8)"],
+    OPTION_GROUPS_BUS,
+)];
+static CLI: Cli<()> = service_cli(ITEMS);
+
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    if !service_parse_argv(&CLI, &BUS_OBJECTS, None, argv)? {
+        return Ok(0);
+    }
+
+    // SAFETY: cannot fail.
+    unsafe { libc::umask(0o022) };
+    mac_init()?;
+
+    const DMI: &str = "/sys/class/dmi/id/";
+    let device_dmi = if use_dmi_data() {
+        acquire_device(DMI, Device::new_from_syspath(DMI))?
+    } else {
+        None
+    };
+    const ACPI: &str = "/sys/firmware/acpi/";
+    let device_acpi = acquire_device(ACPI, Device::new_from_syspath(ACPI))?;
+    const DEVICE_TREE: &str = "/proc/device-tree/";
+    let device_tree = acquire_device(DEVICE_TREE, Device::new_from_path(DEVICE_TREE))?;
+
+    let mut daemon =
+        Daemon::new().map_err(|e| log_error_errno!(e, "Failed to allocate event loop"))?;
+    daemon.set_watchdog();
+    let mut c = Context {
+        daemon,
+        data: [const { None }; PROPERTY_MAX],
+        hostname_source: None,
+        etc_hostname_stat: None,
+        etc_os_release_stat: None,
+        etc_machine_info_stat: None,
+        bus: None,
+        varlink_server: None,
+        device_dmi,
+        device_acpi,
+        device_tree,
+    };
+    set_signal_exit(&mut c)
+        .map_err(|e| log_error_errno!(e, "Failed to install SIGINT/SIGTERM handlers"))?;
+    add_sigrtmin18(&mut c.daemon.event)
+        .map_err(|e| log_error_errno!(e, "Failed to install SIGRTMIN+18 handler"))?;
+    if let Err(e) = add_memory_pressure(&mut c.daemon.event) {
+        log_debug_errno!(
+            e,
+            "Failed to allocate memory pressure event source, ignoring"
+        );
+    }
+
+    connect_bus(&mut c)?;
+    connect_varlink(&mut c)?;
+
+    if let Err(e) = sd_notify(false, NOTIFY_READY_MESSAGE) {
+        log_warning_errno!(e, "Failed to send readiness notification, ignoring");
+    }
+
+    let bus = c.bus();
+    bus_event_loop_with_idle(
+        &mut c,
+        &bus,
+        INTERFACE,
+        DEFAULT_EXIT_USEC,
+        context_check_idle,
+    )
+    .map_err(|e| log_error_errno!(e, "Failed to run event loop"))?;
+    Ok(0)
+}
+
+fn main() -> ExitCode {
+    main_function(run)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-    use std::path::PathBuf;
-    use tempfile::TempDir;
 
-    fn write_file(dir: &TempDir, name: &str, content: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
+    #[test]
+    fn firmware_date() {
+        assert_eq!(parse_firmware_date("09/08/2000"), Ok(968_371_200_000_000));
+        for bad in [
+            "2022",
+            "garbage",
+            "02/30/2000",
+            "13/01/2000",
+            "01/01/1969",
+            "1/2/3/4",
+            "+1/01/2000",
+            "",
+        ] {
+            assert!(parse_firmware_date(bad).is_err(), "{bad}");
         }
-        let mut f = fs::File::create(&path).unwrap();
-        f.write_all(content.as_bytes()).unwrap();
-        path
-    }
-
-    // -- parse_env_file_content tests --
-
-    #[test]
-    fn test_parse_env_file_empty() {
-        let result = parse_env_file_content("");
-        assert!(result.is_empty());
     }
 
     #[test]
-    fn test_parse_env_file_basic() {
-        let content = "KEY1=value1\nKEY2=value2\n";
-        let result = parse_env_file_content(content);
-        assert_eq!(result.get("KEY1").unwrap(), "value1");
-        assert_eq!(result.get("KEY2").unwrap(), "value2");
+    fn values_that_can_be_set() {
+        assert!(chassis_is_valid("vm").is_some() && chassis_is_valid("hoge").is_none());
+        assert!(
+            deployment_is_valid("a-b.c:1")
+                && !deployment_is_valid("a b")
+                && !deployment_is_valid("")
+        );
+        assert!(icon_name_is_valid("computer-vl") && !icon_name_is_valid("in/valid"));
+        assert!(text_is_valid("Rack \"7\" \\ *") && !text_is_valid("a\nb"));
     }
 
     #[test]
-    fn test_parse_env_file_quoted() {
-        let content = "PRETTY_HOSTNAME=\"My Pretty Host\"\n";
-        let result = parse_env_file_content(content);
-        assert_eq!(result.get("PRETTY_HOSTNAME").unwrap(), "My Pretty Host");
-    }
-
-    #[test]
-    fn test_parse_env_file_single_quoted() {
-        let content = "CHASSIS='laptop'\n";
-        let result = parse_env_file_content(content);
-        assert_eq!(result.get("CHASSIS").unwrap(), "laptop");
-    }
-
-    #[test]
-    fn test_parse_env_file_comments_and_blanks() {
-        let content = "# Comment\n\nKEY=val\n  # another comment\n";
-        let result = parse_env_file_content(content);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result.get("KEY").unwrap(), "val");
-    }
-
-    #[test]
-    fn test_parse_env_file_escaped_quote() {
-        let content = "NAME=\"value with \\\"quotes\\\"\"\n";
-        let result = parse_env_file_content(content);
-        assert_eq!(result.get("NAME").unwrap(), "value with \"quotes\"");
-    }
-
-    // -- hostname validation --
-
-    #[test]
-    fn test_valid_hostname() {
-        assert!(is_valid_hostname("myhost"));
-        assert!(is_valid_hostname("my-host"));
-        assert!(is_valid_hostname("my.host.example"));
-        assert!(is_valid_hostname("HOST123"));
-        assert!(is_valid_hostname("a"));
-    }
-
-    #[test]
-    fn test_invalid_hostname_empty() {
-        assert!(!is_valid_hostname(""));
-    }
-
-    #[test]
-    fn test_invalid_hostname_too_long() {
-        let long = "a".repeat(65);
-        assert!(!is_valid_hostname(&long));
-    }
-
-    #[test]
-    fn test_invalid_hostname_starts_with_hyphen() {
-        assert!(!is_valid_hostname("-host"));
-    }
-
-    #[test]
-    fn test_invalid_hostname_ends_with_hyphen() {
-        assert!(!is_valid_hostname("host-"));
-    }
-
-    #[test]
-    fn test_invalid_hostname_starts_with_dot() {
-        assert!(!is_valid_hostname(".host"));
-    }
-
-    #[test]
-    fn test_invalid_hostname_special_chars() {
-        assert!(!is_valid_hostname("host name"));
-        assert!(!is_valid_hostname("host_name"));
-        assert!(!is_valid_hostname("host@name"));
-    }
-
-    // -- chassis validation --
-
-    #[test]
-    fn test_valid_chassis() {
-        for ch in VALID_CHASSIS {
-            assert!(is_valid_chassis(ch));
-        }
-        assert!(is_valid_chassis("")); // empty is valid (unset)
-    }
-
-    #[test]
-    fn test_invalid_chassis() {
-        assert!(!is_valid_chassis("spaceship"));
-        assert!(!is_valid_chassis("DESKTOP")); // case-sensitive
-    }
-
-    // -- chassis detection --
-
-    #[test]
-    fn test_detect_chassis_desktop() {
-        let dir = TempDir::new().unwrap();
-        let path = write_file(&dir, "chassis_type", "3\n");
-        assert_eq!(detect_chassis_from_dmi(path.to_str().unwrap()), "desktop");
-    }
-
-    #[test]
-    fn test_detect_chassis_laptop() {
-        let dir = TempDir::new().unwrap();
-        let path = write_file(&dir, "chassis_type", "9\n");
-        assert_eq!(detect_chassis_from_dmi(path.to_str().unwrap()), "laptop");
-    }
-
-    #[test]
-    fn test_detect_chassis_server() {
-        let dir = TempDir::new().unwrap();
-        let path = write_file(&dir, "chassis_type", "17\n");
-        assert_eq!(detect_chassis_from_dmi(path.to_str().unwrap()), "server");
-    }
-
-    #[test]
-    fn test_detect_chassis_tablet() {
-        let dir = TempDir::new().unwrap();
-        let path = write_file(&dir, "chassis_type", "30\n");
-        assert_eq!(detect_chassis_from_dmi(path.to_str().unwrap()), "tablet");
-    }
-
-    #[test]
-    fn test_detect_chassis_convertible() {
-        let dir = TempDir::new().unwrap();
-        let path = write_file(&dir, "chassis_type", "31\n");
+    fn tags_are_added_before_others_are_removed() {
+        let l = |s: &str| {
+            s.split(' ')
+                .filter(|t| !t.is_empty())
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            detect_chassis_from_dmi(path.to_str().unwrap()),
-            "convertible"
+            machine_tags_add_remove(&l("x y"), &l("z"), &l("x")),
+            Ok(l("y z"))
         );
-    }
-
-    #[test]
-    fn test_detect_chassis_unknown_type() {
-        let dir = TempDir::new().unwrap();
-        let path = write_file(&dir, "chassis_type", "99\n");
-        assert_eq!(detect_chassis_from_dmi(path.to_str().unwrap()), "");
-    }
-
-    #[test]
-    fn test_detect_chassis_nonexistent() {
-        assert_eq!(detect_chassis_from_dmi("/nonexistent/chassis_type"), "");
-    }
-
-    #[test]
-    fn test_detect_chassis_non_numeric() {
-        let dir = TempDir::new().unwrap();
-        let path = write_file(&dir, "chassis_type", "invalid\n");
-        assert_eq!(detect_chassis_from_dmi(path.to_str().unwrap()), "");
-    }
-
-    // -- HostnameState tests --
-
-    #[test]
-    fn test_load_state_from_files() {
-        let dir = TempDir::new().unwrap();
-        let hostname_path = write_file(&dir, "hostname", "myhost\n");
-        let machine_info_path = write_file(
-            &dir,
-            "machine-info",
-            "PRETTY_HOSTNAME=\"My Pretty Host\"\nCHASSIS=laptop\nDEPLOYMENT=production\nLOCATION=\"Rack A3\"\nICON_NAME=computer-laptop\n",
+        assert_eq!(
+            machine_tags_add_remove(&l("b a"), &l("a c"), &l("c")),
+            Ok(l("a b"))
         );
-        let os_release_path = write_file(
-            &dir,
-            "os-release",
-            "PRETTY_NAME=\"NixOS 25.11\"\nHOME_URL=https://nixos.org\nCPE_NAME=cpe:/o:nixos:nixos:25.11\n",
-        );
-        let dmi_chassis = write_file(&dir, "chassis_type", "9\n");
-        let dmi_vendor = write_file(&dir, "sys_vendor", "QEMU\n");
-        let dmi_model = write_file(&dir, "product_name", "Standard PC\n");
-
-        let state = HostnameState::load_from(
-            hostname_path.to_str().unwrap(),
-            machine_info_path.to_str().unwrap(),
-            os_release_path.to_str().unwrap(),
-            "/nonexistent/usr-os-release",
-            dmi_chassis.to_str().unwrap(),
-            dmi_vendor.to_str().unwrap(),
-            dmi_model.to_str().unwrap(),
-        );
-
-        assert_eq!(state.static_hostname, "myhost");
-        assert_eq!(state.pretty_hostname, "My Pretty Host");
-        assert_eq!(state.chassis, "laptop");
-        assert_eq!(state.deployment, "production");
-        assert_eq!(state.location, "Rack A3");
-        assert_eq!(state.icon_name, "computer-laptop");
-        assert_eq!(state.os_pretty_name, "NixOS 25.11");
-        assert_eq!(state.os_cpe_name, "cpe:/o:nixos:nixos:25.11");
-        assert_eq!(state.os_home_url, "https://nixos.org");
-    }
-
-    #[test]
-    fn test_load_state_missing_files() {
-        let state = HostnameState::load_from(
-            "/nonexistent/hostname",
-            "/nonexistent/machine-info",
-            "/nonexistent/os-release",
-            "/nonexistent/usr-os-release",
-            "/nonexistent/chassis_type",
-            "/nonexistent/sys_vendor",
-            "/nonexistent/product_name",
-        );
-        assert_eq!(state.static_hostname, "");
-        assert_eq!(state.pretty_hostname, "");
-        assert_eq!(state.chassis, "");
-    }
-
-    #[test]
-    fn test_hostname_effective() {
-        let mut state = HostnameState::default();
-        assert_eq!(state.hostname(), "localhost");
-
-        state.static_hostname = "static-host".to_string();
-        assert_eq!(state.hostname(), "static-host");
-
-        state.transient_hostname = "transient-host".to_string();
-        assert_eq!(state.hostname(), "transient-host");
-    }
-
-    #[test]
-    fn test_effective_icon_name_explicit() {
-        let state = HostnameState {
-            icon_name: "my-icon".to_string(),
-            ..Default::default()
-        };
-        assert_eq!(state.effective_icon_name(), "my-icon");
-    }
-
-    #[test]
-    fn test_effective_icon_name_from_chassis() {
-        let mut state = HostnameState {
-            chassis: "laptop".to_string(),
-            ..Default::default()
-        };
-        assert_eq!(state.effective_icon_name(), "computer-laptop");
-
-        state.chassis = "server".to_string();
-        assert_eq!(state.effective_icon_name(), "computer-server");
-
-        state.chassis = "tablet".to_string();
-        assert_eq!(state.effective_icon_name(), "computer-tablet");
-
-        state.chassis = "vm".to_string();
-        assert_eq!(state.effective_icon_name(), "computer-vm");
-
-        state.chassis = "container".to_string();
-        assert_eq!(state.effective_icon_name(), "container");
-    }
-
-    #[test]
-    fn test_effective_icon_name_default() {
-        let state = HostnameState::default();
-        assert_eq!(state.effective_icon_name(), "computer");
-    }
-
-    // -- set_static_hostname tests --
-
-    #[test]
-    fn test_set_static_hostname() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("hostname");
-
-        set_static_hostname_at("myhost", path.to_str().unwrap()).unwrap();
-        let content = fs::read_to_string(&path).unwrap();
-        assert_eq!(content.trim(), "myhost");
-    }
-
-    #[test]
-    fn test_set_static_hostname_empty_removes_file() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("hostname");
-
-        // Create the file first
-        fs::write(&path, "oldhost\n").unwrap();
-        assert!(path.exists());
-
-        // Setting empty should remove it
-        set_static_hostname_at("", path.to_str().unwrap()).unwrap();
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn test_set_static_hostname_empty_nonexistent_ok() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("hostname");
-        // Should not error even if file doesn't exist
-        set_static_hostname_at("", path.to_str().unwrap()).unwrap();
-    }
-
-    // -- set_machine_info_key tests --
-
-    #[test]
-    fn test_set_machine_info_key_create() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("machine-info");
-
-        set_machine_info_key_at("CHASSIS", "laptop", path.to_str().unwrap()).unwrap();
-        let content = fs::read_to_string(&path).unwrap();
-        assert!(content.contains("CHASSIS=laptop"));
-    }
-
-    #[test]
-    fn test_set_machine_info_key_update() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("machine-info");
-        fs::write(&path, "CHASSIS=desktop\nLOCATION=here\n").unwrap();
-
-        set_machine_info_key_at("CHASSIS", "laptop", path.to_str().unwrap()).unwrap();
-        let content = fs::read_to_string(&path).unwrap();
-        assert!(content.contains("CHASSIS=laptop"));
-        assert!(content.contains("LOCATION=here"));
-        assert!(!content.contains("desktop"));
-    }
-
-    #[test]
-    fn test_set_machine_info_key_remove() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("machine-info");
-        fs::write(&path, "CHASSIS=desktop\nLOCATION=here\n").unwrap();
-
-        set_machine_info_key_at("CHASSIS", "", path.to_str().unwrap()).unwrap();
-        let content = fs::read_to_string(&path).unwrap();
-        assert!(!content.contains("CHASSIS"));
-        assert!(content.contains("LOCATION=here"));
-    }
-
-    #[test]
-    fn test_set_machine_info_key_quoted_value() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("machine-info");
-
-        set_machine_info_key_at("PRETTY_HOSTNAME", "My Pretty Host", path.to_str().unwrap())
-            .unwrap();
-        let content = fs::read_to_string(&path).unwrap();
-        assert!(content.contains("PRETTY_HOSTNAME=\"My Pretty Host\""));
-    }
-
-    // -- format tests --
-
-    #[test]
-    fn test_format_status() {
-        let state = HostnameState {
-            static_hostname: "testhost".to_string(),
-            chassis: "laptop".to_string(),
-            os_pretty_name: "NixOS 25.11".to_string(),
-            kernel_name: "Linux".to_string(),
-            kernel_release: "6.12.0".to_string(),
-            ..Default::default()
-        };
-
-        let output = state.format_status();
-        assert!(output.contains("testhost"));
-        assert!(output.contains("laptop"));
-        assert!(output.contains("NixOS 25.11"));
-        assert!(output.contains("Linux 6.12.0"));
-    }
-
-    #[test]
-    fn test_format_status_unset_hostname() {
-        let state = HostnameState::default();
-        let output = state.format_status();
-        assert!(output.contains("(unset)"));
-    }
-
-    #[test]
-    fn test_format_show() {
-        let state = HostnameState {
-            static_hostname: "testhost".to_string(),
-            chassis: "server".to_string(),
-            ..Default::default()
-        };
-
-        let output = state.format_show();
-        assert!(output.contains("Hostname="));
-        assert!(output.contains("StaticHostname=testhost"));
-        assert!(output.contains("Chassis=server"));
-    }
-
-    // -- control command tests --
-
-    #[test]
-    fn test_handle_control_status() {
-        let response = handle_control_command("STATUS");
-        // Should contain hostname info; not an error
-        assert!(!response.starts_with("ERROR"));
-    }
-
-    #[test]
-    fn test_handle_control_show() {
-        let response = handle_control_command("SHOW");
-        assert!(response.contains("Hostname="));
-        assert!(response.contains("StaticHostname="));
-    }
-
-    #[test]
-    fn test_handle_control_unknown() {
-        let response = handle_control_command("NONSENSE");
-        assert!(response.starts_with("ERROR"));
-    }
-
-    #[test]
-    fn test_handle_control_set_hostname_invalid() {
-        let response = handle_control_command("SET-HOSTNAME -invalid");
-        assert!(response.starts_with("ERROR"));
-    }
-
-    #[test]
-    fn test_handle_control_set_chassis_invalid() {
-        let response = handle_control_command("SET-CHASSIS spaceship");
-        assert!(response.starts_with("ERROR"));
-    }
-
-    // -- write_env_file tests --
-
-    #[test]
-    fn test_write_env_file_empty_removes() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("env");
-        fs::write(&path, "KEY=val\n").unwrap();
-
-        let entries = BTreeMap::new();
-        write_env_file(path.to_str().unwrap(), &entries).unwrap();
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn test_write_env_file_sorted() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("env");
-
-        let mut entries = BTreeMap::new();
-        entries.insert("ZZZ".to_string(), "last".to_string());
-        entries.insert("AAA".to_string(), "first".to_string());
-
-        write_env_file(path.to_str().unwrap(), &entries).unwrap();
-        let content = fs::read_to_string(&path).unwrap();
-        let lines: Vec<&str> = content.lines().collect();
-        assert_eq!(lines[0], "AAA=first");
-        assert_eq!(lines[1], "ZZZ=last");
-    }
-
-    // -- HostnameState with fallback USR os-release --
-
-    #[test]
-    fn test_load_state_usr_os_release_fallback() {
-        let dir = TempDir::new().unwrap();
-        let hostname_path = write_file(&dir, "hostname", "testhost\n");
-        let machine_info_path = dir.path().join("machine-info"); // doesn't exist
-        let usr_os_release = write_file(&dir, "usr-os-release", "PRETTY_NAME=\"Fallback OS\"\n");
-
-        let state = HostnameState::load_from(
-            hostname_path.to_str().unwrap(),
-            machine_info_path.to_str().unwrap(),
-            "/nonexistent/os-release",
-            usr_os_release.to_str().unwrap(),
-            "/nonexistent/chassis_type",
-            "/nonexistent/sys_vendor",
-            "/nonexistent/product_name",
-        );
-
-        assert_eq!(state.os_pretty_name, "Fallback OS");
-    }
-
-    // -- DMI vendor/model fallback tests --
-
-    #[test]
-    fn test_load_hardware_from_dmi() {
-        let dir = TempDir::new().unwrap();
-        let hostname_path = write_file(&dir, "hostname", "h\n");
-        let machine_info_path = dir.path().join("machine-info");
-        let dmi_vendor = write_file(&dir, "sys_vendor", "QEMU\n");
-        let dmi_model = write_file(&dir, "product_name", "Virtual Machine\n");
-
-        let state = HostnameState::load_from(
-            hostname_path.to_str().unwrap(),
-            machine_info_path.to_str().unwrap(),
-            "/nonexistent/os-release",
-            "/nonexistent/usr-os-release",
-            "/nonexistent/chassis_type",
-            dmi_vendor.to_str().unwrap(),
-            dmi_model.to_str().unwrap(),
-        );
-
-        assert_eq!(state.hardware_vendor, "QEMU");
-        assert_eq!(state.hardware_model, "Virtual Machine");
-    }
-
-    #[test]
-    fn test_load_hardware_from_machine_info_overrides_dmi() {
-        let dir = TempDir::new().unwrap();
-        let hostname_path = write_file(&dir, "hostname", "h\n");
-        let machine_info_path = write_file(
-            &dir,
-            "machine-info",
-            "HARDWARE_VENDOR=Custom\nHARDWARE_MODEL=MyModel\n",
-        );
-        let dmi_vendor = write_file(&dir, "sys_vendor", "QEMU\n");
-        let dmi_model = write_file(&dir, "product_name", "Virtual Machine\n");
-
-        let state = HostnameState::load_from(
-            hostname_path.to_str().unwrap(),
-            machine_info_path.to_str().unwrap(),
-            "/nonexistent/os-release",
-            "/nonexistent/usr-os-release",
-            "/nonexistent/chassis_type",
-            dmi_vendor.to_str().unwrap(),
-            dmi_model.to_str().unwrap(),
-        );
-
-        assert_eq!(state.hardware_vendor, "Custom");
-        assert_eq!(state.hardware_model, "MyModel");
-    }
-
-    // -- uname / kernel info --
-
-    #[test]
-    fn test_get_uname_returns_something() {
-        let (sysname, _release) = get_uname();
-        assert!(!sysname.is_empty());
-        // release might be empty in some environments but sysname should not
-    }
-
-    #[test]
-    fn test_get_kernel_hostname_returns_something() {
-        let h = get_kernel_hostname();
-        // In test environments this should be set
-        assert!(!h.is_empty());
-    }
-
-    // -- max-length hostname --
-
-    #[test]
-    fn test_valid_hostname_max_length() {
-        let name = "a".repeat(64);
-        assert!(is_valid_hostname(&name));
-    }
-
-    #[test]
-    fn test_hostname_with_dots() {
-        assert!(is_valid_hostname("host.example.com"));
-    }
-
-    #[test]
-    fn test_hostname_ends_with_dot_invalid() {
-        assert!(!is_valid_hostname("host.example.com."));
-    }
-
-    // -- control socket command handler edge cases --
-
-    #[test]
-    fn test_handle_empty_command() {
-        let resp = handle_control_command("");
-        assert!(resp.contains("ERROR"));
-    }
-
-    #[test]
-    fn test_handle_case_insensitive_commands() {
-        let _s = handle_control_command("STATUS");
-        let _s2 = handle_control_command("status");
-        // Both should succeed (not return ERROR)
-        assert!(!_s.starts_with("ERROR"));
-        assert!(!_s2.starts_with("ERROR"));
-    }
-
-    // --- D-Bus interface tests ---
-
-    #[test]
-    fn test_json_escape_plain() {
-        assert_eq!(json_escape("hello"), "hello");
-    }
-
-    #[test]
-    fn test_json_escape_quotes() {
-        assert_eq!(json_escape(r#"say "hi""#), r#"say \"hi\""#);
-    }
-
-    #[test]
-    fn test_json_escape_backslash() {
-        assert_eq!(json_escape(r"a\b"), r"a\\b");
-    }
-
-    #[test]
-    fn test_json_escape_newline() {
-        assert_eq!(json_escape("line1\nline2"), "line1\\nline2");
-    }
-
-    #[test]
-    fn test_json_escape_control_char() {
-        assert_eq!(json_escape("\x01"), "\\u0001");
-    }
-
-    #[test]
-    fn test_json_escape_empty() {
-        assert_eq!(json_escape(""), "");
-    }
-
-    #[test]
-    fn test_dbus_hostname1_manager_struct() {
-        // Verify the interface struct can be created without panic
-        let shared: SharedState = Arc::new(Mutex::new(HostnameState::default()));
-        let _mgr = Hostname1Manager { state: shared };
-    }
-
-    #[test]
-    fn test_shared_state_reload() {
-        let state = HostnameState {
-            static_hostname: "host1".to_string(),
-            transient_hostname: "host1".to_string(),
-            ..Default::default()
-        };
-        let shared: SharedState = Arc::new(Mutex::new(state));
-
-        // Simulate a reload
-        {
-            let mut s = shared.lock().unwrap();
-            s.static_hostname = "host2".to_string();
-            s.transient_hostname = "host2".to_string();
-        }
-
-        let s = shared.lock().unwrap();
-        assert_eq!(s.hostname(), "host2");
-    }
-
-    #[test]
-    fn test_hostname_source_logic() {
-        // Static hostname set → source is "static"
-        let state = HostnameState {
-            static_hostname: "myhost".to_string(),
-            transient_hostname: "myhost".to_string(),
-            ..Default::default()
-        };
-        let source = if !state.static_hostname.is_empty() {
-            "static"
-        } else if !state.transient_hostname.is_empty() {
-            "transient"
-        } else {
-            "default"
-        };
-        assert_eq!(source, "static");
-
-        // Only transient → source is "transient"
-        let state2 = HostnameState {
-            static_hostname: String::new(),
-            transient_hostname: "tmphost".to_string(),
-            ..Default::default()
-        };
-        let source2 = if !state2.static_hostname.is_empty() {
-            "static"
-        } else if !state2.transient_hostname.is_empty() {
-            "transient"
-        } else {
-            "default"
-        };
-        assert_eq!(source2, "transient");
-
-        // Neither → source is "default"
-        let state3 = HostnameState::default();
-        let source3 = if !state3.static_hostname.is_empty() {
-            "static"
-        } else if !state3.transient_hostname.is_empty() {
-            "transient"
-        } else {
-            "default"
-        };
-        assert_eq!(source3, "default");
     }
 }

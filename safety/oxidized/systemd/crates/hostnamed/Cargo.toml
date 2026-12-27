@@ -10,14 +10,11 @@ path = "src/main.rs"
 
 [dependencies]
 libc = "0.2"
-log = "0.4"
-nix = { version = "0.31", features = [
-  "feature",
-  "hostname",
-  "process",
-  "signal",
-] }
-zbus = "5"
-
-[dev-dependencies]
-tempfile = "3"
+nix = { version = "0.31", features = ["feature", "fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-device = { path = "../sd-device" }
+sd-event = { path = "../sd-event" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

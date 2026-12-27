@@ -8,8 +8,13 @@ edition = "2024"
 name = "systemd-integritysetup"
 path = "src/main.rs"
 
+[[bin]]
+name = "systemd-integritysetup-generator"
+path = "src/integritysetup_generator.rs"
+
 [dependencies]
 libc = "0.2"
-
-[dev-dependencies]
-tempfile = "3"
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

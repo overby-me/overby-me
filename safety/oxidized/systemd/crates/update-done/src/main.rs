@@ -1,315 +1,136 @@
-//! systemd-update-done — Mark /etc and /var as updated.
-//!
-//! A drop-in replacement for `systemd-update-done(8)`. This tool is invoked
-//! by `systemd-update-done.service` during early boot to create or update
-//! stamp files that record when the OS was last updated:
-//!
-//!   /etc/.updated
-//!   /var/.updated
-//!
-//! These stamp files are used by the `ConditionNeedsUpdate=` directive in
-//! unit files. When the OS image (usr partition) is newer than these stamps,
-//! units with `ConditionNeedsUpdate=/etc` or `ConditionNeedsUpdate=/var`
-//! will be activated to perform necessary migration/update steps.
-//!
-//! The tool compares the modification time of `/usr/` against the stamp
-//! files. If `/usr/` is newer (or the stamp doesn't exist), the stamp
-//! file is created/updated with the current timestamp.
-//!
-//! Exit codes:
-//!   0 — success (stamps updated or already up-to-date)
-//!   1 — error
+//! systemd-update-done: `src/update-done/update-done.c`
 
-use std::fs;
-use std::io;
-use std::path::Path;
-use std::process;
-use std::time::SystemTime;
+use std::ffi::OsString;
+use std::os::fd::AsFd;
+use std::process::ExitCode;
 
-const USR_PATH: &str = "/usr";
-const ETC_UPDATED: &str = "/etc/.updated";
-const VAR_UPDATED: &str = "/var/.updated";
+use nix::fcntl::OFlag;
+use sd_basic::chase::{ChaseFlags, chase, chase_and_open, chase_and_stat};
+use sd_basic::fileio::{WriteStringFileFlags, write_string_file_full};
+use sd_basic::label_util::mac_init;
+use sd_basic::log::LOG_DEBUG;
+use sd_basic::time::timespec_load_nsec;
+use sd_basic::{Errno, Result, log_debug, log_error_errno, log_full_errno_field};
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION, option_long};
+use sd_shared::parse_argument::parse_path_argument;
+use sd_shared::verbs::{Cli, CommandDescription, Item, command};
+use sd_varlink::json::FormatFlags;
 
-/// Get the modification time of a path, if it exists.
-fn mtime(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).ok().and_then(|m| m.modified().ok())
+struct Args {
+    root: Option<String>,
 }
 
-/// Touch a stamp file: create it (or truncate it) and set its mtime to now.
-fn touch_stamp(path: &Path) -> io::Result<()> {
-    // Create or truncate the file
-    fs::File::create(path)?;
-    // The mtime is automatically set to "now" by the filesystem on create.
+const ITEMS: &[Item<()>] = &[command(CommandDescription {
+    names: &["systemd-update-done"],
+    abstract_: "Mark /etc/ and /var/ as fully updated.",
+    man_pages: &["systemd-update-done(8)"],
+    ..CommandDescription::EMPTY
+})];
+
+const OPTIONS: &[Opt] = &[
+    HELP,
+    VERSION,
+    option_long("root", "PATH", "Operate on root directory PATH"),
+    INTROSPECT_CLI,
+];
+
+static CLI: Cli<()> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
+
+/// The time is kept both as that of the file and in it, for file systems without nanoseconds.
+fn save_timestamp(root: Option<&str>, dir: &str, ts: &libc::timespec) -> Result {
+    let flags = ChaseFlags::PREFIX_ROOT | ChaseFlags::WARN | ChaseFlags::MUST_BE_DIRECTORY;
+    let failed = |e| log_error_errno!(e, "Failed to open {}{dir}", root.unwrap_or_default());
+    let fd = chase_and_open(
+        dir,
+        root,
+        flags,
+        OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_CREAT,
+    )
+    .map_err(failed)?;
+    let dirpath = chase(dir, root, flags).map_err(failed)?.path;
+
+    let nsec = timespec_load_nsec(ts);
+    let message = format!(
+        "# This file was created by systemd-update-done. The timestamp below is the\n\
+         # modification time of /usr/ for which the most recent updates of {dir} have\n\
+         # been applied. See man:systemd-update-done.service(8) for details.\n\
+         TIMESTAMP_NSEC={nsec}\n"
+    );
+    let flags =
+        WriteStringFileFlags::CREATE | WriteStringFileFlags::ATOMIC | WriteStringFileFlags::LABEL;
+    match write_string_file_full(fd.as_fd(), ".updated", &message, flags, Some(ts)) {
+        Ok(()) => log_debug!("{dirpath}/.updated updated to TIMESTAMP_NSEC={nsec}"),
+        Err(e @ Errno::EROFS) if root.is_none() => {
+            log_full_errno_field!(
+                LOG_DEBUG,
+                e,
+                "Cannot create \"{dirpath}/.updated\", file system is read-only."
+            );
+        }
+        Err(e) => {
+            return Err(log_error_errno!(
+                e,
+                "Failed to write \"{dirpath}/.updated\""
+            ));
+        }
+    }
     Ok(())
 }
 
-/// Check whether a stamp file needs updating by comparing it against /usr.
-///
-/// Returns `true` if the stamp should be updated (i.e., /usr is newer than
-/// the stamp, or the stamp doesn't exist).
-fn needs_update(usr_mtime: Option<SystemTime>, stamp_path: &Path) -> bool {
-    let usr_t = match usr_mtime {
-        Some(t) => t,
-        None => {
-            // Can't stat /usr — nothing to compare against, skip.
-            return false;
+/// None if there is nothing left to do.
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let mut args = Args { root: None };
+    let mut opts = CLI.option_parser(argv);
+    while let Some(c) = opts.option_parse()? {
+        match c {
+            "help" => return CLI.command_print_help(None).map(|_| None),
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
+            }
+            "root" => args.root = parse_path_argument(opts.arg(), true)?,
+            "introspect-cli" => return CLI.introspect_cli(FormatFlags::OFF).map(|_| None),
+            #[expect(
+                clippy::unreachable,
+                reason = "the parser returns only options of the table"
+            )]
+            _ => unreachable!(),
         }
+    }
+    if opts.n_args() > 0 {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "This program takes no arguments."
+        ));
+    }
+    Ok(Some(args))
+}
+
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    let Some(args) = parse_argv(argv)? else {
+        return Ok(0);
     };
+    log_setup();
 
-    match mtime(stamp_path) {
-        Some(stamp_t) => {
-            // Stamp exists: update if /usr is strictly newer.
-            usr_t > stamp_t
-        }
-        None => {
-            // Stamp doesn't exist: needs update.
-            true
-        }
-    }
+    let root = args.root.as_deref();
+    let flags = ChaseFlags::PREFIX_ROOT | ChaseFlags::WARN | ChaseFlags::MUST_BE_DIRECTORY;
+    let st = chase_and_stat("/usr", root, flags)
+        .map_err(|e| log_error_errno!(e, "Failed to stat {}/usr/", root.unwrap_or_default()))?;
+    mac_init()?;
+
+    let ts = libc::timespec {
+        tv_sec: st.st_mtime,
+        tv_nsec: st.st_mtime_nsec,
+    };
+    let r = save_timestamp(root, "/etc/", &ts);
+    r.and(save_timestamp(root, "/var/", &ts)).map(|()| 0)
 }
 
-fn run(usr_path: &Path, etc_stamp: &Path, var_stamp: &Path) -> i32 {
-    let usr_mtime = mtime(usr_path);
-
-    let mut errors = 0;
-
-    // Process /etc/.updated
-    if needs_update(usr_mtime, etc_stamp) {
-        match touch_stamp(etc_stamp) {
-            Ok(()) => {
-                eprintln!("Marked {} as updated.", etc_stamp.display());
-            }
-            Err(e) => {
-                // /etc might be read-only (e.g. NixOS with an immutable /etc).
-                // This is not fatal — many NixOS systems have a read-only /etc
-                // and the stamp file is not strictly required.
-                eprintln!(
-                    "Notice: could not update {}: {} (continuing)",
-                    etc_stamp.display(),
-                    e
-                );
-            }
-        }
-    } else {
-        eprintln!("{} is up-to-date.", etc_stamp.display());
-    }
-
-    // Process /var/.updated
-    if needs_update(usr_mtime, var_stamp) {
-        match touch_stamp(var_stamp) {
-            Ok(()) => {
-                eprintln!("Marked {} as updated.", var_stamp.display());
-            }
-            Err(e) => {
-                eprintln!("Error: could not update {}: {}", var_stamp.display(), e);
-                errors += 1;
-            }
-        }
-    } else {
-        eprintln!("{} is up-to-date.", var_stamp.display());
-    }
-
-    if errors > 0 { 1 } else { 0 }
-}
-
-fn main() {
-    let usr = Path::new(USR_PATH);
-    let etc_stamp = Path::new(ETC_UPDATED);
-    let var_stamp = Path::new(VAR_UPDATED);
-
-    let code = run(usr, etc_stamp, var_stamp);
-    process::exit(code);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    use std::thread;
-    use std::time::Duration;
-
-    fn temp_dir() -> tempfile::TempDir {
-        tempfile::tempdir().expect("failed to create temp dir")
-    }
-
-    #[test]
-    fn test_needs_update_no_stamp() {
-        let dir = temp_dir();
-        let usr = dir.path().join("usr");
-        fs::create_dir(&usr).unwrap();
-        let stamp = dir.path().join(".updated");
-
-        let usr_mtime = mtime(&usr);
-        assert!(needs_update(usr_mtime, &stamp));
-    }
-
-    #[test]
-    fn test_needs_update_stamp_older() {
-        let dir = temp_dir();
-        let stamp = dir.path().join(".updated");
-        fs::write(&stamp, "").unwrap();
-
-        // Wait a moment, then create /usr so its mtime is newer.
-        thread::sleep(Duration::from_millis(50));
-        let usr = dir.path().join("usr");
-        fs::create_dir(&usr).unwrap();
-
-        let usr_mtime = mtime(&usr);
-        assert!(needs_update(usr_mtime, &stamp));
-    }
-
-    #[test]
-    fn test_needs_update_stamp_newer() {
-        let dir = temp_dir();
-        let usr = dir.path().join("usr");
-        fs::create_dir(&usr).unwrap();
-
-        // Wait a moment, then create the stamp so its mtime is newer.
-        thread::sleep(Duration::from_millis(50));
-        let stamp = dir.path().join(".updated");
-        fs::write(&stamp, "").unwrap();
-
-        let usr_mtime = mtime(&usr);
-        assert!(!needs_update(usr_mtime, &stamp));
-    }
-
-    #[test]
-    fn test_needs_update_no_usr() {
-        let dir = temp_dir();
-        let stamp = dir.path().join(".updated");
-
-        // /usr doesn't exist → needs_update should return false (nothing to do).
-        assert!(!needs_update(None, &stamp));
-    }
-
-    #[test]
-    fn test_touch_stamp_creates_file() {
-        let dir = temp_dir();
-        let stamp = dir.path().join(".updated");
-        assert!(!stamp.exists());
-
-        touch_stamp(&stamp).unwrap();
-        assert!(stamp.exists());
-    }
-
-    #[test]
-    fn test_touch_stamp_truncates_existing() {
-        let dir = temp_dir();
-        let stamp = dir.path().join(".updated");
-        fs::write(&stamp, "old content").unwrap();
-
-        touch_stamp(&stamp).unwrap();
-        let contents = fs::read_to_string(&stamp).unwrap();
-        assert!(contents.is_empty());
-    }
-
-    #[test]
-    fn test_mtime_existing_file() {
-        let dir = temp_dir();
-        let file = dir.path().join("test");
-        fs::write(&file, "hello").unwrap();
-
-        let t = mtime(&file);
-        assert!(t.is_some());
-    }
-
-    #[test]
-    fn test_mtime_nonexistent() {
-        let dir = temp_dir();
-        let file = dir.path().join("nonexistent");
-        assert!(mtime(&file).is_none());
-    }
-
-    #[test]
-    fn test_run_creates_stamps() {
-        let dir = temp_dir();
-        let usr = dir.path().join("usr");
-        fs::create_dir(&usr).unwrap();
-
-        let etc_stamp = dir.path().join("etc_updated");
-        let var_stamp = dir.path().join("var_updated");
-
-        let code = run(&usr, &etc_stamp, &var_stamp);
-        assert_eq!(code, 0);
-        assert!(etc_stamp.exists());
-        assert!(var_stamp.exists());
-    }
-
-    #[test]
-    fn test_run_already_up_to_date() {
-        let dir = temp_dir();
-        let usr = dir.path().join("usr");
-        fs::create_dir(&usr).unwrap();
-
-        // Wait, then create stamps that are newer than /usr.
-        thread::sleep(Duration::from_millis(50));
-        let etc_stamp = dir.path().join("etc_updated");
-        let var_stamp = dir.path().join("var_updated");
-        fs::write(&etc_stamp, "").unwrap();
-        fs::write(&var_stamp, "").unwrap();
-
-        let code = run(&usr, &etc_stamp, &var_stamp);
-        assert_eq!(code, 0);
-    }
-
-    #[test]
-    fn test_run_no_usr() {
-        let dir = temp_dir();
-        let usr = dir.path().join("nonexistent_usr");
-        let etc_stamp = dir.path().join("etc_updated");
-        let var_stamp = dir.path().join("var_updated");
-
-        let code = run(&usr, &etc_stamp, &var_stamp);
-        assert_eq!(code, 0);
-        // Stamps should not be created since /usr doesn't exist.
-        assert!(!etc_stamp.exists());
-        assert!(!var_stamp.exists());
-    }
-
-    #[test]
-    fn test_constants() {
-        assert_eq!(USR_PATH, "/usr");
-        assert_eq!(ETC_UPDATED, "/etc/.updated");
-        assert_eq!(VAR_UPDATED, "/var/.updated");
-    }
-
-    #[test]
-    fn test_touch_stamp_updates_mtime() {
-        let dir = temp_dir();
-        let stamp = dir.path().join(".updated");
-        fs::write(&stamp, "").unwrap();
-        let t1 = mtime(&stamp).unwrap();
-
-        thread::sleep(Duration::from_millis(50));
-        touch_stamp(&stamp).unwrap();
-        let t2 = mtime(&stamp).unwrap();
-
-        assert!(t2 >= t1);
-    }
-
-    #[test]
-    fn test_run_updates_old_stamps() {
-        let dir = temp_dir();
-
-        // Create old stamps first.
-        let etc_stamp = dir.path().join("etc_updated");
-        let var_stamp = dir.path().join("var_updated");
-        fs::write(&etc_stamp, "").unwrap();
-        fs::write(&var_stamp, "").unwrap();
-
-        // Wait, then create /usr so it's newer.
-        thread::sleep(Duration::from_millis(50));
-        let usr = dir.path().join("usr");
-        fs::create_dir(&usr).unwrap();
-
-        let code = run(&usr, &etc_stamp, &var_stamp);
-        assert_eq!(code, 0);
-
-        // Stamps should have been updated to be newer than /usr now.
-        let usr_t = mtime(&usr).unwrap();
-        let etc_t = mtime(&etc_stamp).unwrap();
-        let var_t = mtime(&var_stamp).unwrap();
-        assert!(etc_t >= usr_t);
-        assert!(var_t >= usr_t);
-    }
+fn main() -> ExitCode {
+    main_function(run)
 }

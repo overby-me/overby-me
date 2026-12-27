@@ -10,6 +10,12 @@ path = "src/main.rs"
 
 [dependencies]
 libc = "0.2"
-
-[dev-dependencies]
-tempfile = "3"
+nix = { version = "0.31", features = ["dir", "fs", "mount", "process", "signal", "socket", "uio", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-event = { path = "../sd-event" }
+sd-journal = { path = "../sd-journal" }
+sd-shared = { path = "../sd-shared" }
+serde_json = { version = "1", features = ["preserve_order"] }

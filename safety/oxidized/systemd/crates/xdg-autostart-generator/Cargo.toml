@@ -1,0 +1,17 @@
+[package]
+name = "systemd-xdg-autostart-generator"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[[bin]]
+name = "systemd-xdg-autostart-generator"
+path = "src/xdg_autostart_generator.rs"
+
+[[bin]]
+name = "systemd-xdg-autostart-condition"
+path = "src/xdg_autostart_condition.rs"
+
+[dependencies]
+sd-basic = { path = "../sd-basic" }
+sd-shared = { path = "../sd-shared" }

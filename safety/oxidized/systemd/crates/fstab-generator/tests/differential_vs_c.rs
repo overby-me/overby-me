@@ -22,7 +22,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// Recursively collect the relative paths of every symlink under `dest`,
-/// excluding fsck symlinks (systemd-fsck-root.service / systemd-fsck@... — their
+/// excluding fsck symlinks (systemd-fsck-root.service / systemd-fsck@..., their
 /// presence is gated on C's environment-dependent sysfs_check(), so they are not
 /// comparable). The symlink target is not compared (C points into its own store
 /// prefix, rust into /lib), only the name/location.

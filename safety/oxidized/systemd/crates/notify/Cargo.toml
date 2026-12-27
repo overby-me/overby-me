@@ -9,5 +9,8 @@ name = "systemd-notify"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
 libc = "0.2"
+nix = { version = "0.31", features = ["poll", "process", "signal", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

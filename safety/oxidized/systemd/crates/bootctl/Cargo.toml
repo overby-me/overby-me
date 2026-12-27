@@ -9,5 +9,12 @@ name = "bootctl"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
 libc = "0.2"
+nix = { version = "0.31", features = ["dir", "fs", "mount", "process", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-boot-shared = { path = "../sd-boot-shared" }
+sd-device = { path = "../sd-device" }
+sd-dissect = { path = "../sd-dissect" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }
+serde_json = { version = "1", features = ["preserve_order"] }

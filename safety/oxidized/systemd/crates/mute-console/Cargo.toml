@@ -9,5 +9,9 @@ name = "systemd-mute-console"
 path = "src/main.rs"
 
 [dependencies]
-libc = "0.2"
-serde_json = "1"
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-bus-shared = { path = "../sd-bus-shared" }
+sd-event = { path = "../sd-event" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

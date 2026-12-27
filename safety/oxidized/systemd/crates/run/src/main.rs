@@ -1,1219 +1,2438 @@
-//! systemd-run — Run a command as a transient service or scope unit.
-//!
-//! A drop-in replacement for `systemd-run(1)`. This tool creates a
-//! transient `.service` or `.scope` unit and runs the specified command
-//! within it.
-//!
-//! When full D-Bus/control-socket integration with the service manager is
-//! not yet available, systemd-run falls back to direct execution with the
-//! requested properties applied at the process level (user/group switching,
-//! environment setup, etc.).
-//!
-//! Supported options:
-//!
-//! - `--scope`            — Run as a scope unit instead of a service unit
-//! - `--unit=NAME`        — Use NAME as the transient unit name
-//! - `--description=TEXT` — Set a description for the transient unit
-//! - `--slice=SLICE`      — Place the unit in the specified slice
-//! - `--property=PROP`    — Set a unit property (can be specified multiple times)
-//! - `--service-type=TYPE`— Set the service type (simple, forking, oneshot, etc.)
-//! - `--uid=USER`         — Run the command as the specified user
-//! - `--gid=GROUP`        — Run the command with the specified group
-//! - `-t`, `--pty`        — Request a pseudo-TTY for the command
-//! - `--pipe`             — Use pipe for stdin/stdout/stderr
-//! - `-S`, `--shell`      — Start a shell if no command is given
-//! - `--wait`             — Wait for the unit to finish and show its result
-//! - `--collect`          — Unload the unit after it finished (even if failed)
-//! - `--working-directory`— Set the working directory for the command
-//! - `-E`, `--setenv`     — Set environment variables for the command
-//! - `--remain-after-exit`— Keep the unit around after the process exits
-//! - `--send-sighup`      — Send SIGHUP to remaining processes after main exits
-//! - `--no-block`         — Do not wait for the unit to start
-//! - `--on-active=`       — Define a timer that activates after a delay
-//! - `--on-boot=`         — Define a timer relative to boot
-//! - `--on-calendar=`     — Define a calendar timer
-//! - `--timer-property=`  — Set a property on the timer unit
+//! systemd-run and run0: `src/run/run.c`
 
-use clap::Parser;
-use std::ffi::CString;
-use std::os::unix::process::CommandExt;
-use std::process;
+#[macro_use(println)]
+extern crate sd_basic;
 
-#[derive(Parser, Debug)]
-#[command(
-    name = "systemd-run",
-    about = "Run programs in transient scope or service units",
-    version,
-    trailing_var_arg = true
-)]
-struct Cli {
-    /// Run as a scope unit instead of a service unit.
-    #[arg(long)]
+mod run_polkit;
+
+use std::ffi::{CString, OsString};
+use std::io::Write;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStringExt;
+use std::process::ExitCode;
+use std::rc::Rc;
+
+use nix::fcntl::OFlag;
+use sd_basic::argv_util::invoked_as;
+use sd_basic::ask_password_agent::{ask_password_agent_close, ask_password_agent_open_if_enabled};
+use sd_basic::calendarspec::{
+    calendar_spec_from_string_full, calendar_spec_next_usec, calendar_spec_weekday_conflicts,
+};
+use sd_basic::capability_util::CAP_MASK_ALL;
+use sd_basic::capsule_util::capsule_name_is_valid;
+use sd_basic::cgroup_util::{cg_pid_get_slice, cg_pid_get_user_slice};
+use sd_basic::chase::{ChaseFlags, chase_and_stat};
+use sd_basic::env_util::{
+    getenv, replace_env_argv, secure_getenv, strv_env_assign, strv_env_get, strv_env_merge,
+    strv_env_replace_passthrough,
+};
+use sd_basic::errno::errno_is_privilege;
+use sd_basic::escape::{ShellEscapeFlags, quote_command_line};
+use sd_basic::exec_util::{ExecCommandFlags, exec_command_flags_to_strv};
+use sd_basic::exit_status::{ExitStatusClass, exit_status_to_string};
+use sd_basic::fork_notify::journal_fork;
+use sd_basic::fs_util::fchmod_and_chown;
+use sd_basic::glyph_util::{Glyph, emoji_enabled, glyph};
+use sd_basic::hostname_util::split_user_at_host;
+use sd_basic::id128::{Id128, sd_id128_randomize};
+use sd_basic::log::{LOG_INFO, LOG_NOTICE, program_name};
+use sd_basic::osc_context::{osc_context_close, osc_context_open_chpriv, osc_context_print};
+use sd_basic::parse_util::parse_nice;
+use sd_basic::path_util::{
+    empty_or_root, filename_is_valid, find_executable, path_equal, safe_getcwd,
+};
+
+use sd_basic::pidref::{pidref_acquire_pidfd_id, pidref_set_self};
+use sd_basic::polkit_agent::{polkit_agent_close, polkit_agent_open_if_enabled};
+use sd_basic::process_util::sigchld_code_to_string;
+use sd_basic::signal_util::signal_to_string;
+use sd_basic::special::SPECIAL_USER_SLICE;
+use sd_basic::terminal_util::{isatty_safe, openpt_allocate, pty_open_peer};
+use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, now};
+use sd_basic::unit_def::{JobMode, UnitType, unit_dbus_path_from_name};
+use sd_basic::unit_name::{
+    UnitNameMangle, unit_name_change_suffix, unit_name_mangle_with_suffix, unit_name_to_type,
+};
+use sd_basic::user_util::{
+    UserCredsFlags, get_group_creds, get_shell, get_user_creds, getusername_malloc,
+    initgroups_wrapper, maybe_setgroups, strerror_group, strerror_user,
+};
+use sd_basic::virt::running_in_chroot;
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full_errno_field,
+    log_info, log_warning, log_warning_errno,
+};
+use sd_bus::bus_util::{
+    BusTransport, bus_error_is_connection, bus_error_is_unknown_service, bus_log_connect_error,
+};
+use sd_bus::names::{
+    SD_BUS_ERROR_PROPERTY_READ_ONLY, SD_BUS_ERROR_UNKNOWN_OBJECT, SD_BUS_ERROR_UNKNOWN_PROPERTY,
+};
+use sd_bus::{
+    Bus, BusResult, Encode, MatchRule, Message, ObjectPath, RuntimeScope, UnixFd, Variant,
+};
+use sd_bus_shared::bus_event::{BusEvent, bus_attach_event, bus_detach_event};
+use sd_bus_shared::bus_locator::{
+    BUS_MACHINE_MGR, BUS_SYSTEMD_MGR, bus_call_method, bus_message_new_method_call,
+};
+use sd_bus_shared::bus_map_properties::{BusPropertiesMap, bus_map_all_properties};
+use sd_bus_shared::bus_property;
+use sd_bus_shared::bus_unit_util::{
+    bus_append_scope_pidref, bus_append_unit_property_assignment_many,
+};
+use sd_bus_shared::bus_util::{
+    bus_connect_transport, bus_connect_transport_systemd, bus_log_create_error,
+    bus_log_parse_error, is_disconnected,
+};
+use sd_bus_shared::bus_wait_for_jobs::{
+    WaitJobsFlags, bus_wait_for_jobs_new, bus_wait_for_jobs_one,
+};
+use sd_bus_shared::parse_argument::parse_machine_argument;
+use sd_event::{EventLoop, HasEventLoop, PRIORITY_IMPORTANT, PRIORITY_NORMAL, SourceId};
+use sd_shared::ansi_color::{ansi_highlight_green, ansi_highlight_red, terminal_is_dumb};
+use sd_shared::daemon_util::sd_notify;
+use sd_shared::event_util::{HasExit, event_exit, event_loop, event_set_signal_exit};
+use sd_shared::format_table::{Cell, CellData, Table, format_bytes};
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function_with_positive_failure};
+use sd_shared::options::{
+    HELP, HOST, INTROSPECT_CLI, JSON, MACHINE, NO_ASK_PASSWORD, NO_PAGER, Opt, OptionParser,
+    OptionParserMode, VERSION, VERSION_WITH_V, option, option_group, option_long, option_namespace,
+    option_short,
+};
+use sd_shared::output_mode::OutputMode;
+use sd_shared::pager::PagerFlags;
+use sd_shared::parse_argument::{
+    parse_background_argument, parse_boolean_argument, parse_json_argument, parse_path_argument,
+    parse_tristate_argument_with_auto,
+};
+use sd_shared::pretty_print::terminal_tint_color;
+use sd_shared::ptyfwd::{
+    HasPtyForward, PtyForward, PtyForwardFlags, pty_forward_drain, pty_forward_free,
+    pty_forward_honor_vhangup, pty_forward_new, pty_forward_on_exit, pty_forward_set_priority,
+};
+use sd_shared::verbs::{Cli, CommandDescription, Item, command};
+use sd_varlink::json::{self, FormatFlags};
+
+use run_polkit::{
+    polkit_check_authorization, polkit_revoke_temporary_authorization_by_id,
+    polkit_revoke_temporary_authorizations,
+};
+
+const EXIT_EXCEPTION: i32 = 255;
+
+bitflags::bitflags! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct Stdio: u32 {
+        /// Allocate a pseudo terminal and connect it with ours.
+        const PTY = 1 << 0;
+        /// Pass our standard streams on, for use in pipelines.
+        const DIRECT = 1 << 1;
+        /// The former when invoked on a terminal, the latter otherwise.
+        const AUTO = Self::PTY.bits() | Self::DIRECT.bits();
+    }
+}
+
+struct Args {
+    ask_password: bool,
     scope: bool,
-
-    /// Use the specified unit name for the transient unit.
-    #[arg(short = 'u', long, value_name = "NAME")]
-    unit: Option<String>,
-
-    /// Set a human-readable description for the unit. Can be specified multiple times; the last value wins.
-    #[arg(long, value_name = "TEXT")]
-    description: Vec<String>,
-
-    /// Place the transient unit in the specified slice.
-    #[arg(long, value_name = "SLICE")]
-    slice: Option<String>,
-
-    /// Inherit the slice from the caller, prefixing any --slice= value.
-    #[arg(long)]
-    slice_inherit: bool,
-
-    /// Set a unit property. Can be specified multiple times.
-    /// Format: NAME=VALUE
-    #[arg(short = 'p', long, value_name = "NAME=VALUE")]
-    property: Vec<String>,
-
-    /// Set the service type (simple, forking, oneshot, exec, notify, idle, dbus).
-    /// Can be specified multiple times; the last value wins.
-    #[arg(long, value_name = "TYPE")]
-    service_type: Vec<String>,
-
-    /// Run the command as the specified user.
-    #[arg(long, value_name = "USER")]
-    uid: Option<String>,
-
-    /// Run the command with the specified group.
-    #[arg(long, value_name = "GROUP")]
-    gid: Option<String>,
-
-    /// Request a pseudo-TTY for the command.
-    #[arg(short = 't', long)]
-    pty: bool,
-
-    /// Use pipe for stdin/stdout/stderr (standard I/O forwarding).
-    #[arg(short = 'P', long)]
-    pipe: bool,
-
-    /// Invoke a shell if no command is specified.
-    #[arg(short = 'S', long)]
-    shell: bool,
-
-    /// Wait for the service to finish and show its result.
-    #[arg(long)]
-    wait: bool,
-
-    /// Unload the transient unit after it finished, even if it failed.
-    ///
-    /// The short form matters beyond brevity: busctl builds a `unixexec:` bus
-    /// address containing `argv2=-PGq`, and a missing `-G` makes the whole
-    /// short-flag cluster fail to parse rather than just that one flag.
-    #[arg(short = 'G', long)]
-    collect: bool,
-
-    /// Set the working directory for the spawned process.
-    #[arg(long, value_name = "DIR")]
-    /// Repeatable: an empty value RESETS it and the last value wins, matching
-    /// upstream. Kept as String rather than PathBuf because clap's PathBuf
-    /// parser rejects an empty value outright ("a value is required ... but
-    /// none was supplied"), which made `--working-directory=` a hard error
-    /// instead of a reset.
-    working_directory: Vec<String>,
-
-    /// Run in the caller's current directory (upstream `-d`).
-    #[arg(short = 'd', long)]
-    same_dir: bool,
-
-    /// Control expansion of $FOO/${FOO} in the command line (default yes).
-    /// --expand-environment=no maps to the same "no-env-expand" flag as the
-    /// `:` ExecStart prefix: the variables are still passed to the service,
-    /// they are just not substituted into its argv.
-    #[arg(long, value_name = "BOOL")]
-    expand_environment: Option<String>,
-
-    /// Set an environment variable for the spawned process. Can be
-    /// specified multiple times. Format: NAME=VALUE
-    #[arg(short = 'E', long = "setenv", value_name = "NAME=VALUE")]
-    setenv: Vec<String>,
-
-    /// Keep the unit loaded after the main process exits.
-    #[arg(short = 'r', long)]
     remain_after_exit: bool,
-
-    /// Send SIGHUP to remaining processes when the main process exits.
-    #[arg(long)]
-    send_sighup: bool,
-
-    /// Set the nice level of the spawned process.
-    #[arg(long, value_name = "NICE", allow_hyphen_values = true)]
-    nice: Option<i32>,
-
-    /// Suppress informational messages, only show errors.
-    #[arg(short = 'q', long)]
-    quiet: bool,
-
-    /// Do not query the user for authentication.
-    #[arg(long)]
-    no_ask_password: bool,
-
-    /// Do not pipe output into a pager.
-    #[arg(long)]
-    no_pager: bool,
-
-    /// Do not synchronously wait for the unit to start.
-    #[arg(long)]
     no_block: bool,
-
-    /// Define a relative timer: run the command after the specified delay.
-    /// Accepts a time span like "5min" or "2h 30min". Can be specified multiple times.
-    #[arg(long, value_name = "TIMESPAN")]
-    on_active: Vec<String>,
-
-    /// Define a timer relative to system boot.
-    #[arg(long, value_name = "TIMESPAN")]
-    on_boot: Option<String>,
-
-    /// Define a timer relative to when the service manager was first started.
-    #[arg(long, value_name = "TIMESPAN")]
-    on_startup: Option<String>,
-
-    /// Define a timer relative to when the unit was last activated.
-    #[arg(long, value_name = "TIMESPAN")]
-    on_unit_active: Option<String>,
-
-    /// Define a timer relative to when the unit was last deactivated.
-    #[arg(long, value_name = "TIMESPAN")]
-    on_unit_inactive: Option<String>,
-
-    /// Define a calendar-based timer (e.g. "Mon *-*-* 03:00:00").
-    #[arg(long, value_name = "SPEC")]
-    on_calendar: Option<String>,
-
-    /// Run the command when the system clock (CLOCK_REALTIME) jumps
-    /// relative to the monotonic clock.
-    #[arg(long, action = clap::ArgAction::Count)]
-    on_clock_change: u8,
-
-    /// Run the command when the system timezone changes.
-    #[arg(long, action = clap::ArgAction::Count)]
-    on_timezone_change: u8,
-
-    /// Set a property on the timer unit. Can be specified multiple times.
-    #[arg(long, value_name = "NAME=VALUE")]
-    timer_property: Vec<String>,
-
-    /// Set a property on the path unit. Can be specified multiple times.
-    #[arg(long, value_name = "NAME=VALUE")]
+    wait: bool,
+    default_command: bool,
+    remove_timestamp: bool,
+    reset_timestamp: bool,
+    validate: bool,
+    unit: Option<String>,
+    description: Option<String>,
+    slice: Option<String>,
+    slice_inherit: bool,
+    expand_environment: bool,
+    send_sighup: bool,
+    transport: BusTransport,
+    host: Option<String>,
+    runtime_scope: RuntimeScope,
+    service_type: Option<String>,
+    exec_user: Option<String>,
+    exec_group: Option<String>,
+    nice: Option<i32>,
+    environment: Vec<String>,
+    property: Vec<String>,
+    stdio: Stdio,
+    pty_late: Option<bool>,
     path_property: Vec<String>,
-
-    /// Set a property on the socket unit. Can be specified multiple times.
-    #[arg(long, value_name = "NAME=VALUE")]
     socket_property: Vec<String>,
-
-    /// Shortcut for --pipe --wait --service-type=exec. Shows command output.
-    #[arg(short = 'v')]
+    timer_property: Vec<String>,
+    quiet: bool,
     verbose: bool,
-
-    /// Connect to the user service manager instead of the system one.
-    #[arg(long)]
-    user: bool,
-
-    /// Connect to the system service manager (default).
-    #[arg(long)]
-    system: bool,
-
-    /// Execute operation on a local container or on the host.
-    /// Format: [user@]machine. Accepted for compatibility.
-    #[arg(short = 'M', long, value_name = "MACHINE")]
-    machine: Option<String>,
-
-    /// The command and its arguments to run.
-    #[arg(trailing_var_arg = true)]
-    command: Vec<String>,
+    output: Option<OutputMode>,
+    aggressive_gc: bool,
+    working_directory: Option<String>,
+    root_directory: Option<String>,
+    shell: bool,
+    job_mode: JobMode,
+    cmdline: Vec<String>,
+    exec_path: Option<String>,
+    ignore_failure: bool,
+    background: Option<String>,
+    pager_flags: PagerFlags,
+    json_format_flags: FormatFlags,
+    shell_prompt_prefix: Option<String>,
+    lightweight: Option<bool>,
+    area: Option<String>,
+    via_shell: bool,
+    empower: bool,
 }
 
-/// Generate a transient unit name from the command if --unit was not given.
-fn generate_unit_name(command: &[String], scope: bool) -> String {
-    let suffix = if scope { ".scope" } else { ".service" };
-    // Use a unique identifier: PID + monotonic clock to avoid collisions
-    // when multiple systemd-run invocations run concurrently.
-    let unique = {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        unsafe {
-            libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+impl Default for Args {
+    fn default() -> Self {
+        Self {
+            ask_password: true,
+            scope: false,
+            remain_after_exit: false,
+            no_block: false,
+            wait: false,
+            default_command: false,
+            remove_timestamp: false,
+            reset_timestamp: false,
+            validate: false,
+            unit: None,
+            description: None,
+            slice: None,
+            slice_inherit: false,
+            expand_environment: true,
+            send_sighup: false,
+            transport: BusTransport::Local,
+            host: None,
+            runtime_scope: RuntimeScope::System,
+            service_type: None,
+            exec_user: None,
+            exec_group: None,
+            nice: None,
+            environment: Vec::new(),
+            property: Vec::new(),
+            stdio: Stdio::empty(),
+            pty_late: None,
+            path_property: Vec::new(),
+            socket_property: Vec::new(),
+            timer_property: Vec::new(),
+            quiet: false,
+            verbose: false,
+            output: None,
+            aggressive_gc: false,
+            working_directory: None,
+            root_directory: None,
+            shell: false,
+            job_mode: JobMode::Fail,
+            cmdline: Vec::new(),
+            exec_path: None,
+            ignore_failure: false,
+            background: None,
+            pager_flags: PagerFlags::empty(),
+            json_format_flags: FormatFlags::OFF,
+            shell_prompt_prefix: None,
+            lightweight: None,
+            area: None,
+            via_shell: false,
+            empower: false,
         }
-        // Combine PID + nanoseconds for uniqueness
-        format!(
-            "{}{}",
-            std::process::id(),
-            (ts.tv_sec as u64)
-                .wrapping_mul(1_000_000_000)
-                .wrapping_add(ts.tv_nsec as u64)
-        )
-    };
-
-    if command.is_empty() {
-        return format!("run-u{unique}{suffix}");
     }
+}
 
-    // Use the basename of the command as the unit name
-    let cmd = &command[0];
-    let basename = std::path::Path::new(cmd)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "run".to_string());
+const ITEMS: &[Item<()>] = &[
+    command(CommandDescription {
+        names: &["systemd-run"],
+        abstract_: "Run the specified command in a transient scope or service.",
+        argspec: &["COMMAND [ARGUMENTS…]"],
+        man_pages: &["systemd-run(1)"],
+        option_namespace: Some("systemd-run"),
+        ..CommandDescription::EMPTY
+    }),
+    command(CommandDescription {
+        names: &["run0"],
+        abstract_: "Elevate privileges interactively.",
+        argspec: &["COMMAND [ARGUMENTS…]"],
+        man_pages: &["run0(1)"],
+        option_namespace: Some("run0"),
+        ..CommandDescription::EMPTY
+    }),
+];
 
-    // Sanitize: replace any character that's not alphanumeric, dash, or
-    // underscore with an underscore.
-    let sanitized: String = basename
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
+const OPTIONS: &[Opt] = &[
+    option_namespace("systemd-run"),
+    HELP,
+    VERSION,
+    NO_ASK_PASSWORD,
+    option_long("user", "", "Run as user unit"),
+    option_long(
+        "system",
+        "",
+        "Talk to the service manager (implied default)",
+    ),
+    HOST,
+    MACHINE,
+    option("C", "capsule", "NAME", "Operate on specified capsule"),
+    option_long("scope", "", "Run this as scope rather than service"),
+    option("u", "unit", "UNIT", "Run under the specified unit name"),
+    option(
+        "p",
+        "property",
+        "NAME=VALUE",
+        "Set service or scope unit property",
+    ),
+    option_long("description", "TEXT", "Description for unit"),
+    option_long("slice", "SLICE", "Run in the specified slice"),
+    option_long("slice-inherit", "", "Inherit the slice from the caller"),
+    option_long(
+        "expand-environment",
+        "BOOL",
+        "Control expansion of environment variables",
+    ),
+    option_long("no-block", "", "Do not wait until operation finished"),
+    option(
+        "r",
+        "remain-after-exit",
+        "",
+        "Leave service around until explicitly stopped",
+    ),
+    option_long("wait", "", "Wait until service stopped again"),
+    option_long("send-sighup", "", "Send SIGHUP when terminating"),
+    option_long("service-type", "TYPE", "Service type"),
+    option_long("uid", "USER", "Run as system user"),
+    option_long("gid", "GROUP", "Run as system group"),
+    option_long("nice", "NICE", "Nice level"),
+    option_long("working-directory", "PATH", "Set working directory"),
+    option("d", "same-dir", "", "Inherit working directory from caller"),
+    option_long("root-directory", "PATH", "Set root directory"),
+    option(
+        "R",
+        "same-root-dir",
+        "",
+        "Inherit root directory from caller",
+    ),
+    option("E", "setenv", "NAME[=VALUE]", "Set environment variable"),
+    option_long("tty", "", ""), // deprecated alias of --pty
+    option(
+        "t",
+        "pty",
+        "",
+        "Run service on pseudo TTY as STDIN/STDOUT/STDERR",
+    ),
+    option(
+        "T",
+        "pty-late",
+        "",
+        "Just like --pty, but leave TTY access to agents until unit is started up",
+    ),
+    option(
+        "P",
+        "pipe",
+        "",
+        "Pass STDIN/STDOUT/STDERR directly to service",
+    ),
+    option(
+        "q",
+        "quiet",
+        "",
+        "Suppress information messages during runtime",
+    ),
+    option(
+        "v",
+        "verbose",
+        "",
+        "Show unit logs while executing operation",
+    ),
+    option_long(
+        "output",
+        "MODE",
+        "Controls formatting of verbose logs, see journalctl for valid values",
+    ),
+    JSON,
+    option(
+        "G",
+        "collect",
+        "",
+        "Unload unit after it ran, even when failed",
+    ),
+    option("S", "shell", "", "Invoke a $SHELL interactively"),
+    option_long(
+        "job-mode",
+        "MODE",
+        "Specify how to deal with already queued jobs, when queueing a new job",
+    ),
+    option_long(
+        "ignore-failure",
+        "",
+        "Ignore the exit status of the invoked process",
+    ),
+    option_long("background", "COLOR", "Set ANSI color for background"),
+    NO_PAGER,
+    option_group("Path options"),
+    option_long("path-property", "NAME=VALUE", "Set path unit property"),
+    option_group("Socket options"),
+    option_long("socket-property", "NAME=VALUE", "Set socket unit property"),
+    option_group("Timer options"),
+    option_long("on-active", "SECONDS", "Run after SECONDS delay"),
+    option_long(
+        "on-boot",
+        "SECONDS",
+        "Run SECONDS after machine was booted up",
+    ),
+    option_long(
+        "on-startup",
+        "SECONDS",
+        "Run SECONDS after systemd activation",
+    ),
+    option_long(
+        "on-unit-active",
+        "SECONDS",
+        "Run SECONDS after the last activation",
+    ),
+    option_long(
+        "on-unit-inactive",
+        "SECONDS",
+        "Run SECONDS after the last deactivation",
+    ),
+    option_long("on-calendar", "SPEC", "Realtime timer"),
+    option_long("on-timezone-change", "", "Run when the timezone changes"),
+    option_long("on-clock-change", "", "Run when the realtime clock jumps"),
+    option_long("timer-property", "NAME=VALUE", "Set timer unit property"),
+    INTROSPECT_CLI,
+    option_namespace("run0"),
+    HELP,
+    VERSION_WITH_V,
+    NO_ASK_PASSWORD,
+    option("n", "non-interactive", "", "Do not prompt for password"),
+    NO_PAGER,
+    option_long("machine", "CONTAINER", "Operate on local container"),
+    option_long("unit", "UNIT", "Run under the specified unit name"),
+    option_long(
+        "property",
+        "NAME=VALUE",
+        "Set service or scope unit property",
+    ),
+    option_long("description", "TEXT", "Description for unit"),
+    option_long("slice", "SLICE", "Run in the specified slice"),
+    option_long("slice-inherit", "", "Inherit the slice"),
+    option(
+        "k",
+        "reset-timestamp",
+        "",
+        "Revoke temporary authorization in polkit",
+    ),
+    option(
+        "K",
+        "remove-timestamp",
+        "",
+        "Revoke all temporary authorizations for this user session in polkit",
+    ),
+    option(
+        "v",
+        "validate",
+        "",
+        "Request temporary authorization from polkit",
+    ),
+    option("u", "user", "USER", "Run as system user"),
+    option("g", "group", "GROUP", "Run as system group"),
+    option_long("nice", "NICE", "Nice level"),
+    option("D", "chdir", "PATH", "Set working directory"),
+    option_long(
+        "via-shell",
+        "",
+        "Invoke command via target user's login shell",
+    ),
+    option_long("login", "", ""), // compat alias of -i
+    option_short("i", "", "Shortcut for --via-shell --chdir='~'"),
+    option_long("setenv", "NAME[=VALUE]", "Set environment variable"),
+    option_long("background", "COLOR", "Set ANSI color for background"),
+    option_long("pty", "", "Request allocation of a pseudo TTY for stdio"),
+    option_long(
+        "pty-late",
+        "",
+        "Just like --pty, but leave TTY access to agents until unit is started up",
+    ),
+    option_long("pipe", "", "Request direct pipe for stdio"),
+    option_long("shell-prompt-prefix", "PREFIX", "Set $SHELL_PROMPT_PREFIX"),
+    option_long(
+        "lightweight",
+        "BOOLEAN",
+        "Control whether to register a session with service manager or without",
+    ),
+    option_long("area", "AREA", "Home area to log into"),
+    option_long("empower", "", "Give privileges to selected or current user"),
+    option_long("same-root-dir", "", ""),
+    INTROSPECT_CLI,
+];
+
+static CLI: Cli<()> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
+
+/// For `return log_error_errno(SYNTHETIC_ERRNO(EINVAL), ...)`.
+macro_rules! invalid {
+    ($($arg:tt)+) => { return Err(log_error_synthetic!(Errno::EINVAL, $($arg)+)) };
+}
+
+fn stdio_is_tty(all: bool) -> bool {
+    // SAFETY: the standard streams are not closed while we use them, and a closed one is only an error.
+    let tty = |fd: i32| isatty_safe(unsafe { BorrowedFd::borrow_raw(fd) });
+    let mut fds = [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO].into_iter();
+    if all { fds.all(tty) } else { fds.any(tty) }
+}
+
+fn getcwd() -> Result<String> {
+    safe_getcwd().map_err(|e| log_error_errno!(e, "Failed to get current working directory"))
+}
+
+/// The positional arguments. They become strings on the bus, or are searched for variables.
+fn command_line(opts: &OptionParser) -> Result<Vec<String>> {
+    opts.args_os()
+        .iter()
+        .map(|a| {
+            a.to_str().map(Into::into).ok_or_else(|| {
+                log_error_synthetic!(
+                    Errno::EINVAL,
+                    "Command line argument is not valid UTF-8: {}",
+                    a.to_string_lossy()
+                )
+            })
         })
-        .collect();
-
-    format!("run-u{unique}-{sanitized}{suffix}")
+        .collect()
 }
 
-/// Look up a username and return (uid, gid, home, shell).
-fn lookup_user(username: &str) -> Result<(u32, u32, String, String), String> {
-    // Try numeric UID first
-    if let Ok(uid) = username.parse::<u32>() {
-        return Ok((uid, uid, "/".to_string(), "/bin/sh".to_string()));
-    }
-
-    let c_name = CString::new(username).map_err(|e| format!("Invalid username: {e}"))?;
-
-    unsafe {
-        let pwd = libc::getpwnam(c_name.as_ptr());
-        if pwd.is_null() {
-            return Err(format!("User not found: {username}"));
-        }
-
-        let uid = (*pwd).pw_uid;
-        let gid = (*pwd).pw_gid;
-
-        let home = if (*pwd).pw_dir.is_null() {
-            "/".to_string()
-        } else {
-            std::ffi::CStr::from_ptr((*pwd).pw_dir)
-                .to_string_lossy()
-                .to_string()
-        };
-
-        let shell = if (*pwd).pw_shell.is_null() {
-            "/bin/sh".to_string()
-        } else {
-            std::ffi::CStr::from_ptr((*pwd).pw_shell)
-                .to_string_lossy()
-                .to_string()
-        };
-
-        Ok((uid, gid, home, shell))
+fn list<T: Copy>(all: &[T], name: fn(T) -> &'static str) {
+    for v in all {
+        println!("{}", name(*v));
     }
 }
 
-/// Look up a group name and return its GID.
-fn lookup_group(groupname: &str) -> Result<u32, String> {
-    // Try numeric GID first
-    if let Ok(gid) = groupname.parse::<u32>() {
-        return Ok(gid);
-    }
+const TIMER_TRIGGERS: [&str; 8] = [
+    "OnActiveSec=",
+    "OnBootSec=",
+    "OnStartupSec=",
+    "OnUnitActiveSec=",
+    "OnUnitInactiveSec=",
+    "OnCalendar=",
+    "OnClockChange=",
+    "OnTimezoneChange=",
+];
 
-    let c_name = CString::new(groupname).map_err(|e| format!("Invalid group name: {e}"))?;
-
-    unsafe {
-        let grp = libc::getgrnam(c_name.as_ptr());
-        if grp.is_null() {
-            return Err(format!("Group not found: {groupname}"));
-        }
-        Ok((*grp).gr_gid)
-    }
-}
-
-/// Determine the default shell for the current user.
-fn default_shell() -> String {
-    std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())
-}
-
-/// Print information about the transient unit that would be created.
-fn print_unit_info(cli: &Cli, unit_name: &str) {
-    if cli.quiet {
-        return;
-    }
-    eprintln!("Running as unit: {unit_name}");
-
-    if let Some(desc) = cli.description.last() {
-        eprintln!("Description: {desc}");
-    }
-
-    if let Some(ref slice) = effective_slice(cli.slice.as_deref(), cli.slice_inherit) {
-        eprintln!("Slice: {slice}");
-    }
-
-    if let Some(stype) = cli.service_type.last() {
-        eprintln!("Service type: {stype}");
-    }
-
-    for prop in &cli.property {
-        eprintln!("Property: {prop}");
-    }
-
-    if let Some(ref uid) = cli.uid {
-        eprintln!("User: {uid}");
-    }
-
-    if let Some(ref gid) = cli.gid {
-        eprintln!("Group: {gid}");
-    }
-
-    if let Some(wd) = effective_working_directory(&cli.working_directory, cli.same_dir) {
-        eprintln!("Working directory: {wd}");
-    }
-
-    for env in &cli.setenv {
-        eprintln!("Environment: {env}");
-    }
-
-    if let Some(nice) = cli.nice {
-        eprintln!("Nice: {nice}");
-    }
-
-    if cli.remain_after_exit {
-        eprintln!("RemainAfterExit: yes");
-    }
-
-    if cli.scope {
-        eprintln!("Mode: scope");
-    }
-
-    if cli.wait {
-        eprintln!("Wait: yes");
-    }
-
-    for on_active in &cli.on_active {
-        eprintln!("OnActiveSec: {on_active}");
-    }
-
-    if let Some(ref on_boot) = cli.on_boot {
-        eprintln!("OnBootSec: {on_boot}");
-    }
-
-    if let Some(ref on_calendar) = cli.on_calendar {
-        eprintln!("OnCalendar: {on_calendar}");
-    }
-}
-
-/// Apply per-process properties before exec'ing the command.
-///
-/// This is the "fallback" execution mode that applies what we can at the
-/// process level without needing to talk to the service manager via D-Bus.
-fn apply_process_properties(cli: &Cli) -> Result<(), String> {
-    // Apply GID first (needs to happen before dropping root)
-    if let Some(ref gid_str) = cli.gid {
-        let gid = lookup_group(gid_str)?;
-        let ret = unsafe { libc::setgid(gid) };
-        if ret != 0 {
-            return Err(format!(
-                "Failed to set GID to {gid}: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-    }
-
-    // Apply UID
-    if let Some(ref uid_str) = cli.uid {
-        let (uid, default_gid, home, _shell) = lookup_user(uid_str)?;
-
-        // If no explicit --gid was given, use the user's primary group
-        if cli.gid.is_none() {
-            let ret = unsafe { libc::setgid(default_gid) };
-            if ret != 0 {
-                return Err(format!(
-                    "Failed to set GID to {default_gid}: {}",
-                    std::io::Error::last_os_error()
-                ));
+fn check_calendar(spec: &str) -> Result {
+    let cs = calendar_spec_from_string_full(spec, true)
+        .map_err(|e| log_error_errno!(e, "Failed to parse calendar event specification"))?;
+    match calendar_spec_next_usec(&cs, now(libc::CLOCK_REALTIME)) {
+        // The service manager may have another clock and time zone, so it decides what to do about that.
+        // A wrong weekday gives the same error, but was complained about by the parser.
+        Err(Errno::ENOENT) => {
+            if calendar_spec_weekday_conflicts(&cs).is_none() {
+                log_warning!("Specified calendar expression is in the past, proceeding anyway.");
             }
+            Ok(())
         }
-
-        let ret = unsafe { libc::setuid(uid) };
-        if ret != 0 {
-            return Err(format!(
-                "Failed to set UID to {uid}: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-
-        // Update HOME environment variable
-        unsafe { std::env::set_var("HOME", &home) };
+        Err(e) => Err(log_error_errno!(
+            e,
+            "Failed to calculate next time calendar expression elapses"
+        )),
+        Ok(_) => Ok(()),
     }
-
-    // Apply nice level
-    if let Some(nice) = cli.nice {
-        let ret = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, nice) };
-        if ret != 0 {
-            return Err(format!(
-                "Failed to set nice level to {nice}: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-    }
-
-    // Apply working directory
-    if let Some(wd) = effective_working_directory(&cli.working_directory, cli.same_dir) {
-        std::env::set_current_dir(&wd)
-            .map_err(|e| format!("Failed to change directory to {wd}: {e}"))?;
-    }
-
-    // Apply environment variables
-    for env_spec in &cli.setenv {
-        if let Some((key, value)) = env_spec.split_once('=') {
-            unsafe { std::env::set_var(key, value) };
-        } else {
-            // If no '=' is present, interpret as just a key to pass through
-            // from the current environment (matching systemd-run behavior)
-            if let Ok(val) = std::env::var(env_spec) {
-                unsafe { std::env::set_var(env_spec, &val) };
-            }
-        }
-    }
-
-    Ok(())
 }
 
-/// Try to connect to the rust-systemd control socket and create a
-/// transient unit. Returns `Ok(Some(response))` if successful, `Ok(None)` if
-/// the control socket is not available (falling back to direct exec).
-fn try_create_transient_unit(
-    cli: &Cli,
-    unit_name: &str,
-) -> Result<Option<serde_json::Value>, String> {
-    use libsystemd::control::jsonrpc2::Call;
-    use serde_json::Value;
-    use std::io::Write;
-    use std::os::unix::net::UnixStream;
+/// None if there is nothing left to do.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm for each option, like in C's parse_argv()"
+)]
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let mut args = Args::default();
+    let mut same_dir = false;
 
-    // `--user` connects to the per-user manager's control socket under
-    // $XDG_RUNTIME_DIR (see run_user_manager); the system manager uses its own
-    // fixed path.
-    //
-    // When a target user is named, as `-M someuser@.host` and `--uid=someuser`
-    // both do, the manager to talk to is THAT user's, not the caller's. Using
-    // the caller's $XDG_RUNTIME_DIR here meant `systemd-run --user -M
-    // someuser@.host` looked for root's socket, never found one, and silently
-    // fell back to running the command directly, so the target user's manager
-    // was never involved at all.
-    let user_socket_path;
-    let socket_path: &str = if cli.user {
-        let target_uid = cli.uid.as_deref().and_then(|u| match u.parse::<u32>() {
-            Ok(n) => Some(n),
-            Err(_) => lookup_user(u).ok().map(|(uid, _, _, _)| uid),
-        });
-        let runtime_dir = match target_uid {
-            Some(uid) => format!("/run/user/{uid}"),
-            None => std::env::var("XDG_RUNTIME_DIR")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format!("/run/user/{}", unsafe { libc::getuid() })),
-        };
-        user_socket_path = format!("{runtime_dir}/systemd/control.socket");
-        &user_socket_path
-    } else {
-        "/run/systemd/rust-systemd-notify/control.socket"
-    };
-
-    let stream = match UnixStream::connect(socket_path) {
-        Ok(s) => s,
-        Err(_) => return Ok(None), // Control socket not available
-    };
-
-    // Build the transient unit creation request.
-    // The rust-systemd control protocol uses JSON-RPC 2.0.
-    let mut properties = serde_json::Map::new();
-    properties.insert("unit".into(), Value::String(unit_name.to_string()));
-
-    if let Some(desc) = cli.description.last() {
-        properties.insert("description".into(), Value::String(desc.clone()));
-    }
-
-    // --expand-environment=no becomes the ':' ExecStart prefix on the transient
-    // unit. Anything unparseable is treated as the default (expand), matching
-    // upstream's parse_boolean_argument fallback rather than failing the run.
-    if cli.expand_environment.as_deref().and_then(parse_tristate) == Some(false) {
-        properties.insert("no_env_expand".into(), Value::Bool(true));
-    }
-
-    if !cli.command.is_empty() {
-        let cmd_array: Vec<Value> = cli
-            .command
-            .iter()
-            .map(|s| Value::String(s.clone()))
-            .collect();
-        properties.insert("command".into(), Value::Array(cmd_array));
-    }
-
-    if let Some(ref uid) = cli.uid {
-        properties.insert("user".into(), Value::String(uid.clone()));
-    }
-
-    if let Some(ref gid) = cli.gid {
-        properties.insert("group".into(), Value::String(gid.clone()));
-    }
-
-    if let Some(nice) = cli.nice {
-        properties.insert("nice".into(), Value::Number(nice.into()));
-    }
-
-    if let Some(wd) = effective_working_directory(&cli.working_directory, cli.same_dir) {
-        properties.insert("working_directory".into(), Value::String(wd));
-    }
-
-    if cli.scope {
-        properties.insert("scope".into(), Value::Bool(true));
-    }
-
-    // --scope implies --wait: scope units run in the caller's context and
-    // systemd-run must block until the command finishes (matching real
-    // systemd behaviour).
-    if cli.wait || cli.pipe || cli.scope {
-        properties.insert("wait".into(), Value::Bool(true));
-    }
-
-    if cli.pipe {
-        properties.insert("pipe".into(), Value::Bool(true));
-    }
-
-    if let Some(slice) = effective_slice(cli.slice.as_deref(), cli.slice_inherit) {
-        properties.insert("slice".into(), Value::String(slice));
-    }
-
-    if let Some(service_type) = cli.service_type.last() {
-        properties.insert("service_type".into(), Value::String(service_type.clone()));
-    }
-
-    if cli.remain_after_exit {
-        properties.insert("remain_after_exit".into(), Value::Bool(true));
-    }
-
-    // Pass -p / --property overrides, plus --collect (maps to CollectMode=).
-    {
-        let mut props: Vec<Value> = cli
-            .property
-            .iter()
-            .map(|s| Value::String(s.clone()))
-            .collect();
-        if cli.collect {
-            props.push(Value::String("CollectMode=inactive-or-failed".to_string()));
-        }
-        if !props.is_empty() {
-            properties.insert("properties".into(), Value::Array(props));
-        }
-    }
-
-    // Pass environment variables (resolve pass-through vars client-side)
-    {
-        let mut envs: Vec<Value> = Vec::new();
-
-        // For --scope, inherit the caller's full environment (real systemd
-        // scopes run in the caller's process tree and naturally inherit it).
-        if cli.scope {
-            for (key, val) in std::env::vars() {
-                envs.push(Value::String(format!("{key}={val}")));
+    let mut opts = CLI
+        .option_parser(argv)
+        .namespace("systemd-run")
+        .mode(OptionParserMode::StopAtFirstNonoption);
+    while let Some(c) = opts.option_parse()? {
+        let arg = opts.optional_arg().unwrap_or("").to_string();
+        match c {
+            "help" => {
+                return CLI
+                    .command_print_help_name("systemd-run", Some(args.pager_flags))
+                    .map(|_| None);
             }
-        }
-
-        // Explicit --setenv overrides (applied after inherited env)
-        for s in &cli.setenv {
-            if s.contains('=') {
-                envs.push(Value::String(s.clone()));
-            } else {
-                // Pass-through: resolve from current environment
-                if let Ok(val) = std::env::var(s) {
-                    envs.push(Value::String(format!("{s}={val}")));
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
+            }
+            "no-ask-password" => args.ask_password = false,
+            "user" => args.runtime_scope = RuntimeScope::User,
+            "system" => args.runtime_scope = RuntimeScope::System,
+            "host" => (args.transport, args.host) = (BusTransport::Remote, Some(arg)),
+            "machine" => {
+                (args.transport, args.host) =
+                    (BusTransport::Machine, Some(parse_machine_argument(&arg)?));
+            }
+            "capsule" => {
+                if !capsule_name_is_valid(&arg) {
+                    invalid!("Invalid capsule name: {arg}");
                 }
+                (args.transport, args.host) = (BusTransport::Capsule, Some(arg));
+                args.runtime_scope = RuntimeScope::User;
             }
+            "scope" => args.scope = true,
+            "unit" => args.unit = Some(arg),
+            "property" => args.property.push(arg),
+            "description" => args.description = Some(arg),
+            "slice" => args.slice = Some(arg),
+            "slice-inherit" => args.slice_inherit = true,
+            "expand-environment" => {
+                args.expand_environment =
+                    parse_boolean_argument("--expand-environment=", Some(&arg))?;
+            }
+            "no-block" => args.no_block = true,
+            "remain-after-exit" => args.remain_after_exit = true,
+            "wait" => args.wait = true,
+            "send-sighup" => args.send_sighup = true,
+            "service-type" => args.service_type = Some(arg),
+            "uid" => args.exec_user = Some(arg),
+            "gid" => args.exec_group = Some(arg),
+            "nice" => args.nice = Some(parse_nice_argument(&arg)?),
+            "working-directory" => {
+                args.working_directory = parse_path_argument(&arg, true)?;
+                same_dir = false;
+            }
+            "same-dir" => {
+                args.working_directory = Some(getcwd()?).filter(|p| !empty_or_root(Some(p)));
+                same_dir = true;
+            }
+            "root-directory" => args.root_directory = parse_path_argument(&arg, false)?,
+            "same-root-dir" => args.root_directory = Some("/".into()),
+            "setenv" => set_environment(&mut args, &arg)?,
+            "tty" | "pty" | "pty-late" => {
+                args.stdio |= Stdio::PTY;
+                args.pty_late = Some(c == "pty-late");
+            }
+            "pipe" => args.stdio |= Stdio::DIRECT,
+            "quiet" => args.quiet = true,
+            "verbose" => args.verbose = true,
+            "output" => {
+                if arg == "help" {
+                    list(OutputMode::ALL, OutputMode::as_str);
+                    return Ok(None);
+                }
+                args.output = Some(OutputMode::from_string(&arg).ok_or_else(|| {
+                    log_error_synthetic!(Errno::EINVAL, "Unknown output format '{arg}'.")
+                })?);
+            }
+            "json" => match parse_json_argument(&arg)? {
+                Some(flags) => args.json_format_flags = flags,
+                None => return Ok(None),
+            },
+            "collect" => args.aggressive_gc = true,
+            "shell" => args.shell = true,
+            "job-mode" => {
+                if arg == "help" {
+                    list(JobMode::ALL, JobMode::as_str);
+                    return Ok(None);
+                }
+                args.job_mode = JobMode::from_string(&arg).ok_or_else(|| {
+                    log_error_synthetic!(Errno::EINVAL, "Invalid job mode: {arg}")
+                })?;
+            }
+            "ignore-failure" => args.ignore_failure = true,
+            "background" => args.background = Some(parse_background_argument(&arg)?),
+            "no-pager" => args.pager_flags |= PagerFlags::DISABLE,
+            "path-property" => args.path_property.push(arg),
+            "socket-property" => args.socket_property.push(arg),
+            "on-active" => args.timer_property.push(format!("OnActiveSec={arg}")),
+            "on-boot" => args.timer_property.push(format!("OnBootSec={arg}")),
+            "on-startup" => args.timer_property.push(format!("OnStartupSec={arg}")),
+            "on-unit-active" => args.timer_property.push(format!("OnUnitActiveSec={arg}")),
+            "on-unit-inactive" => args.timer_property.push(format!("OnUnitInactiveSec={arg}")),
+            "on-calendar" => {
+                check_calendar(&arg)?;
+                args.timer_property.push(format!("OnCalendar={arg}"));
+            }
+            "on-timezone-change" => args.timer_property.push("OnTimezoneChange=yes".into()),
+            "on-clock-change" => args.timer_property.push("OnClockChange=yes".into()),
+            "timer-property" => args.timer_property.push(arg),
+            "introspect-cli" => return CLI.introspect_cli(args.json_format_flags).map(|_| None),
+            #[expect(
+                clippy::unreachable,
+                reason = "the parser returns only options of the table"
+            )]
+            _ => unreachable!(),
         }
-
-        if !envs.is_empty() {
-            properties.insert("environment".into(), Value::Array(envs));
-        }
     }
 
-    // Pass timer properties
-    if let Some(ref on_calendar) = cli.on_calendar {
-        properties.insert("on_calendar".into(), Value::String(on_calendar.clone()));
+    // polkit does not help with the service manager of the user.
+    if args.runtime_scope == RuntimeScope::User {
+        args.ask_password = false;
     }
-    if !cli.on_active.is_empty() {
-        let vals: Vec<Value> = cli
-            .on_active
-            .iter()
-            .map(|s| Value::String(s.clone()))
-            .collect();
-        properties.insert("on_active".into(), Value::Array(vals));
-    }
-    if let Some(ref on_boot) = cli.on_boot {
-        properties.insert("on_boot".into(), Value::String(on_boot.clone()));
-    }
-    if let Some(ref on_startup) = cli.on_startup {
-        properties.insert("on_startup".into(), Value::String(on_startup.clone()));
-    }
-    if let Some(ref on_unit_active) = cli.on_unit_active {
-        properties.insert(
-            "on_unit_active".into(),
-            Value::String(on_unit_active.clone()),
-        );
-    }
-    if let Some(ref on_unit_inactive) = cli.on_unit_inactive {
-        properties.insert(
-            "on_unit_inactive".into(),
-            Value::String(on_unit_inactive.clone()),
-        );
-    }
-    if cli.on_clock_change > 0 {
-        properties.insert("on_clock_change".into(), Value::Bool(true));
-    }
-    if cli.on_timezone_change > 0 {
-        properties.insert("on_timezone_change".into(), Value::Bool(true));
-    }
-    if !cli.timer_property.is_empty() {
-        let tprops: Vec<Value> = cli
+
+    if !args.timer_property.is_empty()
+        && !args
             .timer_property
             .iter()
-            .map(|s| Value::String(s.clone()))
-            .collect();
-        properties.insert("timer_properties".into(), Value::Array(tprops));
-    }
-    if !cli.path_property.is_empty() {
-        let pprops: Vec<Value> = cli
-            .path_property
-            .iter()
-            .map(|s| Value::String(s.clone()))
-            .collect();
-        properties.insert("path_properties".into(), Value::Array(pprops));
-    }
-    if !cli.socket_property.is_empty() {
-        let sprops: Vec<Value> = cli
-            .socket_property
-            .iter()
-            .map(|s| Value::String(s.clone()))
-            .collect();
-        properties.insert("socket_properties".into(), Value::Array(sprops));
+            .any(|p| TIMER_TRIGGERS.iter().any(|t| p.starts_with(t)))
+    {
+        invalid!(
+            "--timer-property= set without any timer trigger expression (i.e. On*= setting), refusing."
+        );
     }
 
-    let params = Value::Object(properties);
-
-    let call = Call {
-        method: "start-transient".to_string(),
-        params: Some(params),
-        id: None,
-    };
-
-    let payload = serde_json::to_string(&call.to_json())
-        .map_err(|e| format!("Failed to serialize request: {e}"))?;
-
-    let mut stream = stream;
-    stream
-        .write_all(payload.as_bytes())
-        .map_err(|e| format!("Failed to send to control socket: {e}"))?;
-    stream
-        .shutdown(std::net::Shutdown::Write)
-        .map_err(|e| format!("Failed to shutdown write end: {e}"))?;
-
-    let resp: Value = serde_json::from_reader(&mut stream)
-        .map_err(|e| format!("Failed to read response: {e}"))?;
-
-    // Check for errors in the JSON-RPC response
-    if let Some(error) = resp.get("error") {
-        let msg = error
-            .get("message")
-            .and_then(|m| m.as_str())
-            .unwrap_or("unknown error");
-        return Err(format!("Service manager error: {msg}"));
-    }
-
-    // Return the "result" field from the JSON-RPC response
-    let result = resp
-        .get("result")
-        .cloned()
-        .unwrap_or(serde_json::Value::Null);
-    Ok(Some(result))
-}
-
-/// The effective working directory, honouring upstream's reset semantics.
-///
-/// `--working-directory` may be repeated; the last occurrence wins and an empty
-/// value means "unset", so `--working-directory= --working-directory=/tmp`
-/// yields /tmp. `--same-dir` (`-d`) means the caller's own cwd, which is what
-/// run.c does with safe_getcwd().
-///
-/// Upstream parses both in one getopt loop, so strictly the last of the two
-/// wins. Here an explicit --working-directory takes precedence whenever it is
-/// given at all, and --same-dir applies only when it is not; the two are not
-/// combined in practice and this avoids depending on clap occurrence ordering.
-fn effective_working_directory(values: &[String], same_dir: bool) -> Option<String> {
-    if !values.is_empty() {
-        return values.last().filter(|s| !s.is_empty()).cloned();
-    }
-    if same_dir {
-        return std::env::current_dir()
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned());
-    }
-    None
-}
-
-/// The slice the calling process itself lives in, e.g. `system.slice`.
-///
-/// Read from the cgroup v2 line in /proc/self/cgroup, taking the LAST path
-/// component ending in `.slice` so a nested slice wins over its parent.
-fn caller_slice() -> Option<String> {
-    let content = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-    let path = content.lines().find_map(|l| l.strip_prefix("0::"))?;
-    path.split('/')
-        .filter(|c| c.ends_with(".slice"))
-        .next_back()
-        .map(str::to_owned)
-}
-
-/// Resolve the effective `Slice=` for the transient unit.
-///
-/// Mirrors run.c: with --slice-inherit the caller's slice has its `.slice`
-/// suffix stripped and becomes a prefix, an explicit --slice= is appended after
-/// a `-`, and the result is re-suffixed. So `--slice-inherit --slice=foo` from
-/// inside system.slice gives `system-foo.slice`, which is how slice nesting is
-/// spelled. Without --slice-inherit the value is passed through untouched and
-/// PID 1 mangles it.
-fn effective_slice(slice: Option<&str>, inherit: bool) -> Option<String> {
-    if !inherit {
-        return slice.map(str::to_owned);
-    }
-    let Some(caller) = caller_slice() else {
-        eprintln!("Failed to determine the caller's slice for --slice-inherit");
-        std::process::exit(1);
-    };
-    let base = caller.strip_suffix(".slice").unwrap_or(&caller);
-    Some(match slice.filter(|s| !s.is_empty()) {
-        Some(extra) => {
-            let extra = extra.strip_suffix(".slice").unwrap_or(extra);
-            format!("{base}-{extra}.slice")
-        }
-        None => format!("{base}.slice"),
-    })
-}
-
-/// Parse a `yes`/`no`/`auto` tristate the way upstream's
-/// `parse_tristate_argument_with_auto()` does: `auto` (and anything
-/// unrecognised) leaves the decision to the caller's default.
-fn parse_tristate(v: &str) -> Option<bool> {
-    match v {
-        "1" | "yes" | "true" | "on" => Some(true),
-        "0" | "no" | "false" | "off" => Some(false),
-        _ => None,
-    }
-}
-
-/// Translate a `run0 [OPTIONS] COMMAND...` invocation into the equivalent
-/// `systemd-run` argument vector.  `run0` is upstream a multi-call alias of
-/// systemd-run that elevates: it runs COMMAND as the target user (root by
-/// default, or `--user`/`-u USER`) in a transient unit and forwards its stdio.
-/// We map that onto our existing systemd-run machinery: `--uid=USER` plus
-/// `--pipe --wait` so the command's output is streamed back to the caller.
-/// Options that run0 and systemd-run share (`--property`, `--slice`,
-/// `--setenv`, `--description`, `--working-directory`, `--nice`) pass through
-/// unchanged; the first non-option token begins COMMAND and everything after
-/// it is forwarded verbatim after a `--` separator.
-fn translate_run0(raw: &[String]) -> Vec<String> {
-    let mut out = vec![
-        "systemd-run".to_string(),
-        "--pipe".to_string(),
-        "--wait".to_string(),
+    let triggers = [
+        &args.path_property,
+        &args.socket_property,
+        &args.timer_property,
     ];
+    let n_triggers = triggers.into_iter().filter(|l| !l.is_empty()).count();
+    let with_trigger = n_triggers > 0;
+    if n_triggers > 1 {
+        invalid!("Only single trigger (path, socket, timer) unit can be created.");
+    }
 
-    // run0 runs its command under a PAM stack so logind registers a session for
-    // it (upstream run.c: `PAMName=systemd-run0`). Without this no session is
-    // created at all and the session class below would have nothing to apply to.
-    out.push("--property".to_string());
-    out.push("PAMName=systemd-run0".to_string());
-
-    // Pre-scan for the target user and for an explicit XDG_SESSION_CLASS: both
-    // decide the session class below, and either can appear after the flag that
-    // needs it.
-    let mut target_user: Option<String> = None;
-    let mut class_preset = false;
-    let mut lightweight: Option<bool> = None;
-    {
-        let mut j = 1;
-        while j < raw.len() {
-            let a = raw[j].as_str();
-            let next = raw.get(j + 1).map(String::as_str);
-            match a {
-                "-u" | "--user" => {
-                    if let Some(v) = next {
-                        target_user = Some(v.to_string());
-                    }
-                }
-                "-E" | "--setenv" => {
-                    if next.is_some_and(|v| v.starts_with("XDG_SESSION_CLASS=")) {
-                        class_preset = true;
-                    }
-                }
-                s if s.starts_with("--user=") => {
-                    target_user = Some(s["--user=".len()..].to_string())
-                }
-                s if s.starts_with("--setenv=") => {
-                    if s["--setenv=".len()..].starts_with("XDG_SESSION_CLASS=") {
-                        class_preset = true;
-                    }
-                }
-                s if s.starts_with("--lightweight=") => {
-                    lightweight = parse_tristate(&s["--lightweight=".len()..]);
-                }
-                "--lightweight" => {
-                    if let Some(v) = next {
-                        lightweight = parse_tristate(v);
-                    }
-                }
-                _ => {}
+    if args.shell {
+        if !args.scope {
+            if args.stdio.is_empty() {
+                args.stdio = Stdio::AUTO;
             }
-            j += 1;
+            if args.working_directory.is_none() {
+                args.working_directory = Some(getcwd()?);
+            }
+            args.service_type.get_or_insert_with(|| "exec".into());
+            args.wait = true;
         }
+        args.aggressive_gc = true;
     }
 
-    // run0 with no --user targets root.
-    let become_root = target_user
-        .as_deref()
-        .is_none_or(|u| u == "root" || u == "0");
-
-    // Mirrors run.c: escalating to root should NOT pull in a full user service
-    // manager by default, because logind cannot tell run0-style escalation on a
-    // TTY apart from a getty-style login. A regular user transitioning to
-    // another regular user keeps the full environment, so no default there.
-    if lightweight.is_none() && become_root {
-        lightweight = Some(true);
-    }
-
-    if let Some(lw) = lightweight
-        && !class_preset
-    {
-        // Upstream keys the interactive variants off ARG_STDIO_PTY; we allocate
-        // a pty only when stdin is a terminal.
-        let pty = unsafe { libc::isatty(0) } == 1;
-        let class = match (lw, pty, become_root) {
-            (true, true, true) => "user-early-light",
-            (true, true, false) => "user-light",
-            (true, false, _) => "background-light",
-            (false, true, true) => "user-early",
-            (false, true, false) => "user",
-            (false, false, _) => "background",
+    if args.stdio == Stdio::AUTO {
+        args.stdio = if stdio_is_tty(true) {
+            Stdio::PTY
+        } else {
+            Stdio::DIRECT
         };
-        out.push("--setenv".to_string());
-        out.push(format!("XDG_SESSION_CLASS={class}"));
+    }
+    // Off by default for compatibility.
+    let pty_late = *args.pty_late.get_or_insert(false);
+
+    args.cmdline = command_line(&opts)?;
+    if !args.cmdline.is_empty() {
+        if args.shell {
+            invalid!("If --shell is used, no command line is expected.");
+        }
+    } else if args.shell {
+        args.cmdline =
+            vec![get_shell().map_err(|e| log_error_errno!(e, "Failed to determine shell"))?];
+    } else if args.unit.is_none() || !with_trigger {
+        invalid!("Command line to execute required.");
     }
 
-    let mut cmd: Vec<String> = Vec::new();
-    let mut i = 1;
-    while i < raw.len() {
-        let a = &raw[i];
-        match a.as_str() {
-            // Consumed by the pre-scan above; never forwarded to systemd-run,
-            // which has no such option.
-            "--lightweight" => {
-                i += if raw.get(i + 1).is_some() { 2 } else { 1 };
-                continue;
-            }
-            s if s.starts_with("--lightweight=") => {
-                i += 1;
-                continue;
-            }
-            "-u" | "--user" => {
-                if i + 1 < raw.len() {
-                    out.push(format!("--uid={}", raw[i + 1]));
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            s if s.starts_with("--user=") => {
-                out.push(format!("--uid={}", &s["--user=".len()..]));
-                i += 1;
-                continue;
-            }
-            // Value-bearing options shared with systemd-run: keep the flag and
-            // its argument together.
-            "-p"
-            | "--property"
-            | "--slice"
-            | "--description"
-            | "--setenv"
-            | "-E"
-            | "--working-directory"
-            | "-D"
-            | "--nice" => {
-                out.push(a.clone());
-                if i + 1 < raw.len() {
-                    out.push(raw[i + 1].clone());
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            s if s.starts_with('-') => {
-                // Other leading flags overlap with systemd-run; pass through.
-                out.push(a.clone());
-                i += 1;
-                continue;
-            }
-            _ => {
-                // First bare token: COMMAND starts here, forward the rest.
-                cmd.extend_from_slice(&raw[i..]);
-                break;
-            }
+    let remote = args.transport == BusTransport::Remote;
+    if args.runtime_scope == RuntimeScope::User && remote {
+        invalid!("Execution in user context is not supported on remote systems.");
+    }
+    if args.scope && remote {
+        invalid!("Scope execution is not supported on remote systems.");
+    }
+    if args.scope && (args.remain_after_exit || args.service_type.is_some() || args.ignore_failure)
+    {
+        invalid!(
+            "--remain-after-exit, --service-type= and --ignore-failure are not supported in --scope mode."
+        );
+    }
+    if args.scope && args.no_block {
+        invalid!("--no-block is not supported in --scope mode.");
+    }
+
+    if !args.stdio.is_empty() {
+        if with_trigger || args.scope {
+            invalid!(
+                "--pty/--pty-late/--pipe is not compatible in trigger (path/socket/timer units) or --scope mode."
+            );
+        }
+        if remote {
+            invalid!(
+                "--pty/--pty-late/--pipe is only supported when connecting to the local system or containers."
+            );
+        }
+        if args.no_block {
+            invalid!("--pty/--pty-late/--pipe is not compatible with --no-block.");
+        }
+        if args.remain_after_exit {
+            invalid!("--pty/--pty-late/--pipe is not compatible with --remain-after-exit.");
         }
     }
-    if !cmd.is_empty() {
-        out.push("--".to_string());
-        out.extend(cmd);
+    if args.stdio == Stdio::PTY && pty_late && args.service_type.as_deref() == Some("oneshot") {
+        invalid!("--pty-late is not compatible with --service-type=oneshot.");
     }
-    out
+    if args.scope && with_trigger {
+        invalid!("Path, socket or timer options are not supported in --scope mode.");
+    }
+
+    if !args.json_format_flags.contains(FormatFlags::OFF) {
+        if args.scope {
+            invalid!("--json= is not supported in --scope mode.");
+        }
+        if !args.stdio.is_empty() {
+            invalid!("--json= is not compatible with --pty/--pty-late/--pipe.");
+        }
+        if args.verbose {
+            invalid!("--json= is not compatible with --verbose.");
+        }
+        if with_trigger {
+            invalid!("--json= is not compatible with path, socket or timer operations.");
+        }
+    }
+
+    if args.wait {
+        if args.no_block {
+            invalid!("--wait may not be combined with --no-block.");
+        }
+        if with_trigger {
+            invalid!("--wait may not be combined with path, socket or timer operations.");
+        }
+        if args.scope {
+            invalid!("--wait may not be combined with --scope.");
+        }
+        if args.remain_after_exit {
+            invalid!("--wait may not be combined with --remain-after-exit.");
+        }
+    }
+
+    if args.scope && args.root_directory.is_some() {
+        invalid!("--root-directory= is not supported in --scope mode.");
+    }
+    if same_dir
+        && args
+            .root_directory
+            .as_ref()
+            .is_some_and(|d| !path_equal(d, "/"))
+    {
+        invalid!("--same-dir cannot be used with a root directory other than '/'");
+    }
+    Ok(Some(args))
 }
 
-fn main() {
-    // Ignore SIGPIPE so piping output to grep/head/etc. doesn't panic.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+fn parse_nice_argument(s: &str) -> Result<i32> {
+    parse_nice(s).inspect_err(|_| log_error!("Failed to parse nice value: {s}"))
+}
+
+fn set_environment(args: &mut Args, s: &str) -> Result {
+    strv_env_replace_passthrough(&mut args.environment, s)
+        .map(drop)
+        .map_err(|e| log_error_errno!(e, "Cannot assign environment variable {s}"))
+}
+
+impl Args {
+    fn is_local(&self) -> bool {
+        self.transport == BusTransport::Local
     }
 
-    // `run0` is a multi-call alias of systemd-run that elevates privileges.
-    // Detect it by argv[0] and rewrite the argument vector before parsing.
-    let raw: Vec<String> = std::env::args().collect();
-    let invoked_as_run0 = raw
-        .first()
-        .map(std::path::Path::new)
-        .and_then(std::path::Path::file_name)
-        .is_some_and(|n| n == "run0");
+    fn become_root(&self) -> bool {
+        self.runtime_scope == RuntimeScope::System
+            && self
+                .exec_user
+                .as_deref()
+                .is_none_or(|u| matches!(u, "root" | "0"))
+    }
 
-    let mut cli = if invoked_as_run0 {
-        Cli::parse_from(translate_run0(&raw))
-    } else {
-        Cli::parse()
-    };
-
-    // -v is shorthand for --pipe --wait --service-type=exec
-    if cli.verbose {
-        cli.pipe = true;
-        cli.wait = true;
-        if cli.service_type.is_empty() {
-            cli.service_type.push("exec".to_string());
+    fn shell_prompt_hue(&self) -> f64 {
+        match (self.become_root(), self.empower) {
+            (true, _) => 0.0,       // red
+            (false, true) => 30.0,  // orange
+            (false, false) => 60.0, // yellow
         }
     }
 
-    // Handle -M/--machine: parse "user@machine" format.
-    // Only ".host" (local machine) is supported — translate to --uid for
-    // the user part, allowing `systemd-run --user -M testuser@.host cmd`
-    // to work without machined.
-    if let Some(ref machine_spec) = cli.machine {
-        let (user, machine) = if let Some(at_pos) = machine_spec.find('@') {
-            (
-                Some(machine_spec[..at_pos].to_string()),
-                machine_spec[at_pos + 1..].to_string(),
-            )
+    fn shell_prompt_glyph(&self) -> Glyph {
+        match (self.become_root(), self.empower) {
+            (true, _) => Glyph::Superhero,
+            (false, true) => Glyph::Pumpkin,
+            (false, false) => Glyph::Idcard,
+        }
+    }
+
+    fn pty_window_glyph(&self) -> Glyph {
+        match (self.become_root(), self.empower) {
+            (true, _) => Glyph::RedCircle,
+            (false, true) => Glyph::OrangeCircle,
+            (false, false) => Glyph::YellowCircle,
+        }
+    }
+
+    fn setenv(&mut self, name: &str, value: &str) -> Result {
+        strv_env_assign(&mut self.environment, name, Some(value))
+            .map(drop)
+            .map_err(|e| log_error_errno!(e, "Failed to set ${name} environment variable"))
+    }
+}
+
+/// For the name "run0": similar to sudo, down to the short options. New options without a counterpart
+/// there only have a long form.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm for each option, like in C's parse_argv_sudo_mode()"
+)]
+fn parse_argv_sudo_mode(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let mut args = Args::default();
+
+    let mut opts = CLI
+        .option_parser(argv)
+        .namespace("run0")
+        .mode(OptionParserMode::StopAtFirstNonoption);
+    while let Some(c) = opts.option_parse()? {
+        let arg = opts.optional_arg().unwrap_or("").to_string();
+        match c {
+            "help" => {
+                return CLI
+                    .command_print_help_name("run0", Some(args.pager_flags))
+                    .map(|_| None);
+            }
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
+            }
+            "no-ask-password" | "non-interactive" => args.ask_password = false,
+            "no-pager" => args.pager_flags |= PagerFlags::DISABLE,
+            "machine" => {
+                (args.transport, args.host) =
+                    (BusTransport::Machine, Some(parse_machine_argument(&arg)?));
+            }
+            "unit" => args.unit = Some(arg),
+            "property" => args.property.push(arg),
+            "description" => args.description = Some(arg),
+            "slice" => args.slice = Some(arg),
+            "slice-inherit" => args.slice_inherit = true,
+            "reset-timestamp" => args.reset_timestamp = true,
+            "remove-timestamp" => args.remove_timestamp = true,
+            "validate" => args.validate = true,
+            "user" => args.exec_user = Some(arg),
+            "group" => args.exec_group = Some(arg),
+            "nice" => args.nice = Some(parse_nice_argument(&arg)?),
+            // The root directory stands for a directory that was specified until further below.
+            "chdir" => {
+                args.working_directory = if arg == "~" {
+                    Some(arg)
+                } else {
+                    parse_path_argument(&arg, false)?
+                };
+            }
+            "via-shell" => args.via_shell = true,
+            "login" | "i" => {
+                args.working_directory = Some("~".into());
+                args.via_shell = true;
+            }
+            "setenv" => set_environment(&mut args, &arg)?,
+            "background" => args.background = Some(parse_background_argument(&arg)?),
+            "pty" | "pty-late" => {
+                args.stdio |= Stdio::PTY;
+                args.pty_late = Some(c == "pty-late");
+            }
+            "pipe" => args.stdio |= Stdio::DIRECT,
+            "shell-prompt-prefix" => args.shell_prompt_prefix = Some(arg),
+            "lightweight" => {
+                args.lightweight = parse_tristate_argument_with_auto("--lightweight=", &arg)?
+            }
+            "area" => {
+                // An empty one stands for the primary home directory.
+                if !arg.is_empty() && !filename_is_valid(&arg) {
+                    invalid!("Invalid area name, refusing: {arg}");
+                }
+                args.area = Some(arg);
+            }
+            "empower" => args.empower = true,
+            "same-root-dir" => args.root_directory = Some("/".into()),
+            "introspect-cli" => return CLI.introspect_cli(args.json_format_flags).map(|_| None),
+            #[expect(
+                clippy::unreachable,
+                reason = "the parser returns only options of the table"
+            )]
+            _ => unreachable!(),
+        }
+    }
+
+    args.working_directory = match args.working_directory.take() {
+        None if args.exec_user.is_some() || args.area.is_some() => Some("~".into()),
+        None => Some(getcwd()?),
+        Some(d) => Some(d).filter(|d| !empty_or_root(Some(d))),
+    };
+
+    if args.exec_user.is_none() {
+        let own_account = args.area.is_some() || args.empower;
+        args.exec_user = Some(if own_account {
+            getusername_malloc()
         } else {
-            (None, machine_spec.clone())
+            "root".into()
+        });
+    }
+
+    args.service_type = Some("exec".into());
+    args.quiet = true;
+    args.wait = true;
+    args.aggressive_gc = true;
+
+    if args.stdio.is_empty() || args.stdio == Stdio::AUTO {
+        args.stdio = if stdio_is_tty(true) {
+            Stdio::PTY
+        } else {
+            Stdio::DIRECT
         };
+    }
+    let pty = args.stdio == Stdio::PTY;
+    log_debug!("Using {} stdio mode.", if pty { "pty" } else { "direct" });
+    let ask_password = args.ask_password;
+    args.pty_late.get_or_insert(ask_password);
 
-        if !machine.is_empty() && machine != ".host" {
-            eprintln!(
-                "Error: Machine '{machine}' is not supported. Only '.host' (local) is supported."
-            );
-            process::exit(1);
+    args.expand_environment = false;
+    args.send_sighup = true;
+
+    let custom_slice = args.slice_inherit || args.slice.is_some();
+    let area = args.area.as_deref().is_some_and(|a| !a.is_empty());
+    if custom_slice && args.lightweight.is_some() {
+        invalid!("--lightweight= may not be combined with a custom slice");
+    }
+    if custom_slice && area {
+        invalid!("--area= may not be combined with a custom slice");
+    }
+
+    args.cmdline = command_line(&opts)?;
+    if !args.cmdline.is_empty() {
+        if args.validate {
+            invalid!("Option '--validate' cannot be used with a command");
         }
-
-        if let Some(user) = user
-            && !user.is_empty()
-            && cli.uid.is_none()
-        {
-            cli.uid = Some(user);
-        }
-    }
-
-    // Ensure the target user's manager is running before we try to reach it.
-    //
-    // run0 needs this because it approximates a login session: real run0 gets
-    // there via PAM/logind (pam_systemd -> logind -> user@<uid>.service), and
-    // we start the unit directly instead. `systemd-run --user -M someuser@.host`
-    // needs exactly the same thing, since that user has no session and so no
-    // manager of their own; without it the connect below finds no socket and
-    // silently falls back to running the command directly.
-    //
-    // This must run AFTER the -M parsing above: that is what populates cli.uid
-    // for the -M form, so doing it earlier saw None and started nothing.
-    // Best-effort, and skipped for root, who is served by the system manager.
-    if (invoked_as_run0 || cli.user)
-        && let Some(user) = cli.uid.as_deref()
-        && !matches!(user, "0" | "root")
-        && let Ok((uid, _, _, _)) = lookup_user(user)
-    {
-        let _ = std::process::Command::new("systemctl")
-            .args(["start", &format!("user@{uid}.service")])
-            .status();
-    }
-
-    // Determine the command to run
-    let command = if cli.command.is_empty() && cli.shell {
-        vec![default_shell()]
-    } else {
-        cli.command.clone()
-    };
-
-    // If a timer/path/socket is requested but no command, that's an error
-    let has_timer = !cli.on_active.is_empty()
-        || cli.on_boot.is_some()
-        || cli.on_startup.is_some()
-        || cli.on_unit_active.is_some()
-        || cli.on_unit_inactive.is_some()
-        || cli.on_calendar.is_some()
-        || cli.on_clock_change > 0
-        || cli.on_timezone_change > 0
-        || !cli.timer_property.is_empty()
-        || !cli.path_property.is_empty()
-        || !cli.socket_property.is_empty();
-
-    if command.is_empty() && !has_timer {
-        eprintln!("Error: No command specified. Use --shell to start a shell.");
-        process::exit(1);
-    }
-
-    // Reject empty command strings (e.g. `systemd-run ""`)
-    if let Some(first) = command.first()
-        && first.is_empty()
-    {
-        eprintln!("Error: Empty command specified.");
-        process::exit(1);
-    }
-
-    // Generate or use the given unit name
-    let mut unit_name = cli
-        .unit
-        .clone()
-        .unwrap_or_else(|| generate_unit_name(&command, cli.scope));
-    // Ensure the unit name has a type suffix.
-    if !unit_name.contains('.') {
-        unit_name.push_str(if cli.scope { ".scope" } else { ".service" });
-    }
-
-    // Print unit info to stderr (matching systemd-run behavior)
-    print_unit_info(&cli, &unit_name);
-
-    // Try to create a transient unit via the control socket first
-    match try_create_transient_unit(&cli, &unit_name) {
-        Ok(Some(resp)) => {
-            // When --wait/--scope was set, the control socket blocked until
-            // the unit finished and the response contains the exit code.
-            if cli.wait || cli.pipe || cli.scope {
-                // When --pipe, relay captured stdout/stderr to the caller.
-                if cli.pipe {
-                    if let Some(data) = resp.get("stdout").and_then(|v| v.as_str()) {
-                        use std::io::Write;
-                        let _ = std::io::stdout().write_all(data.as_bytes());
-                    }
-                    if let Some(data) = resp.get("stderr").and_then(|v| v.as_str()) {
-                        use std::io::Write;
-                        let _ = std::io::stderr().write_all(data.as_bytes());
-                    }
-                }
-                let exit_code = resp.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                let result = resp
-                    .get("result")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("success");
-                if result != "success" {
-                    // Match systemd-run behavior: non-zero exit propagated
-                    process::exit(if exit_code != 0 { exit_code } else { 1 });
-                }
-                process::exit(exit_code);
+    } else if !args.via_shell {
+        args.default_command = true;
+        let shell = match strv_env_get(&args.environment, "SHELL").map(str::to_string) {
+            Some(shell) => shell,
+            None => {
+                let shell = if args.is_local() {
+                    get_shell().map_err(|e| log_error_errno!(e, "Failed to determine shell"))?
+                } else {
+                    "/bin/sh".into()
+                };
+                args.setenv("SHELL", &shell)?;
+                shell
             }
+        };
+        // The dash is how a shell knows that it is a login shell.
+        args.cmdline = vec![format!("-{shell}")];
+        args.exec_path = Some(shell);
+    }
+    if args.via_shell {
+        args.exec_path = Some("/bin/sh".into());
+        args.cmdline.insert(0, "-sh".into());
+    }
 
-            process::exit(0);
-        }
-        Ok(None) => {
-            // Control socket not available — fall back to direct execution
-            if command.is_empty() {
-                eprintln!("Error: No command to execute and cannot connect to service manager.");
-                process::exit(1);
-            }
+    if !custom_slice {
+        args.slice = Some(SPECIAL_USER_SLICE.into());
+    }
 
-            if !cli.quiet {
-                eprintln!(
-                    "Note: rust-systemd control socket not available, executing command directly."
+    let user = getusername_malloc();
+    let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
+    args.setenv("SUDO_USER", &user)?;
+    args.setenv("SUDO_UID", &uid.to_string())?;
+    args.setenv("SUDO_GID", &gid.to_string())?;
+
+    args.property.extend([
+        format!("LogExtraFields=ELEVATED_UID={uid}"),
+        format!("LogExtraFields=ELEVATED_GID={gid}"),
+        format!("LogExtraFields=ELEVATED_USER={user}"),
+        "PAMName=systemd-run0".into(),
+        // Services ignore it by default, which is wrong for something interactive.
+        "IgnoreSIGPIPE=no".into(),
+    ]);
+
+    if args.background.is_none() && pty {
+        match terminal_tint_color(args.shell_prompt_hue()) {
+            Ok(color) => args.background = Some(color),
+            Err(e) => {
+                log_debug_errno!(
+                    e,
+                    "Unable to get terminal background color, not tinting background"
                 );
             }
         }
-        Err(e) => {
-            // If the error indicates that the service manager rejected the
-            // request (as opposed to a socket-not-found error), exit with
-            // failure rather than falling through to direct execution.
-            if e.starts_with("Service manager error:") {
-                eprintln!("Failed to start transient unit: {e}");
-                process::exit(1);
-            }
-            if !cli.quiet {
-                eprintln!("Warning: Failed to create transient unit: {e}");
-            }
-            if command.is_empty() {
-                process::exit(1);
-            }
-            if !cli.quiet {
-                eprintln!("Falling back to direct execution.");
-            }
+    }
+
+    if args.shell_prompt_prefix.is_none() {
+        args.shell_prompt_prefix = secure_getenv("SYSTEMD_RUN_SHELL_PROMPT_PREFIX")
+            .or_else(|| emoji_enabled().then(|| format!("{} ", glyph(args.shell_prompt_glyph()))));
+    }
+    if let Some(prefix) = args.shell_prompt_prefix.clone().filter(|p| !p.is_empty()) {
+        args.setenv("SHELL_PROMPT_PREFIX", &prefix)?;
+    }
+
+    if strv_env_get(&args.environment, "XDG_SESSION_CLASS").is_none() {
+        let root = args.become_root();
+        if !custom_slice && args.lightweight.is_none() && (area || root || args.empower) {
+            // Those who only want privileges for a moment, do not need a service manager for that. But
+            // if one user becomes another one, the full environment is the better default.
+            args.lightweight = Some(true);
+        }
+        let class = match args.lightweight {
+            None if custom_slice => Some("none"),
+            None => None,
+            Some(true) if !pty => Some("background-light"),
+            Some(true) => Some(if root {
+                "user-early-light"
+            } else {
+                "user-light"
+            }),
+            Some(false) if !pty => Some("background"),
+            Some(false) => Some(if root { "user-early" } else { "user" }),
+        };
+        if let Some(class) = class {
+            log_debug!("Setting XDG_SESSION_CLASS to '{class}'.");
+            args.setenv("XDG_SESSION_CLASS", class)?;
         }
     }
 
-    // === Fallback: Direct execution ===
-
-    // Apply process-level properties
-    if let Err(e) = apply_process_properties(&cli) {
-        eprintln!("Error: {e}");
-        process::exit(1);
+    if let Some(area) = args.area.clone() {
+        args.setenv("XDG_AREA", &area)?;
     }
+    Ok(Some(args))
+}
 
-    // Build the command
-    let cmd = &command[0];
-    let args = &command[1..];
+/// Appends an element of an array of properties.
+fn append<T: Encode>(m: &mut Message, name: &str, value: T) -> Result {
+    m.append(&(name, Variant(value)))
+        .map_err(bus_log_create_error)
+}
 
-    let mut child_cmd = process::Command::new(cmd);
-    child_cmd.args(args);
+fn transient_unit_set_properties(
+    args: &Args,
+    m: &mut Message,
+    t: UnitType,
+    properties: &[String],
+) -> Result {
+    append(m, "Description", args.description.as_deref().unwrap_or(""))?;
+    if args.aggressive_gc {
+        append(m, "CollectMode", "inactive-or-failed")?;
+    }
+    // Pins the unit as long as we are around, which only works via the bus.
+    if m.bus().is_some_and(|b| b.is_bus_client()) {
+        append(m, "AddRef", true)?;
+    }
+    bus_append_unit_property_assignment_many(m, t, properties)
+}
 
-    if cli.wait || cli.pty || cli.pipe {
-        // In wait/pty/pipe mode, we spawn and wait
-        match child_cmd.spawn() {
-            Ok(mut child) => match child.wait() {
-                Ok(status) => {
-                    process::exit(status.code().unwrap_or(1));
-                }
-                Err(e) => {
-                    eprintln!("Error waiting for {cmd}: {e}");
-                    process::exit(1);
-                }
-            },
-            Err(e) => {
-                eprintln!("Error executing {cmd}: {e}");
-                process::exit(1);
-            }
+fn transient_cgroup_set_properties(args: &Args, m: &mut Message) -> Result {
+    let mut name = None;
+    if args.slice_inherit {
+        let slice = match args.runtime_scope {
+            RuntimeScope::User => cg_pid_get_user_slice(0),
+            _ => cg_pid_get_slice(0),
         }
+        .map_err(|e| log_error_errno!(e, "Failed to get PID slice"))?;
+        name = Some(
+            slice
+                .strip_suffix(".slice")
+                .ok_or(Errno::ENXIO)?
+                .to_string(),
+        );
+    }
+    if let Some(slice) = args.slice.as_deref().filter(|s| !s.is_empty()) {
+        name = Some(name.map_or_else(|| slice.to_string(), |n| format!("{n}-{slice}")));
+    }
+    let Some(name) = name else { return Ok(()) };
+
+    let slice = unit_name_mangle_with_suffix(&name, Some("as slice"), mangle_flags(args), ".slice")
+        .map_err(|e| {
+            log_error_errno!(
+                e,
+                "Failed to mangle name '{}'",
+                args.slice.as_deref().unwrap_or("")
+            )
+        })?;
+    append(m, "Slice", slice)
+}
+
+fn mangle_flags(args: &Args) -> UnitNameMangle {
+    if args.quiet {
+        UnitNameMangle::empty()
     } else {
-        // Default: exec into the command (replaces the current process)
-        let err = child_cmd.exec();
-        // exec() only returns on error
-        eprintln!("Error executing {cmd}: {err}");
-        process::exit(1);
+        UnitNameMangle::WARN
     }
+}
+
+fn transient_kill_set_properties(args: &Args, m: &mut Message) -> Result {
+    if args.send_sighup {
+        append(m, "SendSIGHUP", true)
+    } else {
+        Ok(())
+    }
+}
+
+/// `$TERM` and its relatives, if the service gets a terminal, or what we have if it gets our streams.
+fn terminal_environment(args: &Args, have_pty: bool) -> Vec<String> {
+    if !have_pty && args.stdio != Stdio::DIRECT {
+        return Vec::new();
+    }
+    if !stdio_is_tty(false) {
+        return if have_pty {
+            vec!["TERM=dumb".into()]
+        } else {
+            Vec::new()
+        };
+    }
+    let var = |name: &str| getenv(name).map(|v| format!("{name}={v}"));
+    match var("TERM") {
+        Some(term) => [Some(term), var("COLORTERM"), var("NO_COLOR")]
+            .into_iter()
+            .flatten()
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+fn transient_service_set_properties(
+    args: &Args,
+    m: &mut Message,
+    pty: Option<(&str, BorrowedFd)>,
+) -> Result {
+    transient_unit_set_properties(args, m, UnitType::Service, &args.property)?;
+    transient_kill_set_properties(args, m)?;
+    transient_cgroup_set_properties(args, m)?;
+
+    if args.remain_after_exit {
+        append(m, "RemainAfterExit", true)?;
+    }
+    if let Some(t) = &args.service_type {
+        append(m, "Type", t.as_str())?;
+    }
+    if let Some(user) = &args.exec_user {
+        append(m, "User", user.as_str())?;
+    }
+    if let Some(group) = &args.exec_group {
+        append(m, "Group", group.as_str())?;
+    }
+    if args.empower {
+        append(m, "AmbientCapabilities", CAP_MASK_ALL)?;
+        let group = nix::unistd::Group::from_name("empower")
+            .map_err(|e| log_error_errno!(e, "Failed to look up group 'empower' via NSS"))?;
+        if group.is_some() {
+            append(m, "SupplementaryGroups", ["empower"])?;
+        }
+    }
+    if let Some(nice) = args.nice {
+        append(m, "Nice", nice)?;
+    }
+    if let Some(d) = &args.working_directory {
+        append(m, "WorkingDirectory", d.as_str())?;
+    }
+    if let Some(d) = &args.root_directory {
+        let flags = libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC | libc::AT_RECURSIVE as u32;
+        let fd = sd_basic::missing_syscall::open_tree(nix::fcntl::AT_FDCWD, d, flags)
+            .map_err(|e| log_error_errno!(e, "Failed to clone mount tree at '{d}'"))?;
+        append(m, "RootDirectoryFileDescriptor", fd.as_fd())?;
+    }
+
+    const STREAMS: [&str; 3] = [
+        "StandardInputFileDescriptor",
+        "StandardOutputFileDescriptor",
+        "StandardErrorFileDescriptor",
+    ];
+    if let Some((path, fd)) = pty {
+        append(m, "TTYPath", path)?;
+        for name in STREAMS {
+            append(m, name, fd)?;
+        }
+    } else if args.stdio == Stdio::DIRECT {
+        for (name, fd) in STREAMS.into_iter().zip(0..) {
+            // SAFETY: only copied, and an error if the stream is closed.
+            append(m, name, unsafe { BorrowedFd::borrow_raw(fd) })?;
+        }
+    }
+
+    for e in terminal_environment(args, pty.is_some()) {
+        append(m, "Environment", [e])?;
+    }
+    if !args.environment.is_empty() {
+        append(m, "Environment", args.environment.as_slice())?;
+    }
+
+    if let Some(argv0) = args.cmdline.first() {
+        let path = args.exec_path.as_ref().unwrap_or(argv0).as_str();
+        if !args.expand_environment || args.via_shell {
+            let mut flags = ExecCommandFlags::empty();
+            flags.set(ExecCommandFlags::NO_ENV_EXPAND, !args.expand_environment);
+            flags.set(ExecCommandFlags::IGNORE_FAILURE, args.ignore_failure);
+            flags.set(ExecCommandFlags::VIA_SHELL, args.via_shell);
+            let opts = exec_command_flags_to_strv(flags)
+                .map_err(|e| log_error_errno!(e, "Failed to format execute flags"))?;
+            append(m, "ExecStartEx", [(path, args.cmdline.as_slice(), opts)])?;
+        } else {
+            append(
+                m,
+                "ExecStart",
+                [(path, args.cmdline.as_slice(), args.ignore_failure)],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn transient_scope_set_properties(args: &Args, m: &mut Message, allow_pidfd: bool) -> Result {
+    transient_unit_set_properties(args, m, UnitType::Scope, &args.property)?;
+    transient_kill_set_properties(args, m)?;
+    transient_cgroup_set_properties(args, m)?;
+    let own = pidref_set_self()?;
+    bus_append_scope_pidref(m, &own, allow_pidfd).map_err(bus_log_create_error)
+}
+
+/// Our PID and pidfd ID are unique since the machine was booted. Old kernels do not have the latter.
+fn make_unit_name(t: UnitType) -> Result<String> {
+    let own = pidref_set_self()
+        .map_err(|e| log_error_errno!(e, "Failed to get reference to my own process"))?;
+    Ok(match pidref_acquire_pidfd_id(&own) {
+        Ok(()) => format!("run-p{}-i{}.{}", own.pid, own.fd_id.get(), t.as_str()),
+        Err(e) => {
+            log_debug_errno!(
+                e,
+                "Failed to acquire pidfd ID of myself, defaulting to randomized unit name"
+            );
+            format!("run-r{}.{}", sd_id128_randomize(), t.as_str())
+        }
+    })
+}
+
+fn connect_bus(args: &Args) -> Result<Bus> {
+    // References to units only work via the bus, not on the private connection.
+    let via_bus = args.wait
+        || !args.stdio.is_empty()
+        || (args.runtime_scope == RuntimeScope::User
+            && !matches!(args.transport, BusTransport::Local | BusTransport::Capsule));
+    let connect = if via_bus {
+        bus_connect_transport
+    } else {
+        bus_connect_transport_systemd
+    };
+    let bus = connect(args.transport, args.host.as_deref(), args.runtime_scope)
+        .map_err(|e| bus_log_connect_error(e, args.transport, args.runtime_scope))?;
+    bus.set_allow_interactive_authorization(args.ask_password);
+    Ok(bus)
+}
+
+/// What we want to know about the unit.
+struct Properties {
+    active_state: Option<String>,
+    job: Option<String>,
+    inactive_exit_usec: u64,
+    inactive_enter_usec: u64,
+    result: Option<String>,
+    exit_code: i32,
+    exit_status: i32,
+    cpu_usage_nsec: u64,
+    memory_peak: u64,
+    memory_swap_peak: u64,
+    ip_ingress_bytes: u64,
+    ip_egress_bytes: u64,
+    io_read_bytes: u64,
+    io_write_bytes: u64,
+}
+
+static PROPERTIES: &[BusPropertiesMap<Properties>] = &[
+    bus_property!("ActiveState", "s", active_state),
+    bus_property!("InactiveExitTimestampMonotonic", "t", inactive_exit_usec),
+    bus_property!("InactiveEnterTimestampMonotonic", "t", inactive_enter_usec),
+    bus_property!("Result", "s", result),
+    bus_property!("ExecMainCode", "i", exit_code),
+    bus_property!("ExecMainStatus", "i", exit_status),
+    bus_property!("CPUUsageNSec", "t", cpu_usage_nsec),
+    bus_property!("MemoryPeak", "t", memory_peak),
+    bus_property!("MemorySwapPeak", "t", memory_swap_peak),
+    bus_property!("IPIngressBytes", "t", ip_ingress_bytes),
+    bus_property!("IPEgressBytes", "t", ip_egress_bytes),
+    bus_property!("IOReadBytes", "t", io_read_bytes),
+    bus_property!("IOWriteBytes", "t", io_write_bytes),
+    bus_property!("Job", "(uo)", => |p, _, m| {
+        let (id, job) = m.read::<(u32, ObjectPath)>()?;
+        p.job = (id != 0).then(|| job.into());
+        Ok(())
+    }),
+];
+
+impl Properties {
+    fn is_over(&self) -> bool {
+        matches!(self.active_state.as_deref(), Some("inactive" | "failed"))
+    }
+}
+
+struct RunContext {
+    event: EventLoop<Self>,
+    exit_code: Option<i32>,
+    args: Args,
+    // Before the master, which it uses.
+    forward: Option<PtyForward>,
+    pty_fd: Option<OwnedFd>,
+    unit: String,
+    bus_path: String,
+    start_job: Option<String>,
+    bus: Option<BusEvent<Self>>,
+    retry_timer: Option<SourceId>,
+    properties: Properties,
+}
+
+impl HasEventLoop for RunContext {
+    fn event_loop(&mut self) -> &mut EventLoop<Self> {
+        &mut self.event
+    }
+}
+
+impl HasExit for RunContext {
+    fn exit_code(&mut self) -> &mut Option<i32> {
+        &mut self.exit_code
+    }
+
+    fn on_exit(&mut self) {
+        pty_forward_on_exit(self);
+    }
+}
+
+impl HasPtyForward for RunContext {
+    fn pty_forward(&mut self) -> &mut Option<PtyForward> {
+        &mut self.forward
+    }
+
+    fn pty_forward_hangup(&mut self, r: Result) -> Result {
+        match r {
+            Err(Errno::ECANCELED) => {
+                log_debug!("PTY forwarder disconnected.");
+                if !self.args.wait {
+                    event_exit(self, 0);
+                    return Ok(());
+                }
+                // With --wait only the forwarding is over, but not the wait for the end of the service.
+            }
+            Err(e) => {
+                event_exit(self, 1);
+                return Err(log_error_errno!(e, "Error on PTY forwarding logic"));
+            }
+            Ok(()) => {}
+        }
+        self.check_done();
+        Ok(())
+    }
+}
+
+impl RunContext {
+    /// An error that ends the program.
+    fn fail(&mut self, e: Errno) -> Errno {
+        event_exit(self, 1);
+        e
+    }
+
+    fn retry_later(&mut self, e: Errno) -> Result {
+        log_warning_errno!(e, "Failed to reconnect, retrying in 2s");
+        let r = self.event.add_time_relative(
+            libc::CLOCK_MONOTONIC,
+            2 * USEC_PER_SEC,
+            0,
+            Rc::new(|c: &mut Self, _, _| {
+                c.event.drop_source(&mut c.retry_timer);
+                c.reconnect()
+            }),
+        );
+        match r {
+            Ok(source) => self.retry_timer = Some(source),
+            Err(e) => return Err(self.fail(log_error_errno!(e, "Failed to install retry timer"))),
+        }
+        Ok(())
+    }
+
+    fn reconnect(&mut self) -> Result {
+        self.detach_bus();
+
+        let bus = match connect_bus(&self.args) {
+            Ok(bus) => bus,
+            Err(e) => return self.retry_later(e),
+        };
+        let r = bus.call_method(
+            Some("org.freedesktop.systemd1"),
+            &self.bus_path,
+            Some("org.freedesktop.systemd1.Unit"),
+            "Ref",
+            &(),
+        );
+        if let Err(e) = r {
+            // The service manager probably has not finished reexecution yet.
+            if bus_error_is_connection(&e) || bus_error_is_unknown_service(&e) {
+                return self.retry_later(e.errno());
+            }
+            if e.has_name(SD_BUS_ERROR_UNKNOWN_OBJECT) {
+                log_warning!("Unit deactivated during reconnection to the bus, exiting.");
+            } else {
+                log_error_synthetic!(
+                    e.errno(),
+                    "Failed to re-add reference to unit: {}",
+                    e.bus_error_message()
+                );
+            }
+            return Err(self.fail(e.errno()));
+        }
+
+        self.attach_bus(&bus).map_err(|e| self.fail(e))?;
+        log_info!("Reconnected to bus.");
+        self.update()
+    }
+
+    fn check_started(&mut self) -> Result {
+        if self.start_job.is_none() || self.start_job == self.properties.job {
+            return Ok(());
+        }
+        self.start_job = None;
+
+        // With --pty-late now is the time.
+        self.setup_ptyfwd().map_err(|e| self.fail(e))?;
+
+        if !self.properties.is_over() {
+            sd_notify(&format!("READY=1\nRUN_UNIT={}", self.unit));
+        }
+        Ok(())
+    }
+
+    fn check_done(&mut self) {
+        if !self.properties.is_over() || self.start_job.is_some() || self.properties.job.is_some() {
+            return;
+        }
+        if self.forward.is_none() {
+            event_exit(self, 0);
+            return;
+        }
+
+        // Write what is still queued, and end with the hangup that comes after it.
+        if let Err(e) = pty_forward_drain(self) {
+            log_error_errno!(e, "Failed to drain PTY forwarder");
+            event_exit(self, 1);
+            return;
+        }
+        if let Err(e) = pty_forward_honor_vhangup(self) {
+            log_error_errno!(e, "Failed to make PTY forwarder honor vhangup()");
+            event_exit(self, 1);
+        }
+    }
+
+    fn update(&mut self) -> Result {
+        let Some(bus) = self.bus.as_ref().map(|b| b.bus().clone()) else {
+            return Ok(());
+        };
+        let r = bus_map_all_properties(
+            &bus,
+            "org.freedesktop.systemd1",
+            &self.bus_path,
+            PROPERTIES,
+            &mut self.properties,
+        );
+        if let Err(e) = r {
+            // The service manager might be restarting.
+            if bus_error_is_connection(&e) || bus_error_is_unknown_service(&e) {
+                log_full_errno_field!(
+                    LOG_INFO,
+                    e.errno(),
+                    "Bus call failed due to connection problems. Trying to reconnect..."
+                );
+                return self.reconnect();
+            }
+            log_error_synthetic!(
+                e.errno(),
+                "Failed to query unit state: {}",
+                e.bus_error_message()
+            );
+            return Err(self.fail(e.errno()));
+        }
+
+        self.check_started()?;
+        self.check_done();
+        Ok(())
+    }
+
+    fn attach_bus(&mut self, bus: &Bus) -> Result {
+        let rule = MatchRule::signal(
+            Some("org.freedesktop.systemd1"),
+            Some(&self.bus_path),
+            Some("org.freedesktop.DBus.Properties"),
+            Some("PropertiesChanged"),
+        );
+        let rule = rule
+            .and_then(|rule| bus.add_match_async(&rule.to_string()).map(|_| rule))
+            .map_err(|e| log_error_errno!(e, "Failed to request PropertiesChanged signal match"))?;
+
+        let handler = move |c: &mut Self, _: &Bus, m: &Message| {
+            if rule.matches(m) {
+                let _ = c.update();
+            } else if is_disconnected(m) {
+                log_info!("Got disconnected from bus connection. Trying to reconnect...");
+                let _ = c.reconnect();
+                // A connection made by bus_connect_transport() ends the program, whoever else hears of it.
+                log_debug!("Bus connection disconnected, exiting.");
+                event_exit(c, 1);
+            }
+        };
+        let attached = bus_attach_event(self, bus, PRIORITY_NORMAL, Rc::new(handler))
+            .map_err(|e| log_error_errno!(e, "Failed to attach bus to event loop"))?;
+        self.bus = Some(attached);
+        Ok(())
+    }
+
+    fn detach_bus(&mut self) {
+        if let Some(bus) = self.bus.take() {
+            bus_detach_event(self, bus);
+        }
+    }
+
+    fn setup_ptyfwd(&mut self) -> Result {
+        let Some(master) = self.pty_fd.as_ref().map(|fd| fd.as_raw_fd()) else {
+            return Ok(());
+        };
+        if self.forward.is_some() {
+            return Ok(());
+        }
+
+        // From now on the terminal is not theirs.
+        polkit_agent_close();
+        ask_password_agent_close();
+
+        if !self.args.quiet {
+            log_info!("Press ^] three times within 1s to disconnect TTY.");
+        }
+        pty_forward_new(self, master, PtyForwardFlags::IGNORE_INITIAL_VHANGUP)
+            .map_err(|e| log_error_errno!(e, "Failed to create PTY forwarder"))?;
+
+        // Terminal events come before those of the bus.
+        let _ = pty_forward_set_priority(self, PRIORITY_IMPORTANT);
+        if let Some(f) = &mut self.forward {
+            if let Some(color) = self.args.background.as_deref().filter(|b| !b.is_empty()) {
+                f.set_background_color(Some(color));
+            }
+            let circle = self.args.pty_window_glyph();
+            let _ = f.set_window_title(Some(circle), self.args.host.as_deref(), &self.args.cmdline);
+        }
+        Ok(())
+    }
+
+    fn show_result(&self) -> Result {
+        let p = &self.properties;
+        let mut t = Table::new_vertical();
+
+        if let Some(result) = &p.result {
+            let color = if result == "success" {
+                ansi_highlight_green()
+            } else {
+                ansi_highlight_red()
+            };
+            t.add_many([
+                Cell::field("Finished with result"),
+                Cell::string(result).color(color),
+            ]);
+        }
+        if p.exit_code > 0 {
+            let status = if p.exit_code == libc::CLD_EXITED {
+                exit_status_to_string(p.exit_status, ExitStatusClass::FULL)
+                    .unwrap_or("n/a")
+                    .to_string()
+            } else {
+                signal_to_string(p.exit_status)
+            };
+            let code = sigchld_code_to_string(p.exit_code).unwrap_or("(null)");
+            t.add_many([
+                Cell::field("Main processes terminated with"),
+                Cell::string(format!("code={code}, status={}/{status}", p.exit_status)),
+            ]);
+        }
+
+        let is_set = |t: u64| t > 0 && t != USEC_INFINITY;
+        if is_set(p.inactive_enter_usec)
+            && is_set(p.inactive_exit_usec)
+            && p.inactive_enter_usec > p.inactive_exit_usec
+        {
+            let runtime = CellData::TimespanMsec(p.inactive_enter_usec - p.inactive_exit_usec);
+            t.add_many([Cell::field("Service runtime"), Cell::new(runtime)]);
+        }
+        if p.cpu_usage_nsec != u64::MAX {
+            let cpu = CellData::TimespanMsec(p.cpu_usage_nsec.div_ceil(1000));
+            t.add_many([Cell::field("CPU time consumed"), Cell::new(cpu)]);
+        }
+
+        let bytes = |b: u64| format_bytes(b).unwrap_or_default();
+        if p.memory_peak != u64::MAX {
+            let swap = match p.memory_swap_peak {
+                u64::MAX => String::new(),
+                swap => format!(" (swap: {})", bytes(swap)),
+            };
+            t.add_many([
+                Cell::field("Memory peak"),
+                Cell::string(format!("{}{swap}", bytes(p.memory_peak))),
+            ]);
+        }
+        for (field, incoming, i, outgoing, o) in [
+            (
+                "IP Traffic",
+                "received",
+                p.ip_ingress_bytes,
+                "sent",
+                p.ip_egress_bytes,
+            ),
+            (
+                "IO Bytes",
+                "read",
+                p.io_read_bytes,
+                "written",
+                p.io_write_bytes,
+            ),
+        ] {
+            let parts: Vec<String> = [(incoming, i), (outgoing, o)]
+                .into_iter()
+                .filter(|(_, b)| !matches!(*b, 0 | u64::MAX))
+                .map(|(what, b)| format!("{what} {}", bytes(b)))
+                .collect();
+            if !parts.is_empty() {
+                t.add_many([Cell::field(field), Cell::string(parts.join(", "))]);
+            }
+        }
+
+        let s = t
+            .format_to_string()
+            .map_err(|e| log_error_errno!(e, "Failed to print table"))?;
+        std::io::stderr()
+            .write_all(s.as_bytes())
+            .map_err(|e| log_error_errno!(sd_basic::errno::errno_of(&e), "Failed to print table"))
+    }
+}
+
+fn new_start_transient_unit(args: &Args, bus: &Bus, name: &str) -> Result<Message> {
+    let mut m = bus_message_new_method_call(bus, &BUS_SYSTEMD_MGR, "StartTransientUnit")?;
+    m.append(name)?;
+    m.append(args.job_mode.as_str())?;
+    Ok(m)
+}
+
+/// A complete call: `properties` fills the array of properties, `auxiliary` that of auxiliary units.
+fn make_transient_unit(
+    args: &Args,
+    bus: &Bus,
+    name: &str,
+    properties: impl FnOnce(&mut Message) -> Result,
+    auxiliary: impl FnOnce(&mut Message) -> Result,
+) -> Result<Message> {
+    let mut m = new_start_transient_unit(args, bus, name).map_err(bus_log_create_error)?;
+    m.open_container(b'a', "(sv)")
+        .map_err(bus_log_create_error)?;
+    properties(&mut m)?;
+    m.close_container().map_err(bus_log_create_error)?;
+    m.open_container(b'a', "(sa(sv))")
+        .map_err(bus_log_create_error)?;
+    auxiliary(&mut m)?;
+    m.close_container().map_err(bus_log_create_error)?;
+    Ok(m)
+}
+
+fn bus_call_with_hint(args: &Args, bus: &Bus, m: Message, name: &str) -> Result<String> {
+    let reply = bus.call(m, 0).map_err(|e| {
+        log_error_synthetic!(
+            e.errno(),
+            "Failed to start transient {name} unit: {}",
+            e.bus_error_message()
+        );
+        if !args.expand_environment
+            && e.has_names(&[
+                SD_BUS_ERROR_UNKNOWN_PROPERTY,
+                SD_BUS_ERROR_PROPERTY_READ_ONLY,
+            ])
+        {
+            log_full_errno_field!(
+                LOG_NOTICE,
+                e.errno(),
+                "Hint: --expand-environment=no is not supported by old systemd"
+            );
+        }
+        e.errno()
+    })?;
+    reply
+        .read::<ObjectPath>()
+        .map(Into::into)
+        .map_err(bus_log_parse_error)
+}
+
+/// A null ID if there is none, or if the service manager cannot be asked right now. Without a unit it
+/// is about the one we are part of.
+fn acquire_invocation_id(bus: &Bus, unit: Option<&str>) -> Result<Id128> {
+    let path = unit.map_or_else(
+        || "/org/freedesktop/systemd1/unit/self".into(),
+        unit_dbus_path_from_name,
+    );
+    let reply: BusResult<Message> = bus.get_property(
+        Some("org.freedesktop.systemd1"),
+        &path,
+        Some("org.freedesktop.systemd1.Unit"),
+        "InvocationID",
+    );
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(e) if bus_error_is_connection(&e) || bus_error_is_unknown_service(&e) => {
+            log_debug!(
+                "Invocation ID request failed due to bus connection problems, ignoring: {}",
+                e.bus_error_message()
+            );
+            return Ok(Id128::NULL);
+        }
+        Err(e) => {
+            return Err(log_error_synthetic!(
+                e.errno(),
+                "Failed to request invocation ID for unit: {}",
+                e.bus_error_message()
+            ));
+        }
+    };
+    let id = reply
+        .read::<Variant<Vec<u8>>>()
+        .map_err(bus_log_parse_error)?
+        .0;
+    match <[u8; 16]>::try_from(id.as_slice()) {
+        Ok(bytes) => Ok(Id128 { bytes }),
+        Err(_) if id.is_empty() => Ok(Id128::NULL),
+        Err(_) => Err(bus_log_parse_error(Errno::EINVAL)),
+    }
+}
+
+fn fchown_to_capsule(fd: BorrowedFd, capsule: &str) -> Result {
+    let flags = ChaseFlags::SAFE | ChaseFlags::PROHIBIT_SYMLINKS;
+    let st = chase_and_stat(&format!("/run/capsules/{capsule}"), None, flags)?;
+    fchmod_and_chown(fd, 0o600, st.st_uid, st.st_gid).map(drop)
+}
+
+fn print_unit_invocation(args: &Args, unit: &str, invocation_id: Id128) -> Result {
+    if args.json_format_flags.contains(FormatFlags::OFF) {
+        if invocation_id.is_null() {
+            log_info!("Running as unit: {unit}");
+        } else {
+            log_info!("Running as unit: {unit}; invocation ID: {invocation_id}");
+        }
+        return Ok(());
+    }
+    let mut o = json::Map::new();
+    o.insert("unit".into(), unit.into());
+    if !invocation_id.is_null() {
+        o.insert("invocation_id".into(), invocation_id.to_string().into());
+    }
+    json::dump_stdout(Some(&o.into()), args.json_format_flags)
+}
+
+/// The master and the path of the other side, on the system or in the container where the command runs.
+fn acquire_pty(args: &Args) -> Result<(OwnedFd, String, OwnedFd)> {
+    let mode = OFlag::O_RDWR | OFlag::O_NOCTTY | OFlag::O_CLOEXEC;
+    let machine = args.transport == BusTransport::Machine;
+    let host = args.host.as_deref().unwrap_or("");
+
+    let (master, path) = if machine {
+        let system_bus = Bus::open_system()
+            .map_err(|e| log_error_errno!(e, "Failed to connect to system bus"))?;
+        system_bus.set_allow_interactive_authorization(args.ask_password);
+        // There can be a user in front of the name.
+        let (_, h) = split_user_at_host(host)
+            .map_err(|e| log_error_errno!(e, "Failed to split host specification '{host}'"))?;
+        let reply = bus_call_method(
+            &system_bus,
+            &BUS_MACHINE_MGR,
+            "OpenMachinePTY",
+            &(h.unwrap_or(".host"),),
+        )
+        .map_err(|e| {
+            log_error_synthetic!(
+                e.errno(),
+                "Failed to get machine PTY: {}",
+                e.bus_error_message()
+            )
+        })?;
+        let (fd, path) = reply
+            .read_args::<(UnixFd, String)>()
+            .map_err(bus_log_parse_error)?;
+        let master =
+            fd.0.as_fd()
+                .try_clone_to_owned()
+                .map_err(|e| log_error_errno!(e, "Failed to duplicate master fd"))?;
+        (master, path)
+    } else {
+        openpt_allocate(mode | OFlag::O_NONBLOCK)
+            .map_err(|e| log_error_errno!(e, "Failed to acquire pseudo tty"))?
+    };
+    let peer = pty_open_peer(master.as_fd(), mode).map_err(|e| {
+        if machine {
+            log_error_errno!(e, "Failed to open PTY peer")
+        } else {
+            log_error_errno!(e, "Failed to open pty peer")
+        }
+    })?;
+    if args.transport == BusTransport::Capsule {
+        fchown_to_capsule(peer.as_fd(), host)
+            .map_err(|e| log_error_errno!(e, "Failed to chown tty to capsule UID/GID"))?;
+    }
+    Ok((master, path, peer))
+}
+
+fn open_agents(args: &Args) {
+    let _ = polkit_agent_open_if_enabled(args.is_local(), args.ask_password);
+    let _ = ask_password_agent_open_if_enabled(args.is_local(), args.ask_password);
+}
+
+/// How to wait for jobs, and what to add to the commands in hints.
+fn wait_flags(args: &Args) -> (WaitJobsFlags, &'static [&'static str]) {
+    let flags = if args.quiet {
+        WaitJobsFlags::empty()
+    } else {
+        WaitJobsFlags::LOG_ERROR
+    };
+    (
+        flags,
+        if args.runtime_scope == RuntimeScope::User {
+            &["--user"]
+        } else {
+            &[]
+        },
+    )
+}
+
+fn mangle_unit(args: &Args, unit: &str, operation: &str, suffix: &str) -> Result<String> {
+    unit_name_mangle_with_suffix(
+        unit,
+        Some(operation),
+        mangle_flags(args) | UnitNameMangle::STRICT,
+        suffix,
+    )
+}
+
+/// Closes the context of the terminal emulator at the end, whatever that is.
+struct OscContext(Id128);
+
+impl Drop for OscContext {
+    fn drop(&mut self) {
+        if let Some(seq) = osc_context_close(self.0) {
+            osc_context_print(&seq);
+        }
+    }
+}
+
+fn start_transient_service(args: Args, bus: Bus) -> Result<i32> {
+    open_agents(&args);
+
+    let pty = if args.stdio == Stdio::PTY {
+        Some(acquire_pty(&args)?)
+    } else {
+        None
+    };
+    let unit = match &args.unit {
+        Some(unit) => mangle_unit(&args, unit, "as unit", ".service")
+            .map_err(|e| log_error_errno!(e, "Failed to mangle unit name"))?,
+        None => make_unit_name(UnitType::Service)?,
+    };
+
+    // If we wait for the service to end, or read its output, the end of the job is not that interesting.
+    let watch = args.wait || !args.stdio.is_empty();
+    let mut w = if !args.no_block && !watch {
+        Some(bus_wait_for_jobs_new(&bus).map_err(|e| log_error_errno!(e, "Could not watch jobs"))?)
+    } else {
+        None
+    };
+
+    let m = make_transient_unit(
+        &args,
+        &bus,
+        &unit,
+        |m| {
+            transient_service_set_properties(
+                &args,
+                m,
+                pty.as_ref()
+                    .map(|(_, path, peer)| (path.as_str(), peer.as_fd())),
+            )
+        },
+        |_| Ok(()),
+    )?;
+    // If the service closes the other side, nobody else shall have it open.
+    let pty_fd = pty.map(|(master, _, _)| master);
+
+    let journal = if args.verbose {
+        let output = args.output.map(OutputMode::as_str);
+        journal_fork(args.runtime_scope, std::slice::from_ref(&unit), output)
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+
+    let object = bus_call_with_hint(&args, &bus, m, "service")?;
+    let mut start_job = None;
+    if let Some(w) = &mut w {
+        let (flags, extra_args) = wait_flags(&args);
+        bus_wait_for_jobs_one(w, &object, flags, extra_args)?;
+    } else if !args.no_block {
+        start_job = Some(object);
+    }
+
+    if !args.quiet {
+        let invocation_id = acquire_invocation_id(&bus, Some(&unit))?;
+        print_unit_invocation(&args, &unit, invocation_id)?;
+    }
+    if !watch {
+        bus.flush_close();
+        return Ok(0);
+    }
+
+    let mut c = RunContext {
+        event: EventLoop::new().map_err(|e| log_error_errno!(e, "Failed to get event loop"))?,
+        exit_code: None,
+        args,
+        forward: None,
+        pty_fd,
+        bus_path: unit_dbus_path_from_name(&unit),
+        unit,
+        start_job,
+        bus: None,
+        retry_timer: None,
+        properties: Properties {
+            active_state: None,
+            job: None,
+            inactive_exit_usec: USEC_INFINITY,
+            inactive_enter_usec: USEC_INFINITY,
+            result: None,
+            exit_code: 0,
+            exit_status: 0,
+            cpu_usage_nsec: u64::MAX,
+            memory_peak: u64::MAX,
+            memory_swap_peak: u64::MAX,
+            ip_ingress_bytes: u64::MAX,
+            ip_egress_bytes: u64::MAX,
+            io_read_bytes: u64::MAX,
+            io_write_bytes: u64::MAX,
+        },
+    };
+
+    let mut _osc_context = None;
+    if c.pty_fd.is_some() {
+        if let Some(user) = c.args.exec_user.as_deref().filter(|_| !terminal_is_dumb()) {
+            let (seq, id) = osc_context_open_chpriv(user);
+            osc_context_print(&seq);
+            _osc_context = Some(OscContext(id));
+        }
+        let _ = event_set_signal_exit(&mut c);
+        if c.args.pty_late == Some(false) {
+            c.setup_ptyfwd()?;
+        }
+    }
+
+    c.attach_bus(&bus)?;
+    drop(bus);
+    c.update()?;
+    event_loop(&mut c).map_err(|e| log_error_errno!(e, "Failed to run event loop"))?;
+
+    // The last messages come before the summary.
+    drop(journal);
+
+    if c.args.wait && !c.args.quiet {
+        let _ = c.show_result();
+    }
+
+    let bus = c.bus.as_ref().map(|b| b.bus().clone());
+    c.detach_bus();
+    pty_forward_free(&mut c);
+    if let Some(bus) = bus {
+        bus.flush_close();
+    }
+
+    // If the unit defines e.g. SuccessExitStatus=, then success is what it says it is.
+    Ok(match c.properties.result.as_deref() {
+        Some("success") => 0,
+        Some("exit-code") if c.properties.exit_status > 0 => c.properties.exit_status,
+        Some("signal") => EXIT_EXCEPTION,
+        _ => 1,
+    })
+}
+
+/// Without privileges it is fine to stay in our group.
+fn check_group_setup(r: Result, gid: libc::gid_t, message: &str) -> Result {
+    r.or_else(|e| {
+        if !errno_is_privilege(e) || gid != nix::unistd::getgid().as_raw() {
+            return Err(log_error_errno!(e, "{message}"));
+        }
+        log_debug_errno!(e, "{message}, ignoring");
+        Ok(())
+    })
+}
+
+/// Our environment, apart from what is no valid UTF-8 and nobody wants to change.
+fn environ() -> (Vec<String>, Vec<OsString>) {
+    let (mut valid, mut other) = (Vec::new(), Vec::new());
+    for (name, value) in std::env::vars_os() {
+        let mut e = name;
+        e.push("=");
+        e.push(value);
+        match e.into_string() {
+            Ok(e) => valid.push(e),
+            Err(e) => other.push(e),
+        }
+    }
+    (valid, other)
+}
+
+/// Only returns if it fails.
+fn start_transient_scope(mut args: Args, bus: &Bus) -> Result<i32> {
+    let mut w =
+        bus_wait_for_jobs_new(bus).map_err(|e| log_error_errno!(e, "Could not watch jobs"))?;
+    let scope = match &args.unit {
+        Some(unit) => mangle_unit(&args, unit, "as unit", ".scope")
+            .map_err(|e| log_error_errno!(e, "Failed to mangle scope name"))?,
+        None => make_unit_name(UnitType::Scope)?,
+    };
+
+    open_agents(&args);
+
+    let mut allow_pidfd = true;
+    let reply = loop {
+        let properties = |m: &mut Message| transient_scope_set_properties(&args, m, allow_pidfd);
+        let m = make_transient_unit(&args, bus, &scope, properties, |_| Ok(()))?;
+        match bus.call(m, 0) {
+            Ok(reply) => break reply,
+            Err(e)
+                if allow_pidfd
+                    && e.has_names(&[
+                        SD_BUS_ERROR_UNKNOWN_PROPERTY,
+                        SD_BUS_ERROR_PROPERTY_READ_ONLY,
+                    ]) =>
+            {
+                log_debug!("Retrying with classic PIDs.");
+                allow_pidfd = false;
+            }
+            Err(e) => {
+                return Err(log_error_synthetic!(
+                    e.errno(),
+                    "Failed to start transient scope unit: {}",
+                    e.bus_error_message()
+                ));
+            }
+        }
+    };
+    let object: String = reply
+        .read::<ObjectPath>()
+        .map(Into::into)
+        .map_err(bus_log_parse_error)?;
+    let (flags, extra_args) = wait_flags(&args);
+    bus_wait_for_jobs_one(&mut w, &object, flags, extra_args)?;
+
+    let mut user_env = Vec::new();
+    let invocation_id = acquire_invocation_id(bus, None)?;
+    if invocation_id.is_null() {
+        log_debug!("No invocation ID set.");
+    } else {
+        user_env.push(format!("INVOCATION_ID={invocation_id}"));
+    }
+
+    // They use the terminal, and once we have dropped privileges we could not stop them any more.
+    polkit_agent_close();
+    ask_password_agent_close();
+
+    if let Some(nice) = args.nice {
+        // SAFETY: a plain system call.
+        Errno::result(unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, nice) })
+            .map_err(|e| log_error_errno!(e, "Failed to set nice level"))?;
+    }
+
+    let mut gid = None;
+    if let Some(group) = &args.exec_group {
+        let creds = get_group_creds(group, UserCredsFlags::empty()).map_err(|e| {
+            log_error_synthetic!(
+                e,
+                "Failed to resolve group '{group}': {}",
+                strerror_group(e)
+            )
+        })?;
+        gid = Some(creds.1);
+    }
+
+    let mut uid = None;
+    if let Some(name) = &args.exec_user {
+        let flags = UserCredsFlags::CLEAN
+            | UserCredsFlags::SUPPRESS_PLACEHOLDER
+            | UserCredsFlags::PREFER_NSS;
+        let creds = get_user_creds(name, flags).map_err(|e| {
+            log_error_synthetic!(e, "Failed to resolve user '{name}': {}", strerror_user(e))
+        })?;
+        let user = creds.username.unwrap_or_else(|| name.clone());
+        user_env.extend(creds.home.map(|h| format!("HOME={h}")));
+        user_env.extend(creds.shell.map(|s| format!("SHELL={s}")));
+        user_env.push(format!("USER={user}"));
+        user_env.push(format!("LOGNAME={user}"));
+
+        let gid = *gid.get_or_insert(creds.gid);
+        let what = format!("Failed to initialize supplementary groups for user '{user}'");
+        check_group_setup(initgroups_wrapper(&user, gid), gid, &what)?;
+        uid = Some(creds.uid);
+    } else if let Some(gid) = gid {
+        check_group_setup(
+            maybe_setgroups(&[]),
+            gid,
+            "Failed to drop supplementary groups",
+        )?;
+    }
+
+    if let Some(gid) = gid {
+        // SAFETY: the call takes numbers only.
+        Errno::result(unsafe { libc::setresgid(gid, gid, gid) })
+            .map_err(|e| log_error_errno!(e, "Failed to change GID to {gid}"))?;
+    }
+    if let Some(uid) = uid {
+        // SAFETY: as above.
+        Errno::result(unsafe { libc::setresuid(uid, uid, uid) })
+            .map_err(|e| log_error_errno!(e, "Failed to change UID to {uid}"))?;
+    }
+    if let Some(d) = &args.working_directory {
+        nix::unistd::chdir(d.as_str())
+            .map_err(|e| log_error_errno!(e, "Failed to change directory to '{d}'"))?;
+    }
+
+    let (own_env, other_env) = environ();
+    let env = strv_env_merge(&[&own_env, &user_env, &args.environment]);
+
+    if !args.quiet {
+        print_unit_invocation(&args, &scope, invocation_id)?;
+    }
+
+    if args.expand_environment {
+        let expanded = replace_env_argv(&args.cmdline, &env)
+            .map_err(|e| log_error_errno!(e, "Failed to expand environment variables"))?;
+        args.cmdline = expanded.value;
+        if !expanded.unset.is_empty() {
+            log_warning!(
+                "Referenced but unset environment variable evaluates to an empty string: {}",
+                expanded.unset.join(", ")
+            );
+        }
+        if !expanded.bad.is_empty() {
+            log_warning!(
+                "Invalid environment variable name evaluates to an empty string: {}",
+                expanded.bad.join(", ")
+            );
+        }
+    }
+
+    let _ = std::io::stdout().flush();
+    let cstring = |s: Vec<u8>| CString::new(s).map_err(|_e| Errno::EINVAL);
+    let argv = args
+        .cmdline
+        .iter()
+        .map(|a| cstring(a.as_bytes().to_vec()))
+        .collect::<Result<Vec<_>>>()?;
+    let env = env
+        .into_iter()
+        .map(OsString::from)
+        .chain(other_env)
+        .map(|e| cstring(e.into_vec()));
+    let env = env.collect::<Result<Vec<_>>>()?;
+    let empty = CString::default();
+    let e = nix::unistd::execvpe(argv.first().unwrap_or(&empty), &argv, &env).unwrap_err();
+    Err(log_error_errno!(e, "Failed to execute"))
+}
+
+fn start_transient_trigger(args: &Args, bus: &Bus, suffix: &str) -> Result<i32> {
+    let mut w = if args.no_block {
+        None
+    } else {
+        Some(bus_wait_for_jobs_new(bus).map_err(|e| log_error_errno!(e, "Could not watch jobs"))?)
+    };
+
+    let change_suffix = |name: &str, suffix: &str| {
+        unit_name_change_suffix(name, suffix)
+            .map_err(|e| log_error_errno!(e, "Failed to change unit suffix"))
+    };
+    let mangle = |unit: &str, operation: &str, suffix: &str| {
+        mangle_unit(args, unit, operation, suffix)
+            .map_err(|e| log_error_errno!(e, "Failed to mangle unit name"))
+    };
+    let (trigger, service) = match args.unit.as_deref().map(|u| (u, unit_name_to_type(u))) {
+        Some((unit, Some(UnitType::Service))) => (change_suffix(unit, suffix)?, unit.to_string()),
+        Some((unit, Some(t @ (UnitType::Path | UnitType::Socket | UnitType::Timer)))) => {
+            if &suffix[1..] != t.as_str() {
+                invalid!(
+                    "Specified unit '{unit}' does not match requested {} trigger.",
+                    &suffix[1..]
+                );
+            }
+            (unit.to_string(), change_suffix(unit, ".service")?)
+        }
+        Some((unit, _)) => {
+            let service = mangle(unit, "as unit", ".service")?;
+            (mangle(unit, "as trigger", suffix)?, service)
+        }
+        None => {
+            let service = make_unit_name(UnitType::Service)?;
+            (change_suffix(&service, suffix)?, service)
+        }
+    };
+
+    let m = make_transient_unit(
+        args,
+        bus,
+        &trigger,
+        |m| match suffix {
+            ".path" => transient_unit_set_properties(args, m, UnitType::Path, &args.path_property),
+            ".socket" => {
+                transient_unit_set_properties(args, m, UnitType::Socket, &args.socket_property)
+            }
+            _ => {
+                transient_unit_set_properties(args, m, UnitType::Timer, &args.timer_property)?;
+                // Our timers go away once they have elapsed.
+                append(m, "RemainAfterElapse", false)
+            }
+        },
+        |m| {
+            if args.cmdline.is_empty() {
+                return Ok(());
+            }
+            m.open_container(b'r', "sa(sv)")
+                .map_err(bus_log_create_error)?;
+            m.append(service.as_str()).map_err(bus_log_create_error)?;
+            m.open_container(b'a', "(sv)")
+                .map_err(bus_log_create_error)?;
+            transient_service_set_properties(args, m, None)?;
+            m.close_container().map_err(bus_log_create_error)?;
+            m.close_container().map_err(bus_log_create_error)
+        },
+    )?;
+
+    open_agents(args);
+
+    let object = bus_call_with_hint(args, bus, m, &suffix[1..])?;
+    if let Some(w) = &mut w {
+        let (flags, extra_args) = wait_flags(args);
+        bus_wait_for_jobs_one(w, &object, flags, extra_args)?;
+    }
+
+    if !args.quiet {
+        log_info!("Running {} as unit: {trigger}", &suffix[1..]);
+        if !args.cmdline.is_empty() {
+            log_info!("Will run service as unit: {service}");
+        }
+    }
+    Ok(0)
+}
+
+fn shall_make_executable_absolute(args: &Args) -> bool {
+    const OTHER_ROOTS: [&str; 6] = [
+        "RootDirectory=",
+        "RootImage=",
+        "RootMStack=",
+        "ExecSearchPath=",
+        "MountImages=",
+        "ExtensionImages=",
+    ];
+
+    args.exec_path.is_none()
+        && !args.cmdline.is_empty()
+        && args.is_local()
+        && empty_or_root(args.root_directory.as_deref())
+        // The service manager may see other files than we do.
+        && !(args.root_directory.is_none() && running_in_chroot() == Ok(true))
+        && !args.property.iter().any(|p| OTHER_ROOTS.iter().any(|r| p.starts_with(r)))
+}
+
+fn polkit_validate(args: &Args, bus: &Bus) -> Result<i32> {
+    let mut flags = run_polkit::ALWAYS_QUERY;
+    if args.ask_password {
+        flags |= run_polkit::ALLOW_INTERACTIVE;
+    }
+    let _ = polkit_agent_open_if_enabled(args.is_local(), args.ask_password);
+    polkit_check_authorization(bus, flags).map(|(authorized, _)| !authorized as i32)
+}
+
+/// What the unit is described as if the user did not say it.
+fn default_description(args: &Args) -> String {
+    let quote = |l: &[String]| quote_command_line(l, ShellEscapeFlags::EMPTY);
+    let t = match args.cmdline.as_slice() {
+        [] => args.unit.clone().unwrap_or_default(),
+        [_] if args.via_shell => match &args.exec_user {
+            Some(user) => format!("LOGIN: {user}"),
+            None => "LOGIN".into(),
+        },
+        [_, rest @ ..] if args.via_shell => quote(rest),
+        [argv0, rest @ ..] => {
+            // The dash of a login shell would only confuse.
+            let argv0 = argv0.strip_prefix('-').unwrap_or(argv0).to_string();
+            quote(&[&[argv0], rest].concat())
+        }
+    };
+    format!("[{}] {t}", program_name())
+}
+
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+
+    let name = secure_getenv("SYSTEMD_INVOKED_AS").filter(|e| !e.is_empty());
+    let name = name
+        .or_else(|| argv.first().map(|a| a.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    let args = if invoked_as(&name, "run0") {
+        parse_argv_sudo_mode(argv)?
+    } else {
+        parse_argv(argv)?
+    };
+    let Some(mut args) = args else { return Ok(0) };
+
+    if shall_make_executable_absolute(&args) {
+        // Fails early, and searches in the $PATH of the user, while the service manager has a fixed one.
+        match find_executable(&args.cmdline[0]) {
+            Ok(command) => args.cmdline[0] = command,
+            Err(e) if errno_is_privilege(e) => {
+                log_debug_errno!(
+                    e,
+                    "Failed to find executable '{}' due to permission problems, leaving path as is",
+                    args.cmdline[0]
+                );
+            }
+            Err(e) => {
+                return Err(log_error_errno!(
+                    e,
+                    "Failed to find executable {}",
+                    args.cmdline[0]
+                ));
+            }
+        }
+    }
+    if args.description.is_none() {
+        args.description = Some(default_description(&args));
+    }
+
+    let bus = connect_bus(&args)?;
+
+    if args.remove_timestamp || args.reset_timestamp {
+        if args.remove_timestamp {
+            polkit_revoke_temporary_authorizations(&bus)?;
+        } else if let (true, Some(id)) = polkit_check_authorization(&bus, run_polkit::ALWAYS_QUERY)?
+        {
+            polkit_revoke_temporary_authorization_by_id(&bus, &id)?;
+        }
+        if !args.validate && args.default_command {
+            return Ok(0);
+        }
+    }
+    if args.validate {
+        return polkit_validate(&args, &bus);
+    }
+
+    let r = if args.scope {
+        start_transient_scope(args, &bus)
+    } else if !args.path_property.is_empty() {
+        start_transient_trigger(&args, &bus, ".path")
+    } else if !args.socket_property.is_empty() {
+        start_transient_trigger(&args, &bus, ".socket")
+    } else if !args.timer_property.is_empty() {
+        start_transient_trigger(&args, &bus, ".timer")
+    } else {
+        return start_transient_service(args, bus);
+    };
+    bus.flush_close();
+    r
+}
+
+fn main() -> ExitCode {
+    main_function_with_positive_failure(run)
 }
 
 #[cfg(test)]
@@ -1221,100 +2440,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_generate_unit_name_service() {
-        let cmd = vec!["echo".to_string(), "hello".to_string()];
-        let name = generate_unit_name(&cmd, false);
-        assert!(name.starts_with("run-u"));
-        assert!(name.contains("-echo"));
-        assert!(name.ends_with(".service"));
+    fn descriptions() {
+        let args = |cmdline: &[&str], via_shell| Args {
+            cmdline: cmdline.iter().map(ToString::to_string).collect(),
+            via_shell,
+            exec_user: Some("me".into()),
+            unit: Some("a.service".into()),
+            ..Default::default()
+        };
+        for (cmdline, via_shell, expected) in [
+            (
+                &["/bin/echo", "a b", "c"][..],
+                false,
+                r#"/bin/echo "a b" c"#,
+            ),
+            (&["-bash"], false, "bash"),
+            (&["bash"], true, "LOGIN: me"),
+            (&["bash", "-c", "true"], true, "-c true"),
+            (&[], false, "a.service"),
+        ] {
+            let s = default_description(&args(cmdline, via_shell));
+            assert_eq!(s.split_once("] ").unwrap().1, expected);
+        }
     }
 
     #[test]
-    fn test_generate_unit_name_scope() {
-        let cmd = vec!["/usr/bin/sleep".to_string(), "10".to_string()];
-        let name = generate_unit_name(&cmd, true);
-        assert!(name.starts_with("run-u"));
-        assert!(name.contains("-sleep"));
-        assert!(name.ends_with(".scope"));
-    }
-
-    #[test]
-    fn test_generate_unit_name_empty_command() {
-        let cmd: Vec<String> = vec![];
-        let name = generate_unit_name(&cmd, false);
-        assert!(name.starts_with("run-"));
-        assert!(name.ends_with(".service"));
-    }
-
-    #[test]
-    fn test_generate_unit_name_sanitizes() {
-        let cmd = vec!["my program!.sh".to_string()];
-        let name = generate_unit_name(&cmd, false);
-        // Spaces and exclamation marks should be replaced with underscores
-        assert!(name.starts_with("run-u"));
-        assert!(name.contains("-my_program__sh"));
-        assert!(!name.contains(' '));
-        assert!(!name.contains('!'));
-    }
-
-    #[test]
-    fn test_generate_unit_name_path_command() {
-        let cmd = vec!["/usr/local/bin/my-daemon".to_string()];
-        let name = generate_unit_name(&cmd, false);
-        // Should use only the basename
-        assert!(name.starts_with("run-u"));
-        assert!(name.contains("-my-daemon"));
-        assert!(!name.contains("usr"));
-    }
-
-    #[test]
-    fn test_default_shell() {
-        let shell = default_shell();
-        assert!(!shell.is_empty());
-        // Should be a path
-        assert!(shell.starts_with('/') || shell.contains("sh"));
-    }
-
-    #[test]
-    fn test_lookup_user_numeric() {
-        let result = lookup_user("0");
-        assert!(result.is_ok());
-        let (uid, _, _, _) = result.unwrap();
-        assert_eq!(uid, 0);
-    }
-
-    #[test]
-    fn test_lookup_user_root() {
-        let result = lookup_user("root");
-        // root should exist on any Linux system
-        assert!(result.is_ok());
-        let (uid, _, _, _) = result.unwrap();
-        assert_eq!(uid, 0);
-    }
-
-    #[test]
-    fn test_lookup_user_nonexistent() {
-        let result = lookup_user("nonexistent_user_zzz_xyz_12345");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_lookup_group_numeric() {
-        let result = lookup_group("0");
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), 0);
-    }
-
-    #[test]
-    fn test_lookup_group_root() {
-        let result = lookup_group("root");
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), 0);
-    }
-
-    #[test]
-    fn test_lookup_group_nonexistent() {
-        let result = lookup_group("nonexistent_group_zzz_xyz_12345");
-        assert!(result.is_err());
+    fn names_of_units_are_valid() {
+        for t in [UnitType::Service, UnitType::Scope] {
+            let name = make_unit_name(t).unwrap();
+            let flags = sd_basic::unit_name::UnitNameFlags::PLAIN;
+            assert!(
+                sd_basic::unit_name::unit_name_is_valid(&name, flags),
+                "{name}"
+            );
+            assert!(name.ends_with(&format!(".{}", t.as_str())), "{name}");
+        }
     }
 }

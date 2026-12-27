@@ -1,1594 +1,770 @@
-//! systemd-sysusers — Create system users and groups from static configuration
-//!
-//! Reads configuration from sysusers.d/*.conf files and creates system users
-//! and groups. This is a drop-in replacement for systemd-sysusers.
-//!
-//! Configuration is read from (in order of priority):
-//!   /etc/sysusers.d/*.conf
-//!   /run/sysusers.d/*.conf
-//!   /usr/lib/sysusers.d/*.conf
-//!   /lib/sysusers.d/*.conf
-//!
-//! Each .conf file contains lines of the form:
-//!   Type Name ID GECOS Home Shell
-//!
-//! Supported types:
-//!   u  — Create a system user and group (with the same name)
-//!   u+ — Create a system user and group, only if not already existing
-//!   g  — Create a system group
-//!   g+ — Create a system group, only if not already existing
-//!   m  — Add a user to a group (user:group)
-//!   r  — Reserve a numeric UID/GID range
-//!
-//! ID can be:
-//!   -        — Automatic UID/GID allocation
-//!   <number> — Specific UID/GID
-//!   <uid>:<gid> — Specific UID with a different GID
-//!   -:<group> — Automatic UID, specific group name/GID
-//!   <path>   — UID from the owner of a file (for 'u' type)
+//! systemd-sysusers: `src/sysusers/sysusers.c`
 
-use std::collections::BTreeSet;
-use std::ffi::CString;
-use std::fs;
-use std::io::{self, BufRead};
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+mod files;
+mod parse_line;
 
-use clap::Parser;
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::BufReader;
+use std::os::fd::OwnedFd;
+use std::process::ExitCode;
 
-const EXIT_SUCCESS: u8 = 0;
-const EXIT_FAILURE: u8 = 1;
+use indexmap::IndexMap;
+use nix::fcntl::OFlag;
+use nix::sys::stat::{Mode, umask};
+use nix::unistd::{Gid, Group, Uid, User};
+use sd_basic::chase::{ChaseFlags, chase_and_open, chase_and_stat};
+use sd_basic::conf_files::{conf_file_read, conf_files_list_with_replacement};
+use sd_basic::constants::conf_paths;
+use sd_basic::creds_util::get_credentials_dir;
+use sd_basic::glyph_util::{Glyph, glyph};
+use sd_basic::image_policy::{ImagePolicy, parse_image_policy_argument};
+use sd_basic::label_util::mac_init;
+use sd_basic::libaudit_util::open_audit_fd_or_warn;
+use sd_basic::path_util::{path_equal, path_is_absolute, path_join};
+use sd_basic::uid_classification::read_login_defs;
+use sd_basic::uid_range::{
+    UidRange, uid_range_add, uid_range_contains, uid_range_is_empty, uid_range_next_lower,
+};
+use sd_basic::user_util::{fgetgrent_sane, fgetpwent_sane, take_etc_passwd_lock};
+use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_info, log_warning_errno};
+use sd_dissect::dissect_image::{DissectImageFlags, mount_image_privately_interactively};
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{
+    CAT_CONFIG, HELP, INTROSPECT_CLI, NO_PAGER, Opt, TLDR, VERSION, option, option_group,
+    option_long,
+};
+use sd_shared::pager::{PagerFlags, pager_open};
+use sd_shared::parse_argument::parse_path_argument;
+use sd_shared::pretty_print::{CatFlags, cat_files};
+use sd_shared::verbs::{Cli, CommandDescription, Item as CliItem, command, should_bypass};
+use sd_varlink::json::FormatFlags;
 
-/// Directory holding the shadow tools (useradd/groupadd/chage), baked in from
-/// the Nix build (`SHADOW_BIN`). Unlike C systemd-sysusers, which writes
-/// /etc/passwd and friends directly, this port shells out to those tools, so it
-/// needs them resolvable from a minimal boot service `$PATH`. Falling back to
-/// None resolves the bare name via `$PATH` for non-Nix builds. Mirrors the
-/// `ACL_SETFACL` handling in systemd-tmpfiles.
-const SHADOW_BIN: Option<&str> = option_env!("SHADOW_BIN");
+use parse_line::parse_line;
 
-/// Resolve a shadow tool (`useradd`, `groupadd`, `chage`) to an absolute path
-/// when `SHADOW_BIN` was baked in, else return the bare name for `$PATH` lookup.
-fn shadow_tool(name: &str) -> String {
-    match SHADOW_BIN {
-        Some(dir) => format!("{dir}/{name}"),
-        None => name.to_string(),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemType {
+    AddUser,
+    AddGroup,
+}
+
+impl ItemType {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::AddUser => "user",
+            Self::AddGroup => "group",
+        }
     }
 }
 
-/// Directories to search for sysusers.d configuration, in priority order.
-/// Earlier directories take precedence when the same filename exists in multiple.
-const CONFIG_DIRS: &[&str] = &[
-    "/etc/sysusers.d",
-    "/run/sysusers.d",
-    "/usr/lib/sysusers.d",
-    "/lib/sysusers.d",
+/// An account to create.
+#[derive(Clone, Debug)]
+struct Item {
+    type_: ItemType,
+    name: String,
+    group_name: Option<String>,
+    /// Files whose owner shall be used.
+    uid_path: Option<String>,
+    gid_path: Option<String>,
+    description: Option<String>,
+    home: Option<String>,
+    shell: Option<String>,
+
+    gid: Option<libc::gid_t>,
+    uid: Option<libc::uid_t>,
+    /// The group with the GID must exist, and it does not matter whether the UID clashes with a GID.
+    id_set_strict: bool,
+
+    /// Unless it is implied by another line.
+    location: Option<(String, u32)>,
+    locked: bool,
+    todo_user: bool,
+    todo_group: bool,
+}
+
+impl Item {
+    fn new(type_: ItemType, name: &str) -> Self {
+        Self {
+            type_,
+            name: name.into(),
+            group_name: None,
+            uid_path: None,
+            gid_path: None,
+            description: None,
+            home: None,
+            shell: None,
+            gid: None,
+            uid: None,
+            id_set_strict: false,
+            location: None,
+            locked: false,
+            todo_user: false,
+            todo_group: false,
+        }
+    }
+}
+
+struct Args {
+    root: Option<String>,
+    image: Option<String>,
+    cat_flags: CatFlags,
+    replace: Option<String>,
+    dry_run: bool,
+    inline: bool,
+    pager_flags: PagerFlags,
+    image_policy: Option<ImagePolicy>,
+    /// Configuration files, or lines with --inline.
+    config: Vec<String>,
+}
+
+impl Default for Args {
+    fn default() -> Self {
+        Self {
+            root: None,
+            image: None,
+            cat_flags: CatFlags::CONFIG_OFF,
+            replace: None,
+            dry_run: false,
+            inline: false,
+            pager_flags: PagerFlags::empty(),
+            image_policy: None,
+            config: Vec::new(),
+        }
+    }
+}
+
+/// /etc/passwd or /etc/group. If something is listed twice the first entry counts.
+#[derive(Default)]
+struct Database {
+    by_name: HashMap<String, u32>,
+    by_id: HashMap<u32, String>,
+}
+
+struct Context {
+    args: Args,
+    audit_fd: Option<OwnedFd>,
+
+    items: Vec<Item>,
+    // The values are indices into `items`.
+    users: IndexMap<String, usize>,
+    groups: IndexMap<String, usize>,
+    todo_uids: IndexMap<libc::uid_t, usize>,
+    todo_gids: IndexMap<libc::gid_t, usize>,
+    /// By group.
+    members: IndexMap<String, Vec<String>>,
+
+    passwd: Database,
+    group: Database,
+
+    /// Where the search for a free ID has got to.
+    search_uid: libc::uid_t,
+    uid_range: Option<UidRange>,
+}
+
+impl Context {
+    fn new(args: Args) -> Self {
+        Self {
+            args,
+            audit_fd: None,
+            items: Vec::new(),
+            users: IndexMap::new(),
+            groups: IndexMap::new(),
+            todo_uids: IndexMap::new(),
+            todo_gids: IndexMap::new(),
+            members: IndexMap::new(),
+            passwd: Database::default(),
+            group: Database::default(),
+            search_uid: libc::uid_t::MAX,
+            uid_range: None,
+        }
+    }
+
+    fn root(&self) -> Option<&str> {
+        self.args.root.as_deref()
+    }
+}
+
+const ITEMS: &[CliItem<()>] = &[command(CommandDescription {
+    names: &["systemd-sysusers"],
+    abstract_: "Create system user and group accounts.",
+    argspec: &["[CONFIGURATION FILE…]"],
+    man_pages: &["systemd-sysusers.service(8)"],
+    ..CommandDescription::EMPTY
+})];
+
+const OPTIONS: &[Opt] = &[
+    option_group("Commands"),
+    CAT_CONFIG,
+    TLDR,
+    HELP,
+    VERSION,
+    option_group("Options"),
+    option_long("root", "PATH", "Operate on an alternate filesystem root"),
+    option_long("image", "PATH", "Operate on disk image as filesystem root"),
+    option_long(
+        "image-policy",
+        "POLICY",
+        "Specify disk image dissection policy",
+    ),
+    option_long("replace", "PATH", "Treat arguments as replacement for PATH"),
+    option("n", "dry-run", "", "Just print what would be done"),
+    option_long("inline", "", "Treat arguments as configuration lines"),
+    NO_PAGER,
+    INTROSPECT_CLI,
 ];
 
-/// System UID/GID range boundaries (matching systemd defaults).
-const SYSTEM_UID_MIN: u32 = 100;
-const SYSTEM_UID_MAX: u32 = 999;
+static CLI: Cli<()> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
 
-/// systemd-sysusers — Create system users and groups from static configuration
-#[derive(Parser, Debug)]
-#[command(name = "systemd-sysusers", version, about)]
-struct Cli {
-    /// Root directory to operate on (for chroot-style operation)
-    #[arg(long, default_value = "/")]
-    root: PathBuf,
-
-    /// Only process entries that would create new users/groups (dry run)
-    #[arg(long)]
-    dry_run: bool,
-
-    /// Inline configuration string (instead of reading files)
-    #[arg(long = "inline")]
-    inline_config: Vec<String>,
-
-    /// Specific sysusers.d config files to read (instead of scanning directories)
-    files: Vec<PathBuf>,
-}
-
-/// Represents the action type from a sysusers.d line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EntryType {
-    /// u — Create a system user (and its primary group)
-    CreateUser,
-    /// g — Create a system group
-    CreateGroup,
-    /// m — Add a user to a group
-    AddToGroup,
-    /// r — Reserve a UID/GID range
-    ReserveRange,
-}
-
-/// Parsed UID/GID specification.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum IdSpec {
-    /// Automatic allocation (ID field was "-")
-    Automatic,
-    /// A specific numeric UID
-    Uid(u32),
-    /// A specific UID:GID pair
-    UidGid(u32, u32),
-    /// Automatic UID with a named/numbered group
-    AutoUidWithGroup(String),
-    /// A UID:group-name pair
-    UidWithGroupName(u32, String),
-    /// A range like "100-999" (for 'r' type)
-    Range(u32, u32),
-    /// A file path (UID from file owner)
-    FilePath(PathBuf),
-}
-
-impl IdSpec {
-    fn parse(id_str: &str, entry_type: EntryType) -> Option<Self> {
-        let s = id_str.trim();
-
-        if s == "-" || s.is_empty() {
-            return Some(IdSpec::Automatic);
-        }
-
-        // For 'r' type, parse as a range
-        if entry_type == EntryType::ReserveRange {
-            if let Some((start, end)) = s.split_once('-') {
-                let start: u32 = start.trim().parse().ok()?;
-                let end: u32 = end.trim().parse().ok()?;
-                return Some(IdSpec::Range(start, end));
+/// None if there is nothing left to do.
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let mut args = Args::default();
+    let mut opts = CLI.option_parser(argv);
+    while let Some(c) = opts.option_parse()? {
+        match c {
+            "cat-config" => args.cat_flags = CatFlags::CONFIG_ON,
+            "tldr" => args.cat_flags = CatFlags::TLDR,
+            "help" => return CLI.command_print_help(Some(args.pager_flags)).map(|_| None),
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
             }
-            // Single number is also valid for 'r'
-            if let Ok(n) = s.parse::<u32>() {
-                return Some(IdSpec::Range(n, n));
-            }
-            return None;
-        }
-
-        // Check for UID:GID or UID:groupname format
-        if let Some((left, right)) = s.split_once(':') {
-            let left = left.trim();
-            let right = right.trim();
-
-            if left == "-" {
-                // -:group — automatic UID, named group
-                return Some(IdSpec::AutoUidWithGroup(right.to_string()));
-            }
-
-            if let Ok(uid) = left.parse::<u32>() {
-                if let Ok(gid) = right.parse::<u32>() {
-                    return Some(IdSpec::UidGid(uid, gid));
-                } else {
-                    return Some(IdSpec::UidWithGroupName(uid, right.to_string()));
+            "root" => args.root = parse_path_argument(opts.arg(), false)?,
+            "image" => args.image = parse_path_argument(opts.arg(), false)?,
+            "image-policy" => args.image_policy = Some(parse_image_policy_argument(opts.arg())?),
+            "replace" => {
+                if !path_is_absolute(opts.arg()) {
+                    return Err(log_error_synthetic!(
+                        Errno::EINVAL,
+                        "The argument to --replace= must be an absolute path."
+                    ));
                 }
-            }
-
-            return None;
-        }
-
-        // Check for a plain number
-        if let Ok(id) = s.parse::<u32>() {
-            return Some(IdSpec::Uid(id));
-        }
-
-        // Check for a file path (starts with /)
-        if s.starts_with('/') {
-            return Some(IdSpec::FilePath(PathBuf::from(s)));
-        }
-
-        None
-    }
-}
-
-/// A parsed sysusers.d configuration entry.
-#[derive(Debug, Clone)]
-struct SysusersEntry {
-    /// The action type.
-    entry_type: EntryType,
-    /// Whether the '+' modifier was present (only create if not existing).
-    plus: bool,
-    /// Whether the '!' modifier was present (create the user with a locked
-    /// account, i.e. shadow expiration set so `userdbctl` reports locked=true).
-    locked: bool,
-    /// The user or group name.
-    name: String,
-    /// The ID specification.
-    id: IdSpec,
-    /// GECOS field (real name / description).
-    gecos: Option<String>,
-    /// Home directory path.
-    home: Option<String>,
-    /// Login shell.
-    shell: Option<String>,
-    /// Source file for diagnostics.
-    source: PathBuf,
-    /// Line number in source file.
-    line_number: usize,
-}
-
-/// Split a sysusers.d line into fields, respecting quoting.
-fn split_fields(line: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut current = String::new();
-    let mut chars = line.chars().peekable();
-    let mut in_quote: Option<char> = None;
-
-    while let Some(&ch) = chars.peek() {
-        match in_quote {
-            Some(q) => {
-                chars.next();
-                if ch == q {
-                    in_quote = None;
-                } else if ch == '\\' {
-                    if let Some(&next) = chars.peek() {
-                        chars.next();
-                        current.push(next);
-                    } else {
-                        current.push(ch);
-                    }
-                } else {
-                    current.push(ch);
+                if !opts.arg().ends_with(".conf") {
+                    return Err(log_error_synthetic!(
+                        Errno::EINVAL,
+                        "The argument to --replace= must have the extension '.conf'."
+                    ));
                 }
+                args.replace = Some(opts.arg().into());
             }
-            None => {
-                if ch == '"' || ch == '\'' {
-                    chars.next();
-                    in_quote = Some(ch);
-                } else if ch.is_whitespace() {
-                    chars.next();
-                    if !current.is_empty() {
-                        fields.push(std::mem::take(&mut current));
-                    }
-                } else {
-                    chars.next();
-                    current.push(ch);
-                }
-            }
+            "dry-run" => args.dry_run = true,
+            "inline" => args.inline = true,
+            "no-pager" => args.pager_flags |= PagerFlags::DISABLE,
+            "introspect-cli" => return CLI.introspect_cli(FormatFlags::OFF).map(|_| None),
+            #[expect(
+                clippy::unreachable,
+                reason = "the parser returns only options of the table"
+            )]
+            _ => unreachable!(),
         }
     }
+    args.config = opts.args();
 
-    if !current.is_empty() {
-        fields.push(current);
-    }
-
-    fields
+    let cat = args.cat_flags != CatFlags::CONFIG_OFF;
+    let message = if args.replace.is_some() && cat {
+        "Option --replace= is not supported with --cat-config/--tldr."
+    } else if args.inline && cat {
+        "Option --inline is not supported with --cat-config/--tldr."
+    } else if args.replace.is_some() && args.config.is_empty() {
+        "When --replace= is given, some configuration items must be specified."
+    } else if args.image.is_some() && args.root.is_some() {
+        "Use either --root= or --image=, the combination of both is not supported."
+    } else {
+        return Ok(Some(args));
+    };
+    Err(log_error_synthetic!(Errno::EINVAL, "{message}"))
 }
 
-/// Parse a single sysusers.d line.
-/// Test-only 3-argument shim so the unit tests below don't each have to thread
-/// a `&mut bool` invalid-config flag through every call.
-#[cfg(test)]
-fn parse_line(line: &str, source: &Path, line_number: usize) -> Option<SysusersEntry> {
-    parse_line_inner(line, source, line_number, &mut false)
+fn cat_config(args: &Args) -> Result {
+    let dirs = conf_paths("sysusers.d");
+    let (files, _) =
+        conf_files_list_with_replacement(args.root.as_deref(), &dirs, args.replace.as_deref())?;
+    pager_open(args.pager_flags);
+    cat_files(None, &files, args.cat_flags)
 }
 
-/// Parse a single sysusers.d line.
-///
-/// On a config syntax error (too few fields, unknown type, invalid ID) this
-/// sets `*invalid` so the caller can abort before writing anything and exit
-/// non-zero, matching C `systemd-sysusers`, which propagates the parse error out
-/// of `read_config_file`/`parse_arguments` (`if (r < 0) return r;`) before any
-/// account is created. Empty lines and comments are skipped without setting it.
-fn parse_line_inner(
-    line: &str,
-    source: &Path,
-    line_number: usize,
-    invalid: &mut bool,
-) -> Option<SysusersEntry> {
-    let trimmed = line.trim();
+/// Reads the next entry: its name and ID.
+type NextEntry = fn(&mut BufReader<File>) -> Result<Option<(String, u32)>>;
 
-    // Skip empty lines and comments
-    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-        return None;
+impl Database {
+    fn load(root: Option<&str>, path: &str, next: NextEntry) -> Result<Self> {
+        let mut db = Self::default();
+        let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC;
+        let fd = match chase_and_open(path, root, ChaseFlags::PREFIX_ROOT, flags) {
+            Ok(fd) => fd,
+            Err(Errno::ENOENT) => return Ok(db),
+            Err(e) => return Err(e),
+        };
+        let mut f = BufReader::new(File::from(fd));
+        while let Some((name, id)) = next(&mut f)? {
+            if db.by_name.contains_key(&name) {
+                log_debug!("{path}: '{name}' is listed twice, ignoring duplicate ID.");
+            }
+            if db.by_id.contains_key(&id) {
+                log_debug!("{path}: ID {id} is listed twice, ignoring duplicate name.");
+            }
+            db.by_name.entry(name.clone()).or_insert(id);
+            db.by_id.entry(id).or_insert(name);
+        }
+        Ok(db)
     }
+}
 
-    let fields = split_fields(trimmed);
-    if fields.len() < 2 {
-        eprintln!(
-            "systemd-sysusers: {}:{}: too few fields, ignoring.",
-            source.display(),
-            line_number,
+/// The result of an NSS lookup. An unexpected error is as good as that there is no such entry.
+fn nss<T>(r: nix::Result<Option<T>>, what: std::fmt::Arguments) -> Option<T> {
+    r.unwrap_or_else(|e| {
+        log_warning_errno!(
+            e,
+            "Unexpected failure while looking up {what} via NSS, assuming it doesn't exist"
         );
-        *invalid = true;
-        return None;
-    }
-
-    // Parse type field
-    let type_str = &fields[0];
-    // `u`: create system user, `u+`: ensure system user (don't error if it
-    // already exists with different fields), `u!`: create system user with a
-    // locked account, `u!+`/`u+!`: both modifiers.  The `!` lock is applied by
-    // setting the shadow expiration so `userdbctl` reports locked=true (see
-    // create_user); it matches upstream sysusers' `sp_expire = 1`.
-    let (entry_type, plus, locked) = match type_str.as_str() {
-        "u" => (EntryType::CreateUser, false, false),
-        "u+" => (EntryType::CreateUser, true, false),
-        "u!" => (EntryType::CreateUser, false, true),
-        "u!+" | "u+!" => (EntryType::CreateUser, true, true),
-        "g" => (EntryType::CreateGroup, false, false),
-        "g+" => (EntryType::CreateGroup, true, false),
-        "m" => (EntryType::AddToGroup, false, false),
-        "r" => (EntryType::ReserveRange, false, false),
-        other => {
-            eprintln!(
-                "systemd-sysusers: {}:{}: unknown type '{}', ignoring.",
-                source.display(),
-                line_number,
-                other,
-            );
-            *invalid = true;
-            return None;
-        }
-    };
-
-    // Field 2: Name (required)
-    let name = fields[1].clone();
-
-    // Field 3: ID (optional)
-    let id_str = fields.get(2).map(|s| s.as_str()).unwrap_or("-");
-    let id = match IdSpec::parse(id_str, entry_type) {
-        Some(id) => id,
-        None => {
-            eprintln!(
-                "systemd-sysusers: {}:{}: invalid ID specification '{}', ignoring.",
-                source.display(),
-                line_number,
-                id_str,
-            );
-            *invalid = true;
-            return None;
-        }
-    };
-
-    // Field 4: GECOS (optional)
-    let gecos = fields.get(3).and_then(|s| {
-        let s = s.trim();
-        if s == "-" || s.is_empty() {
-            None
-        } else {
-            Some(s.to_string())
-        }
-    });
-
-    // Field 5: Home directory (optional)
-    let home = fields.get(4).and_then(|s| {
-        let s = s.trim();
-        if s == "-" || s.is_empty() {
-            None
-        } else {
-            Some(s.to_string())
-        }
-    });
-
-    // Field 6: Shell (optional)
-    let shell = fields.get(5).and_then(|s| {
-        let s = s.trim();
-        if s == "-" || s.is_empty() {
-            None
-        } else {
-            Some(s.to_string())
-        }
-    });
-
-    Some(SysusersEntry {
-        entry_type,
-        plus,
-        locked,
-        name,
-        id,
-        gecos,
-        home,
-        shell,
-        source: source.to_path_buf(),
-        line_number,
+        None
     })
 }
 
-/// Parse a sysusers.d config file.
-///
-/// A path of `-` reads from stdin (matches upstream `systemd-sysusers -`).
-fn parse_config_file(path: &Path, invalid: &mut bool) -> io::Result<Vec<SysusersEntry>> {
-    let reader: Box<dyn BufRead> = if path == Path::new("-") {
-        Box::new(io::BufReader::new(io::stdin()))
-    } else {
-        Box::new(io::BufReader::new(fs::File::open(path)?))
-    };
-    let mut entries = Vec::new();
+impl Context {
+    /// Whether the UID is free. A group with the same number is a problem unless it has the same name.
+    fn uid_is_ok(&self, uid: libc::uid_t, name: &str, check_with_gid: bool) -> bool {
+        if self.todo_uids.contains_key(&uid) || self.passwd.by_id.contains_key(&uid) {
+            return false;
+        }
+        if check_with_gid
+            && (self
+                .todo_gids
+                .get(&uid)
+                .is_some_and(|i| self.items[*i].name != name)
+                || self.group.by_id.get(&uid).is_some_and(|n| n != name))
+        {
+            return false;
+        }
+        if self.args.root.is_some() {
+            return true;
+        }
+        // To avoid clashes with LDAP and the like.
+        if nss(
+            User::from_uid(Uid::from_raw(uid)),
+            format_args!("UID '{uid}'"),
+        )
+        .is_some()
+        {
+            return false;
+        }
+        !check_with_gid
+            || nss(
+                Group::from_gid(Gid::from_raw(uid)),
+                format_args!("GID '{uid}'"),
+            )
+            .is_none_or(|g| g.name == name)
+    }
 
-    for (line_idx, line) in reader.lines().enumerate() {
-        let line = line?;
-        let line_number = line_idx + 1;
+    fn gid_is_ok(&self, gid: libc::gid_t, groupname: &str, check_with_uid: bool) -> bool {
+        if self.todo_gids.contains_key(&gid) || self.group.by_id.contains_key(&gid) {
+            return false;
+        }
+        if check_with_uid
+            && (self
+                .todo_uids
+                .get(&gid)
+                .is_some_and(|i| self.items[*i].name != groupname)
+                || self.passwd.by_id.get(&gid).is_some_and(|n| n != groupname))
+        {
+            return false;
+        }
+        if self.args.root.is_some() {
+            return true;
+        }
+        nss(
+            Group::from_gid(Gid::from_raw(gid)),
+            format_args!("GID '{gid}'"),
+        )
+        .is_none()
+            && !(check_with_uid
+                && nss(
+                    User::from_uid(Uid::from_raw(gid)),
+                    format_args!("GID '{gid}'"),
+                )
+                .is_some())
+    }
 
-        if let Some(entry) = parse_line_inner(&line, path, line_number, invalid) {
-            entries.push(entry);
+    /// The owner and group of a file, if there is one.
+    fn owner(&self, path: Option<&String>) -> Option<(libc::uid_t, libc::gid_t)> {
+        let st = chase_and_stat(path?, self.root(), ChaseFlags::PREFIX_ROOT).ok()?;
+        Some((st.st_uid, st.st_gid))
+    }
+
+    /// The group of the file for the GID, or else that of the one for the UID.
+    fn gid_from_file(&self, i: &Item) -> Option<libc::gid_t> {
+        self.owner(i.gid_path.as_ref())
+            .or_else(|| self.owner(i.uid_path.as_ref()))
+            .map(|(_, gid)| gid)
+    }
+
+    /// The owner of the file for the UID, or else the number of the group of the one for the GID.
+    fn uid_from_file(&self, i: &Item) -> Option<libc::uid_t> {
+        self.owner(i.uid_path.as_ref())
+            .map(|(uid, _)| uid)
+            .or_else(|| self.owner(i.gid_path.as_ref()).map(|(_, gid)| gid))
+    }
+
+    fn in_range(&self, id: u32) -> bool {
+        id > 0
+            && self
+                .uid_range
+                .as_ref()
+                .is_some_and(|r| uid_range_contains(r, id))
+    }
+
+    /// The next lower ID that is fine, from the same pool for users and groups.
+    fn find_free(&mut self, ok: impl Fn(&Self, u32) -> bool) -> Result<u32> {
+        let range = self.uid_range.clone().unwrap_or_default();
+        loop {
+            self.search_uid = uid_range_next_lower(&range, self.search_uid)?;
+            if ok(self, self.search_uid) {
+                return Ok(self.search_uid);
+            }
         }
     }
 
-    Ok(entries)
-}
-
-/// Discover all .conf files across the config directories, respecting priority.
-/// Files in earlier directories shadow files with the same name in later directories.
-fn discover_config_files() -> Vec<PathBuf> {
-    let mut seen_names: BTreeSet<String> = BTreeSet::new();
-    let mut result = Vec::new();
-
-    for dir in CONFIG_DIRS {
-        let dir_path = Path::new(dir);
-        if !dir_path.is_dir() {
-            continue;
+    fn add_user(&mut self, n: usize) -> Result {
+        let i = self.items[n].clone();
+        let name = i.name.as_str();
+        if let Some(uid) = self.passwd.by_name.get(name) {
+            log_debug!("User {name} already exists.");
+            self.items[n].uid = Some(*uid);
+            return Ok(());
+        }
+        if self.args.root.is_none()
+            && let Some(p) = nss(User::from_name(name), format_args!("user '{name}'"))
+        {
+            log_debug!("User {name} already exists.");
+            self.items[n].uid = Some(p.uid.as_raw());
+            self.items[n].description = Some(p.gecos.to_string_lossy().into_owned());
+            return Ok(());
         }
 
-        let mut entries: Vec<PathBuf> = match fs::read_dir(dir_path) {
-            Ok(rd) => rd
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| p.extension().map(|ext| ext == "conf").unwrap_or(false))
-                .collect(),
-            Err(e) => {
-                eprintln!("systemd-sysusers: Failed to read directory {}: {}", dir, e);
-                continue;
+        // The suggested number
+        let mut found = i.uid;
+        if let Some(uid) = i.uid
+            && !self.uid_is_ok(uid, name, !i.id_set_strict)
+        {
+            log_info!("Suggested user ID {uid} for {name} already used.");
+            found = None;
+        }
+        // That of the file
+        if found.is_none()
+            && let Some(candidate) = self.uid_from_file(&i)
+        {
+            if !self.in_range(candidate) {
+                log_debug!("User ID {candidate} of file not suitable for {name}.");
+            } else if self.uid_is_ok(candidate, name, true) {
+                found = Some(candidate);
+            } else {
+                log_debug!("User ID {candidate} of file for {name} is already used.");
             }
+        }
+        // That of the group
+        let uid = match found.or_else(|| i.gid.filter(|gid| self.uid_is_ok(*gid, name, true))) {
+            Some(uid) => uid,
+            None => self
+                .find_free(|c, uid| c.uid_is_ok(uid, name, true))
+                .inspect_err(|_| log_error!("No free user ID available for {name}."))?,
         };
-        entries.sort();
 
-        for path in entries {
-            if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
-                let name = file_name.to_string();
-                if seen_names.contains(&name) {
-                    continue;
+        let gid = i.gid.unwrap_or(0);
+        self.items[n].uid = Some(uid);
+        if self.todo_uids.contains_key(&uid) {
+            return Err(log_error_synthetic!(
+                Errno::EEXIST,
+                "Requested user {name} with UID {uid} and gid{gid} to be created is duplicated or conflicts \
+                 with another user."
+            ));
+        }
+        self.todo_uids.insert(uid, n);
+        self.items[n].todo_user = true;
+        log_info!(
+            "Creating user '{name}' ({}) with UID {uid} and GID {gid}.",
+            i.description.as_deref().unwrap_or("n/a")
+        );
+        Ok(())
+    }
+
+    fn get_gid_by_name(&self, name: &str) -> Option<libc::gid_t> {
+        if let Some(gid) = self.group.by_name.get(name) {
+            return Some(*gid);
+        }
+        if self.args.root.is_some() {
+            return None;
+        }
+        nss(Group::from_name(name), format_args!("group '{name}'")).map(|g| g.gid.as_raw())
+    }
+
+    fn add_group(&mut self, n: usize) -> Result {
+        let i = self.items[n].clone();
+        let name = i.name.as_str();
+        if let Some(gid) = self.get_gid_by_name(name) {
+            log_debug!("Group {name} already exists.");
+            self.items[n].gid = Some(gid);
+            return Ok(());
+        }
+
+        // The suggested number
+        let mut found = i.gid;
+        if let Some(gid) = i.gid {
+            let free = self.gid_is_ok(gid, name, false);
+            if i.id_set_strict {
+                if free {
+                    return Err(log_error_synthetic!(
+                        Errno::EINVAL,
+                        "Failed to create {name}: please create GID {gid}"
+                    ));
                 }
-                seen_names.insert(name);
-                result.push(path);
+                return Ok(());
+            }
+            if !free {
+                log_info!("Suggested group ID {gid} for {name} already used.");
+                found = None;
+            }
+        }
+        // That of the user
+        found = found.or_else(|| i.uid.filter(|uid| self.gid_is_ok(*uid, name, true)));
+        // That of the file
+        if found.is_none()
+            && let Some(candidate) = self.gid_from_file(&i)
+        {
+            if !self.in_range(candidate) {
+                log_debug!("Group ID {candidate} of file not suitable for {name}.");
+            } else if self.gid_is_ok(candidate, name, true) {
+                found = Some(candidate);
+            } else {
+                log_debug!("Group ID {candidate} of file for {name} already used.");
+            }
+        }
+        let gid = match found {
+            Some(gid) => gid,
+            None => self
+                .find_free(|c, gid| c.gid_is_ok(gid, name, true))
+                .inspect_err(|_| log_error!("No free group ID available for {name}."))?,
+        };
+
+        self.items[n].gid = Some(gid);
+        if self.todo_gids.contains_key(&gid) {
+            return Err(log_error_synthetic!(
+                Errno::EEXIST,
+                "Requested group {name} with GID {gid} to be created is duplicated or conflicts with another user."
+            ));
+        }
+        self.todo_gids.insert(gid, n);
+        self.items[n].todo_group = true;
+        log_info!("Creating group '{name}' with GID {gid}.");
+        Ok(())
+    }
+
+    fn process_item(&mut self, n: usize) -> Result {
+        let i = &self.items[n];
+        if i.type_ == ItemType::AddGroup {
+            return self.add_group(n);
+        }
+
+        // The group may be another line, or that of another user.
+        let mut j = None;
+        if i.gid.is_none() {
+            j = self.groups.get(i.group_name.as_ref().unwrap_or(&i.name));
+            if j.is_none()
+                && let Some(group_name) = &i.group_name
+            {
+                j = self.users.get(group_name);
+            }
+        }
+        if let Some(j) = j.map(|j| &self.items[*j]).filter(|j| j.todo_group) {
+            let gid = j.gid;
+            self.items[n].gid = gid;
+            self.items[n].id_set_strict = true;
+        } else if let Some(group_name) = &i.group_name {
+            let gid = self.get_gid_by_name(group_name).ok_or_else(|| {
+                log_error_synthetic!(Errno::ENOENT, "Group {group_name} not found.")
+            })?;
+            self.items[n].gid = Some(gid);
+            self.items[n].id_set_strict = true;
+        } else {
+            self.add_group(n)?;
+        }
+        self.add_user(n)
+    }
+
+    /// Users and groups that are only mentioned in lines of type m.
+    fn add_implicit(&mut self) {
+        for (g, l) in &self.members {
+            for m in l {
+                if !self.users.contains_key(m) {
+                    log_debug!("Adding implicit user '{m}' due to m line");
+                    self.users.insert(m.clone(), self.items.len());
+                    self.items.push(Item::new(ItemType::AddUser, m));
+                }
+            }
+            if !self.users.contains_key(g) && !self.groups.contains_key(g) {
+                log_debug!("Adding implicit group '{g}' due to m line");
+                self.groups.insert(g.clone(), self.items.len());
+                self.items.push(Item::new(ItemType::AddGroup, g));
             }
         }
     }
 
-    result
-}
-
-/// Check if a user exists on the system.
-fn user_exists(name: &str) -> bool {
-    let c_name = match CString::new(name) {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    unsafe { !libc::getpwnam(c_name.as_ptr()).is_null() }
-}
-
-/// Check if a group exists on the system.
-fn group_exists(name: &str) -> bool {
-    let c_name = match CString::new(name) {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    unsafe { !libc::getgrnam(c_name.as_ptr()).is_null() }
-}
-
-/// Check if a user ID is already in use.
-fn uid_exists(uid: u32) -> bool {
-    unsafe { !libc::getpwuid(uid).is_null() }
-}
-
-/// Check if a group ID is already in use.
-fn gid_exists(gid: u32) -> bool {
-    unsafe { !libc::getgrgid(gid).is_null() }
-}
-
-/// Look up a user's UID by name.
-#[allow(dead_code)]
-fn lookup_uid(name: &str) -> Option<u32> {
-    let c_name = CString::new(name).ok()?;
-    unsafe {
-        let pw = libc::getpwnam(c_name.as_ptr());
-        if pw.is_null() {
-            None
-        } else {
-            Some((*pw).pw_uid)
-        }
-    }
-}
-
-/// Look up a group's GID by name.
-fn lookup_gid(name: &str) -> Option<u32> {
-    let c_name = CString::new(name).ok()?;
-    unsafe {
-        let gr = libc::getgrnam(c_name.as_ptr());
-        if gr.is_null() {
-            None
-        } else {
-            Some((*gr).gr_gid)
-        }
-    }
-}
-
-/// Find an available UID in the system range.
-fn find_available_uid(reserved: &BTreeSet<u32>) -> Option<u32> {
-    (SYSTEM_UID_MIN..=SYSTEM_UID_MAX).find(|&uid| !uid_exists(uid) && !reserved.contains(&uid))
-}
-
-/// Find an available GID in the system range.
-fn find_available_gid(reserved: &BTreeSet<u32>) -> Option<u32> {
-    (SYSTEM_UID_MIN..=SYSTEM_UID_MAX).find(|&gid| !gid_exists(gid) && !reserved.contains(&gid))
-}
-
-/// Get the UID of a file's owner.
-fn file_owner_uid(path: &Path) -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = fs::metadata(path).ok()?;
-    Some(meta.uid())
-}
-
-/// Create a system group using groupadd.
-fn create_group(name: &str, gid: Option<u32>, root: &Path, dry_run: bool, verbose: bool) -> bool {
-    if group_exists(name) {
-        if verbose {
-            eprintln!(
-                "systemd-sysusers: Group '{}' already exists, skipping.",
-                name
-            );
-        }
-        return true;
-    }
-
-    if verbose {
-        eprintln!(
-            "systemd-sysusers: Creating group '{}' (GID: {})...",
+    fn read_config_file(&mut self, name: &str, ignore_enoent: bool) -> Result {
+        let root = self.args.root.clone();
+        let mut parse = |fname: &str, line: u32, buffer: &str, _: Option<&mut bool>| {
+            parse_line(self, fname, line, buffer)
+        };
+        conf_file_read(
+            root.as_deref(),
+            &conf_paths("sysusers.d"),
             name,
-            gid.map(|g| g.to_string())
-                .unwrap_or_else(|| "auto".to_string()),
-        );
+            &mut parse,
+            ignore_enoent,
+            None,
+        )
+        .map(drop)
     }
 
-    if dry_run {
-        return true;
-    }
-
-    let mut cmd = Command::new(shadow_tool("groupadd"));
-    cmd.arg("--system");
-
-    if let Some(gid) = gid {
-        cmd.arg("--gid").arg(gid.to_string());
-    }
-
-    if root != Path::new("/") {
-        cmd.arg("--root").arg(root);
-    }
-
-    cmd.arg(name);
-
-    match cmd.status() {
-        Ok(status) => {
-            if status.success() {
-                if verbose {
-                    eprintln!("systemd-sysusers: Successfully created group '{}'.", name);
-                }
-                true
+    fn parse_arguments(&mut self) -> Result {
+        for (arg, pos) in self.args.config.clone().iter().zip(1..) {
+            if self.args.inline {
+                parse_line(self, "(argument)", pos, arg)?;
             } else {
-                // groupadd is idempotent for an already-existing group, like C
-                // systemd-sysusers: exit 9 = group NAME already in use, exit 4 =
-                // GID already in use (e.g. a user whose primary group was created
-                // by a preceding `g` rule, or a re-run). Both mean the desired
-                // group exists, so treat them as success.
-                if matches!(status.code(), Some(9) | Some(4)) {
-                    true
-                } else {
-                    eprintln!(
-                        "systemd-sysusers: groupadd failed for '{}' with exit code {}.",
-                        name,
-                        status.code().unwrap_or(-1),
-                    );
-                    false
-                }
+                self.read_config_file(arg, false)?;
             }
         }
-        Err(e) => {
-            eprintln!(
-                "systemd-sysusers: Failed to execute groupadd for '{}': {}",
-                name, e
-            );
-            false
-        }
-    }
-}
-
-/// Create a system user using useradd.
-fn create_user(
-    entry: &SysusersEntry,
-    uid: Option<u32>,
-    gid: Option<u32>,
-    root: &Path,
-    dry_run: bool,
-    verbose: bool,
-) -> bool {
-    if user_exists(&entry.name) {
-        if verbose {
-            eprintln!(
-                "systemd-sysusers: User '{}' already exists, skipping.",
-                entry.name
-            );
-        }
-        return true;
+        Ok(())
     }
 
-    if verbose {
-        eprintln!(
-            "systemd-sysusers: Creating user '{}' (UID: {}, GID: {})...",
-            entry.name,
-            uid.map(|u| u.to_string())
-                .unwrap_or_else(|| "auto".to_string()),
-            gid.map(|g| g.to_string())
-                .unwrap_or_else(|| "auto".to_string()),
-        );
-    }
-
-    if dry_run {
-        return true;
-    }
-
-    let mut cmd = Command::new(shadow_tool("useradd"));
-    cmd.arg("--system");
-
-    if let Some(uid) = uid {
-        cmd.arg("--uid").arg(uid.to_string());
-    }
-
-    if let Some(gid) = gid {
-        cmd.arg("--gid").arg(gid.to_string());
-    }
-
-    // Set home directory
-    let home = entry.home.as_deref().unwrap_or("/");
-    cmd.arg("--home-dir").arg(home);
-    // Don't create the home directory (system users typically don't need one)
-    cmd.arg("--no-create-home");
-
-    // Set shell (default to /usr/sbin/nologin for system users)
-    let shell = entry.shell.as_deref().unwrap_or("/usr/sbin/nologin");
-    cmd.arg("--shell").arg(shell);
-
-    // Set GECOS
-    if let Some(ref gecos) = entry.gecos {
-        cmd.arg("--comment").arg(gecos);
-    }
-
-    if root != Path::new("/") {
-        cmd.arg("--root").arg(root);
-    }
-
-    cmd.arg(&entry.name);
-
-    match cmd.status() {
-        Ok(status) => {
-            if status.success() {
-                if verbose {
-                    eprintln!(
-                        "systemd-sysusers: Successfully created user '{}'.",
-                        entry.name
-                    );
-                }
-                // For `u!` entries, lock the account. `useradd --system` does
-                // not apply an expiration, so set the shadow expiration to day 1
-                // (1970-01-02) afterwards with chage. Upstream sysusers encodes
-                // the lock as sp_expire=1, which `userdbctl` reports as
-                // locked=true (an unlocked account leaves the field unset).
-                if entry.locked {
-                    let mut chage = Command::new(shadow_tool("chage"));
-                    chage.arg("-E").arg("1970-01-02");
-                    if root != Path::new("/") {
-                        chage.arg("--root").arg(root);
-                    }
-                    chage.arg(&entry.name);
-                    match chage.status() {
-                        Ok(st) if st.success() => {}
-                        Ok(st) => eprintln!(
-                            "systemd-sysusers: chage failed to lock user '{}' (exit {}).",
-                            entry.name,
-                            st.code().unwrap_or(-1),
-                        ),
-                        Err(e) => eprintln!(
-                            "systemd-sysusers: failed to run chage to lock user '{}': {}",
-                            entry.name, e
-                        ),
-                    }
-                }
-                true
-            } else {
-                // Exit code 9 means user already exists (race condition)
-                if status.code() == Some(9) {
-                    true
-                } else {
-                    eprintln!(
-                        "systemd-sysusers: useradd failed for '{}' with exit code {}.",
-                        entry.name,
-                        status.code().unwrap_or(-1),
-                    );
-                    false
-                }
-            }
-        }
-        Err(e) => {
-            eprintln!(
-                "systemd-sysusers: Failed to execute useradd for '{}': {}",
-                entry.name, e
-            );
-            false
-        }
-    }
-}
-
-/// Add a user to a group using usermod.
-fn add_user_to_group(user: &str, group: &str, root: &Path, dry_run: bool, verbose: bool) -> bool {
-    if verbose {
-        eprintln!(
-            "systemd-sysusers: Adding user '{}' to group '{}'...",
-            user, group
-        );
-    }
-
-    if dry_run {
-        return true;
-    }
-
-    // Check that both user and group exist
-    if !user_exists(user) {
-        eprintln!(
-            "systemd-sysusers: User '{}' does not exist, cannot add to group '{}'.",
-            user, group
-        );
-        return false;
-    }
-
-    if !group_exists(group) {
-        eprintln!(
-            "systemd-sysusers: Group '{}' does not exist, cannot add user '{}'.",
-            group, user
-        );
-        return false;
-    }
-
-    let mut cmd = Command::new("usermod");
-    cmd.arg("--append");
-    cmd.arg("--groups").arg(group);
-
-    if root != Path::new("/") {
-        cmd.arg("--root").arg(root);
-    }
-
-    cmd.arg(user);
-
-    match cmd.status() {
-        Ok(status) => {
-            if status.success() {
-                if verbose {
-                    eprintln!(
-                        "systemd-sysusers: Successfully added '{}' to group '{}'.",
-                        user, group
-                    );
-                }
-                true
-            } else {
-                eprintln!(
-                    "systemd-sysusers: usermod failed for '{}' with exit code {}.",
-                    user,
-                    status.code().unwrap_or(-1),
+    fn read_config_files(&mut self) -> Result {
+        let dirs = conf_paths("sysusers.d");
+        let (files, p) =
+            conf_files_list_with_replacement(self.root(), &dirs, self.args.replace.as_deref())?;
+        for f in files {
+            if p.as_ref().is_some_and(|p| path_equal(&f, p)) {
+                log_debug!(
+                    "Parsing arguments at position \"{f}\"{}",
+                    glyph(Glyph::Ellipsis)
                 );
-                false
+                self.parse_arguments()?;
+            } else {
+                log_debug!("Reading config file \"{f}\"{}", glyph(Glyph::Ellipsis));
+                // Whatever is wrong with it has been logged.
+                let _ = self.read_config_file(&f, true);
             }
         }
-        Err(e) => {
-            eprintln!(
-                "systemd-sysusers: Failed to execute usermod for '{}': {}",
-                user, e
-            );
-            false
-        }
+        Ok(())
+    }
+
+    fn read_credential_lines(&mut self) -> Result {
+        let d = match get_credentials_dir() {
+            Ok(d) => d,
+            Err(Errno::ENXIO) => return Ok(()),
+            Err(e) => return Err(log_error_errno!(e, "Failed to get credentials directory")),
+        };
+        let _ = self.read_config_file(&path_join(&[&d, "sysusers.extra"]), true);
+        Ok(())
     }
 }
 
-/// Process a single sysusers.d entry.
-fn process_entry(
-    entry: &SysusersEntry,
-    reserved_uids: &mut BTreeSet<u32>,
-    reserved_gids: &mut BTreeSet<u32>,
-    root: &Path,
-    dry_run: bool,
-    verbose: bool,
-) -> bool {
-    match entry.entry_type {
-        EntryType::CreateGroup => {
-            if entry.plus && group_exists(&entry.name) {
-                if verbose {
-                    eprintln!(
-                        "systemd-sysusers: Group '{}' already exists (g+), skipping.",
-                        entry.name
-                    );
-                }
-                return true;
-            }
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    let Some(args) = parse_argv(argv)? else {
+        return Ok(0);
+    };
+    log_setup();
 
-            let gid = match &entry.id {
-                IdSpec::Automatic => find_available_gid(reserved_gids),
-                IdSpec::Uid(id) => Some(*id),
-                IdSpec::Range(start, _) => Some(*start),
-                _ => find_available_gid(reserved_gids),
-            };
-
-            if let Some(gid) = gid {
-                reserved_gids.insert(gid);
-            }
-
-            create_group(&entry.name, gid, root, dry_run, verbose)
-        }
-
-        EntryType::CreateUser => {
-            if entry.plus && user_exists(&entry.name) {
-                if verbose {
-                    eprintln!(
-                        "systemd-sysusers: User '{}' already exists (u+), skipping.",
-                        entry.name
-                    );
-                }
-                return true;
-            }
-
-            // Determine UID and GID
-            let (uid, gid) = match &entry.id {
-                IdSpec::Automatic => {
-                    let uid = find_available_uid(reserved_uids);
-                    // For 'u' type, the primary group has the same name and
-                    // ideally the same numeric ID
-                    let gid = if let Some(uid) = uid {
-                        if !gid_exists(uid) && !reserved_gids.contains(&uid) {
-                            Some(uid)
-                        } else {
-                            find_available_gid(reserved_gids)
-                        }
-                    } else {
-                        find_available_gid(reserved_gids)
-                    };
-                    (uid, gid)
-                }
-                IdSpec::Uid(id) => (Some(*id), Some(*id)),
-                IdSpec::UidGid(uid, gid) => (Some(*uid), Some(*gid)),
-                IdSpec::AutoUidWithGroup(group_ref) => {
-                    let uid = find_available_uid(reserved_uids);
-                    let gid = if let Ok(gid) = group_ref.parse::<u32>() {
-                        Some(gid)
-                    } else {
-                        lookup_gid(group_ref)
-                    };
-                    (uid, gid)
-                }
-                IdSpec::UidWithGroupName(uid, group_ref) => {
-                    let gid = if let Ok(gid) = group_ref.parse::<u32>() {
-                        Some(gid)
-                    } else {
-                        lookup_gid(group_ref)
-                    };
-                    (Some(*uid), gid)
-                }
-                IdSpec::FilePath(path) => {
-                    let uid = file_owner_uid(path);
-                    let gid = uid; // Same ID for group
-                    (uid, gid)
-                }
-                IdSpec::Range(start, _) => (Some(*start), Some(*start)),
-            };
-
-            if let Some(uid) = uid {
-                reserved_uids.insert(uid);
-            }
-            if let Some(gid) = gid {
-                reserved_gids.insert(gid);
-            }
-
-            // First create the primary group (same name as user)
-            let group_ok = if !group_exists(&entry.name) {
-                create_group(&entry.name, gid, root, dry_run, verbose)
-            } else {
-                true
-            };
-
-            if !group_ok {
-                return false;
-            }
-
-            // Look up the GID of the just-created group (or existing one)
-            let actual_gid = if dry_run {
-                gid
-            } else {
-                lookup_gid(&entry.name).or(gid)
-            };
-
-            // Create the user
-            create_user(entry, uid, actual_gid, root, dry_run, verbose)
-        }
-
-        EntryType::AddToGroup => {
-            // Name field is "user:group" for 'm' type
-            if let Some((user, group)) = entry.name.split_once(':') {
-                add_user_to_group(user, group, root, dry_run, verbose)
-            } else {
-                // If no colon, the ID field specifies the group
-                let _group = match &entry.id {
-                    IdSpec::Automatic => {
-                        eprintln!(
-                            "systemd-sysusers: {}:{}: 'm' type requires a group name in the ID field or user:group in the name field.",
-                            entry.source.display(),
-                            entry.line_number,
-                        );
-                        return false;
-                    }
-                    _ => {
-                        // Use the name field as user and ID field as a group specifier
-                        // This is actually not standard; the standard format is
-                        // m user group (where group is field 3)
-                        eprintln!(
-                            "systemd-sysusers: {}:{}: 'm' type should use format 'm user group'.",
-                            entry.source.display(),
-                            entry.line_number,
-                        );
-                        return false;
-                    }
-                };
-            }
-        }
-
-        EntryType::ReserveRange => {
-            // Reserve a UID/GID range — just record them so they're not allocated
-            if let IdSpec::Range(start, end) = &entry.id {
-                for id in *start..=*end {
-                    reserved_uids.insert(id);
-                    reserved_gids.insert(id);
-                }
-                if verbose {
-                    eprintln!(
-                        "systemd-sysusers: Reserved UID/GID range {}-{}.",
-                        start, end
-                    );
-                }
-            }
-            true
-        }
+    if args.cat_flags != CatFlags::CONFIG_OFF {
+        return cat_config(&args).map(|()| 0);
     }
-}
+    if should_bypass("SYSTEMD_SYSUSERS") {
+        return Ok(0);
+    }
+    umask(Mode::from_bits_truncate(0o022));
+    mac_init()?;
 
-/// Re-parse 'm' type entries that use the "m user group" three-field format.
-fn process_membership_entry(
-    entry: &SysusersEntry,
-    root: &Path,
-    dry_run: bool,
-    verbose: bool,
-) -> bool {
-    // Standard sysusers.d format for 'm' is: m <user> <group>
-    // where <user> is in the name field and <group> is in the ID field as a name
-    let user = &entry.name;
-
-    // The group is typically specified as the "ID" field, but since we parsed
-    // it as an IdSpec, we need to recover the raw group name.
-    // For 'm' entries, the third field is actually a group name, not a numeric ID.
-    // We handle this by checking if the user:group was in the name field first.
-    if user.contains(':')
-        && let Some((u, g)) = user.split_once(':')
-    {
-        return add_user_to_group(u, g, root, dry_run, verbose);
+    let mut c = Context::new(args);
+    let mut _loop_device = None;
+    if let Some(image) = &c.args.image {
+        let flags = DissectImageFlags::GENERIC_ROOT
+            | DissectImageFlags::REQUIRE_ROOT
+            | DissectImageFlags::VALIDATE_OS
+            | DissectImageFlags::RELAX_VAR_CHECK
+            | DissectImageFlags::FSCK
+            | DissectImageFlags::GROWFS
+            | DissectImageFlags::ALLOW_USERSPACE_VERITY;
+        let (mounted_dir, _, device) =
+            mount_image_privately_interactively(image, c.args.image_policy.as_ref(), flags)?;
+        c.args.root = Some(mounted_dir);
+        _loop_device = Some(device);
     }
 
-    // Otherwise, the group name was parsed as an ID. Since IdSpec::Automatic
-    // means "-", and anything else means we couldn't parse it as ID,
-    // fall back to treating the raw text of the third field as a group name.
-    // We need to re-read the source to get the raw group name. Instead,
-    // let's check common patterns:
-    match &entry.id {
-        IdSpec::Uid(gid) => {
-            // If it parsed as a number, try to find the group by GID
-            let group_name = format!("{}", gid);
-            add_user_to_group(user, &group_name, root, dry_run, verbose)
-        }
-        _ => {
-            eprintln!(
-                "systemd-sysusers: {}:{}: cannot determine group for membership entry.",
-                entry.source.display(),
-                entry.line_number,
-            );
-            false
-        }
-    }
-}
-
-fn run() -> u8 {
-    let cli = Cli::parse();
-
-    let verbose = std::env::var("SYSTEMD_LOG_LEVEL")
-        .map(|v| v == "debug" || v == "info")
-        .unwrap_or(false);
-
-    // Collect entries from all sources
-    let mut all_entries: Vec<SysusersEntry> = Vec::new();
-
-    // Set when any source has a config syntax error; fatal, like C (see below).
-    let mut invalid_config = false;
-
-    // Process inline configurations first
-    for inline in &cli.inline_config {
-        if let Some(entry) = parse_line_inner(inline, Path::new("<inline>"), 0, &mut invalid_config)
-        {
-            all_entries.push(entry);
-        }
+    // Accounts of an image are of no interest to the audit log of this system.
+    if c.args.root.is_none() {
+        c.audit_fd = open_audit_fd_or_warn().ok();
     }
 
-    // Then process config files
-    let config_files = if !cli.files.is_empty() {
-        cli.files.clone()
-    } else if cli.inline_config.is_empty() {
-        discover_config_files()
+    // Files on the command line are the whole configuration, unless --replace= says where they belong.
+    if c.args.replace.is_some() || c.args.config.is_empty() {
+        c.read_config_files()?;
     } else {
-        Vec::new()
+        c.parse_arguments()?;
+    }
+    c.read_credential_lines()?;
+
+    // nss-systemd makes up root and nobody if they are missing, which would keep us from adding them.
+    // SAFETY: we have a single thread.
+    unsafe { std::env::set_var("SYSTEMD_NSS_BYPASS_SYNTHETIC", "1") };
+
+    if c.uid_range.is_none() {
+        let defs = read_login_defs(None, c.root()).map_err(|e| {
+            log_error_errno!(
+                e,
+                "Failed to read {}/etc/login.defs",
+                c.root().unwrap_or("")
+            )
+        })?;
+        let (begin, end) = (
+            defs.system_alloc_uid_min,
+            defs.system_uid_max.min(defs.system_gid_max),
+        );
+        let mut range = UidRange::default();
+        if begin < end {
+            uid_range_add(&mut range, begin, end - begin + 1)?;
+        }
+        c.uid_range = Some(range).filter(|r| !uid_range_is_empty(r));
+    }
+
+    c.add_implicit();
+
+    let _lock = if c.args.dry_run {
+        None
+    } else {
+        Some(
+            take_etc_passwd_lock(c.root())
+                .map_err(|e| log_error_errno!(e, "Failed to take /etc/passwd lock"))?,
+        )
     };
 
-    if verbose {
-        eprintln!(
-            "systemd-sysusers: Found {} configuration file(s), {} inline entry/entries.",
-            config_files.len(),
-            cli.inline_config.len(),
-        );
+    c.passwd = Database::load(c.root(), "/etc/passwd", |f| {
+        Ok(fgetpwent_sane(f)?.map(|p| (p.name, p.uid)))
+    })
+    .map_err(|e| log_error_errno!(e, "Failed to load user database"))?;
+    c.group = Database::load(c.root(), "/etc/group", |f| {
+        Ok(fgetgrent_sane(f)?.map(|g| (g.name, g.gid)))
+    })
+    .map_err(|e| log_error_errno!(e, "Failed to read group database"))?;
+
+    // Whatever cannot be created has been logged, and does not keep the others from it.
+    let items: Vec<usize> = c.groups.values().chain(c.users.values()).copied().collect();
+    for n in items {
+        let _ = c.process_item(n);
     }
-
-    for path in &config_files {
-        match parse_config_file(path, &mut invalid_config) {
-            Ok(entries) => {
-                if verbose {
-                    eprintln!(
-                        "systemd-sysusers: Read {} entry/entries from {}",
-                        entries.len(),
-                        path.display()
-                    );
-                }
-                all_entries.extend(entries);
-            }
-            Err(e) => {
-                eprintln!("systemd-sysusers: Failed to read {}: {}", path.display(), e);
-            }
-        }
-    }
-
-    // A config syntax error is fatal in C systemd-sysusers: `parse_line`'s
-    // error propagates out of `read_config_file`/`parse_arguments`
-    // (`if (r < 0) return r;`) before any account is created, and the tool exits
-    // non-zero. sysusers has no soft "note it and continue" mode
-    // (`assert(!invalid_config)` in the C parser), unlike tmpfiles. Match that:
-    // abort before processing rather than skipping the bad line and exiting 0.
-    // This check must precede the empty-entries check so an all-invalid config
-    // (e.g. a single unknown-type line) still fails instead of reporting success.
-    if invalid_config {
-        return EXIT_FAILURE;
-    }
-
-    if all_entries.is_empty() {
-        if verbose {
-            eprintln!("systemd-sysusers: No entries to process.");
-        }
-        return EXIT_SUCCESS;
-    }
-
-    // Track reserved UIDs/GIDs to avoid allocation conflicts
-    let mut reserved_uids: BTreeSet<u32> = BTreeSet::new();
-    let mut reserved_gids: BTreeSet<u32> = BTreeSet::new();
-
-    // Process entries in order:
-    // 1. Reserve ranges first ('r' type)
-    // 2. Create groups ('g' type)
-    // 3. Create users ('u' type) — these also create their primary group
-    // 4. Add memberships ('m' type)
-
-    let mut any_failed = false;
-
-    // Phase 1: Reserve ranges
-    for entry in &all_entries {
-        if entry.entry_type == EntryType::ReserveRange
-            && !process_entry(
-                entry,
-                &mut reserved_uids,
-                &mut reserved_gids,
-                &cli.root,
-                cli.dry_run,
-                verbose,
-            )
-        {
-            any_failed = true;
-        }
-    }
-
-    // Phase 2: Create groups
-    for entry in &all_entries {
-        if entry.entry_type == EntryType::CreateGroup
-            && !process_entry(
-                entry,
-                &mut reserved_uids,
-                &mut reserved_gids,
-                &cli.root,
-                cli.dry_run,
-                verbose,
-            )
-        {
-            any_failed = true;
-        }
-    }
-
-    // Phase 3: Create users (and their primary groups)
-    for entry in &all_entries {
-        if entry.entry_type == EntryType::CreateUser
-            && !process_entry(
-                entry,
-                &mut reserved_uids,
-                &mut reserved_gids,
-                &cli.root,
-                cli.dry_run,
-                verbose,
-            )
-        {
-            any_failed = true;
-        }
-    }
-
-    // Phase 4: Add memberships
-    for entry in &all_entries {
-        if entry.entry_type == EntryType::AddToGroup
-            && !process_membership_entry(entry, &cli.root, cli.dry_run, verbose)
-        {
-            any_failed = true;
-        }
-    }
-
-    if any_failed {
-        EXIT_FAILURE
-    } else {
-        EXIT_SUCCESS
-    }
+    c.write_files().map(|()| 0)
 }
 
 fn main() -> ExitCode {
-    ExitCode::from(run())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    #[test]
-    fn test_parse_line_create_user() {
-        let entry = parse_line(
-            "u systemd-journal - \"Journal\" /var/log/journal /usr/sbin/nologin",
-            Path::new("test.conf"),
-            1,
-        )
-        .unwrap();
-        assert_eq!(entry.entry_type, EntryType::CreateUser);
-        assert_eq!(entry.name, "systemd-journal");
-        assert_eq!(entry.id, IdSpec::Automatic);
-        assert_eq!(entry.gecos.as_deref(), Some("Journal"));
-        assert_eq!(entry.home.as_deref(), Some("/var/log/journal"));
-        assert_eq!(entry.shell.as_deref(), Some("/usr/sbin/nologin"));
-        assert!(!entry.plus);
-    }
-
-    #[test]
-    fn test_parse_line_create_user_with_uid() {
-        let entry = parse_line("u http 33 \"HTTP Server\"", Path::new("test.conf"), 2).unwrap();
-        assert_eq!(entry.entry_type, EntryType::CreateUser);
-        assert_eq!(entry.name, "http");
-        assert_eq!(entry.id, IdSpec::Uid(33));
-        assert_eq!(entry.gecos.as_deref(), Some("HTTP Server"));
-    }
-
-    #[test]
-    fn test_parse_line_create_user_plus() {
-        let entry = parse_line("u+ nobody 65534", Path::new("test.conf"), 3).unwrap();
-        assert_eq!(entry.entry_type, EntryType::CreateUser);
-        assert!(entry.plus);
-        assert_eq!(entry.name, "nobody");
-        assert_eq!(entry.id, IdSpec::Uid(65534));
-    }
-
-    #[test]
-    fn test_parse_line_create_group() {
-        let entry = parse_line("g wheel 10", Path::new("test.conf"), 4).unwrap();
-        assert_eq!(entry.entry_type, EntryType::CreateGroup);
-        assert_eq!(entry.name, "wheel");
-        assert_eq!(entry.id, IdSpec::Uid(10));
-    }
-
-    #[test]
-    fn test_parse_line_create_group_auto() {
-        let entry = parse_line("g audio -", Path::new("test.conf"), 5).unwrap();
-        assert_eq!(entry.entry_type, EntryType::CreateGroup);
-        assert_eq!(entry.name, "audio");
-        assert_eq!(entry.id, IdSpec::Automatic);
-    }
-
-    #[test]
-    fn test_parse_line_create_group_plus() {
-        let entry = parse_line("g+ video -", Path::new("test.conf"), 6).unwrap();
-        assert_eq!(entry.entry_type, EntryType::CreateGroup);
-        assert!(entry.plus);
-    }
-
-    #[test]
-    fn test_parse_line_membership() {
-        let entry = parse_line("m user:group", Path::new("test.conf"), 7).unwrap();
-        assert_eq!(entry.entry_type, EntryType::AddToGroup);
-        assert_eq!(entry.name, "user:group");
-    }
-
-    #[test]
-    fn test_parse_line_reserve_range() {
-        let entry = parse_line("r - 100-999", Path::new("test.conf"), 8).unwrap();
-        assert_eq!(entry.entry_type, EntryType::ReserveRange);
-        assert_eq!(entry.id, IdSpec::Range(100, 999));
-    }
-
-    #[test]
-    fn test_parse_line_reserve_single() {
-        let entry = parse_line("r - 65534", Path::new("test.conf"), 9).unwrap();
-        assert_eq!(entry.entry_type, EntryType::ReserveRange);
-        assert_eq!(entry.id, IdSpec::Range(65534, 65534));
-    }
-
-    #[test]
-    fn test_parse_line_comment() {
-        assert!(parse_line("# comment", Path::new("test.conf"), 1).is_none());
-        assert!(parse_line("; comment", Path::new("test.conf"), 2).is_none());
-        assert!(parse_line("", Path::new("test.conf"), 3).is_none());
-        assert!(parse_line("   ", Path::new("test.conf"), 4).is_none());
-    }
-
-    #[test]
-    fn test_parse_line_unknown_type() {
-        assert!(parse_line("x unknown -", Path::new("test.conf"), 1).is_none());
-    }
-
-    #[test]
-    fn test_invalid_flag_matches_c_classification() {
-        // C systemd-sysusers treats every parse error as fatal: `parse_line`
-        // returns a negative errno that aborts the read before any account is
-        // written (exit 1). Verify each syntax error sets the invalid flag while
-        // valid, empty, and comment lines leave it clear.
-        let src = Path::new("test.conf");
-        let check = |line: &str| {
-            let mut invalid = false;
-            let _ = parse_line_inner(line, src, 1, &mut invalid);
-            invalid
-        };
-
-        // Fatal: too few fields, unknown type, invalid ID specification.
-        assert!(check("u"), "too few fields must be fatal");
-        assert!(check("q foo 1234"), "unknown type must be fatal");
-        assert!(check("u foo notanuid"), "invalid ID must be fatal");
-
-        // Not a parse error: well-formed lines, blanks, and comments.
-        assert!(!check("u foo 1234"), "valid line must not be fatal");
-        assert!(!check("g grp -"), "valid group line must not be fatal");
-        assert!(!check(""), "empty line must not be fatal");
-        assert!(!check("   "), "whitespace line must not be fatal");
-        assert!(!check("# comment"), "comment must not be fatal");
-    }
-
-    #[test]
-    fn test_parse_line_uid_gid() {
-        let entry = parse_line("u myuser 500:600 \"My User\"", Path::new("test.conf"), 1).unwrap();
-        assert_eq!(entry.id, IdSpec::UidGid(500, 600));
-    }
-
-    #[test]
-    fn test_parse_line_auto_uid_with_group() {
-        let entry = parse_line("u myuser -:audio \"My User\"", Path::new("test.conf"), 1).unwrap();
-        assert_eq!(entry.id, IdSpec::AutoUidWithGroup("audio".to_string()));
-    }
-
-    #[test]
-    fn test_parse_line_uid_with_group_name() {
-        let entry =
-            parse_line("u myuser 500:audio \"My User\"", Path::new("test.conf"), 1).unwrap();
-        assert_eq!(entry.id, IdSpec::UidWithGroupName(500, "audio".to_string()));
-    }
-
-    #[test]
-    fn test_parse_line_file_path_id() {
-        let entry = parse_line("u myuser /var/lib/myapp - - -", Path::new("test.conf"), 1).unwrap();
-        assert_eq!(entry.id, IdSpec::FilePath(PathBuf::from("/var/lib/myapp")));
-    }
-
-    #[test]
-    fn test_split_fields_basic() {
-        let fields = split_fields("u http 33 \"HTTP Server\" /srv/http /usr/sbin/nologin");
-        assert_eq!(fields.len(), 6);
-        assert_eq!(fields[0], "u");
-        assert_eq!(fields[1], "http");
-        assert_eq!(fields[2], "33");
-        assert_eq!(fields[3], "HTTP Server");
-        assert_eq!(fields[4], "/srv/http");
-        assert_eq!(fields[5], "/usr/sbin/nologin");
-    }
-
-    #[test]
-    fn test_split_fields_extra_whitespace() {
-        let fields = split_fields("  g   wheel   10  ");
-        assert_eq!(fields, vec!["g", "wheel", "10"]);
-    }
-
-    #[test]
-    fn test_split_fields_single_quoted() {
-        let fields = split_fields("u test - 'Test User'");
-        assert_eq!(fields.len(), 4);
-        assert_eq!(fields[3], "Test User");
-    }
-
-    #[test]
-    fn test_split_fields_escape_in_quotes() {
-        let fields = split_fields(r#"u test - "Test \"User\"""#);
-        assert_eq!(fields.len(), 4);
-        assert_eq!(fields[3], "Test \"User\"");
-    }
-
-    #[test]
-    fn test_parse_config_file_basic() {
-        let dir = std::env::temp_dir().join("systemd-sysusers-test-basic");
-        let _ = fs::create_dir_all(&dir);
-        let path = dir.join("test.conf");
-        let mut f = fs::File::create(&path).unwrap();
-        writeln!(f, "# System users for myapp").unwrap();
-        writeln!(f, "g myapp-group -").unwrap();
-        writeln!(
-            f,
-            "u myapp-user - \"MyApp Service\" /var/lib/myapp /usr/sbin/nologin"
-        )
-        .unwrap();
-        writeln!(f).unwrap();
-        writeln!(f, "# Reserved range").unwrap();
-        writeln!(f, "r - 900-999").unwrap();
-        drop(f);
-
-        let entries = parse_config_file(&path, &mut false).unwrap();
-        assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0].entry_type, EntryType::CreateGroup);
-        assert_eq!(entries[0].name, "myapp-group");
-        assert_eq!(entries[1].entry_type, EntryType::CreateUser);
-        assert_eq!(entries[1].name, "myapp-user");
-        assert_eq!(entries[2].entry_type, EntryType::ReserveRange);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_discover_config_files_no_crash() {
-        let _files = discover_config_files();
-    }
-
-    #[test]
-    fn test_user_exists_root() {
-        // root should always exist on Linux
-        assert!(user_exists("root"));
-    }
-
-    #[test]
-    fn test_user_exists_nonexistent() {
-        assert!(!user_exists("zzzz_nonexistent_user_99999"));
-    }
-
-    #[test]
-    fn test_group_exists_root() {
-        assert!(group_exists("root"));
-    }
-
-    #[test]
-    fn test_group_exists_nonexistent() {
-        assert!(!group_exists("zzzz_nonexistent_group_99999"));
-    }
-
-    #[test]
-    fn test_lookup_uid_root() {
-        assert_eq!(lookup_uid("root"), Some(0));
-    }
-
-    #[test]
-    fn test_lookup_gid_root() {
-        assert_eq!(lookup_gid("root"), Some(0));
-    }
-
-    #[test]
-    fn test_uid_exists_zero() {
-        assert!(uid_exists(0)); // root
-    }
-
-    #[test]
-    fn test_gid_exists_zero() {
-        assert!(gid_exists(0)); // root
-    }
-
-    #[test]
-    fn test_find_available_uid() {
-        let reserved = BTreeSet::new();
-        let uid = find_available_uid(&reserved);
-        // Should find something in the system range
-        if let Some(uid) = uid {
-            assert!((SYSTEM_UID_MIN..=SYSTEM_UID_MAX).contains(&uid));
-        }
-        // It's OK if all UIDs are taken (unlikely in tests)
-    }
-
-    #[test]
-    fn test_find_available_gid() {
-        let reserved = BTreeSet::new();
-        let gid = find_available_gid(&reserved);
-        if let Some(gid) = gid {
-            assert!((SYSTEM_UID_MIN..=SYSTEM_UID_MAX).contains(&gid));
-        }
-    }
-
-    #[test]
-    fn test_reserve_range_processing() {
-        let entry = parse_line("r - 500-510", Path::new("test.conf"), 1).unwrap();
-        let mut reserved_uids = BTreeSet::new();
-        let mut reserved_gids = BTreeSet::new();
-
-        let result = process_entry(
-            &entry,
-            &mut reserved_uids,
-            &mut reserved_gids,
-            Path::new("/"),
-            true, // dry run
-            false,
-        );
-
-        assert!(result);
-        assert!(reserved_uids.contains(&500));
-        assert!(reserved_uids.contains(&510));
-        assert!(reserved_gids.contains(&505));
-        assert_eq!(reserved_uids.len(), 11); // 500-510 inclusive
-    }
-
-    #[test]
-    fn test_id_spec_parse_automatic() {
-        assert_eq!(
-            IdSpec::parse("-", EntryType::CreateUser),
-            Some(IdSpec::Automatic)
-        );
-        assert_eq!(
-            IdSpec::parse("", EntryType::CreateUser),
-            Some(IdSpec::Automatic)
-        );
-    }
-
-    #[test]
-    fn test_id_spec_parse_uid() {
-        assert_eq!(
-            IdSpec::parse("500", EntryType::CreateUser),
-            Some(IdSpec::Uid(500))
-        );
-    }
-
-    #[test]
-    fn test_id_spec_parse_uid_gid() {
-        assert_eq!(
-            IdSpec::parse("500:600", EntryType::CreateUser),
-            Some(IdSpec::UidGid(500, 600))
-        );
-    }
-
-    #[test]
-    fn test_id_spec_parse_range() {
-        assert_eq!(
-            IdSpec::parse("100-999", EntryType::ReserveRange),
-            Some(IdSpec::Range(100, 999))
-        );
-    }
-
-    #[test]
-    fn test_id_spec_parse_file_path() {
-        assert_eq!(
-            IdSpec::parse("/var/lib/myapp", EntryType::CreateUser),
-            Some(IdSpec::FilePath(PathBuf::from("/var/lib/myapp")))
-        );
-    }
-
-    #[test]
-    fn test_parse_line_minimal() {
-        let entry = parse_line("g mygroup", Path::new("test.conf"), 1).unwrap();
-        assert_eq!(entry.entry_type, EntryType::CreateGroup);
-        assert_eq!(entry.name, "mygroup");
-        assert_eq!(entry.id, IdSpec::Automatic);
-        assert!(entry.gecos.is_none());
-        assert!(entry.home.is_none());
-        assert!(entry.shell.is_none());
-    }
-
-    #[test]
-    fn test_parse_line_defaults() {
-        let entry =
-            parse_line("u myuser - - /var/lib/myuser -", Path::new("test.conf"), 1).unwrap();
-        assert_eq!(entry.id, IdSpec::Automatic);
-        assert!(entry.gecos.is_none());
-        assert_eq!(entry.home.as_deref(), Some("/var/lib/myuser"));
-        assert!(entry.shell.is_none());
-    }
-
-    #[test]
-    fn test_parse_line_too_few_fields() {
-        assert!(parse_line("u", Path::new("test.conf"), 1).is_none());
-    }
-
-    #[test]
-    fn test_process_group_dry_run() {
-        let entry = parse_line("g testgroup-dryrun -", Path::new("test.conf"), 1).unwrap();
-        let mut reserved_uids = BTreeSet::new();
-        let mut reserved_gids = BTreeSet::new();
-
-        let result = process_entry(
-            &entry,
-            &mut reserved_uids,
-            &mut reserved_gids,
-            Path::new("/"),
-            true, // dry run
-            false,
-        );
-
-        assert!(result);
-    }
-
-    #[test]
-    fn test_process_user_dry_run() {
-        let entry = parse_line(
-            "u testuser-dryrun - \"Test User\" / /usr/sbin/nologin",
-            Path::new("test.conf"),
-            1,
-        )
-        .unwrap();
-        let mut reserved_uids = BTreeSet::new();
-        let mut reserved_gids = BTreeSet::new();
-
-        let result = process_entry(
-            &entry,
-            &mut reserved_uids,
-            &mut reserved_gids,
-            Path::new("/"),
-            true, // dry run
-            false,
-        );
-
-        assert!(result);
-    }
-
-    #[test]
-    fn test_entry_ordering() {
-        // Verify entries are processed in correct order:
-        // ranges -> groups -> users -> memberships
-        let entries = [
-            parse_line("m user:group", Path::new("test.conf"), 4).unwrap(),
-            parse_line("u myuser -", Path::new("test.conf"), 3).unwrap(),
-            parse_line("r - 900-999", Path::new("test.conf"), 1).unwrap(),
-            parse_line("g mygroup -", Path::new("test.conf"), 2).unwrap(),
-        ];
-
-        let ranges: Vec<_> = entries
-            .iter()
-            .filter(|e| e.entry_type == EntryType::ReserveRange)
-            .collect();
-        let groups: Vec<_> = entries
-            .iter()
-            .filter(|e| e.entry_type == EntryType::CreateGroup)
-            .collect();
-        let users: Vec<_> = entries
-            .iter()
-            .filter(|e| e.entry_type == EntryType::CreateUser)
-            .collect();
-        let memberships: Vec<_> = entries
-            .iter()
-            .filter(|e| e.entry_type == EntryType::AddToGroup)
-            .collect();
-
-        assert_eq!(ranges.len(), 1);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(users.len(), 1);
-        assert_eq!(memberships.len(), 1);
-    }
+    main_function(run)
 }

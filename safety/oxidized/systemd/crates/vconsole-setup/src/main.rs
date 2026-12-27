@@ -1,627 +1,700 @@
-//! systemd-vconsole-setup — Configure virtual console font and keymap
-//!
-//! Reads configuration from /etc/vconsole.conf and applies the configured
-//! keyboard layout and console font to virtual consoles. This is a drop-in
-//! replacement for systemd-vconsole-setup.
-//!
-//! Configuration file format (/etc/vconsole.conf):
-//!   KEYMAP=us
-//!   KEYMAP_TOGGLE=
-//!   FONT=latarcyrheb-sun16
-//!   FONT_MAP=
-//!   FONT_UNIMAP=
-//!
-//! The tool applies the keymap using loadkeys(1) and the font using setfont(1).
-//! If called with a TTY device argument, it applies settings only to that TTY.
-//! Otherwise it applies to the current console.
+//! systemd-vconsole-setup: `src/vconsole/vconsole-setup.c`
 
-use std::collections::HashMap;
-use std::fs;
-use std::io::{self, BufRead};
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+mod console_ioctl;
 
-use clap::Parser;
+use std::ffi::{CString, OsString};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::process::ExitCode;
 
-const EXIT_SUCCESS: u8 = 0;
-const EXIT_FAILURE: u8 = 1;
+use nix::fcntl::OFlag;
+use nix::sys::stat::{Mode, umask};
+use nix::unistd::{AccessFlags, access};
+use sd_basic::creds_util::read_credential_strings_many;
+use sd_basic::env_file::parse_env_file;
+use sd_basic::errno::{errno_is_device_absent, errno_is_not_supported};
+use sd_basic::fileio::{WriteStringFileFlags, write_string_file};
+use sd_basic::io_util::loop_write;
+use sd_basic::locale_util::is_locale_utf8;
+use sd_basic::parse_util::safe_atou;
+use sd_basic::percent_util::parse_percent_unbounded;
+use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_get_key_many};
+use sd_basic::process_util::{
+    ForkFlags, ForkResult, WaitFlags, pidref_safe_fork, pidref_wait_for_terminate_and_check,
+};
+use sd_basic::terminal_util::{lock_dev_console, open_terminal, tcgetattr, tcsetattr};
+use sd_basic::vconsole_util::vconsole_keymap_from_efi;
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_notice, log_warning,
+    log_warning_errno,
+};
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function_with_positive_failure};
 
-/// Default configuration file path.
-const VCONSOLE_CONF: &str = "/etc/vconsole.conf";
+use console_ioctl::{ConsoleFont, K_UNICODE, K_XLATE, KD_TEXT};
 
-/// Paths to search for loadkeys.
-const LOADKEYS_PATHS: &[&str] = &["/usr/bin/loadkeys", "/bin/loadkeys", "/usr/sbin/loadkeys"];
+const KBD_LOADKEYS: &str = "/usr/bin/loadkeys";
+const KBD_SETFONT: &str = "/usr/bin/setfont";
+const SYSTEMD_DEFAULT_KEYMAP: &str = "us";
 
-/// Paths to search for setfont.
-const SETFONT_PATHS: &[&str] = &["/usr/bin/setfont", "/bin/setfont", "/usr/sbin/setfont"];
+const EXIT_SUCCESS: i32 = 0;
+const EXIT_FAILURE: i32 = 1;
+/// From sysexits.h
+const EX_OSERR: i32 = 71;
 
-/// systemd-vconsole-setup — Configure virtual console font and keymap
-#[derive(Parser, Debug)]
-#[command(name = "systemd-vconsole-setup", version, about)]
-struct Cli {
-    /// TTY device to configure (e.g. /dev/tty1). If omitted, configures the
-    /// current console.
-    tty: Option<String>,
-}
+/// The highest number a virtual console can have.
+const MAX_NR_CONSOLES: u32 = 63;
 
-/// Configuration parsed from /etc/vconsole.conf.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct VconsoleConfig {
-    /// Console keyboard mapping (e.g. "us", "de", "uk")
+#[derive(Default)]
+struct Context {
     keymap: Option<String>,
-    /// Toggle keymap for switching between two layouts
     keymap_toggle: Option<String>,
-    /// Console font name (e.g. "latarcyrheb-sun16", "Lat2-Terminus16")
     font: Option<String>,
-    /// Console font map file
     font_map: Option<String>,
-    /// Console font unicode map file
     font_unimap: Option<String>,
+    /// In percent
+    font_scale: Option<i32>,
 }
 
-impl VconsoleConfig {
-    /// Load configuration from /etc/vconsole.conf.
-    fn load() -> Self {
-        Self::load_from(Path::new(VCONSOLE_CONF))
+fn parse_font_scale(s: &str) -> Result<i32> {
+    match safe_atou(s) {
+        // What parse_percent_unbounded() has room for.
+        Ok(u) => i32::try_from(u)
+            .ok()
+            .and_then(|u| u.checked_mul(100))
+            .ok_or(Errno::ERANGE),
+        Err(_) => parse_percent_unbounded(s),
+    }
+}
+
+impl Context {
+    /// In the order keymap, its toggle, font, its map and its Unicode map, scale. `what` is for the
+    /// error message.
+    fn from_values(values: [Option<String>; 6], what: &str) -> Self {
+        let [
+            keymap,
+            keymap_toggle,
+            font,
+            font_map,
+            font_unimap,
+            font_scale,
+        ] = values;
+        let font_scale = font_scale.and_then(|s| {
+            parse_font_scale(&s)
+                .inspect_err(|e| {
+                    log_warning_errno!(*e, "Failed to parse {what}, ignoring");
+                })
+                .ok()
+        });
+        Self {
+            keymap,
+            keymap_toggle,
+            font,
+            font_map,
+            font_unimap,
+            font_scale,
+        }
     }
 
-    /// Load configuration from a specific path.
-    fn load_from(path: &Path) -> Self {
-        let mut config = VconsoleConfig::default();
+    /// What `src` has takes precedence over what is here.
+    fn merge(&mut self, src: Self) {
+        self.keymap = src.keymap.or(self.keymap.take());
+        self.keymap_toggle = src.keymap_toggle.or(self.keymap_toggle.take());
+        self.font = src.font.or(self.font.take());
+        self.font_map = src.font_map.or(self.font_map.take());
+        self.font_unimap = src.font_unimap.or(self.font_unimap.take());
+        self.font_scale = src.font_scale.or(self.font_scale);
+    }
 
-        let file = match fs::File::open(path) {
-            Ok(f) => f,
-            Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound {
-                    eprintln!(
-                        "systemd-vconsole-setup: Failed to read {}: {}",
-                        path.display(),
-                        e
-                    );
-                }
-                return config;
+    fn read_efi(&mut self) -> Result {
+        match vconsole_keymap_from_efi()? {
+            Some(keymap) => self.keymap = Some(keymap),
+            None => log_debug!(
+                "No vconsole keymap matches firmware-provided keyboard layout, ignoring."
+            ),
+        }
+        Ok(())
+    }
+
+    fn read_creds(&mut self) {
+        let names = [
+            "vconsole.keymap",
+            "vconsole.keymap_toggle",
+            "vconsole.font",
+            "vconsole.font_map",
+            "vconsole.font_unimap",
+            "vconsole.font_scale",
+        ];
+        let mut values = [const { None }; 6];
+        if let Err(e) = read_credential_strings_many(names, &mut values) {
+            log_warning_errno!(e, "Failed to import credentials, ignoring");
+        }
+        self.merge(Self::from_values(values, "vconsole.font_scale credential"));
+    }
+
+    fn read_env(&mut self) -> Result {
+        let keys = [
+            "KEYMAP",
+            "KEYMAP_TOGGLE",
+            "FONT",
+            "FONT_MAP",
+            "FONT_UNIMAP",
+            "FONT_SCALE",
+        ];
+        let values = parse_env_file("/etc/vconsole.conf", keys).inspect_err(|e| {
+            if *e != Errno::ENOENT {
+                log_warning_errno!(*e, "Failed to read /etc/vconsole.conf, ignoring");
             }
-        };
+        })?;
+        self.merge(Self::from_values(
+            values,
+            "FONT_SCALE= in /etc/vconsole.conf",
+        ));
+        Ok(())
+    }
 
-        let reader = io::BufReader::new(file);
-        let mut vars: HashMap<String, String> = HashMap::new();
+    fn read_proc_cmdline(&mut self) -> Result {
+        let keys = [
+            "vconsole.keymap",
+            "vconsole.keymap_toggle",
+            "vconsole.font",
+            "vconsole.font_map",
+            "vconsole.font_unimap",
+            "vconsole.font_scale",
+            // Old names
+            "vconsole.keymap.toggle",
+            "vconsole.font.map",
+            "vconsole.font.unimap",
+        ];
+        let [
+            keymap,
+            keymap_toggle,
+            font,
+            font_map,
+            font_unimap,
+            font_scale,
+            old_keymap_toggle,
+            old_font_map,
+            old_font_unimap,
+        ] = proc_cmdline_get_key_many(ProcCmdlineFlags::STRIP_RD_PREFIX, &keys).inspect_err(
+            |e| {
+                if *e != Errno::ENOENT {
+                    log_warning_errno!(*e, "Failed to read /proc/cmdline, ignoring");
+                }
+            },
+        )?;
+        self.merge(Self::from_values(
+            [
+                keymap,
+                keymap_toggle.or(old_keymap_toggle),
+                font,
+                font_map.or(old_font_map),
+                font_unimap.or(old_font_unimap),
+                font_scale,
+            ],
+            "vconsole.font_scale from /proc/cmdline",
+        ));
+        Ok(())
+    }
 
-        for line in reader.lines() {
-            let line = match line {
-                Ok(l) => l,
-                Err(_) => continue,
-            };
-            let trimmed = line.trim();
+    /// From the lowest priority to the highest. Whatever is wrong with one of them has been logged.
+    fn load_config() -> Self {
+        let mut c = Self::default();
+        let _ = c.read_efi();
+        c.read_creds();
+        let _ = c.read_env();
+        let _ = c.read_proc_cmdline();
+        c
+    }
+}
 
-            // Skip empty lines and comments
-            if trimmed.is_empty() || trimmed.starts_with('#') {
+/// The value unless it is empty, which stands for not being set.
+fn non_empty(s: &Option<String>) -> Option<&str> {
+    s.as_deref().filter(|s| !s.is_empty())
+}
+
+fn verify_vc_allocation(idx: u32) -> Result {
+    access(format!("/dev/vcs{idx}").as_str(), AccessFlags::F_OK)
+}
+
+/// `EBUSY` unless keys are translated to characters. In other modes, most likely a graphical session
+/// uses the console, which we would disturb.
+/// See <https://lists.freedesktop.org/archives/systemd-devel/2013-February/008573.html>
+fn verify_vc_kbmode(fd: BorrowedFd) -> Result {
+    match console_ioctl::keyboard_mode(fd)? {
+        K_XLATE | K_UNICODE => Ok(()),
+        _ => Err(Errno::EBUSY),
+    }
+}
+
+/// `EBUSY` in graphics mode, in which the kernel refuses to change the font.
+fn verify_vc_display_mode(fd: BorrowedFd) -> Result {
+    match console_ioctl::display_mode(fd)? {
+        KD_TEXT => Ok(()),
+        _ => Err(Errno::EBUSY),
+    }
+}
+
+fn enable_disable(b: bool) -> &'static str {
+    if b { "enable" } else { "disable" }
+}
+
+fn toggle_utf8_vc(name: &str, fd: BorrowedFd, utf8: bool) -> Result {
+    let what = enable_disable(utf8);
+    console_ioctl::set_keyboard_mode(fd, if utf8 { K_UNICODE } else { K_XLATE })
+        .map_err(|e| log_warning_errno!(e, "Failed to {what} UTF-8 kbdmode on {name}"))?;
+    loop_write(fd, if utf8 { "\x1b%G" } else { "\x1b%@" })
+        .map_err(|e| log_warning_errno!(e, "Failed to {what} UTF-8 term processing on {name}"))?;
+    tcgetattr(fd)
+        .and_then(|mut tc| {
+            if utf8 {
+                tc.c_iflag |= libc::IUTF8;
+            } else {
+                tc.c_iflag &= !libc::IUTF8;
+            }
+            tcsetattr(fd, &tc)
+        })
+        .map_err(|e| log_warning_errno!(e, "Failed to {what} iutf8 flag on {name}"))?;
+    log_debug!("UTF-8 kbdmode {what}d on {name}");
+    Ok(())
+}
+
+fn toggle_utf8_sysfs(utf8: bool) -> Result {
+    let what = enable_disable(utf8);
+    write_string_file(
+        "/sys/module/vt/parameters/default_utf8",
+        if utf8 { "1" } else { "0" },
+        WriteStringFileFlags::DISABLE_BUFFER,
+    )
+    .map_err(|e| log_warning_errno!(e, "Failed to {what} sysfs UTF-8 flag"))?;
+    log_debug!("Sysfs UTF-8 flag {what}d");
+    Ok(())
+}
+
+/// Whether the program is there. If not that is no error, but nothing gets set up.
+fn have_program(path: &str, purpose: &str) -> Result<bool> {
+    match access(path, AccessFlags::X_OK) {
+        Ok(()) => Ok(true),
+        Err(Errno::ENOENT) => {
+            log_notice!("'{path}' is not available, skipping {purpose} setup.");
+            Ok(false)
+        }
+        Err(e) => Err(log_error_errno!(
+            e,
+            "Failed to check if '{path}' is available"
+        )),
+    }
+}
+
+/// Returns the exit status.
+fn run_program(name: &str, args: &[&str], flags: WaitFlags) -> Result<i32> {
+    log_debug!("Executing \"{}\"...", args.join(" "));
+    let argv = args
+        .iter()
+        .map(|a| CString::new(*a).map_err(|_e| Errno::EINVAL))
+        .collect::<Result<Vec<_>>>()?;
+
+    let fork_flags = ForkFlags::RESET_SIGNALS
+        | ForkFlags::CLOSE_ALL_FDS
+        | ForkFlags::RLIMIT_NOFILE_SAFE
+        | ForkFlags::LOG;
+    match pidref_safe_fork(name, fork_flags)? {
+        ForkResult::Parent(child) => {
+            pidref_wait_for_terminate_and_check(Some(args[0]), &child, flags)
+        }
+        ForkResult::Child(_) => {
+            let _ = nix::unistd::execv(&argv[0], &argv);
+            // SAFETY: ends the process at once, since the exit handlers are the parent's.
+            unsafe { libc::_exit(EXIT_FAILURE) }
+        }
+    }
+}
+
+/// Returns whether anything was done.
+fn keyboard_load_and_wait(vc: &str, c: &Context, utf8: bool) -> Result<bool> {
+    let keymap = non_empty(&c.keymap).unwrap_or(SYSTEMD_DEFAULT_KEYMAP);
+    if keymap == "@kernel" || !have_program(KBD_LOADKEYS, "keyboard mapping")? {
+        return Ok(false);
+    }
+
+    let mut args = vec![KBD_LOADKEYS, "-q", "-C", vc];
+    if utf8 {
+        args.push("-u");
+    }
+    args.push(keymap);
+    args.extend(non_empty(&c.keymap_toggle));
+    match run_program("(loadkeys)", &args, WaitFlags::LOG)? {
+        EXIT_SUCCESS => Ok(true),
+        _ => Err(Errno::EPROTO),
+    }
+}
+
+/// Returns whether anything was done.
+fn font_load_and_wait(fd: BorrowedFd, vc: &str, c: &Context) -> Result<bool> {
+    // Fonts can only be shown as they are, or twice as big.
+    let double = match c.font_scale {
+        None => false,
+        Some(requested) => {
+            let font_scale = if requested < 150 { 100 } else { 200 };
+            if font_scale != requested {
+                log_debug!("Font scale {requested}% is requested, clamped to {font_scale}%");
+            }
+            font_scale == 200
+        }
+    };
+    let (font, font_map, font_unimap) = (
+        non_empty(&c.font),
+        non_empty(&c.font_map),
+        non_empty(&c.font_unimap),
+    );
+    if font.is_none() && font_map.is_none() && font_unimap.is_none() && !double {
+        return Ok(false);
+    }
+    if !have_program(KBD_SETFONT, "console font")? {
+        return Ok(false);
+    }
+
+    match verify_vc_display_mode(fd) {
+        Ok(()) => {}
+        // verify_source_vc() has told about it already.
+        Err(e @ Errno::EBUSY) => {
+            log_debug_errno!(
+                e,
+                "Virtual console {vc} is not in KD_TEXT, skipping font setup."
+            );
+            return Ok(false);
+        }
+        Err(e) => {
+            return Err(log_error_errno!(
+                e,
+                "Failed to check display mode of '{vc}'"
+            ));
+        }
+    }
+    // Early on, this can be the dummy console, which has no fonts.
+    match console_ioctl::font_metadata(fd) {
+        Ok(_) => {}
+        Err(e) if errno_is_not_supported(e) => {
+            log_notice!("'{vc}' has no font support, skipping.");
+            return Ok(false);
+        }
+        Err(e) => {
+            return Err(log_error_errno!(
+                e,
+                "Failed to check '{vc}' has font support"
+            ));
+        }
+    }
+
+    let mut args = vec![KBD_SETFONT, "-C", vc];
+    if double {
+        args.push("-d");
+    }
+    if let Some(font_map) = font_map {
+        args.extend(["-m", font_map]);
+    }
+    if let Some(font_unimap) = font_unimap {
+        args.extend(["-u", font_unimap]);
+    }
+    args.extend(font);
+    match run_program("(setfont)", &args, WaitFlags::LOG_ABNORMAL)? {
+        EXIT_SUCCESS => Ok(true),
+        EX_OSERR => {
+            log_notice!("{KBD_SETFONT} failed with a \"system error\" (EX_OSERR), ignoring.");
+            Ok(false)
+        }
+        r => Err(log_error_synthetic!(
+            Errno::EPROTO,
+            "{KBD_SETFONT} failed with exit status {r}."
+        )),
+    }
+}
+
+/// The font of a console, with the table that maps Unicode to its characters.
+fn read_font(src_fd: BorrowedFd) -> Option<ConsoleFont> {
+    let metadata = console_ioctl::font_metadata(src_fd)
+        .inspect_err(|e| {
+            log_warning_errno!(
+                *e,
+                "KD_FONT_OP_GET failed while trying to get the font metadata"
+            );
+        })
+        .ok()?;
+    if !metadata.is_valid() {
+        log_warning!(
+            "Invalid font metadata - width: {} (max 32), height: {} (max 32), count: {} (max 512)",
+            metadata.width,
+            metadata.height,
+            metadata.charcount
+        );
+        return None;
+    }
+    let mut font = console_ioctl::font_data(src_fd, metadata)
+        .inspect_err(|e| {
+            log_warning_errno!(
+                *e,
+                "KD_FONT_OP_GET failed while trying to read the font data"
+            );
+        })
+        .ok()?;
+    font.unipairs = console_ioctl::unicode_map(src_fd)
+        .inspect_err(|e| {
+            log_warning_errno!(
+                *e,
+                "GIO_UNIMAP failed while trying to read unicode mappings"
+            );
+        })
+        .ok()?;
+    Some(font)
+}
+
+fn copy_font(font: &mut ConsoleFont, fd: BorrowedFd, i: u32) {
+    if let Err(e) = verify_vc_display_mode(fd) {
+        log_debug_errno!(e, "KD_FONT_OP_SET skipped: tty{i} is not in text mode");
+        return;
+    }
+    if let Err(e) = console_ioctl::set_font(fd, font) {
+        log_warning_errno!(
+            e,
+            "KD_FONT_OP_SET failed, fonts will not be copied to tty{i}"
+        );
+        return;
+    }
+    if let Err(e) = console_ioctl::clear_unicode_map(fd) {
+        log_warning_errno!(
+            e,
+            "PIO_UNIMAPCLR failed, unimaps might be incorrect for tty{i}"
+        );
+        return;
+    }
+    if let Err(e) = console_ioctl::set_unicode_map(fd, &mut font.unipairs) {
+        log_warning_errno!(
+            e,
+            "PIO_UNIMAP failed, unimaps might be incorrect for tty{i}"
+        );
+        return;
+    }
+    log_debug!("Font and unimap successfully copied to /dev/tty{i}");
+}
+
+/// A new console has the font of the one it is made from. This takes care of those that are there
+/// already, also when the service is started again with another font.
+fn setup_remaining_vcs(src_fd: BorrowedFd, src_idx: u32, utf8: bool) {
+    let mut font = read_font(src_fd);
+    if font.is_none() {
+        log_warning!("Fonts will not be copied to remaining consoles");
+    }
+
+    for i in (1..=MAX_NR_CONSOLES).filter(|i| *i != src_idx) {
+        if verify_vc_allocation(i).is_err() {
+            continue;
+        }
+        let ttyname = format!("/dev/tty{i}");
+        let fd = match open_vc(&ttyname) {
+            Ok(fd) => fd,
+            Err(e) => {
+                log_warning_errno!(e, "Unable to open tty{i}, fonts will not be copied");
                 continue;
             }
+        };
+        if verify_vc_kbmode(fd.as_fd()).is_err() {
+            continue;
+        }
+        let _ = toggle_utf8_vc(&ttyname, fd.as_fd(), utf8);
+        if let Some(font) = &mut font {
+            copy_font(font, fd.as_fd(), i);
+        }
+    }
+}
 
-            // Parse KEY=VALUE or KEY="VALUE" or KEY='VALUE'
-            if let Some(pos) = trimmed.find('=') {
-                let key = trimmed[..pos].trim().to_string();
-                let mut value = trimmed[pos + 1..].trim().to_string();
+fn open_vc(path: &str) -> Result<OwnedFd> {
+    open_terminal(path, OFlag::O_RDWR | OFlag::O_CLOEXEC | OFlag::O_NOCTTY)
+}
 
-                // Strip surrounding quotes
-                if ((value.starts_with('"') && value.ends_with('"'))
-                    || (value.starts_with('\'') && value.ends_with('\'')))
-                    && value.len() >= 2
-                {
-                    value = value[1..value.len() - 1].to_string();
+/// What to configure.
+struct SourceVc {
+    fd: OwnedFd,
+    path: String,
+    /// None if it was given on the command line, then the others do not follow it.
+    idx: Option<u32>,
+}
+
+/// The first console that can be configured. `EBUSY` if there are some, but others use them all, and
+/// `ENOENT` if there is none.
+fn find_source_vc() -> Result<SourceVc> {
+    // Not to be able to open one says more than that it is busy, or that it does not exist.
+    let mut err: Option<Errno> = None;
+    for i in 1..=MAX_NR_CONSOLES {
+        if let Err(e) = verify_vc_allocation(i) {
+            log_debug_errno!(e, "VC {i} existence check failed, skipping");
+            err = err.or(Some(e));
+            continue;
+        }
+        let path = format!("/dev/tty{i}");
+        let fd = match open_vc(&path) {
+            Ok(fd) => fd,
+            Err(e) => {
+                log_debug_errno!(e, "Failed to open terminal {path}, ignoring");
+                if matches!(err, None | Some(Errno::EBUSY | Errno::ENOENT)) {
+                    err = Some(e);
                 }
-
-                if !value.is_empty() {
-                    vars.insert(key, value);
-                }
+                continue;
             }
+        };
+        let r = verify_vc_kbmode(fd.as_fd())
+            .inspect_err(|e| {
+                log_debug_errno!(*e, "Failed to check VC {path} keyboard mode");
+            })
+            .and_then(|()| {
+                verify_vc_display_mode(fd.as_fd()).inspect_err(|e| {
+                    log_debug_errno!(*e, "Failed to check VC {path} display mode");
+                })
+            });
+        if let Err(e) = r {
+            if matches!(err, None | Some(Errno::ENOENT)) {
+                err = Some(e);
+            }
+            continue;
         }
-
-        config.keymap = vars.remove("KEYMAP");
-        config.keymap_toggle = vars.remove("KEYMAP_TOGGLE");
-        config.font = vars.remove("FONT");
-        config.font_map = vars.remove("FONT_MAP");
-        config.font_unimap = vars.remove("FONT_UNIMAP");
-
-        config
+        log_debug!("Selecting {path} as source console");
+        return Ok(SourceVc {
+            fd,
+            path,
+            idx: Some(i),
+        });
     }
-
-    /// Check if any configuration is set.
-    fn has_keymap(&self) -> bool {
-        self.keymap.is_some()
-    }
-
-    fn has_font(&self) -> bool {
-        self.font.is_some()
-    }
+    Err(err.unwrap_or(Errno::ENOENT))
 }
 
-/// Find an executable in the given list of paths, falling back to PATH lookup.
-fn find_executable(paths: &[&str], name: &str) -> Option<PathBuf> {
-    // First, check explicit paths
-    for path in paths {
-        let p = Path::new(path);
-        if p.exists() {
-            return Some(p.to_path_buf());
-        }
-    }
-
-    // Fall back to searching PATH via `which`-style lookup
-    if let Ok(output) = Command::new("which").arg(name).output()
-        && output.status.success()
-    {
-        let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !path_str.is_empty() {
-            return Some(PathBuf::from(path_str));
-        }
-    }
-
-    None
-}
-
-/// Apply the keyboard mapping using loadkeys.
-fn apply_keymap(config: &VconsoleConfig, tty: Option<&str>, verbose: bool) -> bool {
-    let keymap = match &config.keymap {
-        Some(k) => k,
-        None => return true,
-    };
-
-    let loadkeys = match find_executable(LOADKEYS_PATHS, "loadkeys") {
-        Some(p) => p,
-        None => {
-            eprintln!(
-                "systemd-vconsole-setup: loadkeys not found, cannot set keymap '{}'.",
-                keymap
-            );
-            return false;
-        }
-    };
-
-    if verbose {
-        eprintln!(
-            "systemd-vconsole-setup: Setting keymap to '{}' using {}",
-            keymap,
-            loadkeys.display()
+fn verify_source_vc(src_vc: &str) -> Result<SourceVc> {
+    let fd = open_vc(src_vc).map_err(|e| log_error_errno!(e, "Failed to open {src_vc}"))?;
+    console_ioctl::foreground_console(fd.as_fd())
+        .map_err(|e| log_error_errno!(e, "Device {src_vc} is not a virtual console"))?;
+    console_ioctl::active_console(fd.as_fd())
+        .and_then(|active| verify_vc_allocation(active.into()))
+        .map_err(|e| log_error_errno!(e, "Virtual console {src_vc} is not allocated"))?;
+    verify_vc_kbmode(fd.as_fd()).map_err(|e| {
+        log_error_errno!(e, "Virtual console {src_vc} is not in K_XLATE or K_UNICODE")
+    })?;
+    // The rest can still be set up, but setfont(8) ignores this silently.
+    if verify_vc_display_mode(fd.as_fd()).is_err() {
+        log_notice!(
+            "Virtual console {src_vc} is not in KD_TEXT, font settings likely won't be applied."
         );
     }
+    Ok(SourceVc {
+        fd,
+        path: src_vc.to_owned(),
+        idx: None,
+    })
+}
 
-    let mut cmd = Command::new(&loadkeys);
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "main_function() hands over the arguments"
+)]
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    umask(Mode::from_bits_truncate(0o022));
 
-    // loadkeys -q for quiet operation
-    cmd.arg("-q");
-
-    // If a TTY is specified, use -C to target that console
-    if let Some(tty_dev) = tty {
-        cmd.arg("-C");
-        cmd.arg(tty_dev);
-    }
-
-    // Add the keymap
-    cmd.arg(keymap);
-
-    // If there's a toggle keymap, add it too
-    if let Some(toggle) = &config.keymap_toggle {
-        cmd.arg(toggle);
-    }
-
-    match cmd.status() {
-        Ok(status) => {
-            if status.success() {
-                if verbose {
-                    eprintln!(
-                        "systemd-vconsole-setup: Successfully set keymap '{}'.",
-                        keymap
-                    );
-                }
-                true
-            } else {
-                eprintln!(
-                    "systemd-vconsole-setup: loadkeys failed with exit code {} for keymap '{}'.",
-                    status.code().unwrap_or(-1),
-                    keymap
-                );
-                false
+    let source = match argv.get(1) {
+        Some(vc) => Some(verify_source_vc(&vc.to_string_lossy())?),
+        None => match find_source_vc() {
+            Ok(source) => Some(source),
+            Err(Errno::EBUSY) => None,
+            Err(e) => {
+                return Err(log_error_errno!(
+                    e,
+                    "No virtual console that can be configured found"
+                ));
             }
+        },
+    };
+
+    let utf8 = is_locale_utf8();
+    let _ = toggle_utf8_sysfs(utf8);
+
+    // During boot a splash screen may be on the only one there is, which we leave alone.
+    let Some(SourceVc { fd, path: vc, idx }) = source else {
+        log_notice!(
+            "All allocated virtual consoles are busy, will not configure key mapping and font."
+        );
+        return Ok(EXIT_SUCCESS);
+    };
+
+    let c = Context::load_config();
+
+    // Services with TTYVHangup=yes reset the terminal, which must not happen in between.
+    let _lock = match lock_dev_console() {
+        Ok(lock) => Some(lock),
+        Err(e) if errno_is_device_absent(e) => {
+            log_debug_errno!(
+                e,
+                "Device /dev/console does not exist, proceeding without lock"
+            );
+            None
         }
         Err(e) => {
-            eprintln!("systemd-vconsole-setup: Failed to execute loadkeys: {}", e);
-            false
-        }
-    }
-}
-
-/// Apply the console font using setfont.
-fn apply_font(config: &VconsoleConfig, tty: Option<&str>, verbose: bool) -> bool {
-    let font = match &config.font {
-        Some(f) => f,
-        None => return true,
-    };
-
-    let setfont = match find_executable(SETFONT_PATHS, "setfont") {
-        Some(p) => p,
-        None => {
-            eprintln!(
-                "systemd-vconsole-setup: setfont not found, cannot set font '{}'.",
-                font
-            );
-            return false;
+            log_warning_errno!(e, "Failed to lock /dev/console, proceeding without lock");
+            None
         }
     };
 
-    if verbose {
-        eprintln!(
-            "systemd-vconsole-setup: Setting font to '{}' using {}",
-            font,
-            setfont.display()
-        );
-    }
+    let _ = toggle_utf8_vc(&vc, fd.as_fd(), utf8);
+    let setfont_status = font_load_and_wait(fd.as_fd(), &vc, &c);
+    let loadkeys_status = keyboard_load_and_wait(&vc, &c, utf8);
 
-    let mut cmd = Command::new(&setfont);
-
-    // The font name
-    cmd.arg(font);
-
-    // If a TTY is specified, use -C to target that console
-    if let Some(tty_dev) = tty {
-        cmd.arg("-C");
-        cmd.arg(tty_dev);
-    }
-
-    // Add font map if specified
-    if let Some(font_map) = &config.font_map {
-        cmd.arg("-m");
-        cmd.arg(font_map);
-    }
-
-    // Add unicode map if specified
-    if let Some(font_unimap) = &config.font_unimap {
-        cmd.arg("-u");
-        cmd.arg(font_unimap);
-    }
-
-    match cmd.status() {
-        Ok(status) => {
-            if status.success() {
-                if verbose {
-                    eprintln!("systemd-vconsole-setup: Successfully set font '{}'.", font);
-                }
-                true
-            } else {
-                eprintln!(
-                    "systemd-vconsole-setup: setfont failed with exit code {} for font '{}'.",
-                    status.code().unwrap_or(-1),
-                    font
-                );
-                false
-            }
-        }
-        Err(e) => {
-            eprintln!("systemd-vconsole-setup: Failed to execute setfont: {}", e);
-            false
+    if let Some(idx) = idx {
+        match setfont_status {
+            Ok(true) => setup_remaining_vcs(fd.as_fd(), idx, utf8),
+            Ok(false) => log_notice!(
+                "Configuration of first virtual console was skipped, ignoring remaining ones."
+            ),
+            Err(_) => log_warning!(
+                "Configuration of first virtual console failed, ignoring remaining ones."
+            ),
         }
     }
-}
-
-/// Get a list of all active VT (virtual terminal) devices.
-fn get_active_vts() -> Vec<String> {
-    let mut vts = Vec::new();
-
-    // Check /sys/class/tty for active virtual terminals
-    let tty_dir = Path::new("/sys/class/tty");
-    if let Ok(entries) = fs::read_dir(tty_dir) {
-        for entry in entries.filter_map(|e| e.ok()) {
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-
-            // Virtual terminals are named tty1, tty2, ..., tty63
-            if name_str.starts_with("tty")
-                && let Some(num_str) = name_str.strip_prefix("tty")
-                && let Ok(num) = num_str.parse::<u32>()
-                && (1..=63).contains(&num)
-            {
-                vts.push(format!("/dev/{}", name_str));
-            }
-        }
-    }
-
-    vts.sort();
-    vts
-}
-
-fn run() -> u8 {
-    let cli = Cli::parse();
-
-    let verbose = std::env::var("SYSTEMD_LOG_LEVEL")
-        .map(|v| v == "debug" || v == "info")
-        .unwrap_or(false);
-
-    let config = VconsoleConfig::load();
-
-    if !config.has_keymap() && !config.has_font() {
-        if verbose {
-            eprintln!(
-                "systemd-vconsole-setup: No keymap or font configured in {}.",
-                VCONSOLE_CONF
-            );
-        }
-        return EXIT_SUCCESS;
-    }
-
-    if verbose {
-        eprintln!(
-            "systemd-vconsole-setup: Configuration loaded from {}:",
-            VCONSOLE_CONF
-        );
-        if let Some(ref k) = config.keymap {
-            eprintln!("  KEYMAP={}", k);
-        }
-        if let Some(ref k) = config.keymap_toggle {
-            eprintln!("  KEYMAP_TOGGLE={}", k);
-        }
-        if let Some(ref f) = config.font {
-            eprintln!("  FONT={}", f);
-        }
-        if let Some(ref m) = config.font_map {
-            eprintln!("  FONT_MAP={}", m);
-        }
-        if let Some(ref u) = config.font_unimap {
-            eprintln!("  FONT_UNIMAP={}", u);
-        }
-    }
-
-    let tty = cli.tty.as_deref();
-    let mut any_failed = false;
-
-    // Apply keymap (only needs to be done once, not per-TTY, since loadkeys
-    // affects the kernel console driver globally — unless a specific TTY is given)
-    if config.has_keymap() && !apply_keymap(&config, tty, verbose) {
-        any_failed = true;
-    }
-
-    // Apply font
-    if config.has_font() {
-        if let Some(tty_dev) = tty {
-            // Apply to specified TTY only
-            if !apply_font(&config, Some(tty_dev), verbose) {
-                any_failed = true;
-            }
-        } else {
-            // Apply to all active VTs
-            let vts = get_active_vts();
-            if vts.is_empty() {
-                // No VTs found, try without specifying a TTY
-                if !apply_font(&config, None, verbose) {
-                    any_failed = true;
-                }
-            } else {
-                for vt in &vts {
-                    if !apply_font(&config, Some(vt), verbose) {
-                        // Font application failure on individual VTs is not fatal;
-                        // the VT might not be allocatable
-                        if verbose {
-                            eprintln!(
-                                "systemd-vconsole-setup: Warning: failed to set font on {}",
-                                vt
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if any_failed {
-        EXIT_FAILURE
-    } else {
+    Ok(if setfont_status.is_ok() && loadkeys_status.is_ok() {
         EXIT_SUCCESS
-    }
+    } else {
+        EXIT_FAILURE
+    })
 }
 
 fn main() -> ExitCode {
-    ExitCode::from(run())
+    main_function_with_positive_failure(run)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     #[test]
-    fn test_parse_config_basic() {
-        let dir = std::env::temp_dir().join("systemd-vconsole-test-basic");
-        let _ = fs::create_dir_all(&dir);
-        let path = dir.join("vconsole.conf");
-        let mut f = fs::File::create(&path).unwrap();
-        writeln!(f, "KEYMAP=us").unwrap();
-        writeln!(f, "FONT=latarcyrheb-sun16").unwrap();
-        drop(f);
-
-        let config = VconsoleConfig::load_from(&path);
-        assert_eq!(config.keymap.as_deref(), Some("us"));
-        assert_eq!(config.font.as_deref(), Some("latarcyrheb-sun16"));
-        assert!(config.keymap_toggle.is_none());
-        assert!(config.font_map.is_none());
-        assert!(config.font_unimap.is_none());
-
-        let _ = fs::remove_dir_all(&dir);
+    fn font_scale() {
+        assert_eq!(parse_font_scale("1"), Ok(100));
+        assert_eq!(parse_font_scale("2"), Ok(200));
+        assert_eq!(parse_font_scale("150%"), Ok(150));
+        assert_eq!(parse_font_scale("21474836"), Ok(2_147_483_600));
+        assert_eq!(parse_font_scale("21474837"), Err(Errno::ERANGE));
+        assert!(parse_font_scale("big").is_err());
     }
 
     #[test]
-    fn test_parse_config_quoted_values() {
-        let dir = std::env::temp_dir().join("systemd-vconsole-test-quoted");
-        let _ = fs::create_dir_all(&dir);
-        let path = dir.join("vconsole.conf");
-        let mut f = fs::File::create(&path).unwrap();
-        writeln!(f, "KEYMAP=\"de-latin1\"").unwrap();
-        writeln!(f, "FONT='Lat2-Terminus16'").unwrap();
-        drop(f);
+    fn later_sources_replace_only_what_they_have() {
+        let values = |keymap: Option<&str>, font: Option<&str>, scale: Option<&str>| {
+            let own = |s: Option<&str>| s.map(str::to_owned);
+            let v = [own(keymap), None, own(font), None, None, own(scale)];
+            Context::from_values(v, "test")
+        };
+        let mut c = values(Some("de"), Some("a"), Some("2"));
+        c.merge(values(None, Some("b"), Some("junk")));
+        assert_eq!(c.keymap.as_deref(), Some("de"));
+        assert_eq!(c.font.as_deref(), Some("b"));
+        assert_eq!(c.font_scale, Some(200));
 
-        let config = VconsoleConfig::load_from(&path);
-        assert_eq!(config.keymap.as_deref(), Some("de-latin1"));
-        assert_eq!(config.font.as_deref(), Some("Lat2-Terminus16"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_parse_config_with_comments() {
-        let dir = std::env::temp_dir().join("systemd-vconsole-test-comments");
-        let _ = fs::create_dir_all(&dir);
-        let path = dir.join("vconsole.conf");
-        let mut f = fs::File::create(&path).unwrap();
-        writeln!(f, "# This is a comment").unwrap();
-        writeln!(f).unwrap();
-        writeln!(f, "KEYMAP=uk").unwrap();
-        writeln!(f, "# FONT=should-be-ignored").unwrap();
-        writeln!(f, "FONT=ter-v16n").unwrap();
-        drop(f);
-
-        let config = VconsoleConfig::load_from(&path);
-        assert_eq!(config.keymap.as_deref(), Some("uk"));
-        assert_eq!(config.font.as_deref(), Some("ter-v16n"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_parse_config_all_fields() {
-        let dir = std::env::temp_dir().join("systemd-vconsole-test-all");
-        let _ = fs::create_dir_all(&dir);
-        let path = dir.join("vconsole.conf");
-        let mut f = fs::File::create(&path).unwrap();
-        writeln!(f, "KEYMAP=us").unwrap();
-        writeln!(f, "KEYMAP_TOGGLE=ru").unwrap();
-        writeln!(f, "FONT=latarcyrheb-sun16").unwrap();
-        writeln!(f, "FONT_MAP=8859-1").unwrap();
-        writeln!(f, "FONT_UNIMAP=lat1u.uni").unwrap();
-        drop(f);
-
-        let config = VconsoleConfig::load_from(&path);
-        assert_eq!(config.keymap.as_deref(), Some("us"));
-        assert_eq!(config.keymap_toggle.as_deref(), Some("ru"));
-        assert_eq!(config.font.as_deref(), Some("latarcyrheb-sun16"));
-        assert_eq!(config.font_map.as_deref(), Some("8859-1"));
-        assert_eq!(config.font_unimap.as_deref(), Some("lat1u.uni"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_parse_config_empty_file() {
-        let dir = std::env::temp_dir().join("systemd-vconsole-test-empty");
-        let _ = fs::create_dir_all(&dir);
-        let path = dir.join("vconsole.conf");
-        let mut f = fs::File::create(&path).unwrap();
-        writeln!(f, "# Only comments here").unwrap();
-        writeln!(f).unwrap();
-        drop(f);
-
-        let config = VconsoleConfig::load_from(&path);
-        assert!(config.keymap.is_none());
-        assert!(config.font.is_none());
-        assert!(!config.has_keymap());
-        assert!(!config.has_font());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_parse_config_missing_file() {
-        let config = VconsoleConfig::load_from(Path::new("/nonexistent/vconsole.conf"));
-        assert!(config.keymap.is_none());
-        assert!(config.font.is_none());
-    }
-
-    #[test]
-    fn test_parse_config_spaces_around_equals() {
-        let dir = std::env::temp_dir().join("systemd-vconsole-test-spaces");
-        let _ = fs::create_dir_all(&dir);
-        let path = dir.join("vconsole.conf");
-        let mut f = fs::File::create(&path).unwrap();
-        writeln!(f, "KEYMAP = us").unwrap();
-        writeln!(f, "FONT = Lat2-Terminus16").unwrap();
-        drop(f);
-
-        let config = VconsoleConfig::load_from(&path);
-        assert_eq!(config.keymap.as_deref(), Some("us"));
-        assert_eq!(config.font.as_deref(), Some("Lat2-Terminus16"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_has_keymap_and_font() {
-        let mut config = VconsoleConfig::default();
-        assert!(!config.has_keymap());
-        assert!(!config.has_font());
-
-        config.keymap = Some("us".to_string());
-        assert!(config.has_keymap());
-        assert!(!config.has_font());
-
-        config.font = Some("default8x16".to_string());
-        assert!(config.has_keymap());
-        assert!(config.has_font());
-    }
-
-    #[test]
-    fn test_default_config() {
-        let config = VconsoleConfig::default();
-        assert!(config.keymap.is_none());
-        assert!(config.keymap_toggle.is_none());
-        assert!(config.font.is_none());
-        assert!(config.font_map.is_none());
-        assert!(config.font_unimap.is_none());
-    }
-
-    #[test]
-    fn test_parse_config_empty_values_ignored() {
-        let dir = std::env::temp_dir().join("systemd-vconsole-test-emptyvals");
-        let _ = fs::create_dir_all(&dir);
-        let path = dir.join("vconsole.conf");
-        let mut f = fs::File::create(&path).unwrap();
-        writeln!(f, "KEYMAP=").unwrap();
-        writeln!(f, "FONT=").unwrap();
-        writeln!(f, "KEYMAP_TOGGLE=\"\"").unwrap();
-        drop(f);
-
-        let config = VconsoleConfig::load_from(&path);
-        // Empty values should not be set
-        assert!(config.keymap.is_none());
-        assert!(config.font.is_none());
-        assert!(config.keymap_toggle.is_none());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_parse_config_last_value_wins() {
-        let dir = std::env::temp_dir().join("systemd-vconsole-test-override");
-        let _ = fs::create_dir_all(&dir);
-        let path = dir.join("vconsole.conf");
-        let mut f = fs::File::create(&path).unwrap();
-        writeln!(f, "KEYMAP=us").unwrap();
-        writeln!(f, "KEYMAP=de").unwrap();
-        drop(f);
-
-        let config = VconsoleConfig::load_from(&path);
-        assert_eq!(config.keymap.as_deref(), Some("de"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_find_executable_nonexistent() {
-        let result = find_executable(
-            &["/nonexistent/path/xyz_no_such_bin"],
-            "xyz_no_such_bin_99999",
-        );
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_get_active_vts_no_crash() {
-        // Just ensure this doesn't panic
-        let _vts = get_active_vts();
+        // The empty string is a value, which then stands for the default.
+        c.merge(values(Some(""), None, None));
+        assert_eq!(c.keymap.as_deref(), Some(""));
+        assert_eq!(non_empty(&c.keymap), None);
     }
 }

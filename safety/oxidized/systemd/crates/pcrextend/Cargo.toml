@@ -1,0 +1,19 @@
+[package]
+name = "systemd-pcrextend"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[[bin]]
+name = "systemd-pcrextend"
+path = "src/main.rs"
+
+[dependencies]
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-event = { path = "../sd-event" }
+sd-shared = { path = "../sd-shared" }
+sd-tpm2 = { path = "../sd-tpm2" }
+sd-userdb = { path = "../sd-userdb" }
+sd-varlink = { path = "../sd-varlink" }

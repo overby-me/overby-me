@@ -1,0 +1,29 @@
+[package]
+name = "systemd-storage"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[[bin]]
+name = "storagectl"
+path = "src/storagectl.rs"
+
+[[bin]]
+name = "systemd-storage-block"
+path = "src/storage_block.rs"
+
+[[bin]]
+name = "systemd-storage-fs"
+path = "src/storage_fs.rs"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["fs", "process", "socket", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-device = { path = "../sd-device" }
+sd-dissect = { path = "../sd-dissect" }
+sd-event = { path = "../sd-event" }
+sd-machine-shared = { path = "../sd-machine-shared" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

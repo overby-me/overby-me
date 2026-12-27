@@ -1,2085 +1,1628 @@
-//! systemd-cryptsetup — Attach and detach encrypted block devices.
-//!
-//! A drop-in replacement for `systemd-cryptsetup(8)`. This tool sets up
-//! dm-crypt (LUKS or plain) encrypted block devices via the device-mapper
-//! kernel interface.
-//!
-//! Usage:
-//!
-//!   systemd-cryptsetup attach VOLUME DEVICE [PASSWORD [OPTIONS]]
-//!       Set up an encrypted block device. VOLUME is the device-mapper name,
-//!       DEVICE is the underlying encrypted block device, PASSWORD is a key
-//!       file path (or "-" for interactive/stdin), OPTIONS is a comma-separated
-//!       list of mount.crypt options.
-//!
-//!   systemd-cryptsetup detach VOLUME
-//!       Tear down a previously attached encrypted block device.
-//!
-//!   systemd-cryptsetup --help | -h
-//!       Show help.
-//!
-//!   systemd-cryptsetup --version
-//!       Show version.
-//!
-//! Options (comma-separated in OPTIONS):
-//!   plain               Use plain dm-crypt (no LUKS header)
-//!   cipher=CIPHER       Encryption cipher (default: aes-xts-plain64)
-//!   size=BITS           Key size in bits (default: 256)
-//!   hash=HASH           Password hash for plain mode (default: sha256)
-//!   offset=SECTORS      Data offset in sectors
-//!   skip=SECTORS        IV offset in sectors
-//!   readonly            Open device read-only
-//!   discard             Allow discard/TRIM passthrough
-//!   same-cpu-crypt      Use same CPU for encryption
-//!   submit-from-crypt-cpus  Submit from crypt CPUs
-//!   no-read-workqueue   Bypass dm-crypt read workqueue
-//!   no-write-workqueue  Bypass dm-crypt write workqueue
-//!   luks                Force LUKS mode (default)
-//!   sector-size=BYTES   Encryption sector size (default: 512)
-//!   tries=N             Number of password attempts (default: 3)
-//!   keyfile-size=BYTES  Read at most N bytes from key file
-//!   keyfile-offset=BYTES  Skip N bytes at start of key file
-//!   timeout=SECS        Timeout for interactive password entry
-//!   tmp=FSTYPE          Create a temporary filesystem after setup
-//!   tcrypt              Use TrueCrypt-compatible mode
-//!   header=PATH         Detached LUKS header path
-//!   noauto              Ignored (for /etc/crypttab compat)
-//!   nofail              Ignored (for /etc/crypttab compat)
-//!   x-systemd.*         Ignored (for /etc/crypttab compat)
-//!
-//! Exit codes:
-//!   0 — success
-//!   1 — error (general)
-//!   5 — password/key error
+//! systemd-cryptsetup: `src/cryptsetup/cryptsetup.c`
 
-use std::fmt;
-use std::fs;
-use std::io::{self, Read};
-use std::os::unix::io::RawFd;
-use std::path::{Path, PathBuf};
-use std::process;
+mod cryptsetup_keyfile;
+mod cryptsetup_pkcs11;
+mod device_monitor;
+mod options;
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
+use std::ffi::{CStr, CString, OsString, c_void};
+use std::process::ExitCode;
+use std::ptr::null_mut;
 
-/// Device-mapper control device path.
-const DM_CONTROL_PATH: &str = "/dev/mapper/control";
+use nix::fcntl::AT_FDCWD;
+use nix::sys::stat::{Mode, stat, umask};
+use sd_basic::ask_password_api::{
+    AskPasswordFlags, AskPasswordRequest, Passwords, ask_password_auto,
+};
+use sd_basic::efi_api::efi_has_tpm2;
+use sd_basic::efi_loader::efi_measured_os;
+use sd_basic::efivars::is_efi_boot;
+use sd_basic::env_util::{getenv_bool, getenv_steal_erase};
+use sd_basic::errno::errno_is_not_supported;
+use sd_basic::escape::{UnescapeFlags, cescape, cunescape, xescape};
+use sd_basic::fileio::{ReadFullFileFlags, read_full_file_full, read_one_line_file};
+use sd_basic::fs_util::{UnlinkDeallocateFlags, unlinkat_deallocate};
+use sd_basic::hexdecoct::base64mem;
+use sd_basic::libmount_util::libmount_parse_fstab;
+use sd_basic::log::{LOG_DEBUG, LOG_ERR, LOG_NOTICE, LOG_WARNING};
+use sd_basic::memory_util::Erased;
+use sd_basic::parse_util::safe_atou;
+use sd_basic::path_util::{filename_is_valid, path_equal, path_is_absolute};
+use sd_basic::process_util::safe_mlockall;
+use sd_basic::random_util::random_u64;
+use sd_basic::string_util::string_has_cc;
+use sd_basic::time::{USEC_INFINITY, Usec, now, usec_add};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_notice,
+    log_notice_errno, log_warning, log_warning_errno,
+};
+use sd_cryptsetup::cryptsetup_fido2::{Fido2Salt, acquire_fido2_key, acquire_fido2_key_auto};
+use sd_cryptsetup::cryptsetup_util::*;
+use sd_cryptsetup::pkcs11_util::{
+    Pkcs11CryptDevice, Pkcs11RsaPadding, systemd_pkcs11_plugin_params,
+};
+use sd_device::Device;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{HELP, INTROSPECT_CLI, VERSION};
+use sd_shared::verbs::{Cli, CommandDescription, VERB_ANY, VerbFlags, command, verb};
+use sd_shared::{log_error_synthetic, log_full_synthetic};
+use sd_tpm2::cryptsetup_tpm2::{
+    AcquireTpm2Key, AskPin, KeyFile as Tpm2KeyFile, acquire_tpm2_key, find_tpm2_auto_data,
+};
+use sd_tpm2::pcrextend_util::{pcrextend_nvpcr_now, pcrextend_pcr_now};
+use sd_tpm2::tpm2_util::{
+    TPM2_PCR_MASK_DEFAULT_LEGACY, TPM2Flags, Tpm2Luks2, errno_is_tpm2_token_mismatch,
+};
+use sd_varlink::json::{FormatFlags, Value};
 
-/// Device-mapper ioctl magic / version.
-const DM_VERSION_MAJOR: u32 = 4;
-const DM_VERSION_MINOR: u32 = 0;
-const DM_VERSION_PATCHLEVEL: u32 = 0;
+use crate::cryptsetup_keyfile::find_key_file;
+use crate::cryptsetup_pkcs11::{decrypt_pkcs11_key, find_pkcs11_auto_data};
+use crate::device_monitor::{
+    TokenDeviceMonitor, make_security_device_monitor, make_tpm2_device_monitor,
+};
+use crate::options::{Args, TokenChoice, VolumeType, parse_crypt_config};
 
-/// Device-mapper ioctl command numbers (type 0xfd).
-const DM_IOCTL_TYPE: u32 = 0xfd;
-
-/// DM ioctl structure size (312 bytes — fixed header).
-const DM_IOCTL_HEADER_SIZE: usize = 312;
-
-/// Size of the overall ioctl buffer we allocate.
-const DM_IOCTL_BUF_SIZE: usize = 16384;
-
-/// DM ioctl struct version field offset: 0..12 (3 × u32).
-const DM_VERSION_OFFSET: usize = 0;
-/// data_size: offset 12
-const DM_DATA_SIZE_OFFSET: usize = 12;
-/// data_start: offset 16
-const DM_DATA_START_OFFSET: usize = 16;
-/// target_count: offset 20
-const DM_TARGET_COUNT_OFFSET: usize = 20;
-/// flags: offset 28
-const DM_FLAGS_OFFSET: usize = 28;
-/// name: offset 48..176 (128 bytes)
-const DM_NAME_OFFSET: usize = 48;
-const DM_NAME_SIZE: usize = 128;
-/// uuid: offset 176..304 (128 bytes)
-const DM_UUID_OFFSET: usize = 176;
-const DM_UUID_SIZE: usize = 128;
-
-/// DM ioctl commands.
-const DM_DEV_CREATE_CMD: u32 = 3;
-const DM_DEV_REMOVE_CMD: u32 = 4;
-const DM_DEV_SUSPEND_CMD: u32 = 6;
-const DM_TABLE_LOAD_CMD: u32 = 9;
-const DM_TABLE_CLEAR_CMD: u32 = 10;
-
-/// DM flags.
-const DM_READONLY_FLAG: u32 = 1 << 0;
-const DM_SUSPEND_FLAG: u32 = 1 << 1;
-#[allow(dead_code)]
-const DM_EXISTS_FLAG: u32 = 1 << 2;
-
-/// dm-crypt defaults.
-const DEFAULT_CIPHER: &str = "aes-xts-plain64";
-const DEFAULT_KEY_SIZE: u32 = 256;
-const DEFAULT_HASH: &str = "sha256";
-const DEFAULT_SECTOR_SIZE: u32 = 512;
-const DEFAULT_TRIES: u32 = 3;
-
-/// LUKS magic bytes at the start of a LUKS device.
-const LUKS_MAGIC: &[u8; 6] = b"LUKS\xba\xbe";
-/// LUKS v2 magic.
-const LUKS2_MAGIC: &[u8; 6] = b"SKUL\xba\xbe";
-
-/// Exit code for password/key errors.
-#[allow(dead_code)]
-const EXIT_PASSWORD_ERROR: i32 = 5;
-
-// ---------------------------------------------------------------------------
-// Parsed options from the comma-separated OPTIONS argument
-// ---------------------------------------------------------------------------
-
-/// Encryption mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CryptMode {
-    Luks,
-    Plain,
-    Tcrypt,
+bitflags::bitflags! {
+    /// What a user can type in to unlock the volume.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct PassphraseType: u32 {
+        const REGULAR = 1 << 0;
+        const RECOVERY_KEY = 1 << 1;
+    }
 }
 
-impl fmt::Display for CryptMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            CryptMode::Luks => write!(f, "luks"),
-            CryptMode::Plain => write!(f, "plain"),
-            CryptMode::Tcrypt => write!(f, "tcrypt"),
+impl PassphraseType {
+    fn as_str(self) -> &'static str {
+        if self == Self::REGULAR {
+            "passphrase"
+        } else if self == Self::RECOVERY_KEY {
+            "recovery key"
+        } else {
+            "passphrase or recovery key"
         }
     }
 }
 
-/// Parsed cryptsetup options from the OPTIONS string.
-#[derive(Debug, Clone)]
-struct CryptOptions {
-    /// Encryption mode (LUKS / plain / tcrypt).
-    mode: CryptMode,
-    /// Cipher specification (e.g. "aes-xts-plain64").
-    cipher: String,
-    /// Key size in bits.
-    key_size: u32,
-    /// Hash for plain mode password derivation.
-    hash: String,
-    /// Data offset in 512-byte sectors.
-    offset: u64,
-    /// IV offset in 512-byte sectors.
-    skip: u64,
-    /// Open read-only.
-    readonly: bool,
-    /// Allow discard (TRIM) passthrough.
-    discard: bool,
-    /// Use same CPU for encryption.
-    same_cpu_crypt: bool,
-    /// Submit I/O from crypt CPUs.
-    submit_from_crypt_cpus: bool,
-    /// Bypass dm-crypt read workqueue.
-    no_read_workqueue: bool,
-    /// Bypass dm-crypt write workqueue.
-    no_write_workqueue: bool,
-    /// Sector size for encryption (default 512).
-    sector_size: u32,
-    /// Number of password attempts.
-    tries: u32,
-    /// Maximum bytes to read from key file.
-    keyfile_size: Option<usize>,
-    /// Bytes to skip at start of key file.
-    keyfile_offset: usize,
-    /// Timeout for password entry in seconds.
-    timeout: Option<u64>,
-    /// Create a temporary filesystem of this type after setup.
-    tmp: Option<String>,
-    /// Detached LUKS header path.
-    header: Option<PathBuf>,
+sd_basic::string_table! {
+    enum TokenType {
+        Tpm2 = "tpm2",
+        Fido2 = "fido2",
+        Pkcs11 = "pkcs11",
+    }
 }
 
-impl Default for CryptOptions {
-    fn default() -> Self {
-        Self {
-            mode: CryptMode::Luks,
-            cipher: DEFAULT_CIPHER.to_string(),
-            key_size: DEFAULT_KEY_SIZE,
-            hash: DEFAULT_HASH.to_string(),
-            offset: 0,
-            skip: 0,
-            readonly: false,
-            discard: false,
-            same_cpu_crypt: false,
-            submit_from_crypt_cpus: false,
-            no_read_workqueue: false,
-            no_write_workqueue: false,
-            sector_size: DEFAULT_SECTOR_SIZE,
-            tries: DEFAULT_TRIES,
-            keyfile_size: None,
-            keyfile_offset: 0,
-            timeout: None,
-            tmp: None,
-            header: None,
+macro_rules! log_debug_synthetic {
+    ($errno:expr, $($arg:tt)+) => { log_full_synthetic!(LOG_DEBUG, $errno, $($arg)+) };
+}
+
+/// A key file and which part of it is the key. 0 is no offset and no limit.
+pub struct KeyFile<'a> {
+    pub path: &'a str,
+    pub offset: u64,
+    pub size: usize,
+}
+
+/// The volume to set up, and what is passed along to every way to do that.
+struct Volume<'a> {
+    cd: &'a CryptDevice,
+    name: &'a str,
+    /// `CRYPT_ACTIVATE_*`
+    flags: u32,
+    /// In `CLOCK_MONOTONIC`, 0 for no limit
+    until: Usec,
+}
+
+impl Volume<'_> {
+    fn device_name(&self) -> &str {
+        self.cd.device_name().unwrap_or("(null)")
+    }
+}
+
+/// The key is what the volume is encrypted with, and no passphrase for a key slot.
+type PassVolumeKey = bool;
+
+fn disk_description(path: &str) -> Option<String> {
+    let st = stat(path).ok()?;
+    if st.st_mode & libc::S_IFMT != libc::S_IFBLK {
+        return None;
+    }
+    let device = Device::new_from_stat_rdev(&st).ok()?;
+    if let Ok(name) = device.property_value("ID_PART_ENTRY_NAME") {
+        // libblkid escapes this one.
+        let unescaped = cunescape(&name, UnescapeFlags::RELAX)
+            .map_err(|e| {
+                log_debug_errno!(e, "Failed to unescape ID_PART_ENTRY_NAME, skipping device")
+            })
+            .ok()?;
+        if !unescaped.is_empty() && !string_has_cc(&unescaped, "") {
+            return Some(unescaped);
         }
     }
+    ["DM_NAME", "ID_MODEL_FROM_DATABASE", "ID_MODEL"]
+        .iter()
+        .filter_map(|field| device.property_value(field).ok())
+        .find(|name| !name.is_empty())
 }
 
-/// Parse a comma-separated options string (the 4th positional argument).
-fn parse_options(opts_str: &str) -> Result<CryptOptions, String> {
-    let mut opts = CryptOptions::default();
+/// Only /etc/fstab is looked at, native units are not.
+fn disk_mount_point(label: &str) -> Option<String> {
+    let device = format!("/dev/mapper/{label}");
+    libmount_parse_fstab()
+        .ok()?
+        .into_iter()
+        .find(|fs| path_equal(&fs.source, &device))
+        .map(|fs| fs.target)
+}
 
-    if opts_str.is_empty() || opts_str == "-" || opts_str == "none" {
-        return Ok(opts);
+fn friendly_disk_name(src: &str, vol: &str) -> String {
+    let description = disk_description(src).filter(|d| d != vol);
+    match (disk_mount_point(vol), description) {
+        (Some(mount_point), Some(description)) => {
+            format!("{description} ({vol}) on {mount_point}")
+        }
+        (Some(mount_point), None) => format!("{vol} on {mount_point}"),
+        (None, Some(description)) => format!("{description} ({vol})"),
+        (None, None) => vol.to_owned(),
     }
+}
 
-    for part in opts_str.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
+/// Which kinds of passphrases there are, going by the slots that no token of ours is for. Empty if there is none.
+fn check_registered_passwords(cd: &CryptDevice) -> PassphraseType {
+    if cd.header_type() != Some(CRYPT_LUKS2) {
+        log_debug!(
+            "{}: not a LUKS2 device, only passphrases are supported",
+            cd.device_name().unwrap_or("(null)")
+        );
+        return PassphraseType::REGULAR;
+    }
+    let slot_max = cd.keyslot_max(CRYPT_LUKS2);
+    assert!(slot_max > 0, "the library knows how many slots LUKS2 has");
+    let mut slots: Vec<bool> = (0..slot_max).map(|s| cd.keyslot_is_active(s)).collect();
+    let mut passphrase_type = PassphraseType::empty();
+
+    for token in 0..cd.token_max(CRYPT_LUKS2) {
+        let v = match cryptsetup_get_token_as_json(cd, token, None) {
+            Ok(v) => v,
+            Err(Errno::ENOENT | Errno::EINVAL) => continue,
+            Err(e) => {
+                log_warning_errno!(e, "Failed to read JSON token data, ignoring");
+                continue;
+            }
+        };
+        let Some(token_type) = v.get("type").and_then(Value::as_str) else {
+            log_warning!("Token JSON data lacks type field, ignoring.");
+            continue;
+        };
+        if !matches!(
+            token_type,
+            "systemd-recovery" | "systemd-pkcs11" | "systemd-fido2" | "systemd-tpm2"
+        ) {
             continue;
         }
-
-        if let Some((key, val)) = part.split_once('=') {
-            let key = key.trim();
-            let val = val.trim();
-            match key {
-                "cipher" => opts.cipher = val.to_string(),
-                "size" => {
-                    opts.key_size = val
-                        .parse()
-                        .map_err(|_| format!("Invalid key size: {val}"))?;
-                }
-                "hash" => opts.hash = val.to_string(),
-                "offset" => {
-                    opts.offset = val.parse().map_err(|_| format!("Invalid offset: {val}"))?;
-                }
-                "skip" => {
-                    opts.skip = val.parse().map_err(|_| format!("Invalid skip: {val}"))?;
-                }
-                "sector-size" => {
-                    opts.sector_size = val
-                        .parse()
-                        .map_err(|_| format!("Invalid sector-size: {val}"))?;
-                }
-                "tries" => {
-                    opts.tries = val.parse().map_err(|_| format!("Invalid tries: {val}"))?;
-                }
-                "keyfile-size" => {
-                    opts.keyfile_size = Some(
-                        val.parse()
-                            .map_err(|_| format!("Invalid keyfile-size: {val}"))?,
-                    );
-                }
-                "keyfile-offset" => {
-                    opts.keyfile_offset = val
-                        .parse()
-                        .map_err(|_| format!("Invalid keyfile-offset: {val}"))?;
-                }
-                "timeout" => {
-                    opts.timeout =
-                        Some(val.parse().map_err(|_| format!("Invalid timeout: {val}"))?);
-                }
-                "tmp" => opts.tmp = Some(val.to_string()),
-                "header" => opts.header = Some(PathBuf::from(val)),
-                _ if key.starts_with("x-systemd.") => { /* ignored */ }
-                _ => {
-                    return Err(format!("Unknown option: {key}={val}"));
-                }
-            }
-        } else {
-            match part {
-                "plain" => opts.mode = CryptMode::Plain,
-                "luks" => opts.mode = CryptMode::Luks,
-                "tcrypt" => opts.mode = CryptMode::Tcrypt,
-                "readonly" | "read-only" => opts.readonly = true,
-                "discard" | "allow-discards" => opts.discard = true,
-                "same-cpu-crypt" => opts.same_cpu_crypt = true,
-                "submit-from-crypt-cpus" => opts.submit_from_crypt_cpus = true,
-                "no-read-workqueue" => opts.no_read_workqueue = true,
-                "no-write-workqueue" => opts.no_write_workqueue = true,
-                "noauto" | "nofail" | "auto" | "swap" => { /* /etc/crypttab compat — ignored */ }
-                _ if part.starts_with("x-systemd.") => { /* ignored */ }
-                _ => {
-                    return Err(format!("Unknown option: {part}"));
-                }
-            }
+        if token_type == "systemd-recovery" {
+            passphrase_type |= PassphraseType::RECOVERY_KEY;
         }
-    }
-
-    Ok(opts)
-}
-
-// ---------------------------------------------------------------------------
-// CLI argument parsing
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Command {
-    Attach {
-        volume: String,
-        device: String,
-        password: Option<String>,
-        options: String,
-    },
-    Detach {
-        volume: String,
-    },
-    Help,
-    Version,
-}
-
-fn parse_args(args: &[String]) -> Result<Command, String> {
-    if args.is_empty() {
-        return Err("No command specified. Use 'attach' or 'detach'.".to_string());
-    }
-
-    let mut iter = args.iter();
-    let first = iter.next().unwrap();
-
-    match first.as_str() {
-        "--help" | "-h" | "help" => Ok(Command::Help),
-        "--version" | "version" => Ok(Command::Version),
-        "attach" => {
-            let volume = iter
-                .next()
-                .ok_or("attach: missing VOLUME argument")?
-                .clone();
-            let device = iter
-                .next()
-                .ok_or("attach: missing DEVICE argument")?
-                .clone();
-            let password = iter.next().cloned();
-            let options = iter.next().cloned().unwrap_or_default();
-            Ok(Command::Attach {
-                volume,
-                device,
-                password,
-                options,
-            })
-        }
-        "detach" => {
-            let volume = iter
-                .next()
-                .ok_or("detach: missing VOLUME argument")?
-                .clone();
-            Ok(Command::Detach { volume })
-        }
-        other => Err(format!("Unknown command: {other}")),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Device-mapper ioctl helpers
-// ---------------------------------------------------------------------------
-
-/// Encode a DM ioctl number from the command index.
-fn dm_ioctl_nr(cmd: u32) -> libc::c_ulong {
-    // _IOWR(DM_IOCTL_TYPE, cmd, struct dm_ioctl)
-    // Direction: read|write = 3, size = DM_IOCTL_HEADER_SIZE
-    let dir: libc::c_ulong = 3; // IOC_READ | IOC_WRITE
-    let size = DM_IOCTL_HEADER_SIZE as libc::c_ulong;
-    let typ = DM_IOCTL_TYPE as libc::c_ulong;
-    let nr = cmd as libc::c_ulong;
-    (dir << 30) | (size << 16) | (typ << 8) | nr
-}
-
-/// Initialize a DM ioctl buffer with the standard header fields.
-fn dm_ioctl_init(buf: &mut [u8], name: &str, uuid: &str, flags: u32) {
-    assert!(buf.len() >= DM_IOCTL_HEADER_SIZE);
-
-    // Zero the entire buffer.
-    for b in buf.iter_mut() {
-        *b = 0;
-    }
-
-    // Version.
-    write_u32(buf, DM_VERSION_OFFSET, DM_VERSION_MAJOR);
-    write_u32(buf, DM_VERSION_OFFSET + 4, DM_VERSION_MINOR);
-    write_u32(buf, DM_VERSION_OFFSET + 8, DM_VERSION_PATCHLEVEL);
-
-    // data_size = total buffer size.
-    write_u32(buf, DM_DATA_SIZE_OFFSET, buf.len() as u32);
-
-    // data_start = header size (where target specs begin).
-    write_u32(buf, DM_DATA_START_OFFSET, DM_IOCTL_HEADER_SIZE as u32);
-
-    // flags.
-    write_u32(buf, DM_FLAGS_OFFSET, flags);
-
-    // name.
-    write_string(buf, DM_NAME_OFFSET, DM_NAME_SIZE, name);
-
-    // uuid.
-    write_string(buf, DM_UUID_OFFSET, DM_UUID_SIZE, uuid);
-}
-
-/// Write a u32 in native endianness.
-fn write_u32(buf: &mut [u8], offset: usize, val: u32) {
-    buf[offset..offset + 4].copy_from_slice(&val.to_ne_bytes());
-}
-
-/// Read a u32 in native endianness.
-fn read_u32(buf: &[u8], offset: usize) -> u32 {
-    u32::from_ne_bytes(buf[offset..offset + 4].try_into().unwrap())
-}
-
-/// Write a u64 in native endianness.
-fn write_u64(buf: &mut [u8], offset: usize, val: u64) {
-    buf[offset..offset + 8].copy_from_slice(&val.to_ne_bytes());
-}
-
-/// Read a u64 in native endianness.
-#[allow(dead_code)]
-fn read_u64(buf: &[u8], offset: usize) -> u64 {
-    u64::from_ne_bytes(buf[offset..offset + 8].try_into().unwrap())
-}
-
-/// Write a null-terminated string into a fixed-size field.
-fn write_string(buf: &mut [u8], offset: usize, max_len: usize, s: &str) {
-    let bytes = s.as_bytes();
-    let copy_len = bytes.len().min(max_len - 1);
-    buf[offset..offset + copy_len].copy_from_slice(&bytes[..copy_len]);
-    buf[offset + copy_len] = 0;
-}
-
-/// Append a dm_target_spec + parameter string to the ioctl buffer.
-///
-/// dm_target_spec layout (40 bytes):
-///   u64 sector_start
-///   u64 length          (in 512-byte sectors)
-///   i32 status          (must be 0)
-///   u32 next            (offset to next target spec, 0 if last — filled in)
-///   char target_type[16]
-///   ... parameter string follows immediately after
-fn append_target(
-    buf: &mut [u8],
-    data_start: usize,
-    sector_start: u64,
-    length_sectors: u64,
-    target_type: &str,
-    params: &str,
-) -> usize {
-    let spec_size: usize = 40; // dm_target_spec
-    let param_bytes = params.as_bytes();
-    // Align to 8 bytes.
-    let total = align8(spec_size + param_bytes.len() + 1);
-
-    assert!(data_start + total <= buf.len(), "DM ioctl buffer overflow");
-
-    // sector_start (u64).
-    write_u64(buf, data_start, sector_start);
-    // length (u64).
-    write_u64(buf, data_start + 8, length_sectors);
-    // status (i32) — 0.
-    write_u32(buf, data_start + 16, 0);
-    // next — 0 for now (single target).
-    write_u32(buf, data_start + 20, 0);
-    // target_type (16 bytes, null-terminated).
-    write_string(buf, data_start + 24, 16, target_type);
-    // params (null-terminated, after the 40-byte spec).
-    let param_off = data_start + spec_size;
-    buf[param_off..param_off + param_bytes.len()].copy_from_slice(param_bytes);
-    buf[param_off + param_bytes.len()] = 0;
-
-    total
-}
-
-/// Align a value up to an 8-byte boundary.
-fn align8(v: usize) -> usize {
-    (v + 7) & !7
-}
-
-/// Issue a DM ioctl against `/dev/mapper/control`.
-fn dm_ioctl(cmd: u32, buf: &mut [u8]) -> io::Result<()> {
-    let fd = open_dm_control()?;
-    let request = dm_ioctl_nr(cmd);
-    let ret = unsafe { libc::ioctl(fd, request, buf.as_mut_ptr()) };
-    close_fd(fd);
-    if ret < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-/// Open the device-mapper control device.
-fn open_dm_control() -> io::Result<RawFd> {
-    let path = std::ffi::CString::new(DM_CONTROL_PATH).unwrap();
-    let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR) };
-    if fd < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(fd)
-    }
-}
-
-/// Close a raw fd.
-fn close_fd(fd: RawFd) {
-    unsafe {
-        libc::close(fd);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Key / password handling
-// ---------------------------------------------------------------------------
-
-/// Read a key/password from the specified source.
-///
-/// - `None` or `"-"` → read from stdin
-/// - A file path → read the file contents
-/// - An empty path → empty key
-fn read_key(
-    password_arg: Option<&str>,
-    keyfile_offset: usize,
-    keyfile_size: Option<usize>,
-) -> io::Result<Vec<u8>> {
-    let path = match password_arg {
-        None | Some("-") | Some("") => {
-            // Read from stdin.
-            let mut key = Vec::new();
-            io::stdin().read_to_end(&mut key)?;
-            // Strip trailing newline if present (interactive entry).
-            if key.last() == Some(&b'\n') {
-                key.pop();
-                if key.last() == Some(&b'\r') {
-                    key.pop();
-                }
-            }
-            return Ok(key);
-        }
-        Some(p) => p,
-    };
-
-    // Read from file.
-    let mut f = fs::File::open(path)?;
-
-    // Skip keyfile-offset bytes.
-    if keyfile_offset > 0 {
-        let mut skip_buf = vec![0u8; keyfile_offset.min(8192)];
-        let mut remaining = keyfile_offset;
-        while remaining > 0 {
-            let to_read = remaining.min(skip_buf.len());
-            let n = f.read(&mut skip_buf[..to_read])?;
-            if n == 0 {
-                break;
-            }
-            remaining -= n;
-        }
-    }
-
-    let mut key = Vec::new();
-    match keyfile_size {
-        Some(max) => {
-            key.resize(max, 0);
-            let mut total = 0;
-            while total < max {
-                let n = f.read(&mut key[total..])?;
-                if n == 0 {
-                    break;
-                }
-                total += n;
-            }
-            key.truncate(total);
-        }
-        None => {
-            f.read_to_end(&mut key)?;
-        }
-    }
-
-    Ok(key)
-}
-
-/// Encode key bytes as a hex string for dm-crypt table parameters.
-fn key_to_hex(key: &[u8]) -> String {
-    let mut hex = String::with_capacity(key.len() * 2);
-    for b in key {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    hex
-}
-
-// ---------------------------------------------------------------------------
-// Device helpers
-// ---------------------------------------------------------------------------
-
-/// Get the size of a block device in 512-byte sectors.
-fn device_size_sectors(device: &str) -> io::Result<u64> {
-    let path = std::ffi::CString::new(device)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    let mut size: u64 = 0;
-    // BLKGETSIZE64 = _IOR(0x12, 114, size_t) on Linux.
-    let blkgetsize64: libc::c_ulong = {
-        let dir: libc::c_ulong = 2; // _IOC_READ
-        let typ: libc::c_ulong = 0x12;
-        let nr: libc::c_ulong = 114;
-        let sz: libc::c_ulong = std::mem::size_of::<u64>() as libc::c_ulong;
-        (dir << 30) | (sz << 16) | (typ << 8) | nr
-    };
-
-    let ret = unsafe { libc::ioctl(fd, blkgetsize64, &mut size as *mut u64) };
-    close_fd(fd);
-    if ret < 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    Ok(size / 512)
-}
-
-/// Resolve a device path to a `major:minor` pair via `stat()`.
-#[allow(dead_code)]
-fn device_major_minor(device: &str) -> io::Result<(u32, u32)> {
-    let path = std::ffi::CString::new(device)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    let ret = unsafe { libc::stat(path.as_ptr(), &mut st) };
-    if ret < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let major = libc::major(st.st_rdev);
-    let minor = libc::minor(st.st_rdev);
-    Ok((major as u32, minor as u32))
-}
-
-/// Detect whether a device has a LUKS header by reading its first bytes.
-fn detect_luks(device: &str) -> io::Result<bool> {
-    let mut f = fs::File::open(device)?;
-    let mut magic = [0u8; 6];
-    let n = f.read(&mut magic)?;
-    if n < 6 {
-        return Ok(false);
-    }
-    Ok(&magic == LUKS_MAGIC || &magic == LUKS2_MAGIC)
-}
-
-// ---------------------------------------------------------------------------
-// dm-crypt table construction
-// ---------------------------------------------------------------------------
-
-/// Build the dm-crypt target parameter string.
-///
-/// Format: `<cipher> <key_hex> <iv_offset> <device> <sector_offset> [<features> [<opt>...]]`
-fn build_crypt_params(opts: &CryptOptions, key: &[u8], device: &str) -> String {
-    let key_hex = if key.is_empty() {
-        "-".to_string()
-    } else {
-        key_to_hex(key)
-    };
-
-    let mut features: Vec<&str> = Vec::new();
-    if opts.discard {
-        features.push("allow_discards");
-    }
-    if opts.same_cpu_crypt {
-        features.push("same_cpu_crypt");
-    }
-    if opts.submit_from_crypt_cpus {
-        features.push("submit_from_crypt_cpus");
-    }
-    if opts.no_read_workqueue {
-        features.push("no_read_workqueue");
-    }
-    if opts.no_write_workqueue {
-        features.push("no_write_workqueue");
-    }
-    if opts.sector_size != 512 {
-        // sector_size:N is a feature arg.
-        // handled below.
-    }
-
-    // Base parameters.
-    let mut params = format!(
-        "{} {} {} {} {}",
-        opts.cipher, key_hex, opts.skip, device, opts.offset
-    );
-
-    // Features count.
-    let mut feature_count = features.len();
-    if opts.sector_size != 512 {
-        feature_count += 1;
-    }
-
-    if feature_count > 0 {
-        params.push_str(&format!(" {feature_count}"));
-        for feat in &features {
-            params.push_str(&format!(" {feat}"));
-        }
-        if opts.sector_size != 512 {
-            params.push_str(&format!(" sector_size:{}", opts.sector_size));
-        }
-    }
-
-    params
-}
-
-// ---------------------------------------------------------------------------
-// Attach / Detach operations
-// ---------------------------------------------------------------------------
-
-/// Attach an encrypted block device via device-mapper.
-fn cmd_attach(
-    volume: &str,
-    device: &str,
-    password: Option<&str>,
-    options_str: &str,
-) -> Result<(), String> {
-    let opts = parse_options(options_str)?;
-
-    // Determine encryption mode: if the user didn't explicitly set plain/tcrypt,
-    // auto-detect LUKS header.
-    let effective_mode = if opts.mode == CryptMode::Luks {
-        // Check if device actually has a LUKS header (unless we have a detached header).
-        let check_device = opts.header.as_deref().unwrap_or(Path::new(device));
-        match detect_luks(check_device.to_str().unwrap_or(device)) {
-            Ok(true) => CryptMode::Luks,
-            Ok(false) => {
-                eprintln!(
-                    "Warning: No LUKS header detected on {}, proceeding with LUKS mode anyway.",
-                    check_device.display()
+        let Some(keyslots) = v.get("keyslots").and_then(Value::as_array) else {
+            log_warning!("Token JSON data lacks keyslots field, ignoring.");
+            continue;
+        };
+        for z in keyslots {
+            let Some(s) = z.as_str() else {
+                log_warning!(
+                    "Token JSON data's keyslot field is not an array of strings, ignoring."
                 );
-                CryptMode::Luks
-            }
-            Err(e) => {
-                return Err(format!(
-                    "Failed to read device {}: {e}",
-                    check_device.display()
-                ));
+                continue;
+            };
+            let Ok(u) = safe_atou(s) else {
+                log_warning!(
+                    "Token JSON data's keyslot field is not an integer formatted as string, ignoring."
+                );
+                continue;
+            };
+            match slots.get_mut(u as usize) {
+                Some(slot) => *slot = false,
+                None => log_warning!(
+                    "Token JSON data's keyslot field exceeds the maximum value allowed, ignoring."
+                ),
             }
         }
-    } else {
-        opts.mode
-    };
-
-    // Read key material.
-    let key = read_key(password, opts.keyfile_offset, opts.keyfile_size)
-        .map_err(|e| format!("Failed to read key: {e}"))?;
-
-    if key.is_empty() && effective_mode == CryptMode::Plain {
-        return Err("No key provided for plain dm-crypt mode.".to_string());
     }
+    if slots.contains(&true) {
+        passphrase_type |= PassphraseType::REGULAR;
+    }
+    passphrase_type
+}
 
-    // Verify key size for plain mode.
-    if effective_mode == CryptMode::Plain {
-        let expected_bytes = (opts.key_size / 8) as usize;
-        if key.len() != expected_bytes && opts.hash == "plain" {
-            return Err(format!(
-                "Key size mismatch: expected {} bytes for {}-bit key, got {} bytes.",
-                expected_bytes,
-                opts.key_size,
-                key.len()
+/// `EAGAIN` if the two that have to be entered with `verify` are not the same.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions that upstream has too"
+)]
+fn get_password(
+    args: &Args,
+    vol: &str,
+    src: &str,
+    until: Usec,
+    ignore_cached: bool,
+    passphrase_type: PassphraseType,
+) -> Result<Passwords> {
+    let mut flags = args.ask_password_flags;
+    if flags.contains(AskPasswordFlags::HEADLESS) {
+        return Err(log_error_synthetic!(
+            Errno::ENOPKG,
+            "Password querying disabled via 'headless' option."
+        ));
+    }
+    let friendly = friendly_disk_name(src, vol);
+    let what = passphrase_type.as_str();
+    let disk_path = cescape(src);
+    let text = format!("Please enter {what} for disk {friendly}:");
+    let id = format!("cryptsetup:{disk_path}");
+    let request = AskPasswordRequest {
+        message: Some(&text),
+        icon: Some("drive-harddisk"),
+        id: Some(&id),
+        keyring: Some("cryptsetup"),
+        credential: Some("cryptsetup.passphrase"),
+        until,
+        ..Default::default()
+    };
+    if ignore_cached {
+        flags -= AskPasswordFlags::ACCEPT_CACHED;
+    }
+    let passwords = ask_password_auto(&request, flags)
+        .map_err(|e| log_error_errno!(e, "Failed to query password"))?;
+
+    if args.verify {
+        assert_eq!(
+            passwords.len(),
+            1,
+            "none were cached, so there is the one that was entered"
+        );
+        let text = format!("Please enter {what} for disk {friendly} (verification):");
+        let id = format!("cryptsetup-verification:{disk_path}");
+        let request = AskPasswordRequest {
+            message: Some(&text),
+            id: Some(&id),
+            ..request
+        };
+        let passwords2 = ask_password_auto(&request, flags)
+            .map_err(|e| log_error_errno!(e, "Failed to query verification password"))?;
+        assert_eq!(passwords2.len(), 1, "none were cached here either");
+        if passwords[0] != passwords2[0] {
+            log_warning!("Passwords did not match, retrying.");
+            return Err(Errno::EAGAIN);
+        }
+    }
+    Ok(passwords)
+}
+
+fn measure_volume_key(args: &Args, v: &Volume<'_>, volume_key: &[u8]) -> Result {
+    let Some(pcr) = args.tpm2_measure_pcr else {
+        log_debug!("Not measuring volume key, deactivated.");
+        return Ok(());
+    };
+    if !efi_measured_os(LOG_WARNING)? {
+        log_debug!(
+            "OS measurements not explicitly requested and kernel stub did not measure kernel image into the expected PCR, skipping userspace volume key measurement, too."
+        );
+        return Ok(());
+    }
+    // What this makes of the SHA256 bank is what cryptsetup_get_volume_key_id() calculates for fixate-volume-key=.
+    let prefix = cryptsetup_get_volume_key_prefix(v.cd, Some(v.name))
+        .map_err(|e| log_error_errno!(e, "Failed to get volume key prefix"))?;
+    pcrextend_pcr_now(pcr, &prefix, volume_key, "volume_key")
+        .map_err(|e| log_error_errno!(e, "Could not extend PCR"))
+}
+
+fn measure_keyslot(
+    args: &Args,
+    v: &Volume<'_>,
+    mechanism: Option<TokenType>,
+    keyslot: Option<i32>,
+) -> Result {
+    let Some(nvpcr) = &args.tpm2_measure_keyslot_nvpcr else {
+        log_debug!("Not measuring unlock keyslot, deactivated.");
+        return Ok(());
+    };
+    if !efi_measured_os(LOG_WARNING)? {
+        log_debug!(
+            "OS measurements not explicitly requested and kernel stub did not measure kernel image into the expected PCR, skipping userspace key slot measurement, too."
+        );
+        return Ok(());
+    }
+    // The colon separates the parts.
+    let s = format!(
+        "cryptsetup-keyslot:{}:{}:{}:{}",
+        xescape(v.name, ":"),
+        v.cd.uuid().unwrap_or_default(),
+        mechanism.map_or("", TokenType::as_str),
+        keyslot.map_or(String::new(), |k| k.to_string()),
+    );
+    pcrextend_nvpcr_now(nvpcr, &s, "keyslot")
+        .map_err(|e| log_error_errno!(e, "Could not extend NvPCR"))
+}
+
+fn log_external_activation(e: Errno, volume: &str) {
+    log_full_synthetic!(
+        LOG_NOTICE,
+        e,
+        "Volume '{volume}' has been activated externally while we have been trying to activate it."
+    );
+}
+
+fn measured_crypt_activate_by_volume_key(
+    args: &Args,
+    v: &Volume<'_>,
+    mechanism: Option<TokenType>,
+    keyslot: Option<i32>,
+    volume_key: &[u8],
+) -> Result {
+    if let Some(expected) = &args.fixate_volume_key {
+        let key_id = cryptsetup_get_volume_key_id(v.cd, Some(v.name), volume_key)
+            .inspect_err(|_| log_error!("Failed to get volume key id."))?;
+        if *expected != key_id {
+            return Err(log_error_synthetic!(
+                Errno::EINVAL,
+                "Volume key id: '{key_id}' does not match the expectation: '{expected}'."
             ));
         }
     }
+    match v
+        .cd
+        .activate_by_volume_key(Some(v.name), volume_key, v.flags)
+    {
+        Err(e @ Errno::EEXIST) => {
+            log_external_activation(e, v.name);
+            return Ok(());
+        }
+        r => r?,
+    }
+    if args.tpm2_measure_pcr.is_none() {
+        log_debug!("Not measuring volume key, deactivated.");
+        return Ok(());
+    }
+    // The volume is there, so nothing fails from here on.
+    if volume_key.is_empty() {
+        log_debug!("Not measuring volume key, none specified.");
+    } else {
+        let _ = measure_volume_key(args, v, volume_key);
+    }
+    let _ = measure_keyslot(args, v, mechanism, keyslot);
+    Ok(())
+}
 
-    // Get device size in sectors.
-    let total_sectors = device_size_sectors(device)
-        .map_err(|e| format!("Failed to get device size for {device}: {e}"))?;
+/// The library activates by passphrase without telling the volume key. So if that is needed, it is retrieved first.
+fn measured_crypt_activate_by_passphrase(
+    args: &Args,
+    v: &Volume<'_>,
+    mechanism: Option<TokenType>,
+    keyslot: i32,
+    passphrase: &[u8],
+) -> Result {
+    if args.tpm2_measure_pcr.is_some() || args.fixate_volume_key.is_some() {
+        if v.cd.volume_key_size().is_ok() {
+            let (keyslot, key) = v.cd.volume_key_get(keyslot, passphrase)?;
+            return measured_crypt_activate_by_volume_key(args, v, mechanism, Some(keyslot), &key);
+        }
+        log_debug!("Not measuring volume key, none defined.");
+    }
+    match v
+        .cd
+        .activate_by_passphrase(Some(v.name), keyslot, passphrase, v.flags)
+    {
+        Err(e @ Errno::EEXIST) => log_external_activation(e, v.name),
+        keyslot => {
+            let _ = measure_keyslot(args, v, mechanism, Some(keyslot?));
+        }
+    }
+    Ok(())
+}
 
-    if total_sectors <= opts.offset {
-        return Err(format!(
-            "Device {device} has {total_sectors} sectors, but offset is {} — no space remaining.",
-            opts.offset
+fn attach_tcrypt(
+    args: &Args,
+    v: &Volume<'_>,
+    token_type: Option<TokenType>,
+    key_file: Option<&str>,
+    key_data: Option<&[u8]>,
+    passwords: &Passwords,
+) -> Result {
+    if token_type.is_some() {
+        // So that the user is asked for a password.
+        return Err(log_error_synthetic!(
+            Errno::EAGAIN,
+            "Sorry, but tcrypt devices are currently not supported in conjunction with pkcs11/fido2/tpm2 support."
         ));
     }
-    let target_sectors = total_sectors - opts.offset;
-
-    // Build CRYPT-UUID for LUKS.
-    let uuid_str = match effective_mode {
-        CryptMode::Luks => format!("CRYPT-LUKS2-{volume}"),
-        CryptMode::Plain => format!("CRYPT-PLAIN-{volume}"),
-        CryptMode::Tcrypt => format!("CRYPT-TCRYPT-{volume}"),
+    let mut flags = CRYPT_TCRYPT_LEGACY_MODES;
+    for (set, flag) in [
+        (args.tcrypt_hidden, CRYPT_TCRYPT_HIDDEN_HEADER),
+        (args.tcrypt_system, CRYPT_TCRYPT_SYSTEM_HEADER),
+        (args.tcrypt_veracrypt, CRYPT_TCRYPT_VERA_MODES),
+    ] {
+        if set {
+            flags |= flag;
+        }
+    }
+    let load = |passphrase: &[u8]| {
+        v.cd.load_tcrypt(&TcryptParams {
+            passphrase,
+            keyfiles: &args.tcrypt_keyfiles,
+            flags,
+            veracrypt_pim: if args.tcrypt_veracrypt {
+                args.tcrypt_veracrypt_pim
+            } else {
+                0
+            },
+        })
     };
+    let r = if let Some(data) = key_data {
+        load(data)
+    } else if let Some(file) = key_file {
+        let passphrase = read_one_line_file(file).map_err(|e| {
+            log_error_errno!(e, "Failed to read password file '{file}'");
+            Errno::EAGAIN
+        })?;
+        load(&Erased::from(passphrase.into_bytes()))
+    } else {
+        let mut r = Err(Errno::EINVAL);
+        for p in passwords.iter() {
+            r = load(p.as_bytes());
+            if r.is_ok() {
+                break;
+            }
+        }
+        r
+    };
+    r.map_err(|e| {
+        if e != Errno::EPERM {
+            return log_error_errno!(
+                e,
+                "Failed to load tcrypt superblock on device {}",
+                v.device_name()
+            );
+        }
+        match (key_data, key_file) {
+            (Some(_), _) => log_error_synthetic!(
+                e,
+                "Failed to activate using discovered key. (Key not correct?)"
+            ),
+            (None, Some(file)) => log_error_synthetic!(
+                e,
+                "Failed to activate using password file '{file}'. (Key data not correct?)"
+            ),
+            (None, None) => {
+                log_error_synthetic!(e, "Failed to activate using supplied passwords.")
+            }
+        }
+    })?;
+    measured_crypt_activate_by_volume_key(args, v, None, None, &[])
+        .map_err(|e| log_error_errno!(e, "Failed to activate tcrypt device {}", v.device_name()))
+}
 
-    // Build the dm-crypt target parameters.
-    let crypt_params = build_crypt_params(&opts, &key, device);
+/// If a key file is a socket, this address tells the service there which volume the key is for.
+fn make_bindname(volume: &str, token_type: Option<TokenType>) -> String {
+    let token = match token_type {
+        Some(TokenType::Fido2) => "-fido2-salt".to_owned(),
+        Some(t) => format!("-{t}"),
+        None => String::new(),
+    };
+    format!("@{:x}/cryptsetup{token}/{volume}", random_u64())
+}
 
-    // 1. DM_DEV_CREATE — create the device-mapper device.
-    let mut buf = vec![0u8; DM_IOCTL_BUF_SIZE];
-    let flags = if opts.readonly { DM_READONLY_FLAG } else { 0 };
-    dm_ioctl_init(&mut buf, volume, &uuid_str, flags);
-    dm_ioctl(DM_DEV_CREATE_CMD, &mut buf)
-        .map_err(|e| format!("DM_DEV_CREATE failed for {volume}: {e}"))?;
+/// The plugins neither tell us the volume key, nor do they know what is configured by hand.
+fn use_token_plugins(args: &Args) -> bool {
+    if args.tpm2_measure_pcr.is_some()
+        || args.tpm2_measure_keyslot_nvpcr.is_some()
+        || args.fixate_volume_key.is_some()
+        || args.fido2_cid.is_some()
+    {
+        return false;
+    }
+    match getenv_bool("SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE") {
+        Ok(false) => return false,
+        Ok(true) | Err(Errno::ENXIO) => {}
+        Err(e) => {
+            log_debug_errno!(
+                e,
+                "Failed to parse $SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE env var"
+            );
+        }
+    }
+    crypt_token_has_external_path()
+}
 
-    // 2. DM_TABLE_LOAD — load the crypt target.
-    dm_ioctl_init(&mut buf, volume, &uuid_str, flags);
-    write_u32(&mut buf, DM_TARGET_COUNT_OFFSET, 1);
-    let data_start = read_u32(&buf, DM_DATA_START_OFFSET) as usize;
-    let _target_size = append_target(
-        &mut buf,
-        data_start,
-        0,
-        target_sectors,
-        "crypt",
-        &crypt_params,
+/// What the user is asked if a plugin wants a PIN.
+struct PluginPin {
+    message: &'static str,
+    keyring: &'static str,
+    credential: &'static str,
+}
+
+/// # Safety
+/// `userdata` is what the plugin for `token_type` expects, or NULL.
+unsafe fn crypt_activate_by_token_pin_ask_password(
+    args: &Args,
+    v: &Volume<'_>,
+    token_type: Option<&CStr>,
+    userdata: *mut c_void,
+    ask: &PluginPin,
+) -> Result {
+    // `None` if it wants a PIN, or another one
+    let activate = |pin: Option<&str>| {
+        let pin = pin.map(str::as_bytes);
+        // SAFETY: as the caller says.
+        match unsafe {
+            v.cd.activate_by_token_pin(v.name, token_type, pin, userdata, v.flags)
+        } {
+            Ok(_) => Some(Ok(())),
+            Err(e @ Errno::EEXIST) => {
+                log_external_activation(e, v.name);
+                Some(Ok(()))
+            }
+            Err(Errno::ENOANO) => None,
+            Err(e) => Some(Err(e)),
+        }
+    };
+    if let Some(r) = activate(None) {
+        return r;
+    }
+    let pin = getenv_steal_erase("PIN")
+        .map_err(|e| log_error_errno!(e, "Failed to acquire PIN from environment"))?
+        .map(|pin| Passwords::from(vec![pin]));
+    if let Some(r) = pin.and_then(|pin| activate(Some(&pin[0]))) {
+        return r;
+    }
+    let mut flags = args.ask_password_flags;
+    if flags.contains(AskPasswordFlags::HEADLESS) {
+        return Err(log_error_synthetic!(
+            Errno::ENOPKG,
+            "PIN querying disabled via 'headless' option. Use the '$PIN' environment variable."
+        ));
+    }
+    loop {
+        let request = AskPasswordRequest {
+            message: Some(ask.message),
+            icon: Some("drive-harddisk"),
+            keyring: Some(ask.keyring),
+            credential: Some(ask.credential),
+            until: v.until,
+            ..Default::default()
+        };
+        let pins = ask_password_auto(&request, flags)?;
+        if let Some(r) = pins.iter().find_map(|p| activate(Some(p))) {
+            return r;
+        }
+        flags -= AskPasswordFlags::ACCEPT_CACHED;
+    }
+}
+
+fn attach_luks2_by_fido2_via_plugin(args: &Args, v: &Volume<'_>) -> Result {
+    let device = args
+        .fido2_device
+        .as_deref()
+        .map(CString::new)
+        .transpose()
+        .map_err(|_has_nul| Errno::EINVAL)?;
+    let userdata = device
+        .as_ref()
+        .map_or(null_mut(), |d| d.as_ptr().cast_mut().cast());
+    let ask = PluginPin {
+        message: "Please enter security token PIN:",
+        keyring: "fido2-pin",
+        credential: "cryptsetup.fido2-pin",
+    };
+    // SAFETY: this plugin expects the path of a device, or NULL.
+    unsafe {
+        crypt_activate_by_token_pin_ask_password(args, v, Some(c"systemd-fido2"), userdata, &ask)
+    }
+}
+
+/// What a token gave us opens the volume. As a passphrase it is in Base64, because homed needs one that is text.
+fn activate_by_token_key(
+    args: &Args,
+    v: &Volume<'_>,
+    mechanism: TokenType,
+    name: &str,
+    keyslot: i32,
+    decrypted_key: &[u8],
+    pass_volume_key: PassVolumeKey,
+) -> Result {
+    let r = if pass_volume_key {
+        measured_crypt_activate_by_volume_key(args, v, Some(mechanism), None, decrypted_key)
+    } else {
+        let passphrase = Erased::from(base64mem(decrypted_key).into_bytes());
+        measured_crypt_activate_by_passphrase(args, v, Some(mechanism), keyslot, &passphrase)
+    };
+    r.map_err(|e| match e {
+        Errno::EPERM => {
+            log_error_synthetic!(
+                e,
+                "Failed to activate with {name} decrypted key. (Key incorrect?)"
+            );
+            Errno::EAGAIN
+        }
+        e => log_error_errno!(e, "Failed to activate with {name} acquired key"),
+    })
+}
+
+/// A function that returned `EAGAIN` has not found its device. Waits until something happens that may be about it, the first
+/// time only for as long as it takes to say so: it could have appeared since.
+fn wait_for_device(
+    monitor: &mut Option<TokenDeviceMonitor>,
+    make: impl FnOnce() -> Result<TokenDeviceMonitor>,
+    announce: impl FnOnce(),
+    what: &str,
+) -> Result {
+    match monitor {
+        None => {
+            *monitor = Some(make()?);
+            announce();
+        }
+        Some(m) => {
+            m.run()?;
+            log_debug!("Got one or more potentially relevant udev events, rescanning {what}...");
+        }
+    }
+    Ok(())
+}
+
+fn attach_luks_or_plain_or_bitlk_by_fido2(
+    args: &Args,
+    v: &Volume<'_>,
+    key_file: Option<&KeyFile<'_>>,
+    key_data: Option<&[u8]>,
+    pass_volume_key: PassVolumeKey,
+) -> Result {
+    let salt = key_data
+        .filter(|d| !d.is_empty())
+        .map(Fido2Salt::Data)
+        .or(key_file.map(|f| Fido2Salt::File {
+            path: f.path,
+            size: f.size,
+            offset: f.offset,
+        }));
+    if args.fido2_cid.is_some() && salt.is_none() {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "FIDO2 mode with manual parameters selected, but no keyfile specified, refusing."
+        ));
+    }
+    let friendly = friendly_disk_name(v.device_name(), v.name);
+    let use_plugin = use_token_plugins(args);
+    let device = args.fido2_device.as_deref();
+    let mut monitor = None;
+    let decrypted_key = loop {
+        let r = match (&args.fido2_cid, salt) {
+            (Some(cid), Some(salt)) => acquire_fido2_key(
+                v.name,
+                device,
+                args.fido2_rp_id.as_deref(),
+                cid,
+                salt,
+                v.until,
+                args.fido2_manual_flags,
+                args.ask_password_flags,
+            ),
+            _ if use_plugin => match attach_luks2_by_fido2_via_plugin(args, v) {
+                Ok(()) => return Ok(()),
+                Err(Errno::ENOTUNIQ | Errno::ENXIO | Errno::ENOENT) => {
+                    return Err(log_debug_synthetic!(
+                        Errno::EAGAIN,
+                        "Automatic FIDO2 metadata discovery was not possible because missing or not unique, falling back to traditional unlocking."
+                    ));
+                }
+                Err(e) => Err(e),
+            },
+            _ => acquire_fido2_key_auto(v.cd, v.name, device, v.until, args.ask_password_flags),
+        };
+        match r {
+            Ok(key) => break key,
+            Err(Errno::EAGAIN) => {}
+            Err(e) => return Err(e),
+        }
+        wait_for_device(
+            &mut monitor,
+            || make_security_device_monitor(args.token_timeout_usec),
+            || {
+                log_notice!(
+                    "Security token not present for unlocking volume {friendly}, please plug it in."
+                );
+            },
+            "FIDO2",
+        )?;
+    };
+    activate_by_token_key(
+        args,
+        v,
+        TokenType::Fido2,
+        "FIDO2",
+        args.key_slot,
+        &decrypted_key,
+        pass_volume_key,
+    )
+}
+
+fn attach_luks2_by_pkcs11_via_plugin(args: &Args, v: &Volume<'_>, friendly_name: &str) -> Result {
+    if v.cd.header_type() != Some(CRYPT_LUKS2) {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "Automatic PKCS#11 metadata requires LUKS2 device."
+        ));
+    }
+    let friendly_name = CString::new(friendly_name).map_err(|_has_nul| Errno::EINVAL)?;
+    let mut params = systemd_pkcs11_plugin_params {
+        friendly_name: friendly_name.as_ptr(),
+        until: v.until,
+        askpw_credential: c"cryptsetup.pkcs11-pin".as_ptr(),
+        askpw_flags: args.ask_password_flags.bits() as i32,
+    };
+    let params = (&raw mut params).cast();
+    // SAFETY: this is what the plugin expects. It asks for the PIN itself.
+    match unsafe {
+        v.cd.activate_by_token_pin(v.name, Some(c"systemd-pkcs11"), None, params, v.flags)
+    } {
+        Err(e @ Errno::EEXIST) => {
+            log_external_activation(e, v.name);
+            Ok(())
+        }
+        r => r.map(drop),
+    }
+}
+
+fn attach_luks_or_plain_or_bitlk_by_pkcs11(
+    args: &Args,
+    v: &Volume<'_>,
+    key_file: Option<&KeyFile<'_>>,
+    key_data: Option<&[u8]>,
+    pass_volume_key: PassVolumeKey,
+) -> Result {
+    let use_plugin = use_token_plugins(args) && args.pkcs11_uri == TokenChoice::Auto;
+    let mut keyslot = args.key_slot;
+    let mut rsa_padding = Pkcs11RsaPadding::Pkcs1V15;
+    let mut encrypted_key = key_data.unwrap_or_default().to_vec();
+    let mut uri = args.pkcs11_uri.as_deref().map(str::to_owned);
+    if uri.is_some() {
+        if key_file.is_none() && encrypted_key.is_empty() {
+            return Err(log_error_synthetic!(
+                Errno::EINVAL,
+                "PKCS#11 mode selected but no key file specified, refusing."
+            ));
+        }
+    } else if !use_plugin {
+        let found = find_pkcs11_auto_data(v.cd).map_err(|e| match e {
+            Errno::ENOTUNIQ | Errno::ENXIO => log_debug_synthetic!(
+                Errno::EAGAIN,
+                "Automatic PKCS#11 metadata discovery was not possible because missing or not unique, falling back to traditional unlocking."
+            ),
+            e => e,
+        })?;
+        uri = Some(found.uri);
+        encrypted_key = found.encrypted_key;
+        rsa_padding = found.rsa_padding;
+        keyslot = found.keyslot;
+    }
+
+    let friendly = friendly_disk_name(v.device_name(), v.name);
+    let mut monitor = None;
+    let decrypted_key = loop {
+        let r = match &uri {
+            Some(uri) => decrypt_pkcs11_key(
+                v.name,
+                uri,
+                key_file,
+                Pkcs11CryptDevice {
+                    friendly_name: &friendly,
+                    until: v.until,
+                    encrypted_key: &encrypted_key,
+                    askpw_credential: None,
+                    askpw_flags: args.ask_password_flags,
+                    rsa_padding,
+                },
+            ),
+            None => match attach_luks2_by_pkcs11_via_plugin(args, v, &friendly) {
+                Ok(()) => return Ok(()),
+                Err(e) => Err(e),
+            },
+        };
+        match r {
+            Ok(key) => break key,
+            Err(Errno::EAGAIN) => {}
+            Err(e) => return Err(e),
+        }
+        wait_for_device(
+            &mut monitor,
+            || make_security_device_monitor(args.token_timeout_usec),
+            || {
+                let uri = uri.as_ref().map_or(String::new(), |u| format!(" {u}"));
+                log_notice!(
+                    "Security token{uri} not present for unlocking volume {friendly}, please plug it in."
+                );
+            },
+            "PKCS#11",
+        )?;
+    };
+    activate_by_token_key(
+        args,
+        v,
+        TokenType::Pkcs11,
+        "PKCS#11",
+        keyslot,
+        &decrypted_key,
+        pass_volume_key,
+    )
+}
+
+/// What systemd-cryptsetup passes to the token plugin through libcryptsetup: `systemd_tpm2_plugin_params` of
+/// `src/shared/tpm2-util.h`.
+#[repr(C)]
+struct Tpm2PluginParams {
+    search_pcr_mask: u32,
+    device: *const std::ffi::c_char,
+    signature_path: *const std::ffi::c_char,
+    pcrlock_path: *const std::ffi::c_char,
+}
+
+fn attach_luks2_by_tpm2_via_plugin(args: &Args, v: &Volume<'_>) -> Result {
+    if !use_token_plugins(args) {
+        return Err(log_debug_synthetic!(
+            Errno::EOPNOTSUPP,
+            "libcryptsetup has external plugins support disabled."
+        ));
+    }
+    let strings = [
+        args.tpm2_device.as_deref(),
+        args.tpm2_signature.as_deref(),
+        args.tpm2_pcrlock.as_deref(),
+    ]
+    .map(|s| s.map(|s| CString::new(s).unwrap_or_default()));
+    let [device, signature_path, pcrlock_path] = strings
+        .each_ref()
+        .map(|s| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()));
+    let mut params = Tpm2PluginParams {
+        search_pcr_mask: args.tpm2_pcr_mask.unwrap_or(u32::MAX),
+        device,
+        signature_path,
+        pcrlock_path,
+    };
+    let params = (&raw mut params).cast();
+    let ask = PluginPin {
+        message: "Please enter TPM2 PIN:",
+        keyring: "tpm2-pin",
+        credential: "cryptsetup.tpm2-pin",
+    };
+    // SAFETY: this is what the plugin expects.
+    unsafe {
+        crypt_activate_by_token_pin_ask_password(args, v, Some(c"systemd-tpm2"), params, &ask)
+    }
+}
+
+/// Without a plugin the tokens of the header are tried here, since after an upgrade there may be one for the software before
+/// and one for that of now. Returns the key and its slot.
+fn acquire_tpm2_key_from_header(
+    args: &Args,
+    v: &Volume<'_>,
+    ask_pin: AskPin<'_>,
+) -> Result<(Erased, i32)> {
+    const FALLBACK: &str = "falling back to traditional unlocking.";
+    let mut found_some = false;
+    let mut token = 0;
+    loop {
+        let (index, data) =
+            find_tpm2_auto_data(v.cd, args.tpm2_pcr_mask, token).map_err(|e| match e {
+                Errno::ENXIO if found_some => {
+                    log_notice!(
+                        "No TPM2 metadata matching the current system state found in LUKS2 header, {FALLBACK}"
+                    );
+                    Errno::EAGAIN
+                }
+                Errno::ENXIO => log_debug_synthetic!(
+                    Errno::EAGAIN,
+                    "No TPM2 metadata enrolled in LUKS2 header, {FALLBACK}"
+                ),
+                e if errno_is_not_supported(e) => log_debug_synthetic!(
+                    Errno::EAGAIN,
+                    "TPM2 support not available, {FALLBACK}"
+                ),
+                e => e,
+            })?;
+        found_some = true;
+        let r = acquire_tpm2_key(&AcquireTpm2Key {
+            volume_name: v.name,
+            device: args.tpm2_device.as_deref(),
+            token: &data,
+            signature_path: args.tpm2_signature.as_deref(),
+            pcrlock_path: args.tpm2_pcrlock.as_deref(),
+            key_file: None,
+            ask_pin,
+        });
+        match r {
+            Err(Errno::EACCES | Errno::ENOLCK) => {
+                log_notice!("TPM2 PIN unlock failed, {FALLBACK}");
+                return Err(Errno::EAGAIN);
+            }
+            // The next one may be for the state that the system is in.
+            Err(e) if errno_is_tpm2_token_mismatch(e) => token = index + 1,
+            Err(Errno::EAGAIN) => return Err(Errno::ENODEV),
+            Err(e) => {
+                log_notice_errno!(
+                    e,
+                    "TPM2 operation failed, falling back to traditional unlocking"
+                );
+                return Err(Errno::EAGAIN);
+            }
+            Ok(key) => return Ok((key, data.keyslot)),
+        }
+    }
+}
+
+/// One attempt, `Ok(None)` if a plugin has activated the volume. `ENODEV` if there is no TPM2 yet, and `EAGAIN` for whatever
+/// else goes wrong with it: then something else is tried.
+fn try_tpm2(
+    args: &Args,
+    v: &Volume<'_>,
+    key_file: Option<&KeyFile<'_>>,
+    key_data: Option<&[u8]>,
+) -> Result<Option<(Erased, i32)>> {
+    let ask_pin = AskPin {
+        until: v.until,
+        credential: Some("cryptsetup.tpm2-pin"),
+        flags: args.ask_password_flags,
+    };
+    let key_data = key_data.filter(|d| !d.is_empty());
+    let failed = |e| {
+        log_notice_errno!(
+            e,
+            "TPM2 operation failed, falling back to traditional unlocking"
+        );
+        Errno::EAGAIN
+    };
+    if key_file.is_some() || key_data.is_some() {
+        let token = Tpm2Luks2 {
+            hash_pcr_mask: args.tpm2_pcr_mask.unwrap_or(TPM2_PCR_MASK_DEFAULT_LEGACY),
+            pcr_bank: u16::MAX,
+            blobs: key_data.map(<[u8]>::to_vec).into_iter().collect(),
+            flags: if args.tpm2_pin {
+                TPM2Flags::USE_PIN
+            } else {
+                TPM2Flags::empty()
+            },
+            ..Default::default()
+        };
+        return acquire_tpm2_key(&AcquireTpm2Key {
+            volume_name: v.name,
+            device: args.tpm2_device.as_deref(),
+            token: &token,
+            signature_path: None,
+            pcrlock_path: None,
+            key_file: key_file.map(|f| Tpm2KeyFile {
+                path: f.path,
+                offset: f.offset,
+                size: f.size,
+            }),
+            ask_pin,
+        })
+        .map(|key| Some((key, args.key_slot)))
+        .map_err(|e| match e {
+            Errno::EACCES | Errno::ENOLCK => log_error_synthetic!(
+                Errno::EAGAIN,
+                "TPM2 PIN unlock failed, falling back to traditional unlocking."
+            ),
+            e if errno_is_not_supported(e) => log_debug_synthetic!(
+                Errno::EAGAIN,
+                "TPM2 support not available, falling back to traditional unlocking."
+            ),
+            Errno::EAGAIN => Errno::ENODEV,
+            e => failed(e),
+        });
+    }
+    match attach_luks2_by_tpm2_via_plugin(args, v) {
+        Ok(()) => Ok(None),
+        Err(Errno::ENXIO) => {
+            log_notice!(
+                "No TPM2 metadata matching the current system state found in LUKS2 header, falling back to traditional unlocking."
+            );
+            Err(Errno::EAGAIN)
+        }
+        Err(Errno::ENOENT) => Err(log_debug_synthetic!(
+            Errno::EAGAIN,
+            "No TPM2 metadata enrolled in LUKS2 header or TPM2 support not available, falling back to traditional unlocking."
+        )),
+        Err(Errno::EAGAIN) => Err(Errno::ENODEV),
+        Err(Errno::EOPNOTSUPP) => acquire_tpm2_key_from_header(args, v, ask_pin).map(Some),
+        Err(e) => Err(failed(e)),
+    }
+}
+
+fn attach_luks_or_plain_or_bitlk_by_tpm2(
+    args: &Args,
+    v: &Volume<'_>,
+    key_file: Option<&KeyFile<'_>>,
+    key_data: Option<&[u8]>,
+    pass_volume_key: PassVolumeKey,
+) -> Result {
+    let friendly = friendly_disk_name(v.device_name(), v.name);
+    let mut monitor = None;
+    let (decrypted_key, keyslot) = loop {
+        match try_tpm2(args, v, key_file, key_data) {
+            Ok(None) => return Ok(()),
+            Ok(Some(key)) => break key,
+            Err(Errno::ENODEV) => {}
+            Err(e) => return Err(e),
+        }
+        if monitor.is_none() && is_efi_boot() && !efi_has_tpm2() {
+            log_notice!(
+                "No TPM2 hardware discovered and EFI firmware does not see it either, falling back to traditional unlocking."
+            );
+            return Err(Errno::EAGAIN);
+        }
+        wait_for_device(
+            &mut monitor,
+            || make_tpm2_device_monitor(args.token_timeout_usec),
+            || {
+                log_info!(
+                    "TPM2 device not present for unlocking {friendly}, waiting for it to become available."
+                );
+            },
+            "for TPM2",
+        )?;
+    };
+    activate_by_token_key(
+        args,
+        v,
+        TokenType::Tpm2,
+        "TPM2",
+        keyslot,
+        &decrypted_key,
+        pass_volume_key,
+    )
+}
+
+/// With a key that is there, whatever it is.
+fn activate_by_key(
+    args: &Args,
+    v: &Volume<'_>,
+    key: &[u8],
+    pass_volume_key: PassVolumeKey,
+) -> Result {
+    if pass_volume_key {
+        measured_crypt_activate_by_volume_key(args, v, None, None, key)
+    } else {
+        measured_crypt_activate_by_passphrase(args, v, None, args.key_slot, key)
+    }
+}
+
+fn attach_luks_or_plain_or_bitlk_by_key_data(
+    args: &Args,
+    v: &Volume<'_>,
+    key_data: &[u8],
+    pass_volume_key: PassVolumeKey,
+) -> Result {
+    activate_by_key(args, v, key_data, pass_volume_key).map_err(|e| match e {
+        Errno::EPERM => {
+            log_error_synthetic!(e, "Failed to activate. (Key incorrect?)");
+            Errno::EAGAIN
+        }
+        e => log_error_errno!(e, "Failed to activate"),
+    })
+}
+
+fn attach_luks_or_plain_or_bitlk_by_key_file(
+    args: &Args,
+    v: &Volume<'_>,
+    key_file: &KeyFile<'_>,
+    pass_volume_key: PassVolumeKey,
+) -> Result {
+    type F = ReadFullFileFlags;
+    let path = key_file.path;
+    let key = read_full_file_full(
+        AT_FDCWD,
+        path,
+        Some(key_file.offset).filter(|o| *o != 0),
+        Some(key_file.size).filter(|s| *s != 0),
+        F::SECURE | F::WARN_WORLD_READABLE | F::CONNECT_SOCKET,
+        Some(&make_bindname(v.name, None)),
+    )
+    .map(Erased::from)
+    .map_err(|e| match e {
+        Errno::E2BIG => {
+            log_error_synthetic!(e, "Failed to activate, key file '{path}' too large.");
+            Errno::EAGAIN
+        }
+        Errno::ENOENT => {
+            log_error_synthetic!(e, "Failed to activate, key file '{path}' missing.");
+            Errno::EAGAIN
+        }
+        e => log_error_errno!(e, "Failed to read key file '{path}'"),
+    })?;
+    activate_by_key(args, v, &key, pass_volume_key).map_err(|e| match e {
+        Errno::EPERM => {
+            log_error_synthetic!(
+                e,
+                "Failed to activate with key file '{path}'. (Key data incorrect?)"
+            );
+            Errno::EAGAIN
+        }
+        e => log_error_errno!(e, "Failed to activate with key file '{path}'"),
+    })
+}
+
+fn attach_luks_or_plain_or_bitlk_by_passphrase(
+    args: &Args,
+    v: &Volume<'_>,
+    passwords: &Passwords,
+    pass_volume_key: PassVolumeKey,
+) -> Result {
+    let mut r = Err(Errno::EINVAL);
+    for p in passwords.iter() {
+        let mut key = Erased::from(p.as_bytes().to_vec());
+        if pass_volume_key {
+            // The size of a volume key is fixed.
+            let mut padded = vec![0; args.key_size as usize];
+            let n = key.len().min(padded.len());
+            padded[..n].copy_from_slice(&key[..n]);
+            key = Erased::from(padded);
+        }
+        r = activate_by_key(args, v, &key, pass_volume_key);
+        if r.is_ok() {
+            break;
+        }
+    }
+    r.map_err(|e| match e {
+        Errno::EPERM => {
+            log_error_synthetic!(
+                e,
+                "Failed to activate with specified passphrase. (Passphrase incorrect?)"
+            );
+            Errno::EAGAIN
+        }
+        e => log_error_errno!(e, "Failed to activate with specified passphrase"),
+    })
+}
+
+fn attach_luks_or_plain_or_bitlk(
+    args: &mut Args,
+    v: &Volume<'_>,
+    token_type: Option<TokenType>,
+    key_file: Option<&str>,
+    key_data: Option<&[u8]>,
+    passwords: &Passwords,
+) -> Result {
+    let mut pass_volume_key = false;
+    if (args.volume_type.is_none() && v.cd.header_type().is_none())
+        || args.volume_type == Some(VolumeType::Plain)
+    {
+        let hash = match args.hash.as_deref() {
+            // This is what "no hash" is called.
+            Some("plain") => None,
+            Some(hash) => Some(hash),
+            // As the cryptsetup package does it.
+            None if key_file.is_none() => Some("ripemd160"),
+            None => None,
+        };
+        let (cipher, cipher_mode) = match args.cipher.as_deref() {
+            Some(c) => c.split_once('-').unwrap_or((c, "plain")),
+            None => ("aes", "cbc-essiv:sha256"),
+        };
+        // No more is read from the key file than the key needs, whatever keyfile-size= says.
+        args.keyfile_size = args.key_size;
+        v.cd.format_plain(&PlainParams {
+            cipher,
+            cipher_mode,
+            hash,
+            volume_key_size: args.key_size as usize,
+            offset: args.offset,
+            skip: args.skip,
+            sector_size: args.sector_size,
+        })
+        .map_err(|e| log_error_errno!(e, "Loading of cryptographic parameters failed"))?;
+        pass_volume_key = hash.is_none();
+    }
+
+    log_info!(
+        "Set cipher {}, mode {}, key size {} bits for device {}.",
+        v.cd.cipher().unwrap_or("(null)"),
+        v.cd.cipher_mode().unwrap_or("(null)"),
+        v.cd.volume_key_size().unwrap_or(0) * 8,
+        v.device_name()
     );
 
-    if let Err(e) = dm_ioctl(DM_TABLE_LOAD_CMD, &mut buf) {
-        // Clean up the created device on failure.
-        let mut cleanup = vec![0u8; DM_IOCTL_BUF_SIZE];
-        dm_ioctl_init(&mut cleanup, volume, "", 0);
-        let _ = dm_ioctl(DM_DEV_REMOVE_CMD, &mut cleanup);
-        return Err(format!("DM_TABLE_LOAD failed for {volume}: {e}"));
+    let args = &*args;
+    let file = key_file.map(|path| KeyFile {
+        path,
+        offset: args.keyfile_offset,
+        size: args.keyfile_size as usize,
+    });
+    let file = file.as_ref();
+    match (token_type, key_data, file) {
+        (Some(TokenType::Tpm2), ..) => {
+            attach_luks_or_plain_or_bitlk_by_tpm2(args, v, file, key_data, pass_volume_key)
+        }
+        (Some(TokenType::Fido2), ..) => {
+            attach_luks_or_plain_or_bitlk_by_fido2(args, v, file, key_data, pass_volume_key)
+        }
+        (Some(TokenType::Pkcs11), ..) => {
+            attach_luks_or_plain_or_bitlk_by_pkcs11(args, v, file, key_data, pass_volume_key)
+        }
+        (None, Some(data), _) => {
+            attach_luks_or_plain_or_bitlk_by_key_data(args, v, data, pass_volume_key)
+        }
+        (None, None, Some(file)) => {
+            attach_luks_or_plain_or_bitlk_by_key_file(args, v, file, pass_volume_key)
+        }
+        (None, None, None) => {
+            attach_luks_or_plain_or_bitlk_by_passphrase(args, v, passwords, pass_volume_key)
+        }
     }
+}
 
-    // 3. DM_DEV_SUSPEND (resume) — activate the device.
-    dm_ioctl_init(&mut buf, volume, &uuid_str, flags);
-    // To resume, we issue DM_DEV_SUSPEND without the SUSPEND flag.
-    if let Err(e) = dm_ioctl(DM_DEV_SUSPEND_CMD, &mut buf) {
-        // Clean up.
-        let mut cleanup = vec![0u8; DM_IOCTL_BUF_SIZE];
-        dm_ioctl_init(&mut cleanup, volume, "", 0);
-        let _ = dm_ioctl(DM_TABLE_CLEAR_CMD, &mut cleanup);
-        let _ = dm_ioctl(DM_DEV_REMOVE_CMD, &mut cleanup);
-        return Err(format!("DM_DEV_SUSPEND (resume) failed for {volume}: {e}"));
+fn determine_flags(args: &Args) -> u32 {
+    // Volumes whose passphrases take a lot of memory are unlocked one after the other, against running out of it:
+    // https://gitlab.com/cryptsetup/cryptsetup/issues/446/
+    let mut flags = CRYPT_ACTIVATE_SERIALIZE_MEMORY_HARD_PBKDF;
+    for (set, flag) in [
+        (args.readonly, CRYPT_ACTIVATE_READONLY),
+        (args.discards, CRYPT_ACTIVATE_ALLOW_DISCARDS),
+        (args.same_cpu_crypt, CRYPT_ACTIVATE_SAME_CPU_CRYPT),
+        (
+            args.submit_from_crypt_cpus,
+            CRYPT_ACTIVATE_SUBMIT_FROM_CRYPT_CPUS,
+        ),
+        (args.no_read_workqueue, CRYPT_ACTIVATE_NO_READ_WORKQUEUE),
+        (args.no_write_workqueue, CRYPT_ACTIVATE_NO_WRITE_WORKQUEUE),
+    ] {
+        if set {
+            flags |= flag;
+        }
     }
+    flags
+}
 
-    eprintln!("Set up encrypted device /dev/mapper/{volume}");
+/// Overwrites and removes the key file at the end, whatever that is.
+struct RemoveAndErase(String);
 
-    // 4. Optional: create temporary filesystem.
-    if let Some(ref fstype) = opts.tmp {
-        let dm_path = format!("/dev/mapper/{volume}");
-        eprintln!("Creating {fstype} filesystem on {dm_path}...");
-        let status = process::Command::new(format!("mkfs.{fstype}"))
-            .arg(&dm_path)
-            .status();
-        match status {
-            Ok(s) if s.success() => {}
-            Ok(s) => {
-                eprintln!("Warning: mkfs.{fstype} exited with {s}");
+impl Drop for RemoveAndErase {
+    fn drop(&mut self) {
+        match unlinkat_deallocate(AT_FDCWD, &self.0, UnlinkDeallocateFlags::ERASE) {
+            Ok(()) | Err(Errno::ENOENT) => {}
+            Err(e) => {
+                log_warning_errno!(e, "Unable to erase key file '{}', ignoring", self.0);
+            }
+        }
+    }
+}
+
+fn determine_token_type(args: &Args) -> Option<TokenType> {
+    if args.tpm2_device.is_some() {
+        Some(TokenType::Tpm2)
+    } else if args.fido2_device.is_some() {
+        Some(TokenType::Fido2)
+    } else if args.pkcs11_uri.is_some() {
+        Some(TokenType::Pkcs11)
+    } else {
+        None
+    }
+}
+
+fn discover_key(
+    key_file: &str,
+    volume: &str,
+    token_type: Option<TokenType>,
+) -> Result<Option<Erased>> {
+    let key = find_key_file(
+        key_file,
+        &["/etc/cryptsetup-keys.d", "/run/cryptsetup-keys.d"],
+        &make_bindname(volume, token_type),
+    )?;
+    if key.is_some() {
+        match token_type {
+            Some(t) => log_debug!(
+                "Automatically discovered encrypted key for volume '{volume}' (token type: {t})."
+            ),
+            None => log_debug!("Automatically discovered key for volume '{volume}'."),
+        }
+    }
+    Ok(key)
+}
+
+fn check_volume_name(volume: &str) -> Result {
+    if filename_is_valid(volume) {
+        return Ok(());
+    }
+    Err(log_error_synthetic!(
+        Errno::EINVAL,
+        "Volume name '{volume}' is not valid."
+    ))
+}
+
+/// Reads a LUKS header, and has the plugins try its tokens. Returns whether the volume is active now.
+fn load_luks(args: &Args, v: &Volume<'_>, source: &str, key_file: Option<&str>) -> Result<bool> {
+    v.cd.load(None).map_err(|e| {
+        log_error_errno!(
+            e,
+            "Failed to load LUKS superblock on device {}",
+            v.device_name()
+        )
+    })?;
+    if let Some(description) = &args.link_key_description {
+        match v.cd.set_keyring_to_link(
+            description,
+            args.link_key_type.as_deref(),
+            args.link_keyring.as_deref(),
+        ) {
+            Ok(()) => {}
+            Err(Errno::ENOSYS) => log_warning!(
+                "Loaded libcryptsetup does not support linking volume keys in user specified kernel keyrings upon device activation, ignoring."
+            ),
+            Err(e) => {
+                log_warning_errno!(
+                    e,
+                    "Failed to set keyring or key description to link volume key in, ignoring"
+                );
+            }
+        }
+    }
+    if args.header.is_some() {
+        v.cd.set_data_device(source)
+            .map_err(|e| log_error_errno!(e, "Failed to set LUKS data device {source}"))?;
+    }
+    // Version 1 has no tokens. Then this fails, which does no harm.
+    if key_file.is_none() && use_token_plugins(args) {
+        let ask = PluginPin {
+            message: "Please enter LUKS2 token PIN:",
+            keyring: "luks2-pin",
+            credential: "cryptsetup.luks2-pin",
+        };
+        // SAFETY: nothing is passed to the plugins.
+        match unsafe { crypt_activate_by_token_pin_ask_password(args, v, None, null_mut(), &ask) } {
+            Ok(()) => {
+                log_debug!("Volume {} activated with a LUKS token.", v.name);
+                return Ok(true);
             }
             Err(e) => {
-                eprintln!("Warning: failed to run mkfs.{fstype}: {e}");
+                log_debug_errno!(
+                    e,
+                    "Token activation unsuccessful for device {}",
+                    v.device_name()
+                );
             }
         }
     }
-
-    Ok(())
+    Ok(false)
 }
 
-/// Detach (tear down) an encrypted block device.
-fn cmd_detach(volume: &str) -> Result<(), String> {
-    let mut buf = vec![0u8; DM_IOCTL_BUF_SIZE];
+fn verb_attach(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
+    let (volume, source) = (argv[1].as_str(), argv[2].as_str());
+    let mut key_file = mangle_none(argv.get(3).map(String::as_str));
+    let config = mangle_none(argv.get(4).map(String::as_str));
+    check_volume_name(volume)?;
 
-    // 1. DM_DEV_SUSPEND — suspend the device.
-    dm_ioctl_init(&mut buf, volume, "", DM_SUSPEND_FLAG);
-    // Ignore errors here (device may already be suspended).
-    let _ = dm_ioctl(DM_DEV_SUSPEND_CMD, &mut buf);
-
-    // 2. DM_TABLE_CLEAR — clear the table.
-    dm_ioctl_init(&mut buf, volume, "", 0);
-    let _ = dm_ioctl(DM_TABLE_CLEAR_CMD, &mut buf);
-
-    // 3. DM_DEV_REMOVE — remove the device.
-    dm_ioctl_init(&mut buf, volume, "", 0);
-    dm_ioctl(DM_DEV_REMOVE_CMD, &mut buf)
-        .map_err(|e| format!("DM_DEV_REMOVE failed for {volume}: {e}"))?;
-
-    eprintln!("Detached encrypted device /dev/mapper/{volume}");
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Usage
-// ---------------------------------------------------------------------------
-
-fn print_usage() {
-    eprintln!(
-        "\
-Usage: systemd-cryptsetup [COMMAND] [OPTIONS...]
-
-Commands:
-  attach VOLUME DEVICE [PASSWORD [OPTIONS]]
-      Set up an encrypted block device.
-      VOLUME   — device-mapper name (appears as /dev/mapper/VOLUME)
-      DEVICE   — underlying encrypted block device
-      PASSWORD — key file path, or \"-\" for stdin (default: stdin)
-      OPTIONS  — comma-separated list of options (see below)
-
-  detach VOLUME
-      Tear down a previously attached encrypted block device.
-
-Options (comma-separated in the OPTIONS argument):
-  plain                  Use plain dm-crypt (no LUKS header)
-  luks                   Force LUKS mode (default)
-  tcrypt                 TrueCrypt-compatible mode
-  cipher=CIPHER          Encryption cipher (default: aes-xts-plain64)
-  size=BITS              Key size in bits (default: 256)
-  hash=HASH              Password hash (default: sha256)
-  offset=SECTORS         Data offset in sectors
-  skip=SECTORS           IV offset in sectors
-  readonly               Open device read-only
-  discard                Allow TRIM passthrough
-  same-cpu-crypt         Use same CPU for encryption
-  submit-from-crypt-cpus Submit from crypt CPUs
-  no-read-workqueue      Bypass read workqueue
-  no-write-workqueue     Bypass write workqueue
-  sector-size=BYTES      Encryption sector size (default: 512)
-  tries=N                Password attempts (default: 3)
-  keyfile-size=BYTES     Max bytes from key file
-  keyfile-offset=BYTES   Skip bytes at start of key file
-  timeout=SECS           Password entry timeout
-  tmp=FSTYPE             Create temp filesystem after setup
-  header=PATH            Detached LUKS header path
-
-Exit codes:
-  0 — success
-  1 — general error
-  5 — password/key error"
+    if let Some(file) = key_file.filter(|f| !path_is_absolute(f)) {
+        log_warning!("Password file path '{file}' is not absolute. Ignoring.");
+        key_file = None;
+    }
+    if let Some(config) = config {
+        parse_crypt_config(args, config)?;
+    }
+    log_debug!(
+        "verb_attach {volume} \u{2190} {source} type={} cipher={}",
+        args.volume_type.map_or("", VolumeType::as_str),
+        args.cipher.as_deref().unwrap_or_default()
     );
-}
 
-// ---------------------------------------------------------------------------
-// Main
-// ---------------------------------------------------------------------------
+    // A delicious drop of snake oil
+    let _ = safe_mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT);
 
-fn run() -> Result<(), (String, i32)> {
-    let argv: Vec<String> = std::env::args().collect();
-    let args = if argv.len() > 1 { &argv[1..] } else { &[] };
+    // Not the ones that we find by ourselves, which may be there for other volumes as well.
+    let _destroy_key_file = key_file
+        .filter(|_| args.keyfile_erase)
+        .map(|f| RemoveAndErase(f.to_owned()));
 
-    let cmd = parse_args(args).map_err(|e| (e, 1))?;
-
-    match cmd {
-        Command::Help => {
-            print_usage();
-            Ok(())
+    let cd = match &args.header {
+        Some(header) if args.volume_type == Some(VolumeType::Tcrypt) => {
+            log_debug!("tcrypt header: {header}");
+            CryptDevice::init_data_device(header, source)
         }
-        Command::Version => {
-            eprintln!("systemd-cryptsetup (rust-systemd) 0.1.0");
-            Ok(())
+        Some(header) => {
+            log_debug!("LUKS header: {header}");
+            CryptDevice::init(header)
         }
-        Command::Attach {
-            volume,
-            device,
-            password,
-            options,
-        } => cmd_attach(&volume, &device, password.as_deref(), &options).map_err(|e| (e, 1)),
-        Command::Detach { volume } => cmd_detach(&volume).map_err(|e| (e, 1)),
+        None => CryptDevice::init(source),
     }
-}
+    .map_err(|e| log_error_errno!(e, "crypt_init() failed"))?;
 
-fn main() {
-    match run() {
-        Ok(()) => process::exit(0),
-        Err((msg, code)) => {
-            eprintln!("systemd-cryptsetup: {msg}");
-            process::exit(code);
+    if cd.is_active(volume) {
+        log_info!("Volume {volume} already active.");
+        return Ok(0);
+    }
+
+    let until = usec_add(now(libc::CLOCK_MONOTONIC), args.timeout);
+    let v = Volume {
+        cd: &cd,
+        name: volume,
+        flags: determine_flags(args),
+        until: if until == USEC_INFINITY { 0 } else { until },
+    };
+    if args.key_size == 0 {
+        args.key_size = 256 / 8;
+    }
+    if let Some(file) = key_file
+        && stat(file)
+            .is_ok_and(|st| st.st_mode & libc::S_IFMT == libc::S_IFREG && st.st_mode & 0o005 != 0)
+    {
+        log_warning!("Key file {file} is world-readable. This is not a good idea!");
+    }
+
+    if matches!(args.volume_type, None | Some(VolumeType::AnyLuks))
+        && load_luks(args, &v, source, key_file)?
+    {
+        return Ok(0);
+    }
+    if args.volume_type == Some(VolumeType::Bitlk) {
+        cd.load(CRYPT_BITLK).map_err(|e| {
+            log_error_errno!(
+                e,
+                "Failed to load Bitlocker superblock on device {}",
+                v.device_name()
+            )
+        })?;
+    }
+
+    let mut use_cached_passphrase = true;
+    let mut try_discover_key = key_file.is_none();
+    let mut passphrase_type = PassphraseType::empty();
+    let mut passwords = Passwords::default();
+    let mut tries = 0;
+    while args.tries == 0 || tries < args.tries {
+        let token_type = determine_token_type(args);
+        log_debug!("Beginning attempt {tries} to unlock.");
+        tries += 1;
+
+        // What is tried, one after the other: a key from a security token or TPM2; the key file, or one that was discovered;
+        // the empty password, if wanted; and a password that the user is asked for.
+        let mut key_data = None;
+        if try_discover_key {
+            key_data = discover_key(&format!("{volume}.key"), volume, token_type)?;
+            try_discover_key = key_data.is_some();
         }
-    }
-}
-
-// ===========================================================================
-// Tests
-// ===========================================================================
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    // -----------------------------------------------------------------------
-    // parse_args tests
-    // -----------------------------------------------------------------------
-
-    fn args(strs: &[&str]) -> Vec<String> {
-        strs.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn test_parse_args_empty() {
-        assert!(parse_args(&args(&[])).is_err());
-    }
-
-    #[test]
-    fn test_parse_args_help() {
-        assert_eq!(parse_args(&args(&["--help"])).unwrap(), Command::Help);
-        assert_eq!(parse_args(&args(&["-h"])).unwrap(), Command::Help);
-        assert_eq!(parse_args(&args(&["help"])).unwrap(), Command::Help);
-    }
-
-    #[test]
-    fn test_parse_args_version() {
-        assert_eq!(parse_args(&args(&["--version"])).unwrap(), Command::Version);
-        assert_eq!(parse_args(&args(&["version"])).unwrap(), Command::Version);
-    }
-
-    #[test]
-    fn test_parse_args_attach_minimal() {
-        let cmd = parse_args(&args(&["attach", "myvolume", "/dev/sda1"])).unwrap();
-        assert_eq!(
-            cmd,
-            Command::Attach {
-                volume: "myvolume".to_string(),
-                device: "/dev/sda1".to_string(),
-                password: None,
-                options: String::new(),
-            }
-        );
-    }
-
-    #[test]
-    fn test_parse_args_attach_with_password() {
-        let cmd = parse_args(&args(&["attach", "vol", "/dev/sda1", "/path/to/key"])).unwrap();
-        assert_eq!(
-            cmd,
-            Command::Attach {
-                volume: "vol".to_string(),
-                device: "/dev/sda1".to_string(),
-                password: Some("/path/to/key".to_string()),
-                options: String::new(),
-            }
-        );
-    }
-
-    #[test]
-    fn test_parse_args_attach_with_options() {
-        let cmd = parse_args(&args(&[
-            "attach",
-            "vol",
-            "/dev/sda1",
-            "-",
-            "plain,cipher=aes-cbc-essiv:sha256,size=128",
-        ]))
-        .unwrap();
-        assert_eq!(
-            cmd,
-            Command::Attach {
-                volume: "vol".to_string(),
-                device: "/dev/sda1".to_string(),
-                password: Some("-".to_string()),
-                options: "plain,cipher=aes-cbc-essiv:sha256,size=128".to_string(),
-            }
-        );
-    }
-
-    #[test]
-    fn test_parse_args_attach_missing_volume() {
-        assert!(parse_args(&args(&["attach"])).is_err());
-    }
-
-    #[test]
-    fn test_parse_args_attach_missing_device() {
-        assert!(parse_args(&args(&["attach", "vol"])).is_err());
-    }
-
-    #[test]
-    fn test_parse_args_detach() {
-        let cmd = parse_args(&args(&["detach", "myvolume"])).unwrap();
-        assert_eq!(
-            cmd,
-            Command::Detach {
-                volume: "myvolume".to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn test_parse_args_detach_missing_volume() {
-        assert!(parse_args(&args(&["detach"])).is_err());
-    }
-
-    #[test]
-    fn test_parse_args_unknown_command() {
-        assert!(parse_args(&args(&["frobnicate"])).is_err());
-    }
-
-    // -----------------------------------------------------------------------
-    // parse_options tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_parse_options_empty() {
-        let opts = parse_options("").unwrap();
-        assert_eq!(opts.mode, CryptMode::Luks);
-        assert_eq!(opts.cipher, DEFAULT_CIPHER);
-        assert_eq!(opts.key_size, DEFAULT_KEY_SIZE);
-        assert_eq!(opts.hash, DEFAULT_HASH);
-        assert_eq!(opts.offset, 0);
-        assert_eq!(opts.skip, 0);
-        assert!(!opts.readonly);
-        assert!(!opts.discard);
-        assert!(!opts.same_cpu_crypt);
-        assert!(!opts.submit_from_crypt_cpus);
-        assert!(!opts.no_read_workqueue);
-        assert!(!opts.no_write_workqueue);
-        assert_eq!(opts.sector_size, DEFAULT_SECTOR_SIZE);
-        assert_eq!(opts.tries, DEFAULT_TRIES);
-        assert!(opts.keyfile_size.is_none());
-        assert_eq!(opts.keyfile_offset, 0);
-        assert!(opts.timeout.is_none());
-        assert!(opts.tmp.is_none());
-        assert!(opts.header.is_none());
-    }
-
-    #[test]
-    fn test_parse_options_dash() {
-        let opts = parse_options("-").unwrap();
-        assert_eq!(opts.mode, CryptMode::Luks);
-    }
-
-    #[test]
-    fn test_parse_options_none() {
-        let opts = parse_options("none").unwrap();
-        assert_eq!(opts.mode, CryptMode::Luks);
-    }
-
-    #[test]
-    fn test_parse_options_plain_mode() {
-        let opts = parse_options("plain").unwrap();
-        assert_eq!(opts.mode, CryptMode::Plain);
-    }
-
-    #[test]
-    fn test_parse_options_luks_mode() {
-        let opts = parse_options("luks").unwrap();
-        assert_eq!(opts.mode, CryptMode::Luks);
-    }
-
-    #[test]
-    fn test_parse_options_tcrypt_mode() {
-        let opts = parse_options("tcrypt").unwrap();
-        assert_eq!(opts.mode, CryptMode::Tcrypt);
-    }
-
-    #[test]
-    fn test_parse_options_cipher() {
-        let opts = parse_options("cipher=aes-cbc-essiv:sha256").unwrap();
-        assert_eq!(opts.cipher, "aes-cbc-essiv:sha256");
-    }
-
-    #[test]
-    fn test_parse_options_size() {
-        let opts = parse_options("size=512").unwrap();
-        assert_eq!(opts.key_size, 512);
-    }
-
-    #[test]
-    fn test_parse_options_size_invalid() {
-        assert!(parse_options("size=abc").is_err());
-    }
-
-    #[test]
-    fn test_parse_options_hash() {
-        let opts = parse_options("hash=sha512").unwrap();
-        assert_eq!(opts.hash, "sha512");
-    }
-
-    #[test]
-    fn test_parse_options_offset() {
-        let opts = parse_options("offset=2048").unwrap();
-        assert_eq!(opts.offset, 2048);
-    }
-
-    #[test]
-    fn test_parse_options_offset_invalid() {
-        assert!(parse_options("offset=notanumber").is_err());
-    }
-
-    #[test]
-    fn test_parse_options_skip() {
-        let opts = parse_options("skip=1024").unwrap();
-        assert_eq!(opts.skip, 1024);
-    }
-
-    #[test]
-    fn test_parse_options_readonly() {
-        let opts = parse_options("readonly").unwrap();
-        assert!(opts.readonly);
-    }
-
-    #[test]
-    fn test_parse_options_read_only_alias() {
-        let opts = parse_options("read-only").unwrap();
-        assert!(opts.readonly);
-    }
-
-    #[test]
-    fn test_parse_options_discard() {
-        let opts = parse_options("discard").unwrap();
-        assert!(opts.discard);
-    }
-
-    #[test]
-    fn test_parse_options_allow_discards_alias() {
-        let opts = parse_options("allow-discards").unwrap();
-        assert!(opts.discard);
-    }
-
-    #[test]
-    fn test_parse_options_same_cpu_crypt() {
-        let opts = parse_options("same-cpu-crypt").unwrap();
-        assert!(opts.same_cpu_crypt);
-    }
-
-    #[test]
-    fn test_parse_options_submit_from_crypt_cpus() {
-        let opts = parse_options("submit-from-crypt-cpus").unwrap();
-        assert!(opts.submit_from_crypt_cpus);
-    }
-
-    #[test]
-    fn test_parse_options_no_read_workqueue() {
-        let opts = parse_options("no-read-workqueue").unwrap();
-        assert!(opts.no_read_workqueue);
-    }
-
-    #[test]
-    fn test_parse_options_no_write_workqueue() {
-        let opts = parse_options("no-write-workqueue").unwrap();
-        assert!(opts.no_write_workqueue);
-    }
-
-    #[test]
-    fn test_parse_options_sector_size() {
-        let opts = parse_options("sector-size=4096").unwrap();
-        assert_eq!(opts.sector_size, 4096);
-    }
-
-    #[test]
-    fn test_parse_options_tries() {
-        let opts = parse_options("tries=5").unwrap();
-        assert_eq!(opts.tries, 5);
-    }
-
-    #[test]
-    fn test_parse_options_keyfile_size() {
-        let opts = parse_options("keyfile-size=256").unwrap();
-        assert_eq!(opts.keyfile_size, Some(256));
-    }
-
-    #[test]
-    fn test_parse_options_keyfile_offset() {
-        let opts = parse_options("keyfile-offset=512").unwrap();
-        assert_eq!(opts.keyfile_offset, 512);
-    }
-
-    #[test]
-    fn test_parse_options_timeout() {
-        let opts = parse_options("timeout=60").unwrap();
-        assert_eq!(opts.timeout, Some(60));
-    }
-
-    #[test]
-    fn test_parse_options_tmp() {
-        let opts = parse_options("tmp=ext4").unwrap();
-        assert_eq!(opts.tmp, Some("ext4".to_string()));
-    }
-
-    #[test]
-    fn test_parse_options_header() {
-        let opts = parse_options("header=/path/to/header").unwrap();
-        assert_eq!(opts.header, Some(PathBuf::from("/path/to/header")));
-    }
-
-    #[test]
-    fn test_parse_options_combined() {
-        let opts = parse_options(
-            "plain,cipher=aes-cbc-essiv:sha256,size=128,hash=sha512,offset=2048,\
-             skip=1024,readonly,discard,sector-size=4096,tries=5,\
-             keyfile-size=256,keyfile-offset=64,timeout=30",
-        )
-        .unwrap();
-
-        assert_eq!(opts.mode, CryptMode::Plain);
-        assert_eq!(opts.cipher, "aes-cbc-essiv:sha256");
-        assert_eq!(opts.key_size, 128);
-        assert_eq!(opts.hash, "sha512");
-        assert_eq!(opts.offset, 2048);
-        assert_eq!(opts.skip, 1024);
-        assert!(opts.readonly);
-        assert!(opts.discard);
-        assert_eq!(opts.sector_size, 4096);
-        assert_eq!(opts.tries, 5);
-        assert_eq!(opts.keyfile_size, Some(256));
-        assert_eq!(opts.keyfile_offset, 64);
-        assert_eq!(opts.timeout, Some(30));
-    }
-
-    #[test]
-    fn test_parse_options_noauto_nofail() {
-        // These should be silently ignored.
-        let opts = parse_options("noauto,nofail").unwrap();
-        assert_eq!(opts.mode, CryptMode::Luks);
-    }
-
-    #[test]
-    fn test_parse_options_systemd_extensions_ignored() {
-        let opts = parse_options("x-systemd.device-timeout=30").unwrap();
-        assert_eq!(opts.mode, CryptMode::Luks);
-    }
-
-    #[test]
-    fn test_parse_options_unknown_flag() {
-        assert!(parse_options("bogus-flag").is_err());
-    }
-
-    #[test]
-    fn test_parse_options_unknown_kv() {
-        assert!(parse_options("unknown-key=value").is_err());
-    }
-
-    #[test]
-    fn test_parse_options_whitespace() {
-        let opts = parse_options(" plain , readonly ").unwrap();
-        assert_eq!(opts.mode, CryptMode::Plain);
-        assert!(opts.readonly);
-    }
-
-    #[test]
-    fn test_parse_options_empty_parts() {
-        let opts = parse_options(",,plain,,readonly,,").unwrap();
-        assert_eq!(opts.mode, CryptMode::Plain);
-        assert!(opts.readonly);
-    }
-
-    #[test]
-    fn test_parse_options_swap_ignored() {
-        let opts = parse_options("swap").unwrap();
-        assert_eq!(opts.mode, CryptMode::Luks);
-    }
-
-    #[test]
-    fn test_parse_options_auto_ignored() {
-        let opts = parse_options("auto").unwrap();
-        assert_eq!(opts.mode, CryptMode::Luks);
-    }
-
-    // -----------------------------------------------------------------------
-    // key_to_hex tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_key_to_hex_empty() {
-        assert_eq!(key_to_hex(&[]), "");
-    }
-
-    #[test]
-    fn test_key_to_hex_single_byte() {
-        assert_eq!(key_to_hex(&[0xab]), "ab");
-    }
-
-    #[test]
-    fn test_key_to_hex_multi_byte() {
-        assert_eq!(key_to_hex(&[0x00, 0xff, 0x0a, 0xbc]), "00ff0abc");
-    }
-
-    #[test]
-    fn test_key_to_hex_all_zeros() {
-        assert_eq!(key_to_hex(&[0, 0, 0, 0]), "00000000");
-    }
-
-    #[test]
-    fn test_key_to_hex_all_ff() {
-        assert_eq!(key_to_hex(&[0xff; 32]), "ff".repeat(32));
-    }
-
-    // -----------------------------------------------------------------------
-    // read_key tests (file-based)
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_read_key_from_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("keyfile");
-        fs::write(&key_path, b"secret-key-data").unwrap();
-
-        let key = read_key(Some(key_path.to_str().unwrap()), 0, None).unwrap();
-        assert_eq!(key, b"secret-key-data");
-    }
-
-    #[test]
-    fn test_read_key_from_file_with_offset() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("keyfile");
-        fs::write(&key_path, b"HEADER_secret-key-data").unwrap();
-
-        let key = read_key(Some(key_path.to_str().unwrap()), 7, None).unwrap();
-        assert_eq!(key, b"secret-key-data");
-    }
-
-    #[test]
-    fn test_read_key_from_file_with_size() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("keyfile");
-        fs::write(&key_path, b"secret-key-data-with-trailing-stuff").unwrap();
-
-        let key = read_key(Some(key_path.to_str().unwrap()), 0, Some(15)).unwrap();
-        assert_eq!(key, b"secret-key-data");
-    }
-
-    #[test]
-    fn test_read_key_from_file_with_offset_and_size() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("keyfile");
-        fs::write(&key_path, b"HEADER_secret-key-data-trailing").unwrap();
-
-        let key = read_key(Some(key_path.to_str().unwrap()), 7, Some(15)).unwrap();
-        assert_eq!(key, b"secret-key-data");
-    }
-
-    #[test]
-    fn test_read_key_from_nonexistent_file() {
-        let result = read_key(Some("/nonexistent/keyfile"), 0, None);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_read_key_empty_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("keyfile");
-        fs::write(&key_path, b"").unwrap();
-
-        let key = read_key(Some(key_path.to_str().unwrap()), 0, None).unwrap();
-        assert!(key.is_empty());
-    }
-
-    #[test]
-    fn test_read_key_offset_past_end() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("keyfile");
-        fs::write(&key_path, b"short").unwrap();
-
-        let key = read_key(Some(key_path.to_str().unwrap()), 100, None).unwrap();
-        assert!(key.is_empty());
-    }
-
-    #[test]
-    fn test_read_key_size_larger_than_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("keyfile");
-        fs::write(&key_path, b"short").unwrap();
-
-        let key = read_key(Some(key_path.to_str().unwrap()), 0, Some(100)).unwrap();
-        assert_eq!(key, b"short");
-    }
-
-    #[test]
-    fn test_read_key_binary_content() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("keyfile");
-        let binary_data: Vec<u8> = (0..=255).collect();
-        fs::write(&key_path, &binary_data).unwrap();
-
-        let key = read_key(Some(key_path.to_str().unwrap()), 0, None).unwrap();
-        assert_eq!(key, binary_data);
-    }
-
-    // -----------------------------------------------------------------------
-    // build_crypt_params tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_build_crypt_params_default() {
-        let opts = CryptOptions::default();
-        let key = vec![0xab; 32];
-        let params = build_crypt_params(&opts, &key, "/dev/sda1");
-        assert!(params.starts_with("aes-xts-plain64 "));
-        assert!(params.contains(&"ab".repeat(32)));
-        assert!(params.contains("/dev/sda1"));
-        // No features, default sector size.
-        assert!(!params.contains("allow_discards"));
-    }
-
-    #[test]
-    fn test_build_crypt_params_with_discard() {
-        let opts = CryptOptions {
-            discard: true,
-            ..Default::default()
-        };
-        let key = vec![0x00; 32];
-        let params = build_crypt_params(&opts, &key, "/dev/sda1");
-        assert!(params.contains("allow_discards"));
-        assert!(params.contains(" 1 ")); // 1 feature.
-    }
-
-    #[test]
-    fn test_build_crypt_params_with_multiple_features() {
-        let opts = CryptOptions {
-            discard: true,
-            same_cpu_crypt: true,
-            no_read_workqueue: true,
-            ..Default::default()
-        };
-        let key = vec![0x00; 32];
-        let params = build_crypt_params(&opts, &key, "/dev/sda1");
-        assert!(params.contains("allow_discards"));
-        assert!(params.contains("same_cpu_crypt"));
-        assert!(params.contains("no_read_workqueue"));
-        assert!(params.contains(" 3 ")); // 3 features.
-    }
-
-    #[test]
-    fn test_build_crypt_params_empty_key() {
-        let opts = CryptOptions::default();
-        let key: Vec<u8> = vec![];
-        let params = build_crypt_params(&opts, &key, "/dev/sda1");
-        // Empty key → "-".
-        assert!(params.contains("aes-xts-plain64 - 0 /dev/sda1"));
-    }
-
-    #[test]
-    fn test_build_crypt_params_custom_cipher() {
-        let opts = CryptOptions {
-            cipher: "aes-cbc-essiv:sha256".to_string(),
-            ..Default::default()
-        };
-        let key = vec![0xaa; 16];
-        let params = build_crypt_params(&opts, &key, "/dev/sdb2");
-        assert!(params.starts_with("aes-cbc-essiv:sha256 "));
-    }
-
-    #[test]
-    fn test_build_crypt_params_with_offset_and_skip() {
-        let opts = CryptOptions {
-            offset: 2048,
-            skip: 512,
-            ..Default::default()
-        };
-        let key = vec![0x11; 32];
-        let params = build_crypt_params(&opts, &key, "/dev/sda1");
-        assert!(params.contains(" 512 /dev/sda1 2048"));
-    }
-
-    #[test]
-    fn test_build_crypt_params_custom_sector_size() {
-        let opts = CryptOptions {
-            sector_size: 4096,
-            ..Default::default()
-        };
-        let key = vec![0x00; 32];
-        let params = build_crypt_params(&opts, &key, "/dev/sda1");
-        assert!(params.contains("sector_size:4096"));
-    }
-
-    #[test]
-    fn test_build_crypt_params_all_features() {
-        let opts = CryptOptions {
-            discard: true,
-            same_cpu_crypt: true,
-            submit_from_crypt_cpus: true,
-            no_read_workqueue: true,
-            no_write_workqueue: true,
-            sector_size: 4096,
-            ..Default::default()
-        };
-        let key = vec![0x00; 32];
-        let params = build_crypt_params(&opts, &key, "/dev/sda1");
-        // 5 boolean features + 1 sector_size = 6 total.
-        assert!(params.contains(" 6 "));
-        assert!(params.contains("allow_discards"));
-        assert!(params.contains("same_cpu_crypt"));
-        assert!(params.contains("submit_from_crypt_cpus"));
-        assert!(params.contains("no_read_workqueue"));
-        assert!(params.contains("no_write_workqueue"));
-        assert!(params.contains("sector_size:4096"));
-    }
-
-    // -----------------------------------------------------------------------
-    // CryptMode Display
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_crypt_mode_display() {
-        assert_eq!(format!("{}", CryptMode::Luks), "luks");
-        assert_eq!(format!("{}", CryptMode::Plain), "plain");
-        assert_eq!(format!("{}", CryptMode::Tcrypt), "tcrypt");
-    }
-
-    // -----------------------------------------------------------------------
-    // DM ioctl helpers (unit tests — no actual ioctl calls)
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_dm_ioctl_nr_encoding() {
-        // Verify the ioctl number follows the Linux convention:
-        // _IOWR(0xfd, cmd, size=312)
-        let nr = dm_ioctl_nr(DM_DEV_CREATE_CMD);
-        // Direction bits (30..31) = 3 (read|write).
-        assert_eq!((nr >> 30) & 3, 3);
-        // Type byte (8..15) = 0xfd.
-        assert_eq!((nr >> 8) & 0xff, 0xfd);
-        // Command (0..7).
-        assert_eq!(nr & 0xff, DM_DEV_CREATE_CMD as libc::c_ulong);
-        // Size (16..29) = 312.
-        assert_eq!((nr >> 16) & 0x3fff, DM_IOCTL_HEADER_SIZE as libc::c_ulong);
-    }
-
-    #[test]
-    fn test_dm_ioctl_init_basic() {
-        let mut buf = vec![0u8; DM_IOCTL_BUF_SIZE];
-        dm_ioctl_init(&mut buf, "test_volume", "CRYPT-LUKS2-test", 0);
-
-        // Version.
-        assert_eq!(read_u32(&buf, DM_VERSION_OFFSET), DM_VERSION_MAJOR);
-        assert_eq!(read_u32(&buf, DM_VERSION_OFFSET + 4), DM_VERSION_MINOR);
-        assert_eq!(read_u32(&buf, DM_VERSION_OFFSET + 8), DM_VERSION_PATCHLEVEL);
-
-        // data_size.
-        assert_eq!(
-            read_u32(&buf, DM_DATA_SIZE_OFFSET),
-            DM_IOCTL_BUF_SIZE as u32
-        );
-
-        // data_start.
-        assert_eq!(
-            read_u32(&buf, DM_DATA_START_OFFSET),
-            DM_IOCTL_HEADER_SIZE as u32
-        );
-
-        // flags.
-        assert_eq!(read_u32(&buf, DM_FLAGS_OFFSET), 0);
-
-        // name.
-        let name_bytes = &buf[DM_NAME_OFFSET..DM_NAME_OFFSET + DM_NAME_SIZE];
-        let name = std::str::from_utf8(
-            &name_bytes[..name_bytes
-                .iter()
-                .position(|&b| b == 0)
-                .unwrap_or(DM_NAME_SIZE)],
-        )
-        .unwrap();
-        assert_eq!(name, "test_volume");
-
-        // uuid.
-        let uuid_bytes = &buf[DM_UUID_OFFSET..DM_UUID_OFFSET + DM_UUID_SIZE];
-        let uuid = std::str::from_utf8(
-            &uuid_bytes[..uuid_bytes
-                .iter()
-                .position(|&b| b == 0)
-                .unwrap_or(DM_UUID_SIZE)],
-        )
-        .unwrap();
-        assert_eq!(uuid, "CRYPT-LUKS2-test");
-    }
-
-    #[test]
-    fn test_dm_ioctl_init_readonly_flag() {
-        let mut buf = vec![0u8; DM_IOCTL_BUF_SIZE];
-        dm_ioctl_init(&mut buf, "vol", "", DM_READONLY_FLAG);
-        assert_eq!(read_u32(&buf, DM_FLAGS_OFFSET), DM_READONLY_FLAG);
-    }
-
-    #[test]
-    fn test_dm_ioctl_init_suspend_flag() {
-        let mut buf = vec![0u8; DM_IOCTL_BUF_SIZE];
-        dm_ioctl_init(&mut buf, "vol", "", DM_SUSPEND_FLAG);
-        assert_eq!(read_u32(&buf, DM_FLAGS_OFFSET), DM_SUSPEND_FLAG);
-    }
-
-    #[test]
-    fn test_dm_ioctl_init_combined_flags() {
-        let mut buf = vec![0u8; DM_IOCTL_BUF_SIZE];
-        dm_ioctl_init(&mut buf, "vol", "", DM_READONLY_FLAG | DM_SUSPEND_FLAG);
-        assert_eq!(
-            read_u32(&buf, DM_FLAGS_OFFSET),
-            DM_READONLY_FLAG | DM_SUSPEND_FLAG
-        );
-    }
-
-    #[test]
-    fn test_dm_ioctl_init_empty_name() {
-        let mut buf = vec![0u8; DM_IOCTL_BUF_SIZE];
-        dm_ioctl_init(&mut buf, "", "", 0);
-        assert_eq!(buf[DM_NAME_OFFSET], 0);
-        assert_eq!(buf[DM_UUID_OFFSET], 0);
-    }
-
-    #[test]
-    fn test_dm_ioctl_init_long_name_truncated() {
-        let mut buf = vec![0u8; DM_IOCTL_BUF_SIZE];
-        let long_name = "a".repeat(200);
-        dm_ioctl_init(&mut buf, &long_name, "", 0);
-
-        // Name should be truncated to DM_NAME_SIZE - 1 characters.
-        let name_bytes = &buf[DM_NAME_OFFSET..DM_NAME_OFFSET + DM_NAME_SIZE];
-        let end = name_bytes
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(DM_NAME_SIZE);
-        assert_eq!(end, DM_NAME_SIZE - 1);
-    }
-
-    #[test]
-    fn test_write_read_u32() {
-        let mut buf = vec![0u8; 8];
-        write_u32(&mut buf, 0, 0x12345678);
-        assert_eq!(read_u32(&buf, 0), 0x12345678);
-
-        write_u32(&mut buf, 4, 0);
-        assert_eq!(read_u32(&buf, 4), 0);
-
-        write_u32(&mut buf, 4, u32::MAX);
-        assert_eq!(read_u32(&buf, 4), u32::MAX);
-    }
-
-    #[test]
-    fn test_write_read_u64() {
-        let mut buf = vec![0u8; 16];
-        write_u64(&mut buf, 0, 0x123456789abcdef0);
-        assert_eq!(read_u64(&buf, 0), 0x123456789abcdef0);
-
-        write_u64(&mut buf, 8, 0);
-        assert_eq!(read_u64(&buf, 8), 0);
-
-        write_u64(&mut buf, 8, u64::MAX);
-        assert_eq!(read_u64(&buf, 8), u64::MAX);
-    }
-
-    #[test]
-    fn test_write_string() {
-        let mut buf = vec![0u8; 32];
-        write_string(&mut buf, 0, 16, "hello");
-        assert_eq!(&buf[0..5], b"hello");
-        assert_eq!(buf[5], 0); // null terminator.
-    }
-
-    #[test]
-    fn test_write_string_truncation() {
-        let mut buf = vec![0u8; 16];
-        write_string(&mut buf, 0, 4, "longstring");
-        // Should write only 3 chars + null.
-        assert_eq!(&buf[0..3], b"lon");
-        assert_eq!(buf[3], 0);
-    }
-
-    #[test]
-    fn test_write_string_empty() {
-        let mut buf = vec![0u8; 16];
-        write_string(&mut buf, 0, 16, "");
-        assert_eq!(buf[0], 0);
-    }
-
-    #[test]
-    fn test_align8() {
-        assert_eq!(align8(0), 0);
-        assert_eq!(align8(1), 8);
-        assert_eq!(align8(7), 8);
-        assert_eq!(align8(8), 8);
-        assert_eq!(align8(9), 16);
-        assert_eq!(align8(16), 16);
-        assert_eq!(align8(40), 40);
-        assert_eq!(align8(41), 48);
-    }
-
-    // -----------------------------------------------------------------------
-    // append_target tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_append_target_basic() {
-        let mut buf = vec![0u8; 4096];
-        let data_start = DM_IOCTL_HEADER_SIZE;
-        let size = append_target(
-            &mut buf,
-            data_start,
-            0,
-            1000,
-            "crypt",
-            "aes-xts-plain64 00 0 /dev/sda1 0",
-        );
-        assert!(size > 0);
-        assert_eq!(size % 8, 0); // aligned
-
-        // Check sector_start.
-        assert_eq!(read_u64(&buf, data_start), 0);
-        // Check length.
-        assert_eq!(read_u64(&buf, data_start + 8), 1000);
-        // Check target_type.
-        let tt_bytes = &buf[data_start + 24..data_start + 40];
-        let tt_end = tt_bytes.iter().position(|&b| b == 0).unwrap_or(16);
-        let tt = std::str::from_utf8(&tt_bytes[..tt_end]).unwrap();
-        assert_eq!(tt, "crypt");
-    }
-
-    #[test]
-    fn test_append_target_params_content() {
-        let mut buf = vec![0u8; 4096];
-        let data_start = DM_IOCTL_HEADER_SIZE;
-        let params_str = "aes-xts-plain64 abcdef 0 /dev/sda1 0";
-        let _size = append_target(&mut buf, data_start, 0, 500, "crypt", params_str);
-
-        // Params start at data_start + 40.
-        let param_off = data_start + 40;
-        let param_end = buf[param_off..].iter().position(|&b| b == 0).unwrap();
-        let params = std::str::from_utf8(&buf[param_off..param_off + param_end]).unwrap();
-        assert_eq!(params, params_str);
-    }
-
-    #[test]
-    fn test_append_target_alignment() {
-        let mut buf = vec![0u8; 4096];
-        let data_start = DM_IOCTL_HEADER_SIZE;
-        // Short params — should still be 8-byte aligned.
-        let size = append_target(&mut buf, data_start, 0, 100, "crypt", "x");
-        assert_eq!(size % 8, 0);
-
-        // Longer params.
-        let size2 = append_target(
-            &mut buf,
-            data_start,
-            0,
-            100,
-            "crypt",
-            "this is a longer parameter string that should also be aligned",
-        );
-        assert_eq!(size2 % 8, 0);
-    }
-
-    // -----------------------------------------------------------------------
-    // detect_luks tests (file-based — not actual devices)
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_detect_luks_v1_magic() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("luks1.img");
-        let mut f = fs::File::create(&path).unwrap();
-        // LUKS v1 magic: "LUKS\xba\xbe"
-        f.write_all(LUKS_MAGIC).unwrap();
-        f.write_all(&[0u8; 100]).unwrap();
-        drop(f);
-
-        assert!(detect_luks(path.to_str().unwrap()).unwrap());
-    }
-
-    #[test]
-    fn test_detect_luks_v2_magic() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("luks2.img");
-        let mut f = fs::File::create(&path).unwrap();
-        f.write_all(LUKS2_MAGIC).unwrap();
-        f.write_all(&[0u8; 100]).unwrap();
-        drop(f);
-
-        assert!(detect_luks(path.to_str().unwrap()).unwrap());
-    }
-
-    #[test]
-    fn test_detect_luks_not_luks() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("notluks.img");
-        let mut f = fs::File::create(&path).unwrap();
-        f.write_all(b"NOT_LUKS_HEADER").unwrap();
-        drop(f);
-
-        assert!(!detect_luks(path.to_str().unwrap()).unwrap());
-    }
-
-    #[test]
-    fn test_detect_luks_empty_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("empty.img");
-        fs::write(&path, b"").unwrap();
-
-        assert!(!detect_luks(path.to_str().unwrap()).unwrap());
-    }
-
-    #[test]
-    fn test_detect_luks_short_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("short.img");
-        fs::write(&path, b"LUK").unwrap(); // too short
-
-        assert!(!detect_luks(path.to_str().unwrap()).unwrap());
-    }
-
-    #[test]
-    fn test_detect_luks_nonexistent() {
-        assert!(detect_luks("/nonexistent/device").is_err());
-    }
-
-    // -----------------------------------------------------------------------
-    // CryptOptions default tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_crypt_options_default() {
-        let opts = CryptOptions::default();
-        assert_eq!(opts.mode, CryptMode::Luks);
-        assert_eq!(opts.cipher, "aes-xts-plain64");
-        assert_eq!(opts.key_size, 256);
-        assert_eq!(opts.hash, "sha256");
-        assert_eq!(opts.offset, 0);
-        assert_eq!(opts.skip, 0);
-        assert!(!opts.readonly);
-        assert!(!opts.discard);
-        assert!(!opts.same_cpu_crypt);
-        assert!(!opts.submit_from_crypt_cpus);
-        assert!(!opts.no_read_workqueue);
-        assert!(!opts.no_write_workqueue);
-        assert_eq!(opts.sector_size, 512);
-        assert_eq!(opts.tries, 3);
-        assert!(opts.keyfile_size.is_none());
-        assert_eq!(opts.keyfile_offset, 0);
-        assert!(opts.timeout.is_none());
-        assert!(opts.tmp.is_none());
-        assert!(opts.header.is_none());
-    }
-
-    // -----------------------------------------------------------------------
-    // Integration-style tests (no actual DM operations)
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_attach_missing_device_file() {
-        // Should fail because the device doesn't exist.
-        let result = cmd_attach("testvol", "/nonexistent/device", None, "");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_attach_plain_mode_empty_key_fails() {
-        // Plain mode with empty key file should fail.
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("empty_key");
-        fs::write(&key_path, b"").unwrap();
-
-        // This will also fail because the device doesn't exist, but the key
-        // check happens first for plain mode.
-        let result = cmd_attach(
-            "testvol",
-            "/nonexistent/device",
-            Some(key_path.to_str().unwrap()),
-            "plain,hash=plain",
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_detach_nonexistent_volume() {
-        // Should fail because we can't open /dev/mapper/control without root,
-        // or the volume doesn't exist.
-        let result = cmd_detach("nonexistent_volume_12345");
-        assert!(result.is_err());
-    }
-
-    // -----------------------------------------------------------------------
-    // Mode override tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_parse_options_mode_override_last_wins() {
-        // When both plain and luks are specified, last wins.
-        let opts = parse_options("plain,luks").unwrap();
-        assert_eq!(opts.mode, CryptMode::Luks);
-
-        let opts = parse_options("luks,plain").unwrap();
-        assert_eq!(opts.mode, CryptMode::Plain);
-
-        let opts = parse_options("plain,tcrypt").unwrap();
-        assert_eq!(opts.mode, CryptMode::Tcrypt);
-    }
-
-    // -----------------------------------------------------------------------
-    // Full-flow argument + option parsing tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_full_attach_parse() {
-        let cmd = parse_args(&args(&[
-            "attach",
-            "root",
-            "/dev/nvme0n1p2",
-            "/etc/cryptsetup-keys.d/root.key",
-            "luks,discard,no-read-workqueue,no-write-workqueue,header=/boot/header.img",
-        ]))
-        .unwrap();
-
-        if let Command::Attach {
-            volume,
-            device,
-            password,
-            options,
-        } = cmd
+        if token_type.is_none() && key_file.is_none() && key_data.is_none() && passwords.is_empty()
         {
-            assert_eq!(volume, "root");
-            assert_eq!(device, "/dev/nvme0n1p2");
-            assert_eq!(
-                password,
-                Some("/etc/cryptsetup-keys.d/root.key".to_string())
-            );
+            if args.try_empty_password {
+                args.try_empty_password = false;
+                key_data = Some(Erased::default());
+            } else {
+                if passphrase_type.is_empty() {
+                    passphrase_type = check_registered_passwords(&cd);
+                    if passphrase_type.is_empty() {
+                        return Err(log_error_synthetic!(
+                            Errno::EINVAL,
+                            "No passphrase or recovery key registered."
+                        ));
+                    }
+                }
+                let ignore_cached = !use_cached_passphrase || args.verify;
+                use_cached_passphrase = false;
+                match get_password(
+                    args,
+                    volume,
+                    source,
+                    v.until,
+                    ignore_cached,
+                    passphrase_type,
+                ) {
+                    Err(Errno::EAGAIN) => continue,
+                    p => passwords = p?,
+                }
+            }
+        }
 
-            let opts = parse_options(&options).unwrap();
-            assert_eq!(opts.mode, CryptMode::Luks);
-            assert!(opts.discard);
-            assert!(opts.no_read_workqueue);
-            assert!(opts.no_write_workqueue);
-            assert_eq!(opts.header, Some(PathBuf::from("/boot/header.img")));
+        let key_data = key_data.as_deref();
+        let r = if args.volume_type == Some(VolumeType::Tcrypt) {
+            attach_tcrypt(args, &v, token_type, key_file, key_data, &passwords)
         } else {
-            panic!("Expected Attach command");
+            attach_luks_or_plain_or_bitlk(args, &v, token_type, key_file, key_data, &passwords)
+        };
+        match r {
+            Ok(()) => return Ok(0),
+            Err(Errno::EAGAIN) => {}
+            Err(e) => return Err(e),
+        }
+
+        // It was not that, so go on with the next best thing.
+        match token_type {
+            Some(TokenType::Tpm2) => args.tpm2_device = TokenChoice::None,
+            Some(TokenType::Fido2) => args.fido2_device = TokenChoice::None,
+            Some(TokenType::Pkcs11) => args.pkcs11_uri = TokenChoice::None,
+            None if try_discover_key => try_discover_key = false,
+            None if key_file.is_some() => key_file = None,
+            None if !passwords.is_empty() => passwords = Passwords::default(),
+            None => log_debug!("Prepared for next attempt to unlock."),
         }
     }
+    Err(log_error_synthetic!(
+        Errno::EPERM,
+        "Too many attempts to activate; giving up."
+    ))
+}
 
-    #[test]
-    fn test_full_attach_plain_parse() {
-        let cmd = parse_args(&args(&[
+fn verb_detach(argv: &[String], _: usize, _: &mut Args) -> Result<i32> {
+    let volume = argv[1].as_str();
+    check_volume_name(volume)?;
+    let cd = match CryptDevice::init_by_name(volume) {
+        Err(Errno::ENODEV) => {
+            log_info!("Volume {volume} already inactive.");
+            return Ok(0);
+        }
+        cd => cd.map_err(|e| {
+            log_error_errno!(e, "crypt_init_by_name() for volume '{volume}' failed")
+        })?,
+    };
+    cd.deactivate(volume)
+        .map_err(|e| log_error_errno!(e, "Failed to deactivate '{volume}'"))?;
+    Ok(0)
+}
+
+fn verb_help(_: &[String], _: usize, _: &mut Args) -> Result<i32> {
+    CLI.command_print_help(None)
+}
+
+static CLI: Cli<Args> = Cli {
+    items: &[
+        command(CommandDescription {
+            names: &["systemd-cryptsetup"],
+            abstract_: "Attach or detach an encrypted block device.",
+            man_pages: &["systemd-cryptsetup(8)"],
+            ..CommandDescription::EMPTY
+        }),
+        verb(
+            verb_help,
+            "help",
+            &[],
+            VERB_ANY,
+            VERB_ANY,
+            VerbFlags::empty(),
+            "",
+        ),
+        verb(
+            verb_attach,
             "attach",
-            "swap_crypt",
-            "/dev/sda2",
-            "/dev/urandom",
-            "plain,cipher=aes-xts-plain64,size=256,swap",
-        ]))
-        .unwrap();
+            &["VOLUME SOURCE-DEVICE [KEY-FILE] [CONFIG]"],
+            3,
+            5,
+            VerbFlags::empty(),
+            "Attach an encrypted block device",
+        ),
+        verb(
+            verb_detach,
+            "detach",
+            &["VOLUME"],
+            2,
+            2,
+            VerbFlags::empty(),
+            "Detach an encrypted block device",
+        ),
+    ],
+    options: &[HELP, VERSION, INTROSPECT_CLI],
+};
 
-        if let Command::Attach {
-            volume,
-            device,
-            password,
-            options,
-        } = cmd
-        {
-            assert_eq!(volume, "swap_crypt");
-            assert_eq!(device, "/dev/sda2");
-            assert_eq!(password, Some("/dev/urandom".to_string()));
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    umask(Mode::from_bits_truncate(0o022));
 
-            let opts = parse_options(&options).unwrap();
-            assert_eq!(opts.mode, CryptMode::Plain);
-            assert_eq!(opts.cipher, "aes-xts-plain64");
-            assert_eq!(opts.key_size, 256);
-        } else {
-            panic!("Expected Attach command");
+    let mut parser = CLI.option_parser(argv);
+    match parser.option_parse()? {
+        None => {}
+        Some("version") => {
+            sd_shared::build::version();
+            return Ok(0);
         }
+        Some("introspect-cli") => return CLI.introspect_cli(FormatFlags::OFF),
+        Some(_) => return CLI.command_print_help(None),
     }
+    dlopen_cryptsetup(LOG_ERR)?;
+    CLI.dispatch_verb(&parser.args(), &mut Args::default())
+}
 
-    // -----------------------------------------------------------------------
-    // Constants / sanity checks
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_luks_magic_length() {
-        assert_eq!(LUKS_MAGIC.len(), 6);
-        assert_eq!(LUKS2_MAGIC.len(), 6);
-    }
-
-    #[test]
-    fn test_dm_ioctl_header_size() {
-        // The DM ioctl header is 312 bytes.
-        assert_eq!(DM_IOCTL_HEADER_SIZE, 312);
-    }
-
-    #[test]
-    fn test_dm_ioctl_buf_size_larger_than_header() {
-        assert!(DM_IOCTL_BUF_SIZE > DM_IOCTL_HEADER_SIZE);
-    }
-
-    #[test]
-    fn test_default_cipher_value() {
-        assert_eq!(DEFAULT_CIPHER, "aes-xts-plain64");
-    }
-
-    #[test]
-    fn test_default_key_size_value() {
-        assert_eq!(DEFAULT_KEY_SIZE, 256);
-    }
-
-    #[test]
-    fn test_default_hash_value() {
-        assert_eq!(DEFAULT_HASH, "sha256");
-    }
-
-    #[test]
-    fn test_default_sector_size_value() {
-        assert_eq!(DEFAULT_SECTOR_SIZE, 512);
-    }
-
-    #[test]
-    fn test_exit_password_error_code() {
-        assert_eq!(EXIT_PASSWORD_ERROR, 5);
-    }
+fn main() -> ExitCode {
+    main_function(run)
 }

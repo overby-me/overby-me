@@ -1,0 +1,230 @@
+//! systemd-hibernate-resume-generator: `src/hibernate-resume/hibernate-resume-generator.c`
+
+use std::ffi::OsString;
+use std::io::Write;
+use std::process::ExitCode;
+
+use hibernate_resume::hibernate_resume_config::{HibernateInfo, acquire_hibernate_info};
+use sd_basic::dropin::write_drop_in;
+use sd_basic::efi_loader::efi_measured_os;
+use sd_basic::initrd_util::in_initrd;
+use sd_basic::log::LOG_DEBUG;
+use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_parse, proc_cmdline_value_missing};
+use sd_basic::special::{SPECIAL_HIBERNATE_RESUME_SERVICE, SPECIAL_SYSINIT_TARGET};
+use sd_basic::unit_name::unit_name_from_path;
+use sd_basic::{
+    Errno, Result, log_debug, log_error_errno, log_full_errno_field, log_info, log_warning,
+    log_warning_errno,
+};
+use sd_shared::generator::{
+    GeneratorDirectories, generator_add_symlink, generator_open_unit_file, generator_setup,
+    generator_soft_rebooted, generator_write_cryptsetup_service_section,
+    generator_write_cryptsetup_unit_section, generator_write_device_timeout,
+};
+use sd_shared::main_func::main_function;
+use sd_shared::unit_write;
+
+const DISSECTED_SWAP_LUKS_DEVICE: &str = "/dev/disk/by-designator/swap-luks";
+const DISSECTED_SWAP_LUKS_DEVICE_UNIT: &str = r"dev-disk-by\x2ddesignator-swap\x2dluks.device";
+const SWAP_CRYPTSETUP_SERVICE: &str = "systemd-cryptsetup@swap.service";
+
+#[derive(Default)]
+struct Options {
+    resume_options: Option<String>,
+    root_options: Option<String>,
+    noresume: bool,
+}
+
+fn strextend_with_separator(s: &mut Option<String>, value: &str) {
+    match s {
+        Some(s) if !s.is_empty() => {
+            s.push(',');
+            s.push_str(value);
+        }
+        _ => *s = Some(value.to_owned()),
+    }
+}
+
+impl Options {
+    fn parse_proc_cmdline_item(&mut self, key: &str, value: Option<&str>) {
+        let options = match key {
+            "resumeflags" => &mut self.resume_options,
+            "rootflags" => &mut self.root_options,
+            "noresume" => {
+                if value.is_some() {
+                    log_warning!(
+                        "'noresume' kernel command line option specified with an argument, ignoring."
+                    );
+                } else {
+                    self.noresume = true;
+                }
+                return;
+            }
+            _ => return,
+        };
+        if !proc_cmdline_value_missing(key, value) {
+            strextend_with_separator(options, value.unwrap_or_default());
+        }
+    }
+
+    fn device_options(&self) -> Option<&str> {
+        self.resume_options
+            .as_deref()
+            .or(self.root_options.as_deref())
+    }
+}
+
+/// Unlocks the swap space that was found by its partition type, in the way systemd-gpt-auto-generator does it outside of the
+/// initrd.
+fn add_dissected_swap_cryptsetup(dest_late: &str, options: &Options) -> Result {
+    let mut f = generator_open_unit_file(dest_late, None, SWAP_CRYPTSETUP_SERVICE)?;
+    generator_write_cryptsetup_unit_section(&mut f, None);
+    unit_write!(
+        &mut f,
+        "Before=umount.target cryptsetup.target\n\
+         Conflicts=umount.target\n\
+         BindsTo={DISSECTED_SWAP_LUKS_DEVICE_UNIT}\n\
+         After={DISSECTED_SWAP_LUKS_DEVICE_UNIT}\n"
+    );
+    let measured = efi_measured_os(LOG_DEBUG) == Ok(true);
+    generator_write_cryptsetup_service_section(
+        &mut f,
+        "swap",
+        DISSECTED_SWAP_LUKS_DEVICE,
+        None,
+        measured.then_some("tpm2-device=auto"),
+    );
+    f.flush().map_err(|e| {
+        log_error_errno!(
+            e,
+            "Failed to write cryptsetup unit for {DISSECTED_SWAP_LUKS_DEVICE}"
+        )
+    })?;
+
+    generator_write_device_timeout(
+        dest_late,
+        DISSECTED_SWAP_LUKS_DEVICE,
+        options.device_options(),
+    )?;
+    generator_add_symlink(
+        dest_late,
+        DISSECTED_SWAP_LUKS_DEVICE_UNIT,
+        "wants",
+        SWAP_CRYPTSETUP_SERVICE,
+    )
+}
+
+fn process_resume(
+    directories: &GeneratorDirectories,
+    options: &Options,
+    info: &HibernateInfo,
+) -> Result {
+    let dest = &directories.dest;
+    let device_unit = unit_name_from_path(&info.device, ".device").map_err(|e| {
+        log_error_errno!(
+            e,
+            "Failed to generate device unit name from path '{}'",
+            info.device
+        )
+    })?;
+
+    let explicit =
+        match generator_write_device_timeout(dest, &info.device, options.device_options()) {
+            Ok((explicit, _)) => explicit,
+            Err(e) => {
+                log_warning_errno!(e, "Failed to write device timeout drop-in, ignoring");
+                false
+            }
+        };
+    if !explicit {
+        // The EFI variable may be stale, and then the boot must not wait forever for a device that is gone.
+        let timeout = if info.cmdline.is_some() {
+            "infinity"
+        } else {
+            "2min"
+        };
+        let data = format!(
+            "# Automatically generated by systemd-hibernate-resume-generator\n\n\
+             [Unit]\n\
+             JobTimeoutSec={timeout}\n"
+        );
+        if let Err(e) = write_drop_in(dest, &device_unit, Some(40), "device-timeout", &data) {
+            log_warning_errno!(
+                e,
+                "Failed to write fallback device timeout drop-in, ignoring"
+            );
+        }
+    }
+
+    let data = format!(
+        "# Automatically generated by systemd-hibernate-resume-generator\n\n\
+         [Unit]\n\
+         BindsTo={device_unit}\n\
+         After={device_unit}\n"
+    );
+    write_drop_in(
+        dest,
+        SPECIAL_HIBERNATE_RESUME_SERVICE,
+        Some(90),
+        "device-dependency",
+        &data,
+    )
+    .map_err(|e| log_error_errno!(e, "Failed to write device dependency drop-in"))?;
+
+    // Whoever writes resume= has configured the rest as well.
+    if info.cmdline.is_none() && info.efi.as_ref().is_some_and(|e| e.auto_swap) {
+        let _ = add_dissected_swap_cryptsetup(&directories.late, options);
+    }
+
+    generator_add_symlink(
+        dest,
+        SPECIAL_SYSINIT_TARGET,
+        "wants",
+        SPECIAL_HIBERNATE_RESUME_SERVICE,
+    )
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "main_function() takes a function of this type"
+)]
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    let directories = generator_setup(&argv)?;
+
+    if !in_initrd() {
+        log_debug!("Not running in initrd, exiting.");
+        return Ok(0);
+    }
+    if generator_soft_rebooted() {
+        log_debug!("Running in an initrd entered through soft-reboot, not initiating resume.");
+        return Ok(0);
+    }
+
+    let mut options = Options::default();
+    let parsed = proc_cmdline_parse(
+        |key, value| {
+            options.parse_proc_cmdline_item(key, value);
+            Ok(())
+        },
+        ProcCmdlineFlags::empty(),
+    );
+    if let Err(e) = parsed {
+        log_warning_errno!(e, "Failed to parse kernel command line, ignoring");
+    }
+    if options.noresume {
+        log_info!("Found 'noresume' on the kernel command line, exiting.");
+        return Ok(0);
+    }
+
+    match acquire_hibernate_info() {
+        Err(e @ Errno::ENODEV) => {
+            log_full_errno_field!(LOG_DEBUG, e, "No resume device found, exiting.");
+        }
+        info => process_resume(&directories, &options, &info?)?,
+    }
+    Ok(0)
+}
+
+fn main() -> ExitCode {
+    main_function(run)
+}

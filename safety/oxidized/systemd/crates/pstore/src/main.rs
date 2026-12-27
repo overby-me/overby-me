@@ -1,824 +1,266 @@
-//! systemd-pstore — Archive platform-specific persistent storage.
-//!
-//! A drop-in replacement for `systemd-pstore(8)`. This tool is invoked
-//! by `systemd-pstore.service` during early boot to archive entries from
-//! the kernel's pstore filesystem (`/sys/fs/pstore/`) into persistent
-//! storage at `/var/lib/systemd/pstore/`.
-//!
-//! The pstore filesystem is a kernel facility that saves crash dumps,
-//! console logs, and other diagnostic data across reboots using platform-
-//! specific backends (EFI variables, RAM, etc.). This tool:
-//!
-//!   1. Reads all entries from `/sys/fs/pstore/`
-//!   2. Copies them into a timestamped subdirectory under
-//!      `/var/lib/systemd/pstore/`
-//!   3. Optionally removes the originals from pstore (controlled by
-//!      `pstore.conf`)
-//!
-//! Configuration is read from `/etc/systemd/pstore.conf` and drop-in
-//! directories `/etc/systemd/pstore.conf.d/`, `/run/systemd/pstore.conf.d/`,
-//! and `/usr/lib/systemd/pstore.conf.d/`.
-//!
-//! Exit codes:
-//!   0 — success (entries archived, or no entries to archive)
-//!   1 — error
+//! systemd-pstore: `src/pstore/pstore.c`
 
-use std::fs;
-use std::io;
-use std::os::unix::net::UnixDatagram;
-use std::path::{Path, PathBuf};
-use std::process;
+use std::ffi::OsString;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::process::ExitCode;
 
-const PSTORE_SOURCE: &str = "/sys/fs/pstore";
-const PSTORE_ARCHIVE: &str = "/var/lib/systemd/pstore";
+use nix::dir::Dir;
+use nix::fcntl::OFlag;
+use nix::sys::stat::Mode;
+use sd_basic::conf_parser::{
+    ConfigParseFlags, config_item_perf_lookup, config_parse_bool, config_parse_enum,
+    config_parse_standard_file_with_dropins,
+};
+use sd_basic::copy::{CopyFlags, copy_file_atomic};
+use sd_basic::dirent_util::read_entries;
+use sd_basic::errno::errno_of;
+use sd_basic::fileio::read_full_virtual_file;
+use sd_basic::log::LOG_ERR;
+use sd_basic::mkdir::mkdir_parents;
+use sd_basic::parse_util::safe_atou64_full;
+use sd_basic::path_util::path_join;
+use sd_basic::{
+    Errno, Result, config_items, log_debug, log_error_errno, log_full_errno_field,
+    log_warning_errno, string_table,
+};
+use sd_journal::journal_send::sd_journal_sendv;
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
 
-/// Configuration for pstore archival.
-#[derive(Debug, Clone)]
-struct Config {
-    /// Whether to archive pstore entries at all.
-    storage: Storage,
-    /// Whether to remove entries from pstore after archiving.
-    unlink: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Storage {
-    /// Archive entries to /var/lib/systemd/pstore/ (default).
-    External,
-    /// Record entries in the journal (not yet implemented, treated as external).
-    Journal,
-    /// Do nothing.
-    None,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Config {
-            storage: Storage::External,
-            unlink: true,
-        }
+string_table! {
+    enum PStoreStorage {
+        None = "none",
+        External = "external",
+        Journal = "journal",
     }
 }
 
-/// Parse a pstore.conf file and update the config accordingly.
-fn parse_config_file(path: &Path, config: &mut Config) {
-    let contents = match fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(_) => return,
-    };
+struct Args {
+    storage: PStoreStorage,
+    unlink: bool,
+    sourcedir: String,
+    archivedir: String,
+}
 
-    let mut in_pstore_section = false;
+config_items! {
+    fn pstore_lookup(args: &mut Args) {
+        "PStore.Unlink": config_parse_bool => args.unlink;
+        "PStore.Storage": |c, args| {
+            config_parse_enum(c, &mut args.storage, PStoreStorage::from_string)
+        };
+    }
+}
 
-    for line in contents.lines() {
-        let line = line.trim();
+struct PStoreEntry {
+    name: String,
+    handled: bool,
+    content: Vec<u8>,
+}
 
-        // Skip comments and empty lines.
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
+impl Args {
+    fn archive_path(&self, subdirs: &[&str], name: &str) -> String {
+        let mut parts = vec![self.archivedir.as_str()];
+        parts.extend_from_slice(subdirs);
+        parts.push(name);
+        path_join(&parts)
+    }
+
+    fn move_file(&self, pe: &mut PStoreEntry, subdirs: &[&str]) -> Result {
+        if pe.handled {
+            return Ok(());
+        }
+        let ifd_path = path_join(&[&self.sourcedir, &pe.name]);
+        let ofd_path = self.archive_path(subdirs, &pe.name);
+        let external = self.storage == PStoreStorage::External;
+
+        // The journal always gets it, whatever the storage is.
+        let message = if external {
+            format!("MESSAGE=PStore {} moved to {ofd_path}", pe.name)
+        } else {
+            format!("MESSAGE=PStore {}.", pe.name)
+        };
+        let file = [b"FILE=".as_slice(), &pe.content].concat();
+        let mut iovec = vec![message.as_bytes()];
+        if !pe.content.is_empty() {
+            iovec.push(&file);
+        }
+        sd_journal_sendv(&iovec).map_err(|e| log_error_errno!(e, "Failed to log pstore entry"))?;
+
+        if external {
+            mkdir_parents(&ofd_path, 0o755)
+                .map_err(|e| log_error_errno!(e, "Failed to create directory {ofd_path}"))?;
+            copy_file_atomic(&ifd_path, &ofd_path, 0o600, CopyFlags::REPLACE).map_err(|e| {
+                log_full_errno_field!(
+                    LOG_ERR,
+                    e,
+                    "Failed to copy_file_atomic: {ifd_path} to {ofd_path}"
+                )
+            })?;
         }
 
-        // Section header.
-        if line.starts_with('[') && line.ends_with(']') {
-            in_pstore_section = line.eq_ignore_ascii_case("[pstore]");
-            continue;
+        // What did not get that far stays in pstore.
+        if self.unlink {
+            let _ = nix::unistd::unlink(ifd_path.as_str());
         }
+        pe.handled = true;
+        Ok(())
+    }
 
-        if !in_pstore_section {
-            continue;
+    /// Puts the parts together that a dump was cut into to fit into the storage of the firmware.
+    fn append_dmesg(&self, pe: &PStoreEntry, subdirs: &[&str]) -> Result {
+        if self.storage != PStoreStorage::External || pe.content.is_empty() {
+            return Ok(());
         }
+        let ofd_path = self.archive_path(subdirs, "dmesg.txt");
+        let mut f = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o640)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NOCTTY)
+            .open(&ofd_path)
+            .map_err(|e| log_error_errno!(errno_of(&e), "Failed to open file {ofd_path}"))?;
+        let n = f
+            .write(&pe.content)
+            .map_err(|e| log_error_errno!(errno_of(&e), "Failed to store dmesg to {ofd_path}"))?;
+        if n != pe.content.len() {
+            return Err(log_error_synthetic!(
+                Errno::EIO,
+                "Failed to store dmesg to {ofd_path}. {} bytes are lost.",
+                pe.content.len() - n
+            ));
+        }
+        Ok(())
+    }
 
-        if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim();
-            let value = value.trim();
+    /// Dumps of the kernel come in parts, whose names tell which belong together. The last one has the
+    /// beginning of the text.
+    fn process_dmesg_files(&self, list: &mut [PStoreEntry]) {
+        let mut erst_subdir = String::new();
+        let mut last_record_id = 0u64;
 
-            match key {
-                "Storage" => match value.to_lowercase().as_str() {
-                    "external" => config.storage = Storage::External,
-                    "journal" => config.storage = Storage::Journal,
-                    "none" => config.storage = Storage::None,
-                    other => {
-                        eprintln!("Warning: unknown Storage value '{}', using default", other);
-                    }
-                },
-                "Unlink" => match value.to_lowercase().as_str() {
-                    "yes" | "true" | "1" | "on" => config.unlink = true,
-                    "no" | "false" | "0" | "off" => config.unlink = false,
-                    other => {
-                        eprintln!("Warning: unknown Unlink value '{}', using default", other);
-                    }
-                },
-                _ => {
-                    // Ignore unknown keys.
+        for pe in list.iter_mut().rev() {
+            // The kernel could not decompress these.
+            if pe.handled || pe.name.ends_with(".enc.z") || !pe.name.starts_with("dmesg-") {
+                continue;
+            }
+            let name = pe.name.clone();
+            // The prefix depends on the version of the kernel.
+            let efi = name
+                .strip_prefix("dmesg-efi-")
+                .or_else(|| name.strip_prefix("dmesg-efi_pstore-"));
+
+            if let Some(p) = efi {
+                // <time><2 digits for the part><3 digits for the count>, see efi_pstore_write() in the kernel.
+                let (Some(base), Some(count)) = (
+                    p.len().checked_sub(5).and_then(|n| p.get(..n)),
+                    p.get(p.len().saturating_sub(3)..),
+                ) else {
+                    continue;
+                };
+                if base.is_empty() {
+                    continue;
                 }
+                let _ = self.move_file(pe, &[base, count]);
+                let _ = self.append_dmesg(pe, &[base, count]);
+            } else if let Some(p) = name.strip_prefix("dmesg-erst-") {
+                // The numbers only go up, see erst_writer() in the kernel. A gap begins another dump.
+                let Ok(record_id) = safe_atou64_full(p, 10) else {
+                    continue;
+                };
+                if last_record_id.wrapping_sub(1) != record_id {
+                    p.clone_into(&mut erst_subdir);
+                }
+                let _ = self.move_file(pe, &[&erst_subdir]);
+                let _ = self.append_dmesg(pe, &[&erst_subdir]);
+                last_record_id = record_id;
+            } else {
+                log_debug!("Unknown backend, ignoring \"{name}\".");
             }
         }
     }
 }
 
-/// Load configuration from all pstore.conf locations.
-fn load_config() -> Config {
-    let mut config = Config::default();
+fn list_files(sourcepath: &str) -> Result<Vec<PStoreEntry>> {
+    let flags = OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+    let mut d = Dir::open(sourcepath, flags, Mode::empty())
+        .map_err(|e| log_error_errno!(e, "Failed to opendir {sourcepath}"))?;
+    let entries = read_entries(&mut d)
+        .map_err(|e| log_error_errno!(e, "Failed to iterate through {sourcepath}"))?;
 
-    // Main config files (in order of increasing priority).
-    let main_paths = ["/usr/lib/systemd/pstore.conf", "/etc/systemd/pstore.conf"];
-
-    for path in &main_paths {
-        parse_config_file(Path::new(path), &mut config);
-    }
-
-    // Drop-in directories (in order of increasing priority).
-    let dropin_dirs = [
-        "/usr/lib/systemd/pstore.conf.d",
-        "/run/systemd/pstore.conf.d",
-        "/etc/systemd/pstore.conf.d",
-    ];
-
-    for dir in &dropin_dirs {
-        let dir_path = Path::new(dir);
-        if let Ok(entries) = fs::read_dir(dir_path) {
-            let mut files: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|ext| ext == "conf"))
-                .collect();
-            files.sort();
-
-            for file in files {
-                parse_config_file(&file, &mut config);
+    let mut list = Vec::new();
+    for de in entries {
+        let Some(name) = de.name() else { continue };
+        let ifd_path = path_join(&[sourcepath, name]);
+        match read_full_virtual_file(&ifd_path) {
+            Ok(content) => list.push(PStoreEntry {
+                name: name.to_owned(),
+                handled: false,
+                content,
+            }),
+            Err(e) => {
+                log_warning_errno!(e, "Failed to read file {ifd_path}, skipping");
             }
         }
     }
-
-    config
+    Ok(list)
 }
 
-/// Log a processed pstore file to the journal: a MESSAGE plus, when the file
-/// has content, a binary `FILE=` field carrying the raw bytes. The native
-/// journal protocol's length-prefixed binary field form is used so multi-line
-/// content round-trips — a plain `KEY=value\n` line cannot carry embedded
-/// newlines. Mirrors systemd-pstore's `sd_journal_sendv()` (src/pstore/pstore.c).
-fn journal_log_pstore(message: &str, content: &[u8]) {
-    let sock = match UnixDatagram::unbound() {
-        Ok(s) => s,
-        Err(_) => return,
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "main_function() hands over the arguments"
+)]
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+
+    let mut args = Args {
+        storage: PStoreStorage::External,
+        unlink: true,
+        sourcedir: "/sys/fs/pstore".into(),
+        archivedir: "/var/lib/systemd/pstore".into(),
     };
-    // Leave the socket blocking: systemd-pstore is a short-lived helper (not
-    // PID 1), so it must wait for journald to drain rather than dropping a
-    // datagram when the burst of per-file messages fills the socket buffer —
-    // otherwise a reconstructed dmesg loses a chunk in the FILE= stream.
-
-    let mut payload: Vec<u8> = Vec::new();
-    payload.extend_from_slice(format!("MESSAGE={message}\n").as_bytes());
-    payload.extend_from_slice(b"PRIORITY=6\n");
-    payload.extend_from_slice(b"SYSLOG_IDENTIFIER=systemd-pstore\n");
-    if !content.is_empty() {
-        // Binary field: `FILE\n` + 8-byte little-endian length + bytes + `\n`.
-        payload.extend_from_slice(b"FILE\n");
-        payload.extend_from_slice(&(content.len() as u64).to_le_bytes());
-        payload.extend_from_slice(content);
-        payload.push(b'\n');
-    }
-
-    let _ = sock.send_to(&payload, "/run/systemd/journal/socket");
-}
-
-/// Build `archive_base[/subdir1[/subdir2]]`.
-fn archive_subdir(archive_base: &Path, subdir1: Option<&str>, subdir2: Option<&str>) -> PathBuf {
-    let mut dir = archive_base.to_path_buf();
-    if let Some(s1) = subdir1 {
-        dir.push(s1);
-    }
-    if let Some(s2) = subdir2 {
-        dir.push(s2);
-    }
-    dir
-}
-
-/// Log a pstore file to the journal (always) and, when Storage=external, copy
-/// it into the archive at `archive_base[/subdir1[/subdir2]]/name`. Removes the
-/// original from pstore when `unlink` is set. Mirrors upstream `move_file()`.
-#[allow(clippy::too_many_arguments)]
-fn move_file(
-    source: &Path,
-    archive_base: &Path,
-    name: &str,
-    content: &[u8],
-    subdir1: Option<&str>,
-    subdir2: Option<&str>,
-    external: bool,
-    unlink: bool,
-) {
-    let dir = archive_subdir(archive_base, subdir1, subdir2);
-    let dst_file = dir.join(name);
-
-    // Always log to the journal, carrying the file content in FILE=.
-    let message = if external {
-        format!("PStore {} moved to {}", name, dst_file.display())
-    } else {
-        format!("PStore {}.", name)
-    };
-    journal_log_pstore(&message, content);
-
-    if external {
-        let _ = fs::create_dir_all(&dir);
-        if let Err(e) = fs::write(&dst_file, content) {
-            eprintln!("Warning: failed to archive {}: {}", name, e);
-            return;
+    match &argv[..] {
+        [] | [_] => {}
+        [_, source, archive] => {
+            args.sourcedir = source.to_string_lossy().into_owned();
+            args.archivedir = archive.to_string_lossy().into_owned();
         }
-        eprintln!("Archived {} -> {}", name, dst_file.display());
-    }
-
-    if unlink {
-        let _ = fs::remove_file(source.join(name));
-    }
-}
-
-/// Append a dmesg chunk's content to the reconstructed `dmesg.txt` under
-/// `archive_base[/subdir1[/subdir2]]` (external storage only). Mirrors upstream
-/// `append_dmesg()`.
-fn append_dmesg(archive_base: &Path, subdir1: Option<&str>, subdir2: Option<&str>, content: &[u8]) {
-    if content.is_empty() {
-        return;
-    }
-    let dir = archive_subdir(archive_base, subdir1, subdir2);
-    let _ = fs::create_dir_all(&dir);
-    let path = dir.join("dmesg.txt");
-    use std::io::Write;
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = f.write_all(content);
-    }
-}
-
-/// List entries in the pstore source directory.
-fn list_pstore_entries(source: &Path) -> io::Result<Vec<fs::DirEntry>> {
-    let mut entries: Vec<fs::DirEntry> = fs::read_dir(source)?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().map(|ft| ft.is_file()).unwrap_or(false))
-        .collect();
-
-    // Sort by name for deterministic ordering.
-    entries.sort_by_key(|e| e.file_name());
-    Ok(entries)
-}
-
-/// Archive pstore entries. dmesg chunks (EFI/ERST backends) are reconstructed
-/// into a single `dmesg.txt` under a per-record subdirectory, and every file is
-/// logged to the journal with its content in a `FILE=` field. Mirrors upstream
-/// systemd-pstore's `process_dmesg_files()` + `move_file()` (src/pstore/pstore.c).
-fn archive_entries(source: &Path, archive_base: &Path, config: &Config) -> io::Result<usize> {
-    let entries = match list_pstore_entries(source) {
-        Ok(e) => e,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            eprintln!(
-                "pstore directory {} does not exist, nothing to archive.",
-                source.display()
-            );
-            return Ok(0);
+        _ => {
+            return Err(log_error_synthetic!(
+                Errno::EINVAL,
+                "This program takes zero or two arguments."
+            ));
         }
-        Err(e) => return Err(e),
-    };
+    }
 
-    if entries.is_empty() {
-        eprintln!("No pstore entries to archive.");
+    // Whatever is wrong with it has been logged, and is no reason to lose a dump.
+    let _ = config_parse_standard_file_with_dropins(
+        "systemd/pstore.conf",
+        Some(&["PStore"]),
+        &config_item_perf_lookup(pstore_lookup),
+        ConfigParseFlags::WARN,
+        &mut args,
+    );
+    log_debug!("Selected storage: {}.", args.storage);
+    log_debug!(
+        "Selected unlink: {}.",
+        if args.unlink { "yes" } else { "no" }
+    );
+    if args.storage == PStoreStorage::None {
         return Ok(0);
     }
 
-    let external = config.storage == Storage::External;
+    let mut list = list_files(&args.sourcedir)?;
+    list.sort_by(|a, b| a.name.cmp(&b.name));
 
-    // Read each entry's name and content up front. list_pstore_entries returns
-    // them sorted by name; dmesg chunks are processed in reverse order so the
-    // parts append into the original dmesg order.
-    let mut items: Vec<(String, Vec<u8>, bool)> = entries
-        .iter()
-        .map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let content = fs::read(e.path()).unwrap_or_default();
-            (name, content, false)
-        })
-        .collect();
-
-    // Pass 1: reconstruct dmesg files (EFI and ERST backends).
-    let mut last_record_id: u64 = 0;
-    let mut erst_subdir: Option<String> = None;
-    for i in (0..items.len()).rev() {
-        if items[i].2 {
-            continue;
-        }
-        let name = items[i].0.clone();
-        // `.enc.z` indicates an encrypted/compressed record we can't reassemble.
-        if name.ends_with(".enc.z") || !name.starts_with("dmesg-") {
-            continue;
-        }
-        let content = items[i].1.clone();
-
-        if let Some(rid) = name
-            .strip_prefix("dmesg-efi-")
-            .or_else(|| name.strip_prefix("dmesg-efi_pstore-"))
-        {
-            // EFI record id: <timestamp><part(2)><count(3)>. Group by the base
-            // record id (timestamp) and the count; the 2-digit part is dropped.
-            if rid.len() < 6 {
-                continue;
-            }
-            let s1 = rid[..rid.len() - 5].to_owned();
-            let s2 = rid[rid.len() - 3..].to_owned();
-            move_file(
-                source,
-                archive_base,
-                &name,
-                &content,
-                Some(&s1),
-                Some(&s2),
-                external,
-                config.unlink,
-            );
-            if external {
-                append_dmesg(archive_base, Some(&s1), Some(&s2), &content);
-            }
-            items[i].2 = true;
-        } else if let Some(rid) = name.strip_prefix("dmesg-erst-") {
-            // ERST record id is a monotonically increasing number. A break in
-            // the sequence starts a new group whose subdir is that record id.
-            let Ok(record_id) = rid.parse::<u64>() else {
-                continue;
-            };
-            if last_record_id.wrapping_sub(1) != record_id {
-                erst_subdir = Some(rid.to_owned());
-            }
-            move_file(
-                source,
-                archive_base,
-                &name,
-                &content,
-                erst_subdir.as_deref(),
-                None,
-                external,
-                config.unlink,
-            );
-            if external {
-                append_dmesg(archive_base, erst_subdir.as_deref(), None, &content);
-            }
-            last_record_id = record_id;
-            items[i].2 = true;
-        }
+    args.process_dmesg_files(&mut list);
+    for pe in &mut list {
+        let _ = args.move_file(pe, &[]);
     }
-
-    // Pass 2: any remaining (non-dmesg) files go straight to the archive root.
-    for item in &mut items {
-        if item.2 {
-            continue;
-        }
-        move_file(
-            source,
-            archive_base,
-            &item.0,
-            &item.1,
-            None,
-            None,
-            external,
-            config.unlink,
-        );
-        item.2 = true;
-    }
-
-    Ok(items.iter().filter(|it| it.2).count())
+    Ok(0)
 }
 
-fn run(source: &Path, archive: &Path) -> i32 {
-    let config = load_config();
-
-    if config.storage == Storage::None {
-        eprintln!("pstore archival is disabled (Storage=none).");
-        return 0;
-    }
-
-    // Ensure the source pstore directory exists.
-    if !source.exists() {
-        eprintln!(
-            "pstore directory {} does not exist, nothing to do.",
-            source.display()
-        );
-        return 0;
-    }
-
-    // Check if there are any entries at all.
-    match list_pstore_entries(source) {
-        Ok(entries) if entries.is_empty() => {
-            eprintln!("No pstore entries found.");
-            return 0;
-        }
-        Err(e) => {
-            eprintln!("Error reading {}: {}", source.display(), e);
-            return 1;
-        }
-        _ => {}
-    }
-
-    // Ensure the archive base directory exists.
-    if let Err(e) = fs::create_dir_all(archive) {
-        eprintln!(
-            "Error: failed to create archive directory {}: {}",
-            archive.display(),
-            e
-        );
-        return 1;
-    }
-
-    match archive_entries(source, archive, &config) {
-        Ok(count) => {
-            if count > 0 {
-                eprintln!(
-                    "Archived {} pstore entries to {}.",
-                    count,
-                    archive.display()
-                );
-            }
-            0
-        }
-        Err(e) => {
-            eprintln!("Error archiving pstore entries: {}", e);
-            1
-        }
-    }
-}
-
-fn main() {
-    let source = Path::new(PSTORE_SOURCE);
-    let archive = Path::new(PSTORE_ARCHIVE);
-
-    let code = run(source, archive);
-    process::exit(code);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp_dir() -> tempfile::TempDir {
-        tempfile::tempdir().expect("failed to create temp dir")
-    }
-
-    #[test]
-    fn test_constants() {
-        assert_eq!(PSTORE_SOURCE, "/sys/fs/pstore");
-        assert_eq!(PSTORE_ARCHIVE, "/var/lib/systemd/pstore");
-    }
-
-    #[test]
-    fn test_default_config() {
-        let config = Config::default();
-        assert_eq!(config.storage, Storage::External);
-        assert!(config.unlink);
-    }
-
-    #[test]
-    fn test_parse_config_storage_none() {
-        let dir = temp_dir();
-        let conf = dir.path().join("pstore.conf");
-        fs::write(&conf, "[PStore]\nStorage=none\n").unwrap();
-
-        let mut config = Config::default();
-        parse_config_file(&conf, &mut config);
-        assert_eq!(config.storage, Storage::None);
-    }
-
-    #[test]
-    fn test_parse_config_storage_external() {
-        let dir = temp_dir();
-        let conf = dir.path().join("pstore.conf");
-        fs::write(&conf, "[PStore]\nStorage=external\n").unwrap();
-
-        let mut config = Config::default();
-        parse_config_file(&conf, &mut config);
-        assert_eq!(config.storage, Storage::External);
-    }
-
-    #[test]
-    fn test_parse_config_storage_journal() {
-        let dir = temp_dir();
-        let conf = dir.path().join("pstore.conf");
-        fs::write(&conf, "[PStore]\nStorage=journal\n").unwrap();
-
-        let mut config = Config::default();
-        parse_config_file(&conf, &mut config);
-        assert_eq!(config.storage, Storage::Journal);
-    }
-
-    #[test]
-    fn test_parse_config_unlink_no() {
-        let dir = temp_dir();
-        let conf = dir.path().join("pstore.conf");
-        fs::write(&conf, "[PStore]\nUnlink=no\n").unwrap();
-
-        let mut config = Config::default();
-        parse_config_file(&conf, &mut config);
-        assert!(!config.unlink);
-    }
-
-    #[test]
-    fn test_parse_config_unlink_yes() {
-        let dir = temp_dir();
-        let conf = dir.path().join("pstore.conf");
-        fs::write(&conf, "[PStore]\nUnlink=yes\n").unwrap();
-
-        let mut config = Config {
-            unlink: false,
-            ..Default::default()
-        };
-        parse_config_file(&conf, &mut config);
-        assert!(config.unlink);
-    }
-
-    #[test]
-    fn test_parse_config_missing_file() {
-        let mut config = Config::default();
-        parse_config_file(Path::new("/nonexistent/pstore.conf"), &mut config);
-        // Should not change defaults.
-        assert_eq!(config.storage, Storage::External);
-        assert!(config.unlink);
-    }
-
-    #[test]
-    fn test_parse_config_wrong_section_ignored() {
-        let dir = temp_dir();
-        let conf = dir.path().join("pstore.conf");
-        fs::write(&conf, "[Other]\nStorage=none\nUnlink=no\n").unwrap();
-
-        let mut config = Config::default();
-        parse_config_file(&conf, &mut config);
-        // Should not have changed since it's the wrong section.
-        assert_eq!(config.storage, Storage::External);
-        assert!(config.unlink);
-    }
-
-    #[test]
-    fn test_parse_config_comments_and_blanks() {
-        let dir = temp_dir();
-        let conf = dir.path().join("pstore.conf");
-        fs::write(
-            &conf,
-            "# comment\n\n; another comment\n[PStore]\n# inline\nStorage=none\n",
-        )
-        .unwrap();
-
-        let mut config = Config::default();
-        parse_config_file(&conf, &mut config);
-        assert_eq!(config.storage, Storage::None);
-    }
-
-    #[test]
-    fn test_list_pstore_entries_empty_dir() {
-        let dir = temp_dir();
-        let entries = list_pstore_entries(dir.path()).unwrap();
-        assert!(entries.is_empty());
-    }
-
-    #[test]
-    fn test_list_pstore_entries_with_files() {
-        let dir = temp_dir();
-        fs::write(dir.path().join("dmesg-ramoops-0"), "crash log 1").unwrap();
-        fs::write(dir.path().join("dmesg-ramoops-1"), "crash log 2").unwrap();
-        fs::write(dir.path().join("console-ramoops-0"), "console log").unwrap();
-
-        let entries = list_pstore_entries(dir.path()).unwrap();
-        assert_eq!(entries.len(), 3);
-
-        // Should be sorted.
-        let names: Vec<String> = entries
-            .iter()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            names,
-            vec!["console-ramoops-0", "dmesg-ramoops-0", "dmesg-ramoops-1"]
-        );
-    }
-
-    #[test]
-    fn test_list_pstore_entries_skips_directories() {
-        let dir = temp_dir();
-        fs::write(dir.path().join("dmesg-ramoops-0"), "crash log").unwrap();
-        fs::create_dir(dir.path().join("subdir")).unwrap();
-
-        let entries = list_pstore_entries(dir.path()).unwrap();
-        assert_eq!(entries.len(), 1);
-    }
-
-    #[test]
-    fn test_list_pstore_entries_nonexistent() {
-        let result = list_pstore_entries(Path::new("/nonexistent/pstore"));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_archive_entries_basic() {
-        let dir = temp_dir();
-        let source = dir.path().join("pstore");
-        let archive = dir.path().join("archive");
-        fs::create_dir(&source).unwrap();
-        fs::create_dir(&archive).unwrap();
-
-        fs::write(source.join("dmesg-ramoops-0"), "crash data").unwrap();
-        fs::write(source.join("console-ramoops-0"), "console data").unwrap();
-
-        let config = Config {
-            storage: Storage::External,
-            unlink: false,
-        };
-
-        let count = archive_entries(&source, &archive, &config).unwrap();
-        assert_eq!(count, 2);
-
-        // Non-EFI/ERST backends aren't reconstructed: each file is archived
-        // directly under the archive root (matching upstream move_file()).
-        let archived_files: Vec<String> = fs::read_dir(&archive)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(archived_files.len(), 2);
-        assert!(archive.join("dmesg-ramoops-0").is_file());
-        assert!(archive.join("console-ramoops-0").is_file());
-
-        // Source files should still exist (unlink=false).
-        assert!(source.join("dmesg-ramoops-0").exists());
-        assert!(source.join("console-ramoops-0").exists());
-    }
-
-    #[test]
-    fn test_archive_entries_with_unlink() {
-        let dir = temp_dir();
-        let source = dir.path().join("pstore");
-        let archive = dir.path().join("archive");
-        fs::create_dir(&source).unwrap();
-        fs::create_dir(&archive).unwrap();
-
-        fs::write(source.join("dmesg-ramoops-0"), "crash data").unwrap();
-
-        let config = Config {
-            storage: Storage::External,
-            unlink: true,
-        };
-
-        let count = archive_entries(&source, &archive, &config).unwrap();
-        assert_eq!(count, 1);
-
-        // Source file should have been removed.
-        assert!(!source.join("dmesg-ramoops-0").exists());
-    }
-
-    #[test]
-    fn test_archive_entries_empty_source() {
-        let dir = temp_dir();
-        let source = dir.path().join("pstore");
-        let archive = dir.path().join("archive");
-        fs::create_dir(&source).unwrap();
-        fs::create_dir(&archive).unwrap();
-
-        let config = Config::default();
-        let count = archive_entries(&source, &archive, &config).unwrap();
-        assert_eq!(count, 0);
-
-        // No subdirectory should have been created.
-        let subdirs: Vec<_> = fs::read_dir(&archive)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .collect();
-        assert!(subdirs.is_empty());
-    }
-
-    #[test]
-    fn test_archive_entries_nonexistent_source() {
-        let dir = temp_dir();
-        let source = dir.path().join("nonexistent");
-        let archive = dir.path().join("archive");
-        fs::create_dir(&archive).unwrap();
-
-        let config = Config::default();
-        let count = archive_entries(&source, &archive, &config).unwrap();
-        assert_eq!(count, 0);
-    }
-
-    #[test]
-    fn test_archive_preserves_content() {
-        let dir = temp_dir();
-        let source = dir.path().join("pstore");
-        let archive = dir.path().join("archive");
-        fs::create_dir(&source).unwrap();
-        fs::create_dir(&archive).unwrap();
-
-        let crash_data = "BUG: kernel NULL pointer dereference at 0x0000042";
-        fs::write(source.join("dmesg-ramoops-0"), crash_data).unwrap();
-
-        let config = Config {
-            storage: Storage::External,
-            unlink: false,
-        };
-
-        archive_entries(&source, &archive, &config).unwrap();
-
-        // Non-EFI/ERST files are archived directly under the archive root.
-        let archived = fs::read_to_string(archive.join("dmesg-ramoops-0")).unwrap();
-        assert_eq!(archived, crash_data);
-    }
-
-    #[test]
-    fn test_run_no_source_dir() {
-        let dir = temp_dir();
-        let source = dir.path().join("no_pstore");
-        let archive = dir.path().join("archive");
-
-        let code = run(&source, &archive);
-        assert_eq!(code, 0);
-    }
-
-    #[test]
-    fn test_run_empty_source() {
-        let dir = temp_dir();
-        let source = dir.path().join("pstore");
-        let archive = dir.path().join("archive");
-        fs::create_dir(&source).unwrap();
-
-        let code = run(&source, &archive);
-        assert_eq!(code, 0);
-    }
-
-    #[test]
-    fn test_run_with_entries() {
-        let dir = temp_dir();
-        let source = dir.path().join("pstore");
-        let archive = dir.path().join("archive");
-        fs::create_dir(&source).unwrap();
-
-        fs::write(source.join("dmesg-ramoops-0"), "kernel panic data").unwrap();
-
-        let code = run(&source, &archive);
-        assert_eq!(code, 0);
-        assert!(archive.exists());
-    }
-
-    #[test]
-    fn test_parse_config_case_insensitive_section() {
-        let dir = temp_dir();
-        let conf = dir.path().join("pstore.conf");
-        fs::write(&conf, "[pstore]\nStorage=none\n").unwrap();
-
-        let mut config = Config::default();
-        parse_config_file(&conf, &mut config);
-        assert_eq!(config.storage, Storage::None);
-    }
-
-    #[test]
-    fn test_parse_config_multiple_values_last_wins() {
-        let dir = temp_dir();
-        let conf = dir.path().join("pstore.conf");
-        fs::write(
-            &conf,
-            "[PStore]\nStorage=none\nStorage=external\nUnlink=yes\nUnlink=no\n",
-        )
-        .unwrap();
-
-        let mut config = Config::default();
-        parse_config_file(&conf, &mut config);
-        assert_eq!(config.storage, Storage::External);
-        assert!(!config.unlink);
-    }
-
-    #[test]
-    fn test_parse_config_whitespace_handling() {
-        let dir = temp_dir();
-        let conf = dir.path().join("pstore.conf");
-        fs::write(&conf, "[PStore]\n  Storage = none  \n  Unlink = no  \n").unwrap();
-
-        let mut config = Config::default();
-        parse_config_file(&conf, &mut config);
-        assert_eq!(config.storage, Storage::None);
-        assert!(!config.unlink);
-    }
-
-    #[test]
-    fn test_parse_config_unlink_boolean_variants() {
-        let dir = temp_dir();
-
-        for (value, expected) in &[
-            ("true", true),
-            ("false", false),
-            ("1", true),
-            ("0", false),
-            ("on", true),
-            ("off", false),
-            ("yes", true),
-            ("no", false),
-        ] {
-            let conf = dir.path().join(format!("pstore-{}.conf", value));
-            fs::write(&conf, format!("[PStore]\nUnlink={}\n", value)).unwrap();
-
-            let mut config = Config {
-                unlink: !expected, // Set to opposite to verify it changes.
-                ..Default::default()
-            };
-            parse_config_file(&conf, &mut config);
-            assert_eq!(config.unlink, *expected, "Failed for Unlink={}", value);
-        }
-    }
+fn main() -> ExitCode {
+    main_function(run)
 }

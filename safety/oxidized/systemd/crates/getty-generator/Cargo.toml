@@ -1,0 +1,15 @@
+[package]
+name = "systemd-getty-generator"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[[bin]]
+name = "systemd-getty-generator"
+path = "src/main.rs"
+
+[dependencies]
+bitflags = "2"
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-shared = { path = "../sd-shared" }

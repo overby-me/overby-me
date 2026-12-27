@@ -100,7 +100,7 @@ fn analyze_calendar_matches_c() {
         "*-*-7..5",
         "*:30..10",
         // Trailing UTC timezone suffix (named zones need a tz database and are
-        // an intentional, documented divergence — not tested here).
+        // an intentional, documented divergence, not tested here).
         "*-*-* 00:00:00 UTC",
         "Mon *-*-* 00:00:00 UTC",
         "12:00 UTC",
@@ -504,7 +504,7 @@ fn analyze_capability_output_matches_c() {
         &["capability", "--mask", "0"],            // no bits set -> header only
         &["capability", "--mask"],                 // missing positional
         &["capability", "--mask", "0x3", "0x4"],   // too many positionals
-        &["capability", "--mask", "zzz"],          // unparseable mask
+        &["capability", "--mask", "zzz"],          // a mask that cannot be parsed
     ];
 
     let mut divergences = Vec::new();

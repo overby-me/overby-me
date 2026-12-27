@@ -1,3200 +1,921 @@
-//! systemd-creds — Lists, shows, encrypts and decrypts service credentials.
-//!
-//! A drop-in replacement for `systemd-creds(1)` supporting the following
-//! subcommands:
-//!
-//! - `list`          — List credentials passed into the current execution context
-//! - `cat`           — Show contents of specified credentials
-//! - `setup`         — Generate a host encryption key for credentials
-//! - `encrypt`       — Encrypt a credential for use with LoadCredentialEncrypted=/SetCredentialEncrypted=
-//! - `decrypt`       — Decrypt an encrypted credential
-//! - `has-tpm2`      — Report whether TPM2 is available
-//!
-//! Encryption uses AES-256-GCM keyed by a SHA-256 hash of a secret
-//! concatenated with the credential name (matching systemd's approach).
-//! Encrypted credentials are Base64-encoded for safe embedding in unit files.
-//!
-//! The host key is stored at `/var/lib/systemd/credential.secret` (256 bytes
-//! of random data, readable only by root).
-//!
-//! Supported key modes (`--with-key=`):
-//! - `host`      — AES key derived from host secret + credential name
-//! - `tpm2`      — AES key derived from a TPM2-sealed random secret + credential name
-//! - `host+tpm2` — AES key derived from host secret + TPM2-sealed secret + credential name
-//! - `null`      — AES key derived from credential name only (no security, for testing)
-//! - `auto`      — prefer host, fall back to tpm2, then error
-//! - `auto-initrd` — prefer tpm2, fall back to null
-//!
-//! TPM2 sealing binds credentials to PCR values (default: PCR 7, Secure Boot
-//! policy) via direct communication with `/dev/tpmrm0`.
+//! systemd-creds: `src/creds/creds.c`
 
-mod tpm2;
+#[macro_use(println)]
+extern crate sd_basic;
 
-use aes_gcm::aead::{Aead, KeyInit, OsRng};
-use aes_gcm::{AeadCore, Aes256Gcm, Nonce};
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64;
-use clap::{Parser, Subcommand};
-use sha2::{Digest, Sha256};
-use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::process;
-use std::time::{SystemTime, UNIX_EPOCH};
+mod varlink;
 
-// ---------------------------------------------------------------------------
-// CLI definition
-// ---------------------------------------------------------------------------
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{Write, stdin, stdout};
+use std::os::fd::AsFd;
+use std::process::ExitCode;
 
-#[derive(Parser, Debug)]
-#[command(
-    name = "systemd-creds",
-    about = "Lists, shows, encrypts and decrypts service credentials",
-    version
-)]
-struct Cli {
-    #[command(subcommand)]
-    command: Option<Command>,
+use nix::dir::Dir;
+use nix::fcntl::{OFlag, openat};
+use nix::sys::stat::{Mode, fstat};
+use nix::sys::statfs::fstatfs;
+use nix::unistd::{geteuid, getuid};
+use sd_basic::ansi_color::{ansi_highlight_green, ansi_highlight_red, ansi_highlight_yellow4};
+use sd_basic::creds_util::*;
+use sd_basic::dirent_util::read_entries_no_type;
+use sd_basic::errno::errno_of;
+use sd_basic::escape::cescape;
+use sd_basic::fd_util::AT_FDCWD;
+use sd_basic::fileio::{
+    ReadFullFileFlags, WriteStringFileFlags, read_full_fd, read_full_file_full, write_string_file,
+};
+use sd_basic::filesystems::{RAMFS_MAGIC, TMPFS_MAGIC};
+use sd_basic::hexdecoct::{base64mem_full, hexmem, unbase64mem, unhexmem};
+use sd_basic::id128::Id128;
+use sd_basic::libmount_util::libmount_parse_with_utab;
+use sd_basic::memory_util::Erased;
+use sd_basic::parse_util::parse_boolean;
+use sd_basic::path_util::{path_extract_filename_full, path_join};
+use sd_basic::polkit_agent::polkit_agent_open_if_enabled;
+use sd_basic::string_util::{MakeCStringMode, empty_or_dash, make_cstring};
+use sd_basic::terminal_util::isatty_safe;
+use sd_basic::time::{USEC_INFINITY, Usec, now, parse_timestamp};
+use sd_basic::user_util::{
+    UID_INVALID, UserCredsFlags, get_user_creds_uid, strerror_user, uid_is_valid,
+};
+use sd_basic::{
+    Errno, Result, log_debug_errno, log_error_errno, log_info, log_notice, log_warning,
+    string_table,
+};
+use sd_shared::format_table::{Cell, CellData, Table};
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function_with_positive_failure};
+use sd_shared::options::{
+    HELP, INTROSPECT_CLI, JSON, NO_ASK_PASSWORD, NO_LEGEND, NO_PAGER, Opt, VERSION, option,
+    option_long, option_short,
+};
+use sd_shared::pager::PagerFlags;
+use sd_shared::parse_argument::{
+    parse_json_argument, parse_path_argument, parse_tristate_argument_with_auto,
+};
+use sd_shared::verbs::{
+    Cli, CommandDescription, Item, VERB_ANY, VerbFlags, command, verb, verb_default_noarg,
+    verb_noarg,
+};
+use sd_tpm2::tpm2_util::{
+    tpm2_list_devices, tpm2_parse_pcr_argument_to_mask, verb_has_tpm2_generic,
+};
+use sd_varlink::json::{self, FormatFlags, ParseFlags};
+use sd_varlink::{InvocationFlags, invocation};
 
-    /// When used with list/cat, operate on system credentials instead of
-    /// the current execution context.
-    #[arg(long, global = true)]
+string_table! {
+    enum TranscodeMode {
+        Off = "off",
+        Base64 = "base64",
+        Unbase64 = "unbase64",
+        Hex = "hex",
+        Unhex = "unhex",
+    }
+}
+
+string_table! {
+    enum CredKeyType {
+        Auto = "auto",
+        AutoInitrd = "auto-initrd",
+        Host = "host",
+        Tpm2 = "tpm2",
+        Tpm2Public = "tpm2-with-public-key",
+        HostTpm2 = "host+tpm2",
+        Tpm2Host = "tpm2+host",
+        HostTpm2Public = "host+tpm2-with-public-key",
+        Tpm2PublicHost = "tpm2-with-public-key+host",
+        Null = "null",
+        /// An old name of `Null`.
+        Tpm2Absent = "tpm2-absent",
+    }
+}
+
+impl CredKeyType {
+    fn id(self) -> Id128 {
+        match self {
+            Self::Auto => CRED_AUTO,
+            Self::AutoInitrd => CRED_AUTO_INITRD,
+            Self::Host => CRED_AES256_GCM_BY_HOST,
+            Self::Tpm2 => CRED_AES256_GCM_BY_TPM2_HMAC_PINNED_SRK,
+            Self::Tpm2Public => CRED_AES256_GCM_BY_TPM2_HMAC_WITH_PK_PINNED_SRK,
+            Self::HostTpm2 | Self::Tpm2Host => CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_PINNED_SRK,
+            Self::HostTpm2Public | Self::Tpm2PublicHost => {
+                CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_WITH_PK_PINNED_SRK
+            }
+            Self::Null | Self::Tpm2Absent => CRED_AES256_GCM_BY_NULL,
+        }
+    }
+}
+
+struct Args {
+    json_format_flags: FormatFlags,
+    pager_flags: PagerFlags,
+    legend: bool,
     system: bool,
-
-    /// Suppress additional informational output.
-    #[arg(short, long, global = true)]
-    quiet: bool,
-
-    /// Do not print column headers or footer hints.
-    #[arg(long, global = true)]
-    no_legend: bool,
-
-    /// Do not pipe output into a pager.
-    #[arg(long, global = true)]
-    no_pager: bool,
-
-    /// Credential name (used by encrypt/decrypt).
-    #[arg(long, global = true)]
+    transcode: TranscodeMode,
+    newline: Option<bool>,
+    with_key: Id128,
     name: Option<String>,
-
-    /// Control trailing newline: auto, yes, no. (global alias for cat/encrypt)
-    #[arg(long, global = true)]
-    newline: Option<String>,
-
-    /// Transcode output: base64, unbase64, hex, unhex. (global alias for cat)
-    #[arg(long, global = true)]
-    transcode: Option<String>,
-
-    /// JSON output format: pretty, short, off. (global alias for list)
-    #[arg(long, global = true)]
-    json: Option<String>,
-
-    /// Encryption key type: host, tpm2, host+tpm2, null, auto, auto-initrd.
-    #[arg(long, global = true, default_value = "auto")]
-    with_key: String,
-
-    /// Shortcut for --with-key=host.
-    #[arg(short = 'H', long, global = true)]
-    host: bool,
-
-    /// Shortcut for --with-key=tpm2.
-    #[arg(short = 'T', long, global = true)]
-    tpm2: bool,
-
-    /// PCR indices to bind TPM2-sealed credentials to.
-    #[arg(long, global = true, default_value = "7")]
-    tpm2_pcrs: String,
-
-    /// Timestamp to embed (microseconds since epoch, or "now").
-    #[arg(long, global = true)]
-    timestamp: Option<String>,
-
-    /// Expiry timestamp (0 or empty = never).
-    #[arg(long, global = true)]
-    not_after: Option<String>,
-
-    /// Show output as SetCredentialEncrypted= line.
-    #[arg(short = 'p', long, global = true)]
+    name_any: bool,
+    timestamp: Usec,
+    not_after: Usec,
     pretty: bool,
-
-    /// Allow decrypting null-key credentials even on secure-boot systems.
-    #[arg(long, global = true)]
-    allow_null: bool,
+    quiet: bool,
+    varlink: bool,
+    uid: libc::uid_t,
+    credential_flags: CredentialFlags,
+    tpm2: Tpm2Args,
+    ask_password: bool,
+    verb: Vec<String>,
 }
 
-#[derive(Subcommand, Debug)]
-enum Command {
-    /// List credentials passed into the current execution context.
-    List {
-        /// Output format: pretty, short, off.
-        #[arg(long, default_value = "off")]
-        json: String,
-    },
-
-    /// Show contents of specified credentials.
-    Cat {
-        /// Credential names to display.
-        #[arg(required = true)]
-        credentials: Vec<String>,
-
-        /// Transcode output: base64, unbase64, hex, unhex.
-        #[arg(long)]
-        transcode: Option<String>,
-
-        /// Control trailing newline: auto, yes, no.
-        #[arg(long, default_value = "auto")]
-        newline: String,
-    },
-
-    /// Generate a host encryption key for credentials.
-    Setup,
-
-    /// Encrypt a credential.
-    Encrypt {
-        /// Input file path or "-" for stdin.
-        input: String,
-
-        /// Output file path or "-" for stdout.
-        output: String,
-    },
-
-    /// Decrypt an encrypted credential.
-    Decrypt {
-        /// Input file path or "-" for stdin.
-        input: String,
-
-        /// Output file path or "-" for stdout (default).
-        output: Option<String>,
-
-        /// Transcode output: base64, unbase64, hex, unhex.
-        #[arg(long)]
-        transcode: Option<String>,
-
-        /// Control trailing newline: auto, yes, no.
-        #[arg(long, default_value = "auto")]
-        newline: String,
-    },
-
-    /// Report whether a TPM2 device is available.
-    #[command(name = "has-tpm2")]
-    HasTpm2,
+#[derive(Clone, Default)]
+struct Tpm2Args {
+    device: Option<String>,
+    pcr_mask: Option<u32>,
+    public_key: Option<String>,
+    public_key_pcr_mask: Option<u32>,
+    signature: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-/// Path to the host encryption key.
-const HOST_KEY_PATH: &str = "/var/lib/systemd/credential.secret";
-
-/// Size of the host key in bytes.
-const HOST_KEY_SIZE: usize = 256;
-
-/// Path for system-level credentials (container pass-through).
-const SYSTEM_CREDENTIALS_DIR: &str = "/run/credentials/@system";
-
-/// Magic bytes identifying an encrypted credential blob (before base64).
-/// "sHc\0" — matches systemd's CRED_MAGIC.
-const CRED_MAGIC: [u8; 4] = [0x73, 0x48, 0x63, 0x00];
-
-/// AES-256-GCM IV (nonce) size.
-const AES_IV_SIZE: usize = 12;
-
-/// AES-256-GCM authentication tag size.
-const AES_TAG_SIZE: usize = 16;
-
-// Sealing types (stored in the credential header).
-const SEAL_NULL: u32 = 0;
-const SEAL_HOST: u32 = 1;
-const SEAL_TPM2: u32 = 2;
-const SEAL_HOST_TPM2: u32 = 3;
-
-// ---------------------------------------------------------------------------
-// Credential header wire format
-// ---------------------------------------------------------------------------
-// All integers are little-endian.
-//
-// Offset  Size   Field
-// ------  ----   -----
-//  0       4     magic ("sHc\0")
-//  4       4     seal_type (le32)
-//  8       8     timestamp (le64, usec since epoch)
-// 16       8     not_after (le64, usec since epoch, 0=never)
-// 24       4     name_len (le32)
-// 28       N     name (UTF-8, not NUL-terminated)
-// 28+N    12     iv (AES-GCM nonce)
-// 40+N    ...    ciphertext (includes 16-byte GCM tag appended by aes-gcm)
-//
-// The whole blob is then base64-encoded for storage/transport.
-
-const HEADER_FIXED_SIZE: usize = 4 + 4 + 8 + 8 + 4; // 28 bytes
-
-// ---------------------------------------------------------------------------
-// Helper functions
-// ---------------------------------------------------------------------------
-
-/// Get the credentials directory for the current context.
-fn credentials_dir(system: bool) -> Option<PathBuf> {
-    if system {
-        let p = PathBuf::from(SYSTEM_CREDENTIALS_DIR);
-        if p.is_dir() { Some(p) } else { None }
-    } else {
-        std::env::var("CREDENTIALS_DIRECTORY")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
+impl Tpm2Args {
+    fn parameters(&self) -> Tpm2Parameters<'_> {
+        Tpm2Parameters {
+            device: self.device.as_deref(),
+            hash_pcr_mask: self.pcr_mask.unwrap_or(0),
+            pubkey_path: self.public_key.as_deref(),
+            pubkey_pcr_mask: self.public_key_pcr_mask,
+            signature_path: self.signature.as_deref(),
+        }
     }
 }
 
-/// Get the encrypted credentials directory for the current context.
-fn encrypted_credentials_dir() -> Option<PathBuf> {
-    std::env::var("ENCRYPTED_CREDENTIALS_DIRECTORY")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-}
+const ITEMS: &[Item<Args>] = &[
+    command(CommandDescription {
+        names: &["systemd-creds"],
+        abstract_: "Display and process credentials.",
+        man_pages: &["systemd-creds(1)"],
+        ..CommandDescription::EMPTY
+    }),
+    verb_default_noarg(verb_list, "list", "Show list of passed credentials"),
+    verb(
+        verb_cat,
+        "cat",
+        &["CREDENTIAL..."],
+        2,
+        VERB_ANY,
+        VerbFlags::empty(),
+        "Show contents of specified credentials",
+    ),
+    verb(
+        verb_encrypt,
+        "encrypt",
+        &["INPUT OUTPUT"],
+        3,
+        3,
+        VerbFlags::empty(),
+        "Encrypt plaintext credential file and write to ciphertext credential file",
+    ),
+    verb(
+        verb_decrypt,
+        "decrypt",
+        &["INPUT [OUTPUT]"],
+        2,
+        3,
+        VerbFlags::empty(),
+        "Decrypt ciphertext credential file and write to plaintext credential file",
+    ),
+    verb_noarg(
+        verb_setup,
+        "setup",
+        "Generate credentials host key, if not existing yet",
+    ),
+    // Now a verb of systemd-analyze.
+    verb(
+        verb_has_tpm2,
+        "has-tpm2",
+        &[],
+        VERB_ANY,
+        1,
+        VerbFlags::empty(),
+        "",
+    ),
+    verb(
+        verb_help,
+        "help",
+        &[],
+        VERB_ANY,
+        VERB_ANY,
+        VerbFlags::empty(),
+        "Show this help",
+    ),
+];
 
-/// Read the host key from disk, or return an error message.
-fn read_host_key() -> Result<Vec<u8>, String> {
-    fs::read(HOST_KEY_PATH).map_err(|e| {
-        format!(
-            "Failed to read host key from {HOST_KEY_PATH}: {e}\n\
-             Hint: Run 'systemd-creds setup' first to generate a host key."
-        )
-    })
-}
+const OPTIONS: &[Opt] = &[
+    HELP,
+    VERSION,
+    NO_PAGER,
+    NO_LEGEND,
+    JSON,
+    option_long("system", "", "Show credentials passed to system"),
+    option_long(
+        "transcode",
+        "METHOD",
+        "Transcode credential data (base64, unbase64, hex, unhex)",
+    ),
+    option_long("newline", "auto|yes|no", "Suffix output with newline"),
+    option("p", "pretty", "", "Output as SetCredentialEncrypted= line"),
+    option_long(
+        "name",
+        "NAME",
+        "Override filename included in encrypted credential",
+    ),
+    option_long(
+        "timestamp",
+        "TIME",
+        "Include specified timestamp in encrypted credential",
+    ),
+    option_long(
+        "not-after",
+        "TIME",
+        "Include specified invalidation time in encrypted credential",
+    ),
+    option_long(
+        "with-key",
+        "KEY",
+        "Which keys to encrypt with (host, tpm2, host+tpm2, null, auto, auto-initrd)",
+    ),
+    option_short("H", "", "Shortcut for --with-key=host"),
+    option_short("T", "", "Shortcut for --with-key=tpm2"),
+    option_long("tpm2-device", "PATH", "Pick TPM2 device"),
+    option_long(
+        "tpm2-pcrs",
+        "PCR1+PCR2+PCR3+…",
+        "Specify TPM2 PCRs to seal against (fixed hash)",
+    ),
+    option_long(
+        "tpm2-public-key",
+        "PATH",
+        "Specify PEM certificate to seal against",
+    ),
+    option_long(
+        "tpm2-public-key-pcrs",
+        "PCR1+PCR2+…",
+        "Specify TPM2 PCRs to seal against (public key)",
+    ),
+    option_long(
+        "tpm2-signature",
+        "PATH",
+        "Specify signature for public key PCR policy",
+    ),
+    option_long("user", "", "Select user-scoped credential encryption"),
+    option_long("uid", "UID", "Select user for scoped credentials"),
+    option_long(
+        "allow-null",
+        "",
+        "Allow decrypting credentials with null key",
+    ),
+    option_long(
+        "refuse-null",
+        "",
+        "Refuse decrypting credentials with null key",
+    ),
+    NO_ASK_PASSWORD,
+    option("q", "quiet", "", "Suppress informational messages"),
+    INTROSPECT_CLI,
+];
 
-/// Derive an AES-256 key from a secret and credential name.
-///
-/// key = SHA-256(secret || credential_name_bytes)
-fn derive_key(secret: &[u8], cred_name: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(secret);
-    hasher.update(cred_name.as_bytes());
-    hasher.finalize().into()
-}
+static CLI: Cli<Args> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
 
-/// Derive an AES-256 key from host key, TPM2 secret, and credential name.
-///
-/// key = SHA-256(host_key || tpm2_secret || credential_name_bytes)
-fn derive_host_tpm2_key(host_key: &[u8], tpm2_secret: &[u8], cred_name: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(host_key);
-    hasher.update(tpm2_secret);
-    hasher.update(cred_name.as_bytes());
-    hasher.finalize().into()
-}
-
-/// Derive a fixed zero-length AES-256 key for null-sealed credentials.
-/// key = SHA-256("") — effectively a well-known constant.
-fn derive_null_key(cred_name: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(cred_name.as_bytes());
-    hasher.finalize().into()
-}
-
-/// Get current time as microseconds since the Unix epoch.
-/// Global timestamp override for testing/CLI. When non-zero, `now_usec()` returns this value.
-static TIMESTAMP_OVERRIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn now_usec() -> u64 {
-    let ovr = TIMESTAMP_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
-    if ovr != 0 {
-        return ovr;
-    }
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros() as u64
-}
-
-/// Read all data from a file path or stdin ("-").
-fn read_input(path: &str) -> Result<Vec<u8>, String> {
-    if path == "-" {
-        let mut buf = Vec::new();
-        io::stdin()
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("Failed to read from stdin: {e}"))?;
-        Ok(buf)
-    } else {
-        fs::read(path).map_err(|e| format!("Failed to read {path:?}: {e}"))
-    }
-}
-
-/// Write data to a file path or stdout ("-").
-fn write_output(path: &str, data: &[u8]) -> Result<(), String> {
-    if path == "-" {
-        io::stdout()
-            .write_all(data)
-            .map_err(|e| format!("Failed to write to stdout: {e}"))
-    } else {
-        fs::write(path, data).map_err(|e| format!("Failed to write {path:?}: {e}"))
-    }
-}
-
-/// Derive the credential name from a file path's filename component.
-fn name_from_path(path: &str) -> Option<String> {
-    if path == "-" {
-        return None;
-    }
-    Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        // Strip common extensions used for credential files.
-        .map(|n| n.strip_suffix(".cred").unwrap_or(&n).to_string())
-}
-
-/// Classify the security state of a credential file for `list` output.
-fn security_state(path: &Path) -> &'static str {
-    // Check if the backing filesystem is ramfs/tmpfs (secure, non-swappable).
-    // We approximate this by checking if the path is under /run (tmpfs).
-    let is_tmpfs = path.to_string_lossy().starts_with("/run");
-
-    let mode = match fs::metadata(path) {
-        Ok(m) => m.mode() & 0o777,
-        Err(_) => return "insecure",
+/// The directory of the regular or the encrypted credentials, None if there are none.
+fn open_credential_directory(args: &Args, encrypted: bool) -> Result<Option<(Dir, String)>> {
+    let p = match (args.system, encrypted) {
+        (true, true) => get_encrypted_system_credentials_dir(),
+        (true, false) => get_system_credentials_dir(),
+        (false, true) => get_encrypted_credentials_dir(),
+        (false, false) => get_credentials_dir(),
     };
-
-    if mode != 0o400 {
-        "insecure"
-    } else if is_tmpfs {
-        "secure"
-    } else {
-        "weak"
-    }
-}
-
-/// Check whether a TPM2 device is available.
-fn tpm2_available() -> bool {
-    tpm2::is_tpm2_available()
-}
-
-/// Check whether we're running in a container (simple heuristic).
-fn in_container() -> bool {
-    // systemd-detect-virt --container
-    if let Ok(content) = fs::read_to_string("/run/systemd/container") {
-        return !content.trim().is_empty();
-    }
-    // Check for /.dockerenv or /run/.containerenv
-    Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists()
-}
-
-/// Transcode data according to the specified mode.
-fn transcode(data: &[u8], mode: &str) -> Result<Vec<u8>, String> {
-    match mode {
-        "no" | "0" | "false" => Ok(data.to_vec()),
-        "base64" => Ok(BASE64.encode(data).into_bytes()),
-        "unbase64" => {
-            let s = String::from_utf8_lossy(data);
-            let cleaned: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-            BASE64
-                .decode(&cleaned)
-                .map_err(|e| format!("Failed to decode base64: {e}"))
-        }
-        "hex" => Ok(hex_encode(data).into_bytes()),
-        "unhex" => {
-            let s = String::from_utf8_lossy(data);
-            let cleaned: String = s.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-            hex_decode(&cleaned)
-        }
-        other => Err(format!(
-            "Unknown transcode mode: {other:?}\nSupported: base64, unbase64, hex, unhex"
+    let p = match p {
+        Ok(p) => p,
+        Err(Errno::ENXIO) => return Ok(None),
+        Err(e) => return Err(log_error_errno!(e, "Failed to get credentials directory")),
+    };
+    match Dir::open(
+        p.as_str(),
+        OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(d) => Ok(Some((d, p))),
+        // For a service instead the variable would be wrong.
+        Err(Errno::ENOENT) if args.system => Ok(None),
+        Err(e) => Err(log_error_errno!(
+            e,
+            "Failed to open credentials directory '{p}'"
         )),
     }
 }
 
-fn hex_encode(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02x}")).collect()
+fn is_tmpfs_with_noswap(devno: libc::dev_t) -> Result<bool> {
+    let table = libmount_parse_with_utab()?;
+    let fs = table
+        .iter()
+        .find(|fs| fs.devno == devno)
+        .ok_or(Errno::ENODEV)?;
+    Ok(fs.options().split(',').any(|o| o == "noswap"))
 }
 
-fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
-    if !s.len().is_multiple_of(2) {
-        return Err("Hex string has odd length".to_string());
+/// Whether the contents cannot get to a disk by swapping.
+fn is_secure_file(fd: impl AsFd, name: &str, dev: libc::dev_t) -> Result<bool> {
+    let sfs = fstatfs(&fd).map_err(|e| log_error_errno!(e, "fstatfs() failed on '{name}'"))?;
+    let magic = sfs.filesystem_type().0 as u32;
+    if magic == RAMFS_MAGIC as u32 {
+        return Ok(true);
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&s[i..i + 2], 16)
-                .map_err(|e| format!("Invalid hex at offset {i}: {e}"))
-        })
-        .collect()
+    if magic != TMPFS_MAGIC as u32 {
+        return Ok(false);
+    }
+    Ok(is_tmpfs_with_noswap(dev).unwrap_or_else(|e| {
+        log_debug_errno!(
+            e,
+            "Failed to determine if file system of '{name}' has 'noswap' enabled, assuming not"
+        );
+        false
+    }))
 }
 
-// ---------------------------------------------------------------------------
-// Encrypt / Decrypt
-// ---------------------------------------------------------------------------
-
-/// Inner encryption function that accepts pre-computed TPM2 data.
-///
-/// This is separated from `encrypt_credential` so that tests can supply
-/// synthetic TPM2 blobs without requiring real TPM2 hardware.
-///
-/// `tpm2_blob` — if `Some`, the `(plaintext_secret, sealed_blob)` pair is
-/// embedded directly into the credential. If `None` and the seal type
-/// requires TPM2, the caller must have already handled it (see
-/// `encrypt_credential`).
-fn encrypt_credential_inner(
-    plaintext: &[u8],
-    cred_name: &str,
-    seal_type: u32,
-    timestamp: u64,
-    not_after: u64,
-    host_key: Option<&[u8]>,
-    tpm2_blob: Option<(Vec<u8>, tpm2::Tpm2SealedBlob)>,
-) -> Result<Vec<u8>, String> {
-    // Derive the encryption key.
-    let aes_key = match seal_type {
-        SEAL_NULL => derive_null_key(cred_name),
-        SEAL_HOST => {
-            let hk = host_key.ok_or_else(|| "Host key required for SEAL_HOST".to_string())?;
-            derive_key(hk, cred_name)
-        }
-        SEAL_TPM2 => {
-            let (tpm2_secret, _) = tpm2_blob
-                .as_ref()
-                .ok_or_else(|| "TPM2 blob required for SEAL_TPM2".to_string())?;
-            derive_key(tpm2_secret, cred_name)
-        }
-        SEAL_HOST_TPM2 => {
-            let hk = host_key.ok_or_else(|| "Host key required for SEAL_HOST_TPM2".to_string())?;
-            let (tpm2_secret, _) = tpm2_blob
-                .as_ref()
-                .ok_or_else(|| "TPM2 blob required for SEAL_HOST_TPM2".to_string())?;
-            derive_host_tpm2_key(hk, tpm2_secret, cred_name)
-        }
-        _ => {
-            return Err(format!("Unsupported seal type: {seal_type}"));
-        }
+/// Returns whether there is a directory.
+fn add_credentials_to_table(args: &Args, t: &mut Table, encrypted: bool) -> Result<bool> {
+    let Some((mut d, prefix)) = open_credential_directory(args, encrypted)? else {
+        return Ok(false);
     };
+    let entries = read_entries_no_type(&mut d)
+        .map_err(|e| log_error_errno!(e, "Failed to read credentials directory"))?;
+    for de in entries {
+        let Some(name) = de.name() else { continue };
+        if !matches!(de.kind, libc::DT_REG | libc::DT_UNKNOWN) || !credential_name_valid(name) {
+            continue;
+        }
+        let flags = OFlag::O_PATH | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
+        let fd = match openat(&d, name, flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::ENOENT) => continue,
+            Err(e) => return Err(log_error_errno!(e, "Failed to open credential '{name}'")),
+        };
+        let st =
+            fstat(&fd).map_err(|e| log_error_errno!(e, "Failed to stat credential '{name}'"))?;
+        if st.st_mode & libc::S_IFMT != libc::S_IFREG {
+            continue;
+        }
 
-    let cipher = Aes256Gcm::new_from_slice(&aes_key)
-        .map_err(|e| format!("Failed to initialize AES-256-GCM: {e}"))?;
+        let (secure, color) = if encrypted {
+            ("encrypted", ansi_highlight_green())
+        } else if st.st_mode & 0o377 != 0 {
+            // The owner may read it, anything more is too much.
+            ("insecure", ansi_highlight_red())
+        } else if is_secure_file(&fd, name, st.st_dev)? {
+            ("secure", ansi_highlight_green())
+        } else {
+            ("weak", ansi_highlight_yellow4())
+        };
+        t.add_many([
+            Cell::string(name),
+            Cell::string(secure).color(color),
+            Cell::new(CellData::Size(st.st_size as u64)),
+            Cell::string(path_join(&[&prefix, name])),
+        ]);
+    }
+    Ok(true)
+}
 
-    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+fn verb_list(_: &[String], _: usize, args: &mut Args) -> Result<i32> {
+    let mut t = Table::new(&["name", "secure", "size", "path"]);
+    t.set_align_percent(2, 100);
 
-    // Encrypt (ciphertext includes the 16-byte GCM tag appended).
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext)
-        .map_err(|e| format!("Encryption failed: {e}"))?;
+    let r = add_credentials_to_table(args, &mut t, true)?;
+    let q = add_credentials_to_table(args, &mut t, false)?;
+    if !r && !q {
+        return Err(log_error_synthetic!(
+            Errno::ENXIO,
+            "{}",
+            if args.system {
+                "No credentials passed to system."
+            } else {
+                "No credentials passed. (i.e. $CREDENTIALS_DIRECTORY not set.)"
+            }
+        ));
+    }
+    if t.is_empty() && !args.json_format_flags.enabled() {
+        log_info!("No credentials");
+        return Ok(0);
+    }
+    t.print_with_pager(args.json_format_flags, args.pager_flags, args.legend)
+        .map(|()| 0)
+}
 
-    // Build the wire-format blob.
-    let name_bytes = cred_name.as_bytes();
-    let name_len = name_bytes.len() as u32;
+fn transcode(mode: TranscodeMode, input: &[u8]) -> Result<Vec<u8>> {
+    // An odd number of characters is just as invalid as anything else.
+    let invalid = |e| if e == Errno::EPIPE { Errno::EINVAL } else { e };
+    match mode {
+        TranscodeMode::Off => Ok(input.to_vec()),
+        TranscodeMode::Base64 => Ok(base64mem_full(input, Some(79)).into_bytes()),
+        TranscodeMode::Unbase64 => unbase64mem(input).map_err(invalid),
+        TranscodeMode::Hex => Ok(hexmem(input).into_bytes()),
+        TranscodeMode::Unhex => unhexmem(input).map_err(invalid),
+    }
+}
 
-    let tpm2_data = tpm2_blob.as_ref().map(|(_, b)| b.serialize());
-    let tpm2_data_len = tpm2_data.as_ref().map_or(0, |d| d.len());
+fn wants_newline(args: &Args, f: &impl AsFd, data: &[u8]) -> bool {
+    !data.ends_with(b"\n") && args.newline.unwrap_or_else(|| isatty_safe(f.as_fd()))
+}
 
-    let total_size =
-        HEADER_FIXED_SIZE + name_bytes.len() + tpm2_data_len + AES_IV_SIZE + ciphertext.len();
-    let mut blob = Vec::with_capacity(total_size);
-
-    // Header
-    blob.extend_from_slice(&CRED_MAGIC);
-    blob.extend_from_slice(&seal_type.to_le_bytes());
-    blob.extend_from_slice(&timestamp.to_le_bytes());
-    blob.extend_from_slice(&not_after.to_le_bytes());
-    blob.extend_from_slice(&name_len.to_le_bytes());
-    blob.extend_from_slice(name_bytes);
-
-    // TPM2 sealed blob (only for TPM2 and host+tpm2 modes)
-    if let Some(ref tpm2_data) = tpm2_data {
-        blob.extend_from_slice(tpm2_data);
+fn write_blob(args: &Args, mut f: impl Write + AsFd, data: &[u8]) -> Result {
+    if args.transcode == TranscodeMode::Off && args.json_format_flags.enabled() {
+        let text = make_cstring(data, MakeCStringMode::RefuseTrailingNul)
+            .map_err(|e| log_error_errno!(e, "Unable to convert binary string to C string"))?;
+        let v = json::parse(text, ParseFlags::empty())
+            .map_err(|e| log_error_errno!(e.errno, "Failed to parse JSON"))?;
+        return json::dump(Some(&v), args.json_format_flags, &mut f);
     }
 
-    // IV
-    blob.extend_from_slice(nonce.as_slice());
-
-    // Ciphertext (with appended GCM tag)
-    blob.extend_from_slice(&ciphertext);
-
-    Ok(blob)
+    let data: Erased = transcode(args.transcode, data)
+        .map_err(|e| log_error_errno!(e, "Failed to transcode data"))?
+        .into();
+    f.write_all(&data)
+        .map_err(|_e| log_error_synthetic!(Errno::EIO, "Failed to write credential data."))?;
+    if wants_newline(args, &f, &data) {
+        f.write_all(b"\n")
+            .map_err(|e| log_error_errno!(errno_of(&e), "Failed to write trailing newline"))?;
+    }
+    f.flush()
+        .map_err(|e| log_error_errno!(errno_of(&e), "Failed to flush output"))
 }
 
-/// Encrypt plaintext into our credential wire format (before base64 encoding).
-///
-/// For `SEAL_TPM2` and `SEAL_HOST_TPM2`, a random 32-byte secret is generated,
-/// sealed to the TPM2, and the sealed blob is embedded in the credential. The
-/// AES key is derived from the TPM2 secret (and optionally the host key).
-fn encrypt_credential(
-    plaintext: &[u8],
-    cred_name: &str,
-    seal_type: u32,
-    timestamp: u64,
-    not_after: u64,
-    pcr_mask: u32,
-) -> Result<Vec<u8>, String> {
-    // For TPM2 modes, generate a random secret and seal it.
-    let tpm2_blob = if seal_type == SEAL_TPM2 || seal_type == SEAL_HOST_TPM2 {
-        let tpm2_secret = generate_random_bytes(32);
-        let blob = tpm2::tpm2_seal_secret(
-            &tpm2_secret,
-            pcr_mask,
-            tpm2::TPM2_ALG_SHA256,
-            tpm2::TPM2_ALG_ECC,
-        )?;
-        Some((tpm2_secret, blob))
-    } else {
-        None
-    };
+/// The credential, and whether it is encrypted.
+fn find_credential(args: &Args, name: &str, ret: &mut Result) -> Result<Option<(Erased, bool)>> {
+    for encrypted in [false, true] {
+        let d = open_credential_directory(args, encrypted)
+            .map_err(|e| log_error_errno!(e, "Failed to open credentials directory"))?;
+        let Some((d, _)) = d else { continue };
 
-    // Read host key if needed.
-    let host_key = if seal_type == SEAL_HOST || seal_type == SEAL_HOST_TPM2 {
-        Some(read_host_key()?)
-    } else {
-        None
-    };
+        let mut flags = ReadFullFileFlags::SECURE | ReadFullFileFlags::WARN_WORLD_READABLE;
+        flags.set(ReadFullFileFlags::UNBASE64, encrypted);
+        match read_full_file_full(d.as_fd(), name, None, None, flags, None) {
+            Ok(content) => return Ok(Some((content.into(), encrypted))),
+            Err(Errno::ENOENT) => {}
+            Err(e) => {
+                let e = log_error_errno!(e, "Failed to read credential '{name}'");
+                *ret = ret.and(Err(e));
+            }
+        }
+    }
+    Ok(None)
+}
 
-    encrypt_credential_inner(
-        plaintext,
-        cred_name,
-        seal_type,
-        timestamp,
-        not_after,
-        host_key.as_deref(),
-        tpm2_blob,
+fn verb_cat(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
+    let timestamp = args.timestamp_or_now();
+    let uid = if uid_is_valid(args.uid) {
+        args.uid
+    } else {
+        getuid().as_raw()
+    };
+    let flags = args.credential_flags | CredentialFlags::ANY_SCOPE;
+
+    let mut ret = Ok(());
+    for cn in &argv[1..] {
+        if !credential_name_valid(cn) {
+            let e = log_error_synthetic!(Errno::EINVAL, "Credential name '{cn}' is not valid.");
+            ret = ret.and(Err(e));
+            continue;
+        }
+        let Some((mut content, encrypted)) = find_credential(args, cn, &mut ret)? else {
+            let e = log_error_synthetic!(Errno::ENOENT, "Credential '{cn}' not set.");
+            ret = ret.and(Err(e));
+            continue;
+        };
+        if encrypted {
+            content = if geteuid().is_root() {
+                decrypt_credential_full(
+                    Some(cn),
+                    timestamp,
+                    &args.tpm2.parameters(),
+                    uid,
+                    &content,
+                    flags,
+                )?
+            } else {
+                ipc_decrypt_credential(Some(cn), timestamp, uid, &content, flags)?
+            }
+            .into();
+        }
+        write_blob(args, stdout(), &content)?;
+    }
+    ret.map(|()| 0)
+}
+
+/// None for standard input or output.
+fn path_or_stdio(path: Option<&String>) -> Option<&str> {
+    path.map(String::as_str).filter(|p| !empty_or_dash(p))
+}
+
+fn read_input(path: Option<&str>, size: usize, flags: ReadFullFileFlags) -> Result<Vec<u8>> {
+    let flags = flags | ReadFullFileFlags::FAIL_WHEN_LARGER;
+    match path {
+        Some(path) => read_full_file_full(AT_FDCWD, path, None, Some(size), flags, None),
+        None => read_full_fd(stdin().as_fd(), None, Some(size), flags),
+    }
+}
+
+impl Args {
+    fn timestamp_or_now(&self) -> Usec {
+        if self.timestamp == USEC_INFINITY {
+            now(libc::CLOCK_REALTIME)
+        } else {
+            self.timestamp
+        }
+    }
+
+    /// The name for the encrypted data, by default that of the file with it.
+    fn credential_name(&self, path: Option<&str>, unknown: &str) -> Result<Option<String>> {
+        if self.name_any {
+            return Ok(None);
+        }
+        if self.name.is_some() {
+            return Ok(self.name.clone());
+        }
+        let Some(path) = path else {
+            log_warning!("{unknown}");
+            return Ok(None);
+        };
+        let (name, is_directory) = path_extract_filename_full(path)
+            .map_err(|e| log_error_errno!(e, "Failed to extract filename from '{path}'"))?;
+        if is_directory {
+            return Err(log_error_synthetic!(
+                Errno::EISDIR,
+                "Path '{path}' refers to directory, refusing."
+            ));
+        }
+        Ok(Some(name))
+    }
+}
+
+fn verb_encrypt(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
+    let plaintext: Erased = read_input(
+        path_or_stdio(argv.get(1)),
+        CREDENTIAL_SIZE_MAX,
+        ReadFullFileFlags::SECURE,
     )
-}
+    .map_err(|e| match e {
+        Errno::E2BIG => log_error_synthetic!(
+            e,
+            "Plaintext too long for credential (allowed size: {CREDENTIAL_SIZE_MAX})."
+        ),
+        e => log_error_errno!(e, "Failed to read plaintext"),
+    })?
+    .into();
 
-/// Parsed credential header and extracted TPM2 blob (if present).
-///
-/// Used by `decrypt_credential` and exposed for testing the wire-format
-/// parsing independently of the actual TPM2 unseal step.
-#[derive(Debug)]
-struct ParsedCredentialHeader {
-    seal_type: u32,
-    #[allow(dead_code)]
-    timestamp: u64,
-    #[allow(dead_code)]
-    not_after: u64,
-    cred_name: String,
-    tpm2_blob: Option<(tpm2::Tpm2SealedBlob, usize)>,
-    /// Offset where the IV begins (after header + name + optional TPM2 blob).
-    data_start: usize,
-}
-
-/// Parse a credential blob header and extract the embedded TPM2 blob (if any)
-/// without performing the actual TPM2 unseal.
-///
-/// This is separated from `decrypt_credential` so that tests can inspect the
-/// wire format and verify TPM2 blob embedding without requiring hardware.
-fn parse_credential_header(
-    blob: &[u8],
-    expected_name: Option<&str>,
-) -> Result<ParsedCredentialHeader, String> {
-    if blob.len() < HEADER_FIXED_SIZE {
-        return Err("Credential blob too short for header".to_string());
-    }
-
-    // Parse header.
-    if blob[0..4] != CRED_MAGIC {
-        return Err("Invalid credential magic — not an encrypted credential".to_string());
-    }
-
-    let seal_type = u32::from_le_bytes(blob[4..8].try_into().unwrap());
-    let timestamp = u64::from_le_bytes(blob[8..16].try_into().unwrap());
-    let not_after = u64::from_le_bytes(blob[16..24].try_into().unwrap());
-    let name_len = u32::from_le_bytes(blob[24..28].try_into().unwrap()) as usize;
-
-    let name_end = HEADER_FIXED_SIZE + name_len;
-    if blob.len() < name_end + AES_IV_SIZE {
-        return Err("Credential blob too short for name + IV".to_string());
-    }
-
-    let cred_name = std::str::from_utf8(&blob[HEADER_FIXED_SIZE..name_end])
-        .map_err(|e| format!("Invalid UTF-8 in credential name: {e}"))?
-        .to_string();
-
-    // Validate credential name if requested.
-    if let Some(expected) = expected_name
-        && !expected.is_empty()
-        && !cred_name.is_empty()
-        && expected != cred_name
-    {
-        return Err(format!(
-            "Credential name mismatch: expected {expected:?}, got {:?}",
-            cred_name
+    let output_path = path_or_stdio(argv.get(2));
+    let name = args.credential_name(
+        output_path,
+        "No credential name specified, not embedding credential name in encrypted data. (Disable this warning with --name=)",
+    )?;
+    let timestamp = args.timestamp_or_now();
+    if args.not_after != USEC_INFINITY && args.not_after <= timestamp {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "Credential is invalidated before or when it becomes valid."
         ));
     }
 
-    // Check expiry.
-    if not_after != 0 {
-        let now = now_usec();
-        if now > not_after {
-            return Err(format!(
-                "Credential has expired (not-after: {not_after} µs, now: {now} µs)"
-            ));
-        }
-    }
-
-    // For TPM2 modes, extract (but do not unseal) the TPM2 blob.
-    let (tpm2_blob, data_start) = if seal_type == SEAL_TPM2 || seal_type == SEAL_HOST_TPM2 {
-        let tpm2_data = &blob[name_end..];
-        let (parsed_blob, consumed) = tpm2::Tpm2SealedBlob::deserialize(tpm2_data)
-            .map_err(|e| format!("Failed to parse TPM2 blob: {e}"))?;
-        (Some((parsed_blob, consumed)), name_end + consumed)
+    // Everything but the null key takes privileges.
+    let (name, flags) = (name.as_deref(), args.credential_flags);
+    let output = if !geteuid().is_root() && args.with_key != CRED_AES256_GCM_BY_NULL {
+        let _ = polkit_agent_open_if_enabled(true, args.ask_password);
+        ipc_encrypt_credential(name, timestamp, args.not_after, args.uid, &plaintext, flags)?
     } else {
-        (None, name_end)
+        encrypt_credential_full(
+            args.with_key,
+            name,
+            timestamp,
+            args.not_after,
+            &args.tpm2.parameters(),
+            args.uid,
+            &plaintext,
+            flags,
+        )?
     };
 
-    Ok(ParsedCredentialHeader {
-        seal_type,
-        timestamp,
-        not_after,
-        cred_name,
-        tpm2_blob,
-        data_start,
-    })
+    let mut text = base64mem_full(output, Some(if args.pretty { 69 } else { 79 }));
+    // With an output file the name is not known to the unit.
+    if let (true, None, Some(name)) = (args.pretty, output_path, name) {
+        let indented = text.replace('\n', " \\\n        ");
+        text = format!(
+            "SetCredentialEncrypted={}: \\\n        {indented}\n",
+            cescape(name)
+        );
+    }
+    match output_path {
+        Some(path) => write_string_file(
+            path,
+            &text,
+            WriteStringFileFlags::ATOMIC | WriteStringFileFlags::CREATE,
+        ),
+        None => {
+            let newline = if text.ends_with('\n') { "" } else { "\n" };
+            write!(stdout(), "{text}{newline}").map_err(|e| errno_of(&e))
+        }
+    }
+    .map_err(|e| log_error_errno!(e, "Failed to write result"))?;
+    Ok(0)
 }
 
-/// Inner decryption function that accepts a pre-provided TPM2 secret.
-///
-/// This allows testing the decryption path with synthetic TPM2 data
-/// without requiring real TPM2 hardware.
-fn decrypt_credential_inner(
-    blob: &[u8],
-    expected_name: Option<&str>,
-    allow_null: bool,
-    host_key: Option<&[u8]>,
-    tpm2_secret: Option<&[u8]>,
-) -> Result<(Vec<u8>, String), String> {
-    let header = parse_credential_header(blob, expected_name)?;
+fn verb_decrypt(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
+    let input_path = path_or_stdio(argv.get(1));
+    let input = read_input(input_path, CREDENTIAL_ENCRYPTED_SIZE_MAX, ReadFullFileFlags::UNBASE64)
+        .map_err(|e| match e {
+            Errno::E2BIG => log_error_synthetic!(
+                e,
+                "Data too long for encrypted credential (allowed size: {CREDENTIAL_ENCRYPTED_SIZE_MAX})."
+            ),
+            e => log_error_errno!(e, "Failed to read encrypted credential data"),
+        })?;
+    let name = args.credential_name(
+        input_path,
+        "No credential name specified, not validating credential name embedded in encrypted data. (Disable this warning with --name=.)",
+    )?;
+    let timestamp = args.timestamp_or_now();
 
-    // Extract IV and ciphertext.
-    if blob.len() < header.data_start + AES_IV_SIZE {
-        return Err("Credential blob too short for IV".to_string());
+    let (name, flags) = (name.as_deref(), args.credential_flags);
+    let plaintext: Erased = if geteuid().is_root() {
+        decrypt_credential_full(
+            name,
+            timestamp,
+            &args.tpm2.parameters(),
+            args.uid,
+            &input,
+            flags,
+        )?
+    } else {
+        let _ = polkit_agent_open_if_enabled(true, args.ask_password);
+        ipc_decrypt_credential(name, timestamp, args.uid, &input, flags)?
     }
-    let iv_start = header.data_start;
-    let iv_end = iv_start + AES_IV_SIZE;
-    let iv = &blob[iv_start..iv_end];
-    let ciphertext = &blob[iv_end..];
+    .into();
 
-    if ciphertext.len() < AES_TAG_SIZE {
-        return Err("Credential blob too short for ciphertext + tag".to_string());
+    match path_or_stdio(argv.get(2)) {
+        Some(path) => {
+            let f = File::create(path).map_err(|e| {
+                log_error_errno!(errno_of(&e), "Failed to create output file '{path}'")
+            })?;
+            write_blob(args, f, &plaintext)?;
+        }
+        None => write_blob(args, stdout(), &plaintext)?,
     }
-
-    // Derive the decryption key.
-    let aes_key = match header.seal_type {
-        SEAL_NULL => {
-            if !allow_null && is_secure_boot_enabled() {
-                return Err(
-                    "Refusing to decrypt null-sealed credential on a Secure Boot system.\n\
-                     Use --allow-null to override."
-                        .to_string(),
-                );
-            }
-            derive_null_key(&header.cred_name)
-        }
-        SEAL_HOST => {
-            let hk =
-                host_key.ok_or_else(|| "Host key required for SEAL_HOST decryption".to_string())?;
-            derive_key(hk, &header.cred_name)
-        }
-        SEAL_TPM2 => {
-            let ts = tpm2_secret
-                .ok_or_else(|| "TPM2 secret required for SEAL_TPM2 decryption".to_string())?;
-            derive_key(ts, &header.cred_name)
-        }
-        SEAL_HOST_TPM2 => {
-            let hk = host_key
-                .ok_or_else(|| "Host key required for SEAL_HOST_TPM2 decryption".to_string())?;
-            let ts = tpm2_secret
-                .ok_or_else(|| "TPM2 secret required for SEAL_HOST_TPM2 decryption".to_string())?;
-            derive_host_tpm2_key(hk, ts, &header.cred_name)
-        }
-        other => {
-            return Err(format!("Unknown seal type: {other}"));
-        }
-    };
-
-    let cipher = Aes256Gcm::new_from_slice(&aes_key)
-        .map_err(|e| format!("Failed to initialize AES-256-GCM: {e}"))?;
-
-    let nonce = Nonce::from_slice(iv);
-
-    let plaintext = cipher.decrypt(nonce, ciphertext).map_err(|_| {
-        "Decryption failed: authentication tag mismatch.\n\
-             The credential may have been encrypted with a different host key, \
-             or the data may be corrupted."
-            .to_string()
-    })?;
-
-    Ok((plaintext, header.cred_name))
+    Ok(0)
 }
 
-/// Decrypt a credential blob (after base64 decoding).
-///
-/// For `SEAL_TPM2` and `SEAL_HOST_TPM2` credentials, the TPM2 sealed blob is
-/// read from the credential, unsealed via the TPM2, and used to derive the
-/// decryption key.
-fn decrypt_credential(
-    blob: &[u8],
-    expected_name: Option<&str>,
-    allow_null: bool,
-) -> Result<(Vec<u8>, String), String> {
-    // Parse header to determine seal type and extract TPM2 blob.
-    let header = parse_credential_header(blob, expected_name)?;
-
-    // For TPM2 modes, unseal the TPM2 blob.
-    let tpm2_secret = if header.seal_type == SEAL_TPM2 || header.seal_type == SEAL_HOST_TPM2 {
-        let (tpm2_blob, _consumed) = header
-            .tpm2_blob
-            .as_ref()
-            .ok_or_else(|| "No TPM2 blob found in credential".to_string())?;
-        let secret =
-            tpm2::tpm2_unseal_secret(tpm2_blob).map_err(|e| format!("TPM2 unseal failed: {e}"))?;
-        Some(secret)
-    } else {
-        None
-    };
-
-    // Read host key if needed.
-    let host_key = if header.seal_type == SEAL_HOST || header.seal_type == SEAL_HOST_TPM2 {
-        Some(read_host_key()?)
-    } else {
-        None
-    };
-
-    decrypt_credential_inner(
-        blob,
-        expected_name,
-        allow_null,
-        host_key.as_deref(),
-        tpm2_secret.as_deref(),
-    )
+fn verb_setup(_: &[String], _: usize, _: &mut Args) -> Result<i32> {
+    let flags = CredentialSecretFlags::GENERATE | CredentialSecretFlags::WARN_NOT_ENCRYPTED;
+    let host_key = get_credential_host_secret(flags)
+        .map_err(|e| log_error_errno!(e, "Failed to setup credentials host key"))?;
+    log_info!("{} byte credentials host key set up.", host_key.len());
+    Ok(0)
 }
 
-/// Simple check for UEFI Secure Boot state.
-fn is_secure_boot_enabled() -> bool {
-    // Check the EFI variable (SecureBoot-8be4df61-...)
-    let path = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
-    if let Ok(data) = fs::read(path) {
-        // The variable is 5 bytes: 4-byte attributes + 1-byte value.
-        // Value of 1 means Secure Boot is enabled.
-        if data.len() >= 5 {
-            return data[4] == 1;
-        }
+fn verb_has_tpm2(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
+    if !args.quiet {
+        log_notice!(
+            "The 'systemd-creds {0}' command has been replaced by 'systemd-analyze {0}'. Redirecting invocation.",
+            argv[0]
+        );
     }
-    false
+    Ok(verb_has_tpm2_generic(args.quiet))
 }
 
-// ---------------------------------------------------------------------------
-// Command implementations
-// ---------------------------------------------------------------------------
+fn verb_help(_: &[String], _: usize, args: &mut Args) -> Result<i32> {
+    CLI.command_print_help(Some(args.pager_flags))
+}
 
-/// `systemd-creds list`
-fn cmd_list(system: bool, quiet: bool, no_legend: bool, json_mode: &str) {
-    let dir = credentials_dir(system);
-    let enc_dir = if !system {
-        encrypted_credentials_dir()
-    } else {
-        None
+/// The key type for a credential that only one user can decrypt.
+fn scoped_key(key: Id128) -> Option<Id128> {
+    const SCOPED: &[(Id128, Id128)] = &[
+        (CRED_AUTO, CRED_AUTO_SCOPED),
+        (CRED_AES256_GCM_BY_HOST, CRED_AES256_GCM_BY_HOST_SCOPED),
+        (
+            CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC,
+            CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_SCOPED,
+        ),
+        (
+            CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_WITH_PK,
+            CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_WITH_PK_SCOPED,
+        ),
+        (
+            CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_PINNED_SRK,
+            CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_SCOPED_PINNED_SRK,
+        ),
+        (
+            CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_WITH_PK_PINNED_SRK,
+            CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_WITH_PK_SCOPED_PINNED_SRK,
+        ),
+    ];
+    SCOPED
+        .iter()
+        .find(|(unscoped, _)| *unscoped == key)
+        .map(|(_, scoped)| *scoped)
+}
+
+fn dump_string_table(title: &str, legend: bool, names: impl Iterator<Item = &'static str>) {
+    if legend {
+        println!("{title}");
+    }
+    names.for_each(|name| println!("{name}"));
+}
+
+/// None if there is nothing left to do.
+#[expect(clippy::too_many_lines, reason = "one arm for each option, as in C")]
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let mut args = Args {
+        json_format_flags: FormatFlags::OFF,
+        pager_flags: PagerFlags::empty(),
+        legend: true,
+        system: false,
+        transcode: TranscodeMode::Off,
+        newline: None,
+        with_key: CRED_AUTO,
+        name: None,
+        name_any: false,
+        timestamp: USEC_INFINITY,
+        not_after: USEC_INFINITY,
+        pretty: false,
+        quiet: false,
+        varlink: false,
+        uid: UID_INVALID,
+        credential_flags: CredentialFlags::empty(),
+        tpm2: Tpm2Args::default(),
+        ask_password: true,
+        verb: Vec::new(),
     };
-
-    if dir.is_none() && enc_dir.is_none() {
-        // C's verb_list returns ENXIO when no credentials resolve, for both
-        // --system and plain (src/creds/creds.c:322-331). rust previously
-        // printed the message on stdout and returned 0 for --system, which let
-        // scripts and TEST-54-CREDS traverse past an unsatisfiable point.
-        if !quiet {
-            if system {
-                eprintln!("No credentials passed to system.");
-            } else {
-                eprintln!("No credentials passed. (i.e. $CREDENTIALS_DIRECTORY not set.)");
+    let mut opts = CLI.option_parser(argv);
+    while let Some(c) = opts.option_parse()? {
+        match c {
+            "help" => return CLI.command_print_help(Some(args.pager_flags)).map(|_| None),
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
             }
-        }
-        process::exit(1);
-    }
-
-    let mut entries: Vec<(String, u64, String)> = Vec::new();
-    let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    // Read plain credentials.
-    if let Some(ref d) = dir
-        && d.is_dir()
-        && let Ok(rd) = fs::read_dir(d)
-    {
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
+            "no-pager" => args.pager_flags |= PagerFlags::DISABLE,
+            "no-legend" => args.legend = false,
+            "json" => match parse_json_argument(opts.arg())? {
+                Some(flags) => args.json_format_flags = flags,
+                None => return Ok(None),
+            },
+            "system" => args.system = true,
+            "transcode" => match opts.arg() {
+                "help" => {
+                    let names = TranscodeMode::ALL.iter().map(|m| m.as_str());
+                    dump_string_table("Supported transcode types:", args.legend, names);
+                    return Ok(None);
+                }
+                s if parse_boolean(s) == Ok(false) => args.transcode = TranscodeMode::Off,
+                s => {
+                    args.transcode = TranscodeMode::from_string(s)
+                        .ok_or(Errno::EINVAL)
+                        .map_err(|e| log_error_errno!(e, "Failed to parse transcode mode"))?;
+                }
+            },
+            "newline" => {
+                args.newline = parse_tristate_argument_with_auto("--newline=", opts.arg())?
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            let security = security_state(&path).to_string();
-            seen_names.insert(name.clone());
-            entries.push((name, size, security));
-        }
-    }
-
-    // Read encrypted credentials.
-    if let Some(ref d) = enc_dir
-        && d.is_dir()
-        && let Ok(rd) = fs::read_dir(d)
-    {
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
+            "pretty" => args.pretty = true,
+            "name" => match opts.arg() {
+                "" => (args.name, args.name_any) = (None, true),
+                s if credential_name_valid(s) => {
+                    (args.name, args.name_any) = (Some(s.into()), false)
+                }
+                s => {
+                    return Err(log_error_synthetic!(
+                        Errno::EINVAL,
+                        "Invalid credential name: {s}"
+                    ));
+                }
+            },
+            "timestamp" => {
+                args.timestamp = parse_timestamp(opts.arg()).map_err(|e| {
+                    log_error_synthetic!(e, "Failed to parse timestamp: {}", opts.arg())
+                })?;
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if seen_names.contains(&name) {
-                continue; // Plain credential takes precedence
+            "not-after" => {
+                args.not_after = parse_timestamp(opts.arg()).map_err(|e| {
+                    log_error_synthetic!(
+                        e,
+                        "Failed to parse --not-after= timestamp: {}",
+                        opts.arg()
+                    )
+                })?;
             }
-            let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            let security = security_state(&path).to_string();
-            entries.push((name, size, security));
-        }
-    }
-
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-    match json_mode {
-        "pretty" | "short" => {
-            let json_entries: Vec<String> = entries
-                .iter()
-                .map(|(name, size, security)| {
-                    if json_mode == "pretty" {
-                        format!(
-                            "  {{\n    \"name\" : \"{}\",\n    \"size\" : {},\n    \"secure\" : \"{}\"\n  }}",
-                            name, size, security
-                        )
-                    } else {
-                        format!(
-                            "{{\"name\":\"{}\",\"size\":{},\"secure\":\"{}\"}}",
-                            name, size, security
-                        )
-                    }
-                })
-                .collect();
-            if json_mode == "pretty" {
-                println!("[\n{}\n]", json_entries.join(",\n"));
-            } else {
-                println!("[{}]", json_entries.join(","));
+            "with-key" => match opts.arg() {
+                "help" => {
+                    let names = CredKeyType::ALL.iter().map(|t| t.as_str());
+                    dump_string_table("Supported key types:", args.legend, names);
+                    return Ok(None);
+                }
+                "" => args.with_key = CRED_AUTO,
+                s => {
+                    args.with_key = CredKeyType::from_string(s)
+                        .ok_or(Errno::EINVAL)
+                        .map_err(|e| log_error_errno!(e, "Failed to parse key type"))?
+                        .id();
+                }
+            },
+            "H" => args.with_key = CRED_AES256_GCM_BY_HOST,
+            "T" => args.with_key = CRED_AUTO_TPM2,
+            "tpm2-device" => match opts.arg() {
+                "list" => return tpm2_list_devices(args.legend, args.quiet).map(|()| None),
+                "auto" => args.tpm2.device = None,
+                s => args.tpm2.device = Some(s.into()),
+            },
+            "tpm2-pcrs" => tpm2_parse_pcr_argument_to_mask(opts.arg(), &mut args.tpm2.pcr_mask)?,
+            "tpm2-public-key" => {
+                args.tpm2.public_key = parse_path_argument(opts.arg(), false)?;
             }
-        }
-        _ => {
-            // Default table output
-            if !no_legend && !entries.is_empty() {
-                println!("{:<40} {:>10} SECURE", "NAME", "SIZE");
+            "tpm2-public-key-pcrs" => {
+                tpm2_parse_pcr_argument_to_mask(opts.arg(), &mut args.tpm2.public_key_pcr_mask)?;
             }
-
-            for (name, size, security) in &entries {
-                println!("{name:<40} {size:>10} {security}");
+            "tpm2-signature" => {
+                args.tpm2.signature = parse_path_argument(opts.arg(), false)?;
             }
-
-            if !no_legend {
-                if entries.is_empty() && system {
-                    println!("No credentials.");
-                } else {
-                    println!("\n{} credentials listed.", entries.len());
+            "user" => {
+                if !uid_is_valid(args.uid) {
+                    args.uid = getuid().as_raw();
                 }
             }
-        }
-    }
-}
-
-/// `systemd-creds cat`
-fn cmd_cat(
-    credentials: &[String],
-    system: bool,
-    quiet: bool,
-    transcode_mode: Option<&str>,
-    newline: &str,
-    global_name: Option<&str>,
-    json_mode: Option<&str>,
-) {
-    let dir = credentials_dir(system);
-    let enc_dir = if !system {
-        encrypted_credentials_dir()
-    } else {
-        None
-    };
-
-    if dir.is_none() && enc_dir.is_none() {
-        if !quiet {
-            if system {
-                eprintln!("No system credentials directory found ({SYSTEM_CREDENTIALS_DIR}).");
-            } else {
-                eprintln!(
-                    "No credentials directory set.\n\
-                     Hint: $CREDENTIALS_DIRECTORY is not set."
-                );
-            }
-        }
-        process::exit(1);
-    }
-
-    let mut failed = false;
-
-    for cred_name in credentials {
-        // Try plain credentials directory first.
-        let plain_path = dir.as_ref().map(|d| d.join(cred_name));
-        let found_plain = plain_path.as_ref().is_some_and(|p| p.is_file());
-
-        // Try encrypted credentials directory.
-        let enc_path = enc_dir.as_ref().map(|d| d.join(cred_name));
-        let found_enc = !found_plain && enc_path.as_ref().is_some_and(|p| p.is_file());
-
-        if !found_plain && !found_enc {
-            eprintln!("Credential {cred_name:?} not found.");
-            failed = true;
-            continue;
-        }
-
-        let mut data = if found_plain {
-            match fs::read(plain_path.as_ref().unwrap()) {
-                Ok(d) => d,
-                Err(e) => {
-                    eprintln!("Failed to read credential {cred_name:?}: {e}");
-                    failed = true;
-                    continue;
-                }
-            }
-        } else {
-            // Encrypted credential — read and decrypt.
-            let enc_data = match fs::read(enc_path.as_ref().unwrap()) {
-                Ok(d) => d,
-                Err(e) => {
-                    eprintln!("Failed to read encrypted credential {cred_name:?}: {e}");
-                    failed = true;
-                    continue;
-                }
-            };
-            // The file is base64-encoded.
-            let blob = match BASE64.decode(
-                enc_data
-                    .iter()
-                    .copied()
-                    .filter(|b| !b.is_ascii_whitespace())
-                    .collect::<Vec<u8>>(),
-            ) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("Failed to decode encrypted credential {cred_name:?}: {e}");
-                    failed = true;
-                    continue;
-                }
-            };
-            // Use global --name if provided, otherwise the credential filename.
-            let decrypt_name = global_name.filter(|n| !n.is_empty()).unwrap_or(cred_name);
-            match decrypt_credential(&blob, Some(decrypt_name), true) {
-                Ok((plaintext, _)) => plaintext,
-                Err(e) => {
-                    // Retry without name constraint (for unnamed credentials).
-                    match decrypt_credential(&blob, None, true) {
-                        Ok((plaintext, _)) => plaintext,
-                        Err(_) => {
-                            eprintln!("Failed to decrypt credential {cred_name:?}: {e}");
-                            failed = true;
-                            continue;
-                        }
+            "uid" => {
+                args.uid = match opts.arg() {
+                    "" => UID_INVALID,
+                    "self" => getuid().as_raw(),
+                    s => {
+                        get_user_creds_uid(s, UserCredsFlags::empty())
+                            .map_err(|e| {
+                                log_error_synthetic!(
+                                    e,
+                                    "Failed to resolve user '{s}': {}",
+                                    strerror_user(e)
+                                )
+                            })?
+                            .1
                     }
                 }
             }
-        };
-
-        if let Some(mode) = transcode_mode {
-            data = match transcode(&data, mode) {
-                Ok(d) => d,
-                Err(e) => {
-                    eprintln!("Failed to transcode credential {cred_name:?}: {e}");
-                    failed = true;
-                    continue;
-                }
-            };
-        }
-
-        // Handle --json=short/pretty: parse credential as JSON and re-serialize.
-        if let Some(jm) = json_mode
-            && (jm == "short" || jm == "pretty")
-        {
-            let text = String::from_utf8_lossy(&data);
-            match serde_json::from_str::<serde_json::Value>(text.as_ref()) {
-                Ok(val) => {
-                    let serialized = if jm == "pretty" {
-                        serde_json::to_string_pretty(&val).unwrap()
-                    } else {
-                        serde_json::to_string(&val).unwrap()
-                    };
-                    data = format!("{serialized}\n").into_bytes();
-                }
-                Err(e) => {
-                    eprintln!("Failed to parse credential {cred_name:?} as JSON: {e}");
-                    failed = true;
-                    continue;
-                }
+            "allow-null" => {
+                args.credential_flags.remove(CredentialFlags::REFUSE_NULL);
+                args.credential_flags.insert(CredentialFlags::ALLOW_NULL);
             }
-        }
-
-        let stdout = io::stdout();
-        let mut out = stdout.lock();
-        if out.write_all(&data).is_err() {
-            break;
-        }
-
-        // Handle trailing newline.
-        // --newline only takes effect when stdout is a tty; when piped,
-        // no newline is ever appended regardless of the setting.
-        let is_tty = unsafe { libc::isatty(libc::STDOUT_FILENO) == 1 };
-        if is_tty {
-            let needs_newline = match newline {
-                "yes" => true,
-                "no" => false,
-                // "auto": add newline if data doesn't already end with one.
-                _ => !data.ends_with(b"\n"),
-            };
-            if needs_newline {
-                let _ = out.write_all(b"\n");
+            "refuse-null" => {
+                args.credential_flags.remove(CredentialFlags::ALLOW_NULL);
+                args.credential_flags.insert(CredentialFlags::REFUSE_NULL);
             }
+            "no-ask-password" => args.ask_password = false,
+            "quiet" => args.quiet = true,
+            "introspect-cli" => return CLI.introspect_cli(args.json_format_flags).map(|_| None),
+            #[expect(
+                clippy::unreachable,
+                reason = "the parser returns only options of the table"
+            )]
+            _ => unreachable!(),
         }
     }
 
-    if failed {
-        process::exit(1);
-    }
-}
-
-/// `systemd-creds setup`
-fn cmd_setup(quiet: bool) {
-    let path = Path::new(HOST_KEY_PATH);
-
-    if path.exists() {
-        if !quiet {
-            println!("Host key already exists at {HOST_KEY_PATH}.");
-        }
-        return;
-    }
-
-    // Ensure parent directory exists.
-    if let Some(parent) = path.parent()
-        && let Err(e) = fs::create_dir_all(parent)
-    {
-        eprintln!("Failed to create directory {parent:?}: {e}");
-        process::exit(1);
-    }
-
-    // Generate random key.
-    let key = generate_random_bytes(HOST_KEY_SIZE);
-
-    // Write atomically: write to temp file, set permissions, rename.
-    let tmp_path = format!("{HOST_KEY_PATH}.tmp.{}", std::process::id());
-    if let Err(e) = fs::write(&tmp_path, &key) {
-        eprintln!("Failed to write host key to {tmp_path:?}: {e}");
-        process::exit(1);
-    }
-
-    // Set permissions to 0o400 (owner read only).
-    if let Err(e) = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o400)) {
-        eprintln!("Failed to set permissions on {tmp_path:?}: {e}");
-        let _ = fs::remove_file(&tmp_path);
-        process::exit(1);
-    }
-
-    // Rename into place.
-    if let Err(e) = fs::rename(&tmp_path, HOST_KEY_PATH) {
-        eprintln!("Failed to rename {tmp_path:?} to {HOST_KEY_PATH}: {e}");
-        let _ = fs::remove_file(&tmp_path);
-        process::exit(1);
-    }
-
-    if !quiet {
-        println!("Created host key at {HOST_KEY_PATH} ({HOST_KEY_SIZE} bytes).");
-    }
-}
-
-/// Parse a comma-separated list of PCR indices into a bitmask.
-fn parse_pcr_mask(pcrs: &str) -> Result<u32, String> {
-    let mut mask = 0u32;
-    for part in pcrs.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let idx: u32 = part
-            .parse()
-            .map_err(|e| format!("Invalid PCR index {part:?}: {e}"))?;
-        if idx >= 24 {
-            return Err(format!("PCR index {idx} out of range (0-23)"));
-        }
-        mask |= 1 << idx;
-    }
-    if mask == 0 {
-        return Err("No PCR indices specified".into());
-    }
-    Ok(mask)
-}
-
-/// `systemd-creds encrypt`
-#[allow(clippy::too_many_arguments)]
-fn cmd_encrypt(
-    input: &str,
-    output: &str,
-    name: Option<&str>,
-    with_key: &str,
-    tpm2_pcrs: &str,
-    timestamp: Option<&str>,
-    not_after: Option<&str>,
-    pretty: bool,
-    quiet: bool,
-) {
-    // Determine the credential name.
-    let cred_name = match name {
-        Some(n) => n.to_string(),
-        None => match name_from_path(output) {
-            Some(n) => n,
-            None => {
-                eprintln!(
-                    "Cannot determine credential name from output path.\n\
-                     Use --name= to specify it explicitly."
-                );
-                process::exit(1);
-            }
-        },
-    };
-
-    // Determine seal type.
-    let seal_type = resolve_seal_type(with_key);
-
-    // If seal type requires the host key, ensure it exists (auto-setup).
-    if seal_type == SEAL_HOST && !Path::new(HOST_KEY_PATH).exists() {
-        if !quiet {
-            eprintln!("Host key not found, generating...");
-        }
-        cmd_setup(true);
-    }
-
-    // Read plaintext.
-    let plaintext = match read_input(input) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("{e}");
-            process::exit(1);
-        }
-    };
-
-    // Timestamps.
-    let ts = match timestamp {
-        Some(s) => parse_timestamp_usec(s),
-        None => now_usec(),
-    };
-    let na = match not_after {
-        Some("0") => 0,
-        Some(s) => parse_timestamp_usec(s),
-        None => 0,
-    };
-
-    // Parse PCR mask for TPM2 modes (default is PCR 7 = Secure Boot policy).
-    let pcr_mask = if seal_type == SEAL_TPM2 || seal_type == SEAL_HOST_TPM2 {
-        match parse_pcr_mask(tpm2_pcrs) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("Invalid --tpm2-pcrs: {e}");
-                process::exit(1);
-            }
-        }
-    } else {
-        tpm2::DEFAULT_PCR_MASK // unused for non-TPM2 modes, but keeps a sensible default
-    };
-
-    // Encrypt.
-    let blob = match encrypt_credential(&plaintext, &cred_name, seal_type, ts, na, pcr_mask) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("Encryption failed: {e}");
-            process::exit(1);
-        }
-    };
-
-    // Base64-encode the blob.
-    let b64 = BASE64.encode(&blob);
-
-    if pretty && output == "-" {
-        // Output as a unit-file–pasteable SetCredentialEncrypted= line.
-        println!("SetCredentialEncrypted={cred_name}: \\");
-        // Wrap at 80 chars with continuation backslashes.
-        let indent = "        ";
-        let wrap_width = 80 - indent.len() - 2; // -2 for " \"
-        let chars: Vec<char> = b64.chars().collect();
-        let chunks: Vec<String> = chars
-            .chunks(wrap_width)
-            .map(|c| c.iter().collect::<String>())
-            .collect();
-        for (i, chunk) in chunks.iter().enumerate() {
-            if i < chunks.len() - 1 {
-                println!("{indent}{chunk} \\");
-            } else {
-                println!("{indent}{chunk}");
-            }
-        }
-    } else {
-        // Write the base64 output.
-        if let Err(e) = write_output(output, b64.as_bytes()) {
-            eprintln!("{e}");
-            process::exit(1);
-        }
-        // Add a trailing newline for file output.
-        if output != "-" {
-            // Already written as complete bytes.
-        } else {
-            println!();
-        }
-    }
-
-    if !quiet && output != "-" {
-        let type_str = seal_type_name(seal_type);
-        eprintln!(
-            "Encrypted credential {cred_name:?} ({} bytes plaintext) with {type_str} key.",
-            plaintext.len()
-        );
-    }
-}
-
-/// `systemd-creds decrypt`
-fn cmd_decrypt(
-    input: &str,
-    output: Option<&str>,
-    name: Option<&str>,
-    transcode_mode: Option<&str>,
-    newline: &str,
-    allow_null: bool,
-    quiet: bool,
-) {
-    // Determine expected credential name.
-    let expected_name = match name {
-        Some(n) => Some(n.to_string()),
-        None => name_from_path(input),
-    };
-
-    // Read the base64-encoded credential.
-    let b64_data = match read_input(input) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("{e}");
-            process::exit(1);
-        }
-    };
-
-    // Decode base64.
-    let b64_str = String::from_utf8_lossy(&b64_data);
-    let cleaned: String = b64_str.chars().filter(|c| !c.is_whitespace()).collect();
-    let blob = match BASE64.decode(&cleaned) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("Failed to decode base64 credential: {e}");
-            process::exit(1);
-        }
-    };
-
-    // Decrypt.
-    let (mut plaintext, cred_name) =
-        match decrypt_credential(&blob, expected_name.as_deref(), allow_null) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("{e}");
-                process::exit(1);
-            }
-        };
-
-    // Transcode if requested.
-    if let Some(mode) = transcode_mode {
-        plaintext = match transcode(&plaintext, mode) {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("Failed to transcode: {e}");
-                process::exit(1);
-            }
-        };
-    }
-
-    // Write output.
-    let out_path = output.unwrap_or("-");
-    if let Err(e) = write_output(out_path, &plaintext) {
-        eprintln!("{e}");
-        process::exit(1);
-    }
-
-    // Handle trailing newline.
-    // --newline only takes effect when stdout is a tty.
-    if out_path == "-" {
-        let is_tty = unsafe { libc::isatty(libc::STDOUT_FILENO) == 1 };
-        if is_tty {
-            let needs_newline = match newline {
-                "yes" => true,
-                "no" => false,
-                _ => !plaintext.ends_with(b"\n"),
-            };
-            if needs_newline {
-                println!();
-            }
-        }
-    }
-
-    if !quiet && out_path != "-" {
-        eprintln!(
-            "Decrypted credential {cred_name:?} ({} bytes).",
-            plaintext.len()
-        );
-    }
-}
-
-/// `systemd-creds has-tpm2`
-fn cmd_has_tpm2(quiet: bool) {
-    let firmware = tpm2_available();
-    let in_ctr = in_container();
-
-    if !quiet {
-        if firmware && !in_ctr {
-            println!("yes");
-            println!("+firmware  (TPM2 device found)");
-        } else if firmware && in_ctr {
-            println!("yes");
-            println!("+firmware  (TPM2 device found, but running in container)");
-        } else {
-            println!("no");
-            println!("-firmware  (no TPM2 device found)");
-        }
-    }
-
-    if firmware && !in_ctr {
-        process::exit(0);
-    } else {
-        process::exit(1);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Utilities
-// ---------------------------------------------------------------------------
-
-/// Read random bytes from /dev/urandom.
-fn generate_random_bytes(len: usize) -> Vec<u8> {
-    let mut buf = vec![0u8; len];
-    let mut f = fs::File::open("/dev/urandom").expect("Failed to open /dev/urandom");
-    io::Read::read_exact(&mut f, &mut buf).expect("Failed to read from /dev/urandom");
-    buf
-}
-
-/// Resolve the `--with-key` argument to a seal type constant.
-fn resolve_seal_type(with_key: &str) -> u32 {
-    match with_key {
-        "host" => SEAL_HOST,
-        "tpm2" => {
-            if !tpm2_available() || in_container() {
-                eprintln!("TPM2 not available. Use --with-key=host or --with-key=null instead.");
-                process::exit(1);
-            }
-            SEAL_TPM2
-        }
-        "host+tpm2" => {
-            if !tpm2_available() || in_container() {
-                eprintln!(
-                    "TPM2 not available for host+tpm2 mode. Use --with-key=host or --with-key=null instead."
-                );
-                process::exit(1);
-            }
-            SEAL_HOST_TPM2
-        }
-        "null" => SEAL_NULL,
-        "auto" => {
-            // Prefer host key if /var/lib/systemd/ is on persistent media.
-            // Fall back to null if nothing works.
-            if Path::new("/var/lib/systemd").exists() {
-                SEAL_HOST
-            } else if tpm2_available() && !in_container() {
-                SEAL_TPM2
-            } else {
-                eprintln!(
-                    "Cannot determine encryption key: /var/lib/systemd/ not found and \
-                     no TPM2 available.\nUse --with-key=null for testing (no security!)."
-                );
-                process::exit(1);
-            }
-        }
-        "auto-initrd" => {
-            if tpm2_available() && !in_container() {
-                SEAL_TPM2
-            } else {
-                SEAL_NULL
-            }
-        }
-        other => {
-            eprintln!(
-                "Unknown key type: {other:?}\n\
-                 Supported: host, tpm2, host+tpm2, null, auto, auto-initrd"
-            );
-            process::exit(1);
-        }
-    }
-}
-
-/// Human-readable name for a seal type.
-fn seal_type_name(seal_type: u32) -> &'static str {
-    match seal_type {
-        SEAL_NULL => "null",
-        SEAL_HOST => "host",
-        SEAL_TPM2 => "tpm2",
-        SEAL_HOST_TPM2 => "host+tpm2",
-        _ => "unknown",
-    }
-}
-
-/// Parse a timestamp string into microseconds since epoch.
-/// Accepts "now", plain integer (microseconds), seconds with "s" suffix,
-/// or relative offsets like "+1d", "+2h", "+30m", "+60s".
-fn parse_timestamp_usec(s: &str) -> u64 {
-    let s = s.trim();
-    if s.eq_ignore_ascii_case("now") {
-        return now_usec();
-    }
-    // Relative time: +<N>d, +<N>h, +<N>m, +<N>s (or plain +N = seconds)
-    if let Some(rest) = s.strip_prefix('+') {
-        let now = now_usec();
-        let secs = parse_duration_secs(rest);
-        return now + secs * 1_000_000;
-    }
-    // Negative relative time: reject as invalid for timestamps.
-    if s.starts_with('-') {
-        eprintln!("Negative relative timestamp not supported: {s:?}");
-        process::exit(1);
-    }
-    if let Some(secs_str) = s.strip_suffix('s')
-        && let Ok(secs) = secs_str.parse::<u64>()
-    {
-        return secs * 1_000_000;
-    }
-    s.parse::<u64>().unwrap_or_else(|_| {
-        eprintln!("Failed to parse timestamp: {s:?}");
-        process::exit(1);
-    })
-}
-
-/// Parse a duration string like "1d", "2h", "30m", "60s", or plain seconds.
-fn parse_duration_secs(s: &str) -> u64 {
-    if let Some(n) = s.strip_suffix('d') {
-        return n.parse::<u64>().unwrap_or(0) * 86400;
-    }
-    if let Some(n) = s.strip_suffix('h') {
-        return n.parse::<u64>().unwrap_or(0) * 3600;
-    }
-    if let Some(n) = s.strip_suffix('m') {
-        return n.parse::<u64>().unwrap_or(0) * 60;
-    }
-    if let Some(n) = s.strip_suffix('s') {
-        return n.parse::<u64>().unwrap_or(0);
-    }
-    s.parse::<u64>().unwrap_or_else(|_| {
-        eprintln!("Failed to parse duration: {s:?}");
-        process::exit(1);
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Main
-// ---------------------------------------------------------------------------
-
-fn main() {
-    let cli = Cli::parse();
-
-    // Validate --json values.
-    if let Some(ref j) = cli.json {
-        match j.as_str() {
-            "pretty" | "short" | "off" => {}
-            other => {
-                eprintln!("Unknown JSON mode: {other:?}");
-                process::exit(1);
-            }
-        }
-    }
-
-    // Validate --newline values.
-    if let Some(ref n) = cli.newline {
-        match n.as_str() {
-            "auto" | "yes" | "no" => {}
-            other => {
-                eprintln!("Unknown newline mode: {other:?}");
-                process::exit(1);
-            }
-        }
-    }
-
-    // Validate --transcode values.
-    if let Some(ref t) = cli.transcode {
-        match t.as_str() {
-            "base64" | "unbase64" | "hex" | "unhex" | "no" | "0" | "false" => {}
-            other => {
-                eprintln!("Unknown transcode mode: {other:?}");
-                process::exit(1);
-            }
-        }
-    }
-
-    // Apply --timestamp override for decrypt's expiry checks.
-    if let Some(ref ts) = cli.timestamp {
-        let usec = parse_timestamp_usec(ts);
-        TIMESTAMP_OVERRIDE.store(usec, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    let default_list = Command::List {
-        json: "off".to_string(),
-    };
-    let command = cli.command.as_ref().unwrap_or(&default_list);
-    match command {
-        Command::List { json } => {
-            let effective_json = cli.json.as_deref().unwrap_or(json.as_str());
-            cmd_list(cli.system, cli.quiet, cli.no_legend, effective_json);
-        }
-
-        Command::Cat {
-            credentials,
-            transcode,
-            newline,
-        } => {
-            // Global --transcode/--newline override subcommand defaults
-            let effective_transcode = cli.transcode.as_deref().or(transcode.as_deref());
-            let effective_newline = cli.newline.as_deref().unwrap_or(newline.as_str());
-            cmd_cat(
-                credentials,
-                cli.system,
-                cli.quiet,
-                effective_transcode,
-                effective_newline,
-                cli.name.as_deref(),
-                cli.json.as_deref(),
-            );
-        }
-
-        Command::Setup => {
-            cmd_setup(cli.quiet);
-        }
-
-        Command::Encrypt { input, output } => {
-            let effective_key = if cli.host {
-                "host"
-            } else if cli.tpm2 {
-                "tpm2"
-            } else {
-                cli.with_key.as_str()
-            };
-            cmd_encrypt(
-                input,
-                output,
-                cli.name.as_deref(),
-                effective_key,
-                &cli.tpm2_pcrs,
-                cli.timestamp.as_deref(),
-                cli.not_after.as_deref(),
-                cli.pretty,
-                cli.quiet,
-            );
-        }
-
-        Command::Decrypt {
-            input,
-            output,
-            transcode,
-            newline,
-        } => {
-            let effective_newline = cli.newline.as_deref().unwrap_or(newline.as_str());
-            cmd_decrypt(
-                input,
-                output.as_deref(),
-                cli.name.as_deref(),
-                cli.transcode.as_deref().or(transcode.as_deref()),
-                effective_newline,
-                cli.allow_null,
-                cli.quiet,
-            );
-        }
-
-        Command::HasTpm2 => {
-            cmd_has_tpm2(cli.quiet);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // ---- Helper: build a synthetic TPM2SealedBlob for testing ----
-
-    fn make_synthetic_tpm2_blob(pcr_mask: u32) -> tpm2::Tpm2SealedBlob {
-        tpm2::Tpm2SealedBlob {
-            pcr_mask,
-            pcr_bank: tpm2::TPM2_ALG_SHA256,
-            primary_alg: tpm2::TPM2_ALG_ECC,
-            private: vec![0xAA; 64],
-            public: vec![0xBB; 48],
-        }
-    }
-
-    #[test]
-    fn test_cred_magic() {
-        assert_eq!(&CRED_MAGIC, b"sHc\0");
-    }
-
-    #[test]
-    fn test_derive_key_deterministic() {
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let k1 = derive_key(&host_key, "my-credential");
-        let k2 = derive_key(&host_key, "my-credential");
-        assert_eq!(k1, k2);
-    }
-
-    #[test]
-    fn test_derive_key_different_names_differ() {
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let k1 = derive_key(&host_key, "credential-a");
-        let k2 = derive_key(&host_key, "credential-b");
-        assert_ne!(k1, k2);
-    }
-
-    #[test]
-    fn test_derive_key_different_keys_differ() {
-        let k1_data = vec![0x01u8; HOST_KEY_SIZE];
-        let k2_data = vec![0x02u8; HOST_KEY_SIZE];
-        let k1 = derive_key(&k1_data, "same-name");
-        let k2 = derive_key(&k2_data, "same-name");
-        assert_ne!(k1, k2);
-    }
-
-    #[test]
-    fn test_derive_null_key_deterministic() {
-        let k1 = derive_null_key("test");
-        let k2 = derive_null_key("test");
-        assert_eq!(k1, k2);
-    }
-
-    #[test]
-    fn test_derive_null_key_different_names_differ() {
-        let k1 = derive_null_key("a");
-        let k2 = derive_null_key("b");
-        assert_ne!(k1, k2);
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_null_roundtrip() {
-        let plaintext = b"hello, world!";
-        let cred_name = "test-cred";
-        let timestamp = 1_000_000u64;
-        let not_after = 0u64;
-
-        let blob = encrypt_credential(plaintext, cred_name, SEAL_NULL, timestamp, not_after, 0)
-            .expect("encryption should succeed");
-
-        let (decrypted, name) =
-            decrypt_credential(&blob, Some(cred_name), true).expect("decryption should succeed");
-
-        assert_eq!(decrypted, plaintext);
-        assert_eq!(name, cred_name);
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_null_empty_plaintext() {
-        let plaintext = b"";
-        let cred_name = "empty";
-
-        let blob = encrypt_credential(plaintext, cred_name, SEAL_NULL, now_usec(), 0, 0)
-            .expect("encryption should succeed");
-
-        let (decrypted, name) =
-            decrypt_credential(&blob, Some(cred_name), true).expect("decryption should succeed");
-
-        assert_eq!(decrypted, plaintext.to_vec());
-        assert_eq!(name, cred_name);
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_null_large_payload() {
-        let plaintext: Vec<u8> = (0..10_000).map(|i| (i % 256) as u8).collect();
-        let cred_name = "big-cred";
-
-        let blob = encrypt_credential(&plaintext, cred_name, SEAL_NULL, now_usec(), 0, 0)
-            .expect("encryption should succeed");
-
-        let (decrypted, _name) =
-            decrypt_credential(&blob, Some(cred_name), true).expect("decryption should succeed");
-
-        assert_eq!(decrypted, plaintext);
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_name_mismatch() {
-        let plaintext = b"secret";
-        let cred_name = "original-name";
-
-        let blob = encrypt_credential(plaintext, cred_name, SEAL_NULL, now_usec(), 0, 0)
-            .expect("encryption should succeed");
-
-        let result = decrypt_credential(&blob, Some("wrong-name"), true);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("mismatch"));
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_name_empty_skips_validation() {
-        let plaintext = b"secret";
-        let cred_name = "some-name";
-
-        let blob = encrypt_credential(plaintext, cred_name, SEAL_NULL, now_usec(), 0, 0)
-            .expect("encryption should succeed");
-
-        // Empty expected name → no validation.
-        let (decrypted, _name) = decrypt_credential(&blob, Some(""), true)
-            .expect("decryption should succeed with empty expected name");
-        assert_eq!(decrypted, plaintext);
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_not_after_expired() {
-        let plaintext = b"secret";
-        let cred_name = "expiring";
-        // Set not_after to 1 µs in the past (epoch + 1).
-        let blob = encrypt_credential(plaintext, cred_name, SEAL_NULL, 0, 1, 0)
-            .expect("encryption should succeed");
-
-        let result = decrypt_credential(&blob, Some(cred_name), true);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("expired"));
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_not_after_future() {
-        let plaintext = b"secret";
-        let cred_name = "future";
-        // Set not_after far in the future.
-        let not_after = now_usec() + 3_600_000_000; // 1 hour from now
-        let blob = encrypt_credential(plaintext, cred_name, SEAL_NULL, now_usec(), not_after, 0)
-            .expect("encryption should succeed");
-
-        let (decrypted, _) = decrypt_credential(&blob, Some(cred_name), true)
-            .expect("decryption should succeed (not expired)");
-        assert_eq!(decrypted, plaintext);
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_base64_roundtrip() {
-        let plaintext = b"password123";
-        let cred_name = "db-password";
-
-        let blob = encrypt_credential(plaintext, cred_name, SEAL_NULL, now_usec(), 0, 0)
-            .expect("encryption should succeed");
-
-        // Base64 encode, then decode (simulating file storage).
-        let b64 = BASE64.encode(&blob);
-        let decoded = BASE64.decode(&b64).expect("base64 decode should succeed");
-
-        let (decrypted, name) =
-            decrypt_credential(&decoded, Some(cred_name), true).expect("decryption should succeed");
-        assert_eq!(decrypted, plaintext);
-        assert_eq!(name, cred_name);
-    }
-
-    #[test]
-    fn test_decrypt_truncated_blob_header() {
-        // Too short to contain even the fixed header.
-        let blob = vec![0x73, 0x48, 0x63, 0x00, 0x00];
-        let result = decrypt_credential(&blob, None, true);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("too short"));
-    }
-
-    #[test]
-    fn test_decrypt_bad_magic() {
-        let mut blob = vec![0u8; 100];
-        blob[0] = 0xFF; // Bad magic
-        let result = decrypt_credential(&blob, None, true);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("magic"));
-    }
-
-    #[test]
-    fn test_decrypt_corrupted_ciphertext() {
-        let plaintext = b"important data";
-        let cred_name = "test";
-
-        let mut blob = encrypt_credential(plaintext, cred_name, SEAL_NULL, now_usec(), 0, 0)
-            .expect("encryption should succeed");
-
-        // Corrupt the last byte (part of the GCM tag).
-        let last = blob.len() - 1;
-        blob[last] ^= 0xFF;
-
-        let result = decrypt_credential(&blob, Some(cred_name), true);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("authentication tag"));
-    }
-
-    #[test]
-    fn test_hex_encode() {
-        assert_eq!(hex_encode(&[0x00, 0xFF, 0xAB]), "00ffab");
-        assert_eq!(hex_encode(&[]), "");
-    }
-
-    #[test]
-    fn test_hex_decode() {
-        assert_eq!(hex_decode("00ffab").unwrap(), vec![0x00, 0xFF, 0xAB]);
-        assert_eq!(hex_decode("").unwrap(), Vec::<u8>::new());
-        assert!(hex_decode("0").is_err()); // odd length
-        assert!(hex_decode("gg").is_err()); // invalid hex
-    }
-
-    #[test]
-    fn test_transcode_base64() {
-        let data = b"Hello, World!";
-        let encoded = transcode(data, "base64").unwrap();
-        assert_eq!(encoded, b"SGVsbG8sIFdvcmxkIQ==");
-
-        let decoded = transcode(&encoded, "unbase64").unwrap();
-        assert_eq!(decoded, data);
-    }
-
-    #[test]
-    fn test_transcode_hex() {
-        let data = b"\x00\xff\xab";
-        let encoded = transcode(data, "hex").unwrap();
-        assert_eq!(encoded, b"00ffab");
-
-        let decoded = transcode(&encoded, "unhex").unwrap();
-        assert_eq!(decoded, data);
-    }
-
-    #[test]
-    fn test_transcode_unknown_mode() {
-        let result = transcode(b"data", "unknown");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Unknown transcode mode"));
-    }
-
-    #[test]
-    fn test_name_from_path_regular() {
-        assert_eq!(
-            name_from_path("/etc/creds/my-password.cred"),
-            Some("my-password".to_string())
-        );
-    }
-
-    #[test]
-    fn test_name_from_path_no_extension() {
-        assert_eq!(
-            name_from_path("/etc/creds/my-password"),
-            Some("my-password".to_string())
-        );
-    }
-
-    #[test]
-    fn test_name_from_path_stdin() {
-        assert_eq!(name_from_path("-"), None);
-    }
-
-    #[test]
-    fn test_name_from_path_just_filename() {
-        assert_eq!(
-            name_from_path("password.cred"),
-            Some("password".to_string())
-        );
-    }
-
-    #[test]
-    fn test_seal_type_name() {
-        assert_eq!(seal_type_name(SEAL_NULL), "null");
-        assert_eq!(seal_type_name(SEAL_HOST), "host");
-        assert_eq!(seal_type_name(SEAL_TPM2), "tpm2");
-        assert_eq!(seal_type_name(SEAL_HOST_TPM2), "host+tpm2");
-        assert_eq!(seal_type_name(99), "unknown");
-    }
-
-    #[test]
-    fn test_parse_timestamp_now() {
-        let ts = parse_timestamp_usec("now");
-        assert!(ts > 0);
-    }
-
-    #[test]
-    fn test_parse_timestamp_plain_integer() {
-        assert_eq!(parse_timestamp_usec("1000000"), 1_000_000);
-    }
-
-    #[test]
-    fn test_parse_timestamp_seconds_suffix() {
-        assert_eq!(parse_timestamp_usec("60s"), 60_000_000);
-    }
-
-    #[test]
-    fn test_encrypt_different_nonces() {
-        // Two encryptions of the same data should produce different blobs
-        // because the IV/nonce is random each time.
-        let plaintext = b"same data";
-        let cred_name = "test";
-        let ts = now_usec();
-
-        let blob1 = encrypt_credential(plaintext, cred_name, SEAL_NULL, ts, 0, 0).unwrap();
-        let blob2 = encrypt_credential(plaintext, cred_name, SEAL_NULL, ts, 0, 0).unwrap();
-
-        // The blobs should differ (different random nonce).
-        assert_ne!(blob1, blob2);
-
-        // But both should decrypt to the same plaintext.
-        let (d1, _) = decrypt_credential(&blob1, Some(cred_name), true).unwrap();
-        let (d2, _) = decrypt_credential(&blob2, Some(cred_name), true).unwrap();
-        assert_eq!(d1, plaintext);
-        assert_eq!(d2, plaintext);
-    }
-
-    #[test]
-    fn test_credential_header_format() {
-        let plaintext = b"test";
-        let cred_name = "my-cred";
-
-        let blob = encrypt_credential(plaintext, cred_name, SEAL_NULL, 42, 100, 0).unwrap();
-
-        // Verify magic.
-        assert_eq!(&blob[0..4], &CRED_MAGIC);
-
-        // Verify seal type.
-        let seal_type = u32::from_le_bytes(blob[4..8].try_into().unwrap());
-        assert_eq!(seal_type, SEAL_NULL);
-
-        // Verify timestamp.
-        let timestamp = u64::from_le_bytes(blob[8..16].try_into().unwrap());
-        assert_eq!(timestamp, 42);
-
-        // Verify not_after.
-        let not_after = u64::from_le_bytes(blob[16..24].try_into().unwrap());
-        assert_eq!(not_after, 100);
-
-        // Verify name length.
-        let name_len = u32::from_le_bytes(blob[24..28].try_into().unwrap()) as usize;
-        assert_eq!(name_len, cred_name.len());
-
-        // Verify name.
-        let name = std::str::from_utf8(&blob[28..28 + name_len]).unwrap();
-        assert_eq!(name, cred_name);
-    }
-
-    #[test]
-    fn test_encrypt_unicode_credential_name() {
-        let plaintext = b"data";
-        let cred_name = "cred-日本語";
-
-        let blob = encrypt_credential(plaintext, cred_name, SEAL_NULL, now_usec(), 0, 0).unwrap();
-        let (decrypted, name) = decrypt_credential(&blob, Some(cred_name), true).unwrap();
-        assert_eq!(decrypted, plaintext);
-        assert_eq!(name, cred_name);
-    }
-
-    #[test]
-    fn test_encrypt_binary_plaintext() {
-        let plaintext: Vec<u8> = (0..=255).collect();
-        let cred_name = "binary";
-
-        let blob = encrypt_credential(&plaintext, cred_name, SEAL_NULL, now_usec(), 0, 0).unwrap();
-        let (decrypted, _) = decrypt_credential(&blob, Some(cred_name), true).unwrap();
-        assert_eq!(decrypted, plaintext);
-    }
-
-    #[test]
-    fn test_tpm2_available_check() {
-        // Just ensure the function doesn't panic.
-        let _ = tpm2_available();
-    }
-
-    #[test]
-    fn test_in_container_check() {
-        // Just ensure the function doesn't panic.
-        let _ = in_container();
-    }
-
-    #[test]
-    fn test_is_secure_boot_check() {
-        // Just ensure the function doesn't panic.
-        let _ = is_secure_boot_enabled();
-    }
-
-    #[test]
-    fn test_now_usec_reasonable() {
-        let ts = now_usec();
-        // Should be after 2020-01-01 and before 2100-01-01.
-        assert!(ts > 1_577_836_800_000_000); // 2020-01-01
-        assert!(ts < 4_102_444_800_000_000); // 2100-01-01
-    }
-
-    #[test]
-    fn test_decrypt_no_name_validation() {
-        let plaintext = b"data";
-        let cred_name = "original";
-
-        let blob = encrypt_credential(plaintext, cred_name, SEAL_NULL, now_usec(), 0, 0).unwrap();
-
-        // None expected name → no validation.
-        let (decrypted, name) = decrypt_credential(&blob, None, true).unwrap();
-        assert_eq!(decrypted, plaintext);
-        assert_eq!(name, cred_name);
-    }
-
-    #[test]
-    fn test_security_state_non_existent_path() {
-        let path = Path::new("/nonexistent/path/to/credential");
-        assert_eq!(security_state(path), "insecure");
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_with_empty_name() {
-        let plaintext = b"secret";
-        let cred_name = "";
-
-        let blob = encrypt_credential(plaintext, cred_name, SEAL_NULL, now_usec(), 0, 0).unwrap();
-        let (decrypted, name) = decrypt_credential(&blob, Some(""), true).unwrap();
-        assert_eq!(decrypted, plaintext);
-        assert_eq!(name, "");
-    }
-
-    // ---- derive_host_tpm2_key tests ----
-
-    #[test]
-    fn test_derive_host_tpm2_key_deterministic() {
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let tpm2_secret = vec![0xCDu8; 32];
-        let k1 = derive_host_tpm2_key(&host_key, &tpm2_secret, "cred");
-        let k2 = derive_host_tpm2_key(&host_key, &tpm2_secret, "cred");
-        assert_eq!(k1, k2);
-    }
-
-    #[test]
-    fn test_derive_host_tpm2_key_differs_from_host_only() {
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let tpm2_secret = vec![0xCDu8; 32];
-        let combined = derive_host_tpm2_key(&host_key, &tpm2_secret, "cred");
-        let host_only = derive_key(&host_key, "cred");
-        assert_ne!(combined, host_only);
-    }
-
-    #[test]
-    fn test_derive_host_tpm2_key_differs_from_tpm2_only() {
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let tpm2_secret = vec![0xCDu8; 32];
-        let combined = derive_host_tpm2_key(&host_key, &tpm2_secret, "cred");
-        let tpm2_only = derive_key(&tpm2_secret, "cred");
-        assert_ne!(combined, tpm2_only);
-    }
-
-    #[test]
-    fn test_derive_host_tpm2_key_different_secrets_differ() {
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let s1 = vec![0x01u8; 32];
-        let s2 = vec![0x02u8; 32];
-        let k1 = derive_host_tpm2_key(&host_key, &s1, "cred");
-        let k2 = derive_host_tpm2_key(&host_key, &s2, "cred");
-        assert_ne!(k1, k2);
-    }
-
-    // ---- parse_pcr_mask tests ----
-
-    #[test]
-    fn test_parse_pcr_mask_single() {
-        assert_eq!(parse_pcr_mask("7").unwrap(), 1 << 7);
-    }
-
-    #[test]
-    fn test_parse_pcr_mask_multiple() {
-        assert_eq!(
-            parse_pcr_mask("0,2,7").unwrap(),
-            (1 << 0) | (1 << 2) | (1 << 7)
-        );
-    }
-
-    #[test]
-    fn test_parse_pcr_mask_with_spaces() {
-        assert_eq!(parse_pcr_mask(" 7 , 11 ").unwrap(), (1 << 7) | (1 << 11));
-    }
-
-    #[test]
-    fn test_parse_pcr_mask_out_of_range() {
-        assert!(parse_pcr_mask("24").is_err());
-        assert!(parse_pcr_mask("99").is_err());
-    }
-
-    #[test]
-    fn test_parse_pcr_mask_invalid() {
-        assert!(parse_pcr_mask("abc").is_err());
-    }
-
-    #[test]
-    fn test_parse_pcr_mask_empty() {
-        assert!(parse_pcr_mask("").is_err());
-    }
-
-    #[test]
-    fn test_parse_pcr_mask_all_pcrs() {
-        let mask = parse_pcr_mask("0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23")
-            .unwrap();
-        assert_eq!(mask, 0x00FFFFFF);
-    }
-
-    // ---- SEAL_HOST_TPM2 constant ----
-
-    #[test]
-    fn test_seal_host_tpm2_constant() {
-        assert_eq!(SEAL_HOST_TPM2, 3);
-    }
-
-    // ================================================================
-    // TPM2 sealing — encrypt/decrypt roundtrip with synthetic blobs
-    // ================================================================
-
-    #[test]
-    fn test_encrypt_decrypt_tpm2_roundtrip_synthetic() {
-        // Encrypt with SEAL_TPM2 using a synthetic TPM2 blob (no hardware).
-        let plaintext = b"tpm2-sealed secret data";
-        let cred_name = "tpm2-cred";
-        let tpm2_secret = vec![0x42u8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            plaintext,
-            cred_name,
-            SEAL_TPM2,
-            now_usec(),
-            0,
-            None,
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .expect("TPM2 encryption should succeed");
-
-        // Decrypt with the same synthetic TPM2 secret.
-        let (decrypted, name) =
-            decrypt_credential_inner(&blob, Some(cred_name), false, None, Some(&tpm2_secret))
-                .expect("TPM2 decryption should succeed");
-
-        assert_eq!(decrypted, plaintext);
-        assert_eq!(name, cred_name);
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_tpm2_empty_plaintext() {
-        let plaintext = b"";
-        let cred_name = "tpm2-empty";
-        let tpm2_secret = vec![0xFFu8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            plaintext,
-            cred_name,
-            SEAL_TPM2,
-            now_usec(),
-            0,
-            None,
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        let (decrypted, _) =
-            decrypt_credential_inner(&blob, Some(cred_name), false, None, Some(&tpm2_secret))
-                .unwrap();
-        assert_eq!(decrypted, plaintext.to_vec());
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_tpm2_large_payload() {
-        let plaintext: Vec<u8> = (0..10_000).map(|i| (i % 256) as u8).collect();
-        let cred_name = "tpm2-big";
-        let tpm2_secret = vec![0x99u8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            &plaintext,
-            cred_name,
-            SEAL_TPM2,
-            now_usec(),
-            0,
-            None,
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        let (decrypted, _) =
-            decrypt_credential_inner(&blob, Some(cred_name), false, None, Some(&tpm2_secret))
-                .unwrap();
-        assert_eq!(decrypted, plaintext);
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_tpm2_wrong_secret_fails() {
-        let plaintext = b"secret";
-        let cred_name = "tpm2-wrong";
-        let tpm2_secret = vec![0x01u8; 32];
-        let wrong_secret = vec![0x02u8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            plaintext,
-            cred_name,
-            SEAL_TPM2,
-            now_usec(),
-            0,
-            None,
-            Some((tpm2_secret, tpm2_blob)),
-        )
-        .unwrap();
-
-        // Decrypt with wrong TPM2 secret should fail (auth tag mismatch).
-        let result =
-            decrypt_credential_inner(&blob, Some(cred_name), false, None, Some(&wrong_secret));
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("authentication tag"));
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_tpm2_name_mismatch() {
-        let plaintext = b"secret";
-        let cred_name = "tpm2-original";
-        let tpm2_secret = vec![0x42u8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            plaintext,
-            cred_name,
-            SEAL_TPM2,
-            now_usec(),
-            0,
-            None,
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        let result =
-            decrypt_credential_inner(&blob, Some("wrong-name"), false, None, Some(&tpm2_secret));
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("mismatch"));
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_tpm2_base64_roundtrip() {
-        let plaintext = b"tpm2-b64-test";
-        let cred_name = "tpm2-b64";
-        let tpm2_secret = vec![0xABu8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            plaintext,
-            cred_name,
-            SEAL_TPM2,
-            now_usec(),
-            0,
-            None,
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        // Simulate base64 storage.
-        let b64 = BASE64.encode(&blob);
-        let decoded = BASE64.decode(&b64).unwrap();
-
-        let (decrypted, name) =
-            decrypt_credential_inner(&decoded, Some(cred_name), false, None, Some(&tpm2_secret))
-                .unwrap();
-        assert_eq!(decrypted, plaintext);
-        assert_eq!(name, cred_name);
-    }
-
-    // ================================================================
-    // host+tpm2 combined mode — encrypt/decrypt roundtrip
-    // ================================================================
-
-    #[test]
-    fn test_encrypt_decrypt_host_tpm2_roundtrip_synthetic() {
-        let plaintext = b"host+tpm2 protected data";
-        let cred_name = "combined-cred";
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let tpm2_secret = vec![0xCDu8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            plaintext,
-            cred_name,
-            SEAL_HOST_TPM2,
-            now_usec(),
-            0,
-            Some(&host_key),
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .expect("host+tpm2 encryption should succeed");
-
-        let (decrypted, name) = decrypt_credential_inner(
-            &blob,
-            Some(cred_name),
-            false,
-            Some(&host_key),
-            Some(&tpm2_secret),
-        )
-        .expect("host+tpm2 decryption should succeed");
-
-        assert_eq!(decrypted, plaintext);
-        assert_eq!(name, cred_name);
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_host_tpm2_wrong_host_key_fails() {
-        let plaintext = b"secret";
-        let cred_name = "ht-wrong-host";
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let wrong_host_key = vec![0xFFu8; HOST_KEY_SIZE];
-        let tpm2_secret = vec![0xCDu8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            plaintext,
-            cred_name,
-            SEAL_HOST_TPM2,
-            now_usec(),
-            0,
-            Some(&host_key),
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        let result = decrypt_credential_inner(
-            &blob,
-            Some(cred_name),
-            false,
-            Some(&wrong_host_key),
-            Some(&tpm2_secret),
-        );
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("authentication tag"));
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_host_tpm2_wrong_tpm2_secret_fails() {
-        let plaintext = b"secret";
-        let cred_name = "ht-wrong-tpm2";
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let tpm2_secret = vec![0xCDu8; 32];
-        let wrong_tpm2_secret = vec![0xEEu8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            plaintext,
-            cred_name,
-            SEAL_HOST_TPM2,
-            now_usec(),
-            0,
-            Some(&host_key),
-            Some((tpm2_secret, tpm2_blob)),
-        )
-        .unwrap();
-
-        let result = decrypt_credential_inner(
-            &blob,
-            Some(cred_name),
-            false,
-            Some(&host_key),
-            Some(&wrong_tpm2_secret),
-        );
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("authentication tag"));
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_host_tpm2_missing_host_key_fails() {
-        let plaintext = b"secret";
-        let cred_name = "ht-no-host";
-        let tpm2_secret = vec![0xCDu8; 32];
-
-        // Encrypt requires host key for SEAL_HOST_TPM2.
-        let result = encrypt_credential_inner(
-            plaintext,
-            cred_name,
-            SEAL_HOST_TPM2,
-            now_usec(),
-            0,
-            None, // no host key
-            Some((tpm2_secret, make_synthetic_tpm2_blob(1 << 7))),
-        );
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Host key required"));
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_host_tpm2_missing_tpm2_blob_fails() {
-        let plaintext = b"secret";
-        let cred_name = "ht-no-tpm2";
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-
-        // Encrypt requires TPM2 blob for SEAL_HOST_TPM2.
-        let result = encrypt_credential_inner(
-            plaintext,
-            cred_name,
-            SEAL_HOST_TPM2,
-            now_usec(),
-            0,
-            Some(&host_key),
-            None, // no TPM2 blob
-        );
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("TPM2 blob required"));
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_host_tpm2_empty_plaintext() {
-        let plaintext = b"";
-        let cred_name = "ht-empty";
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let tpm2_secret = vec![0xCDu8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            plaintext,
-            cred_name,
-            SEAL_HOST_TPM2,
-            now_usec(),
-            0,
-            Some(&host_key),
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        let (decrypted, _) = decrypt_credential_inner(
-            &blob,
-            Some(cred_name),
-            false,
-            Some(&host_key),
-            Some(&tpm2_secret),
-        )
-        .unwrap();
-        assert_eq!(decrypted, plaintext.to_vec());
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_host_tpm2_large_payload() {
-        let plaintext: Vec<u8> = (0..10_000).map(|i| (i % 256) as u8).collect();
-        let cred_name = "ht-big";
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let tpm2_secret = vec![0xCDu8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            &plaintext,
-            cred_name,
-            SEAL_HOST_TPM2,
-            now_usec(),
-            0,
-            Some(&host_key),
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        let (decrypted, _) = decrypt_credential_inner(
-            &blob,
-            Some(cred_name),
-            false,
-            Some(&host_key),
-            Some(&tpm2_secret),
-        )
-        .unwrap();
-        assert_eq!(decrypted, plaintext);
-    }
-
-    // ================================================================
-    // TPM2 credential wire format verification
-    // ================================================================
-
-    #[test]
-    fn test_tpm2_credential_header_seal_type() {
-        let tpm2_secret = vec![0x42u8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            b"data",
-            "test",
-            SEAL_TPM2,
-            42,
-            0,
-            None,
-            Some((tpm2_secret, tpm2_blob)),
-        )
-        .unwrap();
-
-        // Verify seal type in header.
-        let seal_type = u32::from_le_bytes(blob[4..8].try_into().unwrap());
-        assert_eq!(seal_type, SEAL_TPM2);
-    }
-
-    #[test]
-    fn test_host_tpm2_credential_header_seal_type() {
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let tpm2_secret = vec![0xCDu8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            b"data",
-            "test",
-            SEAL_HOST_TPM2,
-            42,
-            0,
-            Some(&host_key),
-            Some((tpm2_secret, tpm2_blob)),
-        )
-        .unwrap();
-
-        let seal_type = u32::from_le_bytes(blob[4..8].try_into().unwrap());
-        assert_eq!(seal_type, SEAL_HOST_TPM2);
-    }
-
-    #[test]
-    fn test_tpm2_credential_embeds_blob() {
-        let cred_name = "tpm2-embed";
-        let tpm2_secret = vec![0x42u8; 32];
-        let pcr_mask: u32 = (1 << 7) | (1 << 11);
-        let tpm2_blob = make_synthetic_tpm2_blob(pcr_mask);
-        let serialized_blob = tpm2_blob.serialize();
-
-        let blob = encrypt_credential_inner(
-            b"payload",
-            cred_name,
-            SEAL_TPM2,
-            now_usec(),
-            0,
-            None,
-            Some((tpm2_secret, tpm2_blob)),
-        )
-        .unwrap();
-
-        // The serialized TPM2 blob should appear in the credential right
-        // after the header + name.
-        let name_end = HEADER_FIXED_SIZE + cred_name.len();
-        let embedded = &blob[name_end..name_end + serialized_blob.len()];
-        assert_eq!(embedded, &serialized_blob);
-    }
-
-    #[test]
-    fn test_tpm2_credential_blob_larger_than_null() {
-        let cred_name = "compare";
-        let tpm2_secret = vec![0x42u8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-        let serialized_size = tpm2_blob.serialize().len();
-
-        let null_blob =
-            encrypt_credential_inner(b"data", cred_name, SEAL_NULL, 42, 0, None, None).unwrap();
-
-        let tpm2_cred_blob = encrypt_credential_inner(
-            b"data",
-            cred_name,
-            SEAL_TPM2,
-            42,
-            0,
-            None,
-            Some((tpm2_secret, tpm2_blob)),
-        )
-        .unwrap();
-
-        // TPM2 credential should be larger by exactly the serialized blob size.
-        // (The GCM ciphertext may differ in length by the nonce, but the
-        // plaintext is the same, so only the TPM2 blob adds extra bytes.)
-        assert!(tpm2_cred_blob.len() > null_blob.len());
-        // The difference should be exactly the serialized TPM2 blob size.
-        assert_eq!(tpm2_cred_blob.len() - null_blob.len(), serialized_size);
-    }
-
-    // ================================================================
-    // parse_credential_header tests
-    // ================================================================
-
-    #[test]
-    fn test_parse_credential_header_null() {
-        let blob = encrypt_credential_inner(b"data", "test", SEAL_NULL, 42, 0, None, None).unwrap();
-
-        let header = parse_credential_header(&blob, None).unwrap();
-        assert_eq!(header.seal_type, SEAL_NULL);
-        assert_eq!(header.timestamp, 42);
-        assert_eq!(header.not_after, 0);
-        assert_eq!(header.cred_name, "test");
-        assert!(header.tpm2_blob.is_none());
-        // data_start should be right after header + name.
-        assert_eq!(header.data_start, HEADER_FIXED_SIZE + "test".len());
-    }
-
-    #[test]
-    fn test_parse_credential_header_tpm2() {
-        let cred_name = "tpm2-hdr";
-        let tpm2_secret = vec![0x42u8; 32];
-        let pcr_mask: u32 = 1 << 7;
-        let tpm2_blob = make_synthetic_tpm2_blob(pcr_mask);
-        let serialized_size = tpm2_blob.serialize().len();
-
-        let blob = encrypt_credential_inner(
-            b"data",
-            cred_name,
-            SEAL_TPM2,
-            999,
-            0,
-            None,
-            Some((tpm2_secret, tpm2_blob)),
-        )
-        .unwrap();
-
-        let header = parse_credential_header(&blob, None).unwrap();
-        assert_eq!(header.seal_type, SEAL_TPM2);
-        assert_eq!(header.timestamp, 999);
-        assert_eq!(header.cred_name, cred_name);
-
-        // TPM2 blob should be present.
-        let (parsed_blob, consumed) = header.tpm2_blob.unwrap();
-        assert_eq!(parsed_blob.pcr_mask, pcr_mask);
-        assert_eq!(parsed_blob.pcr_bank, tpm2::TPM2_ALG_SHA256);
-        assert_eq!(parsed_blob.primary_alg, tpm2::TPM2_ALG_ECC);
-        assert_eq!(parsed_blob.private, vec![0xAA; 64]);
-        assert_eq!(parsed_blob.public, vec![0xBB; 48]);
-        assert_eq!(consumed, serialized_size);
-
-        // data_start should be after header + name + TPM2 blob.
-        assert_eq!(
-            header.data_start,
-            HEADER_FIXED_SIZE + cred_name.len() + serialized_size
-        );
-    }
-
-    #[test]
-    fn test_parse_credential_header_host_tpm2() {
-        let cred_name = "ht-hdr";
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let tpm2_secret = vec![0xCDu8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob((1 << 0) | (1 << 7));
-
-        let blob = encrypt_credential_inner(
-            b"data",
-            cred_name,
-            SEAL_HOST_TPM2,
-            12345,
-            0,
-            Some(&host_key),
-            Some((tpm2_secret, tpm2_blob)),
-        )
-        .unwrap();
-
-        let header = parse_credential_header(&blob, None).unwrap();
-        assert_eq!(header.seal_type, SEAL_HOST_TPM2);
-        assert_eq!(header.not_after, 0);
-        assert!(header.tpm2_blob.is_some());
-
-        let (parsed_blob, _) = header.tpm2_blob.unwrap();
-        assert_eq!(parsed_blob.pcr_mask, (1 << 0) | (1 << 7));
-    }
-
-    #[test]
-    fn test_parse_credential_header_name_validation() {
-        let blob =
-            encrypt_credential_inner(b"data", "real-name", SEAL_NULL, 0, 0, None, None).unwrap();
-
-        let result = parse_credential_header(&blob, Some("wrong-name"));
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("mismatch"));
-    }
-
-    #[test]
-    fn test_parse_credential_header_too_short() {
-        let result = parse_credential_header(&[0u8; 10], None);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("too short"));
-    }
-
-    #[test]
-    fn test_parse_credential_header_bad_magic() {
-        let mut blob =
-            encrypt_credential_inner(b"data", "test", SEAL_NULL, 0, 0, None, None).unwrap();
-        blob[0] = 0xFF;
-        let result = parse_credential_header(&blob, None);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("magic"));
-    }
-
-    // ================================================================
-    // TPM2 blob with varying PCR selections
-    // ================================================================
-
-    #[test]
-    fn test_tpm2_credential_pcr_mask_preserved() {
-        // Verify different PCR masks are preserved through encrypt → parse.
-        for mask in [
-            1u32 << 0,
-            1 << 7,
-            (1 << 0) | (1 << 7) | (1 << 14),
-            0x00FFFFFF,
-        ] {
-            let tpm2_secret = vec![0x42u8; 32];
-            let tpm2_blob = make_synthetic_tpm2_blob(mask);
-
-            let blob = encrypt_credential_inner(
-                b"x",
-                "pcr-test",
-                SEAL_TPM2,
-                0,
-                0,
-                None,
-                Some((tpm2_secret, tpm2_blob)),
+    args.credential_flags
+        .set(CredentialFlags::IPC_ALLOW_INTERACTIVE, args.ask_password);
+    if uid_is_valid(args.uid) {
+        args.with_key = scoped_key(args.with_key).ok_or_else(|| {
+            log_error_synthetic!(
+                Errno::EOPNOTSUPP,
+                "Selected key not available in --uid= scoped mode, refusing."
             )
-            .unwrap();
-
-            let header = parse_credential_header(&blob, None).unwrap();
-            let (parsed_blob, _) = header.tpm2_blob.unwrap();
-            assert_eq!(
-                parsed_blob.pcr_mask, mask,
-                "PCR mask 0x{mask:06X} not preserved"
-            );
-        }
+        })?;
     }
+    args.varlink = invocation(InvocationFlags::ALLOW_ACCEPT)
+        .map_err(|e| log_error_errno!(e, "Failed to check if invoked in Varlink mode"))?;
+    args.verb = opts.args();
+    Ok(Some(args))
+}
 
-    #[test]
-    fn test_tpm2_credential_different_blob_sizes() {
-        // Verify credentials work with different TPM2 blob data sizes.
-        for priv_size in [0, 16, 64, 256, 512] {
-            for pub_size in [0, 16, 48, 128] {
-                let tpm2_secret = vec![0x42u8; 32];
-                let tpm2_blob = tpm2::Tpm2SealedBlob {
-                    pcr_mask: 1 << 7,
-                    pcr_bank: tpm2::TPM2_ALG_SHA256,
-                    primary_alg: tpm2::TPM2_ALG_ECC,
-                    private: vec![0xAA; priv_size],
-                    public: vec![0xBB; pub_size],
-                };
-
-                let blob = encrypt_credential_inner(
-                    b"data",
-                    "size-test",
-                    SEAL_TPM2,
-                    0,
-                    0,
-                    None,
-                    Some((tpm2_secret.clone(), tpm2_blob)),
-                )
-                .unwrap();
-
-                let (decrypted, _) = decrypt_credential_inner(
-                    &blob,
-                    Some("size-test"),
-                    false,
-                    None,
-                    Some(&tpm2_secret),
-                )
-                .unwrap();
-                assert_eq!(decrypted, b"data");
-            }
-        }
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    sd_tpm2::creds_hook::install();
+    let Some(mut args) = parse_argv(argv)? else {
+        return Ok(0);
+    };
+    if args.varlink {
+        return varlink::vl_server(args.tpm2).map(|()| 0);
     }
+    let verb = std::mem::take(&mut args.verb);
+    CLI.dispatch_verb(&verb, &mut args)
+}
 
-    // ================================================================
-    // TPM2 seal types — encrypt_credential_inner error paths
-    // ================================================================
-
-    #[test]
-    fn test_encrypt_tpm2_requires_tpm2_blob() {
-        let result = encrypt_credential_inner(
-            b"data", "test", SEAL_TPM2, 0, 0, None, None, // missing TPM2 blob
-        );
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("TPM2 blob required"));
-    }
-
-    #[test]
-    fn test_encrypt_host_requires_host_key() {
-        let result = encrypt_credential_inner(
-            b"data", "test", SEAL_HOST, 0, 0, None, // missing host key
-            None,
-        );
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Host key required"));
-    }
-
-    #[test]
-    fn test_encrypt_unsupported_seal_type() {
-        let result = encrypt_credential_inner(b"data", "test", 99, 0, 0, None, None);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Unsupported seal type"));
-    }
-
-    #[test]
-    fn test_decrypt_unknown_seal_type() {
-        // Build a blob with seal type 99 manually.
-        let mut blob =
-            encrypt_credential_inner(b"data", "test", SEAL_NULL, 0, 0, None, None).unwrap();
-        // Patch seal type to 99.
-        blob[4..8].copy_from_slice(&99u32.to_le_bytes());
-
-        let result = decrypt_credential_inner(&blob, None, true, None, None);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Unknown seal type"));
-    }
-
-    // ================================================================
-    // Cross-mode decryption failure tests
-    // ================================================================
-
-    #[test]
-    fn test_null_cred_not_decryptable_as_host() {
-        // A null-sealed credential cannot be decrypted with a host key
-        // (different key derivation path, so auth tag mismatch).
-        let blob = encrypt_credential_inner(b"data", "test", SEAL_NULL, 0, 0, None, None).unwrap();
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-
-        // Patch seal type to HOST so decrypt_credential_inner uses host path.
-        let mut modified = blob.clone();
-        modified[4..8].copy_from_slice(&SEAL_HOST.to_le_bytes());
-
-        let result = decrypt_credential_inner(&modified, Some("test"), true, Some(&host_key), None);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_tpm2_cred_not_decryptable_with_wrong_mode() {
-        // Encrypt as TPM2, try to decrypt as null (should fail).
-        let tpm2_secret = vec![0x42u8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            b"data",
-            "test",
-            SEAL_TPM2,
-            0,
-            0,
-            None,
-            Some((tpm2_secret, tpm2_blob)),
-        )
-        .unwrap();
-
-        // Patch seal type to NULL (skip TPM2 blob parsing).
-        let mut modified = blob.clone();
-        modified[4..8].copy_from_slice(&SEAL_NULL.to_le_bytes());
-
-        // Will fail because the null key derivation doesn't match,
-        // and the TPM2 blob bytes get misinterpreted as IV/ciphertext.
-        let result = decrypt_credential_inner(&modified, Some("test"), true, None, None);
-        assert!(result.is_err());
-    }
-
-    // ================================================================
-    // TPM2 encrypt_credential (full path) — hardware-required tests
-    // ================================================================
-
-    #[test]
-    fn test_encrypt_credential_tpm2_fails_without_hardware() {
-        // On systems without TPM2, encrypt_credential with SEAL_TPM2
-        // should fail with a meaningful error.
-        if tpm2_available() {
-            return; // Skip on systems with TPM2.
-        }
-
-        let result = encrypt_credential(b"data", "test", SEAL_TPM2, 0, 0, 1 << 7);
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(
-            err.contains("TPM2") || err.contains("tpm"),
-            "Error should mention TPM2: {err}"
-        );
-    }
-
-    #[test]
-    fn test_encrypt_credential_host_tpm2_fails_without_hardware() {
-        if tpm2_available() {
-            return;
-        }
-
-        let result = encrypt_credential(b"data", "test", SEAL_HOST_TPM2, 0, 0, 1 << 7);
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(
-            err.contains("TPM2") || err.contains("tpm"),
-            "Error should mention TPM2: {err}"
-        );
-    }
-
-    // ================================================================
-    // Seal type resolution
-    // ================================================================
-
-    #[test]
-    fn test_seal_type_constants() {
-        assert_eq!(SEAL_NULL, 0);
-        assert_eq!(SEAL_HOST, 1);
-        assert_eq!(SEAL_TPM2, 2);
-        assert_eq!(SEAL_HOST_TPM2, 3);
-    }
-
-    #[test]
-    fn test_seal_type_name_all_values() {
-        assert_eq!(seal_type_name(SEAL_NULL), "null");
-        assert_eq!(seal_type_name(SEAL_HOST), "host");
-        assert_eq!(seal_type_name(SEAL_TPM2), "tpm2");
-        assert_eq!(seal_type_name(SEAL_HOST_TPM2), "host+tpm2");
-        assert_eq!(seal_type_name(4), "unknown");
-        assert_eq!(seal_type_name(u32::MAX), "unknown");
-    }
-
-    // ================================================================
-    // TPM2 not-after expiry with TPM2 credentials
-    // ================================================================
-
-    #[test]
-    fn test_tpm2_credential_expired() {
-        let tpm2_secret = vec![0x42u8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        // Set not_after to 1 µs (long expired).
-        let blob = encrypt_credential_inner(
-            b"expired-data",
-            "tpm2-exp",
-            SEAL_TPM2,
-            0,
-            1, // expired
-            None,
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        let result =
-            decrypt_credential_inner(&blob, Some("tpm2-exp"), false, None, Some(&tpm2_secret));
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("expired"));
-    }
-
-    #[test]
-    fn test_host_tpm2_credential_expired() {
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let tpm2_secret = vec![0xCDu8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob = encrypt_credential_inner(
-            b"expired",
-            "ht-exp",
-            SEAL_HOST_TPM2,
-            0,
-            1,
-            Some(&host_key),
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        let result = decrypt_credential_inner(
-            &blob,
-            Some("ht-exp"),
-            false,
-            Some(&host_key),
-            Some(&tpm2_secret),
-        );
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("expired"));
-    }
-
-    #[test]
-    fn test_tpm2_credential_not_yet_expired() {
-        let tpm2_secret = vec![0x42u8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-        let not_after = now_usec() + 3_600_000_000; // 1 hour from now
-
-        let blob = encrypt_credential_inner(
-            b"valid",
-            "tpm2-valid",
-            SEAL_TPM2,
-            now_usec(),
-            not_after,
-            None,
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        let (decrypted, _) =
-            decrypt_credential_inner(&blob, Some("tpm2-valid"), false, None, Some(&tpm2_secret))
-                .unwrap();
-        assert_eq!(decrypted, b"valid");
-    }
-
-    // ================================================================
-    // encrypt_credential_inner with SEAL_HOST (synthetic host key)
-    // ================================================================
-
-    #[test]
-    fn test_encrypt_decrypt_host_roundtrip_synthetic() {
-        let plaintext = b"host-sealed data";
-        let cred_name = "host-cred";
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-
-        let blob = encrypt_credential_inner(
-            plaintext,
-            cred_name,
-            SEAL_HOST,
-            now_usec(),
-            0,
-            Some(&host_key),
-            None,
-        )
-        .unwrap();
-
-        let (decrypted, name) =
-            decrypt_credential_inner(&blob, Some(cred_name), false, Some(&host_key), None).unwrap();
-
-        assert_eq!(decrypted, plaintext);
-        assert_eq!(name, cred_name);
-    }
-
-    #[test]
-    fn test_encrypt_decrypt_host_wrong_key_fails() {
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let wrong_key = vec![0xCDu8; HOST_KEY_SIZE];
-
-        let blob =
-            encrypt_credential_inner(b"data", "test", SEAL_HOST, 0, 0, Some(&host_key), None)
-                .unwrap();
-
-        let result = decrypt_credential_inner(&blob, Some("test"), false, Some(&wrong_key), None);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("authentication tag"));
-    }
-
-    // ================================================================
-    // Two different nonces for TPM2 credentials
-    // ================================================================
-
-    #[test]
-    fn test_tpm2_encrypt_different_nonces() {
-        let tpm2_secret = vec![0x42u8; 32];
-        let tpm2_blob1 = make_synthetic_tpm2_blob(1 << 7);
-        let tpm2_blob2 = make_synthetic_tpm2_blob(1 << 7);
-
-        let blob1 = encrypt_credential_inner(
-            b"same",
-            "nonce-test",
-            SEAL_TPM2,
-            42,
-            0,
-            None,
-            Some((tpm2_secret.clone(), tpm2_blob1)),
-        )
-        .unwrap();
-
-        let blob2 = encrypt_credential_inner(
-            b"same",
-            "nonce-test",
-            SEAL_TPM2,
-            42,
-            0,
-            None,
-            Some((tpm2_secret.clone(), tpm2_blob2)),
-        )
-        .unwrap();
-
-        // Different random nonces → different blobs.
-        assert_ne!(blob1, blob2);
-
-        // Both should decrypt to the same plaintext.
-        let (d1, _) =
-            decrypt_credential_inner(&blob1, Some("nonce-test"), false, None, Some(&tpm2_secret))
-                .unwrap();
-        let (d2, _) =
-            decrypt_credential_inner(&blob2, Some("nonce-test"), false, None, Some(&tpm2_secret))
-                .unwrap();
-        assert_eq!(d1, b"same");
-        assert_eq!(d2, b"same");
-    }
-
-    // ================================================================
-    // TPM2 corrupted credential blob
-    // ================================================================
-
-    #[test]
-    fn test_tpm2_credential_corrupted_ciphertext() {
-        let tpm2_secret = vec![0x42u8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let mut blob = encrypt_credential_inner(
-            b"important",
-            "tpm2-corrupt",
-            SEAL_TPM2,
-            0,
-            0,
-            None,
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        // Corrupt the last byte.
-        let last = blob.len() - 1;
-        blob[last] ^= 0xFF;
-
-        let result =
-            decrypt_credential_inner(&blob, Some("tpm2-corrupt"), false, None, Some(&tpm2_secret));
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("authentication tag"));
-    }
-
-    #[test]
-    fn test_host_tpm2_credential_corrupted_ciphertext() {
-        let host_key = vec![0xABu8; HOST_KEY_SIZE];
-        let tpm2_secret = vec![0xCDu8; 32];
-        let tpm2_blob = make_synthetic_tpm2_blob(1 << 7);
-
-        let mut blob = encrypt_credential_inner(
-            b"important",
-            "ht-corrupt",
-            SEAL_HOST_TPM2,
-            0,
-            0,
-            Some(&host_key),
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        let last = blob.len() - 1;
-        blob[last] ^= 0xFF;
-
-        let result = decrypt_credential_inner(
-            &blob,
-            Some("ht-corrupt"),
-            false,
-            Some(&host_key),
-            Some(&tpm2_secret),
-        );
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("authentication tag"));
-    }
-
-    // ================================================================
-    // TPM2 RSA primary algorithm in blob
-    // ================================================================
-
-    #[test]
-    fn test_tpm2_credential_rsa_primary_alg() {
-        let tpm2_secret = vec![0x42u8; 32];
-        let tpm2_blob = tpm2::Tpm2SealedBlob {
-            pcr_mask: 1 << 7,
-            pcr_bank: tpm2::TPM2_ALG_SHA256,
-            primary_alg: tpm2::TPM2_ALG_RSA,
-            private: vec![0xAA; 100],
-            public: vec![0xBB; 80],
-        };
-
-        let blob = encrypt_credential_inner(
-            b"rsa-test",
-            "rsa-cred",
-            SEAL_TPM2,
-            0,
-            0,
-            None,
-            Some((tpm2_secret.clone(), tpm2_blob)),
-        )
-        .unwrap();
-
-        let header = parse_credential_header(&blob, None).unwrap();
-        let (parsed_blob, _) = header.tpm2_blob.unwrap();
-        assert_eq!(parsed_blob.primary_alg, tpm2::TPM2_ALG_RSA);
-
-        let (decrypted, _) =
-            decrypt_credential_inner(&blob, Some("rsa-cred"), false, None, Some(&tpm2_secret))
-                .unwrap();
-        assert_eq!(decrypted, b"rsa-test");
-    }
+fn main() -> ExitCode {
+    main_function_with_positive_failure(run)
 }

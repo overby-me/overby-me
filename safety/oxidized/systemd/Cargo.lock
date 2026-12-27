@@ -20,7 +20,7 @@ checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
 dependencies = [
  "cfg-if",
  "cipher",
- "cpufeatures 0.2.17",
+ "cpufeatures",
 ]
 
 [[package]]
@@ -35,22 +35,6 @@ dependencies = [
  "ctr",
  "ghash",
  "subtle",
-]
-
-[[package]]
-name = "aes-siv"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e08d0cdb774acd1e4dac11478b1a0c0d203134b2aab0ba25eb430de9b18f8b9"
-dependencies = [
- "aead",
- "aes",
- "cipher",
- "cmac",
- "ctr",
- "dbl",
- "digest",
- "zeroize",
 ]
 
 [[package]]
@@ -308,8 +292,15 @@ dependencies = [
 name = "bootctl"
 version = "0.1.0"
 dependencies = [
- "clap",
  "libc",
+ "nix",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-shared",
+ "sd-varlink",
+ "serde_json",
 ]
 
 [[package]]
@@ -367,17 +358,6 @@ name = "cfg_aliases"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
-
-[[package]]
-name = "chacha20"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f8d983286843e49675a4b7a2d174efe136dc93a18d69130dd18198a6c167601"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.3.0",
- "rand_core 0.10.0",
-]
 
 [[package]]
 name = "chrono"
@@ -443,17 +423,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
-name = "cmac"
-version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8543454e3c3f5126effff9cd44d562af4e31fb8ce1cc0d3dcd8f084515dbc1aa"
-dependencies = [
- "cipher",
- "dbl",
- "digest",
-]
-
-[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -478,9 +447,16 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 name = "coredumpctl"
 version = "0.1.0"
 dependencies = [
- "clap",
  "libc",
- "tempfile",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-dissect",
+ "sd-journal",
+ "sd-shared",
+ "sd-varlink",
+ "serde_json",
 ]
 
 [[package]]
@@ -488,15 +464,6 @@ name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "cpufeatures"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b2a41393f66f16b0823bb79094d54ac5fbd34ab292ddafb9a0456ac9f87d201"
 dependencies = [
  "libc",
 ]
@@ -548,8 +515,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
- "rand_core 0.6.4",
+ "rand_core",
  "typenum",
+]
+
+[[package]]
+name = "cryptsetup-token-fido2"
+version = "0.1.0"
+dependencies = [
+ "sd-cryptsetup",
+]
+
+[[package]]
+name = "cryptsetup-token-pkcs11"
+version = "0.1.0"
+dependencies = [
+ "sd-cryptsetup",
+]
+
+[[package]]
+name = "cryptsetup-token-tpm2"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sd-basic",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -559,15 +551,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
 dependencies = [
  "cipher",
-]
-
-[[package]]
-name = "dbl"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd2735a791158376708f9347fe8faba9667589d82427ef3aed6794a8981de3d9"
-dependencies = [
- "generic-array",
 ]
 
 [[package]]
@@ -605,7 +588,6 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
- "subtle",
 ]
 
 [[package]]
@@ -676,6 +658,18 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "factory-reset"
+version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "sd-device",
+ "sd-dissect",
+ "sd-shared",
+ "sd-varlink",
+ "serde_json",
 ]
 
 [[package]]
@@ -781,7 +775,6 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi 6.0.0",
- "rand_core 0.10.0",
  "wasip2",
  "wasip3",
 ]
@@ -797,10 +790,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "glob"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0cc23270f6e1808e30a928bdc84dea0b9b4136a8bc82338574f23baf47bbd280"
+name = "gpt-auto-generator"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-dissect",
+ "sd-shared",
+]
+
+[[package]]
+name = "growfs"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-dissect",
+ "sd-shared",
+ "sd-varlink",
+]
 
 [[package]]
 name = "hashbrown"
@@ -958,6 +971,19 @@ checksum = "2e04e2ef80ce82e13552136fabeef8a5ed1f985a96805761cbb9a2c34e7664d9"
 dependencies = [
  "once_cell",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "kernel-install"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-dissect",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -1203,13 +1229,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
-name = "oomctl"
-version = "0.1.0"
-dependencies = [
- "clap",
-]
-
-[[package]]
 name = "opaque-debug"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1310,7 +1329,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d1fe60d06143b2430aa532c94cfe9e29783047f06c0d7fd359a9a51b729fa25"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.2.17",
+ "cpufeatures",
  "opaque-debug",
  "universal-hash",
 ]
@@ -1387,17 +1406,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
-name = "rand"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc266eb313df6c5c09c1c7b1fbe2510961e5bcd3add930c1e31f7ed9da0feff8"
-dependencies = [
- "chacha20",
- "getrandom 0.4.2",
- "rand_core 0.10.0",
-]
-
-[[package]]
 name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1405,12 +1413,6 @@ checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
 dependencies = [
  "getrandom 0.2.17",
 ]
-
-[[package]]
-name = "rand_core"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c8d0fd677905edcbeedbf2edb6494d676f0e98d54d5cf9bda0b061cb8fb8aba"
 
 [[package]]
 name = "rayon"
@@ -1917,7 +1919,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.2.17",
+ "cpufeatures",
  "digest",
 ]
 
@@ -1961,6 +1963,24 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "storagetm"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-event",
+ "sd-machine-shared",
+ "sd-netlink",
+ "sd-shared",
+ "sd-varlink",
+]
 
 [[package]]
 name = "strsim"
@@ -2014,35 +2034,53 @@ dependencies = [
 name = "systemd-ac-power"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-analyze"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "bitflags",
  "libc",
- "libsystemd",
- "serde_json",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-machine-shared",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
+ "systemd-core",
 ]
 
 [[package]]
 name = "systemd-ask-password"
 version = "0.1.0"
 dependencies = [
- "clap",
  "libc",
- "serde_json",
- "uuid",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-backlight"
 version = "0.1.0"
 dependencies = [
- "clap",
- "log",
+ "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2050,14 +2088,33 @@ name = "systemd-battery-check"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-binfmt"
 version = "0.1.0"
 dependencies = [
- "clap",
- "log",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-bless-boot"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-bus",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2088,14 +2145,35 @@ dependencies = [
 name = "systemd-cgls"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-cgtop"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus-shared",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-clonesetup"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2124,41 +2202,97 @@ name = "systemd-coredump"
 version = "0.1.0"
 dependencies = [
  "libc",
- "tempfile",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-journal",
+ "sd-shared",
+ "serde_json",
 ]
 
 [[package]]
 name = "systemd-creds"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
- "base64",
- "clap",
  "libc",
- "serde_json",
- "sha2",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-cryptenroll"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-cryptsetup",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-event",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-userdb",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-cryptsetup"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
+ "indexmap",
  "libc",
- "tempfile",
+ "nix",
+ "sd-basic",
+ "sd-cryptsetup",
+ "sd-device",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-debug-generator"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "sd-basic",
+ "sd-shared",
 ]
 
 [[package]]
 name = "systemd-delta"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "bitflags",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
+ "tempfile",
 ]
 
 [[package]]
 name = "systemd-detect-virt"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2171,11 +2305,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-environment-d-generator"
+version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "sd-shared",
+]
+
+[[package]]
 name = "systemd-escape"
 version = "0.1.0"
 dependencies = [
- "clap",
- "libsystemd",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2197,15 +2340,61 @@ dependencies = [
 name = "systemd-firstboot"
 version = "0.1.0"
 dependencies = [
- "tempfile",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-dissect",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-fsck"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-device",
+ "sd-shared",
 ]
 
 [[package]]
 name = "systemd-fstab-generator"
 version = "0.1.0"
 dependencies = [
- "libsystemd",
+ "bitflags",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-shared",
  "tempfile",
+]
+
+[[package]]
+name = "systemd-getty-generator"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+]
+
+[[package]]
+name = "systemd-hibernate-resume"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2252,9 +2441,11 @@ name = "systemd-hostnamectl"
 version = "0.1.0"
 dependencies = [
  "libc",
- "log",
- "nix",
- "tempfile",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2262,10 +2453,14 @@ name = "systemd-hostnamed"
 version = "0.1.0"
 dependencies = [
  "libc",
- "log",
  "nix",
- "tempfile",
- "zbus",
+ "sd-basic",
+ "sd-bus",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-event",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2282,15 +2477,41 @@ dependencies = [
 name = "systemd-id128"
 version = "0.1.0"
 dependencies = [
- "clap",
- "sha2",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-import"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-dissect",
+ "sd-event",
+ "sd-machine-shared",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-inhibit"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2298,7 +2519,10 @@ name = "systemd-integritysetup"
 version = "0.1.0"
 dependencies = [
  "libc",
- "tempfile",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2359,12 +2583,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-keyutil"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
 name = "systemd-localectl"
 version = "0.1.0"
 dependencies = [
  "libc",
- "log",
- "tempfile",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2372,10 +2610,13 @@ name = "systemd-localed"
 version = "0.1.0"
 dependencies = [
  "libc",
- "log",
  "nix",
- "tempfile",
- "zbus",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-shared",
 ]
 
 [[package]]
@@ -2402,8 +2643,10 @@ dependencies = [
 name = "systemd-machine-id-setup"
 version = "0.1.0"
 dependencies = [
- "libc",
- "tempfile",
+ "sd-basic",
+ "sd-dissect",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2425,18 +2668,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-measure"
+version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
+]
+
+[[package]]
 name = "systemd-modules-load"
 version = "0.1.0"
 dependencies = [
- "clap",
- "log",
+ "indexmap",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
+ "tempfile",
 ]
 
 [[package]]
 name = "systemd-mount"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-device",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2456,19 +2721,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-mstack"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "sd-basic",
+ "sd-dissect",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
 name = "systemd-mute-console"
 version = "0.1.0"
 dependencies = [
- "libc",
- "serde_json",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-event",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-network-generator"
 version = "0.1.0"
 dependencies = [
- "log",
- "tempfile",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-net-shared",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2515,8 +2800,11 @@ dependencies = [
 name = "systemd-notify"
 version = "0.1.0"
 dependencies = [
- "clap",
  "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2563,21 +2851,68 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-oomctl"
+version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
 name = "systemd-oomd"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "libc",
- "log",
  "nix",
- "tempfile",
+ "sd-basic",
+ "sd-bus",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-path"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-pcrextend"
+version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "sd-bus",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-userdb",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-pcrlock"
+version = "0.1.0"
+dependencies = [
  "libc",
+ "nix",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
+ "sha2",
 ]
 
 [[package]]
@@ -2602,7 +2937,35 @@ dependencies = [
 name = "systemd-pstore"
 version = "0.1.0"
 dependencies = [
- "tempfile",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-journal",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-pty-forward"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-quotacheck"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
 ]
 
 [[package]]
@@ -2610,7 +2973,20 @@ name = "systemd-random-seed"
 version = "0.1.0"
 dependencies = [
  "libc",
- "tempfile",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-remount-fs"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
 ]
 
 [[package]]
@@ -2623,11 +2999,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-reply-password"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sd-basic",
+ "sd-shared",
+]
+
+[[package]]
 name = "systemd-report"
 version = "0.1.0"
 dependencies = [
  "libc",
- "serde_json",
+ "nix",
+ "sd-basic",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-event",
+ "sd-shared",
+ "sd-varlink",
+ "systemd-journal-remote",
+]
+
+[[package]]
+name = "systemd-report-sign-tpm2"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2655,52 +3060,164 @@ dependencies = [
 name = "systemd-rfkill"
 version = "0.1.0"
 dependencies = [
- "clap",
- "log",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-shared",
+ "sd-varlink",
+ "systemd-udev",
 ]
 
 [[package]]
 name = "systemd-run"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "bitflags",
  "libc",
- "libsystemd",
- "serde_json",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-event",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-run-generator"
+version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "sd-shared",
+ "tempfile",
+]
+
+[[package]]
+name = "systemd-sbsign"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-shutdown"
 version = "0.1.0"
 dependencies = [
- "clap",
  "libc",
- "log",
  "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-dissect",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-sleep"
 version = "0.1.0"
 dependencies = [
- "clap",
- "log",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-device",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-socket-activate"
 version = "0.1.0"
 dependencies = [
- "clap",
  "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-socket-proxyd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-ssh-generator"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-hwdb",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-stdio-bridge"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-storage"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-daemon-shared",
+ "sd-device",
+ "sd-dissect",
+ "sd-event",
+ "sd-machine-shared",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-sulogin-shell"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-shared",
 ]
 
 [[package]]
 name = "systemd-sysctl"
 version = "0.1.0"
 dependencies = [
- "clap",
- "log",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2712,21 +3229,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-sysinstall"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-daemon-shared",
+ "sd-dissect",
+ "sd-event",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-system-update-generator"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+]
+
+[[package]]
 name = "systemd-sysusers"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "indexmap",
  "libc",
- "log",
+ "nix",
+ "sd-basic",
+ "sd-dissect",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-timedatectl"
 version = "0.1.0"
 dependencies = [
- "clap",
  "libc",
- "log",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2734,45 +3283,94 @@ name = "systemd-timedated"
 version = "0.1.0"
 dependencies = [
  "libc",
- "log",
  "nix",
- "tempfile",
- "zbus",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-shared",
 ]
 
 [[package]]
 name = "systemd-timesyncd"
 version = "0.1.0"
 dependencies = [
- "aead",
- "aes-siv",
  "libc",
- "log",
  "nix",
- "rand",
- "rustls",
- "tempfile",
- "webpki-roots",
- "zbus",
+ "sd-basic",
+ "sd-bus",
+ "sd-daemon-shared",
+ "sd-event",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
 name = "systemd-tmpfiles"
 version = "0.1.0"
 dependencies = [
- "clap",
- "glob",
+ "bitflags",
+ "indexmap",
  "libc",
- "log",
+ "nix",
+ "sd-basic",
+ "sd-dissect",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-tpm2-clear"
+version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-tpm2-generator"
+version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "sd-shared",
+ "sd-tpm2",
+]
+
+[[package]]
+name = "systemd-tpm2-setup"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-tpm2-swtpm"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-shared",
+ "sd-tpm2",
 ]
 
 [[package]]
 name = "systemd-tty-ask-password-agent"
 version = "0.1.0"
 dependencies = [
- "clap",
  "libc",
  "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2801,7 +3399,23 @@ dependencies = [
 name = "systemd-update-done"
 version = "0.1.0"
 dependencies = [
- "tempfile",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-update-utmp"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-shared",
 ]
 
 [[package]]
@@ -2821,7 +3435,10 @@ dependencies = [
 name = "systemd-user-sessions"
 version = "0.1.0"
 dependencies = [
- "tempfile",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2842,8 +3459,11 @@ dependencies = [
 name = "systemd-vconsole-setup"
 version = "0.1.0"
 dependencies = [
- "clap",
- "log",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -2851,7 +3471,24 @@ name = "systemd-veritysetup"
 version = "0.1.0"
 dependencies = [
  "libc",
- "tempfile",
+ "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-dissect",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-volatile-root"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-dissect",
+ "sd-shared",
 ]
 
 [[package]]
@@ -2859,7 +3496,18 @@ name = "systemd-vpick"
 version = "0.1.0"
 dependencies = [
  "libc",
- "vpick-core",
+ "nix",
+ "sd-basic",
+ "sd-shared",
+ "sd-varlink",
+]
+
+[[package]]
+name = "systemd-xdg-autostart-generator"
+version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "sd-shared",
 ]
 
 [[package]]
@@ -2909,6 +3557,10 @@ dependencies = [
 [[package]]
 name = "test-sleep"
 version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "sd-shared",
+]
 
 [[package]]
 name = "test-thp"
@@ -3123,10 +3775,22 @@ version = "1.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ac8b6f42ead25368cf5b098aeb3dc8a1a2c05a3eee8a9a1a68c640edbfc79d9"
 dependencies = [
- "getrandom 0.4.2",
  "js-sys",
  "serde_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "validatefs"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-device",
+ "sd-dissect",
+ "sd-shared",
+ "sd-varlink",
 ]
 
 [[package]]
@@ -3254,15 +3918,6 @@ dependencies = [
  "hashbrown 0.15.5",
  "indexmap",
  "semver",
-]
-
-[[package]]
-name = "webpki-roots"
-version = "1.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22cfaf3c063993ff62e73cb4311efde4db1efb31ab78a3e5c457939ad5cc0bed"
-dependencies = [
- "rustls-pki-types",
 ]
 
 [[package]]

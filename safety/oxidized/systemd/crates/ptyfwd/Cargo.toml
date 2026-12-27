@@ -1,0 +1,18 @@
+[package]
+name = "systemd-pty-forward"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[[bin]]
+name = "systemd-pty-forward"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["fs", "process"] }
+sd-basic = { path = "../sd-basic" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-event = { path = "../sd-event" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

@@ -1,427 +1,290 @@
-//! `systemd-vpick` - pick an entry from a versioned (`.v/`) directory.
-//!
-//! A faithful port of upstream `src/vpick/vpick-tool.c`. The selection logic
-//! lives in the shared [`vpick_core`] crate (also used by
-//! `systemd-dissect --discover` and PID 1's `RootDirectory=` resolution); this
-//! binary is the CLI wrapper around it.
+//! systemd-vpick: `src/vpick/vpick-tool.c`
 
-use std::path::{Path, PathBuf};
+#[macro_use(println)]
+extern crate sd_basic;
+
+use std::ffi::OsString;
 use std::process::ExitCode;
 
-use vpick_core::{
-    Arch, PICK_ARCHITECTURE, PICK_RESOLVE, PICK_TRIES, PickFilter, PickResult, arch_from_string,
-    arch_to_string, dt_bit, filename_part_is_valid, inode_type_from_string, inode_type_to_string,
-    mode_to_dt, native_arch, path_pick, secondary_arch, version_is_valid,
+use nix::fcntl::AT_FDCWD;
+use sd_basic::architecture::{
+    ARCHITECTURE_SECONDARY, Architecture, native_architecture, uname_architecture,
 };
+use sd_basic::dirent_util::mode_to_dirent_type;
+use sd_basic::parse_util::parse_boolean;
+use sd_basic::path_util::{filename_part_is_valid, path_extract_filename, path_make_absolute_cwd};
+use sd_basic::stat_util::{inode_type_from_string, inode_type_to_string};
+use sd_basic::string_util::{VersionFlags, version_is_valid};
+use sd_basic::vpick::{PickFilter, PickFlags, PickResult, path_pick};
+use sd_basic::{Errno, Result, log_error_errno, string_table};
+use sd_shared::format_table::{Cell, Table, TableErsatz};
+use sd_shared::log_error_synthetic;
+use sd_shared::main_func::{log_setup, main_function};
+use sd_shared::options::{
+    HELP, INTROSPECT_CLI, Opt, OptionFlags, VERSION, option, option_group, option_long,
+    option_short,
+};
+use sd_shared::verbs::{Cli, CommandDescription, Item, command};
+use sd_varlink::json::FormatFlags;
 
-// ── CLI ─────────────────────────────────────────────────────────────────────
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Print {
-    Path,
-    Filename,
-    Version,
-    Type,
-    Architecture,
-    Tries,
-    All,
+string_table! {
+    enum Print {
+        Path = "path",
+        Filename = "filename",
+        Version = "version",
+        Type = "type",
+        Architecture = "architecture",
+        Tries = "tries",
+        All = "all",
+    }
 }
 
-fn print_from_string(s: &str) -> Option<Print> {
-    Some(match s {
-        "path" => Print::Path,
-        "filename" => Print::Filename,
-        "version" => Print::Version,
-        "type" => Print::Type,
-        "architecture" | "arch" => Print::Architecture,
-        "tries" => Print::Tries,
-        "all" => Print::All,
-        _ => return None,
-    })
-}
-
-fn help() {
-    println!(
-        "systemd-vpick [OPTIONS...] PATH...\n\n\
-         Pick entry from versioned directory.\n\n  \
-         -h --help            Show this help\n     \
-         --version         Show package version\n\n\
-         Lookup Keys:\n  \
-         -B --basename=BASENAME\n                       Look for specified basename\n  \
-         -V VERSION           Look for specified version\n  \
-         -A ARCH              Look for specified architecture\n  \
-         -S --suffix=SUFFIX   Look for specified suffix\n  \
-         -t --type=TYPE       Look for specified inode type\n\n\
-         Output:\n  \
-         -p --print=filename  Print selected filename rather than path\n     \
-         --resolve=yes     Canonicalize the result path"
-    );
-}
-
-struct Options {
-    filter_basename: Option<String>,
-    filter_version: Option<String>,
-    filter_architecture: Option<Arch>,
-    filter_suffix: Option<String>,
-    filter_type_mask: u32,
-    print: Option<Print>,
-    flags: u32,
+struct Args {
+    basename: Option<String>,
+    version: Option<String>,
+    architecture: Option<Architecture>,
+    suffix: Option<String>,
+    type_mask: u32,
+    print: Print,
+    flags: PickFlags,
     paths: Vec<String>,
 }
 
-enum ParseOutcome {
-    Ok(Options),
-    ExitOk,
-    ExitErr,
+const ITEMS: &[Item<()>] = &[command(CommandDescription {
+    names: &["systemd-vpick"],
+    abstract_: "Pick entry from versioned directory.",
+    argspec: &["PATH…"],
+    man_pages: &["systemd-vpick(1)"],
+    ..CommandDescription::EMPTY
+})];
+
+const fn print_entry(what: &'static str, help: &'static str) -> Opt {
+    option_long("print", what, help).flags(OptionFlags::HELP_ENTRY)
 }
 
-fn parse_argv(args: &[String]) -> ParseOutcome {
-    let mut o = Options {
-        filter_basename: None,
-        filter_version: None,
-        filter_architecture: None,
-        filter_suffix: None,
-        filter_type_mask: 0,
-        print: None,
-        flags: PICK_ARCHITECTURE | PICK_TRIES,
+const OPTIONS: &[Opt] = &[
+    option_group("Lookup Keys"),
+    option("B", "basename", "BASENAME", "Look for specified basename"),
+    option_short("V", "VERSION", "Look for specified version"),
+    option_short("A", "ARCH", "Look for specified architecture"),
+    option("S", "suffix", "SUFFIX", "Look for specified suffix"),
+    option("t", "type", "TYPE", "Look for specified inode type"),
+    option_group("Output"),
+    HELP,
+    VERSION,
+    option("p", "print", "WHAT", "Print selected WHAT rather than path"),
+    print_entry("filename", "... print selected filename"),
+    print_entry("version", "... print selected version"),
+    print_entry("type", "... print selected inode type"),
+    print_entry("arch", "... print selected architecture"),
+    print_entry("tries", "... print selected tries left/tries done"),
+    print_entry("all", "... print all of the above"),
+    option_long("resolve", "BOOL", "Canonicalize the result path"),
+    INTROSPECT_CLI,
+];
+
+static CLI: Cli<()> = Cli {
+    items: ITEMS,
+    options: OPTIONS,
+};
+
+fn parse_architecture(s: &str) -> Result<Option<Architecture>> {
+    match s {
+        "native" => Ok(Some(native_architecture())),
+        "secondary" => ARCHITECTURE_SECONDARY.map(Some).ok_or_else(|| {
+            log_error_synthetic!(
+                Errno::EOPNOTSUPP,
+                "Local architecture has no secondary architecture."
+            )
+        }),
+        "uname" => Ok(Some(uname_architecture())),
+        "auto" => Ok(None),
+        s => Architecture::from_string(s)
+            .map(Some)
+            .ok_or_else(|| log_error_synthetic!(Errno::EINVAL, "Unknown architecture: {s}")),
+    }
+}
+
+/// None if there is nothing left to do.
+fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
+    let mut args = Args {
+        basename: None,
+        version: None,
+        architecture: None,
+        suffix: None,
+        type_mask: 0,
+        print: Print::Path,
+        flags: PickFlags::ARCHITECTURE | PickFlags::TRIES,
         paths: Vec::new(),
     };
-
-    let mut i = 0;
-    let mut positional_only = false;
-    while i < args.len() {
-        let a = &args[i];
-        if positional_only || a == "-" || !a.starts_with('-') {
-            o.paths.push(a.clone());
-            i += 1;
-            continue;
-        }
-        if a == "--" {
-            positional_only = true;
-            i += 1;
-            continue;
-        }
-
-        let take_value = |i: &mut usize, inline: Option<&str>| -> Option<String> {
-            if let Some(v) = inline {
-                return Some(v.to_string());
-            }
-            *i += 1;
-            args.get(*i).cloned()
-        };
-
-        if let Some(rest) = a.strip_prefix("--") {
-            let (name, inline) = match rest.split_once('=') {
-                Some((n, v)) => (n, Some(v)),
-                None => (rest, None),
-            };
-            match name {
-                "help" => {
-                    help();
-                    return ParseOutcome::ExitOk;
-                }
-                "version" => {
-                    println!("systemd {} (systemd-vpick)", env!("CARGO_PKG_VERSION"));
-                    return ParseOutcome::ExitOk;
-                }
-                "basename" => match take_value(&mut i, inline) {
-                    Some(v) if filename_part_is_valid(&v) => o.filter_basename = Some(v),
-                    Some(v) => {
-                        eprintln!("Invalid basename string: {v}");
-                        return ParseOutcome::ExitErr;
-                    }
-                    None => return ParseOutcome::ExitErr,
-                },
-                "suffix" => match take_value(&mut i, inline) {
-                    Some(v) if filename_part_is_valid(&v) => o.filter_suffix = Some(v),
-                    Some(v) => {
-                        eprintln!("Invalid suffix string: {v}");
-                        return ParseOutcome::ExitErr;
-                    }
-                    None => return ParseOutcome::ExitErr,
-                },
-                "type" => match take_value(&mut i, inline) {
-                    Some(v) => {
-                        if !set_type(&mut o, &v) {
-                            return ParseOutcome::ExitErr;
-                        }
-                    }
-                    None => return ParseOutcome::ExitErr,
-                },
-                "print" => match take_value(&mut i, inline) {
-                    Some(v) => match print_from_string(&v) {
-                        Some(p) => o.print = Some(p),
-                        None => {
-                            eprintln!("Unknown --print= argument: {v}");
-                            return ParseOutcome::ExitErr;
-                        }
-                    },
-                    None => return ParseOutcome::ExitErr,
-                },
-                "resolve" => match take_value(&mut i, inline) {
-                    Some(v) => match parse_boolean(&v) {
-                        Some(true) => o.flags |= PICK_RESOLVE,
-                        Some(false) => o.flags &= !PICK_RESOLVE,
-                        None => {
-                            eprintln!("Failed to parse --resolve= value: {v}");
-                            return ParseOutcome::ExitErr;
-                        }
-                    },
-                    None => return ParseOutcome::ExitErr,
-                },
-                _ => {
-                    eprintln!("Unknown option --{name}");
-                    return ParseOutcome::ExitErr;
-                }
-            }
-            i += 1;
-            continue;
-        }
-
-        // Short options.
-        let chars: Vec<char> = a[1..].chars().collect();
-        let c = chars[0];
-        let inline: Option<String> = if chars.len() > 1 {
-            Some(chars[1..].iter().collect())
+    let valid = |what: &str, s: &str, valid: bool| {
+        if valid {
+            Ok(Some(s.to_owned()))
         } else {
-            None
-        };
-        let value = |i: &mut usize| -> Option<String> {
-            if let Some(v) = &inline {
-                return Some(v.clone());
-            }
-            *i += 1;
-            args.get(*i).cloned()
-        };
+            Err(log_error_synthetic!(
+                Errno::EINVAL,
+                "Invalid {what} string: {s}"
+            ))
+        }
+    };
+
+    let mut opts = CLI.option_parser(argv);
+    while let Some(c) = opts.option_parse()? {
         match c {
-            'h' => {
-                help();
-                return ParseOutcome::ExitOk;
+            "basename" => args.basename = valid(c, opts.arg(), filename_part_is_valid(opts.arg()))?,
+            "V" => {
+                let v = opts.arg();
+                args.version = valid("version", v, version_is_valid(v, VersionFlags::empty()))?;
             }
-            'B' => match value(&mut i) {
-                Some(v) if filename_part_is_valid(&v) => o.filter_basename = Some(v),
-                Some(v) => {
-                    eprintln!("Invalid basename string: {v}");
-                    return ParseOutcome::ExitErr;
+            "A" => args.architecture = parse_architecture(opts.arg())?,
+            "suffix" => args.suffix = valid(c, opts.arg(), filename_part_is_valid(opts.arg()))?,
+            "type" => match opts.arg() {
+                "" => args.type_mask = 0,
+                s => {
+                    let m = inode_type_from_string(s).ok_or_else(|| {
+                        log_error_synthetic!(Errno::EPERM, "Unknown inode type: {s}")
+                    })?;
+                    args.type_mask |= 1 << mode_to_dirent_type(m);
                 }
-                None => return ParseOutcome::ExitErr,
             },
-            'V' => match value(&mut i) {
-                Some(v) if version_is_valid(&v) => o.filter_version = Some(v),
-                Some(v) => {
-                    eprintln!("Invalid version string: {v}");
-                    return ParseOutcome::ExitErr;
-                }
-                None => return ParseOutcome::ExitErr,
-            },
-            'A' => match value(&mut i) {
-                Some(v) => {
-                    if !set_arch(&mut o, &v) {
-                        return ParseOutcome::ExitErr;
-                    }
-                }
-                None => return ParseOutcome::ExitErr,
-            },
-            'S' => match value(&mut i) {
-                Some(v) if filename_part_is_valid(&v) => o.filter_suffix = Some(v),
-                Some(v) => {
-                    eprintln!("Invalid suffix string: {v}");
-                    return ParseOutcome::ExitErr;
-                }
-                None => return ParseOutcome::ExitErr,
-            },
-            't' => match value(&mut i) {
-                Some(v) => {
-                    if !set_type(&mut o, &v) {
-                        return ParseOutcome::ExitErr;
-                    }
-                }
-                None => return ParseOutcome::ExitErr,
-            },
-            'p' => match value(&mut i) {
-                Some(v) => match print_from_string(&v) {
-                    Some(p) => o.print = Some(p),
-                    None => {
-                        eprintln!("Unknown --print= argument: {v}");
-                        return ParseOutcome::ExitErr;
-                    }
-                },
-                None => return ParseOutcome::ExitErr,
-            },
-            other => {
-                eprintln!("Invalid option -- '{other}'");
-                return ParseOutcome::ExitErr;
+            "help" => return CLI.command_print_help(None).map(|_| None),
+            "version" => {
+                sd_shared::build::version();
+                return Ok(None);
             }
-        }
-        i += 1;
-    }
-
-    ParseOutcome::Ok(o)
-}
-
-fn set_arch(o: &mut Options, v: &str) -> bool {
-    match v {
-        "native" => o.filter_architecture = native_arch(),
-        "secondary" => match secondary_arch() {
-            Some(a) => o.filter_architecture = Some(a),
-            None => {
-                eprintln!("Local architecture has no secondary architecture.");
-                return false;
+            "print" => {
+                args.print = match opts.arg() {
+                    "arch" => Print::Architecture,
+                    s => Print::from_string(s).ok_or_else(|| {
+                        log_error_synthetic!(Errno::EINVAL, "Unknown --print= argument: {s}")
+                    })?,
+                }
             }
-        },
-        "auto" => o.filter_architecture = None,
-        _ => match arch_from_string(v) {
-            Some(a) => o.filter_architecture = Some(a),
-            None => {
-                eprintln!("Unknown architecture: {v}");
-                return false;
+            "resolve" => {
+                let resolve = parse_boolean(opts.arg())
+                    .map_err(|e| log_error_errno!(e, "Failed to parse --resolve= value"))?;
+                args.flags.set(PickFlags::RESOLVE, resolve);
             }
-        },
-    }
-    true
-}
-
-fn set_type(o: &mut Options, v: &str) -> bool {
-    if v.is_empty() {
-        o.filter_type_mask = 0;
-        return true;
-    }
-    match inode_type_from_string(v) {
-        Some(m) => {
-            o.filter_type_mask |= dt_bit(mode_to_dt(m));
-            true
-        }
-        None => {
-            eprintln!("Unknown inode type: {v}");
-            false
+            "introspect-cli" => return CLI.introspect_cli(FormatFlags::OFF).map(|_| None),
+            #[expect(
+                clippy::unreachable,
+                reason = "the parser returns only options of the table"
+            )]
+            _ => unreachable!(),
         }
     }
+    args.paths = opts.args();
+    Ok(Some(args))
 }
 
-fn parse_boolean(s: &str) -> Option<bool> {
-    match s {
-        "1" | "yes" | "y" | "true" | "t" | "on" => Some(true),
-        "0" | "no" | "n" | "false" | "f" | "off" => Some(false),
-        _ => None,
+fn print_all(result: &PickResult) -> Result {
+    let mut t = Table::new_vertical();
+    t.set_ersatz_string(TableErsatz::Na);
+    t.add_many([
+        Cell::field("Path"),
+        Cell::path(&result.path),
+        Cell::field("Version"),
+        Cell::opt_string(result.version.as_deref()),
+        Cell::field("Type"),
+        Cell::opt_string(inode_type_to_string(result.st.st_mode)),
+        Cell::field("Architecture"),
+        Cell::opt_string(result.architecture.map(Architecture::as_str)),
+    ]);
+    if result.tries_left != u32::MAX {
+        t.add_many([
+            Cell::field("Tries left"),
+            Cell::uint(result.tries_left),
+            Cell::field("Tries done"),
+            Cell::uint(result.tries_done),
+        ]);
     }
+    t.print_or_warn()
+}
+
+fn print_result(print: Print, result: &PickResult) -> Result {
+    let missing =
+        |what: &str| log_error_synthetic!(Errno::EINVAL, "No {what} information discovered.");
+    match print {
+        Print::Path => {
+            let is_dir = result.st.st_mode & libc::S_IFMT == libc::S_IFDIR;
+            let slash = if is_dir && !result.path.ends_with('/') {
+                "/"
+            } else {
+                ""
+            };
+            println!("{}{slash}", result.path);
+        }
+        Print::Filename => {
+            let fname = path_extract_filename(&result.path).map_err(|e| {
+                log_error_errno!(e, "Failed to extract filename from path '{}'", result.path)
+            })?;
+            println!("{fname}");
+        }
+        Print::Version => {
+            println!(
+                "{}",
+                result
+                    .version
+                    .as_deref()
+                    .ok_or_else(|| missing("version"))?
+            );
+        }
+        Print::Type => {
+            println!(
+                "{}",
+                inode_type_to_string(result.st.st_mode).ok_or_else(|| missing("inode type"))?
+            );
+        }
+        Print::Architecture => {
+            println!(
+                "{}",
+                result
+                    .architecture
+                    .ok_or_else(|| missing("architecture"))?
+                    .as_str()
+            );
+        }
+        Print::Tries if result.tries_left == u32::MAX => {
+            return Err(missing("tries left/tries done"));
+        }
+        Print::Tries => println!("+{}-{}", result.tries_left, result.tries_done),
+        Print::All => print_all(result)?,
+    }
+    Ok(())
+}
+
+fn run(argv: Vec<OsString>) -> Result<i32> {
+    log_setup();
+    let Some(args) = parse_argv(argv)? else {
+        return Ok(0);
+    };
+    if args.paths.is_empty() {
+        return Err(log_error_synthetic!(
+            Errno::EINVAL,
+            "Path to resolve must be specified."
+        ));
+    }
+
+    let filter = PickFilter {
+        type_mask: args.type_mask,
+        basename: args.basename.as_deref(),
+        version: args.version.as_deref(),
+        architecture: args.architecture,
+        suffix: args.suffix.as_deref(),
+    };
+    for i in &args.paths {
+        let p = path_make_absolute_cwd(i)
+            .map_err(|e| log_error_errno!(e, "Failed to make path '{i}' absolute"))?;
+        let result = path_pick(None, AT_FDCWD, AT_FDCWD, &p, &[filter], args.flags)
+            .map_err(|e| log_error_errno!(e, "Failed to pick version for '{p}'"))?
+            .ok_or_else(|| {
+                log_error_synthetic!(Errno::ENOENT, "No matching version for '{p}' found.")
+            })?;
+        print_result(args.print, &result)?;
+    }
+    Ok(0)
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut opts = match parse_argv(&args) {
-        ParseOutcome::Ok(o) => o,
-        ParseOutcome::ExitOk => return ExitCode::SUCCESS,
-        ParseOutcome::ExitErr => return ExitCode::from(1),
-    };
-
-    if opts.paths.is_empty() {
-        eprintln!("Path to resolve must be specified.");
-        return ExitCode::from(1);
-    }
-    let print = opts.print.unwrap_or(Print::Path);
-    let flags = opts.flags;
-
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-
-    for arg in std::mem::take(&mut opts.paths) {
-        let ap = Path::new(&arg);
-        let p = if ap.is_absolute() {
-            ap.to_path_buf()
-        } else {
-            cwd.join(ap)
-        };
-
-        let filter = PickFilter {
-            type_mask: opts.filter_type_mask,
-            basename: opts.filter_basename.clone(),
-            version: opts.filter_version.clone(),
-            architecture: opts.filter_architecture,
-            suffix: opts.filter_suffix.clone(),
-        };
-
-        let result = match path_pick(&p, &filter, flags) {
-            Ok(Some(r)) => r,
-            Ok(None) => {
-                eprintln!("No matching version for '{}' found.", p.display());
-                return ExitCode::from(1);
-            }
-            Err(e) => {
-                eprintln!("Failed to pick version for '{}': {e}", p.display());
-                return ExitCode::from(1);
-            }
-        };
-
-        if !print_result(&result, print) {
-            return ExitCode::from(1);
-        }
-    }
-
-    ExitCode::SUCCESS
-}
-
-fn print_result(result: &PickResult, print: Print) -> bool {
-    match print {
-        Print::Path => {
-            let mut s = result.path.to_string_lossy().into_owned();
-            if result.is_dir() && !s.ends_with('/') {
-                s.push('/');
-            }
-            println!("{s}");
-        }
-        Print::Filename => match result.path.file_name() {
-            Some(f) => println!("{}", f.to_string_lossy()),
-            None => {
-                eprintln!(
-                    "Failed to extract filename from path '{}'.",
-                    result.path.display()
-                );
-                return false;
-            }
-        },
-        Print::Version => match &result.version {
-            Some(v) => println!("{v}"),
-            None => {
-                eprintln!("No version information discovered.");
-                return false;
-            }
-        },
-        Print::Type => match inode_type_to_string(result.mode) {
-            Some(t) => println!("{t}"),
-            None => {
-                eprintln!("No inode type information discovered.");
-                return false;
-            }
-        },
-        Print::Architecture => match result.architecture {
-            Some(a) => println!("{}", arch_to_string(a)),
-            None => {
-                eprintln!("No architecture information discovered.");
-                return false;
-            }
-        },
-        Print::Tries => match (result.tries_left, result.tries_done) {
-            (Some(l), Some(d)) => println!("+{l}-{d}"),
-            _ => {
-                eprintln!("No tries left/tries done information discovered.");
-                return false;
-            }
-        },
-        Print::All => {
-            println!("     Path: {}", result.path.display());
-            if let Some(v) = &result.version {
-                println!("  Version: {v}");
-            }
-            if let Some(t) = inode_type_to_string(result.mode) {
-                println!("     Type: {t}");
-            }
-            if let Some(a) = result.architecture {
-                println!("     Arch: {}", arch_to_string(a));
-            }
-            if let (Some(l), Some(d)) = (result.tries_left, result.tries_done) {
-                println!("Tries left: {l}");
-                println!("Tries done: {d}");
-            }
-        }
-    }
-    true
+    main_function(run)
 }

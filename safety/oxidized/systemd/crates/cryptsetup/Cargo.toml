@@ -8,8 +8,18 @@ edition = "2024"
 name = "systemd-cryptsetup"
 path = "src/main.rs"
 
-[dependencies]
-libc = "0.2"
+[[bin]]
+name = "systemd-cryptsetup-generator"
+path = "src/cryptsetup_generator.rs"
 
-[dev-dependencies]
-tempfile = "3"
+[dependencies]
+bitflags = "2"
+indexmap = "2"
+libc = "0.2"
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-cryptsetup = { path = "../sd-cryptsetup" }
+sd-device = { path = "../sd-device" }
+sd-shared = { path = "../sd-shared" }
+sd-tpm2 = { path = "../sd-tpm2" }
+sd-varlink = { path = "../sd-varlink" }

@@ -9,7 +9,11 @@ name = "systemd-ask-password"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
 libc = "0.2"
-serde_json = "1.0"
-uuid = { version = "1", features = ["v4"] }
+nix = { version = "0.31", features = ["user"] }
+sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-event = { path = "../sd-event" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

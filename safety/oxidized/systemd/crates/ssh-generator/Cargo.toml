@@ -1,0 +1,25 @@
+[package]
+name = "systemd-ssh-generator"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+
+[[bin]]
+name = "systemd-ssh-generator"
+path = "src/ssh_generator.rs"
+
+[[bin]]
+name = "systemd-ssh-issue"
+path = "src/ssh_issue.rs"
+
+[[bin]]
+name = "systemd-ssh-proxy"
+path = "src/ssh_proxy.rs"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["fs", "socket"] }
+sd-basic = { path = "../sd-basic" }
+sd-hwdb = { path = "../sd-hwdb" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }

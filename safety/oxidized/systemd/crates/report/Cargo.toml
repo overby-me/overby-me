@@ -8,6 +8,34 @@ edition = "2024"
 name = "systemd-report"
 path = "src/main.rs"
 
+[[bin]]
+name = "systemd-report-basic"
+path = "src/report_basic.rs"
+
+[[bin]]
+name = "systemd-report-cgroup"
+path = "src/report_cgroup.rs"
+
+[[bin]]
+name = "systemd-report-files"
+path = "src/report_files.rs"
+
+[[bin]]
+name = "systemd-report-sign-plain"
+path = "src/report_sign_plain.rs"
+
+[[bin]]
+name = "systemd-report-sign-tsm"
+path = "src/report_sign_tsm.rs"
+
 [dependencies]
+journal-remote = { package = "systemd-journal-remote", path = "../journal-remote" }
 libc = "0.2"
-serde_json = "1"
+nix = { version = "0.31", features = ["dir", "feature", "fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-daemon-shared = { path = "../sd-daemon-shared" }
+sd-device = { path = "../sd-device" }
+sd-dissect = { path = "../sd-dissect" }
+sd-event = { path = "../sd-event" }
+sd-shared = { path = "../sd-shared" }
+sd-varlink = { path = "../sd-varlink" }
