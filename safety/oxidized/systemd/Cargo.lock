@@ -1475,12 +1475,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-bus"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "serde_json",
+]
+
+[[package]]
 name = "sd-event"
 version = "0.1.0"
 dependencies = [
  "libc",
  "nix",
  "sd-basic",
+]
+
+[[package]]
+name = "sd-varlink"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "libc",
+ "nix",
+ "sd-basic",
+ "serde_json",
 ]
 
 [[package]]

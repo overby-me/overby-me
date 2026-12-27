@@ -1,0 +1,1816 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"https://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+ <interface name="org.freedesktop.DBus.Peer">
+  <method name="Ping"/>
+  <method name="GetMachineId">
+   <arg type="s" name="machine_uuid" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Introspectable">
+  <method name="Introspect">
+   <arg name="xml_data" type="s" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Properties">
+  <method name="Get">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="property_name" direction="in" type="s"/>
+   <arg name="value" direction="out" type="v"/>
+  </method>
+  <method name="GetAll">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="props" direction="out" type="a{sv}"/>
+  </method>
+  <method name="Set">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="property_name" direction="in" type="s"/>
+   <arg name="value" direction="in" type="v"/>
+  </method>
+  <signal name="PropertiesChanged">
+   <arg type="s" name="interface_name"/>
+   <arg type="a{sv}" name="changed_properties"/>
+   <arg type="as" name="invalidated_properties"/>
+  </signal>
+ </interface>
+ <interface name="org.freedesktop.systemd.test">
+  <method name="AlterSomething">
+   <arg type="s" direction="in"/>
+   <arg type="s" direction="out"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="Exit">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <property name="Something" type="s" access="readwrite">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </property>
+  <property name="AutomaticStringProperty" type="s" access="readwrite">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </property>
+  <property name="AutomaticIntegerProperty" type="u" access="readwrite">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </property>
+  <method name="NoOperation">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitInterfacesAdded">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitInterfacesRemoved">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitObjectAdded">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitObjectWithManagerAdded">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitObjectRemoved">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.systemd.test2">
+  <method name="AlterSomething">
+   <arg type="s" direction="in"/>
+   <arg type="s" direction="out"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="Exit">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <property name="Something" type="s" access="readwrite">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </property>
+  <property name="AutomaticStringProperty" type="s" access="readwrite">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </property>
+  <property name="AutomaticIntegerProperty" type="u" access="readwrite">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </property>
+  <method name="NoOperation">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitInterfacesAdded">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitInterfacesRemoved">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitObjectAdded">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitObjectWithManagerAdded">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitObjectRemoved">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+ </interface>
+</node>
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"https://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+ <interface name="org.freedesktop.DBus.Peer">
+  <method name="Ping"/>
+  <method name="GetMachineId">
+   <arg type="s" name="machine_uuid" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Introspectable">
+  <method name="Introspect">
+   <arg name="xml_data" type="s" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Properties">
+  <method name="Get">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="property_name" direction="in" type="s"/>
+   <arg name="value" direction="out" type="v"/>
+  </method>
+  <method name="GetAll">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="props" direction="out" type="a{sv}"/>
+  </method>
+  <method name="Set">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="property_name" direction="in" type="s"/>
+   <arg name="value" direction="in" type="v"/>
+  </method>
+  <signal name="PropertiesChanged">
+   <arg type="s" name="interface_name"/>
+   <arg type="a{sv}" name="changed_properties"/>
+   <arg type="as" name="invalidated_properties"/>
+  </signal>
+ </interface>
+ <interface name="org.freedesktop.systemd.test">
+  <method name="AlterSomething">
+   <arg type="s" direction="in"/>
+   <arg type="s" direction="out"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="Exit">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <property name="Something" type="s" access="readwrite">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </property>
+  <property name="AutomaticStringProperty" type="s" access="readwrite">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </property>
+  <property name="AutomaticIntegerProperty" type="u" access="readwrite">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </property>
+  <method name="NoOperation">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitInterfacesAdded">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitInterfacesRemoved">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitObjectAdded">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitObjectWithManagerAdded">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitObjectRemoved">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.systemd.test2">
+  <method name="AlterSomething">
+   <arg type="s" direction="in"/>
+   <arg type="s" direction="out"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="Exit">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <property name="Something" type="s" access="readwrite">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </property>
+  <property name="AutomaticStringProperty" type="s" access="readwrite">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </property>
+  <property name="AutomaticIntegerProperty" type="u" access="readwrite">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </property>
+  <method name="NoOperation">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitInterfacesAdded">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitInterfacesRemoved">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitObjectAdded">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitObjectWithManagerAdded">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="EmitObjectRemoved">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+ </interface>
+</node>
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"https://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+ <interface name="org.freedesktop.DBus.Peer">
+  <method name="Ping"/>
+  <method name="GetMachineId">
+   <arg type="s" name="machine_uuid" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Introspectable">
+  <method name="Introspect">
+   <arg name="xml_data" type="s" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Properties">
+  <method name="Get">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="property_name" direction="in" type="s"/>
+   <arg name="value" direction="out" type="v"/>
+  </method>
+  <method name="GetAll">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="props" direction="out" type="a{sv}"/>
+  </method>
+  <method name="Set">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="property_name" direction="in" type="s"/>
+   <arg name="value" direction="in" type="v"/>
+  </method>
+  <signal name="PropertiesChanged">
+   <arg type="s" name="interface_name"/>
+   <arg type="a{sv}" name="changed_properties"/>
+   <arg type="as" name="invalidated_properties"/>
+  </signal>
+ </interface>
+ <node name="value"/>
+ <node name="foo"/>
+</node>
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"https://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+ <interface name="org.freedesktop.DBus.Peer">
+  <method name="Ping"/>
+  <method name="GetMachineId">
+   <arg type="s" name="machine_uuid" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Introspectable">
+  <method name="Introspect">
+   <arg name="xml_data" type="s" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Properties">
+  <method name="Get">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="property_name" direction="in" type="s"/>
+   <arg name="value" direction="out" type="v"/>
+  </method>
+  <method name="GetAll">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="props" direction="out" type="a{sv}"/>
+  </method>
+  <method name="Set">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="property_name" direction="in" type="s"/>
+   <arg name="value" direction="in" type="v"/>
+  </method>
+  <signal name="PropertiesChanged">
+   <arg type="s" name="interface_name"/>
+   <arg type="a{sv}" name="changed_properties"/>
+   <arg type="as" name="invalidated_properties"/>
+  </signal>
+ </interface>
+ <interface name="org.freedesktop.DBus.ObjectManager">
+  <method name="GetManagedObjects">
+   <arg type="a{oa{sa{sv}}}" name="object_paths_interfaces_and_properties" direction="out"/>
+  </method>
+  <signal name="InterfacesAdded">
+   <arg type="o" name="object_path"/>
+   <arg type="a{sa{sv}}" name="interfaces_and_properties"/>
+  </signal>
+  <signal name="InterfacesRemoved">
+   <arg type="o" name="object_path"/>
+   <arg type="as" name="interfaces"/>
+  </signal>
+ </interface>
+ <interface name="org.freedesktop.systemd.ValueTest">
+  <method name="NotifyTest">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <method name="NotifyTest2">
+   <annotation name="org.freedesktop.systemd1.Privileged" value="true"/>
+  </method>
+  <property name="Value" type="s" access="read">
+  </property>
+  <property name="Value2" type="s" access="read">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="invalidates"/>
+  </property>
+  <property name="Value3" type="s" access="read">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="const"/>
+  </property>
+  <property name="Value4" type="s" access="read">
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/>
+  </property>
+  <property name="AnExplicitProperty" type="s" access="read">
+   <annotation name="org.freedesktop.systemd1.Explicit" value="true"/>
+   <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="invalidates"/>
+  </property>
+ </interface>
+ <node name="a"/>
+ <node name="b"/>
+ <node name="c"/>
+</node>
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"https://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+ <interface name="org.freedesktop.DBus.Peer">
+  <method name="Ping"/>
+  <method name="GetMachineId">
+   <arg type="s" name="machine_uuid" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Introspectable">
+  <method name="Introspect">
+   <arg name="xml_data" type="s" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Properties">
+  <method name="Get">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="property_name" direction="in" type="s"/>
+   <arg name="value" direction="out" type="v"/>
+  </method>
+  <method name="GetAll">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="props" direction="out" type="a{sv}"/>
+  </method>
+  <method name="Set">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="property_name" direction="in" type="s"/>
+   <arg name="value" direction="in" type="v"/>
+  </method>
+  <signal name="PropertiesChanged">
+   <arg type="s" name="interface_name"/>
+   <arg type="a{sv}" name="changed_properties"/>
+   <arg type="as" name="invalidated_properties"/>
+  </signal>
+ </interface>
+ <interface name="org.freedesktop.DBus.ObjectManager">
+  <method name="GetManagedObjects">
+   <arg type="a{oa{sa{sv}}}" name="object_paths_interfaces_and_properties" direction="out"/>
+  </method>
+  <signal name="InterfacesAdded">
+   <arg type="o" name="object_path"/>
+   <arg type="a{sa{sv}}" name="interfaces_and_properties"/>
+  </signal>
+  <signal name="InterfacesRemoved">
+   <arg type="o" name="object_path"/>
+   <arg type="as" name="interfaces"/>
+  </signal>
+ </interface>
+ <node name="x"/>
+ <node name="y"/>
+ <node name="z"/>
+</node>
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"https://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+ <interface name="org.freedesktop.DBus.Peer">
+  <method name="Ping"/>
+  <method name="GetMachineId">
+   <arg type="s" name="machine_uuid" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Introspectable">
+  <method name="Introspect">
+   <arg name="xml_data" type="s" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Properties">
+  <method name="Get">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="property_name" direction="in" type="s"/>
+   <arg name="value" direction="out" type="v"/>
+  </method>
+  <method name="GetAll">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="props" direction="out" type="a{sv}"/>
+  </method>
+  <method name="Set">
+   <arg name="interface_name" direction="in" type="s"/>
+   <arg name="property_name" direction="in" type="s"/>
+   <arg name="value" direction="in" type="v"/>
+  </method>
+  <signal name="PropertiesChanged">
+   <arg type="s" name="interface_name"/>
+   <arg type="a{sv}" name="changed_properties"/>
+   <arg type="as" name="invalidated_properties"/>
+  </signal>
+ </interface>
+ <node name="10"/>
+ <node name="11"/>
+ <node name="12"/>
+ <node name="13"/>
+ <node name="14"/>
+ <node name="15"/>
+ <node name="16"/>
+ <node name="17"/>
+ <node name="18"/>
+ <node name="19"/>
+ <node name="20"/>
+ <node name="21"/>
+ <node name="22"/>
+ <node name="23"/>
+ <node name="24"/>
+ <node name="25"/>
+ <node name="26"/>
+ <node name="27"/>
+ <node name="28"/>
+ <node name="29"/>
+</node>
+‣ Type=method_return  Endian=l  Flags=1  Version=1 Cookie=19  ReplyCookie=18  Timestamp="..."
+  MESSAGE "a{sv}" {
+          ARRAY "{sv}" {
+                  DICT_ENTRY "sv" {
+                          STRING "Something";
+                          VARIANT "s" {
+                                  STRING "test";
+                          };
+                  };
+                  DICT_ENTRY "sv" {
+                          STRING "AutomaticStringProperty";
+                          VARIANT "s" {
+                                  STRING "Du Dödel, Du!";
+                          };
+                  };
+                  DICT_ENTRY "sv" {
+                          STRING "AutomaticIntegerProperty";
+                          VARIANT "u" {
+                                  UINT32 815;
+                          };
+                  };
+                  DICT_ENTRY "sv" {
+                          STRING "Something";
+                          VARIANT "s" {
+                                  STRING "test";
+                          };
+                  };
+                  DICT_ENTRY "sv" {
+                          STRING "AutomaticStringProperty";
+                          VARIANT "s" {
+                                  STRING "Du Dödel, Du!";
+                          };
+                  };
+                  DICT_ENTRY "sv" {
+                          STRING "AutomaticIntegerProperty";
+                          VARIANT "u" {
+                                  UINT32 815;
+                          };
+                  };
+          };
+  };
+
+‣ Type=method_return  Endian=l  Flags=1  Version=1 Cookie=22  ReplyCookie=21  Timestamp="..."
+  MESSAGE "a{oa{sa{sv}}}" {
+          ARRAY "{oa{sa{sv}}}" {
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/a";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.ObjectManager";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/a";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/a";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/a";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/a";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/c";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/c";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/c";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/c";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/c";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/10";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/10";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/10";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/10";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/10";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/11";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/11";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/11";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/11";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/11";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/12";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/12";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/12";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/12";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/12";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/13";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/13";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/13";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/13";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/13";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/14";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/14";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/14";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/14";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/14";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/15";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/15";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/15";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/15";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/15";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/16";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/16";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/16";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/16";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/16";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/17";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/17";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/17";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/17";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/17";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/18";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/18";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/18";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/18";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/18";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/19";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/19";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/19";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/19";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/19";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/20";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/20";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/20";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/20";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/20";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/21";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/21";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/21";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/21";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/21";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/22";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/22";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/22";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/22";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/22";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/23";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/23";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/23";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/23";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/23";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/24";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/24";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/24";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/24";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/24";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/25";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/25";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/25";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/25";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/25";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/26";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/26";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/26";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/26";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/26";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/27";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/27";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/27";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/27";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/27";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/28";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/28";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/28";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/28";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/28";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+                  DICT_ENTRY "oa{sa{sv}}" {
+                          OBJECT_PATH "/value/b/29";
+                          ARRAY "{sa{sv}}" {
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Peer";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Introspectable";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.DBus.Properties";
+                                          ARRAY "{sv}" {
+                                          };
+                                  };
+                                  DICT_ENTRY "sa{sv}" {
+                                          STRING "org.freedesktop.systemd.ValueTest";
+                                          ARRAY "{sv}" {
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/29";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value2";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/29";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value3";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/29";
+                                                          };
+                                                  };
+                                                  DICT_ENTRY "sv" {
+                                                          STRING "Value4";
+                                                          VARIANT "s" {
+                                                                  STRING "object 0x1e, path /value/b/29";
+                                                          };
+                                                  };
+                                          };
+                                  };
+                          };
+                  };
+          };
+  };
+
+‣ Type=signal  Endian=l  Flags=1  Version=1 Cookie=23  Timestamp="..."
+  Path=/value/a  Interface=org.freedesktop.DBus.Properties  Member=PropertiesChanged
+  MESSAGE "sa{sv}as" {
+          STRING "org.freedesktop.systemd.ValueTest";
+          ARRAY "{sv}" {
+                  DICT_ENTRY "sv" {
+                          STRING "Value";
+                          VARIANT "s" {
+                                  STRING "object 0x1e, path /value/a";
+                          };
+                  };
+          };
+          ARRAY "s" {
+          };
+  };
+
+‣ Type=signal  Endian=l  Flags=1  Version=1 Cookie=25  Timestamp="..."
+  Path=/value/a  Interface=org.freedesktop.DBus.Properties  Member=PropertiesChanged
+  MESSAGE "sa{sv}as" {
+          STRING "org.freedesktop.systemd.ValueTest";
+          ARRAY "{sv}" {
+                  DICT_ENTRY "sv" {
+                          STRING "Value";
+                          VARIANT "s" {
+                                  STRING "object 0x1e, path /value/a";
+                          };
+                  };
+          };
+          ARRAY "s" {
+                  STRING "Value2";
+                  STRING "AnExplicitProperty";
+          };
+  };
+
+‣ Type=signal  Endian=l  Flags=1  Version=1 Cookie=27  Timestamp="..."
+  Path=/value/a  Interface=org.freedesktop.DBus.ObjectManager  Member=InterfacesAdded
+  MESSAGE "oa{sa{sv}}" {
+          OBJECT_PATH "/value/a/x";
+          ARRAY "{sa{sv}}" {
+                  DICT_ENTRY "sa{sv}" {
+                          STRING "org.freedesktop.systemd.ValueTest";
+                          ARRAY "{sv}" {
+                                  DICT_ENTRY "sv" {
+                                          STRING "Value";
+                                          VARIANT "s" {
+                                                  STRING "object 0x1e, path /value/a/x";
+                                          };
+                                  };
+                                  DICT_ENTRY "sv" {
+                                          STRING "Value3";
+                                          VARIANT "s" {
+                                                  STRING "object 0x1e, path /value/a/x";
+                                          };
+                                  };
+                                  DICT_ENTRY "sv" {
+                                          STRING "Value4";
+                                          VARIANT "s" {
+                                                  STRING "object 0x1e, path /value/a/x";
+                                          };
+                                  };
+                          };
+                  };
+          };
+  };
+
+‣ Type=signal  Endian=l  Flags=1  Version=1 Cookie=29  Timestamp="..."
+  Path=/value/a  Interface=org.freedesktop.DBus.ObjectManager  Member=InterfacesRemoved
+  MESSAGE "oas" {
+          OBJECT_PATH "/value/a/x";
+          ARRAY "s" {
+                  STRING "org.freedesktop.systemd.ValueTest";
+          };
+  };
+
+‣ Type=signal  Endian=l  Flags=1  Version=1 Cookie=31  Timestamp="..."
+  Path=/value/a  Interface=org.freedesktop.DBus.ObjectManager  Member=InterfacesAdded
+  MESSAGE "oa{sa{sv}}" {
+          OBJECT_PATH "/value/a/x";
+          ARRAY "{sa{sv}}" {
+                  DICT_ENTRY "sa{sv}" {
+                          STRING "org.freedesktop.DBus.Peer";
+                          ARRAY "{sv}" {
+                          };
+                  };
+                  DICT_ENTRY "sa{sv}" {
+                          STRING "org.freedesktop.DBus.Introspectable";
+                          ARRAY "{sv}" {
+                          };
+                  };
+                  DICT_ENTRY "sa{sv}" {
+                          STRING "org.freedesktop.DBus.Properties";
+                          ARRAY "{sv}" {
+                          };
+                  };
+                  DICT_ENTRY "sa{sv}" {
+                          STRING "org.freedesktop.systemd.ValueTest";
+                          ARRAY "{sv}" {
+                                  DICT_ENTRY "sv" {
+                                          STRING "Value";
+                                          VARIANT "s" {
+                                                  STRING "object 0x1e, path /value/a/x";
+                                          };
+                                  };
+                                  DICT_ENTRY "sv" {
+                                          STRING "Value3";
+                                          VARIANT "s" {
+                                                  STRING "object 0x1e, path /value/a/x";
+                                          };
+                                  };
+                                  DICT_ENTRY "sv" {
+                                          STRING "Value4";
+                                          VARIANT "s" {
+                                                  STRING "object 0x1e, path /value/a/x";
+                                          };
+                                  };
+                          };
+                  };
+          };
+  };
+
+‣ Type=signal  Endian=l  Flags=1  Version=1 Cookie=33  Timestamp="..."
+  Path=/value/a  Interface=org.freedesktop.DBus.ObjectManager  Member=InterfacesAdded
+  MESSAGE "oa{sa{sv}}" {
+          OBJECT_PATH "/value/a";
+          ARRAY "{sa{sv}}" {
+                  DICT_ENTRY "sa{sv}" {
+                          STRING "org.freedesktop.DBus.Peer";
+                          ARRAY "{sv}" {
+                          };
+                  };
+                  DICT_ENTRY "sa{sv}" {
+                          STRING "org.freedesktop.DBus.Introspectable";
+                          ARRAY "{sv}" {
+                          };
+                  };
+                  DICT_ENTRY "sa{sv}" {
+                          STRING "org.freedesktop.DBus.Properties";
+                          ARRAY "{sv}" {
+                          };
+                  };
+                  DICT_ENTRY "sa{sv}" {
+                          STRING "org.freedesktop.DBus.ObjectManager";
+                          ARRAY "{sv}" {
+                          };
+                  };
+                  DICT_ENTRY "sa{sv}" {
+                          STRING "org.freedesktop.systemd.ValueTest";
+                          ARRAY "{sv}" {
+                                  DICT_ENTRY "sv" {
+                                          STRING "Value";
+                                          VARIANT "s" {
+                                                  STRING "object 0x1e, path /value/a";
+                                          };
+                                  };
+                                  DICT_ENTRY "sv" {
+                                          STRING "Value3";
+                                          VARIANT "s" {
+                                                  STRING "object 0x1e, path /value/a";
+                                          };
+                                  };
+                                  DICT_ENTRY "sv" {
+                                          STRING "Value4";
+                                          VARIANT "s" {
+                                                  STRING "object 0x1e, path /value/a";
+                                          };
+                                  };
+                          };
+                  };
+          };
+  };
+
+‣ Type=signal  Endian=l  Flags=1  Version=1 Cookie=35  Timestamp="..."
+  Path=/value/a  Interface=org.freedesktop.DBus.ObjectManager  Member=InterfacesRemoved
+  MESSAGE "oas" {
+          OBJECT_PATH "/value/a/x";
+          ARRAY "s" {
+                  STRING "org.freedesktop.DBus.Peer";
+                  STRING "org.freedesktop.DBus.Introspectable";
+                  STRING "org.freedesktop.DBus.Properties";
+                  STRING "org.freedesktop.systemd.ValueTest";
+          };
+  };
+

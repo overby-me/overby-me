@@ -1,0 +1,83 @@
+‣ Type=method_call  Endian=l  Flags=0  Version=1 Cookie=4711  Timestamp="Sat 2026-12-26 18:09:28.990302 UTC"
+  Destination=foobar.waldo  Path=/  Interface=foobar.waldo  Member=Piep
+  MESSAGE "ssasgsassa{yv}y(ty)y(yt)yba(ss)assaiaua(stdo)" {
+          STRING "a string";
+          STRING "";
+          ARRAY "s" {
+                  STRING "string #1";
+                  STRING "string #2";
+          };
+          SIGNATURE "sba(tt)ss";
+          STRING "foobar";
+          ARRAY "s" {
+                  STRING "foo";
+                  STRING "bar";
+                  STRING "waldo";
+                  STRING "piep";
+                  STRING "pap";
+          };
+          STRING "after";
+          ARRAY "{yv}" {
+                  DICT_ENTRY "yv" {
+                          BYTE 3;
+                          VARIANT "s" {
+                                  STRING "foo";
+                          };
+                  };
+                  DICT_ENTRY "yv" {
+                          BYTE 5;
+                          VARIANT "s" {
+                                  STRING "waldo";
+                          };
+                  };
+          };
+          BYTE 8;
+          STRUCT "ty" {
+                  UINT64 777;
+                  BYTE 7;
+          };
+          BYTE 9;
+          STRUCT "yt" {
+                  BYTE 77;
+                  UINT64 7777;
+          };
+          BYTE 10;
+          BOOLEAN true;
+          ARRAY "(ss)" {
+                  STRUCT "ss" {
+                          STRING "aaa";
+                          STRING "1";
+                  };
+                  STRUCT "ss" {
+                          STRING "bbb";
+                          STRING "2";
+                  };
+                  STRUCT "ss" {
+                          STRING "ccc";
+                          STRING "3";
+                  };
+          };
+          ARRAY "s" {
+                  STRING "foobar";
+                  STRING "waldo";
+          };
+          STRING "hallo";
+          ARRAY "i" {
+                  INT32 -1;
+                  INT32 -2;
+                  INT32 0;
+                  INT32 1;
+                  INT32 2;
+          };
+          ARRAY "u" {
+          };
+          ARRAY "(stdo)" {
+                  STRUCT "stdo" {
+                          STRING "foo";
+                          UINT64 815;
+                          DOUBLE 47;
+                          OBJECT_PATH "/";
+                  };
+          };
+  };
+
