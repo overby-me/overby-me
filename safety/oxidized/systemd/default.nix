@@ -41,6 +41,11 @@ in {
       # Tests of nixpkgs for its systemd, with ours. For the comparison there is `nixosTests` of nixpkgs.
       ++ map (name: check "nixos-${name}" (pkgs: (nixos pkgs).${name})) (readList ./nixos/tests.txt)
       ++ [
+        (check "unit-tests" (pkgs:
+          import ./unit-tests {
+            inherit pkgs;
+            package = pkgs.oxidized-systemd;
+          }))
         (check "upstream-registry" (pkgs: (upstream pkgs).registry))
         (check "upstream-pin" (pkgs:
           pkgs.runCommand "oxidized-systemd-upstream-pin" {

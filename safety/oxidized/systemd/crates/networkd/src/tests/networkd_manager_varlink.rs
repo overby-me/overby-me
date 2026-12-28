@@ -351,6 +351,10 @@ fn resolve_hook() {
     manager_notify_hook_filters(&mut m).unwrap();
     assert!(pump(&mut m, &mut client)[0].continues());
     client.close();
-    pump(&mut m, &mut client);
-    assert!(m.query_filter_subscriptions.is_empty());
+    // A program that another test is starting has a copy of the socket until it is executed.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !m.query_filter_subscriptions.is_empty() {
+        assert!(std::time::Instant::now() < end, "timed out");
+        sd_event::run(&mut m, 100_000).unwrap();
+    }
 }

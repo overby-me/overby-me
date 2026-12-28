@@ -51,7 +51,8 @@ On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daem
 In numbers:
 
 - 175 crates with about 800,000 lines, unit tests and generated tables included
-- About 3,360 unit tests, and 94 more that need privileges, a TPM or upstream's programs and are ignored by default
+- About 3,430 unit tests, and 94 more that need privileges, a TPM or upstream's programs and are ignored by `cargo test`. A Nix check
+  runs all of them in a virtual machine
 - The programs were compared with C directly as well, over tens of thousands of command lines and calls. That is not part of the
   suite and does not run by itself, see [docs/TESTING.md](docs/TESTING.md#comparing-with-c)
 

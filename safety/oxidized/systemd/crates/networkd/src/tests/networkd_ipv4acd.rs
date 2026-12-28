@@ -47,7 +47,9 @@ fn conflict() {
     let l = Rc::clone(&link);
     run_until(&mut m, |_| !l.ipv4acd_by_address.borrow().is_empty());
     let acd = ipv4acds(&link).pop().unwrap();
-    assert!(!acd.is_bound() && link.addresses().is_empty());
+    // On a busy machine the kernel is done with an address of its own for IPv6 before the test ends.
+    let has_address = |link: &Link| link.addresses().iter().any(|a| a.in_addr.is_ipv4());
+    assert!(!acd.is_bound() && !has_address(&link));
 
     let l = Rc::clone(&link);
     run_until(&mut m, |_| l.static_addresses_configured.get());
@@ -56,7 +58,7 @@ fn conflict() {
 
     on_acd(&mut m, &acd, Ipv4AcdEvent::Conflict, &link);
     let l = Rc::clone(&link);
-    run_until(&mut m, |_| l.addresses().is_empty());
+    run_until(&mut m, |_| !has_address(&l));
     assert!(link.ipv4acd_by_address.borrow().is_empty() && !acd.is_running());
     assert!(!ip(&["address", "show", "dev", "dummy98"]).contains("inet 10.0.0.1/24"));
 }

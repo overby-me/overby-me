@@ -1,9 +1,9 @@
 use super::*;
 use crate::tmpfile_util::mkdtemp_malloc;
 
-#[path = "in_child.rs"]
-mod in_child;
-use in_child::in_child;
+#[path = "fs_helpers.rs"]
+mod helpers;
+use helpers::{forked, in_mount_namespace};
 
 const ID: Id128 = Id128::make("0102030405060708090a0b0c0d0e0f10");
 const NO: MachineIdSetupFlags = MachineIdSetupFlags::empty();
@@ -78,58 +78,49 @@ fn of_another_root() {
     machine_id_commit(Some(&t.0)).unwrap();
 }
 
-/// Needs a mount namespace, and gets it from a user namespace.
+/// In a process with a single thread, since /proc/self is about the first one.
 #[test]
 fn transient() {
-    in_child(|| {
-        let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
-        // SAFETY: plain system call.
-        if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) } < 0 {
-            return;
-        }
-        std::fs::write("/proc/self/setgroups", "deny").unwrap();
-        std::fs::write("/proc/self/uid_map", format!("0 {uid} 1")).unwrap();
-        std::fs::write("/proc/self/gid_map", format!("0 {gid} 1")).unwrap();
+    in_mount_namespace(|| {
+        forked(|| {
+            let t = Tree::new();
+            std::fs::create_dir(t.path("run")).unwrap();
+            let none = None::<&str>;
+            nix::mount::mount(
+                Some("tmpfs"),
+                t.path("run").as_str(),
+                Some("tmpfs"),
+                MsFlags::empty(),
+                none,
+            )
+            .unwrap();
+            let id =
+                machine_id_setup(Some(&t.0), ID, MachineIdSetupFlags::FORCE_TRANSIENT).unwrap();
+            assert_eq!(id, ID);
+            assert_eq!(t.machine_id(), format!("{ID}\n"));
+            assert_eq!(
+                std::fs::read_to_string(t.path("run/machine-id")).unwrap(),
+                format!("{ID}\n")
+            );
+            let etc = nix::fcntl::open(
+                t.path("etc/machine-id").as_str(),
+                OFlag::O_PATH,
+                Mode::empty(),
+            )
+            .unwrap();
+            assert_eq!(is_mount_point_at(etc.as_fd(), "", 0), Ok(true));
+            assert_eq!(machine_id_setup(Some(&t.0), Id128::NULL, NO), Ok(ID));
 
-        let t = Tree::new();
-        std::fs::create_dir(t.path("run")).unwrap();
-        let none = None::<&str>;
-        if nix::mount::mount(
-            Some("tmpfs"),
-            t.path("run").as_str(),
-            Some("tmpfs"),
-            MsFlags::empty(),
-            none,
-        )
-        .is_err()
-        {
-            return;
-        }
-        let id = machine_id_setup(Some(&t.0), ID, MachineIdSetupFlags::FORCE_TRANSIENT).unwrap();
-        assert_eq!(id, ID);
-        assert_eq!(t.machine_id(), format!("{ID}\n"));
-        assert_eq!(
-            std::fs::read_to_string(t.path("run/machine-id")).unwrap(),
-            format!("{ID}\n")
-        );
-        let etc = nix::fcntl::open(
-            t.path("etc/machine-id").as_str(),
-            OFlag::O_PATH,
-            Mode::empty(),
-        )
-        .unwrap();
-        assert_eq!(is_mount_point_at(etc.as_fd(), "", 0), Ok(true));
-        assert_eq!(machine_id_setup(Some(&t.0), Id128::NULL, NO), Ok(ID));
-
-        machine_id_commit(Some(&t.0)).unwrap();
-        let etc = nix::fcntl::open(
-            t.path("etc/machine-id").as_str(),
-            OFlag::O_PATH,
-            Mode::empty(),
-        )
-        .unwrap();
-        assert_eq!(is_mount_point_at(etc.as_fd(), "", 0), Ok(false));
-        assert_eq!(t.machine_id(), format!("{ID}\n"));
-        nix::mount::umount(t.path("run").as_str()).unwrap();
+            machine_id_commit(Some(&t.0)).unwrap();
+            let etc = nix::fcntl::open(
+                t.path("etc/machine-id").as_str(),
+                OFlag::O_PATH,
+                Mode::empty(),
+            )
+            .unwrap();
+            assert_eq!(is_mount_point_at(etc.as_fd(), "", 0), Ok(false));
+            assert_eq!(t.machine_id(), format!("{ID}\n"));
+            nix::mount::umount(t.path("run").as_str()).unwrap();
+        })
     });
 }

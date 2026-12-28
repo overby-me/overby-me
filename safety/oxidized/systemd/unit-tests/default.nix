@@ -1,0 +1,157 @@
+# All unit tests as root in a virtual machine, with everything they ask for. Plain `cargo test` leaves out those that need a TPM, change
+# the kernel or compare with upstream's programs, and others skip themselves there. See ../docs/TESTING.md.
+{
+  pkgs,
+  package,
+}: let
+  inherit (pkgs) lib;
+  # Upstream's build for its test image, with its unit tests, and its sources.
+  pristine = import ../upstream/systemd.nix {inherit pkgs;};
+  upstreamSource = pristine.src;
+
+  # The tests have the path of their sources compiled in: this one, in the sandbox of Nix.
+  source = "/build/source";
+
+  programs = pkgs.stdenv.mkDerivation {
+    pname = "oxidized-systemd-unit-tests";
+    inherit (package) version src cargoDeps buildInputs;
+    nativeBuildInputs = with pkgs; [
+      cargo
+      jq
+      pkg-config
+      rustPlatform.cargoSetupHook
+      rustc
+    ];
+
+    # Nobody debugs these, and with the information for it they take tens of gigabytes.
+    env.CARGO_PROFILE_DEV_DEBUG = "false";
+
+    buildPhase = ''
+      runHook preBuild
+      [ "$PWD" = ${source} ]
+      export CARGO_TARGET_DIR=$PWD/target
+      cargo test --workspace --frozen --no-run --message-format=json -j $NIX_BUILD_CORES >messages.json
+      runHook postBuild
+    '';
+
+    # Everything stays where cargo has put it, since tests look for programs there.
+    installPhase = ''
+      runHook preInstall
+      jq -r 'select(.reason == "compiler-artifact" and .executable != null)
+        | [if .profile.test then "test" else "program" end, .manifest_path, .target.name, .executable] | @tsv' messages.json >all.tsv
+      mkdir $out
+      grep ^test all.tsv | cut -f2- >$out/tests.tsv
+      cut -f4 all.tsv | while read -r file; do
+        install -D "$file" "$out/target/''${file#$CARGO_TARGET_DIR/}"
+      done
+      runHook postInstall
+    '';
+    stripAllList = ["target"];
+  };
+
+  # These are the outputs for compiling.
+  libraries = lib.concatMapStringsSep ":" (p: "${p.lib or p.out or p}/lib") package.buildInputs;
+in
+  pkgs.testers.runNixOSTest {
+    name = "oxidized-systemd-unit-tests";
+
+    nodes.machine = {
+      systemd.package = package;
+      # Tests of BPF programs need the hooks of the kernel.
+      security.lsm = lib.mkForce ["landlock" "yama" "bpf"];
+      boot.kernelPackages = pkgs.linuxPackages_latest;
+      boot.supportedFilesystems = ["btrfs"];
+      services.resolved.enable = true;
+      services.homed.enable = true;
+      services.userdbd.enable = true;
+      systemd.additionalUpstreamSystemUnits = [
+        "systemd-mountfsd.service"
+        "systemd-mountfsd.socket"
+        "systemd-nsresourced.service"
+        "systemd-nsresourced.socket"
+      ];
+      systemd.sockets.systemd-mountfsd.wantedBy = ["sockets.target"];
+      systemd.sockets.systemd-nsresourced.wantedBy = ["sockets.target"];
+      users.users.alice = {
+        isNormalUser = true;
+        linger = true;
+      };
+      systemd.tmpfiles.rules = [
+        "d /run/user/0 0700 root root"
+        # Where the tests look, since they are built without the options of NixOS.
+        "L /usr/share/zoneinfo - - - - ${pkgs.tzdata}/share/zoneinfo"
+      ];
+
+      virtualisation = {
+        cores = 4;
+        memorySize = 4096;
+        diskSize = 4096;
+        emptyDiskImages = [8192];
+        fileSystems."/var/tmp" = {
+          device = "/dev/vdb";
+          fsType = "btrfs";
+          autoFormat = true;
+        };
+      };
+
+      environment.systemPackages = with pkgs; [
+        acl
+        btrfs-progs
+        cryptsetup
+        dbus
+        dosfstools
+        e2fsprogs
+        erofs-utils
+        exfatprogs
+        f2fs-tools
+        iproute2
+        jq
+        keyutils
+        lvm2
+        lz4
+        nushell
+        openssl
+        squashfsTools
+        swtpm
+        util-linux
+        xfsprogs
+        xorriso
+      ];
+
+      environment.variables = {
+        UNIT_TEST_PROGRAMS = "${programs}";
+        UNIT_TEST_SOURCE = "${package.src}";
+        UNIT_TEST_LIBRARIES = libraries;
+
+        FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
+        NETDEV_DIR = "${upstreamSource}/test/test-network/conf";
+        NETWORK_GPERF_DIR = "${upstreamSource}/src/network";
+        UNIT_TESTS = "${pristine}/usr/lib/systemd/tests/unit-tests";
+        TEST_VARLINK_IDL = "${pristine}/usr/lib/systemd/tests/unit-tests/test-varlink-idl";
+        TEST_VARLINKCTL = "${pristine}/usr/bin/varlinkctl";
+        NSS_MODULE_DIR = "${package}/lib";
+        NSS_REFERENCE_DIR = "${package.upstream}/lib";
+        SYSTEMD_ANALYZE = "${pristine}/usr/bin/systemd-analyze";
+        SYSTEMD_CREDS = "${pristine}/usr/bin/systemd-creds";
+        SYSTEMD_ESCAPE = "${pristine}/usr/bin/systemd-escape";
+        SYSTEMD_FSTAB_GENERATOR = "${pristine}/usr/lib/systemd/system-generators/systemd-fstab-generator";
+        SYSTEMD_ID128 = "${pristine}/usr/bin/systemd-id128";
+        SYSTEMD_SYSCTL = "${pristine}/usr/lib/systemd/systemd-sysctl";
+        SYSTEMD_SYSTEMCTL = "${pristine}/usr/bin/systemctl";
+        SYSTEMD_SYSUSERS = "${pristine}/usr/bin/systemd-sysusers";
+        SYSTEMD_TMPFILES = "${pristine}/usr/bin/systemd-tmpfiles";
+      };
+    };
+
+    testScript = ''
+      machine.wait_for_unit("multi-user.target")
+      machine.wait_for_unit("user@1000.service")
+      machine.succeed("nu --no-config-file ${./images.nu} /var/lib/test-images >&2")
+      machine.succeed("cat /var/lib/test-images/expected.tsv >&2")
+      status, _ = machine.execute("nu --no-config-file ${./run.nu} ${source} /tmp/logs /var/lib/test-images >&2", timeout=3600)
+      machine.copy_from_machine("/tmp/logs")
+      assert status == 0, "unit tests failed, see logs/"
+    '';
+
+    passthru = {inherit programs;};
+  }

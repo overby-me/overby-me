@@ -92,28 +92,28 @@ The 90 without a counterpart:
 
 ### Ignored unit tests
 
-They are `#[ignore]`d since they need something that a plain `cargo test` must not or cannot use. How to run them is in
-[TESTING.md](TESTING.md#unit-tests). Nothing runs them regularly.
+They are `#[ignore]`d since they need something that a plain `cargo test` must not or cannot use. The check `oxidized-systemd-unit-tests`
+has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
-| Number | Where | Needs | Last run |
-|-|-|-|-|
-| 24 | sd-tpm2 | a software TPM | pass, 2026-12-27 |
-| 11 | sd-dissect | root in a VM, mountfsd and nsresourced | pass, 2026-12-27 |
-| 9 | core, BPF programs | root in a VM | pass, 2026-12-26 |
-| 7 | nsresourced (`test-userns-restrict.c`, which no upstream suite runs either) | root in a VM, `/var/tmp` on Btrfs | pass, 2026-12-26 |
-| 7 | networkd: traffic control, bridges, a route | root in a VM | pass, 2026-12-27 |
-| 8 | libsystemd-network | `$FUZZ_CORPUS` | pass, 2026-12-27 |
-| 6 | networkd | `$FUZZ_CORPUS`, `$NETDEV_DIR`, `$NETWORK_GPERF_DIR` | no panic, all settings there |
-| 7 | sd-varlink | upstream's `test-varlink-idl` and `varlinkctl` | pass, 2026-12-26 |
-| 2 | core, D-Bus | `$DUMP_BUS_INTERFACES`, dbus-daemon | not recorded |
-| 4 | sd-device, those that go over all devices | a VM: they read files of every device, which wakes hardware such as graphics cards | pass, 2026-12-28 |
-| 3 | nss-systemd, compared with upstream's module | a sandbox with services to ask, and `$NSS_NAMES` | the same as C in 450,938 calls, 2026-12-27 |
-| 1 | sd-dns | upstream's unit tests | pass, 139,060 records |
-| 1 | sd-basic, btrfs | root and a loop device | pass |
-| 1 | sd-machine-shared | root in a VM | pass |
-| 1 | nss-resolve | a sandbox with a fake resolved | pass |
-| 1 | sd-dissect, `blkid_util` | a directory of images | not recorded |
-| 1 | nspawn | `/run/systemd` | never |
+| Number | Where | Needs |
+|-|-|-|
+| 24 | sd-tpm2 | a software TPM |
+| 11 | sd-dissect | root in a VM, mountfsd and nsresourced |
+| 9 | core, BPF programs | root in a VM |
+| 7 | nsresourced (`test-userns-restrict.c`, which no upstream suite runs either) | root in a VM, `/var/tmp` on Btrfs |
+| 7 | networkd: traffic control, bridges, a route | root in a VM |
+| 8 | libsystemd-network | `$FUZZ_CORPUS` |
+| 6 | networkd | `$FUZZ_CORPUS`, `$NETDEV_DIR`, `$NETWORK_GPERF_DIR` |
+| 7 | sd-varlink | upstream's `test-varlink-idl` and `varlinkctl` |
+| 2 | core, D-Bus | `$DUMP_BUS_INTERFACES`, dbus-daemon |
+| 4 | sd-device, those that go over all devices | a VM: they read files of every device, which wakes hardware such as graphics cards |
+| 3 | nss-systemd, compared with upstream's module | a sandbox with services to ask, and `$NSS_NAMES` |
+| 1 | sd-dns | upstream's unit tests |
+| 1 | sd-basic, btrfs | root and a loop device |
+| 1 | sd-machine-shared | root in a VM |
+| 1 | nss-resolve | a sandbox with a fake resolved |
+| 1 | sd-dissect, `blkid_util` | a directory of images |
+| 1 | nspawn | `/run/systemd` |
 
 Tests that need a C library, or root in a VM, and are not ignored print that they skip and count as passed. Plain `cargo test` therefore
 says less than its number: [TESTING.md](TESTING.md#unit-tests).

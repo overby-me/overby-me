@@ -87,7 +87,7 @@ fn a_part_of_an_image_is_probed_like_a_device() {
 }
 
 /// Compares with blkid(8): `$SD_DISSECT_TEST_IMAGES` is a directory of images, with their names, "ambiguous" or "ok", and
-/// `TYPE=`, `USAGE=`, `UUID=`, `PTTYPE=` and `PTUUID=` of `blkid -p` in `expected.tsv`.
+/// `TYPE=`, `USAGE=`, `UUID=`, `PTTYPE=` and `PTUUID=` of `blkid -p` in `expected.tsv`. See unit-tests/images.nu.
 #[test]
 #[ignore = "needs a directory of images"]
 fn same_results_as_blkid() {
@@ -102,6 +102,9 @@ fn same_results_as_blkid() {
         );
         let f = std::fs::File::open(dir.join(name)).unwrap();
         let mut p = Probe::new(f.as_fd(), 0, 0).unwrap();
+        if name.contains("4096") {
+            p.set_sector_size(4096);
+        }
         let get = |key: &str| {
             values
                 .split(' ')
@@ -129,9 +132,5 @@ fn same_results_as_blkid() {
             id(get("PTUUID")),
             "{name}"
         );
-        if name.contains("4096") {
-            p.set_sector_size(4096);
-        }
-        println!("{name}: {:#?}", p.partition_table().unwrap());
     }
 }

@@ -387,7 +387,12 @@ fn executables_are_found_in_the_path_variable() {
     let sh = path_simplify(&sh);
     let dir = path_extract_directory(&sh).unwrap();
     std::env::set_current_dir(&dir).unwrap();
-    assert_eq!(find_executable("./sh"), Ok(sh.clone()));
+    // The kernel does not know which symbolic links led here.
+    let resolved = std::env::current_dir().unwrap();
+    assert_eq!(
+        find_executable("./sh").as_deref(),
+        Ok(resolved.join("sh").to_str().unwrap())
+    );
 
     // SAFETY: nobody else runs in this process.
     unsafe { std::env::set_var("PATH", format!("relative::/doesnotexist:{dir}")) };

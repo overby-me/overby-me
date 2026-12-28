@@ -48,6 +48,11 @@ impl Drop for TempDir {
 /// and there the closure. Whoever is not root becomes that of a user namespace. Where neither is
 /// possible the test is skipped, like upstream's are for everybody but root.
 pub fn in_mount_namespace<F: FnOnce()>(f: F) {
+    in_namespaces(CloneFlags::CLONE_NEWNS, f);
+}
+
+/// The same with more namespaces than that. A test cannot unshare them itself: it is a thread, which gets no user namespace.
+pub fn in_namespaces<F: FnOnce()>(namespaces: CloneFlags, f: F) {
     const MARKER: &str = "SD_BASIC_TEST_NAMESPACE";
     if std::env::var_os(MARKER).is_some() {
         return f();
@@ -63,7 +68,8 @@ pub fn in_mount_namespace<F: FnOnce()>(f: F) {
     let gid_map = format!("0 {} 1", nix::unistd::getegid());
     let enter = move || {
         unshare(
-            CloneFlags::CLONE_NEWNS
+            namespaces
+                | CloneFlags::CLONE_NEWNS
                 | if root {
                     CloneFlags::empty()
                 } else {

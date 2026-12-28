@@ -4,7 +4,7 @@ There are three layers. Each one finds what the others do not:
 
 | Layer | What it shows | Runs by itself |
 |-|-|-|
-| [Unit tests](#unit-tests) | functions behave like upstream's, with upstream's vectors | `cargo test` |
+| [Unit tests](#unit-tests) | functions behave like upstream's, with upstream's vectors | `cargo test`, and all of them in one Nix check |
 | [Upstream's integration suite](#upstreams-integration-suite) | the programs work together in a system, as upstream wants it | one Nix check per test |
 | [Comparisons with C](#comparing-with-c) | same output, status, files and messages, also where nobody has written a test | no |
 
@@ -13,12 +13,18 @@ There are three layers. Each one finds what the others do not:
 ```sh
 cargo test --workspace
 cargo test -p sd-basic -- calendarspec
+nix build .#checks.x86_64-linux.oxidized-systemd-unit-tests -L   # all of them in a virtual machine, 15 minutes
 ```
 
 They are ports of upstream's `test-*.c` with their vectors, the replay of upstream's fuzz corpora, and tests of our own for what
 those do not reach. Which of upstream's are missing is in [TEST-OVERRIDES.md](TEST-OVERRIDES.md#upstreams-unit-tests).
 
-**Plain `cargo test` tests less than it says.** Three kinds of tests need something that is not there by default:
+**Plain `cargo test` tests less than it says.** Three kinds of tests need something that is not there by default. The Nix check
+(`unit-tests/`) has all of it: a TPM, the C libraries, upstream's programs and fuzz corpora, images of file systems, and a kernel that
+may be changed. It runs every test program as an ordinary user, then as root, and then what is ignored. If it fails, its logs are gone
+with it: build `.driver` of the check and start `nixos-test-driver -o DIRECTORY` to keep them.
+
+To run such a test by hand:
 
 | Needs | Without it | How to give it |
 |-|-|-|
@@ -59,8 +65,8 @@ is the check that such a test begins with.
 Tests that go over all devices belong there too, though they only read: reading a file in `/sys` can wake a device, and the answer of a
 graphics driver to that may be to hang.
 
-The test image can run them. Build the test program, lay it out in a tree together with a script that takes the place of
-`TEST-01-BASIC.sh`, and boot the tree with [`--patch`](#upstreams-integration-suite):
+The Nix check runs them. While you work on one, the test image is quicker: build the test program, lay it out in a tree together with a
+script that takes the place of `TEST-01-BASIC.sh`, and boot the tree with [`--patch`](#upstreams-integration-suite):
 
 ```sh
 cargo test -p sd-dissect --test privileged --no-run     # prints the path of the program
@@ -72,15 +78,15 @@ boot TEST-01-BASIC OUTPUT-DIRECTORY --timeout 300 --patch TREE
 The line in the script is `/usr/lib/oxidized/unit-tests --ignored --test-threads=1 --nocapture`, and the result is in `console.txt`.
 Mount a Btrfs over `/var/tmp` first for `nsresourced`, `nspawn` and `sd-machine-shared`.
 
-`#[ignore]`d for this reason are tests in core (BPF, 9), nsresourced (7), sd-dissect (11), networkd (7), sd-device (4), sd-basic,
-sd-machine-shared and nspawn (1 each).
-
 ### Adding tests
 
 - Port upstream's test with its vectors, under the name of its C file. If one does not make sense here, it goes into
   [TEST-OVERRIDES.md](TEST-OVERRIDES.md).
 - A parser of data from outside gets upstream's corpus and damaged copies of it as input, and must not panic.
 - A test that skips says so on standard output.
+- A test is a thread among others. It gets no user namespace, and `/proc/self` is about the first thread. Use `in_namespaces()` and `forked()`
+  of `crates/sd-basic/src/tests/fs_helpers.rs`.
+- What a test needs in addition belongs in `unit-tests/default.nix`, or else nobody runs it.
 
 ## Upstream's integration suite
 

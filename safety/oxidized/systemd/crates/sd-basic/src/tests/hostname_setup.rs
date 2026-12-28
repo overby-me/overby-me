@@ -1,9 +1,13 @@
 use super::*;
 use crate::tmpfile_util::mkdtemp_malloc;
 
+#[path = "fs_helpers.rs"]
+mod helpers;
 #[path = "in_child.rs"]
 mod in_child;
+use helpers::in_namespaces;
 use in_child::in_child_of;
+use nix::sched::CloneFlags;
 
 /// Only for child processes without other threads.
 fn setenv(name: &str, value: &str) {
@@ -151,62 +155,55 @@ fn setup_without_effect() {
     });
 }
 
-/// Needs a UTS namespace, and gets it from a user namespace if we are not root.
 #[test]
 fn default_is_derived_again() {
+    if sd_id128_get_machine().is_err() {
+        println!("no machine ID, skipping");
+        return;
+    }
     isolated(|d| {
-        // SAFETY: plain system calls.
-        let unshared = unsafe {
-            libc::unshare(libc::CLONE_NEWUTS) == 0
-                || libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWUTS) == 0
-        };
-        if !unshared || sd_id128_get_machine().is_err() {
-            return;
-        }
-        let hint = format!("{d}/default-hostname");
-        setenv("SYSTEMD_RUN_DEFAULT_HOSTNAME_PATH", &hint);
-        setenv("SYSTEMD_DEFAULT_HOSTNAME", "test-????");
-        let setup_from = |name: &str| {
-            if sethostname_idempotent(name) == Err(Errno::EPERM) {
-                return None;
+        in_namespaces(CloneFlags::CLONE_NEWUTS, || {
+            let hint = format!("{d}/default-hostname");
+            setenv("SYSTEMD_RUN_DEFAULT_HOSTNAME_PATH", &hint);
+            setenv("SYSTEMD_DEFAULT_HOSTNAME", "test-????");
+            let setup_from = |name: &str| {
+                sethostname_idempotent(name).unwrap();
+                hostname_setup(true).unwrap();
+                gethostname_malloc()
+            };
+
+            // Nobody remembered a default, so the name is somebody else's.
+            assert_eq!(setup_from("no-hint"), "no-hint");
+            std::fs::write(&hint, "some-other-name").unwrap();
+            assert_eq!(setup_from("stale-hint"), "stale-hint");
+            std::fs::write(&hint, "ours-dead").unwrap();
+            let h = setup_from("ours-dead");
+            assert!(matches("test-????", &h), "{h}");
+            assert_eq!(read_one_line_file(&hint), Ok(h));
+            // Without a word list the name stays.
+            std::fs::write(&hint, "ours-nolist").unwrap();
+            setenv("SYSTEMD_DEFAULT_HOSTNAME", "test-$");
+            setenv("SYSTEMD_HOSTNAME_WORDLIST_PATH", d);
+            assert_eq!(setup_from("ours-nolist"), "ours-nolist");
+            assert_eq!(get_default_hostname_or_fallback(), FALLBACK_HOSTNAME);
+
+            // And the name in the namespace of another process.
+            sethostname_idempotent("hogehoge.example.com").unwrap();
+            let me = crate::pidref::pidref_set_self().unwrap();
+            assert_eq!(
+                pidref_gethostname_full(&me, GetHostnameFlags::empty()).as_deref(),
+                Ok("hogehoge.example.com")
+            );
+            assert_eq!(
+                pidref_gethostname_full(&me, GetHostnameFlags::SHORT).as_deref(),
+                Ok("hogehoge")
+            );
+            match crate::pidref::pidref_set_parent().and_then(|p| pidref_gethostname_full(&p, ANY))
+            {
+                Ok(h) => assert_ne!(h, "hogehoge.example.com"),
+                Err(e) => assert!(matches!(e, Errno::EPERM | Errno::EACCES), "{e}"),
             }
-            hostname_setup(true).unwrap();
-            Some(gethostname_malloc())
-        };
-
-        // Nobody remembered a default, so the name is somebody else's.
-        match setup_from("no-hint") {
-            None => return,
-            Some(h) => assert_eq!(h, "no-hint"),
-        }
-        std::fs::write(&hint, "some-other-name").unwrap();
-        assert_eq!(setup_from("stale-hint").as_deref(), Some("stale-hint"));
-        std::fs::write(&hint, "ours-dead").unwrap();
-        let h = setup_from("ours-dead").unwrap();
-        assert!(matches("test-????", &h), "{h}");
-        assert_eq!(read_one_line_file(&hint), Ok(h));
-        // Without a word list the name stays.
-        std::fs::write(&hint, "ours-nolist").unwrap();
-        setenv("SYSTEMD_DEFAULT_HOSTNAME", "test-$");
-        setenv("SYSTEMD_HOSTNAME_WORDLIST_PATH", d);
-        assert_eq!(setup_from("ours-nolist").as_deref(), Some("ours-nolist"));
-        assert_eq!(get_default_hostname_or_fallback(), FALLBACK_HOSTNAME);
-
-        // And the name in the namespace of another process.
-        sethostname_idempotent("hogehoge.example.com").unwrap();
-        let me = crate::pidref::pidref_set_self().unwrap();
-        assert_eq!(
-            pidref_gethostname_full(&me, GetHostnameFlags::empty()).as_deref(),
-            Ok("hogehoge.example.com")
-        );
-        assert_eq!(
-            pidref_gethostname_full(&me, GetHostnameFlags::SHORT).as_deref(),
-            Ok("hogehoge")
-        );
-        match crate::pidref::pidref_set_parent().and_then(|p| pidref_gethostname_full(&p, ANY)) {
-            Ok(h) => assert_ne!(h, "hogehoge.example.com"),
-            Err(e) => assert!(matches!(e, Errno::EPERM | Errno::EACCES), "{e}"),
-        }
+        })
     });
 }
 
