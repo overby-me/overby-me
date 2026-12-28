@@ -79,15 +79,12 @@ in
     # nixpkgs leaves it out. Without it localed accepts keyboard layouts unchecked, and logs that it could not check them.
     autoPatchelfIgnoreMissingDeps = ["libxkbcommon.so.0"];
 
-    # What other packages are linked to anyway, so that nothing of upstream's own package stays.
-    postInstall = ''
-      for link in ${systemdLibs}/lib/lib{systemd,udev}.so*; do ln -sfn $link $out/lib/; done
-    '';
-
-    # Like the systemd of nixpkgs, whose libcryptsetup looks for the plugins in the library path.
     postFixup =
       old.postFixup
       + ''
+        # What other packages are linked to anyway, so that nothing of upstream's own package stays.
+        for link in ${systemdLibs}/lib/lib{systemd,udev}.so*; do ln -sfn $link $out/lib/; done
+        # Like the systemd of nixpkgs, whose libcryptsetup looks for the plugins in the library path.
         for program in systemd-cryptsetup systemd-cryptenroll; do
           wrapProgram $out/bin/$program --prefix LD_LIBRARY_PATH : $out/lib/cryptsetup
         done

@@ -20,10 +20,10 @@
 }: let
   outputs = lib.remove "debug" (upstream.outputs or ["out"]);
 
-  # Only these two, or else a change to ./nixos.nix would compile everything again.
-  installer = lib.fileset.toSource {
+  # Only these, or else a change to ./nixos.nix would compile everything again.
+  scripts = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.unions [./install.nu ./upstream.nuon];
+    fileset = lib.fileset.unions [./install.nu ./upstream.nuon ./verify.nu];
   };
 
   # For PAM and libc, and for libcryptsetup. install.nu fails if one is missing here.
@@ -96,9 +96,7 @@ in
 
       mkdir programs
       find target/release target/modules -maxdepth 1 -type f \( -perm -u+x -o -name '*.so' \) -exec cp -t programs {} +
-      nu --no-config-file ${installer}/install.nu programs $out${prefixInOutput} ${lib.optionalString complete "--complete"}
-      # What the compiler wants to know about it, for programs that are built later.
-      strip --remove-section=.rustc $out${prefixInOutput}/lib/systemd/libsystemd-shared-262.so
+      nu --no-config-file ${scripts}/install.nu programs $out${prefixInOutput} ${lib.optionalString complete "--complete"}
 
       # Our programs know their path, the files of upstream have to be told.
       for output in ${toString outputs}; do
@@ -113,7 +111,7 @@ in
         outputs}
       done
       # Upstream's tests, and their libraries: install.nu has put those where ours do not get into the way.
-      { grep -rlF ${upstream} $out || true; } | while read -r file; do
+      { grep -srlF ${upstream} $out${prefixInOutput}/lib/systemd/tests || true; } | while read -r file; do
         rpath=$(patchelf --print-rpath "$file" | sed "s,${upstream},$out,g")
         patchelf --set-rpath "$out${prefixInOutput}/lib/systemd/tests/lib:$rpath" "$file"
       done
@@ -129,18 +127,21 @@ in
 
     # Interpreters are for whoever uses the scripts.
     dontPatchShebangs = true;
-    stripDebugList = [];
-    stripAllList = ["bin" "lib" "usr/bin" "usr/lib"];
-    stripExclude = ["*/boot/efi/*" "lib/systemd/tests/*" "usr/lib/systemd/tests/*"];
     # Symlinks such as environment.d/99-environment.conf lead into /etc.
     dontCheckForBrokenSymlinks = true;
 
-    # Only for ours: upstream's files have been through this.
+    # Only for ours: upstream's files have been through this, and must not go through it again. Its tests read the debug information in
+    # some of them, and strip and patchelf write files anew that they have nothing to do for.
+    dontStrip = true;
+    dontPatchELF = true;
     dontAutoPatchelf = true;
     postFixup = ''
       mapfile -t installed <installed.txt
+      # In .rustc is what the compiler wants to know about a library, for programs that are built later.
+      strip --strip-all --remove-section=.rustc "''${installed[@]}"
       addAutoPatchelfSearchPath --no-recurse $out${prefixInOutput}/lib/systemd
       autoPatchelf -- "''${installed[@]}"
+      nu --no-config-file ${scripts}/verify.nu ${lib.concatMapStringsSep " " (o: "${upstream.${o}} \$${o}") outputs}
     '';
 
     disallowedReferences = map (o: upstream.${o}) outputs;

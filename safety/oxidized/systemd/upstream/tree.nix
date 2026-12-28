@@ -173,7 +173,7 @@ in rec {
           # In our package upstream's tests have upstream's libraries there. Some
           # of the tests are ours, and need ours.
           case $(patchelf --print-rpath "$f" 2>/dev/null) in
-            */lib/systemd/tests/lib:*) rpath=/usr/lib/systemd/tests/lib:$rpath ;;
+            */lib/systemd/tests/lib | */lib/systemd/tests/lib:*) rpath=/usr/lib/systemd/tests/lib:$rpath ;;
           esac
           patchelf --set-rpath $rpath "$f" 2>/dev/null
           # The path is shorter than the old one, so there is no need for
@@ -191,6 +191,39 @@ in rec {
           done
         fi
       done
+    ''}
+    ${checkLibraries}
+  '';
+
+  # A program that does not start is easy to miss: TEST-02-UNITTESTS takes such
+  # a test for one that skips itself.
+  checkLibraries = ''
+    find $root/usr/bin $root/usr/lib -xdev -type f \( -perm -u+x -o -name '*.so*' \) -print0 |
+      xargs -0 -P $NIX_BUILD_CORES -n 16 bash ${pkgs.writeText "check-libraries.sh" ''
+      readelf=${pkgs.binutils-unwrapped}/bin/readelf
+      # There are two libraries of the name libsystemd-shared, and only
+      # upstream's gives its symbols a version.
+      whose() { if $readelf -VW "$1" | grep -q SD_SHARED; then echo upstream; else echo ours; fi; }
+      status=0
+      for f; do
+        dynamic=$($readelf -dW "$f" 2>/dev/null) || continue
+        IFS=: read -ra dirs < <(sed -nE 's/.*\(RUNPATH\).*\[(.*)\]/\1/p' <<<"$dynamic")
+        for lib in $(sed -nE 's/.*\(NEEDED\).*\[(.*)\]/\1/p' <<<"$dynamic"); do
+          case $lib in ld-linux*) continue ;; esac
+          found=
+          for dir in "''${dirs[@]}"; do
+            if [ -e "$root$dir/$lib" ]; then found=$root$dir/$lib; break; fi
+          done
+          if [ -z "$found" ]; then
+            echo "''${f#$root}: $lib is not in its RUNPATH"
+            status=1
+          elif [[ $lib = libsystemd-shared-* && $(whose "$f") != "$(whose "$found")" ]]; then
+            echo "''${f#$root}: gets the wrong $lib, ''${found#$root}"
+            status=1
+          fi
+        done
+      done
+      exit $status
     ''}
   '';
 

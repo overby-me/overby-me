@@ -82,5 +82,10 @@ def main [programs: path, tree: path, --complete] {
 
     let placed = ($ours | where to != null | get to)
     $placed | each {|f| $"($tree)/($f)" } | save --force installed.txt
+    # For verify.nu. `to` is null if the file is gone.
+    let private = ($private | each {|l|
+        {from: $"($tree)/($l.file)", to: (if ($tests | path exists) { $"($tests)/lib/($l.name)" })}
+    })
+    $private | append ($wrapped | each {|w| {from: $"($tree)/($w.file)", to: null} }) | save --force moved.nuon
     print $"($placed | length) programs and libraries of ours, ($kept | length) files of upstream's kept"
 }
