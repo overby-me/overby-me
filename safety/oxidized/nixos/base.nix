@@ -46,30 +46,14 @@
     };
 
     services = {
-      # Workaround: disable PrivateDevices for resolved and timesyncd.
-      # The Rust exec_helper's mount namespace setup does not yet fully support
-      # PrivateDevices=yes — services crash with SIGABRT inside the namespace.
-      # The upstream unit files set PrivateDevices=yes, so we override it here
-      # until the exec_helper implementation is fixed.
-      systemd-resolved.serviceConfig.PrivateDevices = lib.mkForce false;
-      systemd-timesyncd.serviceConfig.PrivateDevices = lib.mkForce false;
-
-      # Disable systemd-networkd-wait-online.service — the upstream C binary tries
-      # to talk to networkd via varlink/D-Bus, but the Rust networkd doesn't
-      # implement those interfaces yet.  The service currently exits quickly
-      # (connection refused), so it doesn't block boot, but keeping it disabled
-      # avoids a spurious failure in the activation graph.
-      systemd-networkd-wait-online.enable = lib.mkForce false;
-
-      # Disable lvm-devices-import.service — this VM does not use LVM and the
-      # lvm binary is not included in the system closure, so the service fails
-      # with CannotFindBinaryPath at every boot.
+      # This VM does not use LVM and the lvm binary is not included in the
+      # system closure, so the service fails at every boot.
       lvm-devices-import.enable = lib.mkForce false;
     };
   };
 
   services = {
-    # Disable logrotate config validation at build time — the check runs
+    # Disable logrotate config validation at build time: the check runs
     # `logrotate --debug` which calls `id` to resolve user/group names,
     # but /etc/passwd doesn't exist inside the Nix build sandbox, causing:
     #   "id: cannot find name for user ID 0"

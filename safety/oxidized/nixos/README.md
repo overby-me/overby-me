@@ -23,7 +23,9 @@ Modules marked **Active** are enabled in the default `rust-nixos` configuration.
 
 NixOS's `system.replaceDependencies.replacements` performs a closure-wide substitution — every package in the system closure that depends on the original package gets rebuilt (or binary-patched) to reference the replacement instead. This means the swap is not just surface-level; the entire dependency graph is rewritten.
 
-For example, `systemd.nix` sets `systemd.package = pkgs.oxidized-systemd-systemd`, which is a wrapper package that starts from the real systemd store path (to get unit files, udev rules, tmpfiles configs, etc.) and overlays the Rust binaries on top. The result is a package that is layout-compatible with systemd but runs Rust code.
+systemd does not need that: `systemd.nix` sets `systemd.package = pkgs.oxidized-systemd`, which NixOS uses for the initrd as well. Units, udev rules, configuration and manual pages in that package are upstream's, all programs are ours. The build fails if one of upstream's is left over without a reason in [`../systemd/package/upstream.nuon`](../systemd/package/upstream.nuon).
+
+[`rung1.nix`](rung1.nix) is for a machine that is to keep upstream's PID 1: it swaps the programs of single services.
 
 The `bash.nix` module is more involved — it builds a small C wrapper that translates bash's CLI conventions (single-character flags like `-eu`) into brush's option syntax, handles signal setup for serial consoles, and `execv`s into brush.
 
@@ -58,23 +60,14 @@ just run
 ### Testing
 
 ```shell
-# Run automated boot test (checks for login prompt, detects panics)
+# Boot, log in, start a container, switch to another configuration
 just test
 
-# Boot test with custom timeout
-just test-timeout 60
-
-# Boot test with log file
-just test-log boot.log
-
-# Quick pass/fail (no streaming output)
-just test-quiet
-
-# Boot test then keep VM running for debugging
-just test-keep
+# The same machine with a Python prompt
+just test-interactive
 ```
 
-The [`test-boot.sh`](test-boot.sh) script launches the VM in cloud-hypervisor, captures serial output, and checks for success patterns (login prompt) and failure patterns (kernel panic, Rust panics, emergency mode). It handles network setup automatically in CI environments.
+[`nixos-test.nix`](nixos-test.nix) has `systemd.nix` and `sudo.nix` in its machine, not the experimental modules. [`rung1-test.nix`](rung1-test.nix) boots upstream's systemd with the services of `rung1.nix`.
 
 ### Analysis
 
@@ -99,8 +92,10 @@ rust-nixos/
 ├── sudo.nix         # sudo → sudo-rs replacement
 ├── bash.nix         # bash → brush replacement (experimental)
 ├── coreutils.nix    # coreutils → uutils replacement (experimental)
-├── justfile         # Build, run, and test commands
-└── test-boot.sh     # Automated VM boot test script
+├── nixos-test.nix   # VM test of systemd.nix and sudo.nix
+├── rung1.nix        # Single services of oxidized-systemd under upstream's PID 1
+├── rung1-test.nix   # VM test of rung1.nix
+└── justfile         # Build, run, and test commands
 ```
 
 ## Related Projects

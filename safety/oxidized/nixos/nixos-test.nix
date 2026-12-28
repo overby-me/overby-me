@@ -1,106 +1,104 @@
-# NixOS VM integration test for oxidized-nixos.
+# Boots the configuration of this directory, with systemd in the initrd as well, and looks at what is in use of it.
 #
-# Boots a NixOS VM using oxidized-systemd as PID 1 and verifies that the system
-# reaches multi-user.target with core services running.
+# The tests that nixpkgs has for its systemd run with ours, too: see ../systemd/nixos.
 #
 # Run with: nix build .#checks.x86_64-linux.oxidized-nixos-boot
-{pkgs}: let
-  rustSystemdPackage = pkgs.oxidized-systemd-systemd.override {
-    inherit (pkgs) oxidized-systemd;
-  };
-in
-  pkgs.testers.nixosTest {
-    name = "oxidized-nixos-boot";
+{pkgs}:
+pkgs.testers.nixosTest {
+  name = "oxidized-nixos-boot";
 
-    nodes.machine = {
-      config,
-      lib,
-      pkgs,
-      ...
-    }: let
-      udevRulesOverride = pkgs.runCommand "oxidized-systemd-udev-rules-override" {} ''
-        mkdir -p $out/lib/udev/rules.d
-        for rule in ${config.systemd.package}/lib/udev/rules.d/*.rules; do
-          if grep -q 'systemctl' "$rule"; then
-            cp "$rule" "$out/lib/udev/rules.d/$(basename "$rule")"
-          fi
-        done
-      '';
-    in {
-      imports = [./bash.nix];
+  nodes.machine = {
+    imports = [
+      ./systemd.nix
+      ./sudo.nix
+    ];
 
-      system.stateVersion = "25.11";
+    networking.useNetworkd = true;
+    services.resolved.enable = true;
+    # Off in virtual machines.
+    services.timesyncd.enable = pkgs.lib.mkForce true;
 
-      # Use oxidized-systemd as the systemd package
-      systemd.package = rustSystemdPackage;
-      services.udev.packages = [udevRulesOverride];
-
-      # sudo-rs
-      security.sudo.enable = false;
-      security.sudo-rs = {
-        enable = true;
-        wheelNeedsPassword = false;
-      };
-
-      # Network configuration (tests rust networkd)
-      networking = {
-        useNetworkd = true;
-        useDHCP = false;
-      };
-
-      systemd = {
-        network = {
-          enable = true;
-          networks."10-ethernet" = {
-            matchConfig.Name = "en* eth*";
-            networkConfig = {
-              DHCP = "ipv4";
-              IPv6AcceptRA = true;
-            };
-            dhcpV4Config = {
-              UseDNS = true;
-              UseRoutes = true;
-            };
-          };
-        };
-
-        services = {
-          systemd-resolved.serviceConfig.PrivateDevices = lib.mkForce false;
-          systemd-timesyncd.serviceConfig.PrivateDevices = lib.mkForce false;
-          systemd-networkd-wait-online.enable = lib.mkForce false;
-          lvm-devices-import.enable = lib.mkForce false;
-        };
-      };
-
-      services = {
-        logrotate.checkConfig = false;
-        resolved = {
-          enable = true;
-          settings.Resolve = {
-            DNSSEC = "allow-downgrade";
-            LLMNR = "true";
-            FallbackDNS = ["1.1.1.1" "8.8.8.8"];
-          };
-        };
-      };
-
-      users.users.nixos = {
-        isNormalUser = true;
-        extraGroups = ["wheel"];
-        password = "nixos";
+    containers.guest = {
+      autoStart = true;
+      privateNetwork = true;
+      hostAddress = "10.0.0.1";
+      localAddress = "10.0.0.2";
+      config = {
+        # A container does not take over the package of the host, nor its overlays.
+        systemd.package = pkgs.oxidized-systemd;
+        system.stateVersion = "26.11";
       };
     };
 
-    testScript = ''
-      machine.wait_for_unit("multi-user.target", timeout=120)
+    users.users.alice = {
+      isNormalUser = true;
+      extraGroups = ["wheel"];
+      password = "alice";
+    };
+    systemd.user.services.hello = {
+      wantedBy = ["default.target"];
+      serviceConfig.Type = "oneshot";
+      serviceConfig.RemainAfterExit = true;
+      script = "echo hello from $USER";
+    };
 
-      # Test journald
-      machine.wait_for_unit("systemd-journald.service")
+    # `switch-to-configuration switch` restarts what differs, and executes the manager again.
+    specialisation.other.configuration = {
+      environment.etc."other".text = "other";
+      systemd.services.other = {
+        wantedBy = ["multi-user.target"];
+        script = "exec sleep infinity";
+      };
+      systemd.settings.Manager.DefaultTimeoutStopSec = "77s";
+    };
+  };
 
-      # Test resolved
-      machine.wait_for_unit("systemd-resolved.service")
+  testScript = ''
+    def is_ours(pid):
+        machine.succeed(f"readlink /proc/{pid}/exe | grep oxidized-systemd")
 
-      # Test networkd
-      machine.wait_for_unit("systemd-networkd.service")
-    '';
-  }
+    machine.wait_for_unit("multi-user.target")
+    is_ours(1)
+    machine.succeed("journalctl -b -t systemd | grep 'Running in initrd'")
+    assert "running" in machine.wait_until_succeeds("systemctl is-system-running")
+
+    with subtest("Daemons"):
+        for service in ["journald", "udevd", "logind", "networkd", "resolved", "timesyncd", "oomd"]:
+            machine.wait_for_unit(f"systemd-{service}.service")
+            is_ours(f"$(systemctl show -P MainPID systemd-{service})")
+        machine.wait_until_succeeds("networkctl status eth1 | grep -E 'State:.*routable'")
+        machine.succeed("resolvectl query localhost")
+
+    with subtest("A login gets a session and a user manager"):
+        machine.wait_until_tty_matches("1", "login: ")
+        machine.send_chars("alice\n")
+        machine.wait_until_tty_matches("1", "Password: ")
+        machine.send_chars("alice\n")
+        machine.wait_until_succeeds("loginctl --no-legend list-sessions | grep 'alice.*seat0'")
+        machine.wait_for_unit("hello.service", "alice")
+        is_ours("$(systemctl show -P MainPID user@$(id -u alice))")
+        machine.succeed("journalctl _SYSTEMD_USER_UNIT=hello.service | grep 'hello from alice'")
+        machine.send_chars("sudo touch /tmp/by-root\n")
+        machine.wait_until_succeeds("stat -c %U /tmp/by-root | grep -x root")
+
+    with subtest("A container boots with ours, too"):
+        machine.wait_for_unit("container@guest.service")
+        machine.succeed("ping -c 1 10.0.0.2")
+        machine.succeed("machinectl --no-legend list | grep guest")
+        machine.wait_until_succeeds("nixos-container run guest -- systemctl is-active multi-user.target")
+        is_ours("$(machinectl show -P Leader guest)")
+
+    with subtest("Switching to another configuration"):
+        before = machine.succeed("systemctl show -P MainPID systemd-logind")
+        machine.succeed("/run/current-system/specialisation/other/bin/switch-to-configuration switch")
+        machine.wait_for_unit("other.service")
+        machine.succeed("systemctl show -P DefaultTimeoutStopUSec | grep '1min 17s'")
+        machine.succeed("systemctl daemon-reexec")
+        is_ours(1)
+        assert before == machine.succeed("systemctl show -P MainPID systemd-logind"), "logind was restarted"
+        machine.succeed("loginctl --no-legend list-sessions | grep alice")
+
+    machine.succeed("test -z \"$(systemctl --failed --plain --no-legend)\"")
+    machine.shutdown()
+  '';
+}

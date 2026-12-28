@@ -14,11 +14,11 @@ run:
 
 # Run NixOS VM integration test
 test:
-    nix build ..#checks.x86_64-linux.rust-nixos-boot -L
+    nix build ..#checks.x86_64-linux.oxidized-nixos-boot -L
 
 # Run NixOS VM test interactively (drops into a Python REPL with the VM)
 test-interactive:
-    nix build ..#checks.x86_64-linux.rust-nixos-boot.driverInteractive -L && ./result/bin/nixos-test-driver
+    nix build ..#checks.x86_64-linux.oxidized-nixos-boot.driverInteractive -L && ./result/bin/nixos-test-driver
 
 clean:
     rm -f result

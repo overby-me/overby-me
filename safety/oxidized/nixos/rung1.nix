@@ -1,94 +1,53 @@
-# Rung 1 (docs/ROADMAP.md "Ship one increment"): run individual rust systemd
-# components under the STOCK C systemd manager, on a real machine, one at a time.
+# Rung 1: single programs of oxidized-systemd under upstream's PID 1, on a real machine, one at a time.
 #
-# PID 1, the systemd package, and every other unit stay stock C; enabling a
-# component here swaps only that component's binary in via a service override, so
-# a regression fails in isolation and a NixOS generation rollback fully reverts
-# it -- exactly the incremental-adoption path README design principle 5 describes.
-# The rust binaries carry their own resolved helper paths (setfacl for tmpfiles,
-# useradd/groupadd/chage for sysusers), so they work from the boot services'
-# minimal $PATH.
+# PID 1, systemd.package and all other units stay upstream's. A component that is enabled here only gets another program into its
+# service, so a fault stays in that service, and the previous generation of the system has none of it.
 #
-# Usage on a real machine:
-#   imports = [ /path/to/rust/nixos/rung1.nix ];
-#   services.rustSystemdRung1.tmpfiles.enable = true;
+#   imports = [/path/to/safety/oxidized/nixos/rung1.nix];
+#   services.rustSystemdRung1.resolved.enable = true;
 #
-# The tmpfiles toggle is validated in-VM through this module by
-# safety/oxidized/nixos/rung1-tmpfiles-test.nix. The sysusers toggle runs the same rust
-# systemd-sysusers that rung1-sysusers-test.nix proves works under C PID 1 (that
-# test drives a scoped config; this toggle runs the full sysusers.d idempotently).
+# rung1-test.nix boots a machine with all of them.
 {
   config,
   lib,
   pkgs,
   ...
 }: let
-  cfg = config.services.rustSystemdRung1;
-  rustSystemd = pkgs.oxidized-systemd;
-in {
-  options.services.rustSystemdRung1 = {
-    tmpfiles.enable =
-      lib.mkEnableOption "running the rust systemd-tmpfiles for boot-time tmpfiles setup under C PID 1";
-    sysusers.enable =
-      lib.mkEnableOption "running the rust systemd-sysusers as a dedicated boot oneshot under C PID 1";
-    timesyncd.enable =
-      lib.mkEnableOption "running the rust systemd-timesyncd daemon under C PID 1 (assumes services.timesyncd.enable)";
-    resolved.enable =
-      lib.mkEnableOption "running the rust systemd-resolved daemon under C PID 1 (assumes services.resolved.enable)";
-    networkd.enable =
-      lib.mkEnableOption "running the rust systemd-networkd daemon under C PID 1 (assumes networking.useNetworkd)";
-  };
+  package = pkgs.oxidized-systemd;
 
-  config = lib.mkMerge [
-    (lib.mkIf cfg.tmpfiles.enable {
-      # Redirect the boot systemd-tmpfiles-setup service to the rust binary.
-      systemd.services.systemd-tmpfiles-setup.serviceConfig.ExecStart = lib.mkForce [
-        ""
-        "${rustSystemd}/bin/systemd-tmpfiles --create --remove --boot --exclude-prefix=/dev"
-      ];
+  # By the name of the option: the service, and its command line.
+  components = {
+    networkd = {
+      service = "systemd-networkd";
+      command = "${package}/lib/systemd/systemd-networkd";
+    };
+    resolved = {
+      service = "systemd-resolved";
+      command = "${package}/lib/systemd/systemd-resolved";
+    };
+    sysusers = {
+      service = "systemd-sysusers";
+      command = "${package}/bin/systemd-sysusers";
+    };
+    timesyncd = {
+      service = "systemd-timesyncd";
+      command = "${package}/lib/systemd/systemd-timesyncd";
+    };
+    tmpfiles = {
+      service = "systemd-tmpfiles-setup";
+      command = "${package}/bin/systemd-tmpfiles --create --remove --boot --exclude-prefix=/dev";
+    };
+  };
+in {
+  options.services.rustSystemdRung1 =
+    lib.mapAttrs (_: c: {
+      enable = lib.mkEnableOption "the program of oxidized-systemd in ${c.service}.service, which has to be in use";
     })
-    (lib.mkIf cfg.sysusers.enable {
-      # A dedicated oneshot runs rust systemd-sysusers over the full sysusers.d
-      # set. It is idempotent (existing users/groups are a no-op), so it is safe
-      # alongside the C-created system users; do NOT override the boot
-      # systemd-sysusers.service itself (that starves early name lookups).
-      systemd.services.rust-sysusers = {
-        description = "rust systemd-sysusers under C PID 1 (rung 1)";
-        wantedBy = ["multi-user.target"];
-        after = ["systemd-sysusers.service"];
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = "${rustSystemd}/bin/systemd-sysusers";
-        };
-      };
+    components;
+
+  config.systemd.services = lib.mkMerge (lib.mapAttrsToList (name: c:
+    lib.mkIf config.services.rustSystemdRung1.${name}.enable {
+      ${c.service}.serviceConfig.ExecStart = lib.mkForce ["" c.command];
     })
-    (lib.mkIf cfg.timesyncd.enable {
-      # Redirect the timesyncd daemon (Type=notify) to the rust binary. Not
-      # boot-critical, so a failure fails only this service. Requires the
-      # timesyncd service to be enabled (the NixOS default).
-      systemd.services.systemd-timesyncd.serviceConfig.ExecStart = lib.mkForce [
-        ""
-        "${rustSystemd}/bin/systemd-timesyncd"
-      ];
-    })
-    (lib.mkIf cfg.resolved.enable {
-      # Redirect the resolved daemon (Type=notify-reload, D-Bus + varlink/monitor
-      # sockets) to the rust binary. Not boot-critical. Requires the resolved
-      # service to be enabled.
-      systemd.services.systemd-resolved.serviceConfig.ExecStart = lib.mkForce [
-        ""
-        "${rustSystemd}/bin/systemd-resolved"
-      ];
-    })
-    (lib.mkIf cfg.networkd.enable {
-      # Redirect the networkd daemon (Type=notify-reload, network config over
-      # netlink, D-Bus + varlink sockets) to the rust binary. Requires networkd
-      # to be the network backend (networking.useNetworkd).
-      systemd.services.systemd-networkd.serviceConfig.ExecStart = lib.mkForce [
-        ""
-        "${rustSystemd}/bin/systemd-networkd"
-      ];
-    })
-  ];
+  components);
 }

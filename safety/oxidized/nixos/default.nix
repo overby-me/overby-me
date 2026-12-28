@@ -37,21 +37,7 @@
 
   checks = {
     boot = pkgs: import ./nixos-test.nix {inherit pkgs;};
-
-    # Rung 1 (docs/ROADMAP.md "Ship one increment"): one rust component under
-    # the C systemd manager. Boots with C PID 1 but the rust systemd-tmpfiles.
-    rung1-tmpfiles = pkgs: import ./rung1-tmpfiles-test.nix {inherit pkgs;};
-
-    # Rung 1b: a second rust component (systemd-sysusers) under C PID 1.
-    rung1-sysusers = pkgs: import ./rung1-sysusers-test.nix {inherit pkgs;};
-
-    # Rung 1: the first rust DAEMON (systemd-timesyncd) under C PID 1.
-    rung1-timesyncd = pkgs: import ./rung1-timesyncd-test.nix {inherit pkgs;};
-
-    # Rung 1: a second rust DAEMON (systemd-resolved) under C PID 1.
-    rung1-resolved = pkgs: import ./rung1-resolved-test.nix {inherit pkgs;};
-
-    # Rung 1: the network-config rust DAEMON (systemd-networkd) under C PID 1.
-    rung1-networkd = pkgs: import ./rung1-networkd-test.nix {inherit pkgs;};
+    # Single programs of oxidized-systemd under upstream's PID 1.
+    rung1 = pkgs: import ./rung1-test.nix {inherit pkgs;};
   };
 }
