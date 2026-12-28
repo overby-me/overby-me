@@ -4,6 +4,47 @@ All notable changes to oxidized-systemd are documented in this file.
 
 ## Unreleased
 
+The programs are written anew, after the C sources of systemd 262.2. The old ones imitated what systemd does, with a design of their
+own: PID 1 was a pool of threads with a global lock, the daemons used another D-Bus library, clients spoke private protocols, and the
+journal had a second file format. What is below this entry describes that code.
+
+### Changed
+
+- Every program follows upstream's C files now, function by function, on libraries that are ports of upstream's: `sd-basic`, `sd-event`,
+  `sd-bus`, `sd-varlink`, `sd-shared` and 17 more. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the map.
+- PID 1 (`crates/core`) has one thread, an event loop and jobs, and writes its state for a reload in upstream's format. Starting services
+  is the work of `systemd-executor`, as in upstream.
+- Clients, daemons and PID 1 speak upstream's D-Bus and Varlink interfaces, so that each program works with C's counterparts.
+- The journal has upstream's file format only. Files of the old private format cannot be read any more.
+- Upstream's version is 262.2 instead of 260.2.
+- Upstream's integration tests run as they are, in an image made like upstream's: `upstream/`. The harness that patched them is not used
+  any more.
+- Installed programs share their common code in `libsystemd-shared-262.so`, as upstream's do.
+- What the port does differently from upstream is written down in [docs/DEVIATIONS.md](docs/DEVIATIONS.md).
+
+### Added
+
+- Programs that were missing: `busctl`, `userdbctl`, `systemd-userdbd`, `systemd-homework`, `systemd-executor`, `systemd-importd` with
+  `importctl`, `systemd-import`, `systemd-export` and `systemd-pull`, `systemd-sysupdate`, `systemd-sysupdated` and `updatectl`,
+  `systemd-nsresourced`, `systemd-mountfsd`, `systemd-storagetm`, `storagectl` and its providers, `systemd-mstack`, `systemd-sysinstall`,
+  `kernel-install`, `systemd-bless-boot`, `systemd-imdsd` and `systemd-imds`, `systemd-cryptenroll`, `systemd-pcrlock`, `systemd-pcrextend`,
+  `systemd-measure`, the `systemd-tpm2-*` programs, `systemd-sbsign`, `systemd-keyutil`, `systemd-hwdb`, `systemd-growfs`, `systemd-makefs`,
+  `systemd-validatefs`, `systemd-factory-reset`, `systemd-clonesetup`, `systemd-pty-forward`, `systemd-socket-proxyd`,
+  `systemd-stdio-bridge`, the ssh helpers, `systemd-fsck`, `systemd-quotacheck`, `systemd-remount-fs`, `systemd-volatile-root`,
+  `systemd-update-utmp`, `systemd-hibernate-resume`, `systemd-time-wait-sync`, `systemd-user-runtime-dir`, udev's helpers, and all
+  generators but those for fstab and the network, which were there.
+- NSS modules `nss-systemd`, `nss-resolve`, `nss-myhostname`, `nss-mymachines`, PAM modules `pam_systemd_home` and `pam_systemd_loadkey`,
+  token plugins of libcryptsetup for FIDO2, PKCS#11 and TPM2.
+- TPM 2.0 without the TSS libraries: `crates/sd-tpm2`.
+
+### Removed
+
+- `crates/libsystemd`, `crates/udevd` and the other crates of the old design, with their 9,712 unit tests, none of which was upstream's.
+  [docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md) says what covers the same today.
+- Network Time Security in timesyncd, which upstream does not have.
+
+## Before the rewrite, up to December 2026
+
 ### Added
 
 - **DHCPv6 prefix delegation (IA_PD) for `systemd-networkd`** — full implementation of DHCPv6 prefix delegation (RFC 8415 §6.3) in the DHCPv6 client, including `IaPrefix` and `IaPd` data structures, IA_PD option building and parsing in Solicit/Request/Renew/Rebind/Release messages, prefix hint support (`prefix_hint`/`prefix_hint_address` config), combined IA_NA+IA_PD and PD-only modes, lease T1/T2 calculation considering both address and prefix lifetimes, `has_prefix_delegation()`/`delegated_prefixes()` lease accessors, `Dhcpv6ClientConfig` extended with `request_prefix_delegation`/`prefix_hint`/`prefix_hint_address` fields; **`[DHCPv6]` section parser** in `config.rs` with 8 directives: `UseDNS=`, `UseNTP=`, `UseDomains=`, `UseAddress=`, `PrefixDelegationHint=`, `UseDelegatedPrefix=`, `RapidCommit=`, `WithoutRA=`; `DhcpV6Section` struct with defaults; `parse_dhcpv6_entry()` function; section parsed alongside `[DHCPv4]`/`[Link]`/`[Network]`; 47 new unit tests covering IA_PD structures, PD lease lifecycle, PD message exchange, PD-only mode, prefix hint, and `[DHCPv6]` parsing

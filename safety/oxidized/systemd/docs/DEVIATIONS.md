@@ -1,0 +1,251 @@
+# Differences from upstream
+
+What this port does differently from systemd 262.2 in C, as far as it is known. Compared was the build that
+`upstream/systemd.nix` describes, "the reference build" below. A difference that is not listed here is a bug.
+
+Each entry has one of three marks:
+
+- **Fixed**: upstream has a mistake there, ours does what was meant. Deliberate.
+- **Accepted**: follows from Rust, or from doing without a C library. Deliberate, meant to stay.
+- **Gap**: missing, or worse than in C. Not deliberate, see [ROADMAP.md](ROADMAP.md).
+
+What was never tested is not a known difference. It is listed in [ROADMAP.md](ROADMAP.md) as well. Mistakes of upstream that
+ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
+
+## All programs
+
+### Text, JSON and order
+
+- **Accepted**: C passes on bytes that are not UTF-8, Rust's strings cannot hold them. Unit and configuration files are the same
+  in both: such a line is ignored with a message. Elsewhere invalid bytes become U+FFFD: in command line arguments (so a file
+  with such a name cannot be named), in lines of other text files such as `/etc/clonetab`, in messages. `systemd-run` refuses
+  such arguments. Fields of journal entries are bytes in both and unaffected.
+- **Gap**: messages about JSON lack the position that C puts in front of them, `FILE:LINE:COLUMN:` or `(string):LINE:COLUMN:`,
+  since our values do not know where they come from. Concerns all programs that read JSON: user records, OCI manifests,
+  Varlink replies.
+- **Accepted**: a JSON object cannot hold a key twice. The first value is kept and the key remembered: a Varlink call that has
+  a parameter twice is refused with `InvalidParameter`.
+- **Accepted**: a JSON value has no mark "sensitive". Whoever logs or prints a record names the fields to leave out.
+- **Accepted**: what C keeps in a hash table comes out in another order each time. Ours comes in the order it was added, or
+  sorted. Seen in lists of units, machines, images, homes, inhibitors, sessions, links and tags of devices, features and
+  targets of sysupdate, symbolic links in `--list-devices`, and in the order of messages.
+
+### Output and errors
+
+- **Accepted**: standard output is written line by line, also into a pipe or file. C collects larger blocks then, so its lines
+  can come after messages on standard error that were printed later.
+- **Accepted**: a program that is started with standard input, output or error closed finds `/dev/null` there, as Rust's runtime
+  opens it. Only PID 1 does without that runtime.
+- **Accepted**: a failed assertion prints a message of Rust and exits with status 101 instead of dying of `SIGABRT` with a core
+  dump. In PID 1 it calls `abort()` and ends in the crash handler, as in C.
+- **Accepted**: `CODE_FILE=`, `CODE_LINE=` and `CODE_FUNC=` in the journal, and what `$SYSTEMD_LOG_LOCATION` prints, name the
+  Rust sources.
+- **Gap**: some messages of C set `ERRNO=` without having the error in their text. Ours have the same text, but no
+  `ERRNO=` in portablectl, nspawn, cryptsetup, veritysetup, integritysetup and cryptenroll.
+- **Accepted**: debug messages differ where they are about the inside of a library: which ones were loaded, the names of the
+  states of a Varlink connection, what a TSS library prints to standard error. The parameters of a Varlink service that is marked
+  sensitive are left out of "Received message", C shows them.
+- **Gap**: "Successfully acquired requested service name." is logged twice at debug level.
+
+### Libraries and features
+
+- **Accepted**: these libraries are not used, ours does the work: libacl, libaudit, libbpf, libkmod, libseccomp, the TSS
+  libraries, libqrencode, libmicrohttpd, GnuTLS, libdevmapper. libcurl, libblkid, libpcre2 and libmount are used by some programs
+  only: see [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time). PID 1 works without libmount, but then does not see
+  options of mounts that only user space knows, such as `_netdev`.
+- **Accepted**: `--version` prints the features of the reference build, with `+GNUTLS`, `+KMOD` and so on, since other programs
+  read that line. For the same reason `has-tpm2` says that the TSS libraries are there.
+- **Gap**: SELinux and AppArmor are not supported, as in the reference build. The calls are where C has them and allow
+  everything (`selinux_access.rs`), so files get no labels, and options such as nspawn's `--selinux-context=` do nothing.
+- **Gap**: no trace points (`sys/sdt.h`) in udevd.
+- **Gap**: questions of FIDO2 tokens on the Plymouth screen are not translated.
+- **Accepted**: no workarounds for kernels that upstream supports only just: live mounts and bind mounts into containers need
+  the mount API of Linux 5.12, and `$SYSTEMD_PIDFD=0` has no effect.
+- **Gap**: a TPM2 is reached through its device or through swtpm. Other values of `$SYSTEMD_TPM2_DEVICE`, which name a module
+  of the TSS (`mssim`, `tabrmd`, `cmd`), are refused with `ENOPKG`, as if the module were not installed.
+- **Gap**: numbers of more than 32 bits in the last two fields of `/etc/fstab` make the line invalid, libmount cuts them. A line
+  with a NUL byte is kept, libmount drops it.
+- **Gap**: a "post" event source that a handler adds runs in the next iteration of the event loop, in C in the same one.
+
+## Not there at all
+
+- **Gap**: the C libraries `libsystemd.so.0` and `libudev.so.1`. Programs of others that link to them need upstream's, which
+  work with our daemons.
+- **Gap**: the boot loader and the stubs (`systemd-bootx64.efi`, `linuxx64.efi.stub`, `addonx64.efi.stub`). `crates/sd-boot` and
+  `crates/sd-stub` are from before the rewrite, do not follow upstream's sources, and no test boots them.
+- **Gap**: `systemd-vmspawn`, which the reference build does not have either.
+- **Accepted**: what is no C in upstream is used as it is: units, rules, configuration, hwdb, catalogs, `ukify` (Python), the
+  plugins of kernel-install and `systemd-update-helper` (shell).
+
+## PID 1 and systemd-executor
+
+- **Fixed**: a scope that is stopped while its helper still looks up the user goes on to stop. C fails an assertion there, which
+  ends PID 1. As in C the helper has `SIGTERM` blocked, so the stop takes `TimeoutStopSec=`.
+- **Fixed**: `io.systemd.Unit.List` works for units with `RestrictFileSystems=`. C frees memory twice.
+- **Fixed**: the programs of `SocketBindAllow=` and `SocketBindDeny=` stay in force during a reload without a gap. C writes them
+  under names that it does not look for.
+- **Accepted**: after a reexecution PID 1 does not ask the bus whether each name it remembers still exists while the
+  connection is being set up. Names that are gone are removed afterwards. In C it waits, for minutes if the bus is slow.
+- **Accepted**: the kernel is told about system call filters, BPF programs and nftables sets by code of ours, not by libseccomp
+  and libbpf. The filters are compiled as libseccomp 2.6 does it.
+
+## Journal
+
+- **Fixed**: opening a file that journald is appending to. C takes it for truncated now and then (`ENODATA`), ours reads the
+  header in an order that cannot go wrong.
+- **Fixed**: damaged files whose hash chains have a cycle, and truncated gzip and bzip2 data, give an error. C does not end.
+- **Fixed**: `ForwardToSocket=` forwards entries with 1000 fields and more, C drops the connection.
+- **Fixed**: a stream goes on if a reload lowers `LineMax=` below what is buffered, C fails an assertion.
+- **Fixed**: journal-upload can compress over HTTPS, and data that does not get smaller. `--follow=no FILE` uploads the file, C
+  does not end. journal-remote still reads a pipe whose writer is gone.
+- **Fixed**: `journalctl --follow | grep -m1 ...` ends with status 0. C is often killed by `SIGPIPE` if entries keep coming.
+- **Gap**: zstd has a single level, so compressed fields take a quarter to a third more space. Data with a window of more
+  than 128 MiB is refused.
+- **Gap**: `--grep=` and `LogFilterPatterns=` have a matcher of their own. Recursion, subroutine calls, callouts, backtracking
+  verbs and `\X` of PCRE2 are refused as a bad pattern.
+- **Accepted**: file names that are not UTF-8 are skipped, wall messages that are not are converted.
+- **Accepted**: `journalctl --header` always prints a decimal point, C follows the locale.
+- **Gap**: TLS is rustls instead of GnuTLS and OpenSSL. P-521, Ed448, SHA-1 and RSA below 2048 bits are refused, and so are
+  certificates that have an extension twice. `--gnutls-log=` is checked and has no effect.
+- **Gap**: journal-upload has no SOCKS and no HTTPS proxies (an error) and no HTTP/2.
+- **Accepted**: journal-gatewayd serves all connections in one thread.
+
+## Devices
+
+- **Fixed**: waiting for a device to be initialized (`udevadm info --wait-for-initialization`, systemd-rfkill) opens the
+  device again for its second look. C asks the same object, which remembers what it read before, and waits forever if udevd
+  finishes in between.
+- **Fixed**: `iocost` warns about an unknown key in `iocost.conf`, C crashes.
+- **Fixed**: names in the stack directory for symbolic links (`/run/udev/links`) that are cut short have no uninitialized
+  bytes in them.
+- **Accepted**: the builtin `tpm2_id` asks the TPM itself.
+- **Accepted**: the builtin `kmod` finds out by time stamps whether its configuration has changed.
+- **Accepted**: a rule with a value that is not UTF-8, such as `e"\xff"`, is refused.
+
+## Network
+
+networkd, networkctl, networkd-wait-online, network-generator:
+
+- **Fixed**: routes with metrics, such as an MTU, are recognised after a restart. C stores the metrics cut short and then takes
+  the routes for foreign ones.
+- **Fixed**: setting a MAC address is tried again after `EBUSY`. C drops the second attempt as a duplicate of the first.
+- **Fixed**: automatic local addresses of L2TP tunnels work with `ManageForeignRoutes=no`.
+- **Fixed**: a WireGuard interface keeps all peers if they do not fit into one message.
+- **Fixed**: network-generator leaves a file alone whose contents do not change. C means to, but always replaces it.
+- **Accepted**: addresses are removed last to first, so that the kernel does not promote the others each time.
+- **Accepted**: the sysctl monitor compares values in networkd instead of in its BPF program.
+- **Accepted**: messages say `n/a` where C prints `(null)`, and the one about `IPv4LL=` names the setting that it needs.
+
+resolved, resolvectl, nss-resolve, nss-myhostname:
+
+- **Fixed**: LLMNR queries from port 0 are refused.
+- **Fixed**: an ANY query for `_gateway` or `_outbound` gives NXDOMAIN if there is no gateway. A service lookup without an
+  address query left, a reply of a hook that is gone, and a DNS-SD service whose name cannot be rendered are errors. C fails
+  assertions or uses freed memory in these cases.
+- **Fixed**: of several resolve hooks the best answer wins, whichever comes last: records before an empty answer before a failure, then
+  the order of the hooks. In C a failure can replace a success that came before it (from reading, not reproduced).
+- **Fixed**: `resolvectl --raw` says for NAPTR, SVCB, HTTPS and CAA that there is no payload, C prints something else.
+- **Fixed**: packet IDs in debug messages are the same number everywhere.
+- **Accepted**: the coordinates of LOC records have a decimal point in every locale.
+- **Gap**: with standard output on a full disk `resolvectl --json=` exits with 1, C with 0.
+
+## Users, sessions and home directories
+
+- **Fixed**: activating a home that lingers is answered at once. C does not answer, and fails an assertion later.
+- **Fixed**: names of blobs that are not valid are refused, C lets them pass.
+- **Fixed**: the message about a record that is no JSON says why, C appends "Success".
+- **Fixed**: `homectl update --identity=FILE` without a name takes the name from the record, C fails an assertion.
+- **Accepted**: libpasswdqc is not supported, only libpwquality.
+- **Accepted**: `ListInhibitors` and the lists of `io.systemd.Login` are in the order in which things were made.
+
+## Containers, machines, portable services
+
+- **Fixed**: `.v` as the name of an image is "not found", C fails an assertion.
+- **Fixed**: images that are read-only btrfs subvolumes are listed as read-only. C looks at the wrong bit of their description.
+- **Accepted**: at the end of a container with a read-only console the terminal is reset once, in C twice. The same goes for
+  `systemd-pty-forward --read-only`.
+- **Accepted**: an error while a netlink message is put together gives one message, not one per attribute.
+- **Gap**: machined does not give `.host` a CID, and hostnamed reports none, on machines whose own CID is a special value: a host
+  with vhost-vsock (machined), a guest of Hyper-V (both).
+
+## Disk images, partitions, encryption
+
+- **Fixed**: `systemd-repart` leaves files alone that `--split=` found when something fails, C removes them. It removes the
+  temporary LUKS2 header of offline encryption, which C leaves in `/var/tmp` with its key slots.
+- **Fixed**: `systemd-repart` refuses sizes close to 2^64, and makes images with a supplement whose `Subvolumes=` do not match each
+  `CopyFiles=`. C fails assertions.
+- **Fixed**: `systemd-dissect ''`, `--root-hash-sig=` without `--root-hash=`, and `systemd-mstack -u ''` give an error, C fails an
+  assertion. The message "Failed to open source path" of `--copy-to` has the real error.
+- **Fixed**: `noReload` of `io.systemd.sysext.Unmerge` works, and the working directory of a mutable hierarchy is removed
+  whatever the current directory is.
+- **Fixed**: `systemd-cryptenroll` refuses an empty PIN with `--tpm2-with-pin=direct`, C fails an assertion.
+- **Accepted**: dissection recognises file systems by itself. It knows ext2 to ext4, btrfs, xfs, vfat, exfat, f2fs, erofs, squashfs,
+  ISO 9660, swap, LUKS and verity, and nothing else that libblkid does. Whatever formats or wipes asks libblkid.
+- **Accepted**: verity devices for images are set up without libcryptsetup, so its messages about a wrong root hash are missing.
+- **Accepted**: waiting for a token polls the device monitor without an event loop.
+- **Accepted**: `systemd-storagetm` has one descriptor more open, so the numbers in its device paths are others.
+- **Accepted**: "Decryption failed (incorrect key?)" does not add "No OpenSSL errors.", AES is not OpenSSL's here.
+- **Gap**: `systemd-makefs`, `systemd-growfs` and `systemd-repart` need their C libraries in the RUNPATH. Without
+  libblkid there are no links in `/dev/disk/by-uuid` and its relatives either, which udevd only says at debug level, as in C.
+
+## TPM2, signing, credentials
+
+- **Fixed**: `systemd-pcrlock` gives an error for a policy that makes C crash. Its search for combinations skips states that it has
+  seen already, so it does not take exponential time.
+- **Fixed**: `systemd-sbsign` writes signing times after 2049 with the right ASN.1 tag.
+- **Accepted**: the text for a file that is not ASN.1 is ours, not that of libcrypto.
+- **Gap**: `systemd-pcrlock lock-kernel-cmdline` measures a command line that is not UTF-8 differently from C on x86. C itself
+  differs between architectures there.
+- **Gap**: an unencrypted credential with a NUL byte gives another debug message in the debug and getty generators.
+
+## Images from the network, updates, installation
+
+- **Fixed**: `updatectl list TARGET` prints an empty table if there are no versions, C does not end.
+- **Fixed**: sysupdate takes both from a tool that sends `ERRNO=` and `X_IMPORT_PROGRESS=` in one message, and replies with an error
+  where C asserts that a tool has printed something.
+- **Fixed**: `systemd.pull=oci,...` on the kernel command line is refused with C's message for a missing type, C's generator
+  crashes.
+- **Fixed**: a client of `systemd-imdsd` gets a real errno if the data is larger than 4M.
+- **Gap**: names in archives that are not UTF-8 are refused, C extracts them.
+- **Gap**: Network Time Security, which the old timesyncd of this port had, is gone. Upstream has no such thing.
+
+## Small programs
+
+- **Fixed**: `30-systemd-environment-d-generator` ignores an assignment whose value is not UTF-8, C crashes.
+- **Fixed**: `systemd-ssh-generator` ignores a line of the credential `ssh.listen` that is not UTF-8, C writes a unit with it.
+- **Fixed**: `systemd-pstore` names the real error if `dmesg.txt` cannot be opened, C always says "Operation not permitted".
+- **Accepted**: `systemd-xdg-autostart-generator` ignores files whose name is not UTF-8. Its message about an unknown escape sequence
+  names the whole character, C the first byte.
+- **Accepted**: `systemd-modules-load` loads modules by itself. At debug level it says that `modules.softdep` is missing and does not
+  say that libkmod was loaded.
+- **Accepted**: `systemd-socket-activate` reaps its children from the main loop, C from a signal handler.
+- **Accepted**: `systemd-reply-password` with standard input closed says "Got EOF" instead of "Bad file descriptor".
+- **Accepted**: `systemd-analyze unit-files` is sorted. `srk` and `identify-tpm2` lack the line that the TSS library prints if there
+  is no device.
+- **Accepted**: `systemd-timedated` and `systemd-localed` are those of the reference build: nobody runs `locale-gen`.
+
+## Mistakes of upstream that ours has as well
+
+They look wrong, but scripts and other programs may rely on them, or a client would see a difference. All but those marked
+"read" were seen with both programs.
+
+- PID 1: `KillSubgroup` on the bus lacks an argument and is of no use (read). `NUMAPolicy=` that is set over the bus is not written
+  to the unit file (read). `systemd-analyze dump` shows "Clean Result" and "LiveMount Result" of a service the wrong way around, and
+  the message that a swap process exited does not name the command (read).
+- journald: an entry with `MESSAGE=` ends the processing of its native datagram, further entries in it are lost. A sealed file that is
+  closed and opened again within an epoch does not verify.
+- networkd: `Pacing=` of `[FairQueueing]` is always off. Routes whose nexthop has `OnLink=yes` are removed and added again by a
+  restart. `GenericRIO=` is sent as 255 if it is not set. Values of `VirtualQueues=`, `DefaultVirtualQueue=` and `Id=` that are too
+  large are used in spite of the message. `Protocol=` of a `[Route]` is overridden by DHCPv4 and NDisc. An unknown type in
+  `SendOption=` and its relatives, or a domain given twice in `[IPv6SendRA]`, discards the whole file. `IPv4LL=` has no effect
+  without a `LinkLocalAddressing=` before it.
+- resolved: on a CNAME loop the stub sends its reply twice (read).
+- machinectl: `start` reports a failed job only with `--quiet`.
+- repart: `Flags=` with one of the lower 48 bits loses all flags without a message.
+- homework: updating an active home of storage `subvolume` leaves `.identity` with the wrong owner, and later updates fail with
+  `EOVERFLOW`. Homes on block devices cannot be resized.
+- homectl: empty `--pkcs11-token-uri=` and `--fido2-device=` fail if the record has no `perMachine` section. At debug level it prints
+  the whole record with its password hashes.
+- importd: `io.systemd.Import.Pull` called without `more` returns the ID and then ends the transfer.
+- updatectl: `--reboot update` reboots after a failure without an errno (read). A pending version that is not the newest ends `list`
+  with a failed assertion.

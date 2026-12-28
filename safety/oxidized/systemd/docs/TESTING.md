@@ -23,7 +23,7 @@ those do not reach. Which of upstream's are missing is in [TEST-OVERRIDES.md](TE
 | Needs | Without it | How to give it |
 |-|-|-|
 | a C library that the program loads at run time | passes and prints "nothing tested" or "skipping", seen with `--nocapture` only | `$LD_LIBRARY_PATH`, see below |
-| root in a virtual machine | `#[ignore]`d, or passes and prints "not root in a virtual machine, skipping" | [in a VM](#privileged-unit-tests-in-a-virtual-machine) |
+| a virtual machine, mostly as root | `#[ignore]`d, or passes and prints "not root in a virtual machine, skipping" | [in a VM](#privileged-unit-tests-in-a-virtual-machine) |
 | a TPM, upstream's programs or its fuzz corpora | `#[ignore]`d | the variables below |
 
 ### With the C libraries
@@ -56,6 +56,9 @@ must not run on your machine, not even in a user namespace: looking up a generic
 rare file system or cipher makes the kernel load a module for the whole machine. `sd_netlink::testing::may_change_kernel()`
 is the check that such a test begins with.
 
+Tests that go over all devices belong there too, though they only read: reading a file in `/sys` can wake a device, and the answer of a
+graphics driver to that may be to hang.
+
 The test image can run them. Build the test program, lay it out in a tree together with a script that takes the place of
 `TEST-01-BASIC.sh`, and boot the tree with [`--patch`](#upstreams-integration-suite):
 
@@ -69,8 +72,8 @@ boot TEST-01-BASIC OUTPUT-DIRECTORY --timeout 300 --patch TREE
 The line in the script is `/usr/lib/oxidized/unit-tests --ignored --test-threads=1 --nocapture`, and the result is in `console.txt`.
 Mount a Btrfs over `/var/tmp` first for `nsresourced`, `nspawn` and `sd-machine-shared`.
 
-`#[ignore]`d for this reason are tests in core (BPF, 9), nsresourced (7), sd-dissect (10), networkd (7), sd-basic, sd-machine-shared
-and nspawn (1 each).
+`#[ignore]`d for this reason are tests in core (BPF, 9), nsresourced (7), sd-dissect (11), networkd (7), sd-device (4), sd-basic,
+sd-machine-shared and nspawn (1 each).
 
 ### Adding tests
 
@@ -146,11 +149,11 @@ of the journal is missing. Repeat the run.
 When a test fails, run it against the oracle first. A failure there is a gap in the image;
 anything else is ours.
 
-The whole suite is about three and a half hours of VM time on a busy machine with 20
-threads, so under two hours with two VMs at a time. The longest tests are TEST-21-DFUZZER
-(half an hour) and TEST-07-PID1 and TEST-85-NETWORK-NetworkdDHCPClientTests (12 minutes
-each). A boot through UEFI adds 10 to 20 seconds, and minutes if the host is busy and the
-test has a TPM, because the firmware then measures the kernel image into it.
+The whole suite is about three hours of VM time on a busy machine with 20 threads, so an
+hour and a half with two VMs at a time. The longest tests are TEST-21-DFUZZER (30 minutes),
+TEST-85-NETWORK-NetworkdDHCPClientTests (12) and TEST-07-PID1 (10). A boot through UEFI adds
+10 to 20 seconds, and minutes if the host is busy and the test has a TPM, because the
+firmware then measures the kernel image into it.
 
 Three tests skip themselves (exit status 77, result `skipped`), as they do in upstream's
 own runs on a machine and a distribution like this one. Their checks do not build, so that
@@ -167,7 +170,7 @@ Some tests pass but leave a part out, with upstream's systemd too:
 
 | Test | Part | Why |
 |------|------|-----|
-| TEST-02-UNITTESTS | `test-btrfs` | Wants a root file system on btrfs. |
+| TEST-02-UNITTESTS (6 of 378 programs) | `test-btrfs` | Wants a root file system on btrfs. |
 | | `test-tpm2`, `test-boot-timestamps` | Upstream registers the test without a TPM and UEFI. |
 | | `test-barrier`, `test-copy`, `test-pe-binary` | Some of their cases are only for `SYSTEMD_SLOW_TESTS=1`. |
 | TEST-13-NSPAWN, TEST-85-NETWORK | SELinux and NetLabel | See TEST-06-SELINUX. |
@@ -197,8 +200,7 @@ the same input, and standard output, standard error, exit status and the files, 
 compared. Many of the entries in [DEVIATIONS.md](DEVIATIONS.md) come from that. The numbers are in
 [TEST-OVERRIDES.md](TEST-OVERRIDES.md#what-covers-the-programs-now).
 
-<!-- TODO(coordinator): the scripts are not in the repository yet, see the proposal in the report of label docs. If they go into
-tools/compare/, name the entry points here. -->
+The scripts for it are not in the repository, see [ROADMAP.md](ROADMAP.md#5-keeping-it-right).
 
 What makes such a comparison worth something:
 

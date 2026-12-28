@@ -398,10 +398,12 @@ def main [
     let doubts = (if ($patched | is-empty) { [] } else {
         patch-doubts shm/patch-check.txt (if ($boots | is-empty) { [] } else { $boots | from json | get boot_id }) $patched
     })
+    # TEST-02-UNITTESTS takes a program that cannot be started for one that skips itself.
+    let unstartable = (do { ^$"($systemd)/bin/journalctl" $"--directory=($journal)" --quiet --output=cat --unit=test-* "--grep=error while loading shared libraries" } | complete | get stdout | lines)
     let held_up = (glob shm/held-up.* | each {|f| open --raw $f | into int } | append 0 | math sum)
     let trouble = (if $held_up > 0 { [$"the guest had to wait ($held_up) ms for us to take its output"] } else { [] }) ++ (
         if (glob shm/journal.[0-9]* | append (glob shm/lost.*) | is-not-empty) { ["the end of the journal is missing"] } else { [] })
-    let result = (if ($doubts | is-not-empty) { "patch-missing" } else if ($crashes | is-not-empty) { "failed" } else if $status == $expected { "success" } else if $status == "77" { "skipped" } else if $trouble != [] { "host-too-slow" } else { "failed" })
+    let result = (if ($doubts | is-not-empty) { "patch-missing" } else if ($crashes ++ $unstartable | is-not-empty) { "failed" } else if $status == $expected { "success" } else if $status == "77" { "skipped" } else if $trouble != [] { "host-too-slow" } else { "failed" })
 
     if $result != "success" or $keep_journal {
         ^$"($systemd)/bin/journalctl" $"--directory=($journal)" --output=short-monotonic --no-hostname --quiet o> $"($out)/journal.txt"
@@ -415,6 +417,7 @@ def main [
     for line in $trouble { print $"host: ($line)" }
     for line in $reason { print $"skipped: ($line)" }
     for c in $crashes { print $"crashed: ($c.exe) with signal ($c.sig)" }
+    for line in ($unstartable | first 5) { print $"not started: ($line)" }
     if $for_initrd != null and $for_initrd.left_out != [] {
         let consequence = (if $for_initrd.files == [] { "is not patched" } else { "is patched without them" })
         print $"patch: the initrd ($consequence), it has no ($for_initrd.left_out | first 5 | str join ', '), ($for_initrd.left_out | length) in all"

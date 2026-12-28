@@ -13,115 +13,94 @@
 > monorepo.
 <!-- publish:end -->
 
-A pure Rust rewrite and drop-in replacement for [systemd](https://github.com/systemd/systemd).
+[systemd](https://github.com/systemd/systemd) 262.2 in Rust: PID 1, the daemons, the command line tools, the generators, the
+PAM modules and the NSS modules, under upstream's names and with upstream's interfaces.
 
-Binary-for-binary compatible: same binary names, same paths, same D-Bus interfaces, same
-socket protocols, same file formats. Existing unit files, configuration and tooling are
-meant to work unmodified. The implementation follows the C reference implementation's
-architecture rather than reimagining it.
+The programs are ported from upstream's C sources file by file and function by function: same order of steps, same messages, same
+error codes, same formats on disk and on the wire. Each of them can replace its C counterpart alone, in a system where all the
+others are C. Units, rules, configuration files and the like are upstream's, unchanged.
 
-## Status
+## State
 
-NixOS boots with oxidized-systemd as PID 1 and reaches `multi-user.target` with a login
-prompt in about 6 seconds under cloud-hypervisor, with networking via networkd and
-resolved.
+On 2026-12-28, with all programs of the port and its shared library installed together:
 
-- 93 crates, roughly 370,000 lines of Rust
-- About 9,700 unit test functions
-- 440 upstream systemd integration tests registered; 37 still carry a real override
+| Upstream's integration suite, unmodified | C 262.2 | This port |
+|-|-|-|
+| Tests registered by upstream | 106 | 106 |
+| Skip themselves, with C as well | 3 | 3 |
+| Pass | 103 | 103 |
+| Fail | 0 | 0 |
 
-The gap lists are [docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md) (functional) and
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (structural). Neither is optimistic; read
-them before trusting a green check.
+17 of the 103 tests consist of 246 subtests. They passed in one piece, as upstream runs them, and with each subtest in a boot of its
+own, which makes 332 units. Passing means that upstream's own script says so in a virtual machine, with nothing in it patched, and that
+the machine has confirmed that the programs in it are ours. No test is overridden, and each leaves out what it leaves out with C. What a
+pass does not
+say is in [docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md): some tests leave parts out, and TEST-02-UNITTESTS mostly runs
+upstream's compiled unit tests, which test C code.
 
-## Design principles
+- 171 crates with about 800,000 lines, unit tests and generated tables included
+- About 3,400 unit tests, and 86 more that need privileges, a TPM or upstream's programs and are ignored by default
+- The programs were compared with C directly as well, over tens of thousands of command lines and calls. That is not part of the
+  suite and does not run by itself, see [docs/TESTING.md](docs/TESTING.md#comparing-with-c)
 
-1. **Drop-in compatible.** Every binary, D-Bus interface, socket protocol, file format
-   and CLI flag matches systemd behaviour.
-2. **No C dependencies.** Pure Rust with direct syscalls via `nix`/`rustix`. No
-   `libsystemd`, `libdbus`, `libudev`.
-3. **Same binary names.** Installs as `systemd`, `systemctl`, `journalctl`,
-   `systemd-journald` and so on, at the same paths, so package managers and other
-   software find them.
-4. **Safe by default.** The type system rules out the memory-safety bug classes that
-   have historically affected systemd.
-5. **Incremental adoption.** Components can be swapped in one at a time: rust journald
-   under C PID 1, or the reverse.
+It runs in virtual machines. Nobody has used it on a real machine for any length of time.
 
-## Building
+## What is not there
+
+- `libsystemd.so` and `libudev.so`, the C libraries for programs of others. Upstream's work together with these daemons.
+- The boot loader and the stubs for unified kernel images. `crates/sd-boot` and `crates/sd-stub` are older, incomplete and not
+  tested.
+- `systemd-vmspawn`, SELinux and AppArmor. The build of upstream that this was compared with does not have them either.
+
+Known differences are in [docs/DEVIATIONS.md](docs/DEVIATIONS.md), what was never tested is in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## How much of it is Rust
+
+All code in this repository is. There are three things to know:
+
+- One dependency compiles code that is not Rust: `ring`, which rustls needs, has C and assembly. That concerns the journal's
+  network programs and systemd-report.
+- Libraries that are not reimplemented are loaded when they are needed, as upstream does it: OpenSSL, libcryptsetup, libblkid,
+  libfdisk, libcurl, libarchive, PAM and others. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#libraries-loaded-at-run-time) has the list.
+  What they do with data from outside is as safe as they are.
+- System calls and these libraries take `unsafe` blocks, about 2,300 of them. Each has a comment that says why it is sound.
+
+## Build
 
 ```sh
-cargo build --release                  # whole workspace
-cargo build --release -p systemd       # just PID 1
-cargo build --release -p systemctl
-just build
+cargo build --release                                         # everything
+cargo build --release -p systemd-core -p systemd-executor     # PID 1 and what it starts services with
 ```
 
-## Testing
+The program of PID 1 is `systemd-core-manager`, to be installed as `/usr/lib/systemd/systemd`. All others have upstream's names,
+but for PAM modules, NSS modules and token plugins, which have to be renamed:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#what-is-installed-where).
+
+That puts the common code into each program. `just build-shared` builds them as they are installed, with that code once in
+`libsystemd-shared-262.so`, which takes 54 MB instead of 374: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-shared-library).
+
+<!-- TODO(package): what the Nix packages are called, and how to use them in a NixOS configuration. -->
+
+## Test
 
 ```sh
-cargo test --workspace                                       # unit tests
-just difftest                                                # vs real systemd
-nix build .#checks.x86_64-linux.oxidized-systemd-test-01-basic -L # one integration test
+cargo test --workspace                                                       # unit tests
+nix build .#checks.x86_64-linux.oxidized-systemd-upstream-TEST-01-BASIC -L   # one of upstream's tests, our programs
+nix build .#checks.x86_64-linux.c-systemd-upstream-TEST-01-BASIC -L          # the same with upstream's programs
 ```
 
-Never run plain `nix flake check` in this repo: it OOMs. Use `just check`.
-
-See [docs/TESTING.md](docs/TESTING.md) for the integration harness, the C systemd
-oracle, and how to debug early boot failures.
-
-## Layout
-
-```text
-crates/
-├── libsystemd/     # core: unit parsing, dependency graph, sd_notify, socket activation,
-│                   # journal format and storage, cgroups, exec context, platform layer
-├── systemd/        # PID 1 service manager
-├── systemctl/      # control tool
-├── journald/       # journal daemon        journalctl/  # journal query
-├── udevd/          # device manager        udevadm/     # udev administration
-├── logind/         # sessions and seats    networkd/    # network configuration
-├── resolved/       # DNS                   ...
-```
-
-93 crates in total. Full inventory in [docs/ROADMAP.md](docs/ROADMAP.md).
+Do not run `nix flake check` in the monorepo, it needs more than 30 GiB of memory. See [docs/TESTING.md](docs/TESTING.md).
 
 ## Documentation
 
 | File | Contents |
-|------|----------|
-| [docs/TESTING.md](docs/TESTING.md) | How to run every test layer; harness mechanics; boot debugging |
-| [docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md) | Every place a test is weakened or skipped, and what it needs |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The PID 1 concurrency model, its divergence from upstream, and the open invariants |
-| [docs/EVENT-LOOP.md](docs/EVENT-LOOP.md) | The jobs-plus-dispatcher convergence design and its seven migration increments |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Component inventory, directive coverage, differential-testing plan |
-| [CHANGELOG.md](CHANGELOG.md) | Change history |
-
-## Contributing
-
-Good starting points, in rough order of value:
-
-1. Pick an entry from [docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md) Tier 1. Removing
-   an override and recording the real failure is the cheapest useful contribution.
-2. Work on one of the open invariants in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-   These retire whole hang classes rather than single tests.
-3. Add missing unit-file directives (see the coverage table in the roadmap).
-4. Implement a missing component: `systemd-importd`, `systemd-storagetm`,
-   `systemd-sysupdate`.
-
-### Coding conventions
-
-**D-Bus: `zbus` only.** Do not add `dbus` or `dbus-crossroads`; the project moved off
-those C-backed crates to eliminate `libdbus` initialization failures in sandboxes.
-
-- Define interfaces with `#[zbus::interface]` on impl blocks.
-- Use `zbus::blocking::Connection` for synchronous connections.
-- Use `zbus::object_server::SignalEmitter`, not the deprecated `SignalContext`.
-- Use `zbus::blocking::fdo::DBusProxy` for name ownership and signal subscription.
-
-**Locking.** Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before touching PID 1's
-activation path. Holding the `RuntimeInfo` guard across a blocking call is the single
-most common way to wedge the manager.
+|-|-|
+| [docs/DEVIATIONS.md](docs/DEVIATIONS.md) | Every known difference from upstream |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Crates, how the C sources map to them, PID 1, libraries, conventions for contributors |
+| [docs/TESTING.md](docs/TESTING.md) | Unit tests, upstream's suite, comparisons with C |
+| [docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md) | The ledger: every test that is skipped, incomplete, not ported or gone |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | What is left, by weight |
+| [CHANGELOG.md](CHANGELOG.md) | Changes |
 
 ## License
 

@@ -1,102 +1,222 @@
-# Architecture: the concurrency model
+# Architecture
 
-oxidized-systemd's PID 1 does not share upstream systemd's execution model. This is the
-single largest source of behavioural divergence and of every hang the project has hit.
-Read this before debugging a wedge.
+The design is upstream's. One Rust module stands for one C file, functions keep their names, and the steps inside them their
+order. Whoever knows systemd's sources knows where to look here, and the diff of a new upstream release says what there is to port.
 
-Derived from an 8-subsystem audit against systemd v258 (2026-07-15), re-checked against
-the tree on 2026-07-26. Only still-open items are kept here; the fixes that landed are
-in `CHANGELOG.md`.
+This file has what is not obvious from that: the crates, the design of PID 1, the C libraries, and the rules for contributors.
+What behaves differently is in [DEVIATIONS.md](DEVIATIONS.md).
 
-## The two models
+## Crates
 
-**Upstream: one thread, one event loop, a job engine.**
+### Libraries
 
-`manager_loop` (manager.c:3271) blocks only inside `sd_event_run`.
-`job_run_and_invalidate` (job.c:906) calls `unit_start`/`unit_stop`, which initiate
-(fork, set state) and return immediately. Completion always arrives as an event:
-SIGCHLD, sd_notify, exec-fd EOF, inotify, mountinfo, NameOwnerChanged, timers. The
-notify source has priority -5 and is dispatched strictly before SIGCHLD at -4. The run
-queue dispatches at `SD_EVENT_PRIORITY_IDLE+1`, so IPC and event intake always outrank
-job launches. `job_finish_and_invalidate` re-queues every `After=`/`Before=` neighbour
-on completion, so waiting jobs park at zero cost and are woken only by events. Reload
-and reexec set `m->objective` and run at a guaranteed quiescent point after the loop
-unwinds, with the client reply parked and flushed afterwards.
+Each line only depends on lines above it, and all depend on sd-basic.
 
-There are no locks. There is nothing to starve.
+| Crate | Upstream | Contents |
+|-|-|-|
+| `sd-basic` | `src/basic`, `src/fundamental`, the part of `src/shared` that needs no event loop, bus or Varlink | strings, files, processes, mounts, logging, unit files, parsers, namespaces, seccomp, credentials |
+| `sd-event` | `sd-event` | the event loop |
+| `sd-bus` | `sd-bus` | D-Bus: connections, messages, objects, introspection |
+| `sd-varlink` | `sd-varlink`, `sd-json` | Varlink, its interface definitions, JSON |
+| `sd-bpf` | libbpf's role | a BPF assembler, a loader, ring buffers, type information |
+| `sd-netlink` | `sd-netlink`, `firewall-util` | rtnetlink, generic netlink, nftables, sock_diag |
+| `sd-shared` | `src/shared` for command line tools | options, verbs, tables, pager, generators, bindings of C libraries |
+| `sd-device`, `sd-hwdb` | `sd-device`, `sd-hwdb` | devices, monitor, hardware database |
+| `sd-journal` | `sd-journal`, `logs-show`, `catalog` | the journal's files, reading, writing, sealing, output formats |
+| `sd-userdb` | `userdb`, `user-record*`, `group-record*` | user and group records |
+| `sd-bus-shared` | `src/shared/bus-*` | what clients on the bus share |
+| `sd-daemon-shared` | `src/shared` for daemons, `sd-resolve` | the bus and Varlink in an event loop, polkit, worker processes |
+| `sd-cryptsetup` | `src/cryptsetup/cryptsetup-tokens`, FIDO2 and PKCS#11 | security tokens |
+| `sd-dissect` | `dissect-image`, `loop-util`, `mstack`, `fdisk-util` ... | disk images, partitions, block devices |
+| `sd-net-shared` | `src/shared/netif-*`, `ethtool-util` ... | what udevd and networkd share |
+| `sd-tpm2` | `tpm2-util`, `pcrextend-util`, `swtpm-util`, and the TSS libraries | TPM 2.0 from the commands up |
+| `sd-boot-shared` | `bootspec`, `find-esp`, `pe-binary` ... | boot entries, kernel images |
+| `sd-home-shared` | `home-util`, `user-record-sign` ... | what homed, homework, homectl and the PAM module share |
+| `libsystemd-network` | `src/libsystemd-network`, `sd-network` | DHCP, NDisc, RADV, LLDP, IPv4LL, IPv4ACD |
+| `sd-machine-shared` | `discover-image`, `machine-util` ... | images and machines |
+| `sd-dns` | `src/shared/dns-*`, `resolve-util` ... | DNS records and packets |
 
-**oxidized-systemd: a worker pool plus a global RwLock.**
+### Programs
 
-A 32-thread activation pool whose workers hold the global `RuntimeInfo` **read** guard
-across the whole `activate_unit` call. Per-service state write locks are additionally
-held across entire start and stop sequences. Writers deliberately never block-wait, to
-dodge glibc's writer-preferring rwlock: they spin in `try_write`
-(`lock_ext.rs:82-97`). Event-driven completion exists only for part of the space;
-the rest waits inline under the guard.
+A program is in the crate named like upstream's directory or program: `crates/hostnamed`, `crates/udev`, `crates/import`. Several
+programs of one directory share a crate: `crates/report` has six. `crates/core` is a library and PID 1.
 
-## The no-wedge contract
+Some programs use code of another program, as in upstream:
 
-Six invariants the implementation is converging on.
+- `executor` and `analyze` use `core`: the types of the settings, and the loader and verifier of units.
+- `journal-upload`, `journal-gatewayd` and `report` use the HTTP and TLS half of `journal-remote`.
+- `pull` uses `import`, `resolvectl` uses `resolved`, `rfkill` uses `udev`.
 
-| | Invariant | Status |
-|-|-----------|--------|
-| **I1** | No thread holds the `RuntimeInfo` lock or a per-service state write lock across a blocking operation: process waits, sleep-polls, `mount`/`umount2`/`swapon`, bus connects, bus-name waits, `accept()`, blocking sends. | **Open.** `units/unitset_manipulation/activate.rs:1151` still holds the read guard across `activate_unit`, which waits on exec internally. |
-| **I2** | Every unit put into Starting or Stopping has exactly one event-driven completion owner that also enforces the timeout. Nothing is initiated and left ownerless. | **Partial.** The deferred-wait machinery covers `Type=notify`, `notify-reload` and oneshot from pool, socket and trigger sources. Forking/dbus/exec starts, `ExecCondition`/`StartPre`/`StartPost`, `ExecStop`/`StopPost`, restarts, and mount syscalls still wait inline. |
-| **I3** | Completion re-dispatches waiters through a central `unit_state_changed` hook feeding one persistent queue. Pollers may remain as safety nets but never expire and are never the sole wake-up path. | **Partial.** `spawn_active_goal_redrive` (`entrypoints/service_manager.rs:564`) now follows the *active* goal rather than the static boot target and yields to pending writers, but still expires after 400 ticks (about 200 s). |
-| **I4** | The SIGCHLD thread is the only `wait()`er in the manager process. Every spawned child is registered in `pid_table` before its exit can be processed, or its exit is parked as an unclaimed record and later claimed, never discarded as a rerooted orphan. | Largely held. |
-| **I5** | Table-wide mutation (daemon-reload, reexec serialization) runs only at an engineered quiescent point: set an objective flag, refuse new job dispatch, drain in-flight activation, then mutate under one brief write hold. The client reply is parked and flushed afterwards. | **Partial.** `ACTIVATION_DEPTH` (`activate.rs:817`) and a quiescent-point table swap exist; there is no single objective flag as in upstream. |
-| **I6** | No unbounded spin in PID 1. Writer acquisition gets a deadline plus escalation; a pending-writer gate at reader choke points lets writers converge. | **Partial.** A 10 s `writer_pending()` gate was added at `activate.rs:1142`, but `write_poisoned_nonblocking` itself still loops on `try_write` with a 5 ms sleep and **no deadline**. |
+### From a C file to a Rust one
 
-I1 and I2 together kill the writer-starvation hang class. I3 kills the silent-stall
-class (expired redrives, units parked forever). I5 makes reload and reexec safe against
-mid-transition mutation. I4 kills the exit-race class (ECHILD, lost helper exits).
+- `src/core/job.c` is `crates/core/src/job.rs`. Where a C file is very long the module has parts: `service.c` is `service.rs` and
+  `service/*.rs`, `manager.c` is `manager.rs` and `manager/*.rs`. Everything is exported again from the first.
+- Tests of a C file are next to its module or in `src/tests/` under the same name.
+- `return -EINVAL` is `Err(Errno::EINVAL)`. A function that returns 0 or 1 without an error returns `Result<bool>`. `sd_bus_error *`
+  is `Result<T, sd_bus::Error>`.
+- NULL is `None`, `usec_t` is `sd_basic::time::Usec`, `USEC_INFINITY` is itself. `DEFINE_STRING_TABLE_LOOKUP` is `string_table!`,
+  masks are `bitflags!`, `UnitVTable` and the like are tables of function pointers here as well.
+- A hash table whose order can be seen is an `IndexMap`. A list that C prepends to has the entry that was added last at index 0.
 
-## Device units arrive over RPC, not netlink
+## The event loop
 
-Upstream's PID 1 speaks to udev directly. oxidized-systemd splits it: udevd processes the
-event and then sends PID 1 a fire-and-forget `udev-event` JSON-RPC notification on the
-control socket (`/run/systemd/oxidized-systemd-notify/control.socket`), carrying action,
-sysfs path, devname, subsystem, the event environment, tags and symlinks
-(`control/control.rs:235-242`, handled at `control.rs:1214`).
+`sd-event` is a loop with one thread, sources with priorities, and one dispatch per iteration. The loop is part of the state that
+its handlers change, so a handler is `Fn(&mut M, SourceId, Fired)` and is given all of the state `M`. It captures handles and
+indices, never references. An error turns the source off, as in upstream.
 
-Two consequences worth knowing:
+`sd-bus` and `sd-varlink` know nothing of the loop, they have `process()`. Two layers put them into it: `bus_event` and
+`varlink_event`, once in `sd-daemon-shared` for all daemons and once in `core`. A daemon is a struct with a field
+`daemon: Daemon<Self>` and `application!(Manager, daemon)`.
 
-- Device units exist only as a side effect of those notifications, so after a fresh boot
-  or a `daemon-reexec` they must be rebuilt by walking `/run/udev/data/*`. That rebuild
-  consults the reexec status file so units that were active before the reexec come back
-  active rather than being demoted to placeholders.
-- `ID_PROCESSING=1`, `SYSTEMD_READY=0` and `ID_RENAMING=1` create the unit as an inactive
-  placeholder, so `BindsTo=` dependents do not fire early.
+Threads exist where upstream has them: `getaddrinfo()` in timesyncd and networkd, the writeback of journal files, and modules-load.
+PID 1 has one thread.
 
-## Debugging a suspected wedge
+## PID 1
 
-1. **Grep the VM log for `panic` and `unwrap` first.** A spawned thread that panics dies
-   silently and looks exactly like a deadlock. This has cost multiple VM cycles.
-2. Check whether the stuck operation is on the inline-wait list under I2. If so, the
-   read guard is held and any concurrent `daemon-reload` will spin forever.
-3. Check whether a redrive poller has expired (I3). Symptom: a unit sits in Starting
-   with no further activity and no error.
+`crates/core` is `src/core`: about 95,000 lines. There is one `Manager`, and it owns everything.
 
-## Remaining structural work
+**Arenas instead of pointers.** Upstream's units and jobs point to each other. Here they live in arenas of the manager, and
+`UnitIdx` and `JobIdx` are handles that can be copied. `m[u]` is the unit. A handle has a generation, so one that outlived its
+unit finds nothing, even if the slot was used again, and `m[u]` fails an assertion where C would use freed memory. A C function
+`int foo(Unit *u)` is `fn foo(m: &mut Manager, u: UnitIdx) -> Result`.
 
-Ordered by how much it retires. The convergence design that implements this list
-as one deliberate series (jobs plus a single dispatcher) is
-[EVENT-LOOP.md](EVENT-LOOP.md); prefer it over item-by-item fixes here.
+**Types of units.** `m[u].service()` and its siblings are the part that belongs to the type. The contexts that C embeds in several
+types (exec, kill, cgroup and their runtimes) are fields of `Unit`.
 
-1. **Universal deferred start completion.** Extend the deferred handler to every service
-   type and activation source, so nothing waits for a child while holding a lock. Closes
-   I1 and I2 together.
-2. **Take helper-process and stop-path waits off the global lock.** `ExecStartPre`,
-   `ExecStartPost`, `ExecStop`, `ExecStopPost`, and restart paths currently block under
-   the guard.
-3. **A bounded writer acquisition.** Give `write_poisoned_nonblocking` a deadline and an
-   escalation path instead of an unbounded spin.
-4. **Minimal job objects.** oxidized-systemd resolves dependencies inline and has no job
-   objects, so nothing is ever queued and `systemctl list-jobs` is always empty. This is
-   the direct blocker for TEST-63-PATH's issue-24577 assertions and is a prerequisite
-   for modelling upstream's requeue-on-completion behaviour.
-5. **A central state-changed hook** feeding one persistent dispatcher queue, replacing
-   the expiring pollers.
-6. **Mount and swap operations become non-blocking** with an enforced `TimeoutSec`.
-7. **Event-source rate limiting** for the mountinfo watcher, with mount start-jobs
-   delayed while it is throttled. Blocks TEST-60-MOUNT-RATELIMIT.
+**The loop.** `manager_loop()` works on the queues in order of importance (load, garbage collection, cleanup, cgroups, "upheld",
+"bound", "unneeded", D-Bus ...) and starts over whenever one had something to do. When all are empty it waits for one event. Starting
+or stopping a unit returns at once: the outcome is an event, such as `SIGCHLD`, a message of `sd_notify()`, a timer, or a change of
+the mount table.
+
+**Priorities** are upstream's and matter: a notification (-5) comes before the death of its sender (-4), and that before the cgroup
+running empty (-2). Requests over the bus and Varlink (0) come before the run queue (101), so clients are served while
+hundreds of jobs start.
+
+**Reload, reexecution, soft reboot.** A request sets `m.objective`. The loop ends, and only then is the state written to a memfd and
+read again, by the same process or by the program that it executes. The format is upstream's, key by key, for the manager,
+units, jobs, and what systemd-executor gets. That is what lets ours and C's take each other's place: our executor has run the
+suite under C's PID 1, and C's under ours. Executing one PID 1 from the other has no test.
+
+**Failure.** A panic calls `abort()` and ends in the crash handler, which logs, dumps core and does what `CrashAction=` says. The
+program has no `fn main()`: Rust's runtime would abort if there is no `/dev/null` yet.
+
+**Starting a service** is systemd-executor's work, as in upstream. PID 1 spawns that program and hands it the serialized context. It
+only forks itself for short helpers, for example to change the owner of a scope's cgroup.
+
+## Libraries loaded at run time
+
+Every program is linked against libc and libgcc_s only. What else upstream links or loads is either Rust here or loaded when the
+first function of it is needed, like upstream does with `dlopen()`. `sd_basic::dlfcn_util::dlsym_table!` declares a library and its
+functions, and `block_dlopen()` forbids it before a namespace of others is entered.
+
+A missing library is not an error at start: the feature fails, or is left out, with a message at debug level. **So a package has to
+put the directories of these libraries into the RUNPATH**, and a test that needs one passes without testing anything if it is
+not there.
+
+| Library | Used by |
+|-|-|
+| `libcrypto.so.4` or `.3` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup |
+| `libssl.so.4` or `.3` | resolved (DNS over TLS) |
+| `libcryptsetup.so.12` | cryptsetup, veritysetup, integritysetup, cryptenroll, growfs, homework, repart, and whatever opens an encrypted image |
+| `libblkid.so.1` | udevd, repart, makefs, growfs, validatefs, cryptsetup, bootctl and all that look for the ESP, pcrextend |
+| `libfdisk.so.1` | repart, homework, sysupdate |
+| `libcurl.so.4` | pull, imdsd |
+| `libarchive.so.13` | import, export, pull, `systemd-dissect --make-archive` |
+| `liblzma`, `liblz4`, `libzstd`, `libz`, `libbz2` | import, export, pull |
+| `libcrypt.so.2` or `.1` | sysusers, firstboot, homectl, homed, homework |
+| `libpwquality.so.1` | firstboot, homectl, homed |
+| `libpam.so.0` | systemd-executor (`PAMName=`) and the PAM modules |
+| `libfido2.so.1`, `libp11-kit.so.0` | cryptsetup, cryptenroll, homectl, homework, the token plugins |
+| `libidn2.so.0` | networkd, resolved, resolvectl |
+| `libdw.so.1`, `libelf.so.1` | coredump, `systemd-analyze inspect-elf` |
+| `libpcre2-8.so.0` | PID 1 (`LogFilterPatterns=`) |
+| `libxkbcommon.so.0` | localed |
+| `libmount.so.1` | PID 1 (options of mounts that only user space knows, such as `_netdev`) |
+
+These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
+(`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount's parsers (`libmount_util`), libqrencode
+(`qrencode`), the TSS (`sd_tpm2::tss`), libmicrohttpd and libcurl for the journal (`journal-remote`), PCRE2 for the journal
+(`sd_journal::pcre2_util`), libblkid for dissection (`sd_dissect::blkid_util`). rustls stands in for GnuTLS and OpenSSL in the
+journal's network programs. What is security relevant and new here is worth a second look: the seccomp compiler, the X.509
+code of `journal-remote`, and `sd_tpm2::tss`.
+
+## The shared library
+
+In an installed system the library crates exist once, as `libsystemd-shared-262.so`, instead of in each of 200 programs. This is
+as private as upstream's library of that name: its symbols carry a hash of the compiler and the sources, so it only fits the
+programs that were built together with it.
+
+- `cargo build` and `cargo test` link everything into each program, as usual. `just build-shared` builds the installed form, all
+  programs in one call: a library and a program from two calls do not fit together.
+- A program takes part with `sd_basic::link_shared_library!();` in its root and a dependency on `systemd-shared`, both of which
+  `just link-shared --write` adds. A library crate that several programs use belongs into `crates/systemd-shared`.
+- PAM modules, NSS modules and token plugins do not take part. They are loaded into programs of others and keep their own copy.
+- A library that is loaded with `dlopen()` has an ELF note that tells packagers about it. `dlsym_table!` writes it, the texts are in
+  `sd_basic::dlopen_note`.
+
+## What is installed where
+
+Programs have upstream's names and places. The exceptions:
+
+| cargo builds | Installed as |
+|-|-|
+| `systemd-core-manager` | `/usr/lib/systemd/systemd` |
+| `udevadm` | `/usr/bin/udevadm`, with a link `/usr/lib/systemd/systemd-udevd`: the name it is called by decides |
+| `ata_id`, `cdrom_id`, `dmi_memory_id`, `fido_id`, `iocost`, `mtd_probe`, `scsi_id`, `v4l_id` | `/usr/lib/udev/` |
+| `cryptsetup-token-systemd-{fido2,pkcs11,tpm2}` | `/usr/lib/cryptsetup/libcryptsetup-token-systemd-*.so`. They are shared libraries, but only a program can have the version script that they need |
+| `libpam_systemd.so`, `libpam_systemd_home.so`, `libpam_systemd_loadkey.so` | `/usr/lib/security/pam_systemd*.so` |
+| `libnss_{myhostname,mymachines,resolve,systemd}.so` | `/usr/lib/libnss_*.so.2` |
+| `test-*` | `/usr/lib/systemd/tests/unit-tests/manual/`, some of upstream's tests call them |
+
+Links that upstream has as well: `systemctl` as `halt`, `poweroff`, `reboot`, `shutdown`; `systemd-run` as `run0`; `systemd-mount` as
+`systemd-umount`; `systemd-sysext` as `systemd-confext`; `resolvectl` as `resolvconf` and `systemd-resolve`; `homectl` as
+`systemd-home-fallback-shell`; `systemd-dissect`, `storagectl` and `systemd-mstack` as `mount.ddi`, `mount.storage` and
+`mount.mstack`; the fstab generator as `systemd-sysroot-fstab-check`.
+
+## Conventions
+
+### Porting
+
+- C is the specification. Same order of checks, same texts, same errno. If you have a better idea, port C first.
+- Where ours is different on purpose, a comment says why in one line and [DEVIATIONS.md](DEVIATIONS.md) has an entry.
+- No stub that pretends to succeed. What is missing returns `EOPNOTSUPP` and has an entry as well.
+- Port upstream's unit tests with their vectors. A test of your own is for what they do not reach.
+- Before you say that it works, compare it with C: [TESTING.md](TESTING.md#comparing-with-c).
+
+### Comments
+
+A comment has to pass one test: could a competent reader derive it from the code? Then it goes. What remains is why something is
+done, what a caller has to keep to, and warnings, in one to three lines. Not where it comes from: the name of the module
+says that. No em dashes.
+
+### Messages
+
+- `log_error_errno!(e, "Failed to open '{p}'")` appends ": " and the text of the error, sets `ERRNO=` and evaluates to the errno.
+  It is for messages with `%m` in C.
+- `log_full_errno_field!(level, e, "...")` is for messages without `%m` that have an errno in C: only `ERRNO=`, no text.
+- `log_error_synthetic!(Errno::EINVAL, "...")` of sd-shared is for `SYNTHETIC_ERRNO()`: it returns the errno and logs neither text nor field.
+- PID 1 has `log_unit_*!(m, u, ...)`, sd-device `log_device_*!`, both in all of these forms.
+- Upstream's tests search the journal for texts, so a changed word can fail one.
+
+### Printing
+
+`print!()` and its relatives in the standard library end the program if the output fails, on a full disk for example. `printf()` carries
+on, and so do the macros of `sd_basic::stdio`. The root of a crate takes over those it uses, and nothing else changes:
+
+```rust
+#[macro_use(print, println)]
+extern crate sd_basic;
+```
+
+Where C checks whether the output was written, so do we.
+
+### Lint rules
+
+The commit hook runs clippy with 47 rules beyond the default ones and refuses every warning. The ones that shape the code:
+
+- `unsafe` is for system calls and libraries only: one operation per block, with a `// SAFETY:` line that says why it holds.
+- No `unwrap()` or `expect()` on what can fail. No `map_err(|_| ...)` that loses a cause which C logs.
+- No iteration over a `HashMap` or `HashSet`: sort, or use an `IndexMap`.
+- Functions have at most 150 lines.
+- Where the code has to stay as it is, because C has that assertion or that long function, the item gets
+  `#[expect(clippy::rule, reason = "...")]` with the real reason. Never `#![allow]` for a crate or module, except for generated tables.
