@@ -2,7 +2,8 @@
 extern crate sd_basic;
 
 use std::os::fd::AsRawFd;
-use std::process::{Command, Output};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Command, ExitStatus, Output};
 
 const CHILD: &str = "TEST_STDIO_CHILD";
 
@@ -12,6 +13,12 @@ fn child() {
     let Ok(mode) = std::env::var(CHILD) else {
         return;
     };
+    if mode == "sigpipe" {
+        sd_basic::signal_util::restore_inherited_sigpipe();
+        // SAFETY: this affects nothing but the process.
+        unsafe { libc::raise(libc::SIGPIPE) };
+        std::process::exit(43);
+    }
     if mode == "full" {
         // Not from the outside, since the test runner writes something first and does not survive that.
         let full = std::fs::File::options()
@@ -41,6 +48,29 @@ fn run_child(mode: &str) -> Output {
         .env(CHILD, mode)
         .output()
         .unwrap()
+}
+
+fn status_after_sigpipe(inherited: libc::sighandler_t) -> ExitStatus {
+    let mut c = Command::new(std::env::current_exe().unwrap());
+    c.args(["child", "--exact", "--test-threads=1"]);
+    c.env(CHILD, "sigpipe");
+    // SAFETY: signal() may be called between fork and exec.
+    unsafe {
+        c.pre_exec(move || {
+            libc::signal(libc::SIGPIPE, inherited);
+            Ok(())
+        });
+    }
+    c.output().unwrap().status
+}
+
+#[test]
+fn a_closed_pipe_does_what_was_inherited() {
+    assert_eq!(status_after_sigpipe(libc::SIG_IGN).code(), Some(43));
+    assert_eq!(
+        status_after_sigpipe(libc::SIG_DFL).signal(),
+        Some(libc::SIGPIPE)
+    );
 }
 
 #[test]

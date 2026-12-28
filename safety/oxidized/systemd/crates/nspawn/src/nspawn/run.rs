@@ -713,7 +713,7 @@ fn prepare_and_run(args: &mut Args, run: &mut RunState, s: &mut ContainerState) 
     umask(Mode::from_bits_retain(0o022));
 
     let interactive =
-        isatty_safe(std::io::stdin().as_fd()) && isatty_safe(std::io::stdout().as_fd());
+        isatty_safe(std::io::stdin().as_fd()) && isatty_safe(sd_basic::stdio::stdout().as_fd());
     args.console_mode = Some(match args.console_mode {
         None if interactive => ConsoleMode::Interactive,
         None => ConsoleMode::ReadOnly,
@@ -816,7 +816,7 @@ fn finish(mut args: Args, run: RunState, mut s: ContainerState) {
     if let Some(master) = s.master.take() {
         let _ = copy_bytes(
             master.as_fd(),
-            std::io::stdout().as_fd(),
+            sd_basic::stdio::stdout().as_fd(),
             u64::MAX,
             CopyFlags::empty(),
         );

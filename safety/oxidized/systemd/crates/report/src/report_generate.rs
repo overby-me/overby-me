@@ -29,7 +29,7 @@ pub fn context_generate_report(args: &Args, context: &Context) -> Result {
     if args.sign_mode != ReportSignMode::No {
         let text = context_sign_report_as_string(&report, args.sign_mode, args.json_format_flags)?;
         // C only hears of a full disk if the report is larger than the buffer of stdout, which it usually is.
-        return std::io::stdout()
+        return sd_basic::stdio::stdout()
             .write_all(&text)
             .map_err(|e| log_error_errno!(errno_of(&e), "Failed to write report"));
     }

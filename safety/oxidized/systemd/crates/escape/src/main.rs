@@ -6,7 +6,7 @@ extern crate sd_basic;
 sd_basic::link_shared_library!();
 
 use std::ffi::OsString;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Read};
 use std::process::ExitCode;
 
 use sd_basic::path_util::{path_is_absolute, path_is_normalized, path_is_valid};
@@ -278,7 +278,6 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     for (i, input) in strings.iter().enumerate() {
         let e = process_one(&args, input)?;
         print!("{}{e}", if i > 0 { " " } else { "" });
-        let _ = std::io::stdout().flush();
     }
     println!();
     Ok(0)

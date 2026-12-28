@@ -554,7 +554,11 @@ fn verb_show_status(_: &[String], _: usize, c: &mut Context) -> Result<i32> {
         let text: &str = reply.read().map_err(bus_log_parse_error)?;
         let v = json::parse(text, ParseFlags::MUST_BE_OBJECT)
             .map_err(|e| log_error_errno!(e.errno, "Failed to parse JSON"))?;
-        let _ = json::dump(Some(&v), c.json_format_flags, &mut std::io::stdout());
+        let _ = json::dump(
+            Some(&v),
+            c.json_format_flags,
+            &mut sd_basic::stdio::stdout(),
+        );
         return Ok(0);
     }
     if c.pretty || c.static_ || c.transient {

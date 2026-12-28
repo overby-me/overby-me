@@ -272,7 +272,7 @@ fn disposition_cell(d: Option<UserDisposition>) -> Cell {
 
 fn warn_if_incomplete(incomplete: bool, kind: &str, name: Option<&str>) {
     if incomplete {
-        let _ = std::io::stdout().flush();
+        let _ = sd_basic::stdio::stdout().flush();
         log_warning!(
             "Warning: lacking rights to acquire privileged fields of {kind} record of '{}', output incomplete.",
             name.unwrap_or_default()
@@ -363,7 +363,7 @@ impl Kind for Users {
                 let _ = json::dump(
                     Some(&ur.json),
                     args.json_format_flags,
-                    &mut std::io::stdout(),
+                    &mut sd_basic::stdio::stdout(),
                 );
             }
             Output::Friendly => {
@@ -460,7 +460,7 @@ impl Kind for Groups {
                 let _ = json::dump(
                     Some(&gr.json),
                     args.json_format_flags,
-                    &mut std::io::stdout(),
+                    &mut sd_basic::stdio::stdout(),
                 );
             }
             Output::Friendly => {
@@ -787,7 +787,11 @@ fn show_membership(args: &Args, output: Output, user: &str, group: &str, table: 
                 .string("user", user)
                 .string("group", group)
                 .build();
-            let _ = json::dump(Some(&v), args.json_format_flags, &mut std::io::stdout());
+            let _ = json::dump(
+                Some(&v),
+                args.json_format_flags,
+                &mut sd_basic::stdio::stdout(),
+            );
         }
         Output::Friendly => print!("{group}: {user}\n"),
         Output::Table => table.add_many([Cell::string(user), Cell::string(group)]),
@@ -910,7 +914,7 @@ fn chain_invoke(chain: &[String]) -> Result {
             quote_command_line(chain, ShellEscapeFlags::EMPTY)
         );
     }
-    let _ = std::io::stdout().flush();
+    let _ = sd_basic::stdio::stdout().flush();
     let argv: Vec<CString> = chain
         .iter()
         .filter_map(|a| CString::new(a.as_str()).ok())

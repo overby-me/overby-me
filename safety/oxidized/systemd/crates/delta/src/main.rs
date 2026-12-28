@@ -5,9 +5,10 @@ extern crate sd_basic;
 
 sd_basic::link_shared_library!();
 
+use sd_basic::stdio::stdout;
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::{Write, stdout};
+use std::io::Write;
 use std::process::ExitCode;
 
 use indexmap::IndexMap;

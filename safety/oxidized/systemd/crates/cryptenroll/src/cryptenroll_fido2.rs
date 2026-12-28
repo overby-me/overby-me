@@ -64,7 +64,7 @@ fn print_credential_id(cid: &[u8]) {
     } else {
         String::new()
     };
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let (mut out, mut err) = (sd_basic::stdio::stdout(), std::io::stderr());
     let _ = out.flush();
     let _ = write!(
         err,

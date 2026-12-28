@@ -510,7 +510,7 @@ pub fn dump_dhcp_message(
 ) -> Result {
     let mut out = String::new();
     let r = dump(&mut out, message, args, flags);
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = sd_basic::stdio::stdout();
     stdout
         .write_all(out.as_bytes())
         .and_then(|()| stdout.flush())

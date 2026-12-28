@@ -1731,7 +1731,8 @@ fn systemctl_parse_argv(
             "ignore-dependencies" => c.job_mode = Some("ignore-dependencies".into()),
             "no-legend" => c.legend = Some(false),
             "." => {
-                let name = std::env::args().next().unwrap_or_default();
+                let name = std::env::args_os().next().unwrap_or_default();
+                let name = name.to_string_lossy();
                 log_error!("{name}: invalid option -- '.'");
                 log_notice!(
                     "Hint: to specify units starting with a dash, use \"--\":\n      {name} [OPTIONS…] COMMAND -- -.{} …",

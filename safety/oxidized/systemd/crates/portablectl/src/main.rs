@@ -271,7 +271,7 @@ fn verb_help(_: &[String], _: usize, c: &mut Context) -> Result<i32> {
 
 /// Like the functions of the C library, i.e. nothing happens if nobody reads it.
 macro_rules! out {
-    ($($arg:tt)*) => {{ let _ = write!(std::io::stdout(), $($arg)*); }};
+    ($($arg:tt)*) => {{ let _ = write!(sd_basic::stdio::stdout(), $($arg)*); }};
 }
 
 fn call_failed(what: String) -> impl Fn(Error) -> Errno {
@@ -508,7 +508,7 @@ fn print_file(title: &str, data: &[u8], nl: &mut bool) {
         out!("\n");
     }
     out!("{}-- {title} --{}\n", ansi_highlight(), ansi_normal());
-    let mut stdout = std::io::stdout();
+    let mut stdout = sd_basic::stdio::stdout();
     let _ = stdout.write_all(data);
     let _ = stdout.flush();
 }

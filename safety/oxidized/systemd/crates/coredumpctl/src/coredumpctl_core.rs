@@ -1,7 +1,8 @@
 //! `src/coredump/coredumpctl-core.c`
 
+use sd_basic::stdio::stdout;
 use std::fs::File;
-use std::io::{stderr, stdout};
+use std::io::stderr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use nix::fcntl::OFlag;

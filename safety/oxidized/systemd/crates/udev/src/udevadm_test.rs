@@ -153,7 +153,11 @@ pub fn verb_test_main(argv: &[String], _: usize, _: &mut ()) -> Result<i32> {
     log_info!("Processing udev rules done.");
 
     maybe_insert_empty_line();
-    dump_event(&event, args.json_format_flags, &mut std::io::stdout());
+    dump_event(
+        &event,
+        args.json_format_flags,
+        &mut sd_basic::stdio::stdout(),
+    );
     maybe_insert_empty_line();
     Ok(0)
 }

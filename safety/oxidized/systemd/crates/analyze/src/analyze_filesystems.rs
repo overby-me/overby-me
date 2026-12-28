@@ -95,7 +95,7 @@ fn show_unlisted(kernel: Result<BTreeSet<String>>) {
     match kernel {
         Err(e) => {
             println!();
-            let _ = std::io::stdout().flush();
+            let _ = sd_basic::stdio::stdout().flush();
             log_notice_errno!(
                 e,
                 "# Not showing unlisted filesystems, couldn't retrieve kernel filesystem list"
@@ -125,7 +125,7 @@ pub fn verb_filesystems(argv: &[String], _data: usize, args: &mut Args) -> Resul
             }
             let Some(set) = filesystem_set_find(name) else {
                 // The error has to come after the output.
-                let _ = std::io::stdout().flush();
+                let _ = sd_basic::stdio::stdout().flush();
                 return Err(log_error_synthetic!(
                     Errno::ENOENT,
                     "Filesystem set \"{name}\" not found."

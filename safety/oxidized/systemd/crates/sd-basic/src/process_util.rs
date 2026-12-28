@@ -1066,7 +1066,7 @@ pub fn pidref_safe_fork_full(
     let original_pid = getpid_cached();
 
     if flags.contains(F::FLUSH_STDIO) {
-        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let _ = std::io::Write::flush(&mut crate::stdio::stdout());
     }
 
     // Everything is blocked while forking, or a SIGTERM we send to the child early could be lost.

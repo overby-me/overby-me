@@ -883,7 +883,7 @@ fn check_arguments(mut a: Arg, args: &[String], auto_pcrlock: bool) -> Result<Ar
         }
     }
 
-    if a.pretty.is_none() && isatty_safe(std::io::stdout().as_fd()) {
+    if a.pretty.is_none() && isatty_safe(sd_basic::stdio::stdout().as_fd()) {
         a.pretty = Some(true);
     }
 

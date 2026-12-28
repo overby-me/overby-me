@@ -72,7 +72,7 @@ pub fn verb_elf_inspection(argv: &[String], _data: usize, args: &mut Args) -> Re
             let _ = json::dump(
                 object.package_metadata.as_ref(),
                 args.json_format_flags,
-                &mut std::io::stdout(),
+                &mut sd_basic::stdio::stdout(),
             );
         } else {
             let mut t = Table::new_vertical();

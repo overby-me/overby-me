@@ -506,7 +506,7 @@ pub fn hwdb_query(modalias: &str, root: Option<&str>) -> Result {
     };
 
     // The output has to be what is in the database, byte for byte.
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = sd_basic::stdio::stdout();
     if hwdb.seek(modalias).is_ok() {
         while let Ok(Some((key, value))) = hwdb.enumerate() {
             let _ = stdout.write_all(&[key, b"=", value, b"\n"].concat());

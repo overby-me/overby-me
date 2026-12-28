@@ -6,11 +6,13 @@ extern crate sd_basic;
 sd_basic::link_shared_library!();
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::process::ExitCode;
 
 use sd_basic::cgroup_util::cg_split_spec;
 use sd_basic::parse_util::parse_boolean;
 use sd_basic::path_util::{path_join, path_simplify, path_startswith, safe_getcwd};
+use sd_basic::stdio::stdout;
 use sd_basic::unit_name::{UnitNameMangle, unit_name_mangle};
 use sd_basic::{Errno, Result, log_error, log_error_errno, log_warning};
 use sd_bus::bus_util::{BusTransport, bus_connect_transport_systemd, bus_log_connect_error};
@@ -154,7 +156,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
 
 fn show(args: &Args, path: &str) -> Result {
     show_cgroup(
-        &mut std::io::stdout(),
+        &mut stdout(),
         path,
         None,
         None,
@@ -162,8 +164,14 @@ fn show(args: &Args, path: &str) -> Result {
     )
 }
 
+/// Before any message on standard error about what follows.
+fn print_heading(what: &str, path: &str) {
+    println!("{what} {path}:");
+    let _ = stdout().flush();
+}
+
 fn show_cg_info(path: &str) {
-    println!("CGroup {}:", if path.is_empty() { "/" } else { path });
+    print_heading("CGroup", if path.is_empty() { "/" } else { path });
 }
 
 fn list_error(e: Errno) -> Errno {
@@ -194,13 +202,13 @@ fn show_unit(
         log_warning!("Unit {unit_name} not found.");
         return Ok(Err(Errno::ENOENT));
     }
-    println!("Unit {unit_name} ({cgroup}):");
+    print_heading("Unit", &format!("{unit_name} ({cgroup})"));
     Ok(show(args, &cgroup))
 }
 
 fn show_name(args: &Args, root: &mut Option<String>, name: &str) -> Result<Result> {
     if let Some(path) = path_startswith(name, CGROUP_FS) {
-        println!("Directory {name}:");
+        print_heading("Directory", name);
         return Ok(show(args, &format!("/{path}")));
     }
 
@@ -251,7 +259,7 @@ fn show_root(args: &Args) -> Result {
         let cwd = safe_getcwd()
             .map_err(|e| log_error_errno!(e, "Cannot determine current working directory"))?;
         if let Some(path) = path_startswith(&cwd, CGROUP_FS) {
-            println!("Working directory {cwd}:");
+            print_heading("Working directory", &cwd);
             return show(args, &format!("/{path}")).map_err(list_error);
         }
     }

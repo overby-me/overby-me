@@ -1749,7 +1749,7 @@ fn assess(
         );
     }
 
-    let _ = std::io::stdout().flush();
+    let _ = sd_basic::stdio::stdout().flush();
 
     if let Some(table) = overview_table {
         let mut unit = Cell::opt_string(info.id.as_deref());
@@ -2251,6 +2251,7 @@ fn analyze_security(bus: &Bus, units: &[String], policy: Option<&Value>, args: &
         for (i, unit) in units.iter().enumerate() {
             if i > 0 {
                 println!();
+                let _ = sd_basic::stdio::stdout().flush();
             }
             let name = mangle_service_name(unit, &args.instance)?;
             let r = analyze_security_one(bus, &name, overview_table.as_mut(), flags, policy, args);
@@ -2261,6 +2262,7 @@ fn analyze_security(bus: &Bus, units: &[String], policy: Option<&Value>, args: &
     if let Some(mut table) = overview_table {
         if !flags.contains(AnalyzeSecurityFlags::SHORT) {
             println!();
+            let _ = sd_basic::stdio::stdout().flush();
         }
         table.print_with_pager(args.json_format_flags, args.pager_flags, true)?;
     }

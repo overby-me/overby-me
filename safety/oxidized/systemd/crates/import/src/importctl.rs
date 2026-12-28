@@ -512,7 +512,7 @@ fn export(argv: &[String], args: &mut Args, method: &str) -> Result<i32> {
                 .map_err(|e| log_error_errno!(e, "Failed to open {path}"))?,
         );
     }
-    let stdout = std::io::stdout();
+    let stdout = sd_basic::stdio::stdout();
     let fd = fd.as_ref().map_or_else(|| stdout.as_fd(), AsFd::as_fd);
 
     let m = if class == ImageClass::Machine && args.import_flags.is_empty() {

@@ -15,9 +15,10 @@ sd_basic::dlopen_notes! {
 mod imdsd_args;
 mod imdsd_setup;
 
+use sd_basic::stdio::stdout;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{Write, stdout};
+use std::io::Write;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::process::ExitCode;
 use std::rc::Rc;

@@ -18,7 +18,7 @@ pub enum Id128PrettyPrintMode {
 pub type Urlify<'a> = &'a dyn Fn(&str, &str) -> String;
 
 fn print(text: &str) {
-    let _ = std::io::stdout().write_all(text.as_bytes());
+    let _ = crate::stdio::stdout().write_all(text.as_bytes());
 }
 
 fn sample(name: &str, id: Id128, urlify: Urlify<'_>) -> String {

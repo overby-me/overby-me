@@ -130,13 +130,13 @@ fn execute_dir_reply(args: &Args, upload_result: &mut Result, reply: &Reply) -> 
             let _ = json::dump(
                 Some(&reply.parameters),
                 args.json_format_flags,
-                &mut std::io::stdout(),
+                &mut sd_basic::stdio::stdout(),
             );
         }
         return Err(e);
     }
-    let mut out = std::io::stdout();
-    let _ = write!(out, "Upload via Varlink was successful; reply: ").and_then(|()| out.flush());
+    let mut out = sd_basic::stdio::stdout();
+    let _ = write!(out, "Upload via Varlink was successful; reply: ");
     let mut text = Vec::new();
     json::dump(Some(&reply.parameters), args.json_format_flags, &mut text)
         .map_err(|e| log_error_errno!(e, "Failed to dump json object"))?;

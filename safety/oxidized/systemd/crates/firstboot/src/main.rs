@@ -12,8 +12,9 @@ sd_basic::dlopen_notes! {
 
 mod root_account;
 
+use sd_basic::stdio::stdout;
 use std::ffi::OsString;
-use std::io::{BufReader, Write, stdout};
+use std::io::{BufReader, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::process::ExitCode;
 

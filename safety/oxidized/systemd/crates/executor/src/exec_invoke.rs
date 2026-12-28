@@ -675,7 +675,7 @@ fn confirm_spawn_disabled() -> bool {
 }
 
 fn say(text: &str) {
-    let mut out = std::io::stdout();
+    let mut out = sd_basic::stdio::stdout();
     let _ = out.write_all(text.as_bytes());
     let _ = out.flush();
 }

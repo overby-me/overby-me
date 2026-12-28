@@ -359,7 +359,7 @@ fn scsi_id(settings: &Settings, device: &str) -> Result {
         }
         serial => {
             // Not necessarily UTF-8, and errors do not matter, as for println!().
-            let _ = std::io::stdout().write_all(&[serial, b"\n"].concat());
+            let _ = sd_basic::stdio::stdout().write_all(&[serial, b"\n"].concat());
             Ok(())
         }
     }

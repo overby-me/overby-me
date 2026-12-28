@@ -68,7 +68,7 @@ pub fn identity_add_recovery_key(v: &mut Value) -> Result<String> {
 /// Only the key goes to standard output, so that it can be redirected. Everything around it goes to
 /// standard error.
 pub fn show_recovery_key(recovery_key: &str) {
-    let mut stdout = std::io::stdout();
+    let mut stdout = sd_basic::stdio::stdout();
     let mut stderr = std::io::stderr();
     let emoji = if emoji_enabled() {
         format!("{} ", glyph(Glyph::LockAndKey))

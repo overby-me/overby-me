@@ -51,7 +51,7 @@ pub fn show_logs(c: &Context, link: Option<(i32, &str)>) -> Result {
         }
     }
 
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = sd_basic::stdio::stdout();
     show_journal(
         &mut stdout,
         &mut j,

@@ -396,12 +396,16 @@ fn dump_object(args: &Args, object: Map<String, Value>) {
         pager_open(args.pager_flags);
     }
     let v = (!object.is_empty()).then_some(Value::Object(object));
-    let _ = json::dump(v.as_ref(), args.json_format_flags, &mut std::io::stdout());
+    let _ = json::dump(
+        v.as_ref(),
+        args.json_format_flags,
+        &mut sd_basic::stdio::stdout(),
+    );
 }
 
 /// A line that is not part of the output for programs.
 fn print_heading(text: &str) {
-    let _ = std::io::stdout().flush();
+    let _ = sd_basic::stdio::stdout().flush();
     eprintln!("{}# {text}{}", ansi_grey(), ansi_normal());
 }
 

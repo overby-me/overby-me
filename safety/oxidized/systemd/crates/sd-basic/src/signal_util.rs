@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::parse_util::safe_atoi;
 use crate::process_util::getpid_cached;
 use crate::{Errno, Result};
@@ -103,6 +105,34 @@ pub fn ignore_signals(signals: &[i32]) -> Result {
 
 pub fn default_signals(signals: &[i32]) -> Result {
     set_handlers(signals, libc::SIG_DFL, libc::SA_RESTART)
+}
+
+static SIGPIPE_WAS_IGNORED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn remember_sigpipe() {
+    // This runs before main(), so nothing of the runtime can be used.
+    // SAFETY: zeroes are a valid sigaction.
+    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: this only reads what is set.
+    let r = unsafe { libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut old) };
+    SIGPIPE_WAS_IGNORED.store(
+        r == 0 && old.sa_sigaction == libc::SIG_IGN,
+        Ordering::Relaxed,
+    );
+}
+
+// The C library calls what is in this section, with arguments that a function may ignore.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static REMEMBER_SIGPIPE: extern "C" fn() = remember_sigpipe;
+
+/// Has a write to a closed pipe do again what whoever started us wants. Rust's runtime ignores `SIGPIPE` in any case, before
+/// `main()`. In a shell the signal ends the program, but services are started with `IgnoreSIGPIPE=yes`: there it must not end a
+/// daemon, nor make a script with `pipefail` fail because `grep -q` has seen enough.
+pub fn restore_inherited_sigpipe() {
+    if !SIGPIPE_WAS_IGNORED.load(Ordering::Relaxed) {
+        let _ = default_signals(&[libc::SIGPIPE]);
+    }
 }
 
 extern "C" fn nop_signal_handler(_: c_int) {}

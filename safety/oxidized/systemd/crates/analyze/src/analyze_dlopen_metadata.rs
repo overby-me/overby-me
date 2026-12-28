@@ -35,7 +35,7 @@ pub fn verb_dlopen_metadata(argv: &[String], _data: usize, args: &mut Args) -> R
         let _ = json::dump(
             Some(&metadata),
             args.json_format_flags,
-            &mut std::io::stdout(),
+            &mut sd_basic::stdio::stdout(),
         );
         return Ok(0);
     }

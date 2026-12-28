@@ -290,7 +290,7 @@ fn load(mut v: Value, flags: L) -> Result<SecretRecord> {
 
 fn dump_debug(v: &Value) {
     if log_enabled(LOG_DEBUG) {
-        let _ = json::dump(Some(v), FormatFlags::PRETTY, &mut std::io::stdout());
+        let _ = json::dump(Some(v), FormatFlags::PRETTY, &mut sd_basic::stdio::stdout());
     }
 }
 
@@ -490,7 +490,7 @@ pub fn bus_message_append_blobs(m: &mut Message, blobs: &Blobs) -> Result {
 pub fn dump_home_record(c: &Context, hr: &UserRecord) {
     if hr.incomplete {
         use std::io::Write as _;
-        let _ = std::io::stdout().flush();
+        let _ = sd_basic::stdio::stdout().flush();
         log_warning!(
             "Warning: lacking rights to acquire privileged fields of user record of '{}', output incomplete.",
             hr.user_name.as_deref().unwrap_or("(null)")
@@ -514,5 +514,9 @@ pub fn dump_home_record(c: &Context, hr: &UserRecord) {
             .ok()
     });
     let hr = stripped.as_ref().unwrap_or(hr);
-    let _ = json::dump(Some(&hr.json), c.json_format_flags, &mut std::io::stdout());
+    let _ = json::dump(
+        Some(&hr.json),
+        c.json_format_flags,
+        &mut sd_basic::stdio::stdout(),
+    );
 }

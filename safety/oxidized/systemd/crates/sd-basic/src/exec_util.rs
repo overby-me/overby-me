@@ -66,7 +66,7 @@ fn exit(status: i32) -> ! {
 }
 
 /// `execv()`, i.e. with our environment. Only returns on failure.
-pub(crate) fn execv(path: &str, argv: &[String]) -> Errno {
+pub fn execv(path: &str, argv: &[String]) -> Errno {
     let list = |l: &[String]| -> Result<Vec<CString>> {
         l.iter()
             .map(|s| CString::new(s.as_str()).map_err(|_e| Errno::EINVAL))

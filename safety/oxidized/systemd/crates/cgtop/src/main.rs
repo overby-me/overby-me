@@ -5,11 +5,12 @@ extern crate sd_basic;
 
 sd_basic::link_shared_library!();
 
+use sd_basic::stdio::stdout;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufReader, Write, stdin, stdout};
+use std::io::{BufReader, Write, stdin};
 use std::process::ExitCode;
 use std::time::Duration;
 

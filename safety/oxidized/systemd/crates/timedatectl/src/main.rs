@@ -320,7 +320,7 @@ fn print_status_info(c: &Context, i: &StatusInfo) -> Result {
     table.print_or_warn()?;
 
     if i.rtc_local {
-        let _ = std::io::stdout().flush();
+        let _ = sd_basic::stdio::stdout().flush();
         log_warning!(
             " \nWarning: The system is configured to read the RTC time in the local time zone.\n         This mode \
              cannot be fully supported. It will create various problems\n         with time zone changes and daylight \
@@ -681,7 +681,7 @@ fn show_timesync_status_once(c: &Context) -> Result {
         print!("{ANSI_HOME_CLEAR}");
     }
     let _ = print_ntp_status_info(&info);
-    let _ = std::io::stdout().flush();
+    let _ = sd_basic::stdio::stdout().flush();
     Ok(())
 }
 

@@ -355,7 +355,7 @@ pub fn blockdev_list(flags: BlockDevListFlags) -> Vec<BlockDevice> {
 /// `blockdev_list()` without a place for the result: prints the nodes.
 pub fn blockdev_list_print(flags: BlockDevListFlags) -> Result {
     use std::io::Write;
-    let mut out = std::io::stdout().lock();
+    let mut out = sd_basic::stdio::stdout();
     for d in blockdev_list(flags) {
         let _ = writeln!(out, "{}", d.node);
         for sl in d.symlinks {

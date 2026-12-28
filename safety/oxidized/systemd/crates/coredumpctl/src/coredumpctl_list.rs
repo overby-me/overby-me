@@ -1,6 +1,6 @@
 //! `src/coredump/coredumpctl-list.c`
 
-use std::io::stdout;
+use sd_basic::stdio::stdout;
 
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::{Errno, Result, log_error_errno, log_notice};

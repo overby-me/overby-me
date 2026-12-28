@@ -1,7 +1,7 @@
 //! The values the PCRs may have at the next boot, from all combinations of the variants of components.
 
+use sd_basic::stdio::stdout;
 use std::collections::HashSet;
-use std::io::stdout;
 
 use sd_basic::ansi_color::{ansi_grey, ansi_normal, ansi_underline};
 use sd_basic::hexdecoct::hexmem;

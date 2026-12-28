@@ -421,7 +421,7 @@ fn tree_one(args: &Args, bus: &Bus, service: &str) -> Result {
 
     pager_open(args.pager_flags);
     print_tree(args, &done.into_iter().collect::<Vec<_>>());
-    let _ = std::io::stdout().flush();
+    let _ = sd_basic::stdio::stdout().flush();
     r
 }
 
@@ -825,7 +825,7 @@ fn monitor(args: &mut Args, argv: &[String], dump: DumpFunc) -> Result<Result> {
             }
             Processed::Message(m) => {
                 if let Ok(out) = dump(args, &m) {
-                    let mut stdout = std::io::stdout().lock();
+                    let mut stdout = sd_basic::stdio::stdout();
                     let r = stdout.write_all(&out).and_then(|()| stdout.flush());
                     written = written.and(r.map_err(|e| errno_of(&e)));
                 }
@@ -879,7 +879,7 @@ fn verb_monitor(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
 }
 
 fn verb_capture(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
-    if isatty_safe(std::os::fd::AsFd::as_fd(&std::io::stdout())) {
+    if isatty_safe(std::os::fd::AsFd::as_fd(&sd_basic::stdio::stdout())) {
         return Err(log_error_synthetic!(
             Errno::EINVAL,
             "Refusing to write message data to console, please redirect output to a file."
@@ -900,13 +900,13 @@ fn verb_capture(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
     };
     let info = format!("busctl (systemd) {PROJECT_VERSION_FULL} (Git {PROJECT_VERSION_FULL})");
     let header = bus_pcap_header(args.snaplen, osname.as_deref(), Some(&info));
-    let header_written = std::io::stdout()
+    let header_written = sd_basic::stdio::stdout()
         .write_all(&header)
         .map_err(|e| errno_of(&e));
 
     monitor(args, argv, message_pcap)?
         .and(header_written)
-        .and_then(|()| std::io::stdout().flush().map_err(|e| errno_of(&e)))
+        .and_then(|()| sd_basic::stdio::stdout().flush().map_err(|e| errno_of(&e)))
         .map_err(|e| log_error_errno!(e, "Couldn't write capture file"))?;
     Ok(0)
 }

@@ -2,6 +2,7 @@
 
 use std::io::Write;
 
+use sd_basic::stdio::stdout_by_lines;
 use sd_basic::string_util::strna;
 use sd_basic::time::{USEC_PER_SEC, now};
 use sd_basic::virt::running_in_chroot;
@@ -77,7 +78,7 @@ fn device_monitor_handler(show_property: bool, sender: &str, device: &Device) ->
         }
         println!();
     }
-    let _ = std::io::stdout().flush();
+    let _ = sd_basic::stdio::stdout().flush();
     Ok(())
 }
 
@@ -138,6 +139,9 @@ pub fn verb_monitor_main(argv: &[String], _: usize, _: &mut ()) -> Result<i32> {
         log_info!("Running in chroot, ignoring request.");
         return Ok(0);
     }
+
+    // Callers expect to see events as they happen.
+    stdout_by_lines();
 
     let event = EventLoop::new().map_err(|e| log_error_errno!(e, "Failed to initialize event"))?;
     let mut m = Monitor {

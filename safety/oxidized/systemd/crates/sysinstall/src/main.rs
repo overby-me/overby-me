@@ -597,7 +597,7 @@ impl Drop for EndMarker {
                 ansi_grey(),
                 ansi_normal()
             );
-            let _ = std::io::stdout().flush();
+            let _ = sd_basic::stdio::stdout().flush();
         }
     }
 }

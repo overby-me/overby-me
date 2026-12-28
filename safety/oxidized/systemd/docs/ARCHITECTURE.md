@@ -160,7 +160,6 @@ Programs have upstream's names and places. The exceptions:
 
 | cargo builds | Installed as |
 |-|-|
-| `systemd-core-manager` | `/usr/lib/systemd/systemd` |
 | `udevadm` | `/usr/bin/udevadm`, with a link `/usr/lib/systemd/systemd-udevd`: the name it is called by decides |
 | `ata_id`, `cdrom_id`, `dmi_memory_id`, `fido_id`, `iocost`, `mtd_probe`, `scsi_id`, `v4l_id` | `/usr/lib/udev/` |
 | `cryptsetup-token-systemd-{fido2,pkcs11,tpm2}` | `/usr/lib/cryptsetup/libcryptsetup-token-systemd-*.so`. They are shared libraries, but only a program can have the version script that they need |
@@ -172,6 +171,26 @@ Links that upstream has as well: `systemctl` as `halt`, `poweroff`, `reboot`, `s
 `systemd-umount`; `systemd-sysext` as `systemd-confext`; `resolvectl` as `resolvconf` and `systemd-resolve`; `homectl` as
 `systemd-home-fallback-shell`; `systemd-dissect`, `storagectl` and `systemd-mstack` as `mount.ddi`, `mount.storage` and
 `mount.mstack`; the fstab generator as `systemd-sysroot-fstab-check`.
+
+`package/install.nu` does all this over a copy of upstream's installation, and fails if it finds a program of upstream there that is
+neither ours nor listed with a reason in `package/upstream.nuon`.
+
+## Build options
+
+What upstream's build puts into `config.h` is in `sd_basic::config`: the option `-Dmount-path=` of meson is `$SYSTEMD_OPTION_MOUNT_PATH` while
+cargo builds. Without it a program has upstream's default. `package/nixos.nix` takes the values from the options of nixpkgs' systemd.
+
+Some options are not upstream's. nixpkgs patches its systemd for them, and none of them is set in the programs that upstream's tests run:
+
+| nixpkgs | Option |
+|-|-|
+| `0001`: do not unmount `/nix` and `/nix/store` | `OS_MOUNTS` |
+| `0002`: `/etc/zoneinfo` instead of `/usr/share/zoneinfo` | `ZONEINFO_DIR` |
+| `0003`: `$out/lib` in the search paths of units and the like | follows from `PREFIX`, if that is not `/usr` |
+| `0004`: `$PATH` of services | `DEFAULT_PATH` |
+| `0005`: a system without a merged `/usr` is not tainted | `TAINT_UNMERGED_USR` |
+| compiler flags: PID 1 to execute again, scripts for shutdown and sleep | `SYSTEMD_BINARY_PATH`, `SYSTEM_SHUTDOWN_PATH`, `SYSTEM_SLEEP_PATH` |
+| patches of libkmod: the modules of the system that was booted | `MODULES_DIRS`. The variable `$MODULE_DIR` of these patches is not there |
 
 ## Conventions
 
@@ -208,7 +227,14 @@ on, and so do the macros of `sd_basic::stdio`. The root of a crate takes over th
 extern crate sd_basic;
 ```
 
-Where C checks whether the output was written, so do we.
+They write to `sd_basic::stdio::stdout()`, which has the buffer of C's stdio: a terminal gets each line at once, a pipe or a file only
+whole blocks, and the rest at exit. This matters to scripts in a shell: `systemctl | grep -q` with `pipefail` fails if the program is
+still writing when grep has seen enough. (In services `SIGPIPE` is ignored, and `main_function()` keeps it like that.) So:
+
+- Do not use `std::io::stdout()`. It has another buffer, and what goes through both comes out in the wrong order.
+- Call `flush()` where C calls `fflush()`: before a message on standard error that belongs after the output, before exec, before something
+  else writes to the descriptor, and in programs that wait for more.
+- `flush()` reports whether everything so far was written, like `fflush_and_check()`. Where C checks that, so do we.
 
 ### Lint rules
 

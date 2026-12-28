@@ -1,7 +1,7 @@
 //! `src/basic/terminal-util.c`.
 
 use std::ffi::{CStr, c_int, c_ulong};
-use std::io::{BufRead, BufReader, Read, StdinLock, StdoutLock, Write};
+use std::io::{BufRead, BufReader, Read, StdinLock, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -337,7 +337,7 @@ fn put(out: &mut impl Write, s: impl AsRef<[u8]>) {
 /// Asks until one of the characters in `replies` is given.
 pub fn ask_char(replies: &str, text: &str) -> Result<u8> {
     loop {
-        let mut out = std::io::stdout().lock();
+        let mut out = crate::stdio::stdout();
         put(
             &mut out,
             format!("{}\r{text}{}", ansi_highlight(), ansi_normal()),
@@ -410,7 +410,7 @@ fn pick_completion<T: AsRef<str>>(string: &str, completions: &[T]) -> (Completio
     (result, found.into())
 }
 
-fn clear_by_backspace(out: &mut StdoutLock<'_>, n: usize) {
+fn clear_by_backspace(out: &mut crate::stdio::Stdout, n: usize) {
     put(out, "\x08 \x08".repeat(n));
 }
 
@@ -444,7 +444,7 @@ pub fn ask_string_full(
     };
 
     let prompt = format!("{}{text}{}", ansi_highlight(), ansi_normal());
-    let mut out = std::io::stdout().lock();
+    let mut out = crate::stdio::stdout();
     let mut input = std::io::stdin().lock();
     put(&mut out, &prompt);
     put(&mut out, &string);
@@ -540,7 +540,7 @@ pub fn ask_string(text: &str) -> Result<String> {
 /// Waits for a key. False if it was "q".
 pub fn any_key_to_proceed() -> bool {
     // With empty lines around it, since status messages may show up in between during boot.
-    let mut out = std::io::stdout().lock();
+    let mut out = crate::stdio::stdout();
     put(
         &mut out,
         format!(
@@ -567,7 +567,7 @@ pub fn show_menu<T: AsRef<str>>(
     with_numbers: bool,
 ) -> Result {
     let screen = (columns() as usize, lines() as usize);
-    let mut out = std::io::stdout().lock();
+    let mut out = crate::stdio::stdout();
     write_menu(
         &mut out,
         screen,

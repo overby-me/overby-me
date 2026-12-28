@@ -384,7 +384,7 @@ fn show_unit_cgroup(c: &Context, unit: &str, subgroup: Option<&str>, leader: u32
             } else {
                 &[]
             };
-            let (out, flags) = (&mut std::io::stdout(), cgroup_show_flags(flags));
+            let (out, flags) = (&mut sd_basic::stdio::stdout(), cgroup_show_flags(flags));
             let _ =
                 show_cgroup_and_extra(out, &cgroup, Some(PREFIX), Some(n_columns), extra, flags);
             Ok(())
@@ -519,7 +519,7 @@ fn print_machine_status_info(c: &Context, i: &MachineStatusInfo) {
 
     if c.is_local() {
         let _ = show_journal_by_unit(
-            &mut std::io::stdout(),
+            &mut sd_basic::stdio::stdout(),
             unit,
             None,
             c.output,

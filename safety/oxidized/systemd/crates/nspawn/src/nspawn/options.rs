@@ -702,7 +702,7 @@ macro_rules! invalid {
 
 /// What `help` as an argument prints.
 fn puts<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) {
-    let mut out = std::io::stdout().lock();
+    let mut out = sd_basic::stdio::stdout();
     for line in lines {
         let _ = writeln!(out, "{}", line.as_ref());
     }
@@ -1621,7 +1621,7 @@ pub fn verify_arguments(args: &mut Args) -> Result {
     use std::os::fd::AsFd;
     if args.console_mode == Some(ConsoleMode::Pipe)
         && isatty_safe(std::io::stdin().as_fd())
-        && isatty_safe(std::io::stdout().as_fd())
+        && isatty_safe(sd_basic::stdio::stdout().as_fd())
     {
         log_full!(
             if args.quiet { LOG_DEBUG } else { LOG_NOTICE },

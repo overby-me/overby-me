@@ -87,7 +87,7 @@ fn print_mode(mode: &OsStr) {
           to continue bootup.\n",
     ]
     .concat();
-    let mut stdout = std::io::stdout();
+    let mut stdout = sd_basic::stdio::stdout();
     let _ = stdout.write_all(&message);
     let _ = stdout.flush();
 }

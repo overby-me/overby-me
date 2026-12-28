@@ -287,7 +287,7 @@ fn print_all_attributes_in_json(device: &Device, is_parent: bool, flags: FormatF
             attributes.into()
         },
     );
-    let _ = json::dump(Some(&v.into()), flags, &mut std::io::stdout());
+    let _ = json::dump(Some(&v.into()), flags, &mut sd_basic::stdio::stdout());
     Ok(())
 }
 
@@ -392,7 +392,7 @@ fn print_record_in_json(device: &Device, flags: FormatFlags) -> Result {
     let _ = json::dump(
         Some(&record_to_json(device)?),
         flags,
-        &mut std::io::stdout(),
+        &mut sd_basic::stdio::stdout(),
     );
     Ok(())
 }

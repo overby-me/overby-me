@@ -1,7 +1,8 @@
 //! `src/coredump/coredumpctl-debugger.c`
 
+use sd_basic::stdio::stdout;
 use std::ffi::CString;
-use std::io::{Write, stdout};
+use std::io::Write;
 
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 use nix::unistd::execvp;

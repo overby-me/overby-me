@@ -147,13 +147,13 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Fixed**: `resolvectl --raw` says for NAPTR, SVCB, HTTPS and CAA that there is no payload, C prints something else.
 - **Fixed**: packet IDs in debug messages are the same number everywhere.
 - **Accepted**: the coordinates of LOC records have a decimal point in every locale.
-- **Gap**: with standard output on a full disk `resolvectl --json=` exits with 1, C with 0.
 
 ## Users, sessions and home directories
 
 - **Fixed**: activating a home that lingers is answered at once. C does not answer, and fails an assertion later.
 - **Fixed**: names of blobs that are not valid are refused, C lets them pass.
 - **Fixed**: the message about a record that is no JSON says why, C appends "Success".
+- **Fixed**: `userdbctl` ends the line if the members of a group cannot be acquired, C does not.
 - **Fixed**: `homectl update --identity=FILE` without a name takes the name from the record, C fails an assertion.
 - **Accepted**: libpasswdqc is not supported, only libpwquality.
 - **Accepted**: `ListInhibitors` and the lists of `io.systemd.Login` are in the order in which things were made.

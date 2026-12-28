@@ -7,8 +7,8 @@ sd_basic::link_shared_library!();
 
 mod sysfs_show;
 
+use sd_basic::stdio::stdout;
 use std::ffi::OsString;
-use std::io::stdout;
 use std::process::ExitCode;
 
 use sd_basic::ansi_color::{ansi_highlight, ansi_normal, colors_enabled, on_tty};

@@ -2215,7 +2215,7 @@ fn start_transient_scope(mut args: Args, bus: &Bus) -> Result<i32> {
         }
     }
 
-    let _ = std::io::stdout().flush();
+    let _ = sd_basic::stdio::stdout().flush();
     let cstring = |s: Vec<u8>| CString::new(s).map_err(|_e| Errno::EINVAL);
     let argv = args
         .cmdline

@@ -46,11 +46,6 @@ fn run(args: Vec<OsString>) -> Result<i32> {
         .map(|a| a.to_string_lossy())
         .filter(|a| !a.is_empty());
 
-    // Services inherit this from the service manager, but the runtime does not keep it. Writing to a socket that messages
-    // are forwarded to must not kill us.
-    // SAFETY: there is only one thread yet.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
-
     log_set_facility(libc::LOG_SYSLOG);
 
     if namespace.is_some() {

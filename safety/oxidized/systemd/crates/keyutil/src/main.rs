@@ -123,7 +123,7 @@ fn missing(message: &str) -> Errno {
 }
 
 fn print(text: &str) {
-    let _ = std::io::stdout().write_all(text.as_bytes());
+    let _ = sd_basic::stdio::stdout().write_all(text.as_bytes());
 }
 
 fn verb_validate(_: &[String], _: usize, args: &mut Args) -> Result<i32> {

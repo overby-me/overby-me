@@ -343,7 +343,7 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     let l = ask_password_auto(&req, args.flags)
         .map_err(|e| log_error_errno!(e, "Failed to query password"))?;
 
-    let mut stdout = std::io::stdout();
+    let mut stdout = sd_basic::stdio::stdout();
     for p in &l[..if args.multiple {
         l.len()
     } else {

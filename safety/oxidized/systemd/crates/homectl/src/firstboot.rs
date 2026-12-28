@@ -145,6 +145,7 @@ impl Drop for Chrome {
             ansi_grey(),
             ansi_normal()
         );
+        let _ = std::io::Write::flush(&mut sd_basic::stdio::stdout());
     }
 }
 

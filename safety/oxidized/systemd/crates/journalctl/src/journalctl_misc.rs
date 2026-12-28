@@ -153,7 +153,7 @@ pub fn action_list_fields(args: &Args) -> Result {
     sd_journal_query_unique(&mut j, field)
         .map_err(|e| log_error_errno!(e, "Failed to query unique data objects"))?;
 
-    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let mut out = std::io::BufWriter::new(sd_basic::stdio::stdout());
     let mut n_shown = 0;
     sd_journal_restart_unique(&mut j);
     while let Ok(Some(data)) = sd_journal_enumerate_available_unique(&mut j) {

@@ -54,7 +54,10 @@ fn alone(test: &str, environment: &[(&str, &str)]) -> bool {
 
 /// Only for tests that are [`alone`].
 fn with_stdout<T>(fd: impl AsFd, f: impl FnOnce() -> T) -> T {
-    let saved = std::io::stdout().as_fd().try_clone_to_owned().unwrap();
+    let saved = sd_basic::stdio::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .unwrap();
     dup2_stdout(fd).unwrap();
     let r = f();
     dup2_stdout(saved).unwrap();

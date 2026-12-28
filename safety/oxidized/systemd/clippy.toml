@@ -1,0 +1,6 @@
+# Clippy reads the nearest file only, so this repeats what the monorepo's own says.
+too-many-lines-threshold = 150
+
+disallowed-methods = [
+  { path = "std::io::stdout", reason = "it has a buffer of its own, which mixes up the order with sd_basic::stdio::stdout()" },
+]

@@ -59,7 +59,7 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
 - `--grep=` and `LogFilterPatterns=` lack parts of PCRE2, among them recursion.
 - The journal's network programs: P-521, Ed448, HTTPS and SOCKS proxies, HTTP/2.
 - Messages about JSON do not say where the mistake is. `sd_varlink::json::Value` would have to carry positions.
-- `resolvectl --json=` on a full disk, and `ERRNO=` in some messages.
+- `ERRNO=` is missing in some messages.
 - machined and hostnamed on machines with a special vsock CID: `machined.rs` has to call `vsock_check_available()`, hostnamed the
   function of the same name in sd-hwdb.
 - Size: 54 MB for all programs and their shared library, C has 29.

@@ -1,5 +1,6 @@
+use sd_basic::stdio::stdout;
 use std::fs::File;
-use std::io::{BufWriter, Write, stdout};
+use std::io::{BufWriter, Write};
 use std::os::fd::AsFd;
 
 use nix::fcntl::OFlag;
@@ -36,7 +37,7 @@ fn draw_progress(p: u64, last_usec: &mut Usec) {
     } else {
         ("", "")
     };
-    let mut out = stdout().lock();
+    let mut out = stdout();
     let _ = write!(
         out,
         "\r{hide}{}{}{}{} {:3}%\r{show}",
@@ -63,7 +64,7 @@ fn flush_progress() {
         return;
     }
     let n = (3 * columns() / 4) as usize;
-    let mut out = stdout().lock();
+    let mut out = stdout();
     let _ = write!(out, "\r{}\r", " ".repeat(n + 5));
     let _ = out.flush();
 }

@@ -157,7 +157,7 @@ fn copy_from(args: &Args, root: &str) -> Result {
     let Some(target) = &args.target else {
         copy_bytes(
             source_fd,
-            std::io::stdout().as_fd(),
+            sd_basic::stdio::stdout().as_fd(),
             COPY_ALL,
             CopyFlags::empty(),
         )
@@ -380,7 +380,7 @@ fn list_print_item(event: RecurseDirEvent, item: &RecurseDirItem) {
 fn get_file_sha256(inode_fd: BorrowedFd) -> Result<String> {
     let fd = fd_reopen(inode_fd, OFlag::O_RDONLY | OFlag::O_CLOEXEC)?;
     // This can take long, so show where we are.
-    let _ = std::io::stdout().flush();
+    let _ = sd_basic::stdio::stdout().flush();
     sha256_fd(fd.as_fd(), u64::MAX).map(hexmem)
 }
 
@@ -482,7 +482,7 @@ fn mtree_print_item(event: RecurseDirEvent, item: &RecurseDirItem, with_hash: bo
 fn make_archive(args: &Args, root: &str) -> Result {
     let dfd = open_root(root)?;
     let Some(target) = args.target.as_deref() else {
-        let stdout = std::io::stdout();
+        let stdout = sd_basic::stdio::stdout();
         if isatty_safe(stdout.as_fd()) {
             return Err(log_error_synthetic!(
                 Errno::EBADF,

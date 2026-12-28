@@ -463,7 +463,7 @@ fn action_fork(args: &Args) -> Result<i32> {
     let (notify_fd, address) = notify_socket_prepare()
         .map_err(|e| log_error_errno!(e, "Failed to prepare notify socket"))?;
 
-    let _ = std::io::stdout().flush();
+    let _ = sd_basic::stdio::stdout().flush();
     // SAFETY: we have a single thread, so the child may do as it likes.
     let child = match unsafe { nix::unistd::fork() } {
         Err(e) => {
@@ -497,7 +497,7 @@ fn action_fork(args: &Args) -> Result<i32> {
 
     if !args.quiet {
         println!("{}", child.pid);
-        let _ = std::io::stdout().flush();
+        let _ = sd_basic::stdio::stdout().flush();
     }
 
     let mut mask = SigSet::empty();

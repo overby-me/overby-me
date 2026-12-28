@@ -1,6 +1,6 @@
 //! `src/cryptenroll/cryptenroll-recovery.c`
-
-use std::io::{Write, stderr, stdout};
+use sd_basic::stdio::stdout;
+use std::io::{Write, stderr};
 
 use sd_basic::ansi_color::{ansi_highlight, ansi_normal};
 use sd_basic::glyph_util::{Glyph, emoji_enabled, glyph};
@@ -15,7 +15,7 @@ use crate::context::EnrollContext;
 
 /// The key goes to the standard output, everything around it to the standard error output.
 fn show(password: &str) -> std::io::Result<()> {
-    let (mut out, mut err) = (stdout().lock(), stderr());
+    let (mut out, mut err) = (stdout(), stderr());
     let lock = if emoji_enabled() {
         format!("{} ", glyph(Glyph::LockAndKey))
     } else {

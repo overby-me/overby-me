@@ -33,7 +33,7 @@ pub fn action_list_catalog(args: &Args, items: &[String]) -> Result {
 
     pager_open(args.pager_flags);
 
-    let mut out = std::io::stdout().lock();
+    let mut out = sd_basic::stdio::stdout();
     if items.is_empty() {
         catalog_list(&mut out, &database, oneline)
     } else {

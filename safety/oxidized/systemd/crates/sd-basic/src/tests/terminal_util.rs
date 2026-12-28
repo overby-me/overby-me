@@ -405,10 +405,10 @@ pub(crate) fn run_child(f: impl FnOnce(&str) -> String) {
     };
     // To leave the output of the test harness behind.
     print!("<<READY>>");
-    std::io::stdout().flush().unwrap();
+    crate::stdio::stdout().flush().unwrap();
     let result = f(&role);
     print!("<<{result}>>");
-    std::io::stdout().flush().unwrap();
+    crate::stdio::stdout().flush().unwrap();
 }
 
 #[test]

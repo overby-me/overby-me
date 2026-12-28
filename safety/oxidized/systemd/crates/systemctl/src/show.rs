@@ -1155,7 +1155,7 @@ fn print_status_info(c: &Context, bus: &Bus, i: &mut UnitStatusInfo, ellipsized:
 
     if i.id.is_some() && c.transport == BusTransport::Local {
         let r = show_journal_by_unit(
-            &mut std::io::stdout(),
+            &mut sd_basic::stdio::stdout(),
             &id,
             i.log_namespace.as_deref(),
             c.output,
@@ -1199,7 +1199,11 @@ fn print_cgroup(
             .map(|p| *p as libc::pid_t)
             .collect();
         let (path, flags) = (control_group.unwrap_or(""), cgroup_show_flags(flags));
-        let (out, prefix, n_columns) = (&mut std::io::stdout(), Some(prefix), Some(n_columns));
+        let (out, prefix, n_columns) = (
+            &mut sd_basic::stdio::stdout(),
+            Some(prefix),
+            Some(n_columns),
+        );
         let _ = if extra.is_empty() {
             show_cgroup(out, path, prefix, n_columns, flags)
         } else {
@@ -1248,7 +1252,7 @@ fn show_unit_help(i: &UnitStatusInfo) {
             previous_man_page
         } {
             println!();
-            let _ = std::io::stdout().flush();
+            let _ = sd_basic::stdio::stdout().flush();
         }
         previous_man_page = man.is_some();
 

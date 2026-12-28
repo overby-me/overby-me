@@ -13,6 +13,7 @@ use sd_basic::ansi_color::{ANSI_HIGHLIGHT_RED, ansi_highlight_green, ansi_normal
 use sd_basic::chase::{ChaseFlags, chase_and_open_full};
 use sd_basic::env_util::secure_getenv;
 use sd_basic::errno::errno_is_privilege;
+use sd_basic::exec_util::execv;
 use sd_basic::fd_util::AT_FDCWD;
 use sd_basic::glyph_util::{Glyph, emoji_enabled, glyph};
 use sd_basic::log::{LOG_DEBUG, program_name};
@@ -20,7 +21,7 @@ use sd_basic::mkdir::mkdir_p;
 use sd_basic::mount_util::umount_recursive;
 use sd_basic::mountpoint_util::is_mount_point_at;
 use sd_basic::os_util::ImageClass;
-use sd_basic::process_util::{ForkFlags, ForkResult, exec_path, execvp_safe, pidref_safe_fork};
+use sd_basic::process_util::{ForkFlags, ForkResult, execvp_safe, pidref_safe_fork};
 use sd_basic::tmpfile_util::tempfn_random_child;
 use sd_basic::user_util::UID_INVALID;
 use sd_basic::{Errno, Result, log_error_errno, log_info, log_warning_errno};
@@ -187,8 +188,7 @@ fn exec_command(args: &Args, directory: &str, d: Option<&LoopDevice>) {
         let e = execvp_safe(&sh, std::slice::from_ref(&sh));
         log_warning_errno!(e, "Failed to execute $SHELL, falling back to /bin/sh");
     }
-    let env: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
-    let e = exec_path("/bin/sh", &["sh".to_owned()], &env);
+    let e = execv("/bin/sh", &["sh".to_owned()]);
     log_error_errno!(e, "Failed to invoke /bin/sh");
 }
 
@@ -388,7 +388,7 @@ pub fn validate(args: &Args) -> Result<i32> {
         args.image_filter.as_ref(),
         args.flags,
     )?;
-    let sparkles = std::io::stdout().is_terminal() && emoji_enabled();
+    let sparkles = sd_basic::stdio::stdout().as_fd().is_terminal() && emoji_enabled();
     if sparkles {
         print!("{} ", glyph(Glyph::Sparkles));
     }

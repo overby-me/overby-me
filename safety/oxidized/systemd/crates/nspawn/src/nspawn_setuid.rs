@@ -77,7 +77,7 @@ pub fn change_uid_gid_raw(
     if chown_stdio {
         let owner = (Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid)));
         let _ = fchown(std::io::stdin(), owner.0, owner.1);
-        let _ = fchown(std::io::stdout(), owner.0, owner.1);
+        let _ = fchown(sd_basic::stdio::stdout(), owner.0, owner.1);
         let _ = fchown(std::io::stderr(), owner.0, owner.1);
     }
 

@@ -900,7 +900,7 @@ impl Table {
                 }
             });
 
-            let to_pipe = || pager_have() || !isatty_safe(std::io::stdout().as_fd());
+            let to_pipe = || pager_have() || !isatty_safe(sd_basic::stdio::stdout().as_fd());
             let effective = if self.width != 0 && self.width != usize::MAX {
                 self.width
             } else if self.width == 0 || ((width.is_some() || !any_soft) && to_pipe()) {
@@ -1078,7 +1078,7 @@ impl Table {
     /// `flush` also means that output which could not be written is an error, `table_print_full()`.
     pub fn print_full(&self, flush: bool) -> Result {
         let s = self.format_to_string()?;
-        let mut stdout = std::io::stdout().lock();
+        let mut stdout = sd_basic::stdio::stdout();
         let r = stdout.write_all(s.as_bytes());
         if !flush {
             return Ok(());
@@ -1144,7 +1144,7 @@ impl Table {
         if !flags.enabled() {
             return self.print_full(true);
         }
-        let mut stdout = std::io::stdout();
+        let mut stdout = sd_basic::stdio::stdout();
         json::dump(Some(&self.to_json()), flags, &mut stdout)?;
         stdout.flush().map_err(|e| sd_basic::errno::errno_of(&e))
     }

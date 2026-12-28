@@ -471,7 +471,7 @@ impl Systemd {
         let print = |s: &str| {
             use std::io::Write;
             // Whoever reads this may have seen enough.
-            let mut stdout = std::io::stdout();
+            let mut stdout = sd_basic::stdio::stdout();
             let _ = stdout.write_all(s.as_bytes()).and_then(|()| stdout.flush());
         };
         let mut out = String::new();

@@ -65,7 +65,7 @@ pub fn bus_message_dump_string(m: &Message) -> Result {
 
 pub fn bus_message_dump_fd(m: &Message) -> Result {
     let fd = m.read::<BorrowedFd>().map_err(bus_log_parse_error)?;
-    let mut out = std::io::stdout();
+    let mut out = sd_basic::stdio::stdout();
     fd.try_clone_to_owned()
         .and_then(|fd| std::io::copy(&mut std::fs::File::from(fd), &mut out))
         .and_then(|_| out.flush())

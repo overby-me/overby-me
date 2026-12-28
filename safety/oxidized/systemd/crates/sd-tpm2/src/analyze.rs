@@ -238,13 +238,13 @@ pub fn verb_srk() -> Result<i32> {
     let srk = tpm2_get_srk(&c, None)
         .map_err(|e| log_error_errno!(e, "Failed to get SRK"))?
         .ok_or_else(|| log_error_synthetic!(Errno::ENOENT, "No SRK stored so far."))?;
-    if isatty_safe(std::io::stdout().as_fd()) {
+    if isatty_safe(sd_basic::stdio::stdout().as_fd()) {
         return Err(log_error_synthetic!(
             Errno::EIO,
             "Refusing to write binary data to TTY, please redirect output to file."
         ));
     }
-    let mut out = std::io::stdout();
+    let mut out = sd_basic::stdio::stdout();
     out.write_all(&tpm2_marshal_public(&srk.public))
         .and_then(|()| out.flush())
         .map_err(|e| log_error_errno!(e, "Failed to write SRK to stdout"))?;

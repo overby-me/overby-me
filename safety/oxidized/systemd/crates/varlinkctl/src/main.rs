@@ -60,7 +60,7 @@ use sd_varlink::{
     Step, Varlink, error_to_errno,
 };
 use std::ffi::{CString, OsString};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
@@ -1274,9 +1274,7 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     let Some((mut args, verb_args)) = parse_argv(argv)? else {
         return Ok(0);
     };
-    let r = CLI.dispatch_verb(&verb_args, &mut args);
-    let _ = std::io::stdout().flush();
-    r
+    CLI.dispatch_verb(&verb_args, &mut args)
 }
 
 fn main() -> ExitCode {

@@ -1,6 +1,6 @@
 //! `src/journal/journalctl-show.c`
-
-use std::io::{BufWriter, ErrorKind, Stdout, Write};
+use sd_basic::stdio::Stdout;
+use std::io::{BufWriter, ErrorKind, Write};
 use std::os::fd::AsRawFd;
 use std::rc::Rc;
 
@@ -463,10 +463,7 @@ fn setup_event(c: &mut Context, fd: i32) -> Result {
     e.add_io(fd, libc::EPOLLIN as u32, Rc::new(on_journal_event))
         .map_err(|e| log_error_errno!(e, "Failed to add io event source for journal"))?;
 
-    // Also exit as soon as standard output is closed on the other side. When entries keep coming we may write to it
-    // before we see that, for example after "grep -m" has seen enough. That is the same, no reason to be killed. C is.
-    // SAFETY: there is no handler involved.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    // Also exit as soon as standard output is closed on the other side.
     let hangup = Rc::new(|c: &mut Context, _: SourceId, _: Fired| {
         c.exit = Some(Ok(()));
         Ok(())
@@ -543,7 +540,7 @@ pub fn action_show(mut args: Args, matches: &[String]) -> Result {
         out: BufWriter::with_capacity(
             64 * 1024,
             Output {
-                stdout: std::io::stdout(),
+                stdout: sd_basic::stdio::stdout(),
                 hung_up: false,
             },
         ),
@@ -584,7 +581,7 @@ pub fn action_show(mut args: Args, matches: &[String]) -> Result {
     if !c.args.follow {
         pager_open(c.args.pager_flags);
     }
-    c.interactive = is_tty(std::io::stdout());
+    c.interactive = is_tty(sd_basic::stdio::stdout());
 
     if !c.args.quiet && (c.args.lines != 0 || c.args.follow) && log_enabled(LOG_DEBUG) {
         let cutoff = sd_journal_get_cutoff_realtime_usec(&mut c.journal)

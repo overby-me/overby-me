@@ -1,8 +1,8 @@
 //! `src/import/pull-oci.c`: the download of an OCI container image, one directory per layer.
 
+use sd_basic::stdio::stdout;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write;
-use std::io::stdout;
 use std::os::fd::{AsFd, OwnedFd};
 
 use nix::fcntl::{AT_FDCWD, OFlag};

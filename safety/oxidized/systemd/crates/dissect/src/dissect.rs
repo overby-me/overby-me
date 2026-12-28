@@ -249,7 +249,7 @@ pub fn dissect(args: &Args, o: Opened) -> Result<i32> {
         }
         println!();
         // What follows may take a while.
-        let _ = std::io::stdout().flush();
+        let _ = sd_basic::stdio::stdout().flush();
     }
 
     let userns_fd = userns_fd.as_ref().map(|fd| fd.as_fd());
@@ -282,7 +282,11 @@ pub fn dissect(args: &Args, o: Opened) -> Result<i32> {
     let mut t = partition_table(args, &m);
     if as_json {
         let v: Value = b.pair("mounts", t.to_json()).build();
-        let _ = json::dump(Some(&v), args.json_format_flags, &mut std::io::stdout());
+        let _ = json::dump(
+            Some(&v),
+            args.json_format_flags,
+            &mut sd_basic::stdio::stdout(),
+        );
         return Ok(0);
     }
     // A loop device of our own is gone by the time that anybody could use it.

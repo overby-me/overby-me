@@ -94,7 +94,7 @@ pub fn verb_get_signing_key(args: &[String], _: usize, c: &mut Context) -> Resul
                 if !pem.ends_with('\n') {
                     println!();
                 }
-                let _ = std::io::stdout().flush();
+                let _ = sd_basic::stdio::stdout().flush();
             }
             Err(e) => gather(&mut ret, Err(bus_log_parse_error(e))),
         }

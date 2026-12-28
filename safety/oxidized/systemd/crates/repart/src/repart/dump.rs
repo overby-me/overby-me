@@ -431,7 +431,7 @@ impl Context {
 
         self.context_dump_partitions()?;
 
-        let mut stdout = std::io::stdout();
+        let mut stdout = sd_basic::stdio::stdout();
         if !json && !late {
             let _ = write!(stdout, "\n{}\n", self.context_dump_partition_bar());
         }

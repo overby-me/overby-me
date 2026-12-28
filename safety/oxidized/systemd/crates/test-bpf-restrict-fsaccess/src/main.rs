@@ -314,7 +314,7 @@ fn do_attach() -> Result {
     );
     println!("PROG_IDS=\"{}\"", join(&bss.protected_prog_ids));
     println!("LINK_IDS=\"{}\"", join(&bss.protected_link_ids));
-    let _ = std::io::stdout().flush();
+    let _ = sd_basic::stdio::stdout().flush();
 
     log_info!("BPF programs attached, waiting for signal to detach...");
     loop {

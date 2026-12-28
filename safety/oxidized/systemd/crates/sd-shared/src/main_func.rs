@@ -1,7 +1,6 @@
 //! `src/shared/main-func.c`: what surrounds the `run()` of a program.
 
 use std::ffi::OsString;
-use std::io::Write;
 use std::process::ExitCode;
 
 use sd_basic::Result;
@@ -9,6 +8,7 @@ use sd_basic::ask_password_agent::ask_password_agent_close;
 use sd_basic::log::{log_parse_proc_cmdline_item, log_setup as log_setup_basic};
 use sd_basic::polkit_agent::polkit_agent_close;
 use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_parse};
+use sd_basic::signal_util::restore_inherited_sigpipe;
 
 use crate::pager::pager_close;
 
@@ -32,9 +32,7 @@ pub fn invoked_by_systemd() -> bool {
 }
 
 fn main_prepare() -> Vec<OsString> {
-    // The runtime ignores SIGPIPE, but writing to a closed pipe shall end us quietly.
-    // SAFETY: nothing else runs yet.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    restore_inherited_sigpipe();
     std::env::args_os().collect()
 }
 
@@ -43,7 +41,6 @@ fn main_finalize(r: Result<i32>, exit_status: u8) {
         crate::daemon_util::sd_notify(&format!("ERRNO={}", e as i32));
     }
     crate::daemon_util::sd_notify(&format!("EXIT_STATUS={exit_status}"));
-    let _ = std::io::stdout().flush();
     ask_password_agent_close();
     polkit_agent_close();
     pager_close();

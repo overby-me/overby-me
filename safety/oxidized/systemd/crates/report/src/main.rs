@@ -486,7 +486,7 @@ fn print_table(args: &Args, mut table: Table, what: &str) -> Result {
         table.print_with_pager(args.json_format_flags, args.pager_flags, args.legend)?;
     }
     if args.legend && !json {
-        let mut out = std::io::stdout();
+        let mut out = sd_basic::stdio::stdout();
         let _ = if table.is_empty() {
             writeln!(out, "No {what} available.")
         } else {
@@ -504,7 +504,7 @@ fn output_collected(args: &Args, context: &mut Context) -> Result {
             json::dump(
                 Some(m),
                 args.json_format_flags | FormatFlags::FLUSH,
-                &mut std::io::stdout(),
+                &mut sd_basic::stdio::stdout(),
             )
             .map_err(|e| log_error_errno!(e, "Failed to write JSON"))?;
         }

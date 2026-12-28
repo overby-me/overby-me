@@ -205,6 +205,7 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
 }
 
 fn main() -> ExitCode {
+    sd_basic::signal_util::restore_inherited_sigpipe();
     // Copied, since renaming the process overwrites them.
     let argv = std::env::args_os().collect();
     sd_tpm2::creds_hook::install();

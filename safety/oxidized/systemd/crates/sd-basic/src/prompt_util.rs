@@ -288,7 +288,7 @@ pub fn chrome_show(top: &str, bottom: Option<&str>, urlify: impl Fn(&str, &str) 
     );
     // Scroll only what is in between, and begin there.
     out += &format!("\x1b[5;{}r\x1b[5;1H", n - 4);
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = crate::stdio::stdout();
     let _ = stdout
         .write_all(out.as_bytes())
         .and_then(|()| stdout.flush());
@@ -322,7 +322,7 @@ pub fn chrome_hide() {
         // Where it was, but not in what were the bars.
         saved_row.clamp(5, n - 4)
     );
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = crate::stdio::stdout();
     let _ = stdout
         .write_all(out.as_bytes())
         .and_then(|()| stdout.flush());

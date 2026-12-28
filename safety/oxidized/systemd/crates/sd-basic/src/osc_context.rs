@@ -69,7 +69,7 @@ fn osc_context_default_id() -> Id128 {
 
 /// Writes a sequence to standard output.
 pub fn osc_context_print(seq: &str) {
-    let mut out = std::io::stdout().lock();
+    let mut out = crate::stdio::stdout();
     let _ = out.write_all(seq.as_bytes()).and_then(|()| out.flush());
 }
 

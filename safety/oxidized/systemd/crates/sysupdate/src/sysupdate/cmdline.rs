@@ -1,7 +1,6 @@
 //! The command line of systemd-sysupdate.
 
 use std::ffi::OsString;
-use std::io::Write;
 
 use sd_basic::image_policy::{ImagePolicy, parse_image_policy_argument};
 use sd_basic::parse_util::safe_atou64;
@@ -126,9 +125,7 @@ pub fn refuse_definitions(c: &Context, verb: &str) -> Result {
 
 pub fn dump_json(args: &Arguments, v: &Value) -> Result {
     json::dump_stdout(Some(v), args.json_format_flags)
-        .map_err(|e| log_error_errno!(e, "Failed to print JSON"))?;
-    let _ = std::io::stdout().flush();
-    Ok(())
+        .map_err(|e| log_error_errno!(e, "Failed to print JSON"))
 }
 
 const OPTIONS: &[Opt] = &[

@@ -606,7 +606,7 @@ fn resolve_address(c: &Context, address: IpAddr, ifindex: i32) -> Result {
 }
 
 fn write_stdout(data: &[u8]) {
-    let _ = std::io::stdout().write_all(data);
+    let _ = sd_basic::stdio::stdout().write_all(data);
 }
 
 fn output_rr_packet(c: &Context, rr: &DnsResourceRecord, ifindex: i32) -> Result {
@@ -762,7 +762,7 @@ fn resolve_record(c: &Context, name: &str, class: u16, type_: u16, warn_missing:
     c.print_source(reply.flags, ts);
 
     if !authenticated && needs_authentication {
-        let _ = std::io::stdout().flush();
+        let _ = sd_basic::stdio::stdout().flush();
         eprintln!(
             "\n{}WARNING: The resources shown contain cryptographic key data which could not be\n\
              \x20        authenticated. It is not suitable to authenticate any communication.\n\
@@ -1795,7 +1795,7 @@ fn monitor_reply(m: &mut Monitor, reply: &Reply) {
         monitor_query_dump(&reply.parameters);
         println!();
     }
-    let _ = std::io::stdout().flush();
+    let _ = sd_basic::stdio::stdout().flush();
 }
 
 /// `sd_event_loop()`, with the connection as its only source beside the signals.

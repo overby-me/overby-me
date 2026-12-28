@@ -127,7 +127,7 @@ fn open_target(
             (fd, Some(path.to_owned()))
         }
         None => {
-            let stdout = std::io::stdout();
+            let stdout = sd_basic::stdio::stdout();
             if kind == "tar" && isatty_safe(stdout.as_fd()) {
                 return Err(log_error_synthetic!(
                     Errno::EBADF,

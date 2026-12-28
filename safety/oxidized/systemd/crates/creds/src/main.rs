@@ -12,9 +12,10 @@ sd_basic::dlopen_notes! {
 
 mod varlink;
 
+use sd_basic::stdio::stdout;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{Write, stdin, stdout};
+use std::io::{Write, stdin};
 use std::os::fd::AsFd;
 use std::process::ExitCode;
 

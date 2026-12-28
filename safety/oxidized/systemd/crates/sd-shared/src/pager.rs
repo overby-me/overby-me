@@ -261,7 +261,7 @@ pub fn pager_close() {
     let Some(pager) = PAGER.lock().ok().and_then(|mut p| p.take()) else {
         return;
     };
-    let _ = std::io::stdout().flush();
+    let _ = sd_basic::stdio::stdout().flush();
     for (fd, stored) in pager.redirected {
         let restored = stored.is_some_and(|s| {
             if fd == libc::STDOUT_FILENO {

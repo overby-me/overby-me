@@ -97,7 +97,7 @@ pub fn verb_syscall_filters(argv: &[String], _data: usize, args: &mut Args) -> R
             }
             let Some(set) = syscall_filter_set_find(name) else {
                 // The error has to come after the output.
-                let _ = std::io::stdout().flush();
+                let _ = sd_basic::stdio::stdout().flush();
                 return Err(log_error_synthetic!(
                     Errno::ENOENT,
                     "Filter set \"{name}\" not found."
@@ -150,7 +150,7 @@ pub fn verb_syscall_filters(argv: &[String], _data: usize, args: &mut Args) -> R
         ),
         Err(e) => {
             println!();
-            let _ = std::io::stdout().flush();
+            let _ = sd_basic::stdio::stdout().flush();
             log_notice_errno!(
                 e,
                 "# Not showing unlisted system calls, couldn't retrieve kernel system call list"

@@ -15,7 +15,7 @@ use sd_basic::memfd_util::memfd_new;
 use sd_basic::path_util::find_executable;
 use sd_basic::path_util::path_join;
 use sd_basic::process_util::{
-    ForkFlags, ForkResult, WaitFlags, exec_path, pidref_safe_fork, pidref_safe_fork_full,
+    ForkFlags, ForkResult, WaitFlags, execvp_safe, pidref_safe_fork, pidref_safe_fork_full,
     pidref_wait_for_terminate_and_check,
 };
 use sd_basic::string_util::strverscmp_improved;
@@ -41,9 +41,8 @@ fn log_command(prefix: &str, args: &[String]) {
 }
 
 fn exec_or_exit(args: &[String]) -> ! {
-    let environment: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
     log_error_errno!(
-        exec_path(&args[0], args, &environment),
+        execvp_safe(&args[0], args),
         "Failed to execute '{}'",
         args[0]
     );

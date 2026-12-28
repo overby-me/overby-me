@@ -130,7 +130,10 @@ pub fn cryptenroll_run_interactive(
     }
 
     let muted = if mute { mute_console().ok() } else { None };
-    let _ = terminal_reset_defensive_locked(std::io::stdout().as_fd(), TerminalResetFlags::empty());
+    let _ = terminal_reset_defensive_locked(
+        sd_basic::stdio::stdout().as_fd(),
+        TerminalResetFlags::empty(),
+    );
     if chrome {
         chrome_show(
             "Additional Disk Encryption Key Enrollment",

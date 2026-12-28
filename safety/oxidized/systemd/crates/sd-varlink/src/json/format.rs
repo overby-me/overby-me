@@ -219,7 +219,7 @@ pub fn dump(v: Option<&Value>, flags: FormatFlags, f: &mut impl Write) -> Result
 pub fn dump_stdout(v: Option<&Value>, flags: FormatFlags) -> Result {
     let mut text = Vec::new();
     dump(v, flags, &mut text)?;
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = sd_basic::stdio::stdout();
     let r = stdout.write_all(&text);
     if flags.contains(FormatFlags::FLUSH) {
         r.and_then(|()| stdout.flush()).map_err(|e| errno_of(&e))?;

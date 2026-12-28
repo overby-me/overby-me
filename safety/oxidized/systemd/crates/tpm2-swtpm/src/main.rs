@@ -12,6 +12,7 @@ use nix::fcntl::{AtFlags, OFlag};
 use nix::unistd::{AccessFlags, UnlinkatFlags, faccessat, unlinkat};
 use sd_basic::chase::{ChaseFlags, chase, chaseat};
 use sd_basic::escape::{ShellEscapeFlags, quote_command_line};
+use sd_basic::exec_util::execv;
 use sd_basic::fd_util::{AT_FDCWD, fd_reopen};
 use sd_basic::fileio::{
     ReadFullFileFlags, WriteDataFileFlags, read_full_file_full, write_data_file_atomic_at,
@@ -24,7 +25,6 @@ use sd_basic::memory_util::Erased;
 use sd_basic::path_lookup::runtime_directory;
 use sd_basic::path_util::find_executable;
 use sd_basic::path_util::path_join;
-use sd_basic::process_util::exec_path;
 use sd_basic::rm_rf::{RemoveFlags, rm_rf_children};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::{Errno, Result, log_debug, log_error_errno, log_warning};
@@ -191,9 +191,8 @@ fn run(_argv: Vec<OsString>) -> Result<i32> {
     sd_notify("READY=1");
     // SAFETY: there are no other threads.
     unsafe { std::env::remove_var("NOTIFY_SOCKET") };
-    let environment: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
     Err(log_error_errno!(
-        exec_path(&swtpm, &args, &environment),
+        execv(&swtpm, &args),
         "Failed to chainload swtpm"
     ))
 }

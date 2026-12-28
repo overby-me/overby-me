@@ -1,9 +1,10 @@
 //! `src/shared/bootspec.c`: the entries of the boot menu, see <https://uapi-group.org/specifications/specs/boot_loader_specification/>.
 
+use sd_basic::stdio::stdout;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Write as _, stdout};
+use std::io::{BufRead, BufReader, Write as _};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use nix::dir::Dir;
