@@ -18,6 +18,7 @@ use crate::device::{Device, UdevDevice, device_dispatch_io};
 use crate::manager::{
     ManagerObjective, ManagerTestRunFlags, manager_new, manager_reload, manager_startup,
 };
+use crate::unit::{unit_free, unit_start};
 
 const INNER: &str = "MOUNT_TEST_IN_NAMESPACE";
 
@@ -204,6 +205,17 @@ fn rate_limit(t: &mut Test) {
         assert!(n < 100);
     }
     assert!(n > 5, "{n}");
+
+    // Start jobs wait for the end of the limit, but not for a unit that is gone.
+    let there = unit_new_for_name(&mut t.m, "there.mount").unwrap();
+    t.m[there].load_state = UnitLoadState::Loaded;
+    let gone = unit_new_for_name(&mut t.m, "gone.mount").unwrap();
+    t.m[gone].load_state = UnitLoadState::NotFound;
+    assert!(mount_subsystem_ratelimited(&t.m));
+    assert_eq!(unit_start(&mut t.m, there, None), Err(Errno::EAGAIN));
+    assert_eq!(unit_start(&mut t.m, gone, None), Err(Errno::EINVAL));
+    unit_free(&mut t.m, there);
+    unit_free(&mut t.m, gone);
 
     // Nobody looks at this one until the limit is over, but then it is there.
     t.mount("b", MsFlags::empty());

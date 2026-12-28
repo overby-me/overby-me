@@ -81,6 +81,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 - **Fixed**: a scope that is stopped while its helper still looks up the user goes on to stop. C fails an assertion there, which
   ends PID 1. As in C the helper has `SIGTERM` blocked, so the stop takes `TimeoutStopSec=`.
+- **Fixed**: the start job of a mount unit whose file is gone fails at once, also while mount jobs are held back because the mount
+  table changes often. C keeps the job, and a new unit of the same name mounts without waiting for its device.
 - **Fixed**: `io.systemd.Unit.List` works for units with `RestrictFileSystems=`. C frees memory twice.
 - **Fixed**: the programs of `SocketBindAllow=` and `SocketBindDeny=` stay in force during a reload without a gap. C writes them
   under names that it does not look for.

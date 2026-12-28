@@ -145,7 +145,10 @@ pub fn unit_start(
     details: Option<&ActivationDetails>,
 ) -> Result<bool> {
     let vtable = unit_vtable(m, u);
-    if vtable.subsystem_ratelimited.is_some_and(|f| f(m)) {
+    let loaded = m[u].load_state == UnitLoadState::Loaded;
+    // C lets the job of a unit that is gone wait as well. A new unit of the same name then inherits it, and
+    // starts without the jobs for its dependencies.
+    if loaded && vtable.subsystem_ratelimited.is_some_and(|f| f(m)) {
         return Err(Errno::EAGAIN);
     }
 
@@ -161,7 +164,7 @@ pub fn unit_start(
         return Err(Errno::EAGAIN);
     }
 
-    if m[u].load_state != UnitLoadState::Loaded {
+    if !loaded {
         return Err(Errno::EINVAL);
     }
     if vtable.once_only && m[u].inactive_enter_timestamp.is_set() {
