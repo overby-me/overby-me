@@ -413,7 +413,9 @@ lands only with a benchmark proving it helped.
   with `linker = null` or another package). oxidized-systemd additionally has
   a `oxidized-systemd-dev` variant: debug profile, cranelift codegen, wild
   linking, with `-Clinker-features=-lld` to opt out of nightly's rust-lld
-  default which would bypass the -B linker shim.
+  default which would bypass the -B linker shim. (Gone since December 2026:
+  oxidized-systemd is one derivation that runs cargo, because its programs share
+  a Rust dylib and only fit together if one call builds them all.)
 - 2026-07-18: Library lives at `platform/nix/lib/lib/cargo/`, sibling of `platform/nix/lib/lib/deno`;
   exposed via `perSystemLib` like the deno lib. (Initially scaffolded at
   `platform/nix/config/cargo/`, moved on user correction.)

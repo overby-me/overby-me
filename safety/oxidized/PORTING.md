@@ -152,8 +152,8 @@ alone to find real bugs; in systemd it did.
    the h264/h265 decoders (conformance corpus plus fuzz), curl, tar, patch, pcre2,
    and xz once its purity is resolved. These are the ports where memory safety is
    the actual argument.
-4. **The daemon tier.** pipewire adopts the systemd VM-harness pattern: a
-   `testsuite.nix` analogue driving upstream tests plus a real session.
+4. **The daemon tier.** pipewire adopts the systemd VM-harness pattern: an
+   analogue of `systemd/upstream/` driving upstream tests plus a real session.
 5. **Shared drift CI** (rule 8), once 1 and 2 exist.
 
 ## Starting a new port

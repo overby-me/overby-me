@@ -122,11 +122,10 @@ nix shell nixpkgs#cargo -c nu platform/nix/lib/lib/cargo/tools/diff-cargo.nu swe
 `lib.cargoLib` exposes the pure resolution primitives (`semver`, `cfg`,
 `lock`, `index`, `manifest`, `resolve`) for tests and advanced use.
 
-A fast-iteration example combining the knobs (see `safety/oxidized/systemd`):
-`oxidized-systemd-dev` builds with `release = false`, a nightly toolchain with
-the cranelift codegen backend, and wild linking; the whole 100-member
-workspace cold-builds in under a minute and single-member edits rebuild in
-seconds.
+For fast iteration set `release = false`, as the `-dev` packages do (see
+`safety/oxidized/awk`). With a nightly toolchain, the cranelift codegen backend
+and wild linking on top, a workspace of 100 members cold-built in under a
+minute in July 2026, and edits of single members rebuilt in seconds.
 
 ## Patches
 
