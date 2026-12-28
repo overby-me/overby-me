@@ -2,6 +2,7 @@
 
 use sd_basic::argv_util::argv_area;
 use sd_basic::chase::{ChaseFlags, chase_and_stat};
+use sd_basic::config::SYSTEMD_BINARY_PATH;
 use sd_basic::initrd_util::in_initrd;
 use sd_basic::path_util::{path_is_absolute, path_is_valid};
 use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_get_key};
@@ -15,8 +16,6 @@ use sd_shared::log_error_synthetic;
 
 use crate::systemctl::Context;
 use crate::util::BusFocus;
-
-const SYSTEMD_BINARY_PATH: &str = "/usr/lib/systemd/systemd";
 
 /// Systemd spares processes whose argv[0] starts with "@" when it goes over to another root.
 fn argv_mark_as_survivor() {

@@ -1,0 +1,147 @@
+# systemd with our programs: the tree that upstream's build installs, in which ours take the place of upstream's. Units, rules,
+# configuration, completions and manual pages are data, and stay as they are.
+{
+  lib,
+  rustPlatform,
+  autoPatchelfHook,
+  nushell,
+  pkg-config,
+  zstd,
+  # Upstream's build of the version we follow.
+  upstream,
+  # Where its prefix is in the output: "" if the output itself is, "/usr" if the output is a root directory.
+  prefixInOutput ? "",
+  # What upstream has as options of meson, by the names in crates/sd-basic/src/config.rs.
+  options ? {},
+  # The clock is never set to an earlier time than this, in seconds since 1970.
+  timeEpoch ? 315532800,
+  # All of upstream is here, so nothing of ours may be left over.
+  complete ? false,
+}: let
+  outputs = lib.remove "debug" (upstream.outputs or ["out"]);
+
+  # Only these two, or else a change to ./nixos.nix would compile everything again.
+  installer = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [./install.nu ./upstream.nuon];
+  };
+
+  # For PAM and libc, and for libcryptsetup. install.nu fails if one is missing here.
+  modules = [
+    "nss-myhostname"
+    "nss-mymachines"
+    "nss-resolve"
+    "nss-systemd"
+    "pam-systemd"
+    "pam-systemd-home"
+    "pam-systemd-loadkey"
+  ];
+  plugins = [
+    "cryptsetup-token-fido2"
+    "cryptsetup-token-pkcs11"
+    "cryptsetup-token-tpm2"
+  ];
+in
+  rustPlatform.buildRustPackage {
+    pname = "oxidized-systemd";
+    inherit (upstream) version;
+    inherit outputs;
+
+    src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [
+        ../Cargo.toml
+        ../Cargo.lock
+        ../crates
+        ../tools/build-shared.nu
+      ];
+    };
+    cargoLock.lockFile = ../Cargo.lock;
+    auditable = false;
+
+    nativeBuildInputs = [
+      autoPatchelfHook
+      nushell
+      pkg-config
+    ];
+    # Most of them are loaded at run time only.
+    buildInputs = [zstd] ++ upstream.buildInputs;
+
+    env = lib.mapAttrs' (name: lib.nameValuePair "SYSTEMD_OPTION_${name}") options;
+
+    buildPhase = ''
+      runHook preBuild
+      export SOURCE_DATE_EPOCH=${toString timeEpoch}
+      export CARGO_TARGET_DIR=$PWD/target
+      # Everything in one call, since the programs only work with the libsystemd-shared that was built with them. Its RUNPATH is as long
+      # as it can become: patchelf would copy megabytes of symbol names to the end of the file to make room for a longer one.
+      nu --no-config-file tools/build-shared.nu --rpath $out${prefixInOutput}/lib/systemd:${lib.concatMapStringsSep ":" (p: "${p.lib or p.out or p}/lib") upstream.buildInputs} \
+        --release --frozen --workspace ${lib.concatMapStringsSep " " (p: "--exclude ${p}") (modules ++ plugins)} --bins -j $NIX_BUILD_CORES
+      # These are loaded into programs of others, and bring everything along.
+      cargo build --profile modules --frozen ${lib.concatMapStringsSep " " (p: "-p ${p}") modules} --lib -j $NIX_BUILD_CORES
+      cargo build --profile modules --frozen ${lib.concatMapStringsSep " " (p: "-p ${p}") plugins} --bins -j $NIX_BUILD_CORES
+      runHook postBuild
+    '';
+
+    # A disk limit, not a problem with the tests: a CI runner fills up building test binaries on top of a release build this size.
+    doCheck = false;
+
+    installPhase = ''
+      runHook preInstall
+      ${lib.concatMapStrings (o: ''
+          cp -r --no-preserve=ownership ${upstream.${o}} ''$${o}
+          chmod -R u+w ''$${o}
+        '')
+        outputs}
+
+      mkdir programs
+      find target/release target/modules -maxdepth 1 -type f \( -perm -u+x -o -name '*.so' \) -exec cp -t programs {} +
+      nu --no-config-file ${installer}/install.nu programs $out${prefixInOutput} ${lib.optionalString complete "--complete"}
+      # What the compiler wants to know about it, for programs that are built later.
+      strip --remove-section=.rustc $out${prefixInOutput}/lib/systemd/libsystemd-shared-262.so
+
+      # Our programs know their path, the files of upstream have to be told.
+      for output in ${toString outputs}; do
+        ${lib.concatMapStrings (o: ''
+          { grep -rlIF ${upstream.${o}} ''${!output} || true; } | while read -r file; do
+            substituteInPlace "$file" --replace-fail ${upstream.${o}} ''$${o}
+          done
+          find ''${!output} -type l -lname '${upstream.${o}}/*' | while read -r link; do
+            ln -sfn "$(readlink "$link" | sed "s,^${upstream.${o}},''$${o},")" "$link"
+          done
+        '')
+        outputs}
+      done
+      # Upstream's tests, and their libraries: install.nu has put those where ours do not get into the way.
+      { grep -rlF ${upstream} $out || true; } | while read -r file; do
+        rpath=$(patchelf --print-rpath "$file" | sed "s,${upstream},$out,g")
+        patchelf --set-rpath "$out${prefixInOutput}/lib/systemd/tests/lib:$rpath" "$file"
+      done
+      # One that does not find its library counts as skipped, not as failed.
+      for test in $out${prefixInOutput}/lib/systemd/tests/unit-tests/test-*; do
+        if [ -e "$test" ] && ldd "$test" | grep -E 'not found|libsystemd-(shared|core).*=> [^ ]*/lib/systemd/libsystemd-'; then
+          echo "$test does not get upstream's libraries"
+          exit 1
+        fi
+      done
+      runHook postInstall
+    '';
+
+    # Interpreters are for whoever uses the scripts.
+    dontPatchShebangs = true;
+    stripDebugList = [];
+    stripAllList = ["bin" "lib" "usr/bin" "usr/lib"];
+    stripExclude = ["*/boot/efi/*" "lib/systemd/tests/*" "usr/lib/systemd/tests/*"];
+    # Symlinks such as environment.d/99-environment.conf lead into /etc.
+    dontCheckForBrokenSymlinks = true;
+
+    # Only for ours: upstream's files have been through this.
+    dontAutoPatchelf = true;
+    postFixup = ''
+      mapfile -t installed <installed.txt
+      addAutoPatchelfSearchPath --no-recurse $out${prefixInOutput}/lib/systemd
+      autoPatchelf -- "''${installed[@]}"
+    '';
+
+    disallowedReferences = map (o: upstream.${o}) outputs;
+  }

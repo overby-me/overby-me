@@ -2,6 +2,8 @@
 
 use std::ffi::{CStr, CString};
 
+use crate::config::ZONEINFO_DIR;
+use crate::const_concat;
 use crate::errno::{Errno, Result};
 
 /// Microseconds, upstream's `usec_t`.
@@ -1133,23 +1135,24 @@ fn read_timezones(path: &str, pick: impl Fn([&str; 3]) -> Option<&str>) -> Resul
 /// The names of all installed time zones, sorted, always including UTC.
 pub fn get_timezones() -> Result<Vec<String>> {
     // "Zone NAME ..." and "Link TARGET NAME", see zic(8).
-    let mut r = read_timezones("/usr/share/zoneinfo/tzdata.zi", |[kind, f1, f2]| match kind
-        .bytes()
-        .next()?
-    {
-        b'Z' | b'z' => Some(f1),
-        b'L' | b'l' => Some(f2),
-        _ => None,
-    });
+    let mut r = read_timezones(
+        const_concat!(ZONEINFO_DIR, "/tzdata.zi"),
+        |[kind, f1, f2]| match kind.bytes().next()? {
+            b'Z' | b'z' => Some(f1),
+            b'L' | b'l' => Some(f2),
+            _ => None,
+        },
+    );
     if let Err(e @ Errno::ENOENT) = r {
         crate::log_debug_errno!(
             e,
             "Could not get timezone data from tzdata.zi, using zone1970.tab"
         );
         // "COUNTRIES COORDINATES NAME [COMMENTS]"
-        r = read_timezones("/usr/share/zoneinfo/zone1970.tab", |[cc, _, tz]| {
-            (!cc.starts_with('#')).then_some(tz)
-        });
+        r = read_timezones(
+            const_concat!(ZONEINFO_DIR, "/zone1970.tab"),
+            |[cc, _, tz]| (!cc.starts_with('#')).then_some(tz),
+        );
         if let Err(e @ Errno::ENOENT) = r {
             crate::log_debug_errno!(
                 e,
@@ -1186,7 +1189,7 @@ pub fn verify_timezone(name: &str, log_level: i32) -> Result {
         return Err(Errno::ENAMETOOLONG);
     }
 
-    let t = format!("/usr/share/zoneinfo/{name}");
+    let t = format!("{ZONEINFO_DIR}/{name}");
     let errno_of = |e: std::io::Error| crate::errno::errno_of(&e);
     let mut f = std::fs::File::open(&t).map_err(|e| {
         crate::log_full_errno!(log_level, errno_of(e), "Failed to open timezone file '{t}'")
@@ -1245,10 +1248,16 @@ pub fn get_timezone() -> Result<String> {
         Err(Errno::ENOENT) => return Ok("UTC".into()),
         Err(e) => return Err(e),
     };
-    crate::path_util::path_startswith_set(&t, &["/usr/share/zoneinfo/", "../usr/share/zoneinfo/"])
-        .filter(|e| timezone_is_valid(e))
-        .map(str::to_owned)
-        .ok_or(Errno::EINVAL)
+    crate::path_util::path_startswith_set(
+        &t,
+        &[
+            const_concat!(ZONEINFO_DIR, "/"),
+            const_concat!("..", ZONEINFO_DIR, "/"),
+        ],
+    )
+    .filter(|e| timezone_is_valid(e))
+    .map(str::to_owned)
+    .ok_or(Errno::EINVAL)
 }
 
 pub fn get_timezone_prefer_env() -> Result<String> {

@@ -6,6 +6,7 @@ use sd_basic::conf_parser::{
     ConfigItem, ConfigParseFlags, ConfigTableItem, ParseContext, config_item_table_lookup,
     config_parse,
 };
+use sd_basic::config::LIBEXECDIR;
 use sd_basic::escape::{ShellEscapeFlags, UnescapeFlags, cescape, cunescape, quote_command_line};
 use sd_basic::extract_word::ExtractFlags;
 use sd_basic::glyph_util::{Glyph, glyph};
@@ -405,7 +406,7 @@ pub fn xdg_autostart_service_generate_unit(service: &XdgAutostartService, dest: 
     if !only_show_in.is_empty() || !not_show_in.is_empty() {
         unit_write!(
             &mut f,
-            "ExecCondition=/usr/lib/systemd/systemd-xdg-autostart-condition \"{}\" \"{}\"\n",
+            "ExecCondition={LIBEXECDIR}/systemd-xdg-autostart-condition \"{}\" \"{}\"\n",
             cescape(only_show_in.join(":")),
             cescape(not_show_in.join(":"))
         );

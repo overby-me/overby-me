@@ -3,11 +3,10 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use crate::config::SYSTEMD_TTY_ASK_PASSWORD_AGENT_BINARY_PATH;
 use crate::errno::Result;
 use crate::exec_util::{fork_agent, shall_fork_agent};
 use crate::pidref::KillOnDrop;
-
-const SYSTEMD_TTY_ASK_PASSWORD_AGENT_BINARY_PATH: &str = "/usr/bin/systemd-tty-ask-password-agent";
 
 static AGENT: Mutex<Option<KillOnDrop>> = Mutex::new(None);
 

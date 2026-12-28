@@ -775,7 +775,7 @@ pub fn config_parse_standard_file_with_dropins_full<T>(
     let dropin_dirname = format!("{main_file}.d");
     config_parse_many_full(
         &conf_files,
-        &CONF_PATHS,
+        CONF_PATHS,
         &dropin_dirname,
         root,
         root_fd,

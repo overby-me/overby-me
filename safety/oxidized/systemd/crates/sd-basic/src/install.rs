@@ -5,6 +5,7 @@ use crate::conf_files::{ConfFilesFlags, conf_files_list_strv};
 use crate::conf_parser::{
     ConfigParseFlags, ParseContext, config_item_perf_lookup, config_parse, config_parse_strv,
 };
+use crate::config::SYSTEM_DATA_UNIT_DIR;
 use crate::constants::conf_paths;
 use crate::dirent_util::{Dirent, read_entries};
 use crate::errno::{Errno, Result, errno_of};
@@ -478,7 +479,7 @@ fn path_is_vendor_or_generator(lp: &LookupPaths, path: &str) -> Result<bool> {
     };
     Ok(path_startswith(rpath, "/usr").is_some()
         || path_is_generator(lp, path)?
-        || path_equal(rpath, "/usr/lib/systemd/system"))
+        || path_equal(rpath, SYSTEM_DATA_UNIT_DIR))
 }
 
 /// `ENXIO` if there is no such directory.

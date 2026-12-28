@@ -16,6 +16,8 @@ use nix::fcntl::{AT_FDCWD, AtFlags, OFlag};
 use nix::sys::stat::{Mode, fchmod};
 use nix::unistd::{AccessFlags, UnlinkatFlags, faccessat, unlink, unlinkat};
 use sd_basic::build_path::pin_callout_binary;
+use sd_basic::config::LIBEXECDIR;
+use sd_basic::const_concat;
 use sd_basic::creds_util::credential_name_valid;
 use sd_basic::errno::errno_is_disconnect;
 use sd_basic::fileio::{
@@ -751,7 +753,7 @@ fn connect_imdsd() -> Result<Varlink> {
             );
 
             // With enough privileges, and if the firewall mark is not needed, this might just work.
-            let (p, _pin_fd) = pin_callout_binary("/usr/lib/systemd/systemd-imdsd")
+            let (p, _pin_fd) = pin_callout_binary(const_concat!(LIBEXECDIR, "/systemd-imdsd"))
                 .map_err(|e| log_error_errno!(e, "Failed to pick up imdsd binary"))?;
             Varlink::connect_exec::<&str>(&p, &[])
                 .map_err(|e| log_error_errno!(e, "Failed to connect to imdsd service"))

@@ -15,6 +15,8 @@ use std::os::fd::{AsFd, BorrowedFd};
 
 use libc::{gid_t, uid_t};
 use sd_basic::conf_files::{ConfFilesFlags, conf_files_list_strv};
+use sd_basic::config::LIBDIR;
+use sd_basic::const_concat;
 
 use sd_basic::dlfcn_util::Library;
 use sd_basic::errno::{errno_is_not_supported, errno_is_privilege, errno_of, strerror};
@@ -1450,7 +1452,7 @@ pub fn membershipdb_by_group_strv(name: &str, flags: UserDBFlags) -> Result<Vec<
 
 /// Tells the NSS module of systemd to stay out of lookups of this thread, or not to anymore.
 pub fn userdb_block_nss_systemd(b: bool) -> Result {
-    const MODULE: &str = "/usr/lib/libnss_systemd.so.2";
+    const MODULE: &str = const_concat!(LIBDIR, "/libnss_systemd.so.2");
     let dl = match Library::open(MODULE) {
         Ok(dl) => dl,
         // Nothing to complain about if it is not installed.

@@ -51,7 +51,7 @@ use crate::sysupdate_pattern::{
     PatternMatch, pattern_match_many, pattern_skip_glob_directory_prefix,
 };
 
-pub const SYSTEMD_PULL_PATH: &str = "/usr/lib/systemd/systemd-pull";
+pub use sd_basic::config::SYSTEMD_PULL_PATH;
 
 string_table! {
     pub enum ResourceType {

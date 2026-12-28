@@ -5,6 +5,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use crate::build_path::invoke_callout_binary;
 use crate::chase::{ChaseFlags, chase_fd};
 use crate::chattr_util::{FS_NOCOW_FL, chattr_fd};
+use crate::config::LIBEXECDIR;
 use crate::escape::{ShellEscapeFlags, quote_command_line};
 use crate::exit_status::{EXIT_EXEC, EXIT_MEMORY};
 use crate::io_util::ppoll_usec;
@@ -247,7 +248,7 @@ pub fn fork_journal_remote(
         .map_err(|e| log_error_errno!(e, "Failed to find systemd-socket-activate binary"))?;
     let journal_remote = match find_executable("systemd-journal-remote") {
         Err(Errno::ENOENT) => {
-            let path = ["/usr/lib/systemd".to_owned()];
+            let path = [LIBEXECDIR.to_owned()];
             find_executable_full("systemd-journal-remote", None, Some(&path), false).map(|(p, _)| p)
         }
         r => r,

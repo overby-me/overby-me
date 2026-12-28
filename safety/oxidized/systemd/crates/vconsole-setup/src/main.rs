@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use nix::fcntl::OFlag;
 use nix::sys::stat::{Mode, umask};
 use nix::unistd::{AccessFlags, access};
+use sd_basic::config::{KBD_LOADKEYS, KBD_SETFONT};
 use sd_basic::creds_util::read_credential_strings_many;
 use sd_basic::env_file::parse_env_file;
 use sd_basic::errno::{errno_is_device_absent, errno_is_not_supported};
@@ -34,8 +35,6 @@ use sd_shared::main_func::{log_setup, main_function_with_positive_failure};
 
 use console_ioctl::{ConsoleFont, K_UNICODE, K_XLATE, KD_TEXT};
 
-const KBD_LOADKEYS: &str = "/usr/bin/loadkeys";
-const KBD_SETFONT: &str = "/usr/bin/setfont";
 const SYSTEMD_DEFAULT_KEYMAP: &str = "us";
 
 const EXIT_SUCCESS: i32 = 0;

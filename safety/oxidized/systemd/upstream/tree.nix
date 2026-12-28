@@ -2,9 +2,9 @@
 # image, the initrd and the small containers are all made from them.
 {
   pkgs,
-  pristine,
-  # A directory of binaries that replace upstream's of the same name.
-  overlay,
+  # What goes into it: upstream's, from ./systemd.nix, or ours in the same
+  # layout.
+  systemd,
 }: let
   inherit (pkgs) lib;
 in rec {
@@ -50,12 +50,12 @@ in rec {
     lib.concatMap (pkg:
       map (o: pkg.${o}) (lib.subtractLists ["dev" "devdoc" "doc" "man" "info" "debug" "static" "python"] (pkg.outputs or ["out"])));
 
-  # The store paths something needs. Upstream's own systemd is left out: the
-  # tree carries it at /usr, and `store` leads its store path there, so that the
-  # overlay cannot be bypassed.
+  # The store paths something needs. systemd itself is left out: the tree
+  # carries it at /usr, and `store` leads its store path there, so that nothing
+  # bypasses what a test does to it.
   closure = roots:
     pkgs.runCommand "store-paths" {} ''
-      grep -vxF ${pristine} ${pkgs.closureInfo {rootPaths = roots ++ [pkgs.stdenv.cc.cc.lib];}}/store-paths >$out
+      grep -vxF ${systemd} ${pkgs.closureInfo {rootPaths = roots ++ [pkgs.stdenv.cc.cc.lib];}}/store-paths >$out
     '';
 
   # The usual directories, with a merged /usr as on every distribution upstream
@@ -78,25 +78,8 @@ in rec {
   # The skeleton with systemd in it.
   base = ''
     ${skeleton}
-    cp -r --no-preserve=ownership ${pristine}/usr ${pristine}/etc $root/
+    cp -r --no-preserve=ownership ${systemd}/usr ${systemd}/etc $root/
     chmod -R u+w $root/usr $root/etc
-    ${lib.optionalString (overlay != null) ''
-      for bin in ${overlay}/bin/*; do
-        name=$(basename $bin)
-        for dir in bin lib/systemd lib/systemd/system-generators lib/systemd/user-generators lib/systemd/system-environment-generators lib/systemd/user-environment-generators lib/systemd/tests/unit-tests/manual; do
-          if [ -e $root/usr/$dir/$name ] && [ ! -L $root/usr/$dir/$name ]; then
-            cp -L --remove-destination $bin $root/usr/$dir/$name
-          fi
-        done
-      done
-      for m in ${overlay}/lib/security/*.so; do
-        cp -L --remove-destination $m $root/usr/lib/security/
-      done
-      # Our service manager must not fall back to upstream's executor.
-      if [ -e ${overlay}/bin/systemd ]; then
-        rm -f $root/usr/lib/systemd/systemd-executor
-      fi
-    ''}
     ln -sfn ../lib/systemd/systemd $root/usr/bin/init
   '';
 
@@ -186,7 +169,13 @@ in rec {
         read -r -n 4 magic <"$f" 2>/dev/null || true
         if [ "$magic" = $'\x7fELF' ]; then
           old=$(patchelf --print-interpreter "$f" 2>/dev/null)
-          patchelf --set-rpath /usr/lib/systemd:/usr/lib "$f" 2>/dev/null
+          rpath=/usr/lib/systemd:/usr/lib
+          # In our package upstream's tests have upstream's libraries there. Some
+          # of the tests are ours, and need ours.
+          case $(patchelf --print-rpath "$f" 2>/dev/null) in
+            */lib/systemd/tests/lib:*) rpath=/usr/lib/systemd/tests/lib:$rpath ;;
+          esac
+          patchelf --set-rpath $rpath "$f" 2>/dev/null
           # The path is shorter than the old one, so there is no need for
           # patchelf to rearrange the file.
           if [ "''${old:0:11}" = /nix/store/ ]; then
@@ -207,15 +196,15 @@ in rec {
 
   # The store below $root, for the paths compiled into programs.
   store = roots: ''
-    mkdir -p $root/nix/store/$(basename ${pristine})
+    mkdir -p $root/nix/store/$(basename ${systemd})
     xargs -a ${closure roots} cp -a --no-preserve=ownership -t $root/nix/store
-    ln -s /usr $root/nix/store/$(basename ${pristine})/usr
+    ln -s /usr $root/nix/store/$(basename ${systemd})/usr
     # libpam and libc look for modules in their own store path only.
     pam=$root/nix/store/$(basename ${pkgs.linux-pam})/lib/security
     libc=$root/nix/store/$(basename ${pkgs.glibc})/lib
     chmod u+w $pam $libc
-    for m in ${pristine}/usr/lib/security/*.so; do ln -s /usr/lib/security/$(basename $m) $pam/; done
-    for m in ${pristine}/usr/lib/libnss_*.so.2; do ln -s /usr/lib/$(basename $m) $libc/; done
+    for m in ${systemd}/usr/lib/security/*.so; do ln -s /usr/lib/security/$(basename $m) $pam/; done
+    for m in ${systemd}/usr/lib/libnss_*.so.2; do ln -s /usr/lib/$(basename $m) $libc/; done
     chmod u-w $pam $libc
   '';
 
@@ -223,7 +212,7 @@ in rec {
     NAME="systemd test image"
     ID=systemd-test
     ID_LIKE=arch
-    VERSION_ID=${pristine.version}
+    VERSION_ID=${systemd.version}
     PRETTY_NAME="systemd test image"
     HOME_URL="https://systemd.io/"
   '';

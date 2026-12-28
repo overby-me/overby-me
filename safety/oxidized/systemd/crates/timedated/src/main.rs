@@ -11,6 +11,8 @@ use std::rc::Rc;
 
 use sd_basic::clock_util::{TIME_EPOCH, clock_is_localtime, clock_set_timezone};
 use sd_basic::conf_files::{ConfFilesFlags, conf_files_list_strv};
+use sd_basic::config::ZONEINFO_DIR;
+use sd_basic::const_concat;
 use sd_basic::constants::{DEFAULT_EXIT_USEC, conf_paths};
 use sd_basic::daemon_util::NOTIFY_READY_MESSAGE;
 use sd_basic::env_util::{getenv, secure_getenv};
@@ -316,7 +318,7 @@ fn context_read_data(c: &mut Context) {
         .map_err(|e| {
             if e == Errno::EINVAL {
                 log_warning!(
-                    "/etc/localtime should be a symbolic link to a time zone data file in /usr/share/zoneinfo/."
+                    "/etc/localtime should be a symbolic link to a time zone data file in {ZONEINFO_DIR}/."
                 );
             } else {
                 log_warning_errno!(e, "Failed to get target of /etc/localtime");
@@ -336,16 +338,18 @@ fn unlink(path: &str) -> Result {
 fn context_write_data_timezone(c: &Context) -> Result {
     let zone = c.zone.as_deref().unwrap_or("");
     // Without the file, no link is the way to say UTC.
-    const UTC: &str = "/usr/share/zoneinfo/UTC";
+    const UTC: &str = const_concat!(ZONEINFO_DIR, "/UTC");
     let source = if matches!(zone, "" | "UTC") {
         if !std::path::Path::new(UTC).exists() {
             return unlink(etc_localtime());
         }
         UTC.to_owned()
     } else {
-        format!("/usr/share/zoneinfo/{zone}")
+        format!("{ZONEINFO_DIR}/{zone}")
     };
-    let relative = secure_getenv("SYSTEMD_ETC_LOCALTIME").is_none();
+    // Not next to it: ICU and others do not understand "zoneinfo/UTC".
+    let relative =
+        secure_getenv("SYSTEMD_ETC_LOCALTIME").is_none() && !ZONEINFO_DIR.starts_with("/etc/");
     let flags = if relative {
         SymlinkFlags::MAKE_RELATIVE
     } else {

@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::time::SystemTime;
 
 use nix::sys::utsname::uname;
-use sd_basic::module_util::{KmodCtx, module_load_and_warn, module_setup_context};
+use sd_basic::module_util::{KmodCtx, module_load_and_warn, module_setup_context, modules_dirname};
 use sd_basic::{Errno, Result, log_debug, log_error_errno};
 use sd_device::{log_device_debug, log_device_warning, log_device_warning_errno};
 
@@ -42,9 +42,8 @@ fn stamps() -> Vec<Option<SystemTime>> {
     let release = uname()
         .map(|u| u.release().to_string_lossy().into_owned())
         .unwrap_or_default();
-    let index = INDEX_FILES
-        .iter()
-        .map(|f| format!("/lib/modules/{release}/{f}"));
+    let dirname = modules_dirname(&release);
+    let index = INDEX_FILES.iter().map(|f| format!("{dirname}/{f}"));
     index
         .chain(CONFIG_DIRS.map(str::to_owned))
         .map(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())

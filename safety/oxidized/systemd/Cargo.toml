@@ -27,8 +27,6 @@ members = [
   "crates/debug-generator",
   "crates/delta",
   "crates/detect-virt",
-  "crates/difftest",
-  "crates/difftest-macros",
   "crates/dissect",
   "crates/environment-d-generator",
   "crates/escape",
@@ -59,7 +57,6 @@ members = [
   "crates/journald",
   "crates/kernel-install",
   "crates/keyutil",
-  "crates/libsystemd",
   "crates/libsystemd-network",
   "crates/localectl",
   "crates/localed",
@@ -146,7 +143,6 @@ members = [
   "crates/sysinstall",
   "crates/system-update-generator",
   "crates/systemctl",
-  "crates/systemd",
   "crates/systemd-shared",
   "crates/sysupdate",
   "crates/sysusers",
@@ -177,7 +173,6 @@ members = [
   "crates/veritysetup",
   "crates/volatile-root",
   "crates/vpick",
-  "crates/vpick-core",
   "crates/xdg-autostart-generator",
 ]
 exclude = ["crates/sd-boot", "crates/sd-stub"]

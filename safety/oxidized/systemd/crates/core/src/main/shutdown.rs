@@ -4,6 +4,7 @@ use std::os::fd::{AsFd, AsRawFd};
 
 use nix::fcntl::OFlag;
 use sd_basic::ansi_color::getenv_terminal_is_dumb;
+use sd_basic::config::SYSTEMD_SHUTDOWN_BINARY_PATH;
 use sd_basic::escape::cescape;
 use sd_basic::id128::Id128;
 use sd_basic::io_util::loop_write;
@@ -23,8 +24,6 @@ use sd_basic::{Errno, log_debug, log_debug_errno, log_error_errno, log_info};
 use systemd_core::manager::ManagerObjective;
 
 use crate::{Systemd, copy_environ, cstring};
-
-const SYSTEMD_SHUTDOWN_BINARY_PATH: &str = "/usr/lib/systemd/systemd-shutdown";
 
 /// Tells the terminal when the context of the whole system begins and ends.
 pub fn write_boot_or_shutdown_osc(kind: &str) {

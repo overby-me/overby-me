@@ -1,12 +1,13 @@
 //! `src/libsystemd/sd-hwdb/hwdb-internal.h`: the format of hwdb.bin, which is little endian on every architecture.
 
-pub const UDEVLIBEXECDIR: &str = "/usr/lib/udev";
+use sd_basic::config::UDEVLIBEXECDIR;
+use sd_basic::const_concat;
 
 pub const HWDB_BIN_PATHS: [&str; 4] = [
     "/etc/systemd/hwdb/hwdb.bin",
     "/etc/udev/hwdb.bin",
     "/usr/lib/systemd/hwdb/hwdb.bin",
-    "/usr/lib/udev/hwdb.bin",
+    const_concat!(UDEVLIBEXECDIR, "/hwdb.bin"),
 ];
 
 const HWDB_SIG: &[u8; 8] = b"KSLPHHRH";

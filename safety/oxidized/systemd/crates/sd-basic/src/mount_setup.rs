@@ -1,4 +1,6 @@
 use crate::conf_files::{ConfFilesFlags, conf_files_list};
+use crate::config::TTY_GID_STR;
+use crate::const_concat;
 use crate::dev_setup::{dev_setup, make_inaccessible_nodes};
 use crate::efivars::is_efi_boot;
 use crate::fd_util::AT_FDCWD;
@@ -192,7 +194,7 @@ fn mount_table() -> Vec<MountPoint> {
             "devpts",
             "/dev/pts",
             "devpts",
-            Some("mode=0600,gid=5"),
+            Some(const_concat!("mode=0600,gid=", TTY_GID_STR)),
             MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
             Mode::IN_CONTAINER,
         ),

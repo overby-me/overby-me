@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::io::{BufReader, ErrorKind, Write};
 use std::process::ExitCode;
 
+use sd_basic::config::SYSTEMD_INTEGRITYSETUP_PATH;
 use sd_basic::errno::errno_of;
 use sd_basic::fileio::{LONG_LINE_MAX, read_stripped_line};
 use sd_basic::fstab_util::{fstab_node_to_udev_node, fstab_test_option, fstab_test_yes_no_option};
@@ -21,8 +22,6 @@ use sd_shared::main_func::main_function;
 use sd_shared::{log_error_synthetic, unit_write};
 
 use crate::integrity_util::parse_integrity_options;
-
-const SYSTEMD_INTEGRITYSETUP_PATH: &str = "/usr/lib/systemd/systemd-integritysetup";
 
 fn create_disk(
     dest: &str,

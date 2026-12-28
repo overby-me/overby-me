@@ -8,6 +8,7 @@ use std::rc::Rc;
 use bitflags::bitflags;
 use indexmap::IndexSet;
 use sd_basic::chase::{ChaseFlags, chase_and_open_parent};
+use sd_basic::config::{MOUNT_PATH, UMOUNT_PATH};
 use sd_basic::env_util::secure_getenv;
 use sd_basic::errno::{errno_is_fs_write_refused, strerror};
 use sd_basic::exit_status::{ExitClean, is_clean_exit};
@@ -166,9 +167,6 @@ pub struct Mount {
 }
 
 const RETRY_UMOUNT_MAX: u32 = 32;
-
-const MOUNT_PATH: &str = "/usr/bin/mount";
-const UMOUNT_PATH: &str = "/usr/bin/umount";
 
 impl Default for Mount {
     fn default() -> Self {

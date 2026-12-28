@@ -24,6 +24,7 @@ use sd_basic::conf_parser::{
     ConfigParseFlags, ConfigParseStringFlags, config_item_perf_lookup, config_parse,
     config_parse_bool, config_parse_pid, config_parse_string, config_parse_uint64,
 };
+use sd_basic::config::SYSTEMD_TTY_ASK_PASSWORD_AGENT_BINARY_PATH;
 use sd_basic::daemon_util::{NOTIFY_READY_MESSAGE, NOTIFY_STOPPING_MESSAGE, notify_start};
 use sd_basic::env_util::secure_getenv;
 use sd_basic::exit_status::{ExitClean, is_clean_exit};
@@ -54,7 +55,7 @@ use sd_shared::verbs::{Cli, CommandDescription, Item, command};
 use sd_varlink::json::FormatFlags;
 
 const DIRECTORY: &str = "/run/systemd/ask-password";
-const BINARY_PATH: &str = "/usr/bin/systemd-tty-ask-password-agent";
+const BINARY_PATH: &str = SYSTEMD_TTY_ASK_PASSWORD_AGENT_BINARY_PATH;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {

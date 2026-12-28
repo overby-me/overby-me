@@ -10,6 +10,8 @@ use indexmap::IndexMap;
 use nix::fcntl::OFlag;
 use nix::sys::stat::{Mode, fchmod, fstat};
 use sd_basic::conf_files::{ConfFilesFlags, conf_files_list_strv_full};
+use sd_basic::config::SYSTEMD_CATALOG_DIR;
+use sd_basic::const_concat;
 use sd_basic::errno::errno_of;
 use sd_basic::fd_util::{AT_FDCWD, format_proc_fd_path};
 use sd_basic::fileio::{LONG_LINE_MAX, ReadLineFlags, read_line_full};
@@ -26,7 +28,7 @@ pub const CATALOG_DATABASE: &str = "/var/lib/systemd/catalog/database";
 
 const CATALOG_FILE_DIRS: [&str; 2] = [
     "/usr/local/lib/systemd/catalog/",
-    "/usr/lib/systemd/catalog/",
+    const_concat!(SYSTEMD_CATALOG_DIR, "/"),
 ];
 
 const CATALOG_SIGNATURE: &[u8; 8] = b"RHHHKSLP";

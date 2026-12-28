@@ -8,8 +8,8 @@
   mkosi = "${pristine.src}/mkosi";
   # Containers never run our programs, only what upstream puts into them.
   tree = import ./tree.nix {
-    inherit pkgs pristine;
-    overlay = null;
+    inherit pkgs;
+    systemd = pristine;
   };
 
   # mkosi/mkosi.images/minimal-base and what Arch Linux pulls in with that.

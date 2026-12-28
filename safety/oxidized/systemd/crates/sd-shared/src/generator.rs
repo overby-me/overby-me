@@ -6,6 +6,9 @@ use std::io::{BufWriter, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::OnceLock;
 
+use sd_basic::config::{
+    SYSTEMD_CRYPTSETUP_PATH, SYSTEMD_FSCK_PATH, SYSTEMD_MAKEFS_PATH, SYSTEMD_VERITYSETUP_PATH,
+};
 use sd_basic::dropin::write_drop_in;
 use sd_basic::env_util::secure_getenv;
 use sd_basic::escape::cescape;
@@ -48,11 +51,7 @@ use sd_basic::{
 use crate::log_error_synthetic;
 use crate::main_func::invoked_by_systemd;
 
-pub const SYSTEM_DATA_UNIT_DIR: &str = "/usr/lib/systemd/system";
-const SYSTEMD_FSCK_PATH: &str = "/usr/lib/systemd/systemd-fsck";
-const SYSTEMD_MAKEFS_PATH: &str = "/usr/lib/systemd/systemd-makefs";
-const SYSTEMD_CRYPTSETUP_PATH: &str = "/usr/bin/systemd-cryptsetup";
-const SYSTEMD_VERITYSETUP_PATH: &str = "/usr/lib/systemd/systemd-veritysetup";
+pub use sd_basic::config::SYSTEM_DATA_UNIT_DIR;
 
 fn symlink_unless_exists(to: &str, from: &str) -> Result {
     let _ = mkdir_parents(from, 0o755);

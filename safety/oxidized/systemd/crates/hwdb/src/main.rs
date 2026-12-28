@@ -6,8 +6,9 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use sd_basic::Result;
+use sd_basic::config::UDEVLIBEXECDIR;
+use sd_basic::const_concat;
 use sd_basic::label_util::mac_init;
-use sd_hwdb::UDEVLIBEXECDIR;
 use sd_hwdb::hwdb_util::{hwdb_bypass, hwdb_query, hwdb_update};
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION, option, option_long};
@@ -66,7 +67,11 @@ const OPTIONS: &[Opt] = &[
         "PATH",
         "Alternative root path in the filesystem",
     ),
-    option_long("usr", "", "Generate in /usr/lib/udev instead of /etc/udev"),
+    option_long(
+        "usr",
+        "",
+        const_concat!("Generate in ", UDEVLIBEXECDIR, " instead of /etc/udev"),
+    ),
     INTROSPECT_CLI,
 ];
 

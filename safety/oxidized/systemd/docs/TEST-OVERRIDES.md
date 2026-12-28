@@ -17,7 +17,8 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 
 ## Upstream's integration tests
 
-`upstream/` runs them as upstream ships them. The guest's own exit status is the verdict, and a test that skips never counts as a pass:
+`upstream/` runs them as upstream ships them: the 1,282 files of upstream's `test/` that get installed are the same in the image, byte
+for byte (compared on 2026-12-28). The guest's own exit status is the verdict, and a test that skips never counts as a pass:
 [TESTING.md](TESTING.md#upstreams-integration-suite). 17 of the 103 tests that do not skip consist of subtests, 246 together,
 which makes 332 units that boot on their own.
 
@@ -127,7 +128,7 @@ the code:
 | programs | 5,911 | gone, see the next table |
 | `libsystemd` | 3,801 | gone, see the table after it |
 | `tests/differential_vs_c.rs` of 9 crates, `fstab-generator/tests/initrd_sysroot.rs` | 29 | kept, unchanged but for one variable of the latter: the fstab of the host is `$SYSTEMD_SYSROOT_FSTAB`, the old program mixed it up with that of the initrd |
-| `difftest`, `difftest-macros`, `vpick-core` | 158 | TODO(package): go with the crates, `sd_basic::vpick` and `tests/vpick.rs` have replaced the last one |
+| `difftest`, `difftest-macros`, `vpick-core` | 158 | gone. difftest was a framework that no test used. `sd_basic::vpick` and its `tests/vpick.rs` have replaced vpick-core |
 
 The 35 command line tools were gone through test by test (849 tests, 17 of them brought back against the new code). For the others the
 authors compared subjects, not single tests.
@@ -215,9 +216,3 @@ Things that had a unit test, and now have none that would notice a fault:
   tests replay 16 of upstream's 43 fuzz corpora, most of them with damaged copies: DHCP (4), NDisc, LLDP, DNS (3), `.network`, `.netdev`
   and `.link` files, journal-remote, qcow2, nspawn's settings and OCI. The others are not replayed, among
   them those of unit files, calendar expressions, D-Bus messages, JSON, Varlink, user records and boot entries.
-
-## The harness before this one
-
-`integration-tests/` and `testsuite.nix` ran 510 wrappers around upstream's scripts in a NixOS VM. Many of them patched the scripts, and this
-file accounted for that. Its last state is in commit `997be74b5`. Results of that harness are not used for anything any more.
-<!-- TODO(package): delete this section once the files are gone. -->

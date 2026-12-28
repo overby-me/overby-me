@@ -13,6 +13,7 @@ use std::process::Command;
 use std::ptr::{NonNull, null_mut};
 
 use crate::conf_files::{ConfFilesFlags, conf_files_list_strv};
+use crate::config::MODULES_DIRS;
 use crate::errno::{Errno, Result, errno_of};
 use crate::fileio::{read_full_file, read_one_line_file};
 use crate::glob_util::fnmatch;
@@ -724,13 +725,18 @@ pub fn module_load_and_warn(ctx: &KmodCtx, module: &str, verbose: bool) -> Resul
     ret
 }
 
+/// Where the modules of a kernel are.
+pub fn modules_dirname(release: &str) -> String {
+    let mut dirs = MODULES_DIRS.split(':').map(|d| format!("{d}/{release}"));
+    let last = dirs.next_back().unwrap_or_default();
+    dirs.find(|d| std::path::Path::new(d).is_dir())
+        .unwrap_or(last)
+}
+
 /// Reads the configuration, for modules of the running kernel.
 pub fn module_setup_context() -> Result<KmodCtx> {
     let uts = nix::sys::utsname::uname()?;
-    let dirname = format!(
-        "/lib/modules/{}",
-        uts.release().to_str().ok_or(Errno::EINVAL)?
-    );
+    let dirname = modules_dirname(uts.release().to_str().ok_or(Errno::EINVAL)?);
 
     let mut config = Config::default();
     let files = conf_files_list_strv(Some(".conf"), None, ConfFilesFlags::empty(), &CONFIG_DIRS)?;

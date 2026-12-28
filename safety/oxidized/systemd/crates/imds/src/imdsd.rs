@@ -28,6 +28,8 @@ use nix::sys::stat::{Mode, fchmod};
 use nix::unistd::{UnlinkatFlags, getuid, unlinkat};
 use sd_basic::build_path::pin_callout_binary;
 use sd_basic::chase::{ChaseFlags, chase};
+use sd_basic::config::LIBEXECDIR;
+use sd_basic::const_concat;
 use sd_basic::copy::{CopyFlags, copy_bytes};
 use sd_basic::env_util::secure_getenv;
 use sd_basic::escape::{ShellEscapeFlags, quote_command_line, xescape};
@@ -1397,7 +1399,7 @@ fn child_command_line(program: &str, args: &Args) -> Vec<String> {
 fn context_spawn_child(c: &mut Context, ifindex: i32) -> Result<AttachedClient> {
     context_log!(c, LOG_DEBUG, "Spawning child for interface '{ifindex}'.");
 
-    let (p, _fd) = pin_callout_binary("/usr/lib/systemd/systemd-imdsd")
+    let (p, _fd) = pin_callout_binary(const_concat!(LIBEXECDIR, "/systemd-imdsd"))
         .map_err(|e| context_log_errno!(c, LOG_ERR, e, "Failed to find imdsd binary"))?;
     let argv = child_command_line(&p, &c.args);
     if log_get_max_level() >= LOG_DEBUG {

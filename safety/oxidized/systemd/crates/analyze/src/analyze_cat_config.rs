@@ -16,7 +16,7 @@ pub fn verb_cat_config(argv: &[String], _data: usize, args: &mut Args) -> Result
             print_separator();
         }
         let t = if path_is_absolute(arg) {
-            path_startswith_set(arg, &CONF_PATH_PREFIXES).ok_or_else(|| {
+            path_startswith_set(arg, CONF_PATH_PREFIXES).ok_or_else(|| {
                 log_error_synthetic!(
                     Errno::EINVAL,
                     "Path {arg} does not start with any known prefix."

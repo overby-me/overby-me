@@ -5,6 +5,8 @@ use std::os::fd::AsRawFd;
 
 use sd_basic::color_util::{hsv_to_rgb, rgb_to_hsv};
 use sd_basic::conf_files::{ConfFile, ConfFilesFlags, conf_file_new, conf_files_list_strv_full};
+use sd_basic::config::{LIBDIR, PREFIX_IS_USR};
+use sd_basic::const_concat;
 use sd_basic::env_util::getenv_bool;
 use sd_basic::log::log_enabled;
 use sd_basic::path_util::{path_equal, path_is_absolute, path_make_absolute_cwd};
@@ -244,7 +246,18 @@ pub fn print_separator() {
     }
 }
 
-pub const CONF_PATH_PREFIXES: [&str; 4] = ["/etc/", "/run/", "/usr/local/lib/", "/usr/lib/"];
+/// `CONF_PATHS("")`
+pub const CONF_PATH_PREFIXES: &[&str] = if PREFIX_IS_USR {
+    &["/etc/", "/run/", "/usr/local/lib/", "/usr/lib/"]
+} else {
+    &[
+        "/etc/",
+        "/run/",
+        "/usr/local/lib/",
+        "/usr/lib/",
+        const_concat!(LIBDIR, "/"),
+    ]
+};
 
 /// Shows a configuration file with its drop-ins, or all files of a `.d`
 /// directory, from all the places they may be in.
@@ -257,7 +270,7 @@ pub fn conf_files_cat(root: Option<&str>, name: &str, mut flags: CatFlags) -> Re
     };
     let n = name.trim_end_matches('/');
 
-    let mut prefixes = &CONF_PATH_PREFIXES[..];
+    let mut prefixes = CONF_PATH_PREFIXES;
     let mut is_collection = n.ends_with(".d");
     let extension = match n {
         "udev/hwdb.d" => ".hwdb",

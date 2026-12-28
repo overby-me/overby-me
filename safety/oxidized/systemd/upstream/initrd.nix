@@ -2,6 +2,7 @@
 {
   pkgs,
   pristine,
+  systemd,
   tree,
   kernel,
 }: let
@@ -61,7 +62,7 @@ in
     root=$1
     ${tree.base}
     rm -rf $root/usr/lib/systemd/{tests,boot} $root/usr/share/{doc,locale,bash-completion,zsh} $root/usr/include
-    ${tree.install tools (tools ++ [pristine])}
+    ${tree.install tools (tools ++ [systemd])}
     ${tree.relocate}
     # openssl(1) insists on its configuration.
     mkdir -p $root${pkgs.openssl.out}/etc/ssl

@@ -8,7 +8,7 @@ Ordered by what it means for somebody who wants to use this. What is different f
 Everything so far ran in virtual machines. That is the largest gap, and no further green number closes it.
 
 - One daemon under C's PID 1 on one machine that does not matter much, with a way back. `safety/oxidized/nixos/rung1.nix` is a
-  module for that. It was written for the old programs. <!-- TODO(package): does it work with the new packages? -->
+  module for that, with networkd, resolved, timesyncd, sysusers and tmpfiles to choose from. All five work in a VM.
 - Then PID 1 with all programs, then a machine that somebody works on.
 
 **When to stop.** If PID 1 still needs fixes for hangs or crashes at a steady rate after a month on a real machine, ship the daemons
@@ -21,8 +21,8 @@ under C's PID 1 and leave it at that. Decide it then, by the list of faults, and
 | `libsystemd.so.0`, `libudev.so.1` | every program of others that links to them: D-Bus daemons, desktops, NetworkManager, PipeWire | upstream's work with our daemons. A Rust version needs a C interface with 979 functions and their exact ABI |
 | Boot loader and stubs             | nobody who keeps upstream's                                                                   | `crates/sd-boot` and `crates/sd-stub` are from before the rewrite. Either port `src/boot` or remove them    |
 | SELinux                           | Fedora, CentOS and their relatives cannot use the port                                        | the calls are in place (`selinux_access.rs`), the library is not                                            |
-| AppArmor                          | Debian, Ubuntu and openSUSE lose `AppArmorProfile=`                                           | one setting, and loading a policy at boot                                                                   |
-| `systemd-vmspawn`                 | users of virtual machines through machined                                                    | 9,000 lines of C, and upstream's coroutines                                                                 |
+| AppArmor                          | Debian, Ubuntu, openSUSE and NixOS lose `AppArmorProfile=`                                    | one setting, and loading a policy at boot                                                                   |
+| `systemd-vmspawn`                 | users of virtual machines through machined. The systemd of nixpkgs has it                     | 9,000 lines of C, and upstream's coroutines                                                                 |
 
 ## 3. Never seen to work
 

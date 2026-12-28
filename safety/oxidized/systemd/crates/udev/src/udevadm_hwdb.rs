@@ -1,5 +1,7 @@
 //! `src/udev/udevadm-hwdb.c`
 
+use sd_basic::config::UDEVLIBEXECDIR;
+use sd_basic::const_concat;
 use sd_basic::{Errno, Result, log_notice};
 use sd_hwdb::hwdb_util::{hwdb_bypass, hwdb_query, hwdb_update};
 use sd_shared::log_error_synthetic;
@@ -8,8 +10,6 @@ use sd_shared::options::{
 };
 
 use crate::{common_option, verb_option_parser};
-
-const UDEVLIBEXECDIR: &str = "/usr/lib/udev";
 
 pub const OPTIONS: &[Opt] = &[
     option_namespace("udevadm-hwdb"),
@@ -22,7 +22,11 @@ pub const OPTIONS: &[Opt] = &[
         "",
         "When updating, return non-zero exit value on any parsing error",
     ),
-    option_long("usr", "", "Generate in /usr/lib/udev instead of /etc/udev"),
+    option_long(
+        "usr",
+        "",
+        const_concat!("Generate in ", UDEVLIBEXECDIR, " instead of /etc/udev"),
+    ),
     option("t", "test", "MODALIAS", "Query database and print result"),
     option(
         "r",

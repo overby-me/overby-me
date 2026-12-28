@@ -9,6 +9,7 @@ use nix::fcntl::OFlag;
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 use sd_basic::boot_timestamps::boot_timestamps;
 use sd_basic::build_path::pin_callout_binary;
+use sd_basic::config::SYSTEMD_EXECUTOR_BINARY_PATH;
 use sd_basic::creds_util::{get_credentials_dir, get_encrypted_credentials_dir};
 use sd_basic::errno::{errno_is_not_supported, errno_is_privilege};
 use sd_basic::fd_util::fd_nonblock;
@@ -105,8 +106,6 @@ use crate::varlink::{VarlinkState, manager_varlink_done, manager_varlink_init};
 
 /// Clients that notify us must not block.
 const MANAGER_SOCKET_RCVBUF_SIZE: usize = 8 * 1024 * 1024;
-
-const SYSTEMD_EXECUTOR_BINARY_PATH: &str = "/usr/lib/systemd/systemd-executor";
 
 const SO_PASSPIDFD: i32 = 76;
 const SO_PASSRIGHTS: i32 = 83;

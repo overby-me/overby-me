@@ -228,10 +228,9 @@ What not to do on your own machine:
 program from another's, start from the image with upstream's programs:
 
 ```nix
-let u = import ./upstream {inherit pkgs; oxidized-systemd = pkgs.oxidized-systemd-dev;}; in {
-  c = u.upstream.boot;                             # all upstream's
-  ours = u.ours.boot;                              # all ours
-  mixed = (u.mixed ["systemd-journald"]).boot;     # upstream's, with one of ours
+let u = import ./upstream {inherit pkgs;}; in {
+  c = u.upstream.boot;     # all upstream's
+  ours = u.ours.boot;      # all ours, from package/
 }
 ```
 
@@ -248,7 +247,25 @@ tree, such as `TREE/usr/lib/systemd/tests/testdata/units/TEST-74-AUX-UTILS.zz-mi
 - Use release builds where time matters: with debug builds TEST-04-JOURNAL runs into its limits.
 - A panic of a program prints `panicked at FILE:LINE` and ends it with status 101. One of PID 1 prints "Assertion ... failed" and ends
   in the crash handler. `RUST_BACKTRACE=1` helps in both cases.
-- PID 1 in a debugger or without a VM: `systemd-core-manager --test --system` loads the units and prints the transaction, and
-  `systemd-core-manager --user` runs as the manager of a user.
+- PID 1 in a debugger or without a VM: `target/release/systemd --test --system` loads the units and prints the transaction, and
+  `target/release/systemd --user` runs as the manager of a user.
 
-<!-- TODO(package): booting a whole NixOS with these programs (../../nixos), once the packages are there. -->
+## On NixOS
+
+```sh
+nix build .#checks.x86_64-linux.oxidized-nixos-boot -L                       # a test of our own
+nix build .#checks.x86_64-linux.oxidized-systemd-nixos-systemd-networkd -L   # one of nixpkgs' tests, our package
+```
+
+`oxidized-nixos-boot` boots the configuration in `safety/oxidized/nixos` with systemd in the initrd, logs in, starts a container, switches to
+another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.
+
+`nixos/tests.txt` is a selection of nixpkgs' tests: 10 of the 87 that belong to its systemd package, `login` and
+`containers-imperative`, whose containers run upstream's systemd under our nspawn. Left out are, among others:
+
+| Test | Why |
+|-|-|
+| `systemd-machinectl` | wants `systemd-vmspawn` |
+| `systemd-journal` | never tried, it takes four machines |
+
+For the comparison with C, the same tests are in `nixosTests` of nixpkgs. Do not evaluate all 87 in one process, that takes 15 GB.

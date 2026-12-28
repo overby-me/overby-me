@@ -49,8 +49,7 @@ pub const GID_MAPPED_ROOT: gid_t = i32::MAX as gid_t - 1;
 
 pub const NOBODY_USER_NAME: &str = "nobody";
 pub const NOBODY_GROUP_NAME: &str = "nobody";
-pub const DEFAULT_USER_SHELL: &str = "/bin/bash";
-pub const NOLOGIN: &str = "/usr/bin/nologin";
+pub use crate::config::{DEFAULT_USER_SHELL, NOLOGIN};
 
 pub const ETC_PASSWD_LOCK_FILENAME: &str = ".pwd.lock";
 pub const ETC_PASSWD_LOCK_PATH: &str = "/etc/.pwd.lock";

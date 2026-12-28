@@ -4,9 +4,8 @@ version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 
-# The old crates/systemd still has a program called systemd.
 [[bin]]
-name = "systemd-core-manager"
+name = "systemd"
 path = "src/main.rs"
 
 [dependencies]

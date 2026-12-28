@@ -16,6 +16,7 @@ use nix::sys::timer::{Expiration, TimerSetTimeFlags};
 use nix::sys::timerfd::{ClockId, TimerFd, TimerFlags};
 use sd_basic::battery_util::on_ac_power;
 use sd_basic::blockdev_util::block_get_originating;
+use sd_basic::config::SYSTEM_SLEEP_PATH;
 use sd_basic::constants::DEFAULT_TIMEOUT_USEC;
 use sd_basic::efivars::{efi_set_variable_string, efi_systemd_variable, is_efi_boot};
 use sd_basic::env_util::getenv_bool;
@@ -60,7 +61,6 @@ use battery_capacity::{
 };
 
 const DEFAULT_HIBERNATE_DELAY_USEC_NO_BATTERY: Usec = 2 * USEC_PER_HOUR;
-const SYSTEM_SLEEP_PATH: &str = "/usr/lib/systemd/system-sleep";
 
 const OPTIONS: &[Opt] = &[HELP, VERSION, INTROSPECT_CLI];
 

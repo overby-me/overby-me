@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use indexmap::IndexSet;
 use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, bind, listen, socket};
+use sd_basic::config::SYSTEMD_NSRESOURCEWORK_PATH;
 use sd_basic::env_util::set_unset_env;
 use sd_basic::errno::{errno_is_not_supported, errno_is_privilege};
 use sd_basic::fd_util::AT_FDCWD;
@@ -73,7 +74,7 @@ fn worker_environment(m: &Manager) -> Result {
 
 pub fn manager_new() -> Result<Manager> {
     let mut pool = WorkerPool::new(
-        "/usr/lib/systemd/systemd-nsresourcework",
+        SYSTEMD_NSRESOURCEWORK_PATH,
         "NSRESOURCE_FIXED_WORKER",
         NSRESOURCE_WORKERS_MIN,
         NSRESOURCE_WORKERS_MAX,

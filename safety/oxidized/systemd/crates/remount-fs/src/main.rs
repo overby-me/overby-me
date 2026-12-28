@@ -9,6 +9,7 @@ use std::process::ExitCode;
 
 use nix::sys::stat::{Mode, umask};
 use nix::unistd::execv;
+use sd_basic::config::MOUNT_PATH;
 use sd_basic::env_util::getenv_bool;
 use sd_basic::exit_status::{ExitClean, is_clean_exit};
 use sd_basic::fstab_util::fstab_enabled;
@@ -21,8 +22,6 @@ use sd_basic::signal_util::signal_to_string;
 use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_warning_errno};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
-
-const MOUNT_PATH: &str = "/usr/bin/mount";
 
 /// The mounts that are being changed, by the process that does it.
 type Pids = HashMap<libc::pid_t, String>;

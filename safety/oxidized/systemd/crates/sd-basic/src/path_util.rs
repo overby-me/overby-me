@@ -1,6 +1,7 @@
 //! Paths are strings, like in upstream: `str` functions here never touch the file system unless
 //! their name says so.
 
+use crate::config::DEFAULT_PATH;
 use crate::glob_util::{fnmatch, string_is_glob};
 use crate::string_util::{endswith_set, startswith_set};
 use crate::strv::strv_split;
@@ -11,10 +12,14 @@ use std::ffi::CStr;
 pub const NAME_MAX: usize = 255;
 pub const PATH_MAX: usize = 4096;
 
-pub const DEFAULT_PATH_WITH_FULL_SBIN: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin";
-pub const DEFAULT_PATH_WITHOUT_SBIN: &str = "/usr/local/bin:/usr/bin";
-pub const DEFAULT_PATH_COMPAT: &str =
-    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+pub const DEFAULT_PATH_WITHOUT_SBIN: &str = match DEFAULT_PATH {
+    Some(p) => p,
+    None => "/usr/local/bin:/usr/bin",
+};
+pub const DEFAULT_PATH_COMPAT: &str = match DEFAULT_PATH {
+    Some(p) => p,
+    None => "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+};
 
 /// Upstream configured without split-bin, which is what we compare against.
 pub fn default_path() -> &'static str {

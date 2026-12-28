@@ -2747,7 +2747,7 @@ fn help_dns_classes(c: &Context) {
 /// The options that both programs have, apart from those about the program itself. False if there is nothing left to do.
 fn parse_common_option(c: &mut Context, option: &str, opts: &OptionParser) -> Result<bool> {
     let boolean = || parse_boolean_argument(&format!("--{option}="), Some(opts.arg()));
-    let mut set_flag = |flag, b: bool| {
+    let mut set_flag = |flag: u64, b: bool| {
         c.flags = if b { c.flags | flag } else { c.flags & !flag };
     };
     match option {

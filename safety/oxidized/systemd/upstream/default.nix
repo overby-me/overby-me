@@ -1,40 +1,27 @@
 # Upstream's integration tests, unmodified, against upstream's systemd and
 # against ours. See ../docs/TESTING.md.
-{
-  pkgs,
-  # Our binaries, in bin/.
-  oxidized-systemd,
-}: let
+{pkgs}: let
   inherit (pkgs) lib;
   kernelPackages = import ./kernel.nix {inherit pkgs;};
   pristine = import ./systemd.nix {inherit pkgs;};
 
-  # Debug information would dominate the size of the image.
-  binaries = pkgs.runCommand "oxidized-systemd-stripped" {nativeBuildInputs = [pkgs.binutils];} ''
-    mkdir -p $out/bin
-    cp -L --no-preserve=mode ${oxidized-systemd}/bin/* $out/bin/
-    find $out/bin -type f -print0 | xargs -0 -P $NIX_BUILD_CORES -n 4 strip --strip-debug
-    chmod +x $out/bin/*
-  '';
+  # Upstream's tree with our programs in it, and with upstream's behaviour:
+  # none of the options that NixOS needs.
+  package = pkgs.callPackage ../package {
+    upstream = pristine;
+    prefixInOutput = "/usr";
+    complete = true;
+  };
 
-  # Only some of our programs, to tell their faults from each other's.
-  pick = names:
-    pkgs.runCommand "oxidized-systemd-parts" {} ''
-      mkdir -p $out/bin
-      ln -s ${lib.concatMapStringsSep " " (n: "${binaries}/bin/${n}") names} $out/bin/
-    '';
-
-  runner = overlay:
+  runner = systemd:
     import ./run.nix {
       inherit pkgs pristine;
-      image = import ./image.nix {inherit pkgs kernelPackages pristine overlay;};
+      image = import ./image.nix {inherit pkgs kernelPackages pristine systemd;};
     };
 in {
-  inherit pristine;
-  upstream = runner null;
-  ours = runner binaries;
-  # Upstream's systemd with the named programs of ours in it.
-  mixed = names: runner (pick names);
+  inherit pristine package;
+  upstream = runner pristine;
+  ours = runner package;
 
   # Every test upstream registers. `registry` fails when this list is stale.
   tests = lib.filter (t: t != "") (lib.splitString "\n" (lib.readFile ./tests.txt));

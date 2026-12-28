@@ -6,5 +6,5 @@ mod sd_hwdb;
 mod strbuf;
 pub mod vsock_util;
 
-pub use hwdb_internal::{HWDB_BIN_PATHS, UDEVLIBEXECDIR};
+pub use hwdb_internal::HWDB_BIN_PATHS;
 pub use sd_hwdb::Hwdb;

@@ -8,6 +8,7 @@ use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use nix::unistd::pipe2;
 
 use sd_basic::chase::{ChaseFlags, chase};
+use sd_basic::config::path_is_os_mount;
 use sd_basic::constants::DEFAULT_TIMEOUT_USEC;
 use sd_basic::errno::errno_of;
 use sd_basic::fs_util::{readlinkat_malloc, touch_file};
@@ -154,7 +155,10 @@ fn mount_points_list_get(f: Option<&File>) -> Result<Vec<MountPoint>> {
 }
 
 fn nonunmountable_path(path: &str) -> bool {
-    path == "/" || path == "/usr" || path_startswith(path, "/run/initramfs").is_some()
+    path == "/"
+        || path == "/usr"
+        || path_is_os_mount(path)
+        || path_startswith(path, "/run/initramfs").is_some()
 }
 
 /// Whether the process has a file open below the mount point.

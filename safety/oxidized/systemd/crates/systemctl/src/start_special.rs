@@ -5,6 +5,7 @@ use std::fs::File;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 
 use nix::unistd::{AccessFlags, access};
+use sd_basic::config::KEXEC;
 use sd_basic::efivars::is_efi_boot;
 use sd_basic::errno::errno_of;
 use sd_basic::extract_word::ExtractFlags;
@@ -29,8 +30,6 @@ use crate::start_unit::{verb_start, verb_to_action};
 use crate::systemctl::{Action, Context};
 use crate::trivial_method::verb_trivial_method;
 use crate::util::{BusFocus, halt_now};
-
-const KEXEC: &str = "/usr/bin/kexec";
 
 /// The last one wins if an argument comes up more than once.
 fn deduplicate_kernel_cmdline(cmdline: &str) -> Result<String> {

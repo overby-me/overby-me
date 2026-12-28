@@ -9,6 +9,8 @@ use nix::fcntl::OFlag;
 use nix::sys::stat::{Mode, fchmod, stat};
 use nix::unistd::unlink;
 use sd_basic::conf_files::{ConfFilesFlags, conf_files_list_strv_full};
+use sd_basic::config::UDEVLIBEXECDIR;
+use sd_basic::const_concat;
 use sd_basic::errno::errno_of;
 use sd_basic::fd_util::{AT_FDCWD, fd_reopen};
 use sd_basic::fileio::{LONG_LINE_MAX, ReadLineFlags, read_line_full};
@@ -35,7 +37,7 @@ use crate::hwdb_internal::{
 };
 use crate::strbuf::Strbuf;
 
-const CONF_FILE_DIRS: [&str; 2] = ["/etc/udev/hwdb.d", "/usr/lib/udev/hwdb.d"];
+const CONF_FILE_DIRS: [&str; 2] = ["/etc/udev/hwdb.d", const_concat!(UDEVLIBEXECDIR, "/hwdb.d")];
 
 /// Offsets are those of the string buffer until the trie is stored.
 #[derive(Default)]

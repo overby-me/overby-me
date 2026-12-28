@@ -291,7 +291,7 @@ pub fn unregister_machine_with_fallback_and_log(
     machine_name: &str,
 ) {
     let mut r = Ok(());
-    let mut unregister = |registered, bus: &Option<Bus>, scope| {
+    let mut unregister = |registered: bool, bus: &Option<Bus>, scope| {
         if !registered {
             return false;
         }

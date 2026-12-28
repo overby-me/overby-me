@@ -22,6 +22,7 @@ use nix::sys::stat::{Mode, umask};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 use sd_basic::ansi_color::{ANSI_HIGHLIGHT, ANSI_NORMAL, ansi_grey, ansi_normal, colors_enabled};
 use sd_basic::chase::{ChaseFlags, chase_and_open_parent_at};
+use sd_basic::config::ZONEINFO_DIR;
 use sd_basic::copy::{CopyFlags, copy_file_atomic_at};
 use sd_basic::creds_util::read_credential_string;
 use sd_basic::env_file::{WriteEnvFileFlags, write_env_file, write_vconsole_conf};
@@ -860,7 +861,7 @@ impl FirstBoot {
 
         create(&path_make_relative_parent(
             etc_localtime(),
-            &format!("/usr/share/zoneinfo/{tz}"),
+            &format!("{ZONEINFO_DIR}/{tz}"),
         )?)?;
         log_info!("/etc/localtime written");
         Ok(())

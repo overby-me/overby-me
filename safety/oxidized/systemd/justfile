@@ -1,30 +1,19 @@
 build:
     cargo build --workspace
 
+# The programs as they are installed, linked to libsystemd-shared-262.so
+build-shared *ARGS:
+    nu tools/build-shared.nu {{ARGS}}
+
+# Whether all programs can be linked like that, and add what is missing with `just link-shared --write`
+link-shared *ARGS:
+    nu tools/link-shared.nu . {{ARGS}}
+
 test:
     cargo test --workspace
 
 clippy:
     cargo clippy --workspace
-
-# Run differential tests comparing oxidized-systemd against real systemd
-difftest *ARGS:
-    cargo test --package difftest -- {{ARGS}}
-
-# Run differential tests with full report output
-difftest-report:
-    DIFFTEST_JUNIT_PATH=result/difftest-results.xml \
-    DIFFTEST_JSON_PATH=result/difftest-results.json \
-    DIFFTEST_MARKDOWN_PATH=result/difftest-results.md \
-    cargo test --package difftest -- --nocapture
-
-# Update differential test snapshots (approve current outputs as golden)
-difftest-update-snapshots:
-    DIFFTEST_UPDATE_SNAPSHOTS=1 cargo test --package difftest
-
-# List all registered differential tests
-difftest-list:
-    cargo test --package difftest -- --list
 
 # Run the in-process differential oracles against the C systemd binaries
 # (task #22/#21): compare oxidized-systemd against the same input through real
@@ -37,10 +26,6 @@ differential:
     nix build --no-link 'nixpkgs#systemd'
     sysd=$(nix eval --raw 'nixpkgs#systemd.outPath')
     echo "using C systemd at $sysd"
-    # journal export-format parser vs systemd-journal-remote
-    SYSTEMD_JOURNAL_REMOTE="$sysd/lib/systemd/systemd-journal-remote" \
-      JOURNALCTL="$sysd/bin/journalctl" \
-      cargo test -p libsystemd differential_ -- --nocapture
     # unit-name escaping vs systemd-escape
     SYSTEMD_ESCAPE="$sysd/bin/systemd-escape" \
       cargo test -p systemd-escape --test differential_vs_c -- --nocapture

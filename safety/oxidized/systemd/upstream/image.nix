@@ -6,13 +6,13 @@
   kernelPackages,
   # Upstream systemd, from ./systemd.nix.
   pristine,
-  # A directory of binaries that replace upstream's of the same name.
-  overlay ? null,
+  # The one in the image, in the same layout.
+  systemd,
 }: let
   inherit (kernelPackages) kernel;
-  tree = import ./tree.nix {inherit pkgs pristine overlay;};
+  tree = import ./tree.nix {inherit pkgs systemd;};
   fixtures = import ./fixtures.nix {inherit pkgs pristine;};
-  initrd = import ./initrd.nix {inherit pkgs pristine tree kernel;};
+  initrd = import ./initrd.nix {inherit pkgs pristine systemd tree kernel;};
   esp = import ./esp.nix {inherit pkgs pristine tree fixtures kernel initrd;};
   src = "${pristine.src}/mkosi";
 
@@ -144,9 +144,9 @@ in
     ${tree.base}
     mkdir -p $root/{boot,efi} $root/usr/local/{bin,sbin,lib,share} $root/etc/dbus-1/system.d
     cp -r --no-preserve=ownership,mode ${./files}/. $root/
-    ${tree.install tools (tools ++ [pristine])}
+    ${tree.install tools (tools ++ [systemd])}
     ${tree.relocate}
-    ${tree.store (tools ++ [pristine])}
+    ${tree.store (tools ++ [systemd])}
     # A wrapper that finds its modules by its own path.
     ln -sfn ${python}/bin/python3 $root/usr/bin/python3
 

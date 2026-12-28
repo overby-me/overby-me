@@ -1,5 +1,6 @@
 //! `src/basic/constants.h`
 
+use crate::config::{LIBDIR, PREFIX_IS_USR};
 use crate::path_util::path_join;
 use crate::time::{USEC_PER_MSEC, USEC_PER_SEC, Usec};
 
@@ -38,7 +39,11 @@ pub const NOTIFY_FD_MAX: usize = 768;
 pub const NOTIFY_BUFFER_MAX: usize = libc::PIPE_BUF;
 
 /// Where configuration is searched for, by priority.
-pub const CONF_PATHS: [&str; 4] = ["/etc", "/run", "/usr/local/lib", "/usr/lib"];
+pub const CONF_PATHS: &[&str] = if PREFIX_IS_USR {
+    &["/etc", "/run", "/usr/local/lib", "/usr/lib"]
+} else {
+    &["/etc", "/run", "/usr/local/lib", "/usr/lib", LIBDIR]
+};
 
 /// `CONF_PATHS_STRV()`: a subdirectory of all of [`CONF_PATHS`].
 pub fn conf_paths(suffix: &str) -> Vec<String> {

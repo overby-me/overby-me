@@ -17,9 +17,10 @@ journal had a second file format. What is below this entry describes that code.
 - Clients, daemons and PID 1 speak upstream's D-Bus and Varlink interfaces, so that each program works with C's counterparts.
 - The journal has upstream's file format only. Files of the old private format cannot be read any more.
 - Upstream's version is 262.2 instead of 260.2.
-- Upstream's integration tests run as they are, in an image made like upstream's: `upstream/`. The harness that patched them is not used
-  any more.
+- Upstream's integration tests run as they are, in an image made like upstream's: `upstream/`. The harness that patched them is gone.
 - Installed programs share their common code in `libsystemd-shared-262.so`, as upstream's do.
+- The Nix package `oxidized-systemd` is a whole systemd for `systemd.package` of NixOS, the initrd included, with units and other data from
+  upstream's build instead of our own. `oxidized-systemd-systemd` and `oxidized-systemd-dev` are gone.
 - What the port does differently from upstream is written down in [docs/DEVIATIONS.md](docs/DEVIATIONS.md).
 
 ### Added

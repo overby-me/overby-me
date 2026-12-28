@@ -8,6 +8,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 use nix::unistd::execv;
+use sd_basic::config::SULOGIN;
+use sd_basic::const_cstr;
 use sd_basic::env_util::getenv_bool;
 use sd_basic::initrd_util::in_initrd;
 use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_get_bool};
@@ -28,8 +30,7 @@ use sd_bus_shared::bus_unit_util::bus_service_manager_reload;
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 
-const SULOGIN: &str = "/usr/bin/sulogin";
-const SULOGIN_C: &CStr = c"/usr/bin/sulogin";
+const SULOGIN_C: &CStr = const_cstr!(SULOGIN);
 
 fn target_is_inactive(bus: &Bus, target: &str) -> Result<bool> {
     let locator = BusLocator {

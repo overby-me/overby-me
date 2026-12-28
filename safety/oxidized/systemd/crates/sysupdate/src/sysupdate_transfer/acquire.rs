@@ -4,6 +4,7 @@ use nix::sys::stat::{FchmodatFlags, Mode, UtimensatFlags, fchmodat, utimensat};
 use nix::sys::time::TimeSpec;
 
 use sd_basic::chase::{ChaseFlags, chase};
+use sd_basic::config::{SYSTEMD_IMPORT_FS_PATH, SYSTEMD_IMPORT_PATH};
 use sd_basic::errno::errno_is_not_supported;
 use sd_basic::fd_util::AT_FDCWD;
 use sd_basic::fs_util::symlink_atomic;
@@ -33,9 +34,6 @@ use crate::sysupdate_resource::{
 
 use super::Transfer;
 use super::callout::{TransferProgress, run_callout};
-
-const SYSTEMD_IMPORT_PATH: &str = "/usr/lib/systemd/systemd-import";
-const SYSTEMD_IMPORT_FS_PATH: &str = "/usr/lib/systemd/systemd-import-fs";
 
 /// What is configured for the transfer comes before what the source instance says.
 fn compile_pattern_fields(t: &Transfer, i: &Instance) -> InstanceMetadata {

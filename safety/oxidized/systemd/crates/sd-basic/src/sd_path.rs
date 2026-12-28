@@ -1,5 +1,10 @@
 //! `src/libsystemd/sd-path/sd-path.c`: directories of the system and the user, file-hierarchy(7).
 
+use crate::config::{
+    LIBDIR, LIBEXECDIR, SYSTEM_DATA_UNIT_DIR, SYSTEM_ENV_GENERATOR_DIR, SYSTEM_GENERATOR_DIR,
+    USER_DATA_UNIT_DIR, USER_ENV_GENERATOR_DIR, USER_GENERATOR_DIR,
+};
+use crate::const_concat;
 use crate::constants::{CONF_PATHS, conf_paths};
 use crate::env_util::secure_getenv;
 use crate::errno::{Errno, Result, errno_of};
@@ -156,7 +161,8 @@ fn get_path(path: SdPath) -> Result<Option<String>> {
     let fixed = match path {
         P::SystemBinaries => "/usr/bin",
         P::SystemInclude => "/usr/include",
-        P::SystemLibraryPrivate | P::SystemLibraryArch => "/usr/lib",
+        P::SystemLibraryPrivate => "/usr/lib",
+        P::SystemLibraryArch => LIBDIR,
         P::SystemShared => "/usr/share",
         P::SystemConfigurationFactory => "/usr/share/factory/etc",
         P::SystemStateFactory => "/usr/share/factory/var",
@@ -167,26 +173,26 @@ fn get_path(path: SdPath) -> Result<Option<String>> {
         P::SystemStateLogs => "/var/log",
         P::SystemStateCache => "/var/cache",
         P::SystemStateSpool => "/var/spool",
-        P::SystemdUtil => "/usr/lib/systemd",
-        P::SystemdSystemUnit => "/usr/lib/systemd/system",
-        P::SystemdSystemPreset => "/usr/lib/systemd/system-preset",
-        P::SystemdUserUnit => "/usr/lib/systemd/user",
-        P::SystemdUserPreset => "/usr/lib/systemd/user-preset",
-        P::SystemdInitrdPreset => "/usr/lib/systemd/initrd-preset",
+        P::SystemdUtil => LIBEXECDIR,
+        P::SystemdSystemUnit => SYSTEM_DATA_UNIT_DIR,
+        P::SystemdSystemPreset => const_concat!(LIBEXECDIR, "/system-preset"),
+        P::SystemdUserUnit => USER_DATA_UNIT_DIR,
+        P::SystemdUserPreset => const_concat!(LIBEXECDIR, "/user-preset"),
+        P::SystemdInitrdPreset => const_concat!(LIBEXECDIR, "/initrd-preset"),
         P::SystemdSystemConf => "/etc/systemd/system",
         P::SystemdUserConf => "/etc/systemd/user",
-        P::SystemdSystemGenerator => "/usr/lib/systemd/system-generators",
-        P::SystemdUserGenerator => "/usr/lib/systemd/user-generators",
-        P::SystemdSleep => "/usr/lib/systemd/system-sleep",
-        P::SystemdShutdown => "/usr/lib/systemd/system-shutdown",
+        P::SystemdSystemGenerator => SYSTEM_GENERATOR_DIR,
+        P::SystemdUserGenerator => USER_GENERATOR_DIR,
+        P::SystemdSleep => const_concat!(LIBEXECDIR, "/system-sleep"),
+        P::SystemdShutdown => const_concat!(LIBEXECDIR, "/system-shutdown"),
         P::Tmpfiles => "/usr/lib/tmpfiles.d",
-        P::Sysusers => "/usr/lib/sysusers.d",
-        P::Sysctl => "/usr/lib/sysctl.d",
-        P::Binfmt => "/usr/lib/binfmt.d",
-        P::ModulesLoad => "/usr/lib/modules-load.d",
+        P::Sysusers => const_concat!(LIBDIR, "/sysusers.d"),
+        P::Sysctl => const_concat!(LIBDIR, "/sysctl.d"),
+        P::Binfmt => const_concat!(LIBDIR, "/binfmt.d"),
+        P::ModulesLoad => const_concat!(LIBDIR, "/modules-load.d"),
         P::Catalog => "/usr/lib/systemd/catalog",
-        P::SystemdSystemEnvironmentGenerator => "/usr/lib/systemd/system-environment-generators",
-        P::SystemdUserEnvironmentGenerator => "/usr/lib/systemd/user-environment-generators",
+        P::SystemdSystemEnvironmentGenerator => SYSTEM_ENV_GENERATOR_DIR,
+        P::SystemdUserEnvironmentGenerator => USER_ENV_GENERATOR_DIR,
         P::SystemCredentialStore => "/etc/credstore",
         P::SystemCredentialStoreEncrypted => "/etc/credstore.encrypted",
         _ => "",
@@ -265,7 +271,7 @@ fn search_from_environment(
 fn get_search(path: SdPath) -> Result<Option<Vec<String>>> {
     use SdPath as P;
     Ok(Some(match path {
-        P::SystemSearchConfiguration => strv_new(CONF_PATHS.map(|p| format!("{p}/"))),
+        P::SystemSearchConfiguration => strv_new(CONF_PATHS.iter().map(|p| format!("{p}/"))),
         P::SearchBinaries => search_from_environment(
             None,
             Some(".local/bin"),
@@ -285,7 +291,7 @@ fn get_search(path: SdPath) -> Result<Option<Vec<String>>> {
             Some(&format!(".local/lib/{LIB_ARCH_TUPLE}")),
             Some("LD_LIBRARY_PATH"),
             true,
-            &["/usr/lib"],
+            &[LIBDIR],
         ),
         P::SearchShared => search_from_environment(
             Some("XDG_DATA_HOME"),

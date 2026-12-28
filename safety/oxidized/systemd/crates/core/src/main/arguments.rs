@@ -161,7 +161,7 @@ fn manager_find_user_config_paths() -> Result<(Vec<String>, Vec<String>)> {
     let base = xdg_user_config_dir(Some("/systemd"))?;
     let files = vec![format!("{base}/user.conf"), "/etc/systemd/user.conf".into()];
     let mut dirs = vec![base];
-    dirs.extend(CONF_PATHS.map(|p| format!("{p}/systemd")));
+    dirs.extend(CONF_PATHS.iter().map(|p| format!("{p}/systemd")));
     Ok((files, dirs))
 }
 

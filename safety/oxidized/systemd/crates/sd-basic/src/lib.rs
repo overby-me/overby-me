@@ -56,6 +56,7 @@ pub mod condition;
 pub mod conf_files;
 pub mod conf_parser;
 pub mod confidential_virt;
+pub mod config;
 pub mod constants;
 pub mod copy;
 pub mod coredump_util;

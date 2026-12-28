@@ -13,6 +13,7 @@ use sd_basic::chase::{
     ChaseFlags, chase, chase_and_accessat, chase_and_openat, chase_and_openat_full,
     chase_and_opendirat_full, chase_and_unlinkat, chaseat,
 };
+use sd_basic::config::BOOTLIBDIR;
 use sd_basic::copy::{CopyFlags, copy_bytes, copy_times};
 use sd_basic::dirent_util::read_entries;
 use sd_basic::efi_api::{
@@ -73,8 +74,6 @@ use crate::{
 
 /// Longer ones confuse some firmware.
 pub const EFI_BOOT_OPTION_DESCRIPTION_MAX: usize = 255;
-
-const BOOTLIBDIR: &str = "/usr/lib/systemd/boot/efi";
 
 string_table! {
     enum InstallOperation {

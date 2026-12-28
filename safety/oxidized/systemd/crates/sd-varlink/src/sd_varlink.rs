@@ -7,6 +7,7 @@ use crate::process::{self, Child};
 use crate::socket_util::{SCM_MAX_FD, UCred, borrow, mark_varlink_socket};
 use crate::{MethodFlags, ReplyFlags};
 use nix::poll::PollFlags;
+use sd_basic::config::VARLINK_BRIDGES_DIR;
 use sd_basic::env_util::secure_getenv;
 use sd_basic::errno::{errno_from_name, errno_to_name};
 use sd_basic::fd_util::{fd_dup, fd_nonblock};
@@ -21,7 +22,6 @@ use std::rc::Rc;
 
 const DEFAULT_TIMEOUT_USEC: Usec = 45 * USEC_PER_SEC;
 const COLLECT_MAX: usize = 1024;
-const VARLINK_BRIDGES_DIR: &str = "/usr/lib/systemd/varlink-bridges";
 
 /// Local errors, which never cross the wire.
 pub const ERROR_DISCONNECTED: &str = "io.systemd.Disconnected";

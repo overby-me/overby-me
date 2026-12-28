@@ -11,6 +11,8 @@ use nix::sys::stat::{FileStat, Mode, stat};
 use nix::unistd::{mkdir, mkfifo, unlink};
 use sd_basic::btrfs_util::{btrfs_is_subvol_fd, btrfs_subvol_get_subtree_quota_fd};
 use sd_basic::build_path::invoke_callout_binary;
+use sd_basic::config::{BINDIR, SYSTEMD_HOMEWORK_PATH};
+use sd_basic::const_concat;
 use sd_basic::env_util::{setenv_systemd_exec_pid, strv_env_get};
 use sd_basic::errno::{errno_is_not_supported, errno_to_name};
 use sd_basic::fileio::{
@@ -79,7 +81,6 @@ use crate::homed_operation::{
 
 const HOME_USERS_MAX: usize = 500;
 const PENDING_OPERATIONS_MAX: usize = 100;
-const SYSTEMD_HOMEWORK_PATH: &str = "/usr/lib/systemd/systemd-homework";
 
 string_table! {
     pub enum HomeState {
@@ -2316,7 +2317,10 @@ pub fn home_augment_status(h: &Home, flags: L) -> Result<UserRecord> {
         .string("state", state.as_str())
         .string("service", "io.systemd.Home")
         .boolean("useFallback", !state.is_active())
-        .string("fallbackShell", "/usr/bin/systemd-home-fallback-shell")
+        .string(
+            "fallbackShell",
+            const_concat!(BINDIR, "/systemd-home-fallback-shell"),
+        )
         .string("fallbackHomeDirectory", "/");
     for (name, value) in [
         ("diskSize", d.size),

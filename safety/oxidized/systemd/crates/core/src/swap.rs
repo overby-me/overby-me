@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use nix::sys::stat::{FileStat, stat};
+use sd_basic::config::{SWAPOFF, SWAPON};
 use sd_basic::errno::errno_of;
 use sd_basic::escape::{UnescapeFlags, cunescape};
 use sd_basic::exit_status::{ExitClean, is_clean_exit};
@@ -121,9 +122,6 @@ pub struct Swap {
 
     pub timer_event_source: Option<SourceId>,
 }
-
-const SWAPON: &str = "/usr/bin/swapon";
-const SWAPOFF: &str = "/usr/bin/swapoff";
 
 impl Default for Swap {
     fn default() -> Self {

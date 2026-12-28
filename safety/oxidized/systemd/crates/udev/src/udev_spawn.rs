@@ -6,6 +6,7 @@ use std::rc::Rc;
 use nix::fcntl::OFlag;
 use nix::unistd::pipe2;
 use sd_basic::build_path::pin_callout_binary;
+use sd_basic::config::UDEVLIBEXECDIR;
 use sd_basic::exec_util::fexecve_or_execve;
 use sd_basic::extract_word::ExtractFlags;
 use sd_basic::log::{LOG_DEBUG, LOG_INFO, LOG_WARNING, log_get_max_level};
@@ -29,8 +30,6 @@ use crate::udev_builtin::udev_builtin_run;
 use crate::udev_def::EventMode;
 use crate::udev_event::{RunCommand, UdevEvent};
 use crate::udev_worker::DEFAULT_WORKER_TIMEOUT_USEC;
-
-const UDEVLIBEXECDIR: &str = "/usr/lib/udev";
 
 /// The programs that `udevadm test` may run, as they only look at the device.
 const HARMLESS_PROGRAMS: [&str; 6] = [

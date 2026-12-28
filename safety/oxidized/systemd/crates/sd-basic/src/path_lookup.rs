@@ -1,5 +1,6 @@
 //! Where unit files and generators are.
 
+use crate::config::{LIBDIR, SYSTEM_DATA_UNIT_DIR, USER_DATA_UNIT_DIR};
 use crate::env_util::{getenv, secure_getenv};
 use crate::errno::{Errno, Result};
 use crate::path_util::{
@@ -150,9 +151,10 @@ pub fn runtime_directory_make(
     Ok(dir)
 }
 
-const USER_DATA_UNIT_PATHS: [&str; 4] = [
+const USER_DATA_UNIT_PATHS: [&str; 5] = [
     "/usr/local/lib/systemd/user",
     "/usr/local/share/systemd/user",
+    USER_DATA_UNIT_DIR,
     "/usr/lib/systemd/user",
     "/usr/share/systemd/user",
 ];
@@ -283,6 +285,7 @@ pub fn lookup_paths_init(
                     special(&lp.runtime_attached),
                     special(&lp.generator),
                     fixed("/usr/local/lib/systemd/system"),
+                    fixed(SYSTEM_DATA_UNIT_DIR),
                     fixed("/usr/lib/systemd/system"),
                     fixed("/lib/systemd/system")
                         .filter(|_| flags.contains(LookupPathsFlags::SPLIT_USR)),
@@ -300,6 +303,7 @@ pub fn lookup_paths_init(
                     fixed("/usr/local/share/systemd/user"),
                     fixed("/usr/share/systemd/user"),
                     fixed("/usr/local/lib/systemd/user"),
+                    fixed(USER_DATA_UNIT_DIR),
                     fixed("/usr/lib/systemd/user"),
                 ]
                 .into_iter()
@@ -407,7 +411,7 @@ pub fn generator_binary_paths_internal(
     let (mut paths, append) = get_paths_from_environ(var)?.unwrap_or((Vec::new(), true));
     if append {
         // Here /run/ takes precedence.
-        let add = ["/run", "/etc", "/usr/local/lib", "/usr/lib"]
+        let add = ["/run", "/etc", "/usr/local/lib", LIBDIR]
             .map(|dir| format!("{dir}/systemd/{kind}{suffix}"));
         strv_extend_strv(&mut paths, &add, true);
     }

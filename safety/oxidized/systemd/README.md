@@ -72,14 +72,23 @@ cargo build --release                                         # everything
 cargo build --release -p systemd-core -p systemd-executor     # PID 1 and what it starts services with
 ```
 
-The program of PID 1 is `systemd-core-manager`, to be installed as `/usr/lib/systemd/systemd`. All others have upstream's names,
-but for PAM modules, NSS modules and token plugins, which have to be renamed:
+All programs have upstream's names, but PAM modules, NSS modules and token plugins have to be renamed:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#what-is-installed-where).
 
 That puts the common code into each program. `just build-shared` builds them as they are installed, with that code once in
 `libsystemd-shared-262.so`, which takes 54 MB instead of 374: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-shared-library).
 
-<!-- TODO(package): what the Nix packages are called, and how to use them in a NixOS configuration. -->
+### On NixOS
+
+`oxidized-systemd` of the monorepo's flake is a whole systemd, for the initrd as well. The programs are ours. Units, udev rules, D-Bus
+files, manual pages and what else is no program come from the build of upstream's that nixpkgs has, with the same options:
+
+```nix
+systemd.package = inputs.overby-me.packages.x86_64-linux.oxidized-systemd;
+```
+
+To replace single services only, and keep upstream's PID 1, see `rung1.nix` in
+[`safety/oxidized/nixos`](https://tangled.org/overby.me/overby.me/tree/main/safety/oxidized/nixos).
 
 ## Test
 

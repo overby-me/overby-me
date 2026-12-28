@@ -5,6 +5,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use nix::sys::socket::{
     AddressFamily, Backlog, SockFlag, SockType, UnixAddr, bind, listen, socket,
 };
+use sd_basic::config::SYSTEMD_MOUNTWORK_PATH;
 use sd_basic::sd_daemon::{SD_LISTEN_FDS_START, sd_listen_fds};
 use sd_basic::time::{RateLimit, USEC_PER_SEC};
 use sd_basic::umask_util::UmaskGuard;
@@ -33,7 +34,7 @@ impl HasWorkerPool for Manager {
 
 pub fn manager_new() -> Result<Manager> {
     let pool = WorkerPool::new(
-        "/usr/lib/systemd/systemd-mountwork",
+        SYSTEMD_MOUNTWORK_PATH,
         "MOUNTFS_FIXED_WORKER",
         MOUNTFS_WORKERS_MIN,
         MOUNTFS_WORKERS_MAX,

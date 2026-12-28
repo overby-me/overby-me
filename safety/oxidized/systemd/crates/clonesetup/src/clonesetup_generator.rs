@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::io::{BufReader, ErrorKind, Write};
 use std::process::ExitCode;
 
+use sd_basic::config::SYSTEMD_CLONESETUP_PATH;
 use sd_basic::dropin::write_drop_in;
 use sd_basic::env_util::secure_getenv;
 use sd_basic::fileio::{LONG_LINE_MAX, read_stripped_line};
@@ -23,8 +24,6 @@ use sd_shared::main_func::main_function;
 use sd_shared::unit_write;
 
 use crate::clonesetup_util::validate_fields;
-
-const SYSTEMD_CLONESETUP_PATH: &str = "/usr/lib/systemd/systemd-clonesetup";
 
 fn generate_clone_units(
     dest: &str,

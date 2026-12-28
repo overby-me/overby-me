@@ -10,6 +10,8 @@ use sd_basic::capability_util::{
     CAP_MASK_UNSET, CapabilityQuintet, capability_quintet_enforce, capability_quintet_mangle,
 };
 use sd_basic::chase::{ChaseFlags, chase};
+use sd_basic::config::{LIBEXECDIR, TTY_GID, ZONEINFO_DIR};
+use sd_basic::const_concat;
 use sd_basic::copy::{CopyFlags, copy_file, copy_file_atomic};
 use sd_basic::errno::{errno_is_fs_write_refused, errno_is_privilege};
 use sd_basic::fd_util::rearrange_stdio;
@@ -56,9 +58,7 @@ pub const NSPAWN_MOUNT_TUNNEL: &str = "/run/host/incoming";
 
 const PRIVATE_UPLINK_RESOLV_CONF: &str = "/run/systemd/resolve/resolv.conf";
 const PRIVATE_STUB_RESOLV_CONF: &str = "/run/systemd/resolve/stub-resolv.conf";
-const PRIVATE_STATIC_RESOLV_CONF: &str = "/usr/lib/systemd/resolv.conf";
-
-const TTY_GID: libc::gid_t = 5;
+const PRIVATE_STATIC_RESOLV_CONF: &str = const_concat!(LIBEXECDIR, "/resolv.conf");
 
 const REMOUNT_RO: MsFlags = MsFlags::MS_BIND
     .union(MsFlags::MS_REMOUNT)
@@ -146,7 +146,13 @@ impl Args {
 }
 
 fn timezone_from_path(path: &str) -> Option<&str> {
-    path_startswith_set(path, &["../usr/share/zoneinfo/", "/usr/share/zoneinfo/"])
+    path_startswith_set(
+        path,
+        &[
+            const_concat!("..", ZONEINFO_DIR, "/"),
+            const_concat!(ZONEINFO_DIR, "/"),
+        ],
+    )
 }
 
 fn etc_writable(args: &Args) -> bool {

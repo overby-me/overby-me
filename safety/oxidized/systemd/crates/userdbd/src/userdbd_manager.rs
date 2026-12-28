@@ -5,6 +5,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use nix::sys::socket::{
     AddressFamily, Backlog, SockFlag, SockType, UnixAddr, bind, listen, socket,
 };
+use sd_basic::config::SYSTEMD_USERWORK_PATH;
 use sd_basic::fs_util::symlink_idempotent;
 use sd_basic::mkdir::mkdir_p;
 use sd_basic::sd_daemon::{SD_LISTEN_FDS_START, sd_listen_fds};
@@ -36,7 +37,7 @@ impl HasWorkerPool for Manager {
 
 pub fn manager_new() -> Result<Manager> {
     let mut pool = WorkerPool::new(
-        "/usr/lib/systemd/systemd-userwork",
+        SYSTEMD_USERWORK_PATH,
         "USERDB_FIXED_WORKER",
         USERDB_WORKERS_MIN,
         USERDB_WORKERS_MAX,

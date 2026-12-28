@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 
 use sd_basic::clock_util::clock_is_localtime;
+use sd_basic::config::TAINT_UNMERGED_USR;
 use sd_basic::constants::KERNEL_BASELINE_VERSION;
 use sd_basic::errno::errno_is_not_supported;
 use sd_basic::fs_util::readlink_malloc;
@@ -53,12 +54,12 @@ pub fn taint_strv() -> Vec<&'static str> {
     });
     [
         (
-            is_not_symlink_to("/bin", &["usr/bin", "/usr/bin"]),
+            TAINT_UNMERGED_USR && is_not_symlink_to("/bin", &["usr/bin", "/usr/bin"]),
             "unmerged-usr",
         ),
         // Unlike default_path() this also minds symlinks that are not canonical.
         (
-            is_not_symlink_to("/usr/sbin", &["bin", "/usr/bin"]),
+            TAINT_UNMERGED_USR && is_not_symlink_to("/usr/sbin", &["bin", "/usr/bin"]),
             "unmerged-bin",
         ),
         (

@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use nix::sys::stat::{Mode, umask};
 use nix::unistd::{AccessFlags, access, execv};
+use sd_basic::config::QUOTACHECK;
 use sd_basic::creds_util::read_credential_string;
 use sd_basic::log::LOG_WARNING;
 use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_parse, proc_cmdline_value_missing};
@@ -17,8 +18,6 @@ use sd_basic::{
 };
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
-
-const QUOTACHECK: &str = "/usr/bin/quotacheck";
 
 string_table! {
     enum QuotaCheckMode {

@@ -3,6 +3,7 @@
 
 use std::io::BufReader;
 
+use crate::config::{SYSTEMD_KBD_MODEL_MAP, SYSTEMD_LANGUAGE_FALLBACK_MAP};
 use crate::efivars::{efi_get_variable_string, efi_loader_variable, is_efi_boot};
 use crate::env_util::{getenv, strv_env_assign};
 use crate::errno::{Errno, Result, errno_of};
@@ -13,9 +14,6 @@ use crate::string_util::{
     StringSafeFlags, empty_or_dash, streq_skip_trailing_chars, string_is_safe,
 };
 use crate::strv::strv_split_full;
-
-const SYSTEMD_KBD_MODEL_MAP: &str = "/usr/share/systemd/kbd-model-map";
-const SYSTEMD_LANGUAGE_FALLBACK_MAP: &str = "/usr/share/systemd/language-fallback-map";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct X11Context {

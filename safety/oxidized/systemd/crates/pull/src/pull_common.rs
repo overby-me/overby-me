@@ -7,6 +7,7 @@ use nix::dir::{Dir, Type};
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
 use nix::unistd::{AccessFlags, access, execvp, pipe2, unlink};
+use sd_basic::config::VENDOR_KEYRING_PATH;
 use sd_basic::copy::{CopyFlags, copy_file};
 use sd_basic::env_util::secure_getenv;
 use sd_basic::escape::{UnescapeFlags, cunescape, xescape};
@@ -39,7 +40,6 @@ const HASH_URL_THRESHOLD_LENGTH: usize = 256 - 16;
 
 const USER_KEYRING_PATH: &str = "/etc/systemd/import-pubring.pgp";
 const USER_KEYRING_PATH_LEGACY: &str = "/etc/systemd/import-pubring.gpg";
-const VENDOR_KEYRING_PATH: &str = "/usr/lib/systemd/import-pubring.pgp";
 
 /// `then` if the flag is set, no flags otherwise.
 pub fn if_flag<T: bitflags::Flags>(flags: ImportFlags, flag: ImportFlags, then: T) -> T {

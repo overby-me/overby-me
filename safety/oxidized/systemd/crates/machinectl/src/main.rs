@@ -18,6 +18,8 @@ use sd_basic::ansi_color::{
 use sd_basic::ask_password_agent::ask_password_agent_open_if_enabled;
 use sd_basic::build_path::invoke_callout_binary;
 use sd_basic::cgroup_util::cg_is_empty;
+use sd_basic::config::BINDIR;
+use sd_basic::const_concat;
 use sd_basic::edit_util::{EditFileContext, do_edit_files_and_install, edit_files_add};
 use sd_basic::env_util::strv_env_replace_passthrough;
 use sd_basic::format_ifname::format_ifname;
@@ -1749,7 +1751,7 @@ fn chainload_importctl(c: &Context, args: &[String]) -> Errno {
         .collect();
     log_debug!("Chainloading: {}", argv.join(" "));
 
-    let e = invoke_callout_binary("/usr/bin/importctl", &argv);
+    let e = invoke_callout_binary(const_concat!(BINDIR, "/importctl"), &argv);
     log_error_errno!(e, "Failed to invoke 'importctl'")
 }
 

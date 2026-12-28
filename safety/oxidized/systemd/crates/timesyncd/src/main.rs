@@ -15,6 +15,7 @@ use std::process::ExitCode;
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::{Mode, fstat};
 use sd_basic::clock_util::{TIME_EPOCH, TIMESYNCD_CLOCK_FILE, clock_is_localtime};
+use sd_basic::config::NTP_SERVERS;
 use sd_basic::daemon_util::{NOTIFY_STOPPING_MESSAGE, notify_start};
 use sd_basic::fs_util::{touch, touch_file};
 use sd_basic::log::{LOG_INFO, log_set_facility};
@@ -37,9 +38,6 @@ use sd_shared::verbs::{Cli, Item};
 use timesyncd_bus::{BUS_OBJECTS, manager_connect_bus};
 use timesyncd_conf::{manager_parse_config_file, manager_parse_fallback_string};
 use timesyncd_manager::{manager_connect, manager_new, manager_setup_save_time_event};
-
-/// Upstream's default. Distributions are asked to set up their own.
-const NTP_SERVERS: &str = "time1.google.com time2.google.com time3.google.com time4.google.com";
 
 const LOG_CRON: i32 = 9 << 3;
 

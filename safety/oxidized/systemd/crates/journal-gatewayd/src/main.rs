@@ -17,6 +17,7 @@ use journal_remote::http_server::{
 };
 use journal_remote::microhttpd_util::{check_permissions, mhd_respond, setup_gnutls_logger};
 use journal_remote::tls::ServerTls;
+use sd_basic::config::DOCUMENT_ROOT;
 use sd_basic::errno::{errno_of, strerror};
 use sd_basic::fd_util::AT_FDCWD;
 use sd_basic::fileio::{ReadFullFileFlags, read_full_file_full};
@@ -49,7 +50,6 @@ use sd_varlink::json::{self, FormatFlags, Map, Value};
 const JOURNAL_WAIT_TIMEOUT: Usec = 10 * USEC_PER_SEC;
 /// For the length of a range
 const JOURNAL_SERVER_MEMORY_MAX: usize = 128 * 1024;
-const DOCUMENT_ROOT: &str = "/usr/share/systemd/gatewayd";
 const DEFAULT_PORT: u16 = 19531;
 
 #[derive(Default)]

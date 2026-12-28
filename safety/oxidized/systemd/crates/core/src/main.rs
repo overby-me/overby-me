@@ -34,6 +34,7 @@ use std::os::unix::ffi::OsStrExt;
 use sd_basic::ansi_color::{ANSI_HIGHLIGHT_RED, ANSI_NORMAL, colors_enabled};
 use sd_basic::argv_util::{invoked_by_systemd, set_program_name};
 use sd_basic::cgroup_util::cg_has_legacy;
+use sd_basic::config::SYSTEMD_BINARY_PATH;
 use sd_basic::constants::SIGNALS_IGNORE;
 use sd_basic::fd_util::make_null_stdio;
 use sd_basic::fdset::FdSet;
@@ -88,7 +89,6 @@ use systemd_core::unit::unit_status_string;
 
 use arguments::{Action, Arguments, COMMAND, OPTIONS};
 
-const SYSTEMD_BINARY_PATH: &str = "/usr/lib/systemd/systemd";
 /// `-Dfallback-default-target=`
 const FALLBACK_DEFAULT_TARGET: &str = "graphical.target";
 

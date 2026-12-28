@@ -20,6 +20,7 @@ use nix::unistd::{AccessFlags, access};
 use sd_basic::async_util::{asynchronous_fsync, asynchronous_sync_pidref};
 use sd_basic::binfmt_util::disable_binfmt;
 use sd_basic::cgroup_util::{cg_get_root_path, cg_trim};
+use sd_basic::config::SYSTEM_SHUTDOWN_PATH;
 use sd_basic::constants::DEFAULT_TIMEOUT_USEC;
 use sd_basic::coredump_util::disable_coredumps;
 use sd_basic::env_util::secure_getenv;
@@ -75,8 +76,6 @@ use crate::umount::umount_all;
 const SYNC_PROGRESS_ATTEMPTS: u32 = 3;
 const SYNC_TIMEOUT_USEC: Usec = 10 * USEC_PER_SEC;
 const DEFAULT_MINIMUM_UPTIME_USEC: Usec = 15 * USEC_PER_SEC;
-
-const SYSTEM_SHUTDOWN_PATH: &str = "/usr/lib/systemd/system-shutdown";
 
 struct Args {
     verb: String,

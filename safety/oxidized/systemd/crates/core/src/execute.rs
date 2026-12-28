@@ -113,8 +113,7 @@ pub const NAMESPACE_FLAGS_INITIAL: u64 = u64::MAX;
 pub const IOPRIO_DEFAULT: i32 = 2 << 13 | 4;
 /// Marks a personality that was not configured.
 pub const PERSONALITY_INVALID: u64 = 0xffff_ffff;
-/// The group `tty`.
-pub const TTY_GID: u32 = 5;
+pub use sd_basic::config::TTY_GID;
 
 string_table! {
     pub enum ExecUtmpMode {

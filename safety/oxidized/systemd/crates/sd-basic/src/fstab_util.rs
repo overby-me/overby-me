@@ -1,3 +1,4 @@
+use crate::config::path_is_os_mount;
 use crate::device_nodes::{devnode_same, encode_devnode_name};
 use crate::env_util::secure_getenv;
 use crate::errno::errno_is_device_absent;
@@ -53,6 +54,7 @@ pub fn fstab_has_fstype(fstype: &str) -> Result<bool> {
 /// Whether it exists independently of us, i.e. is mounted before we start and stays after we end.
 pub fn fstab_is_extrinsic(mount: &str, opts: Option<&str>) -> bool {
     path_in_set(mount, &["/", "/usr", "/etc"])
+        || path_is_os_mount(mount)
         || path_startswith_set(
             mount,
             &["/run/initramfs", "/run/nextroot", "/proc", "/sys", "/dev"],

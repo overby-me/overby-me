@@ -5,6 +5,9 @@ use std::rc::Rc;
 
 use nix::fcntl::OFlag;
 use sd_basic::build_path::invoke_callout_binary;
+use sd_basic::config::{
+    SYSTEMD_EXPORT_PATH, SYSTEMD_IMPORT_FS_PATH, SYSTEMD_IMPORT_PATH, SYSTEMD_PULL_PATH,
+};
 use sd_basic::env_util::setenv_systemd_exec_pid;
 use sd_basic::log::{LOG_INFO, log_get_max_level, log_max_levels_to_string};
 use sd_basic::os_util::ImageClass;
@@ -29,11 +32,6 @@ use crate::{Link, Manager};
 
 const TRANSFERS_MAX: usize = 64;
 const LINE_MAX: usize = 2048;
-
-const SYSTEMD_IMPORT_PATH: &str = "/usr/lib/systemd/systemd-import";
-const SYSTEMD_IMPORT_FS_PATH: &str = "/usr/lib/systemd/systemd-import-fs";
-const SYSTEMD_EXPORT_PATH: &str = "/usr/lib/systemd/systemd-export";
-const SYSTEMD_PULL_PATH: &str = "/usr/lib/systemd/systemd-pull";
 
 sd_basic::string_table! {
     pub enum TransferType {

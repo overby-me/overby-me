@@ -8,6 +8,7 @@ use std::rc::Rc;
 use nix::sys::stat::fstat;
 
 use sd_basic::build_path::invoke_callout_binary;
+use sd_basic::config::SYSTEMD_SYSUPDATE_PATH;
 use sd_basic::env_util::{getenv_bool, secure_getenv, set_unset_env, setenv_systemd_exec_pid};
 use sd_basic::escape::{ShellEscapeFlags, quote_command_line};
 use sd_basic::log::{LOG_DEBUG, log_enabled};
@@ -34,8 +35,6 @@ use sd_varlink::json::{self, ParseFlags, Value};
 
 use super::target::{Target, target_get_argument};
 use super::{Manager, Object, manager_check_idle};
-
-const SYSTEMD_SYSUPDATE_PATH: &str = "/usr/lib/systemd/systemd-sysupdate";
 
 string_table! {
     pub enum JobType {

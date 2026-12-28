@@ -1,20 +1,23 @@
 //! `src/analyze/analyze-unit-shell.c`
 
 use nix::unistd::execv;
+use sd_basic::config::DEFAULT_USER_SHELL;
 use sd_basic::namespace_util::{NamespaceEnterFlags, NamespaceSelection, namespace_open};
 use sd_basic::process_util::{
     ForkFlags, ForkResult, WaitFlags, namespace_fork_full, pidref_wait_for_terminate_and_check,
 };
-use sd_basic::{Errno, Result, log_debug_errno, log_error_errno};
+use sd_basic::{Errno, Result, const_cstr, log_debug_errno, log_error_errno};
 
 use crate::analyze::Args;
 use crate::analyze_unit_gdb::{exec_or_exit, get_main_pid};
 
 /// Becomes a login shell, or ends the process.
 fn exec_shell_or_exit() -> ! {
-    // The first one is DEFAULT_USER_SHELL, which is one of the others here.
+    let shell = const_cstr!(DEFAULT_USER_SHELL);
+    let others = [(c"/bin/bash", c"-bash"), (c"/bin/sh", c"-sh")];
+    let others = others.into_iter().filter(|(path, _)| *path != shell);
     let mut error = Errno::ENOENT;
-    for (path, arg0) in [(c"/bin/bash", c"-bash"), (c"/bin/sh", c"-sh")] {
+    for (path, arg0) in [(shell, c"-bash")].into_iter().chain(others) {
         let Err(e) = execv(path, &[arg0]);
         log_debug_errno!(
             e,
@@ -25,7 +28,7 @@ fn exec_shell_or_exit() -> ! {
     }
     log_error_errno!(
         error,
-        "Failed to execute '/bin/bash', '/bin/bash', and '/bin/sh'"
+        "Failed to execute '{DEFAULT_USER_SHELL}', '/bin/bash', and '/bin/sh'"
     );
     // SAFETY: ends the child without running what belongs to the parent.
     unsafe { libc::_exit(libc::EXIT_FAILURE) }

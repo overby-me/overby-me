@@ -4,6 +4,8 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use sd_basic::Result;
 use sd_basic::conf_parser::{ParseContext, config_parse_enum};
+use sd_basic::config::LIBEXECDIR;
+use sd_basic::const_concat;
 use sd_basic::in_addr_util::in_addr_is_null;
 use sd_basic::string_table;
 
@@ -19,7 +21,7 @@ pub const PRIVATE_UPLINK_RESOLV_CONF: &str = "/run/systemd/resolve/resolv.conf";
 /// The domains of the uplinks, with the address of the stub.
 pub const PRIVATE_STUB_RESOLV_CONF: &str = "/run/systemd/resolve/stub-resolv.conf";
 /// Only the address of the stub, and never written.
-pub const PRIVATE_STATIC_RESOLV_CONF: &str = "/usr/lib/systemd/resolv.conf";
+pub const PRIVATE_STATIC_RESOLV_CONF: &str = const_concat!(LIBEXECDIR, "/resolv.conf");
 
 string_table! {
     pub enum DnsCacheMode { No = "no", Yes = "yes", NoNegative = "no-negative" }
