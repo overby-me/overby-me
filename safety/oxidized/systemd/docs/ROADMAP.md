@@ -77,7 +77,7 @@ All of these are entries in [DEVIATIONS.md](DEVIATIONS.md) with the mark "Gap".
 - **Comparisons with C** found more than the suite did, and are not in the repository. They would have to go in, run against a
   pinned C build, and fail on a new difference only.
 - **Tests that nobody runs**: the 94 ignored ones, and those that skip without C libraries. A check in Nix can do both. And 77 of the 87
-  tests that nixpkgs has for its systemd: [TESTING.md](TESTING.md#on-nixos).
+  tests that nixpkgs has for its systemd, which pass but only run by hand: [TESTING.md](TESTING.md#on-nixos).
 - **Unit tests** of upstream that could be ported: 22 files, [TEST-OVERRIDES.md](TEST-OVERRIDES.md#upstreams-unit-tests).
 - **New releases of systemd.** The version is pinned: a check fails when nixpkgs moves on. Then the diff of upstream's sources is
   the list of work, file by file. Nobody has done that yet, so nobody knows what it costs.

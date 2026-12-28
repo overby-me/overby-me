@@ -255,17 +255,20 @@ tree, such as `TREE/usr/lib/systemd/tests/testdata/units/TEST-74-AUX-UTILS.zz-mi
 ```sh
 nix build .#checks.x86_64-linux.oxidized-nixos-boot -L                       # a test of our own
 nix build .#checks.x86_64-linux.oxidized-systemd-nixos-systemd-networkd -L   # one of nixpkgs' tests, our package
+nix build .#oxidized-systemd.nixosTests.systemd-journal -L                   # another one, which is no check
+nu safety/oxidized/systemd/nixos/run.nu                                      # all 87 of them, one after the other
+nu safety/oxidized/systemd/nixos/run.nu --upstream systemd-journal           # with the systemd of nixpkgs
 ```
 
 `oxidized-nixos-boot` boots the configuration in `safety/oxidized/nixos` with systemd in the initrd, logs in, starts a container, switches to
 another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.
 
-`nixos/tests.txt` is a selection of nixpkgs' tests: 10 of the 87 that belong to its systemd package, `login` and
-`containers-imperative`, whose containers run upstream's systemd under our nspawn. Left out are, among others:
+nixpkgs has 87 tests for its systemd package. All of them passed with ours on 2026-12-28, in about an hour, one after the other. They
+are `nixosTests` of our package too. In the tests of the boot loader, `systemd-boot-*`, that loader is upstream's; bootctl, the units
+and everything after it are ours.
 
-| Test | Why |
-|-|-|
-| `systemd-machinectl` | wants `systemd-vmspawn` |
-| `systemd-journal` | never tried, it takes four machines |
+Checks of the flake are only those in `nixos/tests.txt`: 10 of the 87, `login`, and `containers-imperative`, whose containers run
+upstream's systemd under our nspawn. Each one more costs everybody who checks the flake the evaluation of a whole NixOS. All 87 in one
+process take 15 GB, which is why `run.nu` starts a process for each.
 
-For the comparison with C, the same tests are in `nixosTests` of nixpkgs. Do not evaluate all 87 in one process, that takes 15 GB.
+`systemd-machinectl` of nixpkgs, which is not one of the 87, cannot run: it wants `systemd-vmspawn`.

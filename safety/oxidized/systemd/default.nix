@@ -27,10 +27,10 @@ in {
     upstreamTests = readList ./upstream/tests.txt;
 
     nixos = pkgs:
-      import ./nixos {
+      (import ./nixos {
         inherit pkgs;
         package = pkgs.oxidized-systemd;
-      };
+      }).selection;
 
     check = name: value: {inherit name value;};
   in

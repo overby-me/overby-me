@@ -31,8 +31,8 @@ On 2026-12-28, with all programs of the port and its shared library installed to
 | Pass | 103 | 103 |
 | Fail | 0 | 0 |
 
-That was with our programs put into upstream's system. With the package as it is installed 102 tests passed at the first attempt and
-TEST-07-PID1 in a repetition: one of its 58 subtests has a race, which upstream's PID 1 loses as often on the same machine
+That was with our programs put into upstream's system. With the package as it is installed 102 tests passed at the first attempt.
+TEST-07-PID1 failed because of a race that upstream's PID 1 has as well. Ours does not have it any more, and the test has passed since
 ([docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md#flaky-with-c-as-well)).
 
 17 of the 103 tests consist of 246 subtests. They passed in one piece, as upstream runs them, and with each subtest in a boot of its
@@ -43,8 +43,8 @@ runs upstream's compiled unit tests, which test C code.
 
 On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daemons, these pass:
 
-- 12 selected tests of nixpkgs, unmodified. 10 of them are among the 87 that nixpkgs has for its systemd, the other 77 were not tried.
-  `systemd-machinectl`, which is not one of the 87, cannot run: it wants `systemd-vmspawn`.
+- All 87 tests that nixpkgs has for its systemd (`systemd.nixosTests`), unmodified, and two more of nixpkgs. The boot loader in them is
+  upstream's. `systemd-machinectl`, which is not one of the 87, cannot run: it wants `systemd-vmspawn`.
 - A test of our own that boots, logs in, starts a container, switches to another configuration and executes PID 1 again.
 - One with upstream's PID 1 and five of our programs: networkd, resolved, timesyncd, sysusers and tmpfiles.
 

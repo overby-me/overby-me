@@ -4,6 +4,7 @@
   callPackage,
   linuxPackages_latest,
   makeBinaryWrapper,
+  pkgs,
   systemd,
   systemdLibs,
 }: let
@@ -73,7 +74,7 @@ in
         ];
       };
   })
-  .overrideAttrs (old: {
+  .overrideAttrs (finalAttrs: old: {
     nativeBuildInputs = old.nativeBuildInputs ++ [makeBinaryWrapper];
 
     # nixpkgs leaves it out. Without it localed accepts keyboard layouts unchecked, and logs that it could not check them.
@@ -103,6 +104,12 @@ in
       // {
         inherit upstream;
         inherit (upstream) interfaceVersion kbd kmod util-linux;
+        # As the systemd of nixpkgs has them.
+        nixosTests =
+          (import ../nixos {
+            inherit pkgs;
+            package = finalAttrs.finalPackage;
+          }).all;
       }
       # What is there is what upstream's build has, see install.nu.
       // lib.filterAttrs (name: _: lib.hasPrefix "with" name) upstream.passthru;
