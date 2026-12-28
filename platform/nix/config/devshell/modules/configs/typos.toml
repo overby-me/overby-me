@@ -295,9 +295,11 @@ dout_iovec_count = "dout_iovec_count"
 dout_xfer_len = "dout_xfer_len"
 dout_xferp = "dout_xferp"
 dout_resid = "dout_resid"
-# mke2fs's environment, a program of shadow, an attribute of X.509, a DMI string.
+# mke2fs's environment, a program of shadow, a command of keyctl, an attribute of
+# X.509, a DMI string.
 MKE2FS_DEVICE_SECTSIZE = "MKE2FS_DEVICE_SECTSIZE"
 chage = "chage"
+padd = "padd"
 surName = "surName"
 pnYYY = "pnYYY"
 # Local names in the same port, and values of its tests.

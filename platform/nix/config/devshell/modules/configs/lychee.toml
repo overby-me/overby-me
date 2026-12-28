@@ -106,6 +106,8 @@ exclude = [
   # systemd's Varlink services name a few of their manual pages without a slash,
   # and a faithful port has to answer the same.
   'freedesktop\.org/software/systemd/man262',
+  # A real link with a line break of its message right behind it.
+  'discoverable_partitions_specification/n$',
   # Another of those citations: a graph plotted by putting the formula in the
   # URL, which the site no longer answers to.
   'thetamath\.com/',
