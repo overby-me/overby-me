@@ -27,7 +27,7 @@ fn index(entries: &[(&str, &[(u32, &str)])]) -> Index {
     data.extend([first, last]);
     data.extend((first..=last).flat_map(|c| offsets.get(&c).copied().unwrap_or(0).to_be_bytes()));
     data[8..12].copy_from_slice(&root.to_be_bytes());
-    Index(data)
+    Index(Box::new(data))
 }
 
 fn context(config: &str) -> KmodCtx {

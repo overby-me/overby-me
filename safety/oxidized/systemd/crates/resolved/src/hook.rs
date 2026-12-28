@@ -607,24 +607,25 @@ fn hook_query_reply_parameters(
     Some(p)
 }
 
-/// Keeps the reply if it is better than the best so far.
+/// Keeps the reply if it is better than the best so far: records are better than an empty answer, and that is better than a failure.
+/// Among equals the order of the hooks decides.
+///
+/// In C a failure also replaces the success of a hook that is ordered later, but only if it arrives after it, so that there the result
+/// of a lookup depends on which hook is quicker.
 fn hook_query_consider_reply(m: &mut Manager, qc: &HookQueryCandidate, p: QueryReplyParameters) {
     let q = &qc.query;
-    let is_before = || {
-        q.answer_hook
-            .get()
-            .is_none_or(|h| hook_compare(&qc.hook, &h).is_lt())
+    let rank = |rcode: i32, answer: &DnsAnswer| match rcode {
+        DNS_RCODE_SUCCESS if !dns_answer_isempty(answer) => 0,
+        DNS_RCODE_SUCCESS => 1,
+        _ => 2,
     };
 
-    let win = if p.rcode == DNS_RCODE_SUCCESS {
-        // A successful lookup wins over a failure and an empty one, and over those that are ordered later.
-        q.answer_rcode.get() != DNS_RCODE_SUCCESS
-            || dns_answer_isempty(&q.answer.borrow())
-            || (!dns_answer_isempty(&p.answer) && is_before())
-    } else {
-        // A failure wins over nothing at all, and over what is ordered later.
-        q.answer_rcode.get() < 0 || is_before()
-    };
+    let win = q.answer_hook.get().is_none_or(|best| {
+        rank(p.rcode, &p.answer)
+            .cmp(&rank(q.answer_rcode.get(), &q.answer.borrow()))
+            .then_with(|| hook_compare(&qc.hook, &best))
+            .is_lt()
+    });
 
     if win {
         q.answer.replace(p.answer);

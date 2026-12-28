@@ -187,6 +187,7 @@ fn enumerator() -> DeviceEnumerator {
 }
 
 #[test]
+#[ignore = "reads files of every device, which wakes hardware such as graphics cards: for a VM"]
 fn enumerator_devices() {
     let mut e = enumerator();
     exclude_problematic_devices(&mut e);
@@ -196,6 +197,7 @@ fn enumerator_devices() {
 }
 
 #[test]
+#[ignore = "reads files of every device, which wakes hardware such as graphics cards: for a VM"]
 fn enumerator_subsystems() {
     let subsystems = enumerator().subsystems();
     assert!(!subsystems.is_empty());
@@ -230,6 +232,7 @@ fn filter_subsystem_trial() -> bool {
 }
 
 #[test]
+#[ignore = "reads files of every device, which wakes hardware such as graphics cards: for a VM"]
 fn enumerator_filter_subsystem() {
     // Devices may come and go in between.
     assert!((0..20).any(|_| filter_subsystem_trial()));
@@ -332,6 +335,7 @@ fn enumerator_add_all_parents() {
 }
 
 #[test]
+#[ignore = "reads files of every device, which wakes hardware such as graphics cards: for a VM"]
 fn enumerator_prioritized_subsystem() {
     let mut e = enumerator();
     exclude_problematic_devices(&mut e);

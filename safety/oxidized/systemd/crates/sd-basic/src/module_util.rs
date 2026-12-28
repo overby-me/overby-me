@@ -5,10 +5,12 @@
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
-use std::ffi::CString;
+use std::ffi::{CString, c_void};
 use std::fs::File;
+use std::ops::Deref;
 use std::os::fd::AsRawFd;
 use std::process::Command;
+use std::ptr::{NonNull, null_mut};
 
 use crate::conf_files::{ConfFilesFlags, conf_files_list_strv};
 use crate::errno::{Errno, Result, errno_of};
@@ -29,8 +31,53 @@ const CONFIG_DIRS: [&str; 5] = [
 
 const MODULE_INIT_COMPRESSED_FILE: u32 = 4;
 
+/// A file whose pages all processes share, which matters for the many workers of udev.
+struct Mapping {
+    address: NonNull<c_void>,
+    size: usize,
+}
+
+impl Mapping {
+    fn open(path: &str) -> Result<Self> {
+        let f = File::open(path).map_err(|e| errno_of(&e))?;
+        let size = f.metadata().map_err(|e| errno_of(&e))?.len() as usize;
+        // SAFETY: a new mapping, at an address that the kernel chooses. It keeps the file open.
+        let p = unsafe {
+            libc::mmap(
+                null_mut(),
+                size,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                f.as_raw_fd(),
+                0,
+            )
+        };
+        if p == libc::MAP_FAILED {
+            return Err(Errno::last());
+        }
+        let address = NonNull::new(p).ok_or(Errno::ENOMEM)?;
+        Ok(Self { address, size })
+    }
+}
+
+impl Deref for Mapping {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // SAFETY: mapped until drop() with this size. depmod does not change its files, but replaces them.
+        unsafe { std::slice::from_raw_parts(self.address.as_ptr().cast(), self.size) }
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: from mmap(), and nobody can have a reference to it any more.
+        unsafe { libc::munmap(self.address.as_ptr(), self.size) };
+    }
+}
+
 /// What depmod writes: a trie of keys that can be patterns, all numbers in big endian.
-struct Index(Vec<u8>);
+struct Index(Box<dyn Deref<Target = [u8]>>);
 
 const INDEX_MAGIC: u32 = 0xb007_f457;
 const INDEX_VERSION_MAJOR: u32 = 2;
@@ -50,7 +97,7 @@ struct IndexNode<'a> {
 
 impl Index {
     fn open(path: &str) -> Result<Self> {
-        let index = Self(read_full_file(path)?);
+        let index = Self(Box::new(Mapping::open(path)?));
         if index.u32_at(0) != Some(INDEX_MAGIC)
             || index.u32_at(4).map(|v| v >> 16) != Some(INDEX_VERSION_MAJOR)
         {
@@ -323,20 +370,30 @@ const MODULES_ALIAS: &str = "modules.alias.bin";
 const MODULES_SYMBOLS: &str = "modules.symbols.bin";
 const MODULES_BUILTIN_ALIAS: &str = "modules.builtin.alias.bin";
 const MODULES_BUILTIN: &str = "modules.builtin.bin";
+const INDEXES: [&str; 5] = [
+    MODULES_DEP,
+    MODULES_ALIAS,
+    MODULES_SYMBOLS,
+    MODULES_BUILTIN_ALIAS,
+    MODULES_BUILTIN,
+];
 
 impl KmodCtx {
     fn new(dirname: String, config: Config) -> Self {
-        let names = [
-            MODULES_DEP,
-            MODULES_ALIAS,
-            MODULES_SYMBOLS,
-            MODULES_BUILTIN_ALIAS,
-            MODULES_BUILTIN,
-        ];
         Self {
             dirname,
             config,
-            indexes: names.map(|name| (name, OnceCell::new())).into(),
+            indexes: INDEXES.map(|name| (name, OnceCell::new())).into(),
+        }
+    }
+
+    /// `kmod_load_resources()`: once and early, instead of by each child process for itself. What is not there is looked for again when
+    /// it is needed.
+    fn load_resources(&self) {
+        for name in INDEXES {
+            if let Ok(index) = Index::open(&format!("{}/{name}", self.dirname)) {
+                let _ = self.indexes[name].set(Some(index));
+            }
         }
     }
 
@@ -692,7 +749,9 @@ pub fn module_setup_context() -> Result<KmodCtx> {
             crate::log_debug_errno!(e, "Failed to read kernel command line, ignoring");
         }
     }
-    Ok(KmodCtx::new(dirname, config))
+    let ctx = KmodCtx::new(dirname, config);
+    ctx.load_resources();
+    Ok(ctx)
 }
 
 #[cfg(test)]

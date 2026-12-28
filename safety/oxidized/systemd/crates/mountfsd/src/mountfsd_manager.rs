@@ -14,7 +14,7 @@ use sd_daemon_shared::worker::{
 };
 use sd_daemon_shared::{Daemon, application};
 
-const MOUNTFS_WORKERS_MIN: usize = 5;
+const MOUNTFS_WORKERS_MIN: usize = 3;
 const MOUNTFS_WORKERS_MAX: usize = 4096;
 const SOCKET_PATH: &str = "/run/systemd/io.systemd.MountFileSystem";
 

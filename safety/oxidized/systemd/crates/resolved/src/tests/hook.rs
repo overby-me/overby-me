@@ -6,6 +6,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::time::Duration;
 
 use sd_dns::dns_packet::DNS_RCODE_NXDOMAIN;
 use sd_dns::dns_question::{DnsQuestionFlags, dns_question_add, dns_question_new};
@@ -25,7 +26,7 @@ struct Hooks {
 /// What a hook replies: the parameters, or the name of an error.
 type Replies = fn(method: &str, parameters: &Value) -> std::result::Result<Value, &'static str>;
 
-fn serve(stream: UnixStream, replies: Replies) {
+fn serve(stream: UnixStream, replies: Replies, delay: Duration) {
     let mut input = BufReader::new(stream.try_clone().unwrap());
     let mut output = stream;
     loop {
@@ -36,6 +37,9 @@ fn serve(stream: UnixStream, replies: Replies) {
         message.pop();
         let call = parse(&message, ParseFlags::empty()).unwrap();
         let method = call["method"].as_str().unwrap();
+        if method.ends_with(".ResolveRecord") {
+            std::thread::sleep(delay);
+        }
         let mut reply = Builder::new();
         match replies(method.rsplit('.').next().unwrap(), &call["parameters"]) {
             Ok(parameters) => {
@@ -74,6 +78,10 @@ impl Hooks {
 
     /// Returns how many connections there were.
     fn add(&mut self, name: &str, replies: Replies) -> Arc<AtomicUsize> {
+        self.add_slow(name, replies, Duration::ZERO)
+    }
+
+    fn add_slow(&mut self, name: &str, replies: Replies, delay: Duration) -> Arc<AtomicUsize> {
         let listener = UnixListener::bind(self.path(name)).unwrap();
         let connections = Arc::new(AtomicUsize::new(0));
         let n = connections.clone();
@@ -81,7 +89,7 @@ impl Hooks {
             for stream in listener.incoming() {
                 n.fetch_add(1, SeqCst);
                 let stream = stream.unwrap();
-                std::thread::spawn(move || serve(stream, replies));
+                std::thread::spawn(move || serve(stream, replies, delay));
             }
         });
         self.m.hook_stat = None;
@@ -193,6 +201,13 @@ fn nxdomain(method: &str, _: &Value) -> std::result::Result<Value, &'static str>
     }
 }
 
+fn empty(method: &str, _: &Value) -> std::result::Result<Value, &'static str> {
+    match method {
+        "ResolveRecord" => Ok(failure(0)),
+        _ => NO_FILTER,
+    }
+}
+
 fn refused(method: &str, _: &Value) -> std::result::Result<Value, &'static str> {
     match method {
         "ResolveRecord" => Ok(failure(5)),
@@ -223,18 +238,25 @@ fn which_hook_wins() {
     for (name, hooks, expected) in [
         ("order", &[one as Replies, two][..], (0, a(1))),
         ("reverse", &[two, one], (0, a(2))),
-        // Success wins over failure.
+        // Success wins over failure, best with records.
         ("success", &[nxdomain, two], (0, a(2))),
+        ("records", &[empty, two], (0, a(2))),
+        ("empty", &[nxdomain, empty], (0, vec![])),
         ("failure", &[refused, nxdomain], (5, vec![])),
         ("no-opinion", &[no_opinion, nxdomain], (3, vec![])),
         ("nobody", &[no_opinion, error], (-1, vec![])),
     ] {
-        let mut h = Hooks::new(name);
-        for (i, replies) in hooks.iter().enumerate() {
-            h.add(&i.to_string(), *replies);
+        // Whoever is the last to reply.
+        for last in 0..hooks.len() {
+            let mut h = Hooks::new(name);
+            for (i, replies) in hooks.iter().enumerate() {
+                let delay = if i == last { 50 } else { 0 };
+                h.add_slow(&i.to_string(), *replies, Duration::from_millis(delay));
+            }
+            let result = h.query("foo.example");
+            assert_eq!(result.as_ref(), Some(&expected), "{name}, {last} is late");
+            h.free();
         }
-        assert_eq!(h.query("foo.example"), Some(expected), "{name}");
-        h.free();
     }
 }
 
