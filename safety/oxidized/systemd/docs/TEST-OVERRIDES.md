@@ -56,6 +56,7 @@ Repeat these before you look for a fault. Everything else that fails now and the
 |-|-|-|
 | TEST-85-NETWORK-NetworkdRATests, `test_ndisc_route_limit` | sends 528 router advertisements at once, the kernel drops what does not fit into the socket's buffer | ten rounds on a busy machine: C failed 5, ours 3 (debug) and 4 (release) |
 | TEST-58-REPART, `testcase_varlink_subscribe_devices` | udevd opens `/dev/loop0` while it is removed, and the kernel makes it anew | 5 s after `systemd-dissect --detach` the device was back in 6 of 2000 cases with C and 10 of 2000 with ours |
+| TEST-07-PID1, `issue-43700` | PID 1 holds mount jobs back for up to a second when the mount table changes often. If the next reload of the test comes before that is over, the job of the unit that has vanished meets the new unit and mounts without waiting for the device: "No such device" instead of "Host is down". TEST-07 stops there, so repeat it until it gets through | with five VMs at a time C failed 4 of 4 runs of TEST-07 and ours 6 of 7, the subtest alone 1 of 11 with C and 0 of 11 with ours, always with the same messages |
 | TEST-03-JOBS, "Next restart interval calculated as" | journald is behind and the queue of its socket full: after 10 ms PID 1 logs to `/dev/kmsg` instead, without `UNIT=`, and `journalctl -u` finds nothing | once with ours, on a runner that held up journald. With journald stopped on purpose 5 of 5 times with C and with ours |
 
 ## Upstream's unit tests

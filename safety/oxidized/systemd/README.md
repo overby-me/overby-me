@@ -31,15 +31,27 @@ On 2026-12-28, with all programs of the port and its shared library installed to
 | Pass | 103 | 103 |
 | Fail | 0 | 0 |
 
+That was with our programs put into upstream's system. With the package as it is installed 102 tests passed at the first attempt and
+TEST-07-PID1 in a repetition: one of its 58 subtests has a race, which upstream's PID 1 loses as often on the same machine
+([docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md#flaky-with-c-as-well)).
+
 17 of the 103 tests consist of 246 subtests. They passed in one piece, as upstream runs them, and with each subtest in a boot of its
 own, which makes 332 units. Passing means that upstream's own script says so in a virtual machine, with nothing in it patched, and that
 the machine has confirmed that the programs in it are ours. No test is overridden, and each leaves out what it leaves out with C. What a
-pass does not
-say is in [docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md): some tests leave parts out, and TEST-02-UNITTESTS mostly runs
-upstream's compiled unit tests, which test C code.
+pass does not say is in [docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md): some tests leave parts out, and TEST-02-UNITTESTS mostly
+runs upstream's compiled unit tests, which test C code.
 
-- 171 crates with about 800,000 lines, unit tests and generated tables included
-- About 3,400 unit tests, and 86 more that need privileges, a TPM or upstream's programs and are ignored by default
+On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daemons, these pass:
+
+- 12 selected tests of nixpkgs, unmodified. 10 of them are among the 87 that nixpkgs has for its systemd, the other 77 were not tried.
+  `systemd-machinectl`, which is not one of the 87, cannot run: it wants `systemd-vmspawn`.
+- A test of our own that boots, logs in, starts a container, switches to another configuration and executes PID 1 again.
+- One with upstream's PID 1 and five of our programs: networkd, resolved, timesyncd, sysusers and tmpfiles.
+
+In numbers:
+
+- 175 crates with about 800,000 lines, unit tests and generated tables included
+- About 3,360 unit tests, and 94 more that need privileges, a TPM or upstream's programs and are ignored by default
 - The programs were compared with C directly as well, over tens of thousands of command lines and calls. That is not part of the
   suite and does not run by itself, see [docs/TESTING.md](docs/TESTING.md#comparing-with-c)
 
@@ -86,6 +98,9 @@ files, manual pages and what else is no program come from the build of upstream'
 ```nix
 systemd.package = inputs.overby-me.packages.x86_64-linux.oxidized-systemd;
 ```
+
+A NixOS container has a configuration of its own, which needs the line as well. Compared with nixpkgs' systemd, `systemd-vmspawn` and
+AppArmor are missing.
 
 To replace single services only, and keep upstream's PID 1, see `rung1.nix` in
 [`safety/oxidized/nixos`](https://tangled.org/overby.me/overby.me/tree/main/safety/oxidized/nixos).

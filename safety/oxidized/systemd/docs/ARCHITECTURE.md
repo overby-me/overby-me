@@ -173,7 +173,8 @@ Links that upstream has as well: `systemctl` as `halt`, `poweroff`, `reboot`, `s
 `mount.mstack`; the fstab generator as `systemd-sysroot-fstab-check`.
 
 `package/install.nu` does all this over a copy of upstream's installation, and fails if it finds a program of upstream there that is
-neither ours nor listed with a reason in `package/upstream.nuon`.
+neither ours nor listed with a reason in `package/upstream.nuon`. At the end of the build `package/verify.nu` compares every other file with
+upstream's: only store paths in texts and the RUNPATH of upstream's tests may differ.
 
 ## Build options
 
