@@ -21,6 +21,7 @@
 #include <systemd/sd-bus.h>
 #include <systemd/sd-event.h>
 #include <systemd/sd-id128.h>
+#include <systemd/sd-json.h>
 
 #define N(s) ((s) ?: "(null)")
 #define ELEMENTS(x) (sizeof(x) / sizeof((x)[0]))
@@ -193,7 +194,7 @@ static inline void walk(sd_bus_message *m, int depth) {
                 char type = 'X';
                 int r = sd_bus_message_peek_type(m, &type, &contents);
                 if (r <= 0) {
-                        printf("%*speek = %d %d, at_end %d\n", depth * 2, "", r, type, sd_bus_message_at_end(m, 0));
+                        printf("%*s" "peek = %d %d, at_end %d\n", depth * 2, "", r, type, sd_bus_message_at_end(m, 0));
                         return;
                 }
                 printf("%*s%c %s: ", depth * 2, "", type, N(contents));
@@ -228,5 +229,32 @@ static inline void walk(sd_bus_message *m, int depth) {
                 case 'h': printf("descriptor %d\n", fcntl(v.i, F_GETFD)); break;
                 default: printf("'%s'\n", v.s);
                 }
+        }
+}
+
+static inline void hide_number(char *s, const char *name) {
+        while ((s = strstr(s, name))) {
+                s += strlen(name);
+                memmove(s, s + strspn(s, "0123456789"), strlen(s + strspn(s, "0123456789")) + 1);
+        }
+}
+
+/* As JSON, with each combination of flags. Left out are the time, which is the current one if the message has none, and the numbers of
+ * descriptors, since upstream's library loses some of those that come with invalid messages. */
+static inline void json(sd_bus_message *m) {
+        for (uint64_t flags = 0; flags < 4; flags++) {
+                sd_json_variant *v = (void *) -1;
+                int r = sd_bus_message_dump_json(m, flags, &v);
+                printf("json %d = %d", (int) flags, r);
+                if (r >= 0) {
+                        char *s;
+                        OK(sd_json_variant_format(v, 0, &s));
+                        hide_number(s, "\"timestamp-realtime\":");
+                        hide_number(s, "\"fd\":");
+                        printf(" %s, normalized %d sorted %d", s, sd_json_variant_is_normalized(v), sd_json_variant_is_sorted(v));
+                        free(s);
+                        sd_json_variant_unref(v);
+                }
+                printf("\n");
         }
 }

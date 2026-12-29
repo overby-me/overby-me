@@ -1,6 +1,8 @@
 /* bus-message.c: names, errors and messages of sd-bus.h, without a bus. Prints every result, and messages as they are on the wire. */
 #include "bus-util.h"
 
+#include <sys/eventfd.h>
+
 static void names(void) {
         static const char *const l[] = {
                 "", "/", "//", "/a", "/a/", "/a//b", "/a_1/B2", "/a-b", "a", "/\xc3\xa6", "a.b", "a.1b", "1a.b", ".a.b", "a..b", "a.b.", ":1.2", ":a", ":",
@@ -235,6 +237,7 @@ static void finish(Raw *r, sd_bus_message *m, uint64_t cookie) {
         R(sd_bus_message_rewind(m, 1));
         fflush(stdout);
         R(sd_bus_message_dump(m, stdout, 0));
+        json(m);
         R(sd_bus_send(r->bus, m, NULL));
         raw_print(r, "wire");
 }
@@ -731,6 +734,7 @@ static void nulls(void) {
         R(sd_bus_message_rewind(NULL, 1));
         R(sd_bus_message_sensitive(NULL));
         R(sd_bus_message_dump(NULL, NULL, 0));
+        R(sd_bus_message_dump_json(NULL, 0, NULL));
         R(sd_bus_message_seal(NULL, 1, 1));
         R(sd_bus_message_send(NULL));
         printf("%p %p %p %p %p %p %p %p %p %p %p\n", (void *) sd_bus_message_get_signature(NULL, 1), (void *) sd_bus_message_get_path(NULL), (void *) sd_bus_message_get_interface(NULL),
@@ -779,6 +783,45 @@ static void pointers(Raw *raw) {
         sd_bus_message_unref(n);
 }
 
+static void as_json(Raw *raw) {
+        sd_bus_message *m = NULL;
+        sd_json_variant *v = NULL;
+        OK(sd_bus_message_new_signal(raw->bus, &m, "/", "a.b", "C"));
+        R(sd_bus_message_dump_json(m, 0, &v));
+        R(sd_bus_message_dump_json(m, 4, &v));
+        R(sd_bus_message_dump_json(m, 0, NULL));
+        /* Keys that are no strings, twice the same one, and numbers that are none for JSON. */
+        OK(sd_bus_message_append(m, "a{yv}a{bs}a{ds}a{os}a{gs}a{xs}a{ss}", 2, 1, "s", "x", 200, "v", "ad", 2, 1.5, -0., 2, 0, "no", 1, "yes", 2, 1e300, "large", .1, "small", 1, "/path", "x", 1, "ay", "y", 1, INT64_MIN, "z", 2, "same", "1", "same", "2"));
+        OK(sd_bus_message_append(m, "dddtxanaqay", 0. / 0., 1. / 0., -0., UINT64_MAX, INT64_MIN, 2, -1, 1, 0, 1, 255));
+        OK(sd_bus_message_append(m, "a{s(a{sa{sv}}v)}", 1, "deep", 1, "er", 1, "key", "u", 5, "(sv)", "x", "s", "\"\\\n\xc3\xa6"));
+        finish(raw, m, 30);
+        const char *s;
+        OK(sd_bus_message_rewind(m, 1));
+        OK(sd_bus_message_skip(m, "a{yv}a{bs}a{ds}a{os}"));
+        /* Only from here on, as far as the container goes. */
+        R(sd_bus_message_dump_json(m, SD_BUS_MESSAGE_DUMP_SUBTREE_ONLY, &v));
+        OK(sd_bus_message_rewind(m, 1));
+        OK(sd_bus_message_enter_container(m, 'a', "{yv}"));
+        OK(sd_bus_message_enter_container(m, 'e', "yv"));
+        json(m);
+        OK(sd_bus_message_rewind(m, 1));
+        R(sd_bus_message_read(m, "s", &s));
+        sd_json_variant_unref(v);
+        m = sd_bus_message_unref(m);
+
+        /* Descriptors: a directory, a device, something without a name, and as keys. */
+        static const char *const paths[] = { "/", "/dev/null" };
+        for (size_t i = 0; i < 4; i++) {
+                int fd = i < ELEMENTS(paths) ? open(paths[i], O_RDONLY | O_CLOEXEC) : i == 2 ? eventfd(0, EFD_CLOEXEC) : dup(0);
+                OK(sd_bus_message_new_signal(raw->bus, &m, "/", "a.b", "C"));
+                OK(i == 3 ? sd_bus_message_append(m, "a{hs}", 1, fd, "x") : sd_bus_message_append(m, "h", fd));
+                OK(sd_bus_message_seal(m, 31, 0));
+                json(m);
+                m = sd_bus_message_unref(m);
+                close(fd);
+        }
+}
+
 int main(void) {
         begin();
         Raw raw;
@@ -794,6 +837,7 @@ int main(void) {
         replies(&raw);
         copies(&raw);
         pointers(&raw);
+        as_json(&raw);
         raw_close(&raw);
         return 0;
 }

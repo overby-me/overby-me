@@ -1,5 +1,6 @@
 //! Thin wrappers around the system calls the transport needs.
 
+use nix::sys::signal::{SigSet, SigmaskHow, sigprocmask};
 use sd_basic::fd_util::{fd_cloexec, fd_nonblock};
 use sd_basic::signal_util::{reset_all_signal_handlers, reset_signal_mask};
 use sd_basic::socket_address::{RawSockaddr, sockaddr_pretty};
@@ -373,22 +374,18 @@ pub fn reset_signals() {
 ///
 /// The child may only do what is async signal safe, and has to end with `_exit()` or `exec()`.
 pub unsafe fn fork_for_child() -> Result<libc::pid_t> {
-    let mut all = std::mem::MaybeUninit::uninit();
-    let mut saved = std::mem::MaybeUninit::uninit();
-    // SAFETY: both sets are written before they are read.
-    unsafe {
-        libc::sigfillset(all.as_mut_ptr());
-        check(libc::sigprocmask(
-            libc::SIG_BLOCK,
-            all.as_ptr(),
-            saved.as_mut_ptr(),
-        ))?;
-        let pid = check(libc::fork());
-        if pid != Ok(0) {
-            libc::sigprocmask(libc::SIG_SETMASK, saved.as_ptr(), std::ptr::null_mut());
-        }
-        pid
+    let mut saved = SigSet::empty();
+    sigprocmask(
+        SigmaskHow::SIG_BLOCK,
+        Some(&SigSet::all()),
+        Some(&mut saved),
+    )?;
+    // SAFETY: the caller promises what the child does.
+    let pid = check(unsafe { libc::fork() });
+    if pid != Ok(0) {
+        let _ = sigprocmask(SigmaskHow::SIG_SETMASK, Some(&saved), None);
     }
+    pid
 }
 
 /// Runs `f` in a child process and returns what it did. Used where credentials or namespaces have to

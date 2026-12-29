@@ -10,6 +10,9 @@ static uint32_t rnd(uint32_t n) {
         return (uint32_t) (state >> 32) % n;
 }
 
+/* The descriptor that is sent, since what is known about it is in the output. */
+static int null;
+
 /* Marshalling */
 
 typedef struct Buffer {
@@ -150,8 +153,10 @@ static void show(Raw *raw, bool details) {
                 if (!m)
                         continue;
                 describe(m);
-                if (details)
+                if (details) {
                         walk(m, 1);
+                        json(m);
+                }
                 sd_bus_message_unref(m);
         }
 }
@@ -166,7 +171,7 @@ static void messages(void) {
                         raw_send(&raw, "", 0);
                         printf("message %d %d\n", which, big);
                         if (which == 7) {
-                                int fds[] = { 0, 1 };
+                                int fds[] = { null, null };
                                 raw_send_fds(&raw, b.data, b.n, fds, 2);
                         } else
                                 raw_send(&raw, b.data, b.n);
@@ -174,7 +179,7 @@ static void messages(void) {
 
                         /* The number of descriptors does not fit. */
                         for (int n = 0; n < 4; n++) {
-                                int fds[] = { 0, 1, 2 };
+                                int fds[] = { null, null, null };
                                 printf("%d descriptors\n", n);
                                 if (n > 0)
                                         raw_send_fds(&raw, b.data, b.n, fds, n);
@@ -220,7 +225,7 @@ static void random_errors(void) {
                 raw_open(&raw, i % 8 == 7, false);
                 printf("random %d\n", i);
                 if (i % 8 == 7) {
-                        int fds[] = { 0, 1 };
+                        int fds[] = { null, null };
                         raw_send_fds(&raw, b.data, n, fds, 2);
                 } else
                         raw_send(&raw, b.data, n);
@@ -386,6 +391,7 @@ static void authentication(void) {
 
 int main(void) {
         begin();
+        null = OK(open("/dev/null", O_RDWR | O_CLOEXEC));
         authentication();
         messages();
         random_errors();

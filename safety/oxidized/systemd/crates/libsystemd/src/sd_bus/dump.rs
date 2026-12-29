@@ -15,7 +15,8 @@ use super::signature::*;
 use super::types::*;
 use super::util::*;
 
-const KNOWN_FLAGS: u64 = SD_BUS_MESSAGE_DUMP_WITH_HEADER | SD_BUS_MESSAGE_DUMP_SUBTREE_ONLY;
+pub(super) const DUMP_KNOWN_FLAGS: u64 =
+    SD_BUS_MESSAGE_DUMP_WITH_HEADER | SD_BUS_MESSAGE_DUMP_SUBTREE_ONLY;
 
 unsafe extern "C" {
     static stdout: *mut libc::FILE;
@@ -220,7 +221,7 @@ pub unsafe extern "C" fn sd_bus_message_dump(
     flags: u64,
 ) -> c_int {
     assert_return!(!m.is_null(), -EINVAL);
-    assert_return!(flags & !KNOWN_FLAGS == 0, -EINVAL);
+    assert_return!(flags & !DUMP_KNOWN_FLAGS == 0, -EINVAL);
     let f = Output(if f.is_null() { stdout } else { f });
     if flags & SD_BUS_MESSAGE_DUMP_WITH_HEADER != 0 {
         dump_header(m, &f);
