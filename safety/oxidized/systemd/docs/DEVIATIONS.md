@@ -378,6 +378,15 @@ libcryptsetup 2.8.8 then.
 - **Accepted**: `systemd-analyze unit-files` is sorted. `srk` and `identify-tpm2` lack the line that the TSS library prints if there
   is no device.
 - **Accepted**: `systemd-timedated` and `systemd-localed` are those of the reference build: nobody runs `locale-gen`.
+- **Gap**: stack traces of core files are only there for x86-64, AArch64 and Intel386, which is all that C was compared for. A
+  core file of another processor is an error, as in C if elfutils does not know it.
+- **Fixed**: `systemd-coredump` and `systemd-analyze inspect-elf` find the debug information next to a program (`.gnu_debuglink`) also
+  if nobody says where the program is.
+- **Accepted**: a module without a file and without a build ID is named once, C repeats the line. Nobody asks debuginfod.
+- **Fixed**: a library that a static program has loaded, and whose path in the core file does not exist, has names from its memory. That is
+  so with overlayfs, for example. C has them only if nobody says where the program is.
+- **Accepted**: a core file is parsed until 200 million entries of its tables, or 2 GiB of decompressed sections. What comes after that has
+  no names.
 - **Accepted**: `systemd-localed` compiles keymaps by itself. Without xkeyboard-config it accepts every keyboard layout, as C does without
   libxkbcommon, and says so with other words. With the library and without the files C refuses all of them. Errors of syntax do not say
   what was expected.

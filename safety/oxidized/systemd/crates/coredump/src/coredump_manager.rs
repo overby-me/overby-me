@@ -13,7 +13,7 @@ use sd_basic::daemon_util::{
 use sd_basic::errno::errno_is_accept_again;
 use sd_basic::fd_util::fd_nonblock;
 use sd_basic::label_util::mac_init;
-use sd_basic::log::{LOG_DEBUG, LOG_ERR, LOG_WARNING, log_setup};
+use sd_basic::log::{LOG_ERR, LOG_WARNING, log_setup};
 use sd_basic::namespace_util::{NamespaceType, namespace_is_init};
 use sd_basic::pidfd_util::{
     PIDFD_INFO_COREDUMP, PIDFD_INFO_COREDUMP_SIGNAL, pidfd_info_mask_is_supported,
@@ -33,7 +33,6 @@ use sd_daemon_shared::daemon::event_loop;
 use sd_daemon_shared::event_source::{ChildStatus, SignalHandler, add_child, add_signal};
 use sd_daemon_shared::{Daemon, application};
 use sd_event::{Enabled, Fired, PRIORITY_NORMAL, SourceId};
-use sd_shared::elf_util::{dlopen_dw, dlopen_elf};
 use sd_shared::log_full_synthetic;
 
 use crate::coredump_config::CoredumpConfig;
@@ -436,10 +435,6 @@ pub fn coredump_manager() -> Result<i32> {
     log_setup();
     coredump_manager_check_requirements(LOG_ERR)?;
     mac_init()?;
-
-    // The workers have them then, too.
-    let _ = dlopen_dw(LOG_DEBUG);
-    let _ = dlopen_elf(LOG_DEBUG);
 
     let mut m = Manager {
         daemon: Daemon::new().map_err(|e| log_error_errno!(e, "Failed to allocate event loop"))?,

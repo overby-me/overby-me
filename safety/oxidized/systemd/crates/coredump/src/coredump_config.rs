@@ -8,8 +8,7 @@ use sd_basic::conf_parser::{
 use sd_basic::format_util::format_bytes;
 use sd_basic::log::{LOG_DEBUG, LOG_WARNING};
 use sd_basic::string_util::yes_no;
-use sd_basic::{Result, log_debug, log_full, log_warning, string_table};
-use sd_shared::elf_util::dlopen_dw_has_dwfl_set_sysroot;
+use sd_basic::{Result, log_debug, log_full, string_table};
 
 /// Up to this size core files are processed.
 #[cfg(target_pointer_width = "64")]
@@ -124,13 +123,6 @@ fn coredump_parse_config(config: &mut CoredumpConfig) -> Result {
             format_bytes(JOURNAL_SIZE_MAX)
         );
         config.journal_size_max = JOURNAL_SIZE_MAX;
-    }
-
-    if config.enter_namespace && !dlopen_dw_has_dwfl_set_sysroot() {
-        log_warning!(
-            "EnterNamespace= is enabled but libdw does not support dwfl_set_sysroot(), disabling."
-        );
-        config.enter_namespace = false;
     }
 
     log_debug!("Selected storage '{}'.", config.storage.as_str());

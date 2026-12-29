@@ -2,10 +2,6 @@
 
 sd_basic::link_shared_library!();
 
-sd_basic::dlopen_notes! {
-    suggested: "libdw.so.1", "libelf.so.1";
-}
-
 mod coredump_backtrace;
 mod coredump_config;
 mod coredump_context;

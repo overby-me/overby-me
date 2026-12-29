@@ -38,9 +38,7 @@ use sd_bus_shared::bus_locator::{BusLocator, bus_get_property_value};
 use sd_compress::{DEFAULT_COMPRESSION, compress_stream, default_compression_extension};
 use sd_journal::code_location;
 use sd_journal::journal_send::{journal_fd_nonblock, sd_journal_sendv_with_location};
-use sd_shared::elf_util::{
-    ElfObject, ElfObjectWants, dlopen_dw_has_dwfl_set_sysroot, parse_elf_object,
-};
+use sd_shared::elf_util::{ElfObject, ElfObjectWants, parse_elf_object};
 use sd_shared::{log_error_synthetic, log_full_synthetic};
 
 use crate::coredump_config::{CoredumpConfig, CoredumpStorage, coredump_storage_size_max};
@@ -412,10 +410,6 @@ fn maybe_remove_external_coredump(
 
 /// Clones the mount tree of the process, unless the one who sent the core file did.
 fn acquire_pid_mount_tree_fd(config: &CoredumpConfig, context: &mut CoredumpContext) -> Result {
-    if !dlopen_dw_has_dwfl_set_sysroot() {
-        log_debug!("dwfl_set_sysroot() is not supported.");
-        return Err(Errno::EOPNOTSUPP);
-    }
     if context.mount_tree_fd.is_some() {
         return Ok(());
     }

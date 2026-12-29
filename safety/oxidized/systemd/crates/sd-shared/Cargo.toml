@@ -13,6 +13,7 @@ sd-archive = { path = "../sd-archive" }
 sd-basic = { path = "../sd-basic" }
 sd-crypt = { path = "../sd-crypt" }
 sd-device = { path = "../sd-device" }
+sd-elf = { path = "../sd-elf" }
 sd-event = { path = "../sd-event" }
 sd-varlink = { path = "../sd-varlink" }
 

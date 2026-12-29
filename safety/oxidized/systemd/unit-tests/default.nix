@@ -91,6 +91,16 @@
       for f in file_contexts file_contexts.homedirs; do sefcontext_compile $out/compiled/contexts/files/$f; done
     '';
 
+  # Programs that crashed in many ways, for sd-shared.
+  coreDumps =
+    pkgs.runCommandCC "core-dumps" {
+      nativeBuildInputs = with pkgs; [clang gdb go nushell rustc xz];
+      hardeningDisable = ["all"];
+    } ''
+      export HOME=$PWD
+      nu --no-config-file ${../crates/sd-elf/tests}/make-core-dumps.nu $out
+    '';
+
   # The test of Unicode, which nixpkgs only has in there.
   idnaTest = pkgs.runCommand "IdnaTestV2.txt" {} ''
     tar -xOf ${pkgs.icu.src} --wildcards '*/IdnaTestV2.txt' >$out
@@ -218,6 +228,8 @@ in
         LIBCRACK = "${pkgs.cracklib}/lib/libcrack.so.2";
         CRACKLIB_DICT = "${pkgs.cracklib}/share/cracklib/pw_dict";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
+        ELFUTILS = "${lib.getLib pkgs.elfutils}/lib";
+        CORE_DUMPS = coreDumps;
         LIBIDN2 = "${lib.getLib pkgs.libidn2}/lib/libidn2.so.0";
         UNICODE_DATA = "${pkgs.unicode-character-database}/share/unicode";
         UNICODE_IDNA = "${pkgs.unicode-idna}/share/unicode/idna";

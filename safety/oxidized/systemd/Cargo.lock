@@ -695,6 +695,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "gimli"
+version = "0.34.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
+
+[[package]]
 name = "gpt-auto-generator"
 version = "0.1.0"
 dependencies = [
@@ -1803,6 +1809,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-elf"
+version = "0.1.0"
+dependencies = [
+ "gimli",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-compress",
+]
+
+[[package]]
 name = "sd-event"
 version = "0.1.0"
 dependencies = [
@@ -2009,6 +2026,7 @@ dependencies = [
  "sd-crypt",
  "sd-crypto",
  "sd-device",
+ "sd-elf",
  "sd-event",
  "sd-varlink",
 ]
@@ -3521,6 +3539,7 @@ dependencies = [
  "sd-device",
  "sd-dissect",
  "sd-dns",
+ "sd-elf",
  "sd-event",
  "sd-fdisk",
  "sd-home-shared",

@@ -1,0 +1,13 @@
+[package]
+name = "sd-elf"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later"
+
+[dependencies]
+gimli = { version = "0.34", default-features = false, features = ["read"] }
+libc = "0.2"
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+sd-compress = { path = "../sd-compress" }

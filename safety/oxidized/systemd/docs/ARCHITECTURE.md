@@ -22,6 +22,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-pwquality` | libpwquality, cracklib and `password-quality-util.c` | checks new passwords and suggests some |
 | `sd-xkb` | the part of libxkbcommon that compiles keymaps | says whether there is a keyboard layout |
 | `sd-idn` | libidn2's role | domain names with characters outside of ASCII, with tables from the data of Unicode |
+| `sd-elf` | elfutils' role | stack traces of core files, and notes of ELF files |
 | `sd-event` | `sd-event` | the event loop |
 | `sd-bus` | `sd-bus` | D-Bus: connections, messages, objects, introspection |
 | `sd-varlink` | `sd-varlink`, the dispatcher of `sd-json` | Varlink, its interface definitions, `sd_basic::json` with what takes objects apart |
@@ -157,7 +158,6 @@ not there.
 | `libssl.so.4` or `.3`, unless `CRYPTO=rust` | resolved (DNS over TLS) |
 | `libcryptsetup.so.12` | cryptsetup, veritysetup, integritysetup, cryptenroll, growfs, homework, repart, and whatever opens an encrypted image |
 | `libfido2.so.1`, unless `CRYPTO=rust` | cryptsetup, cryptenroll, homectl, homework, the token plugin |
-| `libdw.so.1`, `libelf.so.1` | coredump, `systemd-analyze inspect-elf` |
 | modules for PKCS#11, by the makers of tokens | cryptsetup, cryptenroll, homectl, homework, the token plugin for PKCS#11: those that are configured, see [below](#pkcs11) |
 | `libtss2-tcti-NAME.so.0` | whatever uses a TPM, if `$SYSTEMD_TPM2_DEVICE` says `NAME:...` for a transport other than `device` and `swtpm` |
 
@@ -166,9 +166,10 @@ These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::
 1), libqrencode (`qrencode`), PCRE2 (`pcre2_util`), libselinux (`selinux`), libapparmor (`apparmor_util`), the TSS (`sd_tpm2::tss`),
 libmicrohttpd (`journal-remote`), libcurl (`sd-http`), libpam (`sd-pam`), libp11-kit (`sd-pkcs11`), liblzma, liblz4 and libzstd
 (`sd-compress`, where crates stand in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`), libarchive (`sd-archive`),
-libxcrypt (`sd-crypt-hash`), libpwquality and cracklib (`sd-pwquality`), libxkbcommon (`sd-xkb`), libidn2 (`sd-idn`). rustls stands
-in for GnuTLS and OpenSSL where there is HTTP, `sd-tls`. What is security relevant and new here is worth a second look: the seccomp
-compiler, `sd_basic::selinux`, the X.509 code of `sd-tls`, `sd-http`, `sd-pam`, `sd-crypt-hash`, and `sd_tpm2::tss`.
+libxcrypt (`sd-crypt-hash`), libpwquality and cracklib (`sd-pwquality`), libxkbcommon (`sd-xkb`), libidn2 (`sd-idn`), elfutils
+(`sd-elf`, where the crate `gimli` reads DWARF). rustls stands in for GnuTLS and OpenSSL where there is HTTP, `sd-tls`. What is
+security relevant and new here is worth a second look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of `sd-tls`,
+`sd-http`, `sd-pam`, `sd-crypt-hash`, and `sd_tpm2::tss`.
 
 Some are translations, whose license has to stay with the source and to go along with the programs: the encoder for zstd and parts
 of the decoder of libzstd (`src/zstd/LICENSE` of `sd-compress`), `sd-fido2` of libfido2 (`LICENSE`), `sd-archive` of libarchive

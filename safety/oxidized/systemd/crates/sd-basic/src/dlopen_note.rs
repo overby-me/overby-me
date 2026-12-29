@@ -45,14 +45,6 @@ macro_rules! __dlopen_library {
         $crate::__dlopen_emit! { $kind cryptsetup_of_plugin $p "cryptsetup"
             "Support for disk encryption, integrity, and authentication" "libcryptsetup.so.12" }
     };
-    ($kind:ident $p:ident "libdw.so.1") => {
-        $crate::__dlopen_emit! { $kind dw $p "dw"
-            "Support for backtrace and ELF package metadata decoding from core files" "libdw.so.1" }
-    };
-    ($kind:ident $p:ident "libelf.so.1") => {
-        $crate::__dlopen_emit! { $kind elf $p "elf"
-            "Support for backtraces and reading ELF package metadata from core files" "libelf.so.1" }
-    };
     ($kind:ident $p:ident "libfido2.so.1") => {
         $crate::__dlopen_emit! { $kind fido2 $p "fido2" "Support fido2 for encryption and authentication" "libfido2.so.1" }
     };
@@ -180,8 +172,8 @@ macro_rules! __dlopen_emit {
 mod tests {
     #[test]
     fn notes_of_this_program() {
-        crate::dlopen_note!("libelf.so.1", suggested);
-        crate::dlopen_note!("libelf.so.1", suggested);
+        crate::dlopen_note!("libcryptsetup.so.12", suggested);
+        crate::dlopen_note!("libcryptsetup.so.12", suggested);
         crate::dlopen_note!("libcrypto.so.4", recommended);
         let program = std::fs::read("/proc/self/exe").unwrap();
         let notes = |json: &[u8]| {
@@ -190,9 +182,12 @@ mod tests {
             note.push(0);
             program.windows(note.len()).filter(|w| **w == note).count()
         };
-        let elf = br#"[{"feature":"elf","description":"Support for backtraces and reading ELF package metadata from core files","priority":"suggested","soname":["libelf.so.1"]}]"#;
+        let cryptsetup = br#"[{"feature":"cryptsetup","description":"Support for disk encryption, integrity, and authentication","priority":"suggested","soname":["libcryptsetup.so.12"]}]"#;
         let crypto = br#"[{"feature":"libcrypto","description":"Support for cryptographic operations","priority":"recommended","soname":["libcrypto.so.4","libcrypto.so.3"]}]"#;
-        assert_eq!(notes(elf), 1);
+        assert_eq!(
+            notes(cryptsetup),
+            usize::from(crate::config::HAVE_LIBCRYPTSETUP)
+        );
         assert_eq!(notes(crypto), usize::from(!crate::config::CRYPTO_IN_RUST));
     }
 }

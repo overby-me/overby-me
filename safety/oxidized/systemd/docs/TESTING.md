@@ -36,7 +36,7 @@ To run such a test by hand:
 
 ```sh
 libs=$(nix build --no-link --print-out-paths \
-  nixpkgs#{openssl,cryptsetup,elfutils,libfido2}^out \
+  nixpkgs#{openssl,cryptsetup,libfido2}^out \
   nixpkgs#{util-linux}^lib | sed 's,$,/lib,' | paste -sd:)
 LD_LIBRARY_PATH=$libs cargo test -p sd-shared -- --nocapture
 ```
@@ -62,6 +62,7 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | `PAM_SYSTEMD=.../lib/security/pam_systemd.so` | for sd-pam: `-- --ignored our_module` loads this one, ours or upstream's, neither of which is linked against libpam |
 | `LIBAPPARMOR=.../lib/libapparmor.so.1` | for sd-basic: `-- --ignored same_caches` makes up features and policies, and compares what libapparmor and ours find and load |
 | `LIBSEPOL=.../lib/libsepol.so.2`, `SELINUX_POLICY_FILES=.../policy.35:...` | `-- --ignored same_downgrades` makes these policies older with libsepol and with ours |
+| `ELFUTILS=.../lib`, `CORE_DUMPS=DIRECTORY` | the directory of libdw.so.1 and libelf.so.1, and core files that `crates/sd-elf/tests/make-core-dumps.nu DIRECTORY` makes with gdb and the compilers in `$PATH`, for sd-shared: `cargo test --release -p sd-shared elfutils -- --ignored --nocapture --test-threads=1` compares stack traces and metadata, also of `$N` damaged copies |
 | `LIBIDN2=.../lib/libidn2.so.0` | libidn2, for sd-idn: `cargo test --release -p sd-idn -- --ignored --nocapture` compares names with every character, those of Unicode's test and `$N` random ones |
 | `UNICODE_DATA=.../share/unicode`, `UNICODE_IDNA=.../share/unicode/idna`, `IDNA_TEST=.../IdnaTestV2.txt` | the files of Unicode, from `unicode-character-database` and `unicode-idna` of nixpkgs and from the sources of ICU, for sd-idn as well. With `WRITE_TABLES=1` the test `tables_are` writes `crates/sd-idn/src/tables.rs` from them, which is how to go to a new version of Unicode |
 | `LIBXKBCOMMON=.../lib/libxkbcommon.so.0`, `XKB_CONFIG_ROOT=.../share/X11/xkb` | the original of sd-xkb, and the files of xkeyboard-config: `cargo test --release -p sd-xkb -- --ignored --nocapture` compares verdicts and errors for all models, layouts, variants and options, `$N` random names, and `$N` times files with a mistake |
