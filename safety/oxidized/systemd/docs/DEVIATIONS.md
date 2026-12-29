@@ -151,7 +151,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   GCM or ChaCha20, and no key exchange with P-521, X448, finite fields or ML-KEM. Keys and signatures that it does not have are left to
   libcrypto, if there is one: P-521, Ed448, and RSA below 2048 bits, which only the servers accept, as in C. Messages about handshakes
   that fail are others. `--gnutls-log=` is checked and has no effect.
-- **Gap**: journal-upload has no SOCKS and no HTTPS proxies (an error) and no HTTP/2.
+- **Gap**: journal-upload has no HTTP/2.
+- **Accepted**: journal-upload does not offer GSSAPI to a SOCKS5 proxy.
 - **Accepted**: journal-gatewayd serves all connections in one thread.
 
 ## Devices

@@ -9,32 +9,74 @@ use rustls::{ClientConnection, Connection, ServerConnection};
 /// What one read from the socket asks for.
 const READ_SIZE: usize = 64 * 1024;
 
-struct Socket(OwnedFd);
+/// What carries the bytes: a socket, or a connection with TLS to a proxy, and what of its data nobody has taken yet.
+enum Carrier {
+    Socket(OwnedFd),
+    Tunnel(Box<Transport>, Vec<u8>),
+}
 
-impl Read for &Socket {
+fn to_io(e: TransportError) -> io::Error {
+    match e {
+        TransportError::Io(e) => e,
+        TransportError::Tls(e) => io::Error::other(e),
+    }
+}
+
+impl Read for Carrier {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        // SAFETY: the kernel writes at most `buf.len()` bytes.
-        let n = unsafe { libc::recv(self.0.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
+        let n = match self {
+            Self::Socket(fd) => {
+                // SAFETY: the kernel writes at most `buf.len()` bytes.
+                unsafe { libc::recv(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) }
+            }
+            Self::Tunnel(t, data) => {
+                if data.is_empty() && t.read(data).map_err(to_io)? == Progress::Blocked {
+                    return Err(ErrorKind::WouldBlock.into());
+                }
+                let n = data.len().min(buf.len());
+                buf[..n].copy_from_slice(&data[..n]);
+                data.drain(..n);
+                return Ok(n);
+            }
+        };
         usize::try_from(n).ok().ok_or(io::Error::last_os_error())
     }
 }
 
-impl Write for &Socket {
+impl Write for Carrier {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        // SAFETY: the buffer is valid for the length given.
-        let n = unsafe {
-            libc::send(
-                self.0.as_raw_fd(),
-                buf.as_ptr().cast(),
-                buf.len(),
-                libc::MSG_NOSIGNAL,
-            )
+        let n = match self {
+            Self::Socket(fd) => {
+                // SAFETY: the buffer is valid for the length given.
+                unsafe {
+                    libc::send(
+                        fd.as_raw_fd(),
+                        buf.as_ptr().cast(),
+                        buf.len(),
+                        libc::MSG_NOSIGNAL,
+                    )
+                }
+            }
+            Self::Tunnel(t, _) => {
+                let mut left = buf.to_vec();
+                t.write(&mut left).map_err(to_io)?;
+                return match buf.len() - left.len() {
+                    0 => Err(ErrorKind::WouldBlock.into()),
+                    n => Ok(n),
+                };
+            }
         };
         usize::try_from(n).ok().ok_or(io::Error::last_os_error())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        match self {
+            Self::Socket(_) => Ok(()),
+            Self::Tunnel(t, _) => match t.flush_tls().map_err(to_io)? {
+                Progress::Blocked => Err(ErrorKind::WouldBlock.into()),
+                _ => Ok(()),
+            },
+        }
     }
 }
 
@@ -70,7 +112,7 @@ pub enum Progress {
 }
 
 pub struct Transport {
-    socket: Socket,
+    carrier: Carrier,
     tls: Option<Connection>,
 }
 
@@ -81,36 +123,41 @@ fn again(e: &io::Error) -> bool {
 impl Transport {
     pub fn new(socket: OwnedFd) -> Self {
         Self {
-            socket: Socket(socket),
+            carrier: Carrier::Socket(socket),
             tls: None,
         }
     }
 
     pub fn server(socket: OwnedFd, tls: ServerConnection) -> Self {
         Self {
-            socket: Socket(socket),
+            carrier: Carrier::Socket(socket),
             tls: Some(tls.into()),
         }
     }
 
-    pub fn client(socket: OwnedFd, tls: ClientConnection) -> Self {
+    /// TLS over a connection that is there. What it has to say already must have been read.
+    pub fn client(connection: Self, tls: ClientConnection) -> Self {
         Self {
-            socket: Socket(socket),
+            carrier: match connection {
+                Self {
+                    carrier: carrier @ Carrier::Socket(_),
+                    tls: None,
+                } => carrier,
+                t => Carrier::Tunnel(Box::new(t), Vec::new()),
+            },
             tls: Some(tls.into()),
         }
     }
 
     pub fn fd(&self) -> BorrowedFd<'_> {
-        self.socket.0.as_fd()
+        match &self.carrier {
+            Carrier::Socket(fd) => fd.as_fd(),
+            Carrier::Tunnel(t, _) => t.fd(),
+        }
     }
 
     pub fn raw_fd(&self) -> RawFd {
-        self.socket.0.as_raw_fd()
-    }
-
-    /// Without TLS
-    pub fn into_socket(self) -> OwnedFd {
-        self.socket.0
+        self.fd().as_raw_fd()
     }
 
     pub fn peer_certificates(&self) -> &[CertificateDer<'static>] {
@@ -126,6 +173,11 @@ impl Transport {
 
     /// What to poll for after [`Progress::Blocked`], if `events` is what the caller waits for.
     pub fn events(&self, events: u32) -> u32 {
+        if let Carrier::Tunnel(t, _) = &self.carrier
+            && !t.flushed()
+        {
+            return events | libc::EPOLLOUT as u32;
+        }
         match &self.tls {
             Some(t) if t.is_handshaking() => {
                 (if t.wants_write() {
@@ -142,14 +194,17 @@ impl Transport {
     fn flush_tls(&mut self) -> Result<Progress, TransportError> {
         if let Some(tls) = &mut self.tls {
             while tls.wants_write() {
-                match tls.write_tls(&mut &self.socket) {
+                match tls.write_tls(&mut self.carrier) {
                     Ok(_) => {}
                     Err(e) if again(&e) => return Ok(Progress::Blocked),
                     Err(e) => return Err(e.into()),
                 }
             }
         }
-        Ok(Progress::Done)
+        match self.carrier.flush() {
+            Err(e) if again(&e) => Ok(Progress::Blocked),
+            r => Ok(r.map(|()| Progress::Done)?),
+        }
     }
 
     /// Reads from the socket once.
@@ -157,7 +212,7 @@ impl Transport {
         let Some(tls) = &mut self.tls else {
             return Ok(Progress::Done);
         };
-        match tls.read_tls(&mut &self.socket) {
+        match tls.read_tls(&mut self.carrier) {
             Ok(0) => return Ok(Progress::End),
             Ok(_) => {}
             Err(e) if again(&e) => return Ok(Progress::Blocked),
@@ -193,7 +248,7 @@ impl Transport {
         if self.tls.is_none() {
             let old = input.len();
             input.resize(old + READ_SIZE, 0);
-            let r = (&self.socket).read(&mut input[old..]);
+            let r = self.carrier.read(&mut input[old..]);
             input.truncate(old + *r.as_ref().unwrap_or(&0));
             return match r {
                 Ok(0) => Ok(Progress::End),
@@ -259,7 +314,7 @@ impl Transport {
                     }
                     Err(e) => Err(e),
                 },
-                None => (&self.socket).write(&output[sent..]),
+                None => self.carrier.write(&output[sent..]),
             };
             match r {
                 Ok(n) => sent += n,
@@ -274,6 +329,10 @@ impl Transport {
     /// Whether everything that was given to [`Self::write`] is on its way.
     pub fn flushed(&self) -> bool {
         self.tls.as_ref().is_none_or(|t| !t.wants_write())
+            && match &self.carrier {
+                Carrier::Socket(_) => true,
+                Carrier::Tunnel(t, _) => t.flushed(),
+            }
     }
 
     /// Tells the peer that there will be nothing more. What it still sends is dropped, or the kernel would reset
@@ -283,11 +342,14 @@ impl Transport {
             tls.send_close_notify();
             let _ = self.flush_tls();
         }
+        if let Carrier::Tunnel(t, _) = self.carrier {
+            return t.shutdown();
+        }
         // SAFETY: takes a descriptor and a number.
         unsafe { libc::shutdown(self.raw_fd(), libc::SHUT_WR) };
         let mut buf = [0; 4096];
         for _ in 0..256 {
-            if !(&self.socket).read(&mut buf).is_ok_and(|n| n > 0) {
+            if !self.carrier.read(&mut buf).is_ok_and(|n| n > 0) {
                 break;
             }
         }

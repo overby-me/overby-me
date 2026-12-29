@@ -4,18 +4,20 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io;
-use std::net::{SocketAddr, ToSocketAddrs};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
 use rustls::ClientConnection;
 use rustls::pki_types::ServerName;
+use sd_basic::env_util::secure_getenv;
 use sd_basic::hexdecoct::base64mem;
 use sd_basic::socket_address::Sockaddr;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_MSEC, USEC_PER_SEC, Usec, now, usec_add};
 use sd_basic::{Errno, log_debug};
 
-use crate::http_proxy::detect_proxy;
+use crate::http_proxy::{Proxy, ProxyKind, detect_proxy};
+use crate::http_socks;
 use crate::http_transport::{Progress, Transport, TransportError};
 use crate::tls::{KeyPairError, ServerCertificateError, client_config};
 use crate::x509::TrustStore;
@@ -243,14 +245,48 @@ enum Length {
     UntilClose,
 }
 
-fn since_ms(start: Usec) -> Usec {
+/// The addresses of a host. curl does not ask anybody about `localhost`.
+pub(crate) fn resolve(host: &str, port: u16) -> Option<Vec<SocketAddr>> {
+    let name = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    if name == "localhost" || name.ends_with(".localhost") {
+        return Some(vec![
+            (Ipv6Addr::LOCALHOST, port).into(),
+            (Ipv4Addr::LOCALHOST, port).into(),
+        ]);
+    }
+    // This may take longer than the timeout, there is no way to interrupt it.
+    (host, port).to_socket_addrs().ok().map(Iterator::collect)
+}
+
+/// The certificates that this system trusts: where OpenSSL is told that they are, or where distributions have them. curl does not use those
+/// for the server to check a proxy.
+fn system_trust() -> TrustStore {
+    const FILES: [&str; 4] = [
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/ssl/cert.pem",
+    ];
+    let pem = match secure_getenv("SSL_CERT_FILE") {
+        Some(file) => std::fs::read(file).ok(),
+        None => FILES.iter().find_map(|f| std::fs::read(f).ok()),
+    };
+    pem.and_then(|pem| TrustStore::from_pem(&pem))
+        .unwrap_or_else(|| TrustStore::empty())
+}
+
+pub(crate) fn since_ms(start: Usec) -> Usec {
     now(libc::CLOCK_MONOTONIC).saturating_sub(start) / USEC_PER_MSEC
 }
 
 /// Whether there is anything to do before the deadline.
-fn poll(t: &Transport, events: i16, deadline: Usec) -> bool {
+pub(crate) fn poll(t: &Transport, events: i16, deadline: Usec) -> bool {
+    poll_fd(t.raw_fd(), events, deadline)
+}
+
+fn poll_fd(fd: RawFd, events: i16, deadline: Usec) -> bool {
     let mut fd = libc::pollfd {
-        fd: t.raw_fd(),
+        fd,
         events,
         revents: 0,
     };
@@ -353,6 +389,7 @@ impl Client {
     fn request(&self, url: &Url, headers: &[String], expect: bool) -> Result<String, String> {
         // Through a tunnel the server does not have to know about the proxy.
         let proxy = if url.tls { None } else { detect_proxy(url)? };
+        let proxy = proxy.filter(Proxy::speaks_http);
         let origin = if proxy.is_some() {
             format!("http://{}", url.host_header())
         } else {
@@ -364,7 +401,7 @@ impl Client {
             url.host_header()
         );
         if let Some(p) = &proxy {
-            r.push_str(&authorization("Proxy-Authorization", p));
+            r.push_str(&authorization("Proxy-Authorization", &p.url));
         }
         r.push_str(&authorization("Authorization", url));
         let _ = write!(r, "User-Agent: {}\r\n", self.options.user_agent);
@@ -384,16 +421,62 @@ impl Client {
 
     fn connect(&self, url: &Url, start: Usec, deadline: Usec) -> Result<Transport, String> {
         let proxy = detect_proxy(url)?;
-        let first = proxy.as_ref().unwrap_or(url);
-        // This may take longer than the timeout, there is no way to interrupt it.
-        let addresses: Vec<SocketAddr> = match (first.host.as_str(), first.port).to_socket_addrs() {
-            Ok(a) => a.collect(),
-            Err(_) => {
-                let what = if proxy.is_some() { "proxy" } else { "host" };
-                return Err(format!("Could not resolve {what}: {}", first.host));
-            }
-        };
         let connect_deadline = deadline.min(usec_add(start, CONNECT_TIMEOUT_USEC));
+        let socket = Self::connect_socket(url, proxy.as_ref(), start, connect_deadline)?;
+        let mut transport = Transport::new(socket);
+        if let Some(p) = &proxy {
+            if p.kind == ProxyKind::Https {
+                let tls = tls_connection(&p.url, &TlsFiles::default(), Some(system_trust()))?;
+                transport = Transport::client(transport, tls);
+                handshake(&mut transport, &p.url, start, connect_deadline)?;
+            }
+            http_socks::connect(&mut transport, p, url, start, connect_deadline)?;
+            if url.tls && p.speaks_http() {
+                self.tunnel(&mut transport, &p.url, url, start, connect_deadline)?;
+            }
+        }
+        if url.tls {
+            let trust =
+                match &self.options.tls.trust {
+                    None => None,
+                    Some(file) => {
+                        let store = std::fs::read(file)
+                            .ok()
+                            .and_then(|pem| TrustStore::from_pem(&pem));
+                        Some(store.ok_or_else(|| {
+                            format!("error adding trust anchors from file: {file}")
+                        })?)
+                    }
+                };
+            let tls = tls_connection(url, &self.options.tls, trust)?;
+            transport = Transport::client(transport, tls);
+            handshake(&mut transport, url, start, connect_deadline)?;
+        }
+        Ok(transport)
+    }
+
+    /// Connects to the proxy, or to the server without one.
+    fn connect_socket(
+        url: &Url,
+        proxy: Option<&Proxy>,
+        start: Usec,
+        connect_deadline: Usec,
+    ) -> Result<OwnedFd, String> {
+        let first = proxy.map_or(url, |p| &p.url);
+        let addresses: Vec<Sockaddr> = match proxy.and_then(|p| p.path.as_ref()) {
+            Some(path) => vec![Sockaddr::Unix(path.clone().into_bytes())],
+            None => resolve(&first.host, first.port)
+                .ok_or_else(|| {
+                    let what = if proxy.is_some() { "proxy" } else { "host" };
+                    format!("Could not resolve {what}: {}", first.host)
+                })?
+                .into_iter()
+                .map(|a| match a {
+                    SocketAddr::V4(a) => Sockaddr::Inet(a),
+                    SocketAddr::V6(a) => Sockaddr::Inet6(a),
+                })
+                .collect(),
+        };
         let mut socket = Err(Errno::ENOENT);
         for (i, address) in addresses.iter().enumerate() {
             let t = now(libc::CLOCK_MONOTONIC);
@@ -401,13 +484,13 @@ impl Client {
             socket = connect_address(address, t + share);
             match &socket {
                 Ok(_) => {
-                    log_debug!("Established connection to {} ({address})", first.host);
+                    log_debug!("Established connection to {}", first.host);
                     break;
                 }
-                Err(e) => log_debug!("connect to {address} failed: {}", e.desc()),
+                Err(e) => log_debug!("connect to {} failed: {}", first.host, e.desc()),
             }
         }
-        let socket = socket.ok().ok_or({
+        socket.ok().ok_or({
             if now(libc::CLOCK_MONOTONIC) >= connect_deadline {
                 format!(
                     "Connection timed out after {} milliseconds",
@@ -415,56 +498,31 @@ impl Client {
                 )
             } else {
                 let over = proxy
-                    .as_ref()
-                    .map(|p| format!("over proxy {} ", p.host))
+                    .map(|p| format!("over proxy {} ", p.name()))
                     .unwrap_or_default();
+                // A proxy that takes the request itself is as good as the server.
+                let to = proxy
+                    .filter(|p| p.speaks_http() && !url.tls)
+                    .map_or(url, |p| &p.url);
                 format!(
                     "Failed to connect to {}:{} {over}after {} ms: Could not connect to server",
-                    url.host,
-                    url.port,
+                    to.host,
+                    to.port,
                     since_ms(start)
                 )
             }
-        })?;
-        if !url.tls {
-            return Ok(Transport::new(socket));
-        }
-        let socket = match &proxy {
-            Some(p) => self.tunnel(socket, p, url, start, connect_deadline)?,
-            None => socket,
-        };
-
-        let mut transport = Transport::client(socket, self.tls_connection(url)?);
-        loop {
-            match transport.handshake() {
-                Ok(Progress::Done) => return Ok(transport),
-                Ok(Progress::Blocked) => {
-                    if !poll(
-                        &transport,
-                        transport.events(libc::EPOLLIN as u32) as i16,
-                        connect_deadline,
-                    ) {
-                        return Err(format!(
-                            "SSL connection timed out after {} milliseconds",
-                            since_ms(start)
-                        ));
-                    }
-                }
-                Ok(Progress::End) => return Err(tls_syscall_error(url)),
-                Err(e) => return Err(tls_error(&e, url)),
-            }
-        }
+        })
     }
 
     /// Has the proxy connect us to the server.
     fn tunnel(
         &self,
-        socket: OwnedFd,
+        t: &mut Transport,
         proxy: &Url,
         url: &Url,
         start: Usec,
         deadline: Usec,
-    ) -> Result<OwnedFd, String> {
+    ) -> Result<(), String> {
         let host = if url.host.contains(':') {
             format!("[{}]", url.host)
         } else {
@@ -476,19 +534,18 @@ impl Client {
             authorization("Proxy-Authorization", proxy),
             self.options.user_agent
         );
-        let mut t = Transport::new(socket);
         let (mut output, mut input) = (request.into_bytes(), Vec::new());
         loop {
             let failed = |e: TransportError| format!("Recv failure: {e}");
             let events = match t.write(&mut output).map_err(failed)? {
-                Progress::Blocked => libc::POLLIN | libc::POLLOUT,
-                _ => libc::POLLIN,
+                Progress::Blocked => libc::EPOLLIN | libc::EPOLLOUT,
+                _ => libc::EPOLLIN,
             };
             match t.read(&mut input).map_err(failed)? {
                 Progress::End => return Err("Proxy CONNECT aborted".into()),
                 Progress::Done => {}
                 Progress::Blocked => {
-                    if !poll(&t, events, deadline) {
+                    if !poll(t, t.events(events as u32) as i16, deadline) {
                         return Err(format!(
                             "Proxy CONNECT aborted due to timeout after {} ms",
                             since_ms(start)
@@ -499,72 +556,83 @@ impl Client {
             match parse_head(&mut input)? {
                 None => {}
                 Some(r) if r.status < 200 => {}
-                Some(r) if r.status < 300 => return Ok(t.into_socket()),
+                Some(r) if r.status < 300 => return Ok(()),
                 Some(r) => return Err(format!("CONNECT tunnel failed, response {}", r.status)),
             }
         }
     }
+}
 
-    fn tls_connection(&self, url: &Url) -> Result<ClientConnection, String> {
-        let trust = match &self.options.tls.trust {
-            None => None,
-            Some(file) => {
-                let store = std::fs::read(file)
-                    .ok()
-                    .and_then(|pem| TrustStore::from_pem(&pem));
-                Some(store.ok_or_else(|| format!("error adding trust anchors from file: {file}"))?)
+/// `files` only matter for the certificate of the client.
+fn tls_connection(
+    url: &Url,
+    files: &TlsFiles,
+    trust: Option<TrustStore>,
+) -> Result<ClientConnection, String> {
+    let (key, certificate) = files.client.clone().unwrap_or_default();
+    let bad_certificate = |e: &str| {
+        format!(
+            "could not load PEM client certificate from {certificate}, OpenSSL error {e}, (no key found, wrong \
+             passphrase, or wrong file format?)"
+        )
+    };
+    let bad_key = || format!("unable to set private key file: '{key}' type PEM");
+    let files = match &files.client {
+        None => None,
+        Some((key, certificate)) => {
+            let certificate = std::fs::read(certificate).map_err(|e| {
+                let code = 0x8000_0000 | e.raw_os_error().unwrap_or(0) as u32;
+                bad_certificate(&format!(
+                    "error:{code:08X}:system library::{}",
+                    io_error(&e)
+                ))
+            })?;
+            Some((std::fs::read(key).ok().ok_or(bad_key())?, certificate))
+        }
+    };
+    let config = client_config(
+        &url.host,
+        files.as_ref().map(|(k, c)| (&k[..], &c[..])),
+        trust,
+    );
+    let config = config.map_err(|e| match e {
+        KeyPairError::BadCertificate => {
+            bad_certificate("error:0480006C:PEM routines::no start line")
+        }
+        KeyPairError::BadKey => bad_key(),
+        KeyPairError::ShortKey => bad_certificate("error:0A00018F:SSL routines::ee key too small"),
+        KeyPairError::WeakDigest => bad_certificate("error:0A00018E:SSL routines::ca md too weak"),
+        KeyPairError::Mismatch => e.to_string(),
+    })?;
+    // What is not a valid name is not sent. The certificate is compared with the real one.
+    let (config, name) = match ServerName::try_from(url.host.clone()) {
+        Ok(name) => (config, name),
+        Err(_) => {
+            let mut config = (*config).clone();
+            config.enable_sni = false;
+            let any = std::net::IpAddr::from([0, 0, 0, 0]);
+            (Arc::new(config), ServerName::IpAddress(any.into()))
+        }
+    };
+    ClientConnection::new(config, name).map_err(|e| format!("TLS connect error: {e}"))
+}
+
+/// Waits until the handshake with `url` is over.
+fn handshake(t: &mut Transport, url: &Url, start: Usec, deadline: Usec) -> Result<(), String> {
+    loop {
+        match t.handshake() {
+            Ok(Progress::Done) => return Ok(()),
+            Ok(Progress::Blocked) => {
+                if !poll(t, t.events(libc::EPOLLIN as u32) as i16, deadline) {
+                    return Err(format!(
+                        "SSL connection timed out after {} milliseconds",
+                        since_ms(start)
+                    ));
+                }
             }
-        };
-        let (key, certificate) = self.options.tls.client.clone().unwrap_or_default();
-        let bad_certificate = |e: &str| {
-            format!(
-                "could not load PEM client certificate from {certificate}, OpenSSL error {e}, (no key found, wrong \
-                 passphrase, or wrong file format?)"
-            )
-        };
-        let bad_key = || format!("unable to set private key file: '{key}' type PEM");
-        let files = match &self.options.tls.client {
-            None => None,
-            Some((key, certificate)) => {
-                let certificate = std::fs::read(certificate).map_err(|e| {
-                    let code = 0x8000_0000 | e.raw_os_error().unwrap_or(0) as u32;
-                    bad_certificate(&format!(
-                        "error:{code:08X}:system library::{}",
-                        io_error(&e)
-                    ))
-                })?;
-                Some((std::fs::read(key).ok().ok_or(bad_key())?, certificate))
-            }
-        };
-        let config = client_config(
-            &url.host,
-            files.as_ref().map(|(k, c)| (&k[..], &c[..])),
-            trust,
-        );
-        let config = config.map_err(|e| match e {
-            KeyPairError::BadCertificate => {
-                bad_certificate("error:0480006C:PEM routines::no start line")
-            }
-            KeyPairError::BadKey => bad_key(),
-            KeyPairError::ShortKey => {
-                bad_certificate("error:0A00018F:SSL routines::ee key too small")
-            }
-            KeyPairError::WeakDigest => {
-                bad_certificate("error:0A00018E:SSL routines::ca md too weak")
-            }
-            KeyPairError::Mismatch => e.to_string(),
-        })?;
-        // What is not a valid name is not sent. The certificate is compared with the real one.
-        let (config, name) = match ServerName::try_from(url.host.clone()) {
-            Ok(name) => (config, name),
-            Err(_) => {
-                let mut config = (*config).clone();
-                config.enable_sni = false;
-                let any = std::net::IpAddr::from([0, 0, 0, 0]);
-                (Arc::new(config), ServerName::IpAddress(any.into()))
-            }
-        };
-        ClientConnection::new(config, name).map_err(|e| format!("TLS connect error: {e}"))
+            Ok(Progress::End) => return Err(tls_syscall_error(url)),
+            Err(e) => return Err(tls_error(&e, url)),
+        }
     }
 }
 
@@ -577,10 +645,11 @@ fn authorization(name: &str, url: &Url) -> String {
     }
 }
 
-fn connect_address(address: &SocketAddr, deadline: Usec) -> Result<OwnedFd, Errno> {
-    let (family, address) = match address {
-        SocketAddr::V4(a) => (libc::AF_INET, Sockaddr::Inet(*a)),
-        SocketAddr::V6(a) => (libc::AF_INET6, Sockaddr::Inet6(*a)),
+fn connect_address(address: &Sockaddr, deadline: Usec) -> Result<OwnedFd, Errno> {
+    let family = match address {
+        Sockaddr::Inet(_) => libc::AF_INET,
+        Sockaddr::Inet6(_) => libc::AF_INET6,
+        _ => libc::AF_UNIX,
     };
     let raw = address.to_raw();
     let type_ = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
@@ -598,12 +667,11 @@ fn connect_address(address: &SocketAddr, deadline: Usec) -> Result<OwnedFd, Errn
         Err(Errno::EINPROGRESS) => {}
         Err(e) => return Err(e),
     }
-    let transport = Transport::new(socket);
-    if !poll(&transport, libc::POLLOUT, deadline) {
+    if !poll_fd(socket.as_raw_fd(), libc::POLLOUT, deadline) {
         return Err(Errno::ETIMEDOUT);
     }
-    match nix::sys::socket::getsockopt(&transport.fd(), nix::sys::socket::sockopt::SocketError)? {
-        0 => Ok(transport.into_socket()),
+    match nix::sys::socket::getsockopt(&socket, nix::sys::socket::sockopt::SocketError)? {
+        0 => Ok(socket),
         e => Err(Errno::from_raw(e)),
     }
 }

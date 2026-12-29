@@ -975,6 +975,11 @@ impl TrustStore {
         (!self.0.is_empty()).then_some(self)
     }
 
+    /// Trusts nobody.
+    pub fn empty() -> Self {
+        Self(Vec::new())
+    }
+
     /// The names, for a server to tell which certificates it would like to see.
     pub fn subjects(&self) -> impl Iterator<Item = &[u8]> {
         self.0.iter().map(|c| &c.subject[..])
