@@ -16,7 +16,7 @@ mod device_util;
 mod sd_device;
 mod udev_util;
 
-pub use device_enumerator::{DeviceEnumerator, MatchInitializedType};
+pub use device_enumerator::{DeviceEnumerator, EnumerationType, MatchInitializedType};
 pub use device_monitor::{
     DeviceMonitor, MONITOR_NETLINK_HEADER_SIZE, MonitorNetlinkGroup, NetlinkAddress,
     UDEV_MONITOR_MAGIC,

@@ -59,6 +59,7 @@ members = [
   "crates/keyutil",
   "crates/libsystemd",
   "crates/libsystemd-network",
+  "crates/libudev",
   "crates/localectl",
   "crates/localed",
   "crates/loginctl",

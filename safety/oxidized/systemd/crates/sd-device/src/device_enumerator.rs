@@ -27,8 +27,8 @@ pub enum MatchInitializedType {
     Compat,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EnumerationType {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnumerationType {
     Devices,
     Subsystems,
     All,
@@ -593,6 +593,11 @@ impl DeviceEnumerator {
         }
         self.sort_devices().ok()?;
         Some(self.devices.clone())
+    }
+
+    /// What the devices that [`Self::found`] returned last were looked for. `None` if they are outdated.
+    pub fn listed(&self) -> Option<EnumerationType> {
+        self.scanned.filter(|_| self.scan_uptodate && self.sorted)
     }
 
     /// `FOREACH_DEVICE()`. Nothing if the scan failed anywhere.

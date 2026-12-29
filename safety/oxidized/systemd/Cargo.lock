@@ -466,9 +466,11 @@ checksum = "48f5d2a454e16a5ea0f4ced81bd44e4cfc7bd3a507b61887c99fd3538b28e4af"
 name = "libsystemd"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "libc",
  "nix",
  "sd-basic",
+ "sd-device",
  "sd-event",
  "sd-hwdb",
 ]
@@ -487,6 +489,17 @@ dependencies = [
  "sd-net-shared",
  "sd-shared",
  "sd-varlink",
+]
+
+[[package]]
+name = "libudev"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libsystemd",
+ "nix",
+ "sd-basic",
+ "sd-device",
 ]
 
 [[package]]

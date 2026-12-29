@@ -1,0 +1,20 @@
+[package]
+name = "libudev"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+description = "libudev.so.1, the C interface to devices for the programs of others"
+
+[lib]
+# tools/build-c-libraries.nu links it, see libsystemd.
+crate-type = ["rlib", "staticlib"]
+doctest = false
+name = "udev_c"
+path = "src/lib.rs"
+
+[dependencies]
+libc = "0.2"
+libsystemd = { path = "../libsystemd" }
+nix = { version = "0.31", features = ["fs", "inotify"] }
+sd-basic = { path = "../sd-basic" }
+sd-device = { path = "../sd-device" }

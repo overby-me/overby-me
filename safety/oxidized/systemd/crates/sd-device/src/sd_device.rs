@@ -20,12 +20,11 @@ use sd_basic::env_util::secure_getenv_bool;
 use sd_basic::errno::{errno_is_device_absent, errno_is_privilege};
 use sd_basic::escape::cescape;
 use sd_basic::fd_util::{fd_get_diskseq, fd_reopen};
-use sd_basic::fileio::{
-    WriteStringFileFlags, read_full_file, read_virtual_file_at, write_string_file_full,
-};
+use sd_basic::fileio::{read_full_file, read_virtual_file_at};
 use sd_basic::filesystems::SYSFS_MAGIC;
 use sd_basic::fs_util::readlink_value;
 use sd_basic::id128::{Id128, sd_id128_from_string, sd_id128_randomize};
+use sd_basic::io_util::loop_write_full;
 use sd_basic::log::LOG_DEBUG;
 use sd_basic::parse_util::{
     SAFE_ATO_REFUSE_LEADING_WHITESPACE, SAFE_ATO_REFUSE_PLUS_MINUS, parse_boolean, parse_ifindex,
@@ -43,7 +42,7 @@ use sd_basic::string_util::{
     ALPHANUMERICAL, DIGITS, NEWLINE, StringSafeFlags, delete_trailing_chars, in_charset,
     string_is_safe, strnull, strspn_from_end,
 };
-use sd_basic::time::{Usec, now};
+use sd_basic::time::{USEC_INFINITY, Usec, now};
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_full_errno_field, string_table};
 
 use sd_netlink::netlink_util::{
@@ -146,6 +145,13 @@ pub(crate) struct Inner {
 /// A device in sysfs, `sd_device`. Clones refer to the same object.
 #[derive(Clone)]
 pub struct Device(pub(crate) Rc<RefCell<Inner>>);
+
+impl Device {
+    /// The same for all clones of one object, and different for others as long as it exists.
+    pub fn as_ptr(&self) -> *const () {
+        Rc::as_ptr(&self.0).cast()
+    }
+}
 
 impl fmt::Debug for Device {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1337,8 +1343,8 @@ impl Device {
         self.0.borrow().current_tags.contains(tag)
     }
 
-    /// `device_properties_prepare()`
-    pub(crate) fn properties_prepare(&self) -> Result {
+    /// `device_properties_prepare()`: reads what there is to know, which may change [`Self::properties_generation`].
+    pub fn properties_prepare(&self) -> Result {
         self.read_uevent_file()?;
         self.read_db()?;
 
@@ -1659,7 +1665,7 @@ impl Device {
     }
 
     /// Writes an attribute. Without a value only forgets what it was.
-    pub fn set_sysattr_value(&self, sysattr: &str, value: Option<&str>) -> Result {
+    pub fn set_sysattr_value(&self, sysattr: &str, value: Option<impl AsRef<[u8]>>) -> Result {
         let forget = |key: &str| {
             self.0
                 .borrow_mut()
@@ -1677,18 +1683,26 @@ impl Device {
             .chase(sysattr, ChaseFlags::PREFIX_ROOT)
             .inspect_err(|_| forget(sysattr))?;
         // A page is all that fits.
-        let end = (0..=value.len().min(4096))
-            .rev()
-            .find(|i| value.is_char_boundary(*i))
-            .unwrap_or(0);
-        let value = delete_trailing_chars(&value[..end], NEWLINE);
+        let value = value.as_ref();
+        let mut value = &value[..value.len().min(4096)];
+        while let [rest @ .., last] = value
+            && is_newline(*last)
+        {
+            value = rest;
+        }
 
         let fd = fd.ok_or(Errno::ENOENT)?;
-        let flags = WriteStringFileFlags::DISABLE_BUFFER | WriteStringFileFlags::AVOID_NEWLINE;
+        let write = || {
+            let oflags = OFlag::O_CLOEXEC | OFlag::O_NOCTTY | OFlag::O_WRONLY;
+            let fd = fd_reopen(fd.as_fd(), oflags)?;
+            if value.is_empty() {
+                return Ok(());
+            }
+            loop_write_full(fd.as_fd(), value, USEC_INFINITY)
+        };
         // On failure the attribute may have any value.
-        write_string_file_full(fd.as_fd(), "", value, flags, None)
-            .inspect_err(|_| forget(&resolved))?;
-        self.cache_sysattr_value(&resolved, Ok(value.as_bytes().to_vec()));
+        write().inspect_err(|_| forget(&resolved))?;
+        self.cache_sysattr_value(&resolved, Ok(value.to_vec()));
         Ok(())
     }
 

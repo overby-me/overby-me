@@ -1,5 +1,6 @@
 //! Between C's arguments and Rust's.
 
+use std::borrow::Cow;
 use std::ffi::{CStr, VaList, c_char, c_int};
 use std::mem::ManuallyDrop;
 use std::ptr;
@@ -67,6 +68,17 @@ pub(crate) unsafe fn opt_str<'a>(s: *const c_char) -> Result<Option<&'a str>> {
     // SAFETY: see above.
     let s = unsafe { CStr::from_ptr(s) };
     s.to_str().map(Some).map_err(|_e| Errno::EINVAL)
+}
+
+/// Something to look for among names of the kernel and of udev. None of them has the character that replaces what is not UTF-8, so
+/// that is not found, as in C.
+///
+/// # Safety
+///
+/// `s` is a C string that outlives the result.
+pub(crate) unsafe fn text<'a>(s: *const c_char) -> Cow<'a, str> {
+    // SAFETY: see above.
+    unsafe { CStr::from_ptr(s) }.to_string_lossy()
 }
 
 /// Writes to where the caller wants the result, if it does.

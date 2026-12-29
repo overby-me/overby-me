@@ -10,26 +10,25 @@ pub fn allow_listed_char_for_devnode(c: u8, additional: &str) -> bool {
 
 /// Escapes what udev does not allow in names of symlinks below /dev/disk/.
 pub fn encode_devnode_name(s: impl AsRef<[u8]>) -> String {
-    let mut s = s.as_ref();
+    encode_devnode_name_to(s.as_ref(), usize::MAX).0
+}
+
+/// As much as fits into a buffer of `len` bytes with a NUL byte at the end, and whether that is all.
+pub fn encode_devnode_name_to(mut s: &[u8], len: usize) -> (String, bool) {
     let mut out = String::new();
     while let Some(&c) = s.first() {
-        let n = match utf8_encoded_valid_unichar(s) {
-            Ok(n) if n > 1 => {
-                out.push_str(&String::from_utf8_lossy(&s[..n]));
-                n
-            }
-            _ => {
-                if allow_listed_char_for_devnode(c, "") {
-                    out.push(c.into());
-                } else {
-                    out.push_str(&format!("\\x{c:02x}"));
-                }
-                1
-            }
+        let (n, piece) = match utf8_encoded_valid_unichar(s) {
+            Ok(n) if n > 1 => (n, String::from_utf8_lossy(&s[..n]).into_owned()),
+            _ if allow_listed_char_for_devnode(c, "") => (1, char::from(c).to_string()),
+            _ => (1, format!("\\x{c:02x}")),
         };
+        if out.len() + piece.len() >= len {
+            return (out, false);
+        }
+        out.push_str(&piece);
         s = &s[n..];
     }
-    out
+    (out, true)
 }
 
 /// Whether both paths are the same device, by number.

@@ -359,8 +359,9 @@ impl DeviceMonitor {
         self.trusted_sender = Some(sender.pid).filter(|pid| *pid != 0);
     }
 
-    pub fn set_receive_buffer_size(&self, size: usize) -> Result {
-        fd_set_rcvbuf(self.sock.as_fd(), size, false).map(drop)
+    /// Returns false if that is the size already.
+    pub fn set_receive_buffer_size(&self, size: usize) -> Result<bool> {
+        fd_set_rcvbuf(self.sock.as_fd(), size, false)
     }
 
     /// To be watched for `EPOLLIN`.
@@ -704,10 +705,10 @@ impl DeviceMonitor {
         }
         f.pass()?;
 
-        let filter = libc::sock_fprog {
-            len: f.0.len() as u16,
-            filter: f.0.as_mut_ptr(),
-        };
+        // SAFETY: all zeroes is a valid filter. Its padding is passed to the kernel as well, and valgrind looks at it.
+        let mut filter: libc::sock_fprog = unsafe { std::mem::zeroed() };
+        filter.len = f.0.len() as u16;
+        filter.filter = f.0.as_mut_ptr();
         setsockopt(
             self.sock.as_fd(),
             libc::SOL_SOCKET,
@@ -769,15 +770,11 @@ impl DeviceMonitor {
         self.nomatch_sysattr_filter.clear();
         self.match_parent_filter.clear();
         self.nomatch_parent_filter.clear();
-        let filter = libc::sock_fprog {
-            len: 0,
-            filter: std::ptr::null_mut(),
-        };
         setsockopt(
             self.sock.as_fd(),
             libc::SOL_SOCKET,
             libc::SO_DETACH_FILTER,
-            &filter,
+            &0i32,
         )?;
         self.filter_uptodate = true;
         Ok(())
