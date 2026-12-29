@@ -285,3 +285,71 @@ fn test_timestamp_styles() {
     );
     assert_eq!(timestamp_style_from_string("date"), None);
 }
+
+/// `src/test/test-date.c`
+#[test]
+fn test_date() {
+    fn passes(p: &str) {
+        let t = parse_timestamp(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let text = format_timestamp_style(t, TimestampStyle::Us).unwrap();
+        assert_eq!(parse_timestamp(&text), Ok(t), "{p}: {text}");
+        assert!(format_timestamp_relative(t).is_some());
+    }
+    let fails = |p: &str| assert!(parse_timestamp(p).is_err(), "{p}");
+
+    for p in [
+        "17:41",
+        "18:42:44",
+        "18:42:44.0",
+        "18:42:44.999999999999",
+        "12-10-02 12:13:14",
+        "12-10-2 12:13:14",
+        "12-10-03 12:13",
+        "2012-12-30 18:42",
+        "2012-10-02",
+        "Mar 12 12:01:01",
+        "Mar 12 12:01:01.687197",
+        "Tue 2012-10-02",
+        "yesterday",
+        "today",
+        "tomorrow",
+    ] {
+        passes(p);
+        passes(&format!("{p} UTC"));
+    }
+
+    let have_seoul = std::path::Path::new("/usr/share/zoneinfo/Asia/Seoul").exists();
+    for p in [
+        "16:20 UTC",
+        "16:20 Asia/Seoul",
+        "tomorrow Asia/Seoul",
+        "2012-12-30 18:42 Asia/Seoul",
+        "now",
+        "+2d",
+        "+2y 4d",
+        "5months ago",
+        "@1395716396",
+    ] {
+        if !p.contains("Seoul") || have_seoul {
+            passes(p);
+            fails(&format!("{p} UTC"));
+        }
+    }
+
+    assert!(parse_timestamp("1970-1-1 UTC").is_ok());
+    passes("1970-1-1 00:00:01 UTC");
+    for p in [
+        "1969-12-31 UTC",
+        "-1000y",
+        "today UTC UTC",
+        "now Asia/Seoul",
+        "+2d Asia/Seoul",
+        "@1395716396 Asia/Seoul",
+    ] {
+        fails(p);
+    }
+
+    passes("9999-12-30 23:59:59 UTC");
+    fails("9999-12-31 00:00:00 UTC");
+    fails("10000-01-01 00:00:00 UTC");
+}

@@ -60,3 +60,7 @@ pub use types::*;
 #[cfg(test)]
 #[path = "../tests/fuzz.rs"]
 mod fuzz_tests;
+
+#[cfg(test)]
+#[path = "../tests/bus_cleanup.rs"]
+mod cleanup_tests;

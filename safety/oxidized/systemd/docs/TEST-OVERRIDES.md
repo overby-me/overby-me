@@ -4,15 +4,15 @@ Every test of upstream that is skipped, incomplete, not ported or ignored, with 
 became of the unit tests of the old programs, which the rewrite of December 2026 replaced. [PORTING.md](../../PORTING.md) asks
 for this file: a test that is changed, weakened, skipped or removed without an entry here is a mistake.
 
-Upstream is systemd 262.2. Numbers without another source were counted in the tree on 2026-12-27.
+Upstream is systemd 262.2. Numbers without another source were counted in the tree on 2026-12-27, those about unit tests on 2026-12-29.
 
 | | Number | Override |
 |-|-|-|
 | Integration tests that upstream registers | 106 | none is patched, replaced or shortened |
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
-| Unit test programs in upstream's sources (`test-*.c`) | 414 | 79 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 94 | [below](#ignored-unit-tests) |
+| Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
+| Our unit tests that are ignored by default | 143 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -65,7 +65,7 @@ Repeat these before you look for a fault. Everything else that fails now and the
 
 ## Upstream's unit tests
 
-335 of the 414 files have a counterpart: a Rust test module of the same name, or one that says which C file it is from. The
+352 of the 414 files have a counterpart: a Rust test module of the same name, or one that says which C file it is from. The
 authors report all `TEST()` functions as ported for the DNS, DHCP, network, user record, netlink, hwdb and udev files that their entries
 name. For the others nobody has compared vector by vector. Fewer functions often means that several were put into one, but where there
 are far fewer something may be missing. Of `test-options.c` what follows `option_parsing_stops_at_second_nonoption` is not ported.
@@ -82,7 +82,7 @@ are far fewer something may be missing. Of `test-options.c` what follows `option
 | `test-ellipsize.c` | 7 | 1 |
 | `test-oomd-util.c` | 9 | 5, the others create cgroups |
 
-The 79 without a counterpart:
+The 62 without a counterpart:
 
 | Files | Why | What it would take |
 |-|-|-|
@@ -90,7 +90,11 @@ The 79 without a counterpart:
 | **1**, `sbat` (boot loader) | prints a section and checks nothing. Ours was compared with that of upstream's programs, byte by byte | nothing |
 | **1**, `udev-device-thread` | upstream's own program runs with our library, see [below](#upstreams-tests-with-the-c-libraries) | nothing |
 | **20**, programs to be run by hand, and benchmarks: `acd`, `bus-benchmark`, `chase-manual`, `compress-benchmark`, `coredump-stacktrace`, `dbus-name-holder`, `display-quota`, `dnssec-complex`, `execve`, `fdstore`, `hostname-pick-word`, `inhibit`, `ipcrm`, `ipv4ll-manual`, `netlink-manual`, `nft-set`, `ns`, `reread-partition-table-manual`, `resolved-dummy-server`, `session-properties` | they have no verdict of their own. The suite uses upstream's builds of those that it needs, against our daemons | nothing |
-| **22**, could be ported: `binfmt-util`, `bus-chat`, `bus-cleanup`, `chown-rec`, `console-stdio`, `date`, `engine`, `fiemap`, `group-record-nss`, `gunicode`, `loop-util`, `main-func`, `offline-passwd`, `parse-argument`, `pretty-print`, `progress-bar`, `reread-partition-table`, `sched-prio`, `sigbus`, `udev-builtin`, `utmp`, `verbs` | not done | `date`, `group-record-nss`, `gunicode`, `parse-argument`, `pretty-print`, `verbs` are an hour each. `engine` and `sched-prio` need units from upstream's `test/`. `binfmt-util`, `chown-rec`, `fiemap`, `loop-util`, `reread-partition-table`, `utmp` need root in a VM |
+| **5**, not worth a port: `bus-chat`, `console-stdio`, `main-func`, `udev-builtin`, `utmp` | `bus-chat` runs as upstream compiled it with our library, see [below](#upstreams-tests-with-the-c-libraries). `console-stdio` wants a virtual console that nobody uses and skips itself in upstream's suite. `main-func` is about coroutines, `udev-builtin` about numbers that are stored in pointers. `utmp` only prints what is in `/run/utmp` | for `console-stdio` a free console in the VM of the unit tests |
+
+Two of upstream's tests do not say what they mean, so ours differ from them. `test-sched-prio.c` looks at the unit before `sched_idle_bad.service`
+instead of at that one, whose priority is kept. The part of `test-engine.c` about a table from atoms to dependencies is missing, as we have no
+such table. `test-console-stdio.c` and `test-utmp.c` could not fail here.
 
 Of `test-efi-string.c` the cases for `strcpy()`, `memcpy()` and its siblings and for the formats of `printf()` are missing, since
 `core` stands in for them. `test-udev-spawn.c` is there without its runs that have no pidfds. Of `test-resolved-etc-hosts.c`
@@ -132,13 +136,13 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
 | Number | Where | Needs |
 |-|-|-|
+| 57 | 21 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 24 | sd-tpm2 | a software TPM |
-| 11 | sd-dissect | root in a VM, mountfsd and nsresourced |
+| 13 | sd-dissect | root in a VM, mountfsd and nsresourced |
 | 9 | core, BPF programs | root in a VM |
 | 7 | nsresourced (`test-userns-restrict.c`, which no upstream suite runs either) | root in a VM, `/var/tmp` on Btrfs |
 | 7 | networkd: traffic control, bridges, a route | root in a VM |
-| 8 | libsystemd-network | `$FUZZ_CORPUS` |
-| 6 | networkd | `$FUZZ_CORPUS`, `$NETDEV_DIR`, `$NETWORK_GPERF_DIR` |
+| 4 | networkd | `$NETDEV_DIR`, `$NETWORK_GPERF_DIR` |
 | 7 | sd-varlink | upstream's `test-varlink-idl` and `varlinkctl` |
 | 2 | core, D-Bus | `$DUMP_BUS_INTERFACES`, dbus-daemon |
 | 4 | sd-device, those that go over all devices | a VM: they read files of every device, which wakes hardware such as graphics cards |
@@ -248,7 +252,3 @@ Things that had a unit test, and now have none that would notice a fault:
   sd-basic.
 - udevd: the table of keys (a sample of names is tested, not all), the event queue beyond conflicts of paths, settle's timeouts.
 - journalctl: parsing of options. journald: its event loop. Both are only seen in VMs and comparisons.
-- Robustness: the old tree fed random input to the parsers of unit files, calendar expressions and DNS and network messages. Now unit
-  tests replay 16 of upstream's 43 fuzz corpora, most of them with damaged copies: DHCP (4), NDisc, LLDP, DNS (3), `.network`, `.netdev`
-  and `.link` files, journal-remote, qcow2, nspawn's settings and OCI. The others are not replayed, among
-  them those of unit files, calendar expressions, D-Bus messages, JSON, Varlink, user records and boot entries.

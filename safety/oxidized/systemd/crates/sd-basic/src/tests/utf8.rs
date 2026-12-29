@@ -163,3 +163,14 @@ fn counting() {
         assert_eq!(utf8_last_length(s), last);
     }
 }
+
+/// `src/test/test-gunicode.c`. The cats are wide, but upstream gets this wrong, and so do we.
+#[test]
+fn wide_characters() {
+    assert!(
+        "abX_…ąęµ!😼😿🙀😸😻"
+            .chars()
+            .all(|c| !unichar_iswide(c.into()))
+    );
+    assert!("🐱／￥".chars().all(|c| unichar_iswide(c.into())));
+}

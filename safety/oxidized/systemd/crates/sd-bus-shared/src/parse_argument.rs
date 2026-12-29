@@ -40,3 +40,19 @@ pub fn parse_signal_argument(s: &str) -> Result<Option<i32>> {
             .map_err(|e| log_error_synthetic!(e, "Failed to parse signal string \"{s}\".")),
     }
 }
+
+/// The function of `src/test/test-parse-argument.c` that is not in sd-shared
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signal_argument() {
+        assert_eq!(parse_signal_argument("help"), Ok(None));
+        assert_eq!(parse_signal_argument("list"), Ok(None));
+        for s in ["SIGABRT", "ABRT", &libc::SIGABRT.to_string()] {
+            assert_eq!(parse_signal_argument(s), Ok(Some(libc::SIGABRT)));
+        }
+        assert_eq!(parse_signal_argument("SIGNOSUCH"), Err(Errno::EINVAL));
+    }
+}

@@ -638,5 +638,9 @@ pub use units::{
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "tests/engine.rs"]
+mod engine_tests;
 #[cfg(test)]
 pub(crate) use tests::test_manager;

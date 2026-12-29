@@ -463,3 +463,40 @@ fn groups_from_nss_drop_what_is_not_utf8() {
     );
     let _: &Value = &g.json;
 }
+
+/// `src/test/test-group-record-nss.c`
+#[test]
+fn nss_group_with_an_alias() {
+    let with_alias = |name: &str, alias: Option<&str>| {
+        let g = Group {
+            name: name.to_owned(),
+            gid: 1000,
+            ..Default::default()
+        };
+        nss_group_to_group_record(&g, None, alias).unwrap()
+    };
+
+    let alias = "domain users@example.test";
+    let g = with_alias("domain users", Some(alias));
+    assert!(g.matches_group_name(alias));
+    assert_eq!(g.aliases, [alias]);
+    assert_eq!(g.json["aliases"], json::Value::from(vec![alias]));
+
+    let mut g = with_alias("domain users", Some("domain-users"));
+    g.realm = Some("example.test".to_owned());
+    assert!(g.matches_group_name("domain-users@example.test"));
+
+    // Not valid, the name itself, and none
+    for alias in [Some("domain/users"), Some("domain users"), None] {
+        let g = with_alias("domain users", alias);
+        assert_eq!(g.matches_group_name("domain/users"), false);
+        assert!(g.aliases.is_empty() && g.json.get("aliases").is_none());
+    }
+
+    let g = with_alias("canonical group", Some("external-group"));
+    let m = UserDBMatch {
+        fuzzy_names: vec!["ternal".to_owned()],
+        ..Default::default()
+    };
+    assert!(g.matches(Some(&m)));
+}

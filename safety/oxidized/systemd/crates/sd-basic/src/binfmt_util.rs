@@ -60,3 +60,14 @@ pub fn disable_binfmt() -> Result {
     log_debug!("Unregistered all remaining binfmt_misc entries.");
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `src/test/test-binfmt-util.c`: whatever there is, looking at it is no error.
+    #[test]
+    fn mounted_and_writable() {
+        assert!(binfmt_mounted_and_writable().is_ok());
+    }
+}

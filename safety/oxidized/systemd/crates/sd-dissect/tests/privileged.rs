@@ -24,10 +24,12 @@ use sd_basic::process_util::{ForkFlags, ForkResult, pidref_safe_fork};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::user_util::UID_INVALID;
 use sd_basic::{Errno, Result};
+use sd_dissect::blockdev_util::{blockdev_get_device_size, partition_node_of};
 use sd_dissect::dissect_image::*;
 use sd_dissect::loop_util::*;
 use sd_dissect::mstack::{MStackFlags, mstack_apply};
 use sd_dissect::nsresource::*;
+use sd_dissect::reread_partition_table::{RereadPartitionTableFlags, reread_partition_table_fd};
 
 const TABLE: &str = "label: gpt
 size=32M, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
@@ -309,6 +311,172 @@ fn sector_sizes_and_shortcuts() {
         loop_device_make_by_path_memory(&image, None, u32::MAX, LO_FLAGS_PARTSCAN, libc::LOCK_UN)
             .unwrap();
     assert_eq!(memory.device_size, 64 * 1024 * 1024);
+}
+
+fn image(dir: &Dir, name: &str, table: Option<&str>) -> fs::File {
+    let path = dir.path(name);
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    file.set_len(256 << 20).unwrap();
+    if let Some(table) = table {
+        sfdisk(&path, table);
+    }
+    file
+}
+
+/// `partscan_*` of upstream's test-loop-util: a second loop device only for a partition table that the kernel does not look at
+#[test]
+#[ignore = "needs privileges"]
+fn partition_scanning() {
+    setup_log();
+    let dir = Dir::new("partscan");
+    let esp = "label: gpt\nsize=32M, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n";
+    let populate = LO_FLAGS_PARTSCAN | LOOP_DEVICE_MAY_POPULATE_PARTITION_TABLE;
+    for (table, flags, created) in [
+        (Some(esp), 0, false),
+        (Some(esp), LO_FLAGS_PARTSCAN, true),
+        (None, LO_FLAGS_PARTSCAN, false),
+        (None, populate, true),
+    ] {
+        let name = format!("{}-{flags}", table.is_some());
+        let lower = image(&dir, &name, table);
+        let lower = attach(lower.as_fd(), OFlag::O_RDWR, 0, 0, libc::LOCK_EX).unwrap();
+        assert!(lower.created);
+        loop_device_flock(&lower, libc::LOCK_SH).unwrap();
+        let upper = attach(lower.fd(), OFlag::O_RDWR, 0, flags, libc::LOCK_SH).unwrap();
+        assert_eq!(upper.created, created, "{name}");
+    }
+
+    // In a partition of another table
+    for (name, nested) in [
+        (
+            "gpt",
+            "label: gpt\nsize=1MiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n",
+        ),
+        ("dos", "label: dos\nsize=1MiB, type=83\n"),
+    ] {
+        let root = "label: gpt\ntype=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709\n";
+        let outer = image(&dir, name, Some(root));
+        let outer = attach(
+            outer.as_fd(),
+            OFlag::O_RDWR,
+            0,
+            LO_FLAGS_PARTSCAN,
+            libc::LOCK_EX,
+        )
+        .unwrap();
+        let flags =
+            DissectImageFlags::ADD_PARTITION_DEVICES | DissectImageFlags::PIN_PARTITION_DEVICES;
+        let m = dissect(&outer, flags);
+        let node = m.partition(P::Root).node.clone().unwrap();
+        let nested_table = dir.path(&format!("{name}.nested"));
+        fs::write(&nested_table, nested).unwrap();
+        run(
+            "sh",
+            &[
+                "-c",
+                "sfdisk --quiet --no-reread --no-tell-kernel \"$0\" <\"$1\"",
+                &node,
+                &nested_table,
+            ],
+        );
+        let partition = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&node)
+            .unwrap();
+        let inner = attach(
+            partition.as_fd(),
+            OFlag::O_RDWR,
+            0,
+            LO_FLAGS_PARTSCAN,
+            libc::LOCK_SH,
+        )
+        .unwrap();
+        assert!(inner.created, "{name}");
+    }
+}
+
+/// `src/test/test-reread-partition-table.c`
+#[test]
+#[ignore = "needs privileges"]
+fn partitions_follow_the_table() {
+    setup_log();
+    let dir = Dir::new("rereadpt");
+    let file = image(&dir, "disk", None);
+    file.set_len(100 << 20).unwrap();
+    let disk = attach(
+        file.as_fd(),
+        OFlag::O_RDWR,
+        512,
+        LO_FLAGS_PARTSCAN,
+        libc::LOCK_EX,
+    )
+    .unwrap();
+    let node = partition_node_of(&disk.node, 1).unwrap();
+    let exists = || Path::new(&node).exists();
+    let none = RereadPartitionTableFlags::empty();
+    let reread = |flags| reread_partition_table_fd(disk.fd(), flags);
+    let size_mb = || {
+        let partition = fs::File::open(&node).unwrap();
+        (
+            blockdev_get_device_size(partition.as_fd()).unwrap() >> 20,
+            partition,
+        )
+    };
+    // Tells the kernel nothing.
+    let write = |partition: &str| {
+        let table = dir.path("table");
+        fs::write(&table, format!("label: gpt\n{partition}")).unwrap();
+        run(
+            "sh",
+            &[
+                "-c",
+                "sfdisk --quiet --no-tell-kernel --no-reread \"$0\" <\"$1\"",
+                &disk.node,
+                &table,
+            ],
+        );
+    };
+    const TYPE: &str = "type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
+
+    assert!(!exists());
+    reread(none).unwrap();
+    assert!(!exists());
+
+    write(&format!("start=, size=20M, {TYPE}\n"));
+    assert!(!exists());
+    reread(none).unwrap();
+    assert_eq!(size_mb().0, 20);
+    reread(none).unwrap();
+    reread(RereadPartitionTableFlags::FORCE_UEVENT).unwrap();
+    assert!(exists());
+
+    write(&format!("start=, size=30M, {TYPE}\n"));
+    reread(none).unwrap();
+    assert_eq!(size_mb().0, 30);
+
+    // Not while somebody uses it.
+    let (_, partition) = size_mb();
+    reread(none).unwrap();
+    write(&format!("start=50M, size=15M, {TYPE}\n"));
+    assert_eq!(reread(none), Err(Errno::EBUSY));
+    drop(partition);
+    assert!(exists());
+    reread(none).unwrap();
+    assert_eq!(size_mb().0, 15);
+
+    let (_, partition) = size_mb();
+    write("");
+    assert_eq!(reread(none), Err(Errno::EBUSY));
+    drop(partition);
+    assert!(exists());
+    reread(none).unwrap();
+    assert!(!exists());
 }
 
 /// An extension as squashfs with its hashes next to it. Returns the root hash.

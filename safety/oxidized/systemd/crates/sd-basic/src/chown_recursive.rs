@@ -117,3 +117,7 @@ pub fn fd_chown_recursive(
     chown_recursive_internal(fd_dup(fd)?, &st, uid, gid, mask)?;
     Ok(true)
 }
+
+#[cfg(test)]
+#[path = "tests/chown_recursive.rs"]
+mod tests;

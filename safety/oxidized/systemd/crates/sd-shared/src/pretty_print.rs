@@ -429,3 +429,7 @@ pub fn clear_progress_bar(prefix: Option<&str>) {
     };
     let _ = std::io::Write::write_all(&mut std::io::stderr(), s.as_bytes());
 }
+
+#[cfg(test)]
+#[path = "tests/pretty_print.rs"]
+mod tests;

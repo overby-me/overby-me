@@ -69,3 +69,40 @@ pub fn name_to_gid_offline(root: Option<&str>, group: &str, cache: &Cache) -> Re
         })
     })
 }
+
+/// `src/tmpfiles/test-offline-passwd.c`, which prints what is there, with files of our own
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sd_basic::tmpfile_util::mkdtemp_malloc;
+
+    #[test]
+    fn names_in_a_directory() {
+        let root = mkdtemp_malloc(None).unwrap();
+        std::fs::create_dir_all(format!("{root}/etc")).unwrap();
+        std::fs::create_dir_all(format!("{root}/usr/lib")).unwrap();
+        let write = |name: &str, text| std::fs::write(format!("{root}/{name}"), text).unwrap();
+        write(
+            "etc/passwd",
+            "root:x:0:0::/root:/bin/sh\nfoo:x:7:8::/:/bin/sh\nfoo:x:9:8::/:/bin/sh\n",
+        );
+        write(
+            "usr/lib/passwd",
+            "bar:x:11:12::/:/bin/sh\nfoo:x:13:8::/:/bin/sh\nbroken\nbaz:x:1:1::/:\n",
+        );
+        write("etc/group", "root:x:0:\nfoo:x:8:\n");
+
+        let (uids, gids) = (Cache::new(), Cache::new());
+        // The second time from the cache
+        for _ in 0..2 {
+            let uid = |name| name_to_uid_offline(Some(&root), name, &uids);
+            let gid = |name| name_to_gid_offline(Some(&root), name, &gids);
+            assert_eq!((uid("root"), gid("root")), (Ok(0), Ok(0)));
+            assert_eq!((uid("foo"), gid("foo")), (Ok(7), Ok(8)));
+            assert_eq!((uid("bar"), gid("bar")), (Ok(11), Err(Errno::ESRCH)));
+            // The line before it is not valid, and skipped.
+            assert_eq!((uid("baz"), uid("broken")), (Ok(1), Err(Errno::ESRCH)));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

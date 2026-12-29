@@ -682,3 +682,7 @@ impl<C> Cli<C> {
         Ok(0)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/verbs.rs"]
+mod tests;

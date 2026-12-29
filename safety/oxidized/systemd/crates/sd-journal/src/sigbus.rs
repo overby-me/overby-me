@@ -165,3 +165,7 @@ pub fn sigbus_reset() {
         assert!(r >= 0, "cannot restore the handler of SIGBUS");
     }
 }
+
+#[cfg(test)]
+#[path = "tests/sigbus.rs"]
+mod tests;

@@ -64,3 +64,7 @@ pub fn parse_background_argument(s: &str) -> Result<String> {
     }
     Ok(s.to_string())
 }
+
+#[cfg(test)]
+#[path = "tests/parse_argument.rs"]
+mod tests;
