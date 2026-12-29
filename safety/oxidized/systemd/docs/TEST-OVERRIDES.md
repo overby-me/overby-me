@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 191 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 216 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -139,6 +139,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 70 | 27 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
 | 8 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2` |
+| 20 | sd-shared and resolved: OpenSSL and the crates of `CRYPTO=rust` compared, with random input, Wycheproof's vectors and certificates of others | libcrypto, libssl, `openssl`, `$WYCHEPROOF`, `$CERTIFICATES` |
 | 2 | sd-fido2: comparison with libfido2, which it replaces | libfido2 |
 | 24 | sd-tpm2 | a software TPM |
 | 13 | sd-dissect | root in a VM, mountfsd and nsresourced |
@@ -162,6 +163,12 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
 Tests that need a C library, or root in a VM, and are not ignored print that they skip and count as passed. Plain `cargo test` therefore
 says less than its number: [TESTING.md](TESTING.md#unit-tests).
+
+### Unit tests of one build only
+
+With the build option `CRYPTO=rust` the tests of `kdf_ss_derive()` and `kdf_kb_hmac_derive()` from `test-crypto-util.c` are not there, and neither are the
+functions: only these tests use them. So are the comparisons with OpenSSL. All others of `test-crypto-util.c` and `test-dnssec-crypto.c` run in both builds, and
+in the default one on both.
 
 ### Unit tests that are gone
 
