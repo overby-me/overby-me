@@ -337,6 +337,8 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
   without a `LinkLocalAddressing=` before it.
 - resolved: on a CNAME loop the stub sends its reply twice (read).
 - machinectl: `start` reports a failed job only with `--quiet`.
+- systemd-ssh-proxy: without `$XDG_RUNTIME_DIR`, as in a system service, `ssh machine/NAME` fails and does not say why. The proxy asks the
+  machined of the user first.
 - vmspawn: with a console, `--console=headless` and `gui` excepted, the exit status is 0 even if QEMU is killed or a helper dies, and
   often there is no message either. `--ephemeral` with `--image-disk-type=virtio-scsi` fails, since nobody adds the SCSI controller.
   Storage that is added to a running machine as `virtio-blk`, the default, or `nvme` fails, as it gets no port that can be plugged.

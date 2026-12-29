@@ -31,13 +31,11 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
 - **Boot loader and stub**: real firmware, first of all, and that of Apple's computers. A real shim, whose protocols were only imitated.
   Confidential virtual machines and their measurements. A TPM that fails in the middle.
 - **Homes** on CIFS.
-- **Machines**: `machinectl login`, `restart`, vsock names of machines that are VMs, `/run/host/unix-export` in a real container.
 - **vmspawn**: `--coco=` on a host with SEV-SNP or TDX (TEST-94-COCO wants one). QEMU's command line is the same as with C, but no
   confidential machine was ever started. `--console=gui` with a window, a directory that belongs to the foreign UID range, and other
   architectures than x86-64.
-- **Clouds**: imds with a real provider, attestation reports from confidential virtual machines, credentials in SMBIOS data.
-- **Remote hosts**: `--host=` over ssh, and `systemd-stdio-bridge --machine=` with a container.
-- **Services**: host names that need DNS, and the watchdog, in socket-proxyd. Upload targets of systemd-report.
+- **Clouds**: imds with a real provider, attestation reports from confidential virtual machines.
+- **Services**: upload targets of systemd-report.
 - **Desktop**: a session that starts the units of the autostart generator.
 - **Old kernels**: nsresourced before Linux 6.2.
 - **The C libraries**: a desktop whose programs all use them, big-endian and 32-bit systems, and AArch64. sd-bus with a container or over `ssh`.
