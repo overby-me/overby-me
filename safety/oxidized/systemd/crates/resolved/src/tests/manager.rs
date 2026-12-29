@@ -187,8 +187,11 @@ fn dns_configuration() {
     l.ifname.replace(Some("eth0".into()));
     l.llmnr_support.set(ResolveSupport::Resolve);
     m.llmnr_support = ResolveSupport::Yes;
-    l.dnssec_negative_trust_anchors
-        .replace([DnsName::from("example.com")].into());
+    l.dnssec_negative_trust_anchors.replace(
+        ["b.org", "example.com", "a.b.org"]
+            .map(DnsName::from)
+            .into(),
+    );
     crate::dns_server::manager_parse_search_domains_and_warn(&mut m, "~example.org").unwrap();
 
     // Without what depends on this machine.
@@ -199,7 +202,7 @@ fn dns_configuration() {
         "searchDomains":[{"name":"example.org","routeOnly":true}],
         "dnssecSupported":false,"dnssec":"no","dnsOverTLS":"no","llmnr":"yes","mDNS":"no"
     },{
-        "ifname":"eth0","ifindex":5,"defaultRoute":false,"negativeTrustAnchors":["example.com"],
+        "ifname":"eth0","ifindex":5,"defaultRoute":false,"negativeTrustAnchors":["example.com","b.org","a.b.org"],
         "dnssecSupported":false,"dnssec":"no","dnsOverTLS":"no","llmnr":"resolve","mDNS":"no"
     }]}"#;
     let expected = json::parse(expected, json::ParseFlags::empty()).unwrap();

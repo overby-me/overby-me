@@ -31,7 +31,8 @@ use sd_daemon_shared::daemon::set_signal_exit;
 use sd_daemon_shared::event_source::{SignalHandler, add_signal};
 use sd_daemon_shared::{AttachedServer, Daemon};
 use sd_dns::dns_domain::{
-    DnsLabelFlags, dns_label_escape, dns_label_unescape, dns_name_concat, dns_name_equal,
+    DnsLabelFlags, dns_label_escape, dns_label_unescape, dns_name_compare_func, dns_name_concat,
+    dns_name_equal,
 };
 use sd_dns::dns_packet::{
     DNS_PACKET_HEADER_SIZE, DNS_PACKET_SIZE_MAX, UDP4_PACKET_HEADER_SIZE, UDP6_PACKET_HEADER_SIZE,
@@ -1792,8 +1793,11 @@ fn dns_configuration_to_json(c: &DnsConfiguration) -> Result<Value> {
     .build())
 }
 
+/// In the order in which C sorts them for JSON: by the last label first.
 fn names(set: &IndexSet<DnsName>) -> Vec<String> {
-    set.iter().map(|n| n.0.clone()).collect()
+    let mut names: Vec<_> = set.iter().map(|n| n.0.clone()).collect();
+    names.sort_by(|a, b| dns_name_compare_func(a, b));
+    names
 }
 
 fn global_dns_configuration(m: &mut Manager) -> DnsConfiguration {
