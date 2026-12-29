@@ -37,6 +37,9 @@ pub enum Compare {
     MaskedEq(u64, u64),
 }
 
+/// How many arguments a system call has at most, which can be compared once each in a rule.
+const ARGUMENTS_MAX: usize = 6;
+
 /// An argument by its position and what it is compared with.
 pub type Condition = (usize, Compare);
 
@@ -86,7 +89,7 @@ impl SeccompFilter {
 
     /// `seccomp_rule_add_exact()`. `syscall` is a number for the native architecture, possibly a
     /// negative one. `EDOM` if an architecture of the filter does not have that system call,
-    /// `EACCES` for the action that is taken anyway.
+    /// `EACCES` for the action that is taken anyway, `EINVAL` for two conditions on the same argument.
     pub fn rule_add_exact(
         &mut self,
         action: u32,
@@ -111,6 +114,11 @@ impl SeccompFilter {
         if action == self.default_action {
             return Err(Errno::EACCES);
         }
+        // This also keeps the jumps short enough.
+        let arguments: IndexSet<usize> = conditions.iter().map(|(arg, _)| *arg).collect();
+        if arguments.len() < conditions.len() || arguments.iter().any(|arg| *arg >= ARGUMENTS_MAX) {
+            return Err(Errno::EINVAL);
+        }
         let name = seccomp_syscall_resolve_num_arch(NATIVE_ARCH, syscall).ok_or(Errno::EFAULT)?;
         for i in 0..self.archs.len() {
             let arch = self.archs[i].arch;
@@ -121,11 +129,8 @@ impl SeccompFilter {
             };
             if is_multiplexed(arch) && is_multiplexable(nr) {
                 // The arguments are in memory for one of the ways to make these calls.
-                if !conditions.is_empty() {
-                    if exact {
-                        return Err(Errno::EINVAL);
-                    }
-                    continue;
+                if exact && !conditions.is_empty() {
+                    return Err(Errno::EINVAL);
                 }
                 let (entry, base) = if nr > -200 {
                     ("socketcall", 100)
@@ -133,11 +138,14 @@ impl SeccompFilter {
                     ("ipc", 200)
                 };
                 if let Some(entry) = syscall_number(arch, entry) {
+                    // Which call it is takes the place of the first condition. The others mean nothing here, but
+                    // libseccomp has them as well.
                     let subcall = (0, Compare::Eq((-nr - base) as u64));
+                    let others = conditions.iter().copied().filter(|(arg, _)| *arg != 0);
                     self.archs[i].add(
                         entry,
                         Rule {
-                            conditions: vec![subcall],
+                            conditions: std::iter::once(subcall).chain(others).collect(),
                             action,
                         },
                     );
@@ -146,7 +154,7 @@ impl SeccompFilter {
                     self.archs[i].add(
                         direct,
                         Rule {
-                            conditions: Vec::new(),
+                            conditions: conditions.to_vec(),
                             action,
                         },
                     );

@@ -264,3 +264,38 @@ fn a_filter_for_two_abis_of_one_architecture() {
     assert_eq!(at(&f, x32, SCMP_ARCH_X86_64), SCMP_ACT_ALLOW);
     assert_eq!(at(&f, 1, SCMP_ARCH_X86), SCMP_ACT_ALLOW);
 }
+
+/// With one of the ways to make the call the arguments are out of reach. The other one is still filtered.
+#[test]
+fn conditions_on_multiplexed_calls() {
+    let deny = scmp_act_errno(1);
+    let mut f = SeccompFilter::new(SCMP_ACT_ALLOW, SCMP_ACT_ALLOW);
+    f.add_arch(SCMP_ARCH_X86);
+    let socket = seccomp_syscall_resolve_name("socket").unwrap();
+    f.rule_add(deny, socket, &[(0, Compare::Eq(16)), (2, Compare::Eq(9))])
+        .unwrap();
+    let program = f.compile();
+    let at = |nr, args| {
+        let arch = SCMP_ARCH_X86;
+        run(&program, &Data { nr, arch, args })
+    };
+    let direct = syscall_number(SCMP_ARCH_X86, "socket").unwrap();
+    assert_eq!(at(direct, [16, 3, 9, 0, 0, 0]), deny);
+    assert_eq!(at(direct, [16, 3, 0, 0, 0, 0]), SCMP_ACT_ALLOW);
+    assert_eq!(at(direct, [2, 3, 9, 0, 0, 0]), SCMP_ACT_ALLOW);
+    let socketcall = syscall_number(SCMP_ARCH_X86, "socketcall").unwrap();
+    assert_eq!(at(socketcall, [1, 3, 9, 0, 0, 0]), deny);
+    assert_eq!(at(socketcall, [2, 3, 9, 0, 0, 0]), SCMP_ACT_ALLOW);
+}
+
+#[test]
+fn one_condition_for_each_argument() {
+    let mut f = SeccompFilter::new(SCMP_ACT_ALLOW, SCMP_ACT_ALLOW);
+    f.add_arch(SCMP_ARCH_X86_64);
+    let nr = seccomp_syscall_resolve_name("setns").unwrap();
+    let mut add = |conditions: &[Condition]| f.rule_add(scmp_act_errno(1), nr, conditions);
+    let c = |arg| (arg, Compare::Ne(1));
+    assert_eq!(add(&[c(1), c(1)]), Err(Errno::EINVAL));
+    assert_eq!(add(&[c(6)]), Err(Errno::EINVAL));
+    assert_eq!(add(&[c(5), c(0)]), Ok(()));
+}
