@@ -89,6 +89,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   unless a program calls `udev_set_log_priority()`.
 - **Gap**: `sd_journal_send()` with a `long double` that another field follows. Rust has no type for it, so the list of arguments is
   taken apart by hand: on x86-64, on AArch64, where nobody has tested it, and nowhere else (`EOPNOTSUPP`).
+- **Gap**: paths that are not UTF-8 are refused with `EINVAL`, where C uses them: of journals, of the database of
+  `sd_hwdb_new_from_path()`, and as the suffix in `sd-path.h`. A journal can still be opened by a descriptor.
 - **Accepted**: data of the journal that was compressed stays readable a little longer than in C, where the next look at any field
   overwrites it.
 

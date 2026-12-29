@@ -2230,6 +2230,10 @@ pub fn sd_journal_get_realtime_usec(j: &mut Journal) -> Result<Usec> {
     }
 }
 
+pub fn journal_get_entry_boot_id(j: &mut Journal) -> Result<Id128> {
+    Ok(current_entry(j)?.1.entry_boot_id())
+}
+
 /// With the boot ID that the timestamp belongs to. Upstream's ESTALE, if the caller did not ask for the boot
 /// ID and it is not the current one, is up to the caller.
 pub fn sd_journal_get_monotonic_usec(j: &mut Journal) -> Result<(Usec, Id128)> {

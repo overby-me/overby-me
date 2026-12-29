@@ -405,20 +405,23 @@ pub unsafe extern "C" fn sd_journal_get_monotonic_usec(
     ret_boot_id: *mut sd_id128_t,
 ) -> c_int {
     let j = journal!(j);
-    journal::sd_journal_get_monotonic_usec(&mut j.journal)
-        .and_then(|(t, boot_id)| {
-            // Whoever does not ask which boot it is means this one.
-            if ret_boot_id.is_null() && sd_id128_get_boot()? != boot_id {
+    (|| {
+        // Whoever does not ask which boot it is means this one.
+        if ret_boot_id.is_null() {
+            let boot_id = journal::journal_get_entry_boot_id(&mut j.journal)?;
+            if sd_id128_get_boot()? != boot_id {
                 return Err(Errno::ESTALE);
             }
-            // SAFETY: places for the results or NULL.
-            unsafe {
-                put(ret_monotonic, t);
-                put(ret_boot_id, boot_id.into());
-            }
-            Ok(())
-        })
-        .into_c()
+        }
+        let (t, boot_id) = journal::sd_journal_get_monotonic_usec(&mut j.journal)?;
+        // SAFETY: places for the results or NULL.
+        unsafe {
+            put(ret_monotonic, t);
+            put(ret_boot_id, boot_id.into());
+        }
+        Ok(())
+    })()
+    .into_c()
 }
 
 #[unsafe(no_mangle)]

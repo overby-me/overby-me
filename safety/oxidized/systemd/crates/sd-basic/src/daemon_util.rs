@@ -48,7 +48,7 @@ pub fn notify_remove_fd_warn(name: &str) -> Result {
 /// manager to tell.
 pub fn notify_push_fd(fd: BorrowedFd<'_>, name: &str) -> Result<bool> {
     let _ = notify_remove_fd_warn(name);
-    sd_pid_notify_with_fds(0, false, &format!("FDSTORE=1\nFDNAME={name}"), &[fd])
+    sd_pid_notify_with_fds(0, false, format!("FDSTORE=1\nFDNAME={name}"), &[fd])
 }
 
 /// Whether the service manager keeps descriptors for us.
