@@ -235,8 +235,6 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Accepted**: waiting for a token polls the device monitor without an event loop.
 - **Accepted**: `systemd-storagetm` has one descriptor more open, so the numbers in its device paths are others.
 - **Accepted**: "Decryption failed (incorrect key?)" does not add "No OpenSSL errors.", AES is not OpenSSL's here.
-- **Gap**: `systemd-makefs`, `systemd-growfs` and `systemd-repart` need their C libraries in the RUNPATH. Without
-  libblkid there are no links in `/dev/disk/by-uuid` and its relatives either, which udevd only says at debug level, as in C.
 
 ## TPM2, signing, credentials
 
