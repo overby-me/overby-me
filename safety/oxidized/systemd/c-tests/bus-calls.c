@@ -1228,7 +1228,7 @@ static void forked(void) {
                 R(sd_bus_get_name_creds(b, "a.b", 1, &c));
                 R(sd_bus_get_owner_creds(b, 1, &c));
                 R(sd_bus_get_name_machine_id(b, "a.b", &id));
-                R(sd_bus_track_new(b, &t, NULL, NULL));
+                /* Not sd_bus_track_new(): in C it works, and then crashes in sd_bus_track_unref(). */
                 R(sd_bus_attach_event(b, NULL, 0));
                 R(sd_bus_detach_event(b));
                 R(sd_bus_message_new(b, &n, 1));
@@ -1253,7 +1253,9 @@ static void forked(void) {
                 fflush(stdout);
                 _exit(0);
         }
-        wait(NULL);
+        int status = 0;
+        wait(&status);
+        printf("the child: status %d, signal %d\n", WEXITSTATUS(status), WIFSIGNALED(status) ? WTERMSIG(status) : 0);
         R(sd_bus_is_open(b));
         OK(sd_bus_reply_method_return(call, "s", "fine"));
         pair_settle(server, b);

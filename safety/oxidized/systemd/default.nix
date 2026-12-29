@@ -22,6 +22,9 @@ in {
   # For `systemd.package` of a NixOS configuration.
   packages.default = {callPackage, ...}: callPackage ./package/nixos.nix {};
 
+  # libsystemd.so.0 and libudev.so.1, for the programs of others.
+  packages.libs = {callPackage, ...}: callPackage ./package/libraries.nix {};
+
   checks = let
     upstream = pkgs: import ./upstream {inherit pkgs;};
     upstreamTests = readList ./upstream/tests.txt;
@@ -31,6 +34,14 @@ in {
         inherit pkgs;
         package = pkgs.oxidized-systemd;
       }).selection;
+
+    # The two libraries, compared with upstream's and used by programs of nixpkgs.
+    libraries = pkgs:
+      import ./c-tests {
+        inherit pkgs;
+        package = pkgs.oxidized-systemd;
+        libraries = pkgs.oxidized-systemd-libs;
+      };
 
     check = name: value: {inherit name value;};
   in
@@ -46,6 +57,8 @@ in {
             inherit pkgs;
             package = pkgs.oxidized-systemd;
           }))
+        (check "c-libraries" (pkgs: (libraries pkgs).compare))
+        (check "c-libraries-programs" (pkgs: (libraries pkgs).programs))
         (check "upstream-registry" (pkgs: (upstream pkgs).registry))
         (check "upstream-pin" (pkgs:
           pkgs.runCommand "oxidized-systemd-upstream-pin" {

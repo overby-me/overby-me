@@ -64,6 +64,7 @@ in
         ../Cargo.toml
         ../Cargo.lock
         ../crates
+        ../tools/build-c-libraries.nu
         ../tools/build-shared.nu
       ];
     };
@@ -91,6 +92,8 @@ in
       # These are loaded into programs of others, and bring everything along.
       cargo build --profile modules --frozen ${lib.concatMapStringsSep " " (p: "-p ${p}") modules} --lib -j $NIX_BUILD_CORES
       cargo build --profile modules --frozen ${lib.concatMapStringsSep " " (p: "-p ${p}") plugins} --bins -j $NIX_BUILD_CORES
+      # For the programs of others.
+      nu --no-config-file tools/build-c-libraries.nu --out c-libraries --frozen -j $NIX_BUILD_CORES
       runHook postBuild
     '';
 
@@ -107,6 +110,8 @@ in
 
       mkdir programs
       find target/release target/modules -maxdepth 1 -type f \( -perm -u+x -o -name '*.so' \) -exec cp -t programs {} +
+      # The links to them are upstream's.
+      find c-libraries -type f -exec cp -t programs {} +
       nu --no-config-file ${scripts}/install.nu programs $out${prefixInOutput} ${lib.optionalString complete "--complete"} ${lib.optionalString (kept != null) "--also ${kept}"}
 
       # Our programs know their path, the files of upstream have to be told.

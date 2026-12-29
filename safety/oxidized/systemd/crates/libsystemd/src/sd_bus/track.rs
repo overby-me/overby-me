@@ -7,7 +7,9 @@ use std::ptr;
 
 use sd_basic::log_debug;
 
-use super::bus::{bus_resolve, sd_bus_add_match_async, sd_bus_ref, sd_bus_unref};
+use super::bus::{
+    bus_origin_changed, bus_resolve, sd_bus_add_match_async, sd_bus_ref, sd_bus_unref,
+};
 use super::control::sd_bus_get_name_creds;
 use super::error::{bus_error_message, sd_bus_error_get_errno};
 use super::internal::service_name_is_valid;
@@ -76,6 +78,8 @@ pub unsafe extern "C" fn sd_bus_track_new(
     let bus = bus_resolve(bus);
     assert_return!(!bus.is_null(), -ENOPKG);
     assert_return!(!ret.is_null(), -EINVAL);
+    // C forgets this one. It returns an object without a bus then, and crashes when that is freed.
+    assert_return!(!bus_origin_changed(bus), -ECHILD);
     if !(*bus).bus_client {
         return -EINVAL;
     }

@@ -2,7 +2,5 @@
 [
   {files: "bin/*.standalone", why: "For packages without libsystemd-shared, for systems without systemd. No image has them."}
   {files: "lib/systemd/*.standalone", why: "Likewise."}
-  {files: "lib64/libsystemd.so*", why: "The C interface for other projects. None of our programs is linked to it."}
-  {files: "lib64/libudev.so*", why: "Likewise."}
   {files: "lib64/systemd/libsystemd-*.so", why: "For upstream's own tests."}
 ]

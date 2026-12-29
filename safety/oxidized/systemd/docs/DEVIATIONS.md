@@ -81,6 +81,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 ## The C libraries
 
+- **Fixed**: `sd_bus_track_new()` returns `ECHILD` after `fork()`, like the other functions. C returns an object that crashes the program when
+  it is freed.
 - **Fixed**: `udev_device_new_from_environment()` leaves the environment alone. In C it cuts off every variable that it reads, so that
   `getenv()` finds none of them afterwards, and a second call fails.
 - **Fixed**: `sd_journal_open_files_fd()` with the same descriptor twice fails with `EEXIST`. C uses freed memory.

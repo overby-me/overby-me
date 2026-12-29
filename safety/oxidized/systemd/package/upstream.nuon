@@ -2,8 +2,6 @@
 # and with --complete if a pattern matches nothing any more.
 [
   {files: "lib/systemd/boot/efi/*", why: "EFI programs. crates/sd-boot and crates/sd-stub are early drafts that no test covers."}
-  {files: "lib/libsystemd.so*", why: "The C interface for other projects. None of our programs is linked to it."}
-  {files: "lib/libudev.so*", why: "Likewise."}
   {files: "bin/ukify", why: "Upstream's program is in Python. It runs our systemd-measure and systemd-sbsign."}
   {files: "lib/kernel/install.d/*.install", why: "Scripts, which our kernel-install runs like those of others."}
   {files: "lib/systemd/systemd-update-helper", why: "A shell script for the scriptlets of rpm."}

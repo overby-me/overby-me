@@ -6,7 +6,6 @@
   makeBinaryWrapper,
   pkgs,
   systemd,
-  systemdLibs,
 }: let
   upstream = systemd.override {
     # For the units and D-Bus files of nsresourced and mountfsd.
@@ -82,8 +81,6 @@ in
     postFixup =
       old.postFixup
       + ''
-        # What other packages are linked to anyway, so that nothing of upstream's own package stays.
-        for link in ${systemdLibs}/lib/lib{systemd,udev}.so*; do ln -sfn $link $out/lib/; done
         # Like the systemd of nixpkgs, whose libcryptsetup looks for the plugins in the library path.
         for program in systemd-cryptsetup systemd-cryptenroll; do
           wrapProgram $out/bin/$program --prefix LD_LIBRARY_PATH : $out/lib/cryptsetup
