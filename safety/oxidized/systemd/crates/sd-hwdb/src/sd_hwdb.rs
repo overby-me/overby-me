@@ -10,6 +10,7 @@ use nix::fcntl::{OFlag, open};
 use nix::sys::mman::{MapFlags, ProtFlags, mmap, munmap};
 use nix::sys::stat::{FileStat, Mode, fstat};
 use sd_basic::log::LOG_DEBUG;
+use sd_basic::path_util::path_to_bytes;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno};
 use sd_shared::log_full_synthetic;
 
@@ -169,7 +170,8 @@ pub struct Hwdb {
 
 fn open_bin(path: &str) -> Result<OwnedFd> {
     log_debug!("Trying to open \"{path}\"...");
-    open(path, OFlag::O_RDONLY | OFlag::O_CLOEXEC, Mode::empty())
+    let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC;
+    open(&*path_to_bytes(path), flags, Mode::empty())
 }
 
 impl Hwdb {
@@ -189,6 +191,7 @@ impl Hwdb {
         ))
     }
 
+    /// The path may come from `path_from_bytes()`.
     pub fn new_from_path(path: &str) -> Result<Self> {
         if path.is_empty() {
             return Err(Errno::EINVAL);

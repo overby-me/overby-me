@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mqueue.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +104,10 @@ static void daemon_sockets(void) {
         P(sd_is_fifo(-1, NULL)); P(sd_is_fifo(999, NULL)); P(sd_is_fifo(fds[0], "/etc/passwd/x")); P(sd_is_fifo(null, "/nonexistent"));
         P(sd_is_special(null, NULL)); P(sd_is_special(null, "/dev/null")); P(sd_is_special(null, "/dev/zero")); P(sd_is_special(null, "/etc/passwd"));
         P(sd_is_special(reg, "/etc/passwd")); P(sd_is_special(reg, "/etc/group")); P(sd_is_special(reg, "/dev/null")); P(sd_is_special(fds[0], "/x"));
+        char name[64];
+        snprintf(name, sizeof(name), "/oxidized-\xff-%d", getpid());
+        mqd_t mq = mq_open(name, O_RDONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600, NULL);
+        P(sd_is_mq(mq, name)); P(sd_is_mq(mq, "/\xff")); P(sd_is_mq(mq, NULL)); P(mq_unlink(name)); P(mq_close(mq));
         P(sd_is_mq(null, NULL)); P(sd_is_mq(-1, NULL)); P(sd_is_mq(999, NULL)); P(sd_is_mq(null, "relative")); P(sd_is_mq(-1, "relative"));
 
         struct sockaddr_in in = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) }, got;
@@ -291,6 +296,7 @@ static void paths(void) {
                         printf("%llu ", (unsigned long long) t); L(sd_path_lookup_strv, t, NULL);
                 }
         }
+        S(sd_path_lookup, SD_PATH_SYSTEM_SHARED, "a\xff/\xc3\xa4"); L(sd_path_lookup_strv, SD_PATH_SEARCH_SHARED, "/\xe4//"); S(sd_path_lookup, SD_PATH_SEARCH_SHARED, "\xff"); S(sd_path_lookup, UINT64_MAX, "\xff");
         S(sd_path_lookup, UINT64_MAX, NULL); P(sd_path_lookup(0, NULL, NULL)); P(sd_path_lookup_strv(0, NULL, NULL));
 }
 
@@ -299,6 +305,12 @@ static void hardware(const char *bin) {
         sd_hwdb *h = NO;
         const char *k, *v;
         P(sd_hwdb_new_from_path("/nonexistent", &h)); P(sd_hwdb_new_from_path("", &h)); P(sd_hwdb_new_from_path(NULL, &h)); P(sd_hwdb_new_from_path("/etc/passwd", &h)); P(h == NO);
+        char dir[] = "/tmp/oxidized-\xff-XXXXXX", link[64];
+        if (!mkdtemp(dir)) return;
+        snprintf(link, sizeof(link), "%s/\xfe.bin", dir);
+        P(sd_hwdb_new_from_path(link, &h)); P(symlink(bin, link)); P(sd_hwdb_new_from_path(link, &h));
+        if (h == NO) return;
+        P(sd_hwdb_unref(h) == NULL); P(unlink(link)); P(rmdir(dir));
         P(sd_hwdb_new_from_path(bin, &h));
         if (h == NO) return;
         P(sd_hwdb_enumerate(h, &k, &v));

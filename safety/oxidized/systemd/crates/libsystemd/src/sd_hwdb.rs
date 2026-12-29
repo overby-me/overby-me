@@ -6,7 +6,7 @@ use sd_basic::{Errno, Result};
 // The struct below has the name of the crate.
 use ::sd_hwdb::Hwdb;
 
-use crate::ffi::{IntoC, assert_return, neg, ref_unref};
+use crate::ffi::{IntoC, assert_return, neg, path_text, ref_unref};
 
 pub struct sd_hwdb {
     n_ref: u32,
@@ -40,14 +40,13 @@ pub unsafe extern "C" fn sd_hwdb_new_from_path(
     ret: *mut *mut sd_hwdb,
 ) -> c_int {
     // SAFETY: a C string or NULL.
-    let path = unsafe { crate::ffi::opt_str(path) };
+    let path = (!path.is_null()).then(|| unsafe { path_text(path) });
     assert_return!(
-        !matches!(path, Ok(None | Some(""))) && !ret.is_null(),
+        path.as_ref().is_some_and(|p| !p.is_empty()) && !ret.is_null(),
         neg(Errno::EINVAL)
     );
-    let hwdb = path.and_then(|path| Hwdb::new_from_path(path.unwrap_or_default()));
     // SAFETY: a place for the result.
-    unsafe { put_new(ret, hwdb) }
+    unsafe { put_new(ret, Hwdb::new_from_path(&path.unwrap_or_default())) }
 }
 
 #[unsafe(no_mangle)]

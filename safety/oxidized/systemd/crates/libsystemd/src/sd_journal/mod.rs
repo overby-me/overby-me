@@ -16,7 +16,7 @@ use sd_basic::id128::sd_id128_get_boot;
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::{Errno, Result};
 
-use crate::ffi::{IntoC, assert_return, neg, put, strdup, text};
+use crate::ffi::{IntoC, assert_return, neg, path_text, put, strdup, text};
 use crate::sd_id128::sd_id128_t;
 
 pub use send::*;
@@ -134,7 +134,7 @@ pub unsafe extern "C" fn sd_journal_open_directory(
     unsafe {
         put_new(
             ret,
-            journal::sd_journal_open_directory(&text(path), flags(flags_)),
+            journal::sd_journal_open_directory(&path_text(path), flags(flags_)),
         )
     }
 }
@@ -151,7 +151,7 @@ pub unsafe extern "C" fn sd_journal_open_files(
         let mut l = Vec::new();
         let mut p = paths;
         while !p.is_null() && !(*p).is_null() {
-            l.push(text(*p));
+            l.push(path_text(*p));
             p = p.add(1);
         }
         put_new(ret, journal::sd_journal_open_files(&l, flags(flags_)))

@@ -86,8 +86,6 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   unless a program calls `udev_set_log_priority()`.
 - **Gap**: `sd_journal_send()` with a `long double` that another field follows. Rust has no type for it, so the list of arguments is
   taken apart by hand: on x86-64, on AArch64, where nobody has tested it, and nowhere else (`EOPNOTSUPP`).
-- **Gap**: paths that are not UTF-8 are refused with `EINVAL`, where C uses them: of journals, of the database of
-  `sd_hwdb_new_from_path()`, and as the suffix in `sd-path.h`. A journal can still be opened by a descriptor.
 - **Accepted**: data of the journal that was compressed stays readable a little longer than in C, where the next look at any field
   overwrites it.
 - **Fixed**: `sd_json_variant_equal()` compares objects with an empty key. C crashes, unless they were parsed: it marks the key that it
@@ -149,7 +147,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   the patterns of a unit if they need more than 64 MiB.
 - **Fixed**: `b*(?:a){0,2}+\w` matches `baa`. PCRE2 10.49 does not go back into a loop if what follows is atomic and can be empty.
   `^\R?.$` matches `\r`, and `.(ab|\1?)` matches `x`: optimizations of PCRE2 take that for impossible.
-- **Accepted**: file names that are not UTF-8 are skipped, wall messages that are not are converted.
+- **Accepted**: `--vacuum-size=` and its relatives, and journald, skip journal files whose names are not UTF-8. Whatever reads a journal
+  opens them, but has other characters in place of these bytes in its messages. Wall messages that are not UTF-8 are converted.
 - **Accepted**: `journalctl --header` always prints a decimal point, C follows the locale.
 - **Gap**: TLS is rustls instead of GnuTLS and OpenSSL. P-521, Ed448, SHA-1 and RSA below 2048 bits are refused, and so are
   certificates that have an extension twice. `--gnutls-log=` is checked and has no effect.

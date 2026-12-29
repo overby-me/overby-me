@@ -1,11 +1,13 @@
 //! `sd-path.h`
 
+use std::borrow::Cow;
 use std::ffi::{c_char, c_int};
 
+use sd_basic::path_util::path_to_bytes;
 use sd_basic::sd_path::{self, SdPath};
 use sd_basic::{Errno, Result};
 
-use crate::ffi::{IntoC, assert_return, neg, opt_str, strdup, strv};
+use crate::ffi::{IntoC, assert_return, neg, path_text, strdup, strv};
 
 /// By their numbers in the header, which are part of the interface. `SdPath` has another order.
 const PATHS: &[SdPath] = &[
@@ -89,6 +91,14 @@ const PATHS: &[SdPath] = &[
     SdPath::UserProjects,
 ];
 
+/// # Safety
+///
+/// `suffix` is NULL or a C string that outlives the result.
+unsafe fn opt_path<'a>(suffix: *const c_char) -> Option<Cow<'a, str>> {
+    // SAFETY: see above.
+    (!suffix.is_null()).then(|| unsafe { path_text(suffix) })
+}
+
 /// C asks for the suffix only once it knows the type.
 fn path(type_: u64) -> Result<SdPath> {
     let path = usize::try_from(type_).ok().and_then(|i| PATHS.get(i));
@@ -105,8 +115,8 @@ pub unsafe extern "C" fn sd_path_lookup(
     // SAFETY: a C string or NULL, and a place for the result.
     unsafe {
         path(type_)
-            .and_then(|path| sd_path::sd_path_lookup(path, opt_str(suffix)?))
-            .and_then(strdup)
+            .and_then(|path| sd_path::sd_path_lookup(path, opt_path(suffix).as_deref()))
+            .and_then(|p| strdup(path_to_bytes(&p)))
             .map(|s| ret.write(s))
             .into_c()
     }
@@ -122,8 +132,8 @@ pub unsafe extern "C" fn sd_path_lookup_strv(
     // SAFETY: a C string or NULL, and a place for the result.
     unsafe {
         path(type_)
-            .and_then(|path| sd_path::sd_path_lookup_strv(path, opt_str(suffix)?))
-            .and_then(|l| strv(&l))
+            .and_then(|path| sd_path::sd_path_lookup_strv(path, opt_path(suffix).as_deref()))
+            .and_then(|l| strv(&l.iter().map(|p| path_to_bytes(p)).collect::<Vec<_>>()))
             .map(|l| ret.write(l))
             .into_c()
     }

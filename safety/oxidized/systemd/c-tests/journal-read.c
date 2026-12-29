@@ -385,6 +385,32 @@ static void changes(void) {
         P(rmdir(dir));
 }
 
+/* The same with names that are not UTF-8, two of which only differ in such a byte. */
+static void raw_names(void) {
+        char dir[] = "/tmp/oxidized-\xff-XXXXXX", paths[3][64], command[4352];
+        static const char *const from[] = { "files/system.journal", "files/user-1000.journal", "files/system@old.journal" };
+        sd_journal *j = NULL;
+        puts("raw names");
+        if (!mkdtemp(dir))
+                return;
+        for (int i = 0; i < 3; i++)
+                snprintf(paths[i], sizeof(paths[i]), "%s/a%c.journal", dir, 0xfd + i);
+        for (int i = 0; i < 2; i++) {
+                snprintf(command, sizeof(command), "cp '%s' '%s'", in(from[i]), paths[i]); P(system(command) == 0);
+        }
+        P(sd_journal_open_directory(&j, dir, 0)); count(j); P(sd_journal_wait(j, 0));
+        snprintf(command, sizeof(command), "cp '%s' '%s/new'; mv '%s/new' '%s'", in(from[2]), dir, dir, paths[2]); P(system(command) == 0);
+        P(sd_journal_wait(j, 5000000)); P(sd_journal_process(j)); count(j);
+        P(unlink(paths[0])); P(sd_journal_wait(j, 5000000)); count(j);
+        sd_journal_close(j);
+        const char *files[] = { paths[1], paths[2], NULL };
+        P(sd_journal_open_files(&j, files, 0)); count(j); sd_journal_close(j);
+        P(sd_journal_open_files(&j, (const char*[]) { paths[0], NULL }, 0));
+        for (int i = 1; i < 3; i++)
+                P(unlink(paths[i]));
+        P(rmdir(dir)); P(sd_journal_open_directory(&j, dir, 0));
+}
+
 static void open_all(void) {
         const char *all[] = { in("files/system.journal"), in("files/user-1000.journal"), in("files/system@old.journal"), NULL }, *none[] = { NULL };
         static const char *const names[] = { "files/system.journal", "files/user-1000.journal", "files/system@old.journal" };
@@ -469,5 +495,6 @@ int main(int argc, char *argv[]) {
         open_all();
         descriptors();
         changes();
+        raw_names();
         return 0;
 }

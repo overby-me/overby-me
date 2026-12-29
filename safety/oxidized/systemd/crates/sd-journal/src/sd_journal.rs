@@ -17,7 +17,7 @@ use sd_basic::env_util::secure_getenv;
 use sd_basic::errno::errno_is_transient;
 use sd_basic::escape::cescape;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
-use sd_basic::fd_util::{AT_FDCWD, fd_get_path, fd_nonblock};
+use sd_basic::fd_util::{AT_FDCWD, fd_get_path_bytes, fd_nonblock};
 use sd_basic::fileio::xopendirat;
 use sd_basic::hostname_util::{ValidHostnameFlags, hostname_is_valid};
 use sd_basic::id128::{
@@ -29,7 +29,8 @@ use sd_basic::inotify_util::{
 use sd_basic::io_util::fd_wait_for_event;
 use sd_basic::log::LOG_DEBUG;
 use sd_basic::path_util::{
-    PATH_MAX, path_equal, path_extract_directory, path_join, path_simplify, path_startswith,
+    PATH_MAX, path_equal, path_extract_directory, path_from_bytes, path_join, path_simplify,
+    path_startswith, path_to_bytes,
 };
 use sd_basic::stat_util::{
     fd_is_network_fs, fd_verify_directory, stat_inode_same, stat_verify_regular,
@@ -1452,15 +1453,18 @@ fn add_any_file_impl(
             let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
             // With a top-level directory the path is relative, else openat() would ignore the directory.
             let r = match &j.toplevel_fd {
-                Some(dir) => openat(dir, p.trim_start_matches('/'), flags, Mode::empty()),
-                None => openat(AT_FDCWD, p, flags, Mode::empty()),
+                Some(dir) => {
+                    let p = path_to_bytes(p.trim_start_matches('/'));
+                    openat(dir, &*p, flags, Mode::empty())
+                }
+                None => openat(AT_FDCWD, &*path_to_bytes(p), flags, Mode::empty()),
             };
             let fd = r.map_err(|e| log_debug_errno!(e, "Failed to open journal file {p}"))?;
             fd_nonblock(fd.as_fd(), false)
                 .map_err(|e| log_debug_errno!(e, "Failed to turn off O_NONBLOCK for {p}"))?;
-            let resolved = fd_get_path(fd.as_fd())
+            let resolved = fd_get_path_bytes(fd.as_fd())
                 .map_err(|e| log_debug_errno!(e, "Failed to resolve path '{p}'"))?;
-            *path = Some(resolved.into());
+            *path = Some(path_from_bytes(&resolved).into_owned().into());
             Arc::new(fd)
         }
     };
@@ -1652,7 +1656,7 @@ fn dirent_is_journal_subdir(type_: Option<Type>, name: &str) -> bool {
 fn directory_open(j: &Journal, path: &str) -> Result<Dir> {
     match &j.toplevel_fd {
         None => Dir::open(
-            path,
+            &*path_to_bytes(path),
             OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
             Mode::empty(),
         ),
@@ -1716,15 +1720,7 @@ fn directory_enumerate(j: &mut Journal, path: &str, is_root: bool, d: &mut Dir) 
                 return;
             }
         };
-        let Ok(name) = de.file_name().to_str() else {
-            // Paths are strings, so what is no UTF-8 cannot be opened.
-            let name = path_join(&[path, &de.file_name().to_string_lossy()]);
-            if is_journal_file_name(&name) {
-                log_debug_errno!(Errno::EILSEQ, "Refusing to open {name}");
-                journal_put_error(j, Errno::EILSEQ, Some(&name));
-            }
-            continue;
-        };
+        let name = &*path_from_bytes(de.file_name().to_bytes());
         if dirent_is_journal_file(de.file_type(), name) {
             let _ = add_file_by_name(j, path, name);
         }
@@ -2445,7 +2441,7 @@ fn process_inotify_event(j: &mut Journal, e: &InotifyEvent<'_>) {
     };
     let d = &j.directories_by_path[&key];
     let (path, is_root) = (d.path.clone(), d.is_root);
-    let name = std::str::from_utf8(e.name).unwrap_or_default();
+    let name = &*path_from_bytes(e.name);
 
     if e.mask & libc::IN_ISDIR == 0 && is_journal_file_name(name) {
         if e.mask & CHANGED != 0 {

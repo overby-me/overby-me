@@ -7,6 +7,7 @@ use crate::stat_util::inode_same;
 use crate::string_util::{endswith_set, startswith_set};
 use crate::strv::strv_split;
 use crate::{Errno, Result};
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::CStr;
 use std::sync::OnceLock;
@@ -420,6 +421,52 @@ pub fn path_join(items: &[&str]) -> String {
     let mut x = String::new();
     path_extend(&mut x, items);
     x
+}
+
+/// Stands for the byte 0. Characters from a private use area, that of nobody as far as we know.
+const RAW_BYTE_0: u32 = 0x10_f000;
+
+fn raw_byte(c: char) -> Option<u8> {
+    let b = u32::from(c).checked_sub(RAW_BYTE_0)?;
+    u8::try_from(b).ok().filter(|b| !b.is_ascii())
+}
+
+/// A path as text, though the kernel allows any bytes in it. Those that are not UTF-8 become characters which
+/// [`path_to_bytes()`] turns into them again. No two paths have the same text.
+pub fn path_from_bytes(path: &[u8]) -> Cow<'_, str> {
+    if let Ok(s) = str::from_utf8(path)
+        && !s.contains(|c| raw_byte(c).is_some())
+    {
+        return Cow::Borrowed(s);
+    }
+    let raw =
+        |b: &u8| char::from_u32(RAW_BYTE_0 + u32::from(*b)).unwrap_or(char::REPLACEMENT_CHARACTER);
+    let mut s = String::new();
+    for chunk in path.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if raw_byte(c).is_some() {
+                s.extend(c.encode_utf8(&mut [0; 4]).as_bytes().iter().map(raw));
+            } else {
+                s.push(c);
+            }
+        }
+        s.extend(chunk.invalid().iter().map(raw));
+    }
+    Cow::Owned(s)
+}
+
+pub fn path_to_bytes(path: &str) -> Cow<'_, [u8]> {
+    if !path.contains(|c| raw_byte(c).is_some()) {
+        return Cow::Borrowed(path.as_bytes());
+    }
+    let mut v = Vec::with_capacity(path.len());
+    for c in path.chars() {
+        match raw_byte(c) {
+            Some(b) => v.push(b),
+            None => v.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    Cow::Owned(v)
 }
 
 /// The prefixes of a path from longest to shortest, the last one being the empty string for the

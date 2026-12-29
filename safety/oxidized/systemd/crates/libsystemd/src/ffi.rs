@@ -5,6 +5,7 @@ use std::ffi::{CStr, VaList, c_char, c_int};
 use std::mem::ManuallyDrop;
 use std::ptr;
 
+use sd_basic::path_util::path_from_bytes;
 use sd_basic::{Errno, Result};
 
 /// A mistake of the caller. As in C it is logged at debug level, and the function returns an error.
@@ -79,6 +80,16 @@ pub(crate) unsafe fn opt_str<'a>(s: *const c_char) -> Result<Option<&'a str>> {
 pub(crate) unsafe fn text<'a>(s: *const c_char) -> Cow<'a, str> {
     // SAFETY: see above.
     unsafe { CStr::from_ptr(s) }.to_string_lossy()
+}
+
+/// A path, which need not be UTF-8. What opens it uses `path_to_bytes()`.
+///
+/// # Safety
+///
+/// `s` is a C string that outlives the result.
+pub(crate) unsafe fn path_text<'a>(s: *const c_char) -> Cow<'a, str> {
+    // SAFETY: see above.
+    path_from_bytes(unsafe { CStr::from_ptr(s) }.to_bytes())
 }
 
 /// Writes to where the caller wants the result, if it does.

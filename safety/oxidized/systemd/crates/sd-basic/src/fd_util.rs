@@ -1,6 +1,6 @@
 //! `safe_close()` and its family are what dropping an `OwnedFd` does.
 
-use crate::fs_util::readlink_malloc;
+use crate::fs_util::readlinkat_bytes;
 use crate::process_util::getpid_cached;
 use crate::stat_util::proc_mounted;
 use crate::{Errno, Result, errno};
@@ -212,14 +212,19 @@ pub fn fdname_is_valid(s: &str) -> bool {
     s.len() <= FDNAME_MAX && s.bytes().all(|b| (b' '..127).contains(&b) && b != b':')
 }
 
+/// `EILSEQ` if the path is not UTF-8.
 pub fn fd_get_path(fd: BorrowedFd) -> Result<String> {
+    String::from_utf8(fd_get_path_bytes(fd)?).map_err(|_e| Errno::EILSEQ)
+}
+
+pub fn fd_get_path_bytes(fd: BorrowedFd) -> Result<Vec<u8>> {
     if is_fdcwd(fd) {
-        return crate::path_util::safe_getcwd();
+        return crate::path_util::safe_getcwd().map(String::into_bytes);
     }
     if is_fdroot(fd) {
-        return Ok("/".into());
+        return Ok(b"/".to_vec());
     }
-    readlink_malloc(&format_proc_fd_path(fd)).map_err(|e| {
+    readlinkat_bytes(AT_FDCWD, &format_proc_fd_path(fd)).map_err(|e| {
         if e == Errno::ENOENT {
             proc_fd_enoent_errno()
         } else {

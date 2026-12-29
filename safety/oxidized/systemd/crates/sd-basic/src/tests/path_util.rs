@@ -1112,6 +1112,26 @@ fn path_glob_can_match_fills_in_the_prefix() {
 }
 
 #[test]
+fn paths_that_are_not_utf8() {
+    let utf8 = "/ä/\u{10f8ff}\u{fffd}";
+    assert_eq!(path_from_bytes(utf8.as_bytes()), utf8);
+    let mut seen = std::collections::BTreeSet::new();
+    for p in [
+        b"/a\xff/b".as_slice(),
+        b"/a\xfe/b",
+        b"\x80\xc3",
+        "/a\u{10f0ff}/b".as_bytes(),
+        "\u{10f080}".as_bytes(),
+        &[b"\xff", "\u{10f0ff}".as_bytes()].concat(),
+    ] {
+        let s = path_from_bytes(p).into_owned();
+        assert_eq!(path_to_bytes(&s), p);
+        assert_eq!(s.starts_with('/'), p.starts_with(b"/"));
+        assert!(seen.insert(s));
+    }
+}
+
+#[test]
 fn path_implies_directory_vectors() {
     for p in [
         "/", "////", "////.///", "////./", "////.", ".", "./", "/.", "..", "../", "/..", "ab/",

@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::io::Write;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
@@ -24,7 +25,7 @@ use sd_basic::id128::{
 use sd_basic::io_util::pwrite_full;
 use sd_basic::log::{LOG_DEBUG, LOG_NOTICE, LOG_WARNING, log_enabled};
 use sd_basic::parse_util::parse_boolean;
-use sd_basic::path_util::{path_extract_filename_full, path_startswith};
+use sd_basic::path_util::{path_extract_filename_full, path_startswith, path_to_bytes};
 use sd_basic::random_util::random_u64;
 use sd_basic::siphash24::siphash24;
 use sd_basic::stat_util::{fd_is_fs_type, stat_verify_linked, stat_verify_regular};
@@ -2920,7 +2921,8 @@ pub fn journal_file_print_header(f: &mut JournalFile) {
     let flag = |set: bool, name: &'static str| if set { name } else { "" };
     let timestamp = |t: Usec| format_timestamp(t).unwrap_or_else(|| " --- ".to_string());
 
-    println!("File path: {}", f.path);
+    let path = [b"File path: ", &*path_to_bytes(&f.path), b"\n"].concat();
+    let _ = sd_basic::stdio::stdout().write_all(&path);
     println!("File ID: {}", h.file_id());
     println!("Machine ID: {}", h.machine_id());
     println!("Boot ID: {}", h.tail_entry_boot_id());

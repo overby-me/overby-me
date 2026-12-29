@@ -9,13 +9,12 @@ use nix::sys::stat::{FileStat, fstat, stat};
 use sd_basic::env_util::set_unset_env;
 use sd_basic::fd_util::{borrow_fd, fd_validate};
 use sd_basic::filesystems::PID_FS_MAGIC;
-use sd_basic::path_util::path_is_absolute;
 use sd_basic::pidfd_util::{pidfd_check_pidfs, pidfd_get_inode_id};
 use sd_basic::sd_daemon as daemon;
 use sd_basic::stat_util::{fd_is_fs_type, stat_inode_same};
 use sd_basic::{Errno, Result};
 
-use crate::ffi::{Formatted, IntoC, assert_return, neg, opt_str, put, strv};
+use crate::ffi::{Formatted, IntoC, assert_return, neg, put, strv};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sd_booted() -> c_int {
@@ -286,12 +285,13 @@ pub unsafe extern "C" fn sd_is_mq(fd: c_int, path: *const c_char) -> c_int {
             Err(Errno::EBADF) => return Ok(false),
             r => r?,
         };
-        // SAFETY: a C string or NULL.
-        let Some(path) = unsafe { opt_str(path) }? else {
+        if path.is_null() {
             return Ok(true);
-        };
-        assert_return!(path_is_absolute(path), Err(Errno::EINVAL));
-        let queue = stat(format!("/dev/mqueue{path}").as_str())?;
+        }
+        // SAFETY: a C string.
+        let path = unsafe { CStr::from_ptr(path) }.to_bytes();
+        assert_return!(path.starts_with(b"/"), Err(Errno::EINVAL));
+        let queue = stat([b"/dev/mqueue", path].concat().as_slice())?;
         Ok(stat_inode_same(&fstat(fd_)?, &queue))
     })()
     .into_c()
