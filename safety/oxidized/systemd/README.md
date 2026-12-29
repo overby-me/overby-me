@@ -47,10 +47,16 @@ On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daem
 - A test of our own that boots, logs in, starts a container, switches to another configuration and executes PID 1 again.
 - One with upstream's PID 1 and five of our programs: networkd, resolved, timesyncd, sysusers and tmpfiles.
 
+`libsystemd.so.0` and `libudev.so.1`, for the programs of others, have all of upstream's 887 and 92 symbols:
+
+- 19 C programs call them, in a virtual machine as root, and print the same 412,520 lines with upstream's libraries and with ours.
+- NetworkManager, both D-Bus daemons, polkit, PipeWire, WirePlumber, UDisks, UPower and three Python bindings from nixpkgs run with ours.
+- In the two tests with Fedora all of its programs use them.
+
 In numbers:
 
-- 176 crates with about 800,000 lines, unit tests and generated tables included
-- About 3,470 unit tests, and 94 more that need privileges, a TPM or upstream's programs and are ignored by `cargo test`. A Nix check
+- 180 crates with about 850,000 lines, unit tests and generated tables included
+- About 3,480 unit tests, and 94 more that need privileges, a TPM or upstream's programs and are ignored by `cargo test`. A Nix check
   runs all of them in a virtual machine
 - The programs were compared with C directly as well, over tens of thousands of command lines and calls. That is not part of the
   suite and does not run by itself, see [docs/TESTING.md](docs/TESTING.md#comparing-with-c)

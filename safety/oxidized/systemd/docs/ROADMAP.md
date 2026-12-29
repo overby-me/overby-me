@@ -48,6 +48,7 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
 - **Desktop**: a session that starts the units of the autostart generator.
 - **PID 1**: executing C's PID 1 from ours and the reverse. A core dump of PID 1 itself.
 - **Old kernels**: nsresourced before Linux 6.2.
+- **The C libraries**: a desktop whose programs all use them, big-endian and 32-bit systems, and AArch64. sd-bus with a container or over `ssh`.
 - One comparison ran once and with mistakes in its script: systemd-import and importd as root and as a user with foreign UIDs. The
   corrected script has not run.
 
