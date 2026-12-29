@@ -790,6 +790,37 @@ fn same_answers_for_damaged_images() {
     finish(&counts);
 }
 
+/// What `mkfs` leaves free is random on an encrypted volume, so there can be anything.
+#[test]
+#[ignore = "needs $LIBBLKID, and images in $BLKID_IMAGES"]
+fn same_answers_in_noise() {
+    let lib = LibBlkid::load();
+    let mut counts = Counts::default();
+    let mut random = Random(number("SEED", 5));
+    let q = Question::DEFAULT;
+    for image in images() {
+        let fd = image.file.as_fd();
+        let first_line = |text: &str| text.lines().next().map(str::to_owned);
+        let before = first_line(&ours(fd, &q));
+        let mut lost = 0;
+        for round in 0..number("NOISE", 5) {
+            let noise: Vec<u8> = (0..image.size / 8)
+                .flat_map(|_| random.next().to_le_bytes())
+                .collect();
+            image.file.write_all_at(&noise, 0).unwrap();
+            for (at, sector) in &image.sectors {
+                image.file.write_all_at(sector, *at).unwrap();
+            }
+            compare(&lib, &image, &q, &mut counts, &format!("in noise {round}"));
+            lost += u32::from(first_line(&ours(fd, &q)) != before);
+        }
+        if lost > 0 {
+            println!("{}: {lost} times another result", image.name);
+        }
+    }
+    finish(&counts);
+}
+
 /// Finds the sectors that matter, and then the bytes in them, and tries all values for these. Random damage seldom hits a limit.
 #[test]
 #[ignore = "needs $LIBBLKID, images in $BLKID_IMAGES, and $STEP"]

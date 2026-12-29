@@ -103,8 +103,9 @@ LIBBLKID=.../lib/libblkid.so.1 BLKID_IMAGES=IMAGES cargo test -p sd-blkid -- --i
 ```
 
 `images.nu` makes an image with every `mkfs` that is in `$PATH`, and unpacks those of util-linux's own tests. The test program makes
-what there is no program for. One test changes a few places of each at random (`$ROUNDS`, `$SEED`), and one tries all values for every
-byte that matters: that one only runs with `$STEP`, which is 1 for all of them, and takes hours (`$PART` of `$PARTS` for several processes).
+what there is no program for. One test changes a few places of each at random (`$ROUNDS`, `$SEED`), one fills what is free with noise,
+as on an encrypted volume, and one tries all values for every byte that matters: that one only runs with `$STEP`, which is 1 for all
+of them, and takes hours (`$PART` of `$PARTS` for several processes).
 After a change to a prober run that for its images, with `ONLY=NAME`: random damage seldom hits a limit.
 
 `crates/sd-fdisk/tests/versus_libfdisk.rs` takes random steps with libfdisk and with ours, on new disks and on damaged ones, and compares
