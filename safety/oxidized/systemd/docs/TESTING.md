@@ -307,6 +307,7 @@ example, and takes the systemd as an argument: upstream's of nixpkgs passes all 
 | `network` | DNS over TLS with unbound and certificates that are good or bad, LLMNR over TCP, teql, NetLabel, SR-IOV with QEMU's igb |
 | `machines` | `machinectl login` and `restart`, the names that systemd-ssh-proxy gives containers and virtual machines, `--host=`, systemd-stdio-bridge, credentials in SMBIOS data, socket-proxyd |
 | `desktop` | two desktops with labwc on one graphics card, and the programs that the autostart generator has units for |
+| `homes` | a home directory on a file server (Samba) |
 
 `oxidized-nixos-boot` boots the configuration in `safety/oxidized/nixos` with systemd in the initrd, logs in, starts a container, switches to
 another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.

@@ -21,16 +21,18 @@ No program is missing. The boot loader and the stubs were only built for x86-64.
 
 ## 3. Never seen to work
 
-Ported and compared by reading, but no test or comparison has reached it. The first ones are what a laptop needs.
+Ported and compared by reading, but no test or comparison has reached it, mostly because a virtual machine cannot show it. What one can
+show with the hardware that QEMU and the kernel emulate is in the tests in `nixos/`: [TESTING.md](TESTING.md#on-nixos).
 
+- **Real hardware**: the lid, the battery, graphics cards, radios, tokens and disks of these tests are emulated. Real firmware and drivers
+  have habits of their own, first of all with sleep.
 - **Chassis types** from device trees, which x86-64 does not have.
-- **Security tokens**: a FIDO2 token that has to be touched or checks a fingerprint, a PKCS#11 token with a PIN pad. Tests use QEMU's
-  CanoKey, which is always touched, and SoftHSM. The TPM was always `swtpm`.
-- **Network**: a real ModemManager. An answer over LLMNR that is cut short, which resolved itself never sends.
-- **Disks**: burning discs, the media of drives other than CD and DVD, tapes, DASD and what else QEMU does not have.
+- **Security tokens**: a FIDO2 token that has to be touched or checks a fingerprint, a PKCS#11 token with a PIN pad. QEMU's CanoKey
+  is always touched, and SoftHSM has no pad. The TPM was always `swtpm`.
+- **Network**: a real ModemManager, since nothing emulates a modem. An answer over LLMNR that is cut short: resolved never sends one.
+- **Disks**: writable discs, since QEMU's drives only read, tapes and DASD.
 - **Boot loader and stub**: real firmware, first of all, and that of Apple's computers. A real shim, whose protocols were only imitated.
   Confidential virtual machines and their measurements. A TPM that fails in the middle.
-- **Homes** on CIFS.
 - **vmspawn**: `--coco=` on a host with SEV-SNP or TDX (TEST-94-COCO wants one). QEMU's command line is the same as with C, but no
   confidential machine was ever started. `--console=gui` with a window, a directory that belongs to the foreign UID range, and other
   architectures than x86-64.

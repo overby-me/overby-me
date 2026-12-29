@@ -69,6 +69,7 @@ in {
         "network"
         "machines"
         "desktop"
+        "homes"
       ]
       ++ [
         (check "unit-tests" (pkgs:
