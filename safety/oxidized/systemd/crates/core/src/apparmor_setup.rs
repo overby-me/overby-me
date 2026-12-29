@@ -1,16 +1,14 @@
 //! `src/core/apparmor-setup.c`: loads profiles that somebody has compiled for this kernel before any service runs, and puts PID 1 into its own.
 
-use std::ffi::CStr;
-
-use sd_basic::apparmor_util::{dlopen_libapparmor, mac_apparmor_use};
+use sd_basic::apparmor_util::{Features, change_profile, mac_apparmor_use};
 use sd_basic::fileio::read_one_line_file;
 use sd_basic::log::LOG_DEBUG;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno_field, log_info,
-    log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_error_errno, log_full_errno_field, log_info, log_warning,
+    log_warning_errno,
 };
 
-const EARLY_POLICY: &CStr = c"/etc/apparmor/earlypolicy";
+const EARLY_POLICY: &str = "/etc/apparmor/earlypolicy";
 
 fn current_profile() -> Option<String> {
     // The first is only there for AppArmor. The other one belongs to whichever security module comes first.
@@ -40,7 +38,6 @@ pub fn mac_apparmor_setup() -> Result {
         );
         return Ok(());
     }
-    let lib = dlopen_libapparmor(LOG_DEBUG)?;
 
     let Some(profile) = current_profile() else {
         log_warning!("Failed to get the current AppArmor profile of our own process, ignoring.");
@@ -51,22 +48,12 @@ pub fn mac_apparmor_setup() -> Result {
         return Ok(());
     }
 
-    let features = match lib.features_from_kernel() {
+    let features = match Features::from_kernel() {
         Ok(f) => f,
         Err(e) => {
             log_warning_errno!(
                 e,
                 "Failed to get the AppArmor feature set from the kernel, ignoring"
-            );
-            return Ok(());
-        }
-    };
-    let directory = match features.policy_cache_dir(EARLY_POLICY) {
-        Ok(d) => d,
-        Err(e) => {
-            log_debug_errno!(
-                e,
-                "Failed to get the path of the early AppArmor policy cache directory, ignoring"
             );
             return Ok(());
         }
@@ -77,7 +64,7 @@ pub fn mac_apparmor_setup() -> Result {
             log_full_errno_field!(
                 LOG_DEBUG,
                 e,
-                "The early AppArmor policy cache directory '{directory}' does not exist."
+                "The early AppArmor policy cache directory '{EARLY_POLICY}' has nothing for the features of this kernel."
             );
             return Ok(());
         }
@@ -86,6 +73,7 @@ pub fn mac_apparmor_setup() -> Result {
             return Ok(());
         }
     };
+    let directory = cache.path();
     if let Err(e) = cache.replace_all() {
         log_warning_errno!(
             e,
@@ -97,7 +85,7 @@ pub fn mac_apparmor_setup() -> Result {
         "Successfully loaded all binary profiles from AppArmor early policy cache ({directory})."
     );
 
-    match lib.change_profile(c"systemd") {
+    match change_profile("systemd") {
         Ok(()) => log_info!("Changed to AppArmor profile systemd."),
         Err(e @ Errno::ENOENT) => {
             log_full_errno_field!(

@@ -27,7 +27,7 @@ NixOS: 15 libraries, four parts of the C library, and `ring`, which contains C a
 1. Being written: libarchive, libcrypt, libpwquality, libxkbcommon, libidn2, libdw with libelf, libcurl.
 2. Cryptography: libcryptsetup, OpenSSL and `ring`, libfido2. The options `$SYSTEMD_OPTION_CRYPTSETUP=rust` and `$SYSTEMD_OPTION_CRYPTO=rust` choose ours, and
    are off until somebody with experience has reviewed the crates that do it.
-3. What connects to the rest of the system: PAM, AppArmor, and p11-kit. Modules of PAM and drivers of tokens that others write in C need
+3. What connects to the rest of the system: PAM and p11-kit. Modules of PAM and drivers of tokens that others write in C need
    a C library in the process that loads them, so that has to be one of its own.
 4. Outside of NixOS: `ukify` is Python, and `systemd-update-helper` and four plugins of kernel-install are shell scripts.
 5. The C library itself, which Rust's standard library stands on. That takes one in Rust, `safety/oxidized/libc`, of which there is only a plan, and

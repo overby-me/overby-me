@@ -143,15 +143,15 @@ not there.
 | `libidn2.so.0` | networkd, resolved, resolvectl |
 | `libdw.so.1`, `libelf.so.1` | coredump, `systemd-analyze inspect-elf` |
 | `libxkbcommon.so.0` | localed |
-| `libapparmor.so.1` | PID 1 and systemd-executor, if AppArmor is compiled in |
 | `libtss2-tcti-NAME.so.0` | whatever uses a TPM, if `$SYSTEMD_TPM2_DEVICE` says `NAME:...` for a transport other than `device` and `swtpm` |
 
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID 1),
-libqrencode (`qrencode`), PCRE2 (`pcre2_util`), libselinux (`selinux`), the TSS (`sd_tpm2::tss`), libmicrohttpd and libcurl for the journal
-(`journal-remote`), liblzma, liblz4 and libzstd (`sd-compress`, where crates stand in for zlib and libbz2), libblkid (`sd-blkid`),
-libfdisk (`sd-fdisk`). rustls stands in for GnuTLS and OpenSSL in the journal's network programs. What is security relevant and new here
-is worth a second look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of `sd-tls`, and `sd_tpm2::tss`.
+libqrencode (`qrencode`), PCRE2 (`pcre2_util`), libselinux (`selinux`), libapparmor (`apparmor_util`), the TSS (`sd_tpm2::tss`),
+libmicrohttpd and libcurl for the journal (`journal-remote`), liblzma, liblz4 and libzstd (`sd-compress`, where crates stand in for zlib
+and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`). rustls stands in for GnuTLS and OpenSSL in the journal's network programs. What
+is security relevant and new here is worth a second look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of `sd-tls`, and
+`sd_tpm2::tss`.
 
 The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
 source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`. The same goes for the
@@ -293,8 +293,9 @@ program looks for a policy, and nothing gets a label. With it a system without a
 `core/src/selinux_setup.rs` loads the policy and `core/src/selinux_access.rs` asks it whether a client may do what it wants.
 `mac_label_context_new()` is for programs with `--root=`, whose files get the labels of the policy in that directory.
 
-`$SYSTEMD_OPTION_APPARMOR=true` does the same for AppArmor, and is off by default too. nixpkgs has it on. `sd_basic::apparmor_util` has the
-library, and `core/src/apparmor_setup.rs` loads the profiles below `/etc/apparmor/earlypolicy` at boot.
+`$SYSTEMD_OPTION_APPARMOR=true` does the same for AppArmor, and is off by default too. nixpkgs has it on. `core/src/apparmor_setup.rs`
+loads the profiles below `/etc/apparmor/earlypolicy` at boot. libapparmor is under version 2.1 of the LGPL only, so do not look at its sources:
+`sd_basic::apparmor_util` says what it goes by.
 
 `$SYSTEMD_OPTION_CRYPTSETUP=rust` has `sd-crypt` do the work of libcryptsetup, which nothing but the token plugins loads then. The default is
 `library`. **It is an experiment**: `sd-crypt` has not been reviewed by anybody who knows this field, and it has no LUKS and no plain volumes, for

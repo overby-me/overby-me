@@ -181,6 +181,7 @@ in
         BOOT_LOADER = "${bootLoader}/lib/boot-loader.so";
         COMPRESSION_LIBRARIES = lib.makeLibraryPath (with pkgs; [bzip2 lz4 xz zlib zstd]);
         FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
+        LIBAPPARMOR = "${lib.getLib pkgs.libapparmor}/lib/libapparmor.so.1";
         LIBBLKID = "${lib.getLib pkgs.util-linux}/lib/libblkid.so.1";
         LIBFDISK = "${lib.getLib pkgs.util-linux}/lib/libfdisk.so.1";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";

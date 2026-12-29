@@ -1,37 +1,31 @@
-//! `src/shared/apparmor-util.c`: the library of AppArmor.
+//! `src/shared/apparmor-util.c`, and what systemd has libapparmor do: profiles that it changes to, and the compiled ones that PID 1 loads.
+//!
+//! libapparmor is under version 2.1 of the LGPL only, so nothing here comes from its sources. The rules are from its manual pages,
+//! aa_change_profile(2), aa_features(3), aa_policy_cache(3), aa_kernel_interface(3) and apparmor_parser(8), from the interface of the kernel in
+//! `/sys/kernel/security/apparmor` and `/proc/PID/attr/apparmor`, and from runs of libapparmor 5.0.2 in strace, on directories made for
+//! that. Whatever only such a run shows says "seen".
 //!
 //! Without [`HAVE_APPARMOR`] nothing here does anything, as in a build of upstream's with -Dapparmor=disabled.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::ptr::null_mut;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use nix::fcntl::{OFlag, open};
+use nix::sys::stat::Mode;
+use nix::unistd::write;
+
 use crate::config::HAVE_APPARMOR;
-use crate::dlfcn_util::take_string;
+use crate::errno::errno_of;
 use crate::fileio::read_boolean_file;
-use crate::log::LOG_DEBUG;
-use crate::{Errno, Result, dlsym_table};
+use crate::{Errno, Result};
 
-dlsym_table! {
-    pub struct LibApparmor("libapparmor.so.1") {
-        aa_change_onexec: fn(*const c_char) -> c_int,
-        aa_change_profile: fn(*const c_char) -> c_int,
-        aa_features_new_from_kernel: fn(*mut *mut c_void) -> c_int,
-        aa_features_unref: fn(*mut c_void),
-        aa_policy_cache_dir_path_preview: fn(*mut c_void, c_int, *const c_char) -> *mut c_char,
-        aa_policy_cache_new: fn(*mut *mut c_void, *mut c_void, c_int, *const c_char, u16) -> c_int,
-        aa_policy_cache_replace_all: fn(*mut c_void, *mut c_void) -> c_int,
-        aa_policy_cache_unref: fn(*mut c_void),
-    }
-}
-
-pub fn dlopen_libapparmor(log_level: i32) -> Result<&'static LibApparmor> {
-    if !HAVE_APPARMOR {
-        log_full!(log_level, "libapparmor support is not compiled in.");
-        return Err(Errno::EOPNOTSUPP);
-    }
-    LibApparmor::get(log_level)
-}
+const SECURITYFS: &str = "/sys/kernel/security/apparmor";
+/// Below a cache's directory: what it was compiled for, see apparmor_parser(8).
+const FEATURES: &str = ".features";
+/// Features have about 3 KiB, a policy some megabytes at most.
+const FEATURES_MAX: usize = 1024 * 1024;
+const DEPTH_MAX: usize = 32;
 
 pub fn mac_apparmor_use() -> bool {
     static CACHED: OnceLock<bool> = OnceLock::new();
@@ -40,7 +34,7 @@ pub fn mac_apparmor_use() -> bool {
     }
     *CACHED.get_or_init(
         || match read_boolean_file("/sys/module/apparmor/parameters/enabled") {
-            Ok(enabled) => enabled && dlopen_libapparmor(LOG_DEBUG).is_ok(),
+            Ok(enabled) => enabled,
             Err(e) => {
                 if e != Errno::ENOENT {
                     log_debug_errno!(
@@ -54,99 +48,162 @@ pub fn mac_apparmor_use() -> bool {
     )
 }
 
-/// What the kernel supports, `aa_features`.
-pub struct Features {
-    lib: &'static LibApparmor,
-    features: *mut c_void,
+/// The command is seen, and that it has to come with one write.
+fn write_attribute(name: &str, command: &str, profile: &str) -> Result {
+    let path = format!("/proc/thread-self/attr/apparmor/{name}");
+    let file = open(
+        path.as_str(),
+        OFlag::O_WRONLY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )?;
+    write(&file, format!("{command} {profile}").as_bytes()).map(drop)
 }
 
-impl Drop for Features {
-    fn drop(&mut self) {
-        // SAFETY: the reference is ours.
-        unsafe { (self.lib.aa_features_unref)(self.features) };
-    }
+/// The profile that this thread changes to when it executes something. `ENOENT` if there is no such profile, aa_change_profile(2).
+pub fn change_onexec(profile: &str) -> Result {
+    write_attribute("exec", "exec", profile)
 }
 
-/// Compiled profiles for a set of features, `aa_policy_cache`.
-pub struct PolicyCache {
-    lib: &'static LibApparmor,
-    cache: *mut c_void,
+/// Changes this thread to a profile at once.
+pub fn change_profile(profile: &str) -> Result {
+    write_attribute("current", "changeprofile", profile)
 }
 
-impl Drop for PolicyCache {
-    fn drop(&mut self) {
-        // SAFETY: the reference is ours.
-        unsafe { (self.lib.aa_policy_cache_unref)(self.cache) };
-    }
+fn read(path: &Path) -> Result<Vec<u8>> {
+    fs::read(path).map_err(|e| errno_of(&e))
 }
 
-impl LibApparmor {
-    /// The profile that this thread changes to when it executes something.
-    pub fn change_onexec(&self, profile: &str) -> Result {
-        let profile = CString::new(profile).map_err(|_e| Errno::EINVAL)?;
-        // SAFETY: a string.
-        Errno::result(unsafe { (self.aa_change_onexec)(profile.as_ptr()) }).map(drop)
+/// The names in a directory in the order of their bytes, without hidden ones: seen.
+fn entries(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(directory).map_err(|e| errno_of(&e))? {
+        let entry = entry.map_err(|e| errno_of(&e))?;
+        if !entry.file_name().as_encoded_bytes().starts_with(b".") {
+            paths.push(entry.path());
+        }
     }
-
-    pub fn change_profile(&self, profile: &CStr) -> Result {
-        // SAFETY: a string.
-        Errno::result(unsafe { (self.aa_change_profile)(profile.as_ptr()) }).map(drop)
-    }
-
-    pub fn features_from_kernel(&'static self) -> Result<Features> {
-        let mut features = null_mut();
-        // SAFETY: the pointer is valid for the call.
-        Errno::result(unsafe { (self.aa_features_new_from_kernel)(&raw mut features) })?;
-        Ok(Features {
-            lib: self,
-            features,
-        })
-    }
+    paths.sort();
+    Ok(paths)
 }
+
+/// What a kernel supports, as text.
+pub struct Features(Vec<u8>);
 
 impl Features {
-    /// Where [`Self::policy_cache()`] looks for the profiles of `directory`.
-    pub fn policy_cache_dir(&self, directory: &CStr) -> Result<String> {
-        // SAFETY: the features are there as long as `self`, and the directory is a string.
-        let path = unsafe {
-            (self.lib.aa_policy_cache_dir_path_preview)(
-                self.features,
-                libc::AT_FDCWD,
-                directory.as_ptr(),
-            )
-        };
-        if path.is_null() {
-            return Err(Errno::last());
-        }
-        // SAFETY: from asprintf(), and ours.
-        unsafe { take_string(path) }.ok_or(Errno::ENOMEM)
+    pub fn from_kernel() -> Result<Self> {
+        Self::from_directory(Path::new(SECURITYFS).join("features").as_path())
     }
 
-    /// `ENOENT` if there is none. It is never created.
-    pub fn policy_cache(&self, directory: &CStr) -> Result<PolicyCache> {
-        let mut cache = null_mut();
-        // SAFETY: the pointer is valid for the call, the features are there, and the directory is a string.
-        Errno::result(unsafe {
-            (self.lib.aa_policy_cache_new)(
-                &raw mut cache,
-                self.features,
-                libc::AT_FDCWD,
-                directory.as_ptr(),
-                0,
-            )
-        })?;
-        Ok(PolicyCache {
-            lib: self.lib,
-            cache,
-        })
+    /// aa_features(3): "information is based upon the files AppArmor represents in securityfs [...] may be parsed and turned into a string".
+    /// How is seen: a file is `name {contents}`, a directory `name {what is in it}`, with a newline after each.
+    fn from_directory(directory: &Path) -> Result<Self> {
+        let mut text = Vec::new();
+        Self::add(&mut text, directory, 0)?;
+        Ok(Self(text))
+    }
+
+    fn add(text: &mut Vec<u8>, directory: &Path, depth: usize) -> Result {
+        if depth > DEPTH_MAX {
+            return Err(Errno::ELOOP);
+        }
+        for path in entries(directory)? {
+            text.extend(path.file_name().unwrap_or_default().as_encoded_bytes());
+            text.extend(b" {");
+            if path.is_dir() {
+                Self::add(text, &path, depth + 1)?;
+            } else {
+                text.extend(read(&path)?);
+            }
+            text.extend(b"}\n");
+            if text.len() > FEATURES_MAX {
+                return Err(Errno::ENOBUFS);
+            }
+        }
+        Ok(())
+    }
+
+    /// The profiles in `directory` that were compiled for a kernel with these features. `ENOENT` if there are none.
+    ///
+    /// Each set of features has a directory in there, whose name is seen to be `HASH.NUMBER`. aa_features(3) calls the way to that hash "internal
+    /// to libapparmor and subject to change", so this looks for the directory by what it says it is for. The library compares that as well,
+    /// byte by byte: seen.
+    pub fn policy_cache(&self, directory: &str) -> Result<PolicyCache> {
+        entries(Path::new(directory))?
+            .into_iter()
+            .filter(|path| is_cache_name(path) && !path.is_symlink())
+            .find(|path| read(&path.join(FEATURES)).is_ok_and(|f| f == self.0))
+            .map(PolicyCache)
+            .ok_or(Errno::ENOENT)
     }
 }
+
+/// Eight hexadecimal digits, a dot and a number: seen.
+fn is_cache_name(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str());
+    name.and_then(|n| n.split_once('.'))
+        .is_some_and(|(hash, n)| {
+            hash.len() == 8
+                && hash.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                && !n.is_empty()
+                && n.bytes().all(|c| c.is_ascii_digit())
+        })
+}
+
+/// A file has one compiled profile after the other. Each begins like this, and the library divides it there: seen.
+const PROFILE_START: &[u8] = b"\x04\x08\x00version\x00";
+
+fn profiles(policy: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = policy;
+    std::iter::from_fn(move || {
+        let find = |s: &[u8]| {
+            s.windows(PROFILE_START.len())
+                .position(|w| w == PROFILE_START)
+        };
+        // Whatever is in front of the first one belongs to it.
+        let from = find(rest).map_or(rest.len(), |n| n + PROFILE_START.len());
+        let end = find(&rest[from..]).map_or(rest.len(), |n| from + n);
+        let (profile, r) = rest.split_at(end);
+        rest = r;
+        (!profile.is_empty()).then_some(profile)
+    })
+}
+
+/// A directory with compiled profiles for a set of features.
+#[derive(Debug)]
+pub struct PolicyCache(PathBuf);
 
 impl PolicyCache {
-    /// Loads all profiles into the kernel.
+    pub fn path(&self) -> String {
+        self.0.to_string_lossy().into_owned()
+    }
+
+    /// Loads all profiles into the kernel, in place of those of the same names.
     pub fn replace_all(&self) -> Result {
-        // SAFETY: the cache is there as long as `self`. Without an interface the library takes that of the kernel.
-        Errno::result(unsafe { (self.lib.aa_policy_cache_replace_all)(self.cache, null_mut()) })
-            .map(drop)
+        self.replace_all_in(Path::new(SECURITYFS))
+    }
+
+    /// Regular files that are not empty, one after the other until there is an error, in writes to `.replace` with a profile each: seen.
+    fn replace_all_in(&self, interface: &Path) -> Result {
+        for path in entries(&self.0)? {
+            let st = path.symlink_metadata().map_err(|e| errno_of(&e))?;
+            if !st.is_file() || st.len() == 0 {
+                continue;
+            }
+            let policy = read(&path)?;
+            let file = File::options()
+                .write(true)
+                .open(interface.join(".replace"))
+                .map_err(|e| errno_of(&e))?;
+            for profile in profiles(&policy) {
+                if write(&file, profile)? != profile.len() {
+                    return Err(Errno::EIO);
+                }
+            }
+        }
+        Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "tests/apparmor_util.rs"]
+mod tests;

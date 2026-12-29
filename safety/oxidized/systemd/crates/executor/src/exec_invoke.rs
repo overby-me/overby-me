@@ -12,7 +12,7 @@ use nix::fcntl::OFlag;
 use nix::sys::stat::{Mode, fstat};
 use nix::unistd::{Gid, Uid, geteuid, getgid, getppid, getuid, setegid, seteuid};
 
-use sd_basic::apparmor_util::{dlopen_libapparmor, mac_apparmor_use};
+use sd_basic::apparmor_util::{change_onexec, mac_apparmor_use};
 use sd_basic::argv_util::{rename_process, rename_process_full};
 use sd_basic::btrfs_util::{BtrfsSnapshotFlags, btrfs_subvol_snapshot_at};
 use sd_basic::capability_util::{
@@ -4916,7 +4916,7 @@ pub fn exec_invoke(invocation: ExecInvocation) -> Step<Outcome> {
             apply_selinux_context(&context, label)?;
         }
         if let Some(profile) = context.apparmor_profile.as_deref().filter(|_| use_apparmor) {
-            let r = dlopen_libapparmor(LOG_DEBUG).and_then(|lib| lib.change_onexec(profile));
+            let r = change_onexec(profile);
             if r.is_err() && !context.apparmor_profile_ignore {
                 step!(
                     EXIT_APPARMOR_PROFILE,
