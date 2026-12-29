@@ -19,7 +19,7 @@ use sd_shared::options::{
     HELP, INTROSPECT_CLI, Opt, VERSION_WITH_V, option, option_help_verbatim, option_long,
     option_namespace,
 };
-use systemd_udev::udev_util::{device_monitor_start, event_loop_errno};
+use sd_shared::udev_util::{device_monitor_start, event_loop_errno};
 
 use crate::udevadm_util::{
     Matches, add_match_parent, parse_device_action, setup_matches, udev_ping,

@@ -132,4 +132,5 @@ Do not run `nix flake check` in the monorepo, it needs more than 30 GiB of memor
 
 ## License
 
-See [LICENSE](LICENSE).
+[LGPL-2.1-or-later](LICENSE) like systemd, from whose sources this was rewritten, and GPL-2.0-or-later for udev. See
+[LICENSES](LICENSES/README.md).

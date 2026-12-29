@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
 //! `src/udev/net/link-config.c`: .link files, and what they say about an interface.
 
 use std::ops::Range;

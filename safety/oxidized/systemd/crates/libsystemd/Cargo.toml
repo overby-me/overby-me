@@ -3,6 +3,7 @@ name = "libsystemd"
 version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
+license = "LGPL-2.1-or-later"
 description = "libsystemd.so.0, the C interface for the programs of others"
 
 [lib]

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
 //! The names of keys and buttons in <linux/input-event-codes.h>, which is what upstream's
 //! `generate-keyboard-keys-list.sh` collects at build time. Ordered for binary search.
 

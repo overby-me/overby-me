@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
 //! iocost: `src/udev/iocost/iocost.c`
 
 sd_basic::link_shared_library!();

@@ -32,7 +32,6 @@ pub mod udev_manager;
 pub mod udev_node;
 pub mod udev_rules;
 pub mod udev_spawn;
-pub mod udev_util;
 pub mod udev_varlink;
 pub mod udev_watch;
 pub mod udev_worker;

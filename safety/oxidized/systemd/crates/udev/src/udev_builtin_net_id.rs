@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
 //! `src/udev/udev-builtin-net_id.c`: predictable names of network interfaces, based on
 //!
 //! - index numbers that the firmware has for on-board devices,

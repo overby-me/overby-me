@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
 //! fido_id: `src/udev/fido_id/fido_id.c`
 //!
 //! Identifies FIDO CTAP1 ("U2F")/CTAP2 security tokens based on the usage declared in their report descriptor. Inspired

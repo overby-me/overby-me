@@ -83,7 +83,7 @@ rustPlatform.buildRustPackage {
   meta = {
     description = "libsystemd and libudev, rewritten in Rust";
     homepage = "https://tangled.org/overby.me/overby.me/tree/main/safety/oxidized/systemd";
-    license = lib.licenses.mit;
+    license = lib.licenses.lgpl21Plus;
     maintainers = with lib.maintainers; [overby-me];
     platforms = ["x86_64-linux"];
     pkgConfigModules = ["libsystemd" "libudev"];

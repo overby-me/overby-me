@@ -1111,6 +1111,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-device",
  "sd-event",
  "sd-varlink",
  "serde_json",
@@ -2429,7 +2430,6 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "systemd-shared",
- "systemd-udev",
 ]
 
 [[package]]

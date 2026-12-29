@@ -3,6 +3,7 @@ name = "pam-systemd"
 version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
+license = "LGPL-2.1-or-later"
 description = "PAM module that registers sessions with systemd-logind"
 
 [lib]

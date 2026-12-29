@@ -25,7 +25,7 @@ use sd_basic::{
 use sd_device::{Device, log_device_debug, log_device_debug_errno};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
-use systemd_udev::udev_util::device_wait_for_initialization;
+use sd_shared::udev_util::device_wait_for_initialization;
 
 /// Changes are only written when we exit, and not at all for devices that are gone by then.
 const EXIT_USEC: Usec = 5 * USEC_PER_SEC;

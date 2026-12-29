@@ -3,6 +3,7 @@ name = "cryptsetup-token-pkcs11"
 version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
+license = "LGPL-2.1-or-later"
 
 # Installed as lib/cryptsetup/libcryptsetup-token-systemd-pkcs11.so, see build.rs
 [[bin]]

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
 //! `src/udev/udev-builtin-keyboard.c`
 
 use std::ffi::CString;

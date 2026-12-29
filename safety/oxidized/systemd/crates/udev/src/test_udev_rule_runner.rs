@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
 //! `src/udev/test-udev-rule-runner.c`: applies the rules to one device of a made-up sysfs, for `test/test-udev.py`.
 
 sd_basic::link_shared_library!();

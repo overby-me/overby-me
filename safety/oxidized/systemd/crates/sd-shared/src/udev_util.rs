@@ -6,6 +6,7 @@ use std::hash::BuildHasher;
 use std::os::fd::AsRawFd;
 use std::rc::Rc;
 
+use crate::event_util::{HasExit, event_exit, event_loop};
 use sd_basic::conf_parser::{
     ConfigParseFlags, ConfigTableItem, config_item_table_lookup, config_parse_log_level,
     config_parse_noop, config_parse_standard_file_with_dropins,
@@ -17,7 +18,6 @@ use sd_basic::time::{USEC_INFINITY, Usec};
 use sd_basic::{Errno, Result, log_error_errno};
 use sd_device::{Device, DeviceAction, DeviceMonitor, log_device_error_errno};
 use sd_event::{EventLoop, HasEventLoop, SourceId};
-use sd_shared::event_util::{HasExit, event_exit, event_loop};
 
 /// Reads udev.conf and its drop-ins.
 pub fn udev_parse_config_full<T>(config_table: &[ConfigTableItem<T>], userdata: &mut T) -> Result {

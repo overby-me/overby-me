@@ -11,7 +11,7 @@ use sd_device::{Device, DeviceAction, DeviceMonitor, MonitorNetlinkGroup};
 use sd_event::{EventLoop, HasEventLoop};
 use sd_shared::event_util::{HasExit, event_set_signal_exit};
 use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION_WITH_V, option, option_namespace};
-use systemd_udev::udev_util::{device_monitor_start, event_loop_errno};
+use sd_shared::udev_util::{device_monitor_start, event_loop_errno};
 
 use crate::{common_option, verb_option_parser};
 

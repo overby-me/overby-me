@@ -22,7 +22,7 @@ use sd_shared::log_error_synthetic;
 use sd_shared::options::{
     HELP, INTROSPECT_CLI, Opt, VERSION_WITH_V, option, option_long, option_namespace,
 };
-use systemd_udev::udev_util::{device_monitor_start, event_add_timeout, event_loop_errno};
+use sd_shared::udev_util::{device_monitor_start, event_add_timeout, event_loop_errno};
 
 use crate::udevadm_util::event_add_inotify;
 use crate::{common_option, verb_option_parser};

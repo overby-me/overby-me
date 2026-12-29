@@ -40,8 +40,8 @@ use sd_varlink::json::FormatFlags;
 
 use crate::udev_def::{ResolveNameTiming, UdevReloadFlags, udev_property_assignment_is_valid};
 use crate::udev_manager::{Manager, manager_terminate_workers, notify_ready};
-use crate::udev_util::udev_parse_config_full;
 use crate::udev_worker::{DEFAULT_WORKER_TIMEOUT_USEC, MIN_WORKER_TIMEOUT_USEC};
+use sd_shared::udev_util::udev_parse_config_full;
 
 const WORKER_NUM_MAX: u64 = 2048;
 

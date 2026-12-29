@@ -30,8 +30,8 @@ use sd_shared::options::{
 };
 use sd_shared::pager::{PagerFlags, pager_open};
 use sd_shared::parse_argument::parse_json_argument;
+use sd_shared::udev_util::device_wait_for_initialization;
 use sd_varlink::json::{self, FormatFlags, Map, Value};
-use systemd_udev::udev_util::device_wait_for_initialization;
 
 use crate::udevadm_util::{Matches, find_device, setup_matches};
 use crate::{CLI, verb_option_parser};

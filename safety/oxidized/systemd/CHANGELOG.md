@@ -17,6 +17,8 @@ journal had a second file format. What is below this entry describes that code.
 - Clients, daemons and PID 1 speak upstream's D-Bus and Varlink interfaces, so that each program works with C's counterparts.
 - The journal has upstream's file format only. Files of the old private format cannot be read any more.
 - Upstream's version is 262.2 instead of 260.2.
+- The license is LGPL-2.1-or-later, and GPL-2.0-or-later for udev, instead of MIT: what is rewritten from systemd's sources has their
+  license. Nothing is left of the code by Moritz Borcherding that this began with, see [LICENSES](LICENSES/README.md).
 - Upstream's integration tests run as they are, in an image made like upstream's: `upstream/`. The harness that patched them is gone.
 - Installed programs share their common code in `libsystemd-shared-262.so`, as upstream's do.
 - `libsystemd.so.0` and `libudev.so.1` for programs of others are there, in Rust, with all of upstream's 887 and 92 symbols.

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2019, Linaro. All rights reserved.
+// Copyright (c) 2024 Nikita Travkin <nikita@trvn.ru>
+
 //! `src/fundamental/chid.c`: computer hardware IDs, hashes of what the firmware says about the machine. fwupd calls them
 //! HWIDs, see <https://github.com/fwupd/fwupd/blob/main/docs/hwids.md>.
 

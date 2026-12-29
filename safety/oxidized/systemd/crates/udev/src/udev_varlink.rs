@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
 //! `src/udev/udev-varlink.c`: how udevadm and others control udevd.
 
 use std::os::fd::OwnedFd;

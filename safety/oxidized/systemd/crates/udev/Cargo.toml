@@ -3,6 +3,7 @@ name = "systemd-udev"
 version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
+license = "GPL-2.0-or-later"
 
 [lib]
 name = "systemd_udev"

@@ -37,12 +37,12 @@ use sd_shared::options::{
     option_namespace,
 };
 use sd_shared::pager::PagerFlags;
+use sd_shared::udev_util::udev_parse_config;
 use sd_shared::verbs::{
     Cli, CommandDescription, Item, VERB_ANY, VerbFlags, VerbFunc, command, verb, verb_noarg,
 };
 use sd_varlink::json::FormatFlags;
 use systemd_udev::udev_config;
-use systemd_udev::udev_util::udev_parse_config;
 use systemd_udev::udevd::run_udevd;
 
 /// A verb whose options are in the namespace `ns`.

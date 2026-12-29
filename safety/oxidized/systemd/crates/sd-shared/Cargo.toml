@@ -3,12 +3,14 @@ name = "sd-shared"
 version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
+license = "LGPL-2.1-or-later"
 
 [dependencies]
 bitflags = "2"
 libc = "0.2"
 nix = { version = "0.31", features = ["dir", "fs", "hostname", "ioctl", "mount", "poll", "process", "signal", "socket", "term", "time", "uio", "user", "zerocopy"] }
 sd-basic = { path = "../sd-basic" }
+sd-device = { path = "../sd-device" }
 sd-event = { path = "../sd-event" }
 sd-varlink = { path = "../sd-varlink" }
 serde_json = { version = "1.0", features = ["preserve_order"] }

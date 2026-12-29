@@ -3,6 +3,7 @@ name = "systemd-rfkill"
 version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
+license = "LGPL-2.1-or-later"
 
 [[bin]]
 name = "systemd-rfkill"
@@ -15,7 +16,6 @@ sd-basic = { path = "../sd-basic" }
 sd-device = { path = "../sd-device" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
-systemd-udev = { path = "../udev" }
 
 [target."cfg(systemd_shared)".dependencies]
 systemd-shared = { path = "../systemd-shared" }

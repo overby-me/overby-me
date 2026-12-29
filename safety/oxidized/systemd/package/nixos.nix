@@ -113,7 +113,8 @@ in
     meta = {
       description = "systemd, rewritten in Rust";
       homepage = "https://tangled.org/overby.me/overby.me/tree/main/safety/oxidized/systemd";
-      license = lib.licenses.mit;
+      # See ../LICENSES/README.md.
+      license = with lib.licenses; [lgpl21Plus gpl2Plus bsd3 cc0 mit mit0 ofl];
       maintainers = with lib.maintainers; [overby-me];
       mainProgram = "systemctl";
       platforms = ["x86_64-linux"];

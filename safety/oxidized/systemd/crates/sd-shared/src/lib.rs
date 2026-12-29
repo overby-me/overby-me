@@ -42,6 +42,7 @@ pub mod socket_forward;
 pub mod tar_util;
 pub mod tpm2_util;
 pub mod tsm_report;
+pub mod udev_util;
 pub mod verbs;
 
 pub use sd_basic::{Errno, Result};

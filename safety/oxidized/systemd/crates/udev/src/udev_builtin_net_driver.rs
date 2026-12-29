@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
 //! `src/udev/udev-builtin-net_driver.c`
 
 use sd_basic::errno::errno_is_not_supported;
