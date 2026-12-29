@@ -257,3 +257,25 @@ fn duplicate_extensions() {
     assert!(Certificate::from_der(&rebuild(der, 1)).is_some());
     assert!(Certificate::from_der(&rebuild(der, 2)).is_none());
 }
+
+/// The verdicts are those of `openssl verify -partial_chain -purpose sslserver`, and without a purpose those of
+/// `certtool --verify`.
+#[test]
+fn trusted_certificates_count_as_they_are() {
+    use VerifyError as E;
+    // A copy without the constraints, which anybody can make, does not lift them.
+    let mut altered = certificates(pem!("names-root-altered"));
+    altered[0].signature[8] ^= 1;
+    let chain = [certificates(pem!("names-leaf")), altered].concat();
+    #[allow(deprecated)]
+    let algorithms = ring::default_provider().signature_verification_algorithms;
+    for purpose in [None, Some(OID_SERVER_AUTH)] {
+        let r = TrustStore::from_pem(pem!("names-root")).unwrap().verify(
+            &chain,
+            purpose,
+            NOW,
+            &algorithms,
+        );
+        assert_eq!(r, Err(E::NameConstraints));
+    }
+}

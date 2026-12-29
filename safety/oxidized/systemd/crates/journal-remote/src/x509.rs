@@ -791,12 +791,10 @@ impl TrustStore {
         search.build(&mut vec![end])
     }
 
-    /// Whether we trust the certificate itself. One of the same name with the same key will do, since a
-    /// certificate can be replaced by one that lasts longer.
+    /// Whether we trust the certificate itself. Another one of the same name with the same key will not do: anybody
+    /// can make one, without the constraints of ours.
     fn contains(&self, c: &Certificate) -> bool {
-        self.0
-            .iter()
-            .any(|t| t.der == c.der || t.subject == c.subject && t.key_info == c.key_info)
+        self.0.iter().any(|t| t.der == c.der)
     }
 }
 
