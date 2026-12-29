@@ -41,7 +41,7 @@ libs=$(nix build --no-link --print-out-paths \
 LD_LIBRARY_PATH=$libs cargo test -p sd-shared -- --nocapture
 ```
 
-In sd-shared about 50 messages of that kind go away with it. sd-basic, sd-cryptsetup, sd-dissect, sd-dns, resolved, sd-tpm2,
+In sd-shared about 40 messages of that kind go away with it. sd-basic, sd-cryptsetup, sd-dissect, sd-dns, resolved, sd-tpm2,
 sd-home-shared, homework, repart, import and pull need libraries as well. resolved's tests also want `openssl` in `$PATH`.
 
 ### With other things

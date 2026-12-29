@@ -236,7 +236,7 @@ The service manager, the exec helper and all common code were in this crate, so 
 | exec helper | 35 | executor 6; `test-execute` in TEST-02, which runs our executor; TEST-07 exec-context and its siblings |
 | calendar expressions, specifiers, names of units, time spans | 180 | the ports of `test-calendarspec.c`, `test-specifier.c`, `test-unit-name.c`, `test-time-util.c` in sd-basic |
 | link files, uevents | 99 | udev's `link_config` and sd-net-shared, TEST-17 |
-| journal | 88 | sd-journal 112 |
+| journal | 88 | sd-journal 91, sd-compress 26, and 9 for `pcre2_util` in sd-basic |
 | hwdb | 56 | sd-hwdb 11; `hwdb.bin` of upstream's rules is the same, byte for byte |
 | TPM2 | 40 | sd-tpm2 53 |
 

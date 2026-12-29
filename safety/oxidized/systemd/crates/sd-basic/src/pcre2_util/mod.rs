@@ -1,5 +1,4 @@
-//! `src/shared/pcre2-util.c`, with a matcher of its own for the syntax of PCRE2: written from its manual, and its test suite
-//! is part of ours.
+//! `src/shared/pcre2-util.c`, with a matcher of its own for the syntax of PCRE2, whose test suite is part of ours.
 //!
 //! Upstream uses PCRE2 without UTF mode, so everything here is about bytes and ASCII letters. `(*UTF)` and `(*UCP)` are
 //! refused, like by a PCRE2 without support for Unicode.
