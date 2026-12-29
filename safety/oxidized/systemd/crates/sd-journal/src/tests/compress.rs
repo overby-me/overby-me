@@ -516,7 +516,7 @@ fn zlib_raw() {
     assert_eq!(decompress_zlib_raw(&v, 5000, 12), Err(Errno::EBADMSG));
 }
 
-fn lines(n: usize) -> Vec<u8> {
+pub fn lines(n: usize) -> Vec<u8> {
     let mut text = Vec::new();
     for i in 0..n {
         writeln!(

@@ -3,12 +3,13 @@
 
 use std::ops::Range;
 
+use super::super::match_len;
 use super::lzma::{
     ALIGN_BITS, ALIGN_SIZE, DIST_MODEL_END, DIST_MODEL_START, DIST_SLOTS, DIST_STATES,
     FULL_DISTANCES, LEN_LOW_SYMBOLS, LEN_MID_SYMBOLS, LEN_SYMBOLS, LenProbs, MATCH_LEN_MAX,
     MATCH_LEN_MIN, POS_STATES_MAX, Probs, State, TOP_VALUE, dist_state,
 };
-use super::match_finder::{Finder, Match, MatchFinder, OPTS, Options, match_len};
+use super::match_finder::{Finder, Match, MatchFinder, OPTS, Options};
 
 const CHUNK_MAX: usize = 1 << 16;
 const UNCOMPRESSED_MAX: usize = 1 << 21;

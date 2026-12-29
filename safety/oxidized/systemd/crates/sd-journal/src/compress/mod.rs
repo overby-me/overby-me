@@ -176,6 +176,24 @@ fn fill(buffer: &mut Vec<u8>, n: usize, input: &mut &[u8]) -> bool {
     buffer.len() >= n
 }
 
+/// How many bytes are equal at `a` and `b` in `buf`, at most `limit`. The first `len` are known to be.
+#[inline(always)]
+fn match_len(buf: &[u8], a: usize, b: usize, mut len: usize, limit: usize) -> usize {
+    let word = |i: usize| buf.get(i..)?.first_chunk().map(|b| u64::from_le_bytes(*b));
+    while len < limit {
+        let (Some(x), Some(y)) = (word(a + len), word(b + len)) else {
+            // At the end of the buffer
+            let rest = (len..limit).take_while(|i| buf[a + i] == buf[b + i]);
+            return len + rest.count();
+        };
+        if x != y {
+            return limit.min(len + (x ^ y).trailing_zeros() as usize / 8);
+        }
+        len += 8;
+    }
+    limit
+}
+
 pub fn compress_blob_journal(
     c: Compression,
     src: &[u8],
@@ -185,7 +203,7 @@ pub fn compress_blob_journal(
     let v = match c {
         Compression::Xz => xz::compress_blob(src, max_size, level)?,
         Compression::Lz4 => lz4::compress_blob(src)?,
-        Compression::Zstd => zstd::compress_blob(src),
+        Compression::Zstd => zstd::compress_blob(src, max_size)?,
         _ => return Err(Errno::EOPNOTSUPP),
     };
     if v.len() > max_size {
@@ -246,7 +264,14 @@ pub fn decompress_blob_journal(c: Compression, src: &[u8], dst_max: usize) -> Re
             .ok()
             .ok_or(Errno::ENOMEM),
         Compression::Lz4 => lz4::decompress_blob(src, dst_max),
-        Compression::Zstd => decompress_blob_with(&mut zstd::Zstd::new(true), src, dst_max, true),
+        Compression::Zstd => {
+            let max_size = if dst_max == 0 {
+                u64::MAX
+            } else {
+                dst_max as u64
+            };
+            decompress_blob_with(&mut zstd::Zstd::new(true, max_size), src, dst_max, true)
+        }
         _ => Err(Errno::EPROTONOSUPPORT),
     }
 }
@@ -309,7 +334,7 @@ pub fn decompress_startswith_journal(
             Ok(false)
         }
         Compression::Zstd => {
-            decompress_startswith_with(&mut zstd::Zstd::new(true), src, prefix, extra)
+            decompress_startswith_with(&mut zstd::Zstd::new(true, 0), src, prefix, extra)
         }
         _ => Err(Errno::EOPNOTSUPP),
     }
@@ -465,7 +490,7 @@ pub fn decompressor_new(type_: Compression) -> Decompressor {
         Compression::None => None,
         Compression::Xz => Some(Box::new(xz::Xz::new(true))),
         Compression::Lz4 => Some(Box::new(lz4::Lz4::new())),
-        Compression::Zstd => Some(Box::new(zstd::Zstd::new(false))),
+        Compression::Zstd => Some(Box::new(zstd::Zstd::new(false, 0))),
         Compression::Gzip => Some(Box::new(gzip_bzip2::GzipBzip2::gzip())),
         Compression::Bzip2 => Some(Box::new(gzip_bzip2::GzipBzip2::bzip2())),
     };

@@ -54,8 +54,6 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
 
 ## 4. Worse than C
 
-- Compressed journal fields and core dumps are larger: the zstd encoder has one level. A binding to libzstd would do, or a better
-  encoder.
 - `--grep=` and `LogFilterPatterns=` lack parts of PCRE2, among them recursion.
 - The journal's network programs: P-521, Ed448, HTTPS and SOCKS proxies, HTTP/2.
 - Messages about JSON do not say where the mistake is. `sd_varlink::json::Value` would have to carry positions.

@@ -145,10 +145,13 @@ not there.
 
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount's parsers (`libmount_util`), libqrencode
-(`qrencode`), the TSS (`sd_tpm2::tss`), libmicrohttpd and libcurl for the journal (`journal-remote`), PCRE2 and liblzma for the
-journal (`sd_journal::pcre2_util`, `sd_journal::compress::xz`), libblkid for dissection (`sd_dissect::blkid_util`). rustls stands
-in for GnuTLS and OpenSSL in the journal's network programs. What is security relevant and new here is worth a second look: the
-seccomp compiler, the X.509 code of `journal-remote`, and `sd_tpm2::tss`.
+(`qrencode`), the TSS (`sd_tpm2::tss`), libmicrohttpd and libcurl for the journal (`journal-remote`), PCRE2, liblzma and the
+encoder of libzstd for the journal (`sd_journal::pcre2_util`, `sd_journal::compress`), libblkid for dissection
+(`sd_dissect::blkid_util`). rustls stands in for GnuTLS and OpenSSL in the journal's network programs. What is security relevant
+and new here is worth a second look: the seccomp compiler, the X.509 code of `journal-remote`, and `sd_tpm2::tss`.
+
+The encoder for zstd is a translation of libzstd's, so its license, BSD-3-Clause, has to stay with the source and to go along with the
+programs: `crates/sd-journal/src/compress/zstd/LICENSE`.
 
 ## The shared library
 

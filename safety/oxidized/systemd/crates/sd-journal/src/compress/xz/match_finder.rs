@@ -1,6 +1,7 @@
 //! The window of the encoder and the search for matches in it, from `src/liblzma/lz` of liblzma 5.8.4 (0BSD, by Igor
 //! Pavlov and Lasse Collin).
 
+use super::super::match_len;
 use super::CRC32;
 use super::lzma::{MATCH_LEN_MAX, MATCH_LEN_MIN};
 
@@ -39,24 +40,6 @@ pub struct Match {
     pub len: u32,
     /// Less one.
     pub dist: u32,
-}
-
-/// How many bytes are equal at `a` and `b` in `buf`, at most `limit`. The first `len` are known to be.
-#[inline(always)]
-pub fn match_len(buf: &[u8], a: usize, b: usize, mut len: usize, limit: usize) -> usize {
-    let word = |i: usize| {
-        buf.get(i..)
-            .and_then(|b| b.first_chunk())
-            .map_or(0, |b| u64::from_le_bytes(*b))
-    };
-    while len < limit {
-        let x = word(a + len) ^ word(b + len);
-        if x != 0 {
-            return limit.min(len + x.trailing_zeros() as usize / 8);
-        }
-        len += 8;
-    }
-    limit
 }
 
 pub struct MatchFinder {

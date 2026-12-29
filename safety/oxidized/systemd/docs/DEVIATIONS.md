@@ -136,8 +136,9 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Fixed**: journal-upload can compress over HTTPS, and data that does not get smaller. `--follow=no FILE` uploads the file, C
   does not end. journal-remote still reads a pipe whose writer is gone.
 - **Fixed**: `journalctl --follow | grep -m1 ...` ends with status 0. C is often killed by `SIGPIPE` if entries keep coming.
-- **Gap**: zstd has a single level, so compressed fields take a quarter to a third more space. Data with a window of more
-  than 128 MiB is refused.
+- **Gap**: the level in `Compression=` of journal-upload has no effect for zstd, where it is always 3, the default, and for LZ4.
+- **Accepted**: damaged zstd data is refused more often than by libzstd, which makes something of it, and now and then the other
+  way around.
 - **Gap**: `--grep=` and `LogFilterPatterns=` have a matcher of their own. Recursion, subroutine calls, callouts, backtracking
   verbs and `\X` of PCRE2 are refused as a bad pattern.
 - **Accepted**: file names that are not UTF-8 are skipped, wall messages that are not are converted.
