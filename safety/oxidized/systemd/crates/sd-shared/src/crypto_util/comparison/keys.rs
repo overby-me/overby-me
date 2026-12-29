@@ -195,9 +195,9 @@ fn files() {
                 random.damage(&whole)
             };
             let l = library::openssl_pubkey_from_der(&der)
-                .and_then(|k| library::openssl_pubkey_to_pem(&k));
-            let r =
-                rust::openssl_pubkey_from_der(&der).and_then(|k| rust::openssl_pubkey_to_pem(&k));
+                .and_then(|k| Ok((library::openssl_pubkey_to_pem(&k)?, k.bits(), k.base_id())));
+            let r = rust::openssl_pubkey_from_der(&der)
+                .and_then(|k| Ok((rust::openssl_pubkey_to_pem(&k)?, k.bits(), k.base_id())));
             public.add(&l, &r, &path, &whole, &der);
         }
     }

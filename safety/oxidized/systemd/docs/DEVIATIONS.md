@@ -61,6 +61,11 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   read that line. For the same reason `has-tpm2` says that the TSS libraries are there.
 - **Accepted**: SELinux and AppArmor are options of the build as in upstream, and off unless asked for, as in the reference build: see
   [ARCHITECTURE.md](ARCHITECTURE.md#build-options).
+- **Accepted**: with the build option `CRYPTO=rust`, which is off by default, crates take the place of OpenSSL. They refuse more:
+  [ARCHITECTURE.md](ARCHITECTURE.md#cryptography) has the kinds of keys, files and ciphers that are missing. Of damaged certificates and keys OpenSSL still
+  understands some that they do not. DNS over TLS has no key exchange with P-521 or X448, and in TLS 1.2 only ciphers with forward secrecy and
+  authentication. It refuses a server with a certificate that is not for signing, even if nobody asks who the server is, and reads the certificates
+  in `/etc/ssl/certs` once instead of each time.
 - **Accepted**: the trace points in udevd (`sys/sdt.h`), which the reference build does not have, are always there on x86-64 and AArch64. They
   have a semaphore, so a tracer has to know about these, as perf, bpftrace, SystemTap and gdb do.
 - **Accepted**: no workarounds for kernels that upstream supports only just: live mounts and bind mounts into containers need
@@ -145,7 +150,7 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   opens them, but has other characters in place of these bytes in its messages. Wall messages that are not UTF-8 are converted.
 - **Accepted**: `journalctl --header` always prints a decimal point, C follows the locale.
 - **Accepted**: TLS is rustls instead of GnuTLS and OpenSSL. It has no TLS 1.0 and 1.1, of TLS 1.2 only the cipher suites with ECDHE and
-  GCM or ChaCha20, and no key exchange with P-521, X448, finite fields or ML-KEM. Keys and signatures that it does not have are left to
+  GCM or ChaCha20, and no key exchange with P-521, X448, finite fields or ML-KEM. Keys and signatures that ring does not have are left to
   libcrypto, if there is one: P-521, Ed448, and RSA below 2048 bits, which only the servers accept, as in C. Messages about handshakes
   that fail are others. `--gnutls-log=` is checked and has no effect.
 - **Accepted**: journal-upload does not offer GSSAPI to a SOCKS5 proxy, and gives up on a server that has more than 300 KiB between two

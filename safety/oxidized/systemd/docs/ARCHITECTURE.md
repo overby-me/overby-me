@@ -16,6 +16,8 @@ Each line only depends on lines above it, and all depend on sd-basic.
 |-|-|-|
 | `sd-basic` | `src/basic`, `src/fundamental`, the part of `src/shared` that needs no event loop, bus or Varlink | strings, files, processes, mounts, logging, unit files, parsers, namespaces, seccomp, credentials, JSON |
 | `sd-compress` | `src/basic/compress.c`, and the libraries it needs | xz, LZ4, Zstandard, gzip, bzip2 |
+| `sd-crypto` | libcrypto's role, with one of the [build options](#build-options) | digests, ciphers, keys, certificates and PKCS#7, from [crates](#cryptography) |
+| `sd-tls` | the role of GnuTLS in `src/journal-remote`, and with the same option that of libssl in `src/resolve` | rustls, chains of certificates |
 | `sd-event` | `sd-event` | the event loop |
 | `sd-bus` | `sd-bus` | D-Bus: connections, messages, objects, introspection |
 | `sd-varlink` | `sd-varlink`, the dispatcher of `sd-json` | Varlink, its interface definitions, `sd_basic::json` with what takes objects apart |
@@ -50,7 +52,7 @@ programs of one directory share a crate: `crates/report` has six. `crates/core` 
 Some programs use code of another program, as in upstream:
 
 - `executor` and `analyze` use `core`: the types of the settings, and the loader and verifier of units.
-- `journal-upload`, `journal-gatewayd` and `report` use the HTTP and TLS half of `journal-remote`.
+- `journal-upload`, `journal-gatewayd` and `report` use the HTTP half of `journal-remote`, and through it `sd-tls`.
 - `pull` uses `import`, `resolvectl` uses `resolved`, `rfkill` uses `udev`.
 
 ### From a C file to a Rust one
@@ -127,8 +129,8 @@ not there.
 
 | Library | Used by |
 |-|-|
-| `libcrypto.so.4` or `.3` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup, and the journal's network programs for keys that ring does not know |
-| `libssl.so.4` or `.3` | resolved (DNS over TLS) |
+| `libcrypto.so.4` or `.3`, unless `CRYPTO=rust` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup, and the journal's network programs for keys that ring does not know |
+| `libssl.so.4` or `.3`, unless `CRYPTO=rust` | resolved (DNS over TLS) |
 | `libcryptsetup.so.12` | cryptsetup, veritysetup, integritysetup, cryptenroll, growfs, homework, repart, and whatever opens an encrypted image |
 | `libcurl.so.4` | pull, imdsd |
 | `libarchive.so.13` | import, export, pull, `systemd-dissect --make-archive` |
@@ -148,7 +150,7 @@ These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::
 libqrencode (`qrencode`), PCRE2 (`pcre2_util`), the TSS (`sd_tpm2::tss`), libmicrohttpd and libcurl for the journal (`journal-remote`),
 liblzma, liblz4 and libzstd (`sd-compress`, where crates stand in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`).
 rustls stands in for GnuTLS and OpenSSL in the journal's network programs. What is security relevant and new here is worth a second
-look: the seccomp compiler, the X.509 code of `journal-remote`, and `sd_tpm2::tss`.
+look: the seccomp compiler, the X.509 code of `sd-tls`, and `sd_tpm2::tss`.
 
 The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
 source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`.
@@ -173,20 +175,21 @@ take the best there is, so that everything can be tried and reviewed, and say he
 | AES-GCM: homed with fscrypt | `aes-gcm` 0.11.1 | audited as above. An old version handed out the plaintext of damaged data, before 0.10.3 | a processor whose multiplication takes longer for some numbers, and a program that measures it |
 | Camellia, ARIA: a home directory with such a cipher | `camellia` 0.2.1, `aria` 0.2.0 | never audited. They have tables, so their time depends on the key | a program on the same machine that watches the cache while the home directory is opened |
 | ECDH and ECDSA with P-256, P-384, P-521 | `p256` 0.14.0, `p384` 0.14.0, `p521` 0.14.1, `ecdsa` 0.17.1 | never audited. Meant to take constant time, but nobody has checked what the compiler makes of it. Before 0.17.1 `ecdsa` repeated nonces for hashes longer than 65 bytes with P-521, which we never sign | many signatures with the same key, and their exact times. A server with a key on such a curve gives that to anybody, see below |
-| P-192, P-224, SM2, brainpool P256 and P384: the keys of rare TPMs and tokens | `p192` and `p224` 0.14.0-rc.15, `sm2`, `bp256` and `bp384` 0.14.0 | as above, with fewer users, and two are release candidates | control of the TPM or the token: we only use them for ECDH with a new key each time |
+| P-192, P-224, brainpool P256 and P384: the keys of rare TPMs and tokens | `p192` and `p224` 0.14.0-rc.15, `bp256` and `bp384` 0.14.0 | as above, with fewer users, and two are release candidates | control of the TPM or the token: we only use them for ECDH with a new key each time |
 | Ed25519: homed, systemd-report, DNSSEC | `ed25519-dalek` 3.0.0, `curve25519-dalek` 5.1.1 | audited by Quarkslab in 2019, in another version. Before 5.1 points were wrong with AVX-512 | a mistake that the comparisons miss |
-| Ed448 | `ed448-goldilocks` 0.14.0-pre.15 | "This code has not been audited or reviewed", and it is a pre-release | somebody who chooses such a key. Nothing makes one |
+| Ed448 | `ed448-goldilocks` 0.14.0-pre.15 | "This code has not been audited or reviewed", and it is a pre-release. It ignores seven bits of a signature, which `sd_crypto::eddsa` checks itself | somebody who chooses such a key. Nothing makes one |
 | RSA with the public key: verifying PKCS#1 v1.5, encrypting with OAEP | `rsa` 0.10.0 | audited by Include Security in 2019, but it has changed a lot since | a forged signature that it accepts: for DNSSEC and for the signatures of disk images that is what everything rests on |
 | RSA with the private key: signing with PKCS#1 v1.5 | `rsa` 0.10.0 | RUSTSEC-2023-0071 ("Marvin"): how long it took told something about the key. 0.10.0 of November 2026 answers that with another library for large numbers, blinding, and a tool that looks for branches on secrets in the machine code. That is new and not audited | many signatures and their exact times. `systemd-sbsign`, `systemd-measure`, `bootctl` and `systemd-repart` are started by hand and give nobody that. A server of the journal does, see below |
 | Private keys in files, also encrypted | `pkcs8` 0.11.0, `pkcs1` 0.8.0, `sec1` 0.8.1, `pkcs5` 0.8.1, `base64ct` 1.8.3 | no audit known to us | write access to the file |
 | Certificates and public keys | `der` 0.8.3, `spki` 0.8.1, and the structures of RFC 5280 in `sd_crypto::x509` | the structures are ours. `x509-cert` has them too, but needs `flagset`, whose license is Apache-2.0 only | a certificate that we understand in another way than whoever signed it |
 | PKCS#7 signatures: dm-verity, Secure Boot | the structures of RFC 2315 in `sd_crypto::pkcs7`, and the signatures of the rows above | ours as well, since `cms` needs `x509-cert` | a disk image whose signature we take for good |
-| TLS: the journal's programs, DNS over TLS | `rustls` 0.23, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0 | to sit in the network, or just to connect |
+| TLS: the journal's programs, DNS over TLS | `rustls` 0.23.49, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0. Four things that it leaves out are in `sd_tls`: a limit to what one key encrypts with AES-GCM, refusing an X25519 key that gives 0, refusing RSA keys below 2048 bits, and whether a certificate belongs to its key | to sit in the network, or just to connect |
 
 What `rust` does not have, and says `EOPNOTSUPP` to:
 
 - Private keys behind an engine or provider of OpenSSL (`--private-key-source=`, `--certificate-source=`), because these are libraries for OpenSSL.
-- Keys on other curves, or on a curve that is described by its parameters and not by its name. DSA and RSA keys that are restricted to PSS.
+- Keys on other curves, or on a curve that is described by its parameters and not by its name. DSA, ML-DSA, and RSA keys that are restricted to PSS,
+  that have more than 8192 bits, or whose two primes differ a lot in size.
 - Private keys in the old PEM encryption (`Proc-Type: 4,ENCRYPTED`). That of PKCS#8 works.
 - The two key derivation functions that upstream only has tests for: `kdf_ss_derive()` and `kdf_kb_hmac_derive()`. They are not even there.
 - Ciphers that OpenSSL has beyond those above: other modes, SM4, DES.
@@ -204,7 +207,7 @@ A review should go through this in the following order, the most dangerous first
 6. `ed25519-dalek`, `x25519-dalek`, `curve25519-dalek`.
 7. `aes`, `xts-mode`, `cbc`, `cfb-mode`, `ctr`, then `argon2`, `hmac`, `hkdf`, `pbkdf2` and the digests. A mistake in them would most likely
    show in the comparisons, and what is left are side channels on the same machine.
-8. `p521`, `p192`, `p224`, `sm2`, `bp256`, `bp384`, `ed448-goldilocks`, `camellia`, `aria`. Hardly anybody uses them here. If nobody wants to look
+8. `p521`, `p192`, `p224`, `bp256`, `bp384`, `ed448-goldilocks`, `camellia`, `aria`. Hardly anybody uses them here. If nobody wants to look
    at them, take them out.
 
 The versions and their known problems are those of 2026-12-29, from the documentation and the changelogs of the crates. Nobody has asked the

@@ -1,5 +1,5 @@
 //! Keys and signatures that GnuTLS and OpenSSL know and ring does not: P-521, Ed448, RSA keys of less than 2048 bits, and others that
-//! only sign certificates. libcrypto does it, which is not loaded before somebody has one of them.
+//! only sign certificates. [`sd_shared::crypto_util`] does it: libcrypto, which is not loaded before somebody has one of them, or crates.
 
 use std::fmt;
 use std::sync::Arc;

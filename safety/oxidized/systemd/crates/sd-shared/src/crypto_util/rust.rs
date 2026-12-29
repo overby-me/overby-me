@@ -16,17 +16,18 @@ use sd_crypto::digest::{Digest, Hasher};
 use sd_crypto::ec::{Curve, EcPrivateKey, EcPublicKey};
 use sd_crypto::eddsa::{EdCurve, EdPrivateKey};
 use sd_crypto::key::{PrivateKey as Private, PublicKey as Public, curve_from_parameters};
-use sd_crypto::rsa::RsaPublicKey;
+use sd_crypto::rsa::{Pss, RsaPublicKey};
 use sd_crypto::x509::Certificate;
 use sd_crypto::{kdf, pkcs7};
 
 use super::{
     Argon2IdParameters, CertificateSource, CertificateSourceType, EVP_PKEY_EC, EVP_PKEY_RSA,
-    KeySource, KeySourceType, NID_SECP384R1, NID_SECP521R1, NID_X9_62_PRIME256V1,
+    KeySource, KeySourceType, NID_SECP384R1, NID_SECP521R1, NID_X9_62_PRIME256V1, RsaPadding,
     X509_FINGERPRINT_SIZE,
 };
 use crate::log_error_synthetic;
 
+const EVP_PKEY_RSA_PSS: i32 = 912;
 const EVP_PKEY_ED25519: i32 = 1087;
 const EVP_PKEY_ED448: i32 = 1088;
 
@@ -297,6 +298,7 @@ impl Pkey {
     pub fn base_id(&self) -> i32 {
         match &self.public {
             Public::Rsa(_) => EVP_PKEY_RSA,
+            Public::RsaPss(..) => EVP_PKEY_RSA_PSS,
             Public::Ec(_) => EVP_PKEY_EC,
             Public::Ed(k) if k.curve() == EdCurve::Ed448 => EVP_PKEY_ED448,
             Public::Ed(_) => EVP_PKEY_ED25519,
@@ -306,6 +308,7 @@ impl Pkey {
     fn type_name(&self) -> &'static str {
         match self.base_id() {
             EVP_PKEY_RSA => "rsaEncryption",
+            EVP_PKEY_RSA_PSS => "RSASSA-PSS",
             EVP_PKEY_EC => "id-ecPublicKey",
             EVP_PKEY_ED448 => "ED448",
             _ => "ED25519",
@@ -359,6 +362,22 @@ impl Pkey {
     /// The private key, not encrypted.
     pub fn to_pem(&self) -> Result<Vec<u8>> {
         self.private()?.to_pem().map(|pem| pem.to_vec())
+    }
+
+    /// With a salt that is as long as the digest
+    fn pss(&self, digest: Option<Digest>) -> Pss {
+        let digest = digest.unwrap_or(self.public.default_digest());
+        let salt = digest.size();
+        Pss { digest, salt }
+    }
+
+    pub fn bits(&self) -> u32 {
+        u32::try_from(self.public.bits()).unwrap_or_default()
+    }
+
+    /// The public part in DER, as in a certificate (SubjectPublicKeyInfo)
+    pub fn public_to_der(&self) -> Result<Vec<u8>> {
+        self.public.to_der()
     }
 }
 
@@ -452,7 +471,10 @@ pub fn rsa_pkey_from_n_e(n: &[u8], e: &[u8]) -> Result<Pkey> {
 
 /// "n" and "e" of an RSA key, big-endian and without leading zeros.
 pub fn rsa_pkey_to_n_e(pkey: &Pkey) -> Result<(Vec<u8>, Vec<u8>)> {
-    pkey.rsa().map(RsaPublicKey::n_e)
+    match &pkey.public {
+        Public::RsaPss(k, _) => Ok(k.n_e()),
+        _ => pkey.rsa().map(RsaPublicKey::n_e),
+    }
 }
 
 /// `ENOTRECOVERABLE` for another one, which includes SM2: with that it is the same in C, though upstream has it in its table.
@@ -508,8 +530,21 @@ pub fn digest_and_sign(
     private_key: &Pkey,
     data: &[u8],
 ) -> Result<Vec<u8>> {
+    digest_and_sign_full(digest_alg, private_key, data, RsaPadding::Pkcs1)
+}
+
+pub fn digest_and_sign_full(
+    digest_alg: Option<&str>,
+    private_key: &Pkey,
+    data: &[u8],
+    padding: RsaPadding,
+) -> Result<Vec<u8>> {
     let d = digest_alg.map(fetch_digest).transpose()?;
-    private_key.private()?.sign(d, data)
+    let key = private_key.private()?;
+    match padding {
+        RsaPadding::Pkcs1 => key.sign(d, data),
+        RsaPadding::Pss => key.sign_pss(private_key.pss(d), data),
+    }
 }
 
 /// Whether `signature` is one of `data` by this key, as [`digest_and_sign()`] makes them.
@@ -519,8 +554,23 @@ pub fn digest_verify(
     signature: &[u8],
     data: &[u8],
 ) -> Result<bool> {
+    digest_verify_full(digest_alg, public_key, signature, data, RsaPadding::Pkcs1)
+}
+
+pub fn digest_verify_full(
+    digest_alg: Option<&str>,
+    public_key: &Pkey,
+    signature: &[u8],
+    data: &[u8],
+    padding: RsaPadding,
+) -> Result<bool> {
     let d = digest_alg.map(fetch_digest).transpose()?;
-    public_key.public.verify(d, signature, data)
+    match padding {
+        RsaPadding::Pkcs1 => public_key.public.verify(d, signature, data),
+        RsaPadding::Pss => public_key
+            .public
+            .verify_pss(public_key.pss(d), signature, data),
+    }
 }
 
 /// A new key for a volume, and what to save so that the holder of the private key can get at it again: the
@@ -661,6 +711,11 @@ pub fn x509_to_der(certificate: &X509, _log_level: i32) -> Result<Vec<u8>> {
 
 pub fn x509_get_pubkey(certificate: &X509) -> Result<Pkey> {
     certificate.0.public_key().map(Pkey::from)
+}
+
+/// Whether the certificate has a good signature by this key. Says nothing about how strong it is.
+pub fn x509_verify(certificate: &X509, issuer: &Pkey) -> bool {
+    certificate.0.is_signed_by(&issuer.public).unwrap_or(false)
 }
 
 /// Whom the certificate is for, as text.

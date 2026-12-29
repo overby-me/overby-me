@@ -143,10 +143,18 @@ fn version_5() {
 fn tls_within_tls() {
     let key = format!(
         "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-        base64mem_full(include_bytes!("pki/server.pkcs8"), Some(64))
+        base64mem_full(
+            include_bytes!("../../../sd-tls/src/tests/pki/server.pkcs8"),
+            Some(64)
+        )
     );
-    let ca = include_bytes!("pki/ca.crt");
-    let tls = ServerTls::new(key.as_bytes(), include_bytes!("pki/server.crt"), None).unwrap();
+    let ca = include_bytes!("../../../sd-tls/src/tests/pki/ca.crt");
+    let tls = ServerTls::new(
+        key.as_bytes(),
+        include_bytes!("../../../sd-tls/src/tests/pki/server.crt"),
+        None,
+    )
+    .unwrap();
     let pair = || {
         let (a, b) = UnixStream::pair().unwrap();
         a.set_nonblocking(true).unwrap();

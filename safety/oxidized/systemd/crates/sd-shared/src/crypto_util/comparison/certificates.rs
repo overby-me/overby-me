@@ -10,7 +10,7 @@ fn by_library(der: &[u8]) -> Result<Facts> {
     let c = library::x509_from_der(der)?;
     let key = library::x509_get_pubkey(&c)
         .ok()
-        .map(|k| library::openssl_pubkey_to_pem(&k).unwrap());
+        .and_then(|k| library::openssl_pubkey_to_pem(&k).ok());
     Ok((
         library::x509_to_der(&c, LOG_DEBUG)?,
         library::x509_get_subject_oneline(&c)?,
@@ -23,7 +23,7 @@ fn by_rust(der: &[u8]) -> Result<Facts> {
     let c = rust::x509_from_der(der)?;
     let key = rust::x509_get_pubkey(&c)
         .ok()
-        .map(|k| rust::openssl_pubkey_to_pem(&k).unwrap());
+        .and_then(|k| rust::openssl_pubkey_to_pem(&k).ok());
     Ok((
         rust::x509_to_der(&c, LOG_DEBUG)?,
         rust::x509_get_subject_oneline(&c)?,
@@ -74,7 +74,14 @@ fn certificates() {
     }
 }
 
-fn openssl(args: &[&str], input: &[u8]) -> Vec<u8> {
+pub(super) fn openssl(args: &[&str], input: &[u8]) -> Vec<u8> {
+    let out = run_openssl(args, input);
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "openssl {args:?}: {message}");
+    out.stdout
+}
+
+fn run_openssl(args: &[&str], input: &[u8]) -> std::process::Output {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut child = Command::new("openssl")
@@ -85,13 +92,186 @@ fn openssl(args: &[&str], input: &[u8]) -> Vec<u8> {
         .spawn()
         .expect("openssl has to be in $PATH");
     child.stdin.take().unwrap().write_all(input).unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "openssl {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
+    child.wait_with_output().unwrap()
+}
+
+/// `None` if it does not want to.
+fn try_openssl(args: &[&str], input: &[u8]) -> Option<Vec<u8>> {
+    let out = run_openssl(args, input);
+    out.status.success().then_some(out.stdout)
+}
+
+/// Whether a key has signed a certificate: those that openssl makes with each of its algorithms, and those of others.
+#[test]
+#[ignore = "needs $CERTIFICATES, libcrypto and openssl"]
+fn who_has_signed_it() {
+    need_library();
+    let mut random = Random::new();
+    let directory = Signers::new("verify");
+    let mut certificates = Vec::new();
+    let sizes = ["2048", "1024"].map(|s| format!("rsa_keygen_bits:{s}"));
+    let mut kinds = Vec::<Vec<&str>>::new();
+    for size in &sizes {
+        kinds.push(vec!["RSA", size]);
+        kinds.push(vec!["RSA-PSS", size]);
+        kinds.push(vec![
+            "RSA-PSS",
+            size,
+            "rsa_pss_keygen_md:sha256",
+            "rsa_pss_keygen_mgf1_md:sha256",
+        ]);
+        kinds.push(vec![
+            "RSA-PSS",
+            size,
+            "rsa_pss_keygen_md:sha512",
+            "rsa_pss_keygen_mgf1_md:sha512",
+            "rsa_pss_keygen_saltlen:20",
+        ]);
+        kinds.push(vec![
+            "RSA-PSS",
+            size,
+            "rsa_pss_keygen_md:sha256",
+            "rsa_pss_keygen_mgf1_md:sha1",
+        ]);
+    }
+    let curves = [
+        "secp224r1",
+        "prime256v1",
+        "secp384r1",
+        "secp521r1",
+        "brainpoolP256r1",
+        "brainpoolP256t1",
+        "brainpoolP384r1",
+        "brainpoolP384t1",
+    ]
+    .map(|c| format!("ec_paramgen_curve:{c}"));
+    kinds.extend(curves.iter().map(|c| vec!["EC", c.as_str()]));
+    kinds.extend([vec!["ED25519"], vec!["ED448"]]);
+    let (mut made, mut not_made) = (0, 0);
+    for kind in &kinds {
+        let key = directory.path("one", "key");
+        let mut args = vec!["genpkey", "-algorithm", kind[0], "-out", &key];
+        for option in &kind[1..] {
+            args.extend(["-pkeyopt", option]);
+        }
+        openssl(&args, b"");
+        let digests = [
+            "sha1",
+            "sha224",
+            "sha256",
+            "sha384",
+            "sha512",
+            "sha512-224",
+            "sha512-256",
+            "sha3-224",
+            "sha3-256",
+            "sha3-384",
+            "sha3-512",
+            "md5",
+        ];
+        let paddings: &[&[&str]] = match kind[0] {
+            "RSA" => &[
+                &[],
+                &["rsa_padding_mode:pss"],
+                &["rsa_padding_mode:pss", "rsa_pss_saltlen:digest"],
+                &["rsa_padding_mode:pss", "rsa_pss_saltlen:7"],
+                &["rsa_padding_mode:pss", "rsa_mgf1_md:sha224"],
+            ],
+            "RSA-PSS" => &[&[], &["rsa_pss_saltlen:32"]],
+            _ => &[&[]],
+        };
+        let digests = if kind[0].starts_with("ED") {
+            &digests[..1]
+        } else {
+            &digests[..]
+        };
+        for digest in digests {
+            for padding in paddings {
+                let digest = format!("-{digest}");
+                let mut args = vec![
+                    "req", "-x509", "-new", "-key", &key, "-subj", "/CN=one", &digest,
+                ];
+                for option in *padding {
+                    args.extend(["-sigopt", option]);
+                }
+                let Some(pem) = try_openssl(&args, b"") else {
+                    not_made += 1;
+                    continue;
+                };
+                made += 1;
+                let der = rust::x509_from_der(
+                    &sd_crypto::pem::blocks(&pem).next().unwrap().data.unwrap(),
+                );
+                let der = rust::x509_to_der(&der.unwrap(), LOG_DEBUG).unwrap();
+                certificates.push((format!("{kind:?} {digest} {padding:?}"), der));
+            }
+        }
+    }
+    println!("{made} certificates made, {not_made} that openssl refuses to make");
+    for (path, _, der) in pem_blocks(&corpus(), "CERTIFICATE") {
+        certificates.push((path, der));
+    }
+
+    let parse = |der: &[u8]| sd_crypto::x509::Certificate::from_der(der);
+    let mut by_name = std::collections::BTreeMap::<Vec<u8>, Vec<Vec<u8>>>::new();
+    for (_, der) in &certificates {
+        if let Ok(c) = parse(der) {
+            by_name
+                .entry(c.subject().to_vec())
+                .or_default()
+                .push(der.clone());
+        }
+    }
+    let verify = |der: &[u8], issuer: &[u8]| {
+        let l = library::x509_from_der(der).and_then(|c| {
+            let key = library::x509_get_pubkey(&library::x509_from_der(issuer)?)?;
+            Ok(library::x509_verify(&c, &key))
+        });
+        let r = rust::x509_from_der(der).and_then(|c| {
+            let key = rust::x509_get_pubkey(&rust::x509_from_der(issuer)?)?;
+            Ok(rust::x509_verify(&c, &key))
+        });
+        (l == Ok(true), r == Ok(true))
+    };
+    let (mut cases, mut good, mut not_known) = (0, 0, 0);
+    let mut only_library = std::collections::BTreeMap::<String, usize>::new();
+    let mut only_rust = Vec::new();
+    for (name, der) in &certificates {
+        let Ok(c) = parse(der) else { continue };
+        let empty = Vec::new();
+        let others = by_name.get(c.issuer()).unwrap_or(&empty);
+        for issuer in std::iter::once(der).chain(others.iter().take(5)) {
+            for i in 0..rounds(20) {
+                let damaged = if i == 0 {
+                    der.clone()
+                } else {
+                    random.damage(der)
+                };
+                cases += 1;
+                match verify(&damaged, issuer) {
+                    (true, true) => good += 1,
+                    (false, false) => {}
+                    (true, false) => {
+                        *only_library
+                            .entry(format!("{name}, whole: {}", i == 0))
+                            .or_default() += 1
+                    }
+                    // Version 3 makes them with SHA-512/224 and SHA-512/256, and does not know its own then. Version 4 does.
+                    (false, true) if i == 0 && name.contains("-sha512-2") => not_known += 1,
+                    (false, true) => {
+                        only_rust.push(format!("{name} {}", difference(der, &damaged)))
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "{cases} questions who has signed a certificate, {good} right ones, {not_known} not known to the library"
     );
-    out.stdout
+    for (name, n) in only_library {
+        println!("  {n:6} only the library: {name}");
+    }
+    assert!(only_rust.is_empty(), "only we accept {only_rust:#?}");
 }
 
 /// Keys with certificates in a directory: `NAME.key` and `NAME.crt`

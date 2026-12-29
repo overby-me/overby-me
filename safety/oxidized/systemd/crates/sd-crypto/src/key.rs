@@ -12,12 +12,14 @@ use crate::digest::Digest;
 use crate::ec::{Curve, EcPrivateKey, EcPublicKey};
 use crate::eddsa::{EdCurve, EdPrivateKey, EdPublicKey};
 use crate::pem;
-use crate::rsa::{RsaPrivateKey, RsaPublicKey};
+use crate::rsa::{Pss, RsaPrivateKey, RsaPublicKey};
 
 const RSA_ENCRYPTION: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
+pub(crate) const RSASSA_PSS: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.10");
 const EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
-const ED25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.112");
-const ED448: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.113");
+const ED25519: ObjectIdentifier = EdCurve::Ed25519.oid();
+const ED448: ObjectIdentifier = EdCurve::Ed448.oid();
 
 const PRIVATE_KEY: &str = "PRIVATE KEY";
 const ENCRYPTED_PRIVATE_KEY: &str = "ENCRYPTED PRIVATE KEY";
@@ -75,9 +77,26 @@ fn null_parameters(algorithm: &AlgorithmIdentifierRef<'_>) -> Result {
     }
 }
 
+/// For keys that may only make signatures with PSS: in which way, if it matters
+fn pss_parameters(algorithm: &AlgorithmIdentifierRef<'_>) -> Result<Option<Pss>> {
+    algorithm.parameters.map(Pss::from_parameters).transpose()
+}
+
+/// What such a key does with this digest, and a salt of this length if one is wanted. `ENOTRECOVERABLE` if that is against its limits.
+fn within(limits: Option<Pss>, digest: Digest, salt: Option<usize>) -> Result<Pss> {
+    let salt = salt.unwrap_or(limits.map_or(digest.size(), |l| l.salt));
+    if limits.is_some_and(|l| l.digest != digest || salt < l.salt) {
+        log_debug!("This RSA key may not be used in this way.");
+        return Err(Errno::ENOTRECOVERABLE);
+    }
+    Ok(Pss { digest, salt })
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PublicKey {
     Rsa(RsaPublicKey),
+    /// Only for signatures with PSS, and maybe only for some of them
+    RsaPss(RsaPublicKey, Option<Pss>),
     Ec(EcPublicKey),
     Ed(EdPublicKey),
 }
@@ -106,6 +125,12 @@ impl PublicKey {
                     .map(Self::Rsa)
                     .map_err(malformed)
             }
+            RSASSA_PSS => {
+                let limits = pss_parameters(&info.algorithm)?;
+                RsaPublicKey::from_der(key)
+                    .map(|k| Self::RsaPss(k, limits))
+                    .map_err(malformed)
+            }
             EC_PUBLIC_KEY => {
                 let curve = curve_of_parameters(info.algorithm.parameters)?;
                 EcPublicKey::from_point(curve, key)
@@ -129,6 +154,7 @@ impl PublicKey {
         };
         match self {
             Self::Rsa(k) => info(rsa_algorithm(), &k.to_der()?),
+            Self::RsaPss(k, limits) => with_pss_algorithm(*limits, |a| info(a, &k.to_der()?)),
             Self::Ec(k) => info(ec_algorithm(&k.curve().oid()), &k.encoded_point()),
             Self::Ed(k) => info(ed_algorithm(k.curve()), k.bytes()),
         }
@@ -150,23 +176,68 @@ impl PublicKey {
     /// Only the key, without its type: `RSAPublicKey` in DER, or the point
     pub fn to_raw(&self) -> Result<Vec<u8>> {
         match self {
-            Self::Rsa(k) => k.to_der(),
+            Self::Rsa(k) | Self::RsaPss(k, _) => k.to_der(),
             Self::Ec(k) => Ok(k.encoded_point()),
             Self::Ed(k) => Ok(k.bytes().to_vec()),
         }
     }
 
-    /// Whether this is a signature of data: with PKCS#1 v1.5, ECDSA in DER, or EdDSA. The digest is SHA-256 if none is given, except
-    /// for EdDSA, which cannot have any: `ENOTRECOVERABLE`.
+    /// How long the key is, as OpenSSL counts it.
+    pub fn bits(&self) -> usize {
+        match self {
+            Self::Rsa(k) | Self::RsaPss(k, _) => k.bits(),
+            Self::Ec(k) => k.curve().bits(),
+            Self::Ed(k) => k.bytes().len() * 8,
+        }
+    }
+
+    /// The digest for signatures if nobody asks for one
+    pub fn default_digest(&self) -> Digest {
+        match self {
+            Self::RsaPss(_, Some(limits)) => limits.digest,
+            _ => Digest::Sha256,
+        }
+    }
+
+    /// Whether this is a signature of data: with PKCS#1 v1.5, or PSS if the key wants that, ECDSA in DER, or EdDSA. The digest is
+    /// that of [`Self::default_digest()`] if none is given, except for EdDSA, which cannot have any: `ENOTRECOVERABLE`.
     pub fn verify(&self, digest: Option<Digest>, signature: &[u8], data: &[u8]) -> Result<bool> {
-        let d = digest.unwrap_or(Digest::Sha256);
+        let d = digest.unwrap_or(self.default_digest());
         match self {
             Self::Rsa(k) => Ok(k.verify(d, &d.digest(&[data]), signature)),
+            Self::RsaPss(k, limits) => {
+                within(*limits, d, None)?;
+                let salt = limits.map(|l| l.salt);
+                Ok(k.verify_pss(d, &d.digest(&[data]), signature, salt))
+            }
             Self::Ec(k) => Ok(k.verify(&d.digest(&[data]), signature)),
             Self::Ed(_) if digest.is_some() => Err(Errno::ENOTRECOVERABLE),
             Self::Ed(k) => Ok(k.verify(data, signature)),
         }
     }
+
+    /// The same with PSS, for RSA keys of either kind. `ENOTRECOVERABLE` for others, or if the key is limited to something else.
+    pub fn verify_pss(&self, pss: Pss, signature: &[u8], data: &[u8]) -> Result<bool> {
+        let (k, limits) = match self {
+            Self::Rsa(k) => (k, None),
+            Self::RsaPss(k, limits) => (k, *limits),
+            _ => return Err(Errno::ENOTRECOVERABLE),
+        };
+        let Pss { digest, salt } = within(limits, pss.digest, Some(pss.salt))?;
+        Ok(k.verify_pss(digest, &digest.digest(&[data]), signature, Some(salt)))
+    }
+}
+
+fn with_pss_algorithm<T>(
+    limits: Option<Pss>,
+    f: impl FnOnce(AlgorithmIdentifierRef<'_>) -> Result<T>,
+) -> Result<T> {
+    let der = limits.map(Pss::to_parameters).transpose()?;
+    let parameters = der.as_deref().map(AnyRef::from_der).transpose();
+    f(AlgorithmIdentifierRef {
+        oid: RSASSA_PSS,
+        parameters: parameters.map_err(malformed)?,
+    })
 }
 
 fn rsa_algorithm() -> AlgorithmIdentifierRef<'static> {
@@ -185,10 +256,7 @@ fn ec_algorithm(curve: &ObjectIdentifier) -> AlgorithmIdentifierRef<'_> {
 
 fn ed_algorithm(curve: EdCurve) -> AlgorithmIdentifierRef<'static> {
     AlgorithmIdentifierRef {
-        oid: match curve {
-            EdCurve::Ed25519 => ED25519,
-            EdCurve::Ed448 => ED448,
-        },
+        oid: curve.oid(),
         parameters: None,
     }
 }
@@ -196,6 +264,7 @@ fn ed_algorithm(curve: EdCurve) -> AlgorithmIdentifierRef<'static> {
 #[derive(Clone)]
 pub enum PrivateKey {
     Rsa(RsaPrivateKey),
+    RsaPss(RsaPrivateKey, Option<Pss>),
     Ec(EcPrivateKey),
     Ed(EdPrivateKey),
 }
@@ -204,6 +273,7 @@ impl PrivateKey {
     pub fn public_key(&self) -> Result<PublicKey> {
         Ok(match self {
             Self::Rsa(k) => PublicKey::Rsa(k.public_key()),
+            Self::RsaPss(k, limits) => PublicKey::RsaPss(k.public_key(), *limits),
             Self::Ec(k) => PublicKey::Ec(k.public_key().clone()),
             Self::Ed(k) => PublicKey::Ed(k.public_key()?),
         })
@@ -225,6 +295,12 @@ impl PrivateKey {
                 null_parameters(&info.algorithm)?;
                 RsaPrivateKey::from_der(key)
                     .map(Self::Rsa)
+                    .map_err(malformed)
+            }
+            RSASSA_PSS => {
+                let limits = pss_parameters(&info.algorithm)?;
+                RsaPrivateKey::from_der(key)
+                    .map(|k| Self::RsaPss(k, limits))
                     .map_err(malformed)
             }
             EC_PUBLIC_KEY => {
@@ -271,6 +347,7 @@ impl PrivateKey {
         };
         match self {
             Self::Rsa(k) => info(rsa_algorithm(), &k.to_der()?),
+            Self::RsaPss(k, limits) => with_pss_algorithm(*limits, |a| info(a, &k.to_der()?)),
             Self::Ec(k) => {
                 let public = k.public_key();
                 let key = Sec1PrivateKey {
@@ -324,12 +401,38 @@ impl PrivateKey {
 
     /// Signs data as [`PublicKey::verify()`] wants it.
     pub fn sign(&self, digest: Option<Digest>, data: &[u8]) -> Result<Vec<u8>> {
-        let d = digest.unwrap_or(Digest::Sha256);
+        let d = digest.unwrap_or(match self {
+            Self::RsaPss(_, Some(limits)) => limits.digest,
+            _ => Digest::Sha256,
+        });
         match self {
             Self::Rsa(k) => k.sign(d, &d.digest(&[data])),
+            Self::RsaPss(k, limits) => {
+                let salt = within(*limits, d, None)?.salt;
+                // A short key may not have enough room for as much salt as there is digest.
+                let room = (k.public_key().bits() - 1).div_ceil(8);
+                let room = room.saturating_sub(d.size() + 2);
+                let salt = if limits.is_none() {
+                    salt.min(room)
+                } else {
+                    salt
+                };
+                k.sign_pss(d, &d.digest(&[data]), salt)
+            }
             Self::Ec(k) => k.sign(&d.digest(&[data])),
             Self::Ed(_) if digest.is_some() => Err(Errno::ENOTRECOVERABLE),
             Self::Ed(k) => k.sign(data),
         }
+    }
+
+    /// Signs data as [`PublicKey::verify_pss()`] wants it.
+    pub fn sign_pss(&self, pss: Pss, data: &[u8]) -> Result<Vec<u8>> {
+        let (k, limits) = match self {
+            Self::Rsa(k) => (k, None),
+            Self::RsaPss(k, limits) => (k, *limits),
+            _ => return Err(Errno::ENOTRECOVERABLE),
+        };
+        let Pss { digest, salt } = within(limits, pss.digest, Some(pss.salt))?;
+        k.sign_pss(digest, &digest.digest(&[data]), salt)
     }
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{ClientConfig, ResolvesClientCert};
-use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, ring};
+use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
@@ -18,25 +18,11 @@ use rustls::{
 };
 use sd_basic::time::{USEC_PER_SEC, now};
 
+use crate::provider::{algorithms, provider};
 use crate::tls_libcrypto;
 use crate::x509::{Certificate, KeyKind, Library, OID_SERVER_AUTH, TrustStore, VerifyError};
 
-// Later versions of rustls deprecate it for not having post-quantum algorithms, but the others are not made of
-// Rust at all, or not finished.
-#[allow(deprecated)]
-fn crypto_provider() -> CryptoProvider {
-    ring::default_provider()
-}
-
-fn provider() -> Arc<CryptoProvider> {
-    Arc::new(crypto_provider())
-}
-
-fn algorithms() -> WebPkiSupportedAlgorithms {
-    crypto_provider().signature_verification_algorithms
-}
-
-fn supported_schemes() -> Vec<SignatureScheme> {
+pub(crate) fn supported_schemes() -> Vec<SignatureScheme> {
     let mut schemes = algorithms().supported_schemes();
     schemes.extend(tls_libcrypto::more_schemes());
     // The peer may take the first one that suits its key, and a short RSA key has no room for the longest digests.
@@ -46,10 +32,11 @@ fn supported_schemes() -> Vec<SignatureScheme> {
         _ => 2,
     };
     schemes.sort_by_key(|s| (rank(s), u16::from(*s)));
+    schemes.dedup();
     schemes
 }
 
-fn now_seconds() -> i64 {
+pub(crate) fn now_seconds() -> i64 {
     (now(libc::CLOCK_REALTIME) / USEC_PER_SEC) as i64
 }
 
@@ -79,6 +66,14 @@ impl fmt::Display for KeyPairError {
     }
 }
 
+/// The provider made of crates does not say which public key belongs to a private one.
+#[cfg(crypto_in_rust)]
+fn public_key_of(pem: &[u8]) -> Option<Vec<u8>> {
+    sd_crypto::key::PrivateKey::from_pem(pem, || Err(sd_basic::Errno::EOPNOTSUPP))
+        .and_then(|k| k.map(|k| k.public_key()?.to_der()).transpose())
+        .ok()?
+}
+
 /// A key with its certificates, the one that belongs to the key first.
 fn load_key_pair(
     pem: &[u8],
@@ -100,8 +95,11 @@ fn load_key_pair(
         }
     }
 
+    // ring does not load these. The crates do, but do not know which digests a short key has no room for, nor what a key is limited to.
+    let is_special = certificate.has_short_rsa_key() || certificate.key_kind() == KeyKind::RsaPss;
     let key = PrivateKeyDer::from_pem_slice(pem)
         .ok()
+        .filter(|_| !is_special)
         .and_then(|k| provider().key_provider.load_private_key(k).ok());
     let Some(key) = key else {
         // Only OpenSSL knows other curves, though there is no use for them.
@@ -114,10 +112,10 @@ fn load_key_pair(
             Some(Some(key)) => Ok(CertifiedKey::new(chain, key)),
         };
     };
-    if key
-        .public_key()
-        .is_some_and(|k| k.as_ref() != certificate.key_info())
-    {
+    let public_key = key.public_key().map(|k| k.as_ref().to_vec());
+    #[cfg(crypto_in_rust)]
+    let public_key = public_key.or_else(|| public_key_of(pem));
+    if public_key.is_none_or(|k| k != certificate.key_info()) {
         return Err(KeyPairError::Mismatch);
     }
     Ok(CertifiedKey::new(chain, key))
@@ -145,11 +143,12 @@ impl ResolvesClientCert for SingleKey {
 }
 
 /// The signature by which the peer shows that it has the key of the certificate.
-fn verify_handshake_signature(
+pub(crate) fn verify_handshake_signature(
     message: &[u8],
     certificate: &CertificateDer<'_>,
     signature: &DigitallySignedStruct,
     tls13: bool,
+    algorithms: &WebPkiSupportedAlgorithms,
     library: Library,
 ) -> Result<HandshakeSignatureValid, Error> {
     let certificate = Certificate::from_der(certificate, library)
@@ -163,7 +162,6 @@ fn verify_handshake_signature(
             | SignatureScheme::RSA_PKCS1_SHA384
             | SignatureScheme::RSA_PKCS1_SHA512
     );
-    let algorithms = algorithms();
     let candidates = algorithms
         .mapping
         .iter()
@@ -225,7 +223,14 @@ impl ClientCertVerifier for RequestCertificate {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_handshake_signature(message, certificate, signature, false, Library::GnuTls)
+        verify_handshake_signature(
+            message,
+            certificate,
+            signature,
+            false,
+            &algorithms(),
+            Library::GnuTls,
+        )
     }
 
     fn verify_tls13_signature(
@@ -234,7 +239,14 @@ impl ClientCertVerifier for RequestCertificate {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_handshake_signature(message, certificate, signature, true, Library::GnuTls)
+        verify_handshake_signature(
+            message,
+            certificate,
+            signature,
+            true,
+            &algorithms(),
+            Library::GnuTls,
+        )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -342,7 +354,14 @@ impl ServerCertVerifier for VerifyServer {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_handshake_signature(message, certificate, signature, false, Library::OpenSsl)
+        verify_handshake_signature(
+            message,
+            certificate,
+            signature,
+            false,
+            &algorithms(),
+            Library::OpenSsl,
+        )
     }
 
     fn verify_tls13_signature(
@@ -351,7 +370,14 @@ impl ServerCertVerifier for VerifyServer {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_handshake_signature(message, certificate, signature, true, Library::OpenSsl)
+        verify_handshake_signature(
+            message,
+            certificate,
+            signature,
+            true,
+            &algorithms(),
+            Library::OpenSsl,
+        )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {

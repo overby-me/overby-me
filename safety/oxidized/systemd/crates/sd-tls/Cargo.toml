@@ -1,0 +1,32 @@
+[package]
+name = "sd-tls"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later"
+description = "TLS with rustls, by the rules of OpenSSL and GnuTLS"
+
+[package.metadata.fuzz]
+targets = ["lib"]
+
+[dependencies]
+libc = "0.2"
+rustls = { version = "=0.23.49", default-features = false, features = ["std", "tls12"] }
+sd-basic = { path = "../sd-basic" }
+sd-shared = { path = "../sd-shared" }
+
+# Whether cargo compiles ring at all depends on this, see "Cryptography" in docs/ARCHITECTURE.md.
+[target."cfg(not(crypto_in_rust))".dependencies]
+rustls = { version = "=0.23.49", default-features = false, features = ["ring"] }
+
+[target."cfg(crypto_in_rust)".dependencies]
+rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "tls12", "zeroize"] }
+sd-crypto = { path = "../sd-crypto" }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }
+rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "tls12", "zeroize"] }
+sd-crypto = { path = "../sd-crypto" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(crypto_in_rust)"] }

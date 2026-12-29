@@ -229,9 +229,17 @@ fn upload_step_by_step(url: &str, output: &str, compression: Compression) {
 fn uploaded_entries_are_readable_at_once() {
     let key = format!(
         "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-        base64mem_full(include_bytes!("pki/server.pkcs8"), Some(64))
+        base64mem_full(
+            include_bytes!("../../../sd-tls/src/tests/pki/server.pkcs8"),
+            Some(64)
+        )
     );
-    let tls = ServerTls::new(key.as_bytes(), include_bytes!("pki/server.crt"), None).unwrap();
+    let tls = ServerTls::new(
+        key.as_bytes(),
+        include_bytes!("../../../sd-tls/src/tests/pki/server.crt"),
+        None,
+    )
+    .unwrap();
 
     for (tls, compression) in [
         (None, Compression::None),

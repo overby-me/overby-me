@@ -1,9 +1,8 @@
 //! Certificates made with OpenSSL, which are valid for a hundred years unless the name says otherwise. The
 //! verdicts are those of `openssl verify`, the names those of `gnutls_x509_crt_get_dn()`.
 
-use rustls::crypto::ring;
-
 use super::*;
+use crate::provider::tests::providers;
 
 macro_rules! pem {
     ($name:literal) => {
@@ -18,13 +17,23 @@ fn certificates(pem: &[u8]) -> Vec<Certificate> {
     TrustStore::from_pem(pem).unwrap().0
 }
 
-#[allow(deprecated)]
 fn verify(trust: &[u8], chain: &[&[u8]], purpose: Option<&[u8]>) -> Result<(), VerifyError> {
     let chain: Vec<_> = chain.iter().flat_map(|c| certificates(c)).collect();
-    let algorithms = ring::default_provider().signature_verification_algorithms;
-    TrustStore::from_pem(trust)
-        .unwrap()
-        .verify(&chain, purpose, NOW, &algorithms)
+    with_all(&TrustStore::from_pem(trust).unwrap(), &chain, purpose)
+}
+
+/// With each of the providers, who have to agree
+fn with_all(
+    trust: &TrustStore,
+    chain: &[Certificate],
+    purpose: Option<&[u8]>,
+) -> Result<(), VerifyError> {
+    let results: Vec<_> = providers()
+        .iter()
+        .map(|(_, p)| trust.verify(chain, purpose, NOW, &p.signature_verification_algorithms))
+        .collect();
+    assert!(results.windows(2).all(|r| r[0] == r[1]), "{results:?}");
+    results[0]
 }
 
 #[test]
@@ -93,11 +102,7 @@ fn tampered() {
     let mut chain = certificates(pem!("client"));
     let last = chain[0].tbs.len() - 1;
     chain[0].tbs[last] ^= 1;
-    #[allow(deprecated)]
-    let algorithms = ring::default_provider().signature_verification_algorithms;
-    let r = TrustStore::from_pem(pem!("ca"))
-        .unwrap()
-        .verify(&chain, None, NOW, &algorithms);
+    let r = with_all(&TrustStore::from_pem(pem!("ca")).unwrap(), &chain, None);
     assert_eq!(r, Err(VerifyError::BadSignature));
 }
 
@@ -269,14 +274,11 @@ fn trusted_certificates_count_as_they_are() {
     let mut altered = certificates(pem!("names-root-altered"));
     altered[0].signature[8] ^= 1;
     let chain = [certificates(pem!("names-leaf")), altered].concat();
-    #[allow(deprecated)]
-    let algorithms = ring::default_provider().signature_verification_algorithms;
     for purpose in [None, Some(OID_SERVER_AUTH)] {
-        let r = TrustStore::from_pem(pem!("names-root")).unwrap().verify(
+        let r = with_all(
+            &TrustStore::from_pem(pem!("names-root")).unwrap(),
             &chain,
             purpose,
-            NOW,
-            &algorithms,
         );
         assert_eq!(r, Err(E::NameConstraints));
     }
@@ -314,22 +316,19 @@ fn work_is_bounded() {
     chain.extend(certificates(pem!("eku-ca")));
     let name = |c: u8| GeneralName::Dns(vec![c]);
     chain[0].alternative_names = vec![name(b'a'); 10_000];
-    #[allow(deprecated)]
-    let algorithms = ring::default_provider().signature_verification_algorithms;
     let store = TrustStore::from_pem(pem!("root")).unwrap();
     for (n, expected) in [(100, Ok(())), (6_000, Err(VerifyError::UnknownIssuer))] {
         chain[1].name_constraints = Some(NameConstraints {
             permitted: Vec::new(),
             excluded: vec![name(b'b'); n],
         });
-        assert_eq!(store.verify(&chain, None, NOW, &algorithms), expected);
+        assert_eq!(with_all(&store, &chain, None), expected);
     }
 }
 
 /// A server can send what it wants, and so can a client.
 #[test]
 #[ignore = "takes long"]
-#[allow(deprecated)]
 fn fuzz_x509() {
     let seeds: Vec<_> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/pki"))
         .unwrap()
@@ -339,7 +338,6 @@ fn fuzz_x509() {
         .map(|certificate| certificate.der)
         .collect();
     let trust = TrustStore::from_pem(pem!("ca")).unwrap();
-    let algorithms = ring::default_provider().signature_verification_algorithms;
     fuzz_harness::Target::without_corpus("fuzz-x509")
         .seeds(seeds)
         .run(|data| {
@@ -353,7 +351,7 @@ fn fuzz_x509() {
                 let _ = certificate.verify_host("example.com");
                 let _ = certificate.verify_host("192.0.2.1");
                 let _ = certificate.allows_digital_signature();
-                let _ = trust.verify(&[certificate], None, NOW, &algorithms);
+                let _ = with_all(&trust, &[certificate], None);
             }
         });
 }
@@ -364,8 +362,6 @@ fn other_purposes() {
     let any: &[u8] = &[0x55, 0x1d, 0x25, 0];
     let client: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 3, 2];
     let [microsoft, netscape] = OIDS_SERVER_GATED;
-    #[allow(deprecated)]
-    let algorithms = ring::default_provider().signature_verification_algorithms;
     let store = TrustStore::from_pem(pem!("root")).unwrap();
     let mut chain = certificates(pem!("eku-leaf"));
     chain.extend(certificates(pem!("eku-ca")));
@@ -381,7 +377,7 @@ fn other_purposes() {
     ] {
         chain[0].purposes = Some(end.iter().map(|p| p.to_vec()).collect());
         chain[1].purposes = ca.map(|p| vec![p.to_vec()]);
-        let verify = |purpose| store.verify(&chain, purpose, NOW, &algorithms);
+        let verify = |purpose| with_all(&store, &chain, purpose);
         assert_eq!(verify(Some(OID_SERVER_AUTH)), expected, "{ca:?} {end:?}");
         assert_eq!(verify(None), Ok(()));
     }
@@ -390,8 +386,6 @@ fn other_purposes() {
 /// Likewise
 #[test]
 fn constraints_of_addresses() {
-    #[allow(deprecated)]
-    let algorithms = ring::default_provider().signature_verification_algorithms;
     let store = TrustStore::from_pem(pem!("root")).unwrap();
     let mut chain = certificates(pem!("eku-leaf"));
     chain.extend(certificates(pem!("eku-ca")));
@@ -424,7 +418,7 @@ fn constraints_of_addresses() {
         for (purpose, expected) in [(Some(OID_SERVER_AUTH), openssl), (None, gnutls)] {
             let verdicts = [[&dns[..], &[address.clone()]].concat(), dns.clone()].map(|names| {
                 chain[0].alternative_names = names;
-                store.verify(&chain, purpose, NOW, &algorithms).is_ok()
+                with_all(&store, &chain, purpose).is_ok()
             });
             assert_eq!(verdicts, expected, "{permitted:?} {excluded:?} {purpose:?}");
         }

@@ -1,5 +1,4 @@
-//! `src/shared/ssl-util.c`: what we use of OpenSSL's libssl, loaded at run time, and of libcrypto as far as
-//! [`sd_shared::crypto_util`] has no function for it.
+//! What we use of OpenSSL's libssl, loaded at run time, and of libcrypto as far as [`sd_shared::crypto_util`] has no function for it.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uchar, c_uint, c_ulong, c_void};
 use std::net::IpAddr;
@@ -11,7 +10,9 @@ use std::sync::OnceLock;
 use sd_basic::dlfcn_util::{Library, load_once};
 use sd_basic::log::LOG_DEBUG;
 use sd_basic::{Errno, Result, log_full, log_full_errno};
-use sd_shared::crypto_util::dlopen_libcrypto;
+use sd_shared::crypto_util::library::dlopen_libcrypto;
+
+use super::*;
 
 const SSL_CTRL_SET_TLSEXT_HOSTNAME: c_int = 55;
 const TLSEXT_NAMETYPE_HOST_NAME: c_long = 0;
@@ -23,12 +24,6 @@ const X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS: c_uint = 0x4;
 
 const BIO_CTRL_RESET: c_int = 1;
 const BIO_C_GET_BUF_MEM_PTR: c_int = 115;
-
-pub const SSL_ERROR_SSL: i32 = 1;
-pub const SSL_ERROR_WANT_READ: i32 = 2;
-pub const SSL_ERROR_WANT_WRITE: i32 = 3;
-pub const SSL_ERROR_SYSCALL: i32 = 5;
-pub const SSL_ERROR_ZERO_RETURN: i32 = 6;
 
 macro_rules! opaque {
     ($($name:ident),+) => { $(
@@ -361,7 +356,7 @@ impl Ssl {
     }
 
     /// Requires a certificate that is valid for the name, or if there is none for the address.
-    pub fn verify_peer(&self, name: Option<&str>, address: IpAddr) -> Result {
+    pub fn verify_peer(&mut self, name: Option<&str>, address: IpAddr) -> Result {
         let refused = Errno::ECONNREFUSED;
         // SAFETY: the connection is valid, and there does not have to be a callback.
         unsafe { (self.libs.ssl.SSL_set_verify)(self.p, SSL_VERIFY_PEER, null_mut()) };
@@ -396,7 +391,7 @@ impl Ssl {
     }
 
     /// `SSL_set_tlsext_host_name()`: tells the server which one we want to talk to.
-    pub fn set_host_name(&self, name: &str) -> Result {
+    pub fn set_host_name(&mut self, name: &str) -> Result {
         let Ok(name) = CString::new(name) else {
             return Err(Errno::EINVAL);
         };

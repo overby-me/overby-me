@@ -1,5 +1,5 @@
-//! Certificates (RFC 5280), as far as systemd looks at them: whose they are, and which key they have. Nothing here says that a
-//! certificate can be trusted. For TLS that is up to `sd_tls::x509`, and otherwise systemd is told which ones to trust.
+//! Certificates (RFC 5280), as far as systemd looks at them: whose they are, which key they have, and who has signed them. Nothing here
+//! says that a certificate can be trusted. For TLS that is up to `sd_tls::x509`, and otherwise systemd is told which ones to trust.
 
 use std::fmt::Write;
 
@@ -7,8 +7,10 @@ use der::asn1::{AnyRef, BitStringRef, ObjectIdentifier};
 use der::{Decode, Reader, SliceReader, Tag, TagNumber};
 use sd_basic::{Errno, Result};
 
-use crate::key::PublicKey;
+use crate::digest::Digest;
+use crate::key::{PublicKey, RSASSA_PSS};
 use crate::pem;
+use crate::rsa::Pss;
 
 /// How OpenSSL calls the attributes that names usually have. Others are printed as numbers.
 const ATTRIBUTES: &[(&str, &str)] = &[
@@ -47,6 +49,43 @@ const ATTRIBUTES: &[(&str, &str)] = &[
     ("1.3.6.1.4.1.311.60.2.1.2", "jurisdictionST"),
     ("1.3.6.1.4.1.311.60.2.1.3", "jurisdictionC"),
 ];
+
+/// The other signature algorithms that certificates have
+const SIGNATURES: [(&str, Kind, Digest); 23] = {
+    use Digest as D;
+    use Kind::{Ecdsa, Rsa};
+    [
+        ("1.2.840.113549.1.1.4", Rsa, D::Md5),
+        ("1.2.840.113549.1.1.5", Rsa, D::Sha1),
+        ("1.3.14.3.2.29", Rsa, D::Sha1),
+        ("1.2.840.113549.1.1.11", Rsa, D::Sha256),
+        ("1.2.840.113549.1.1.12", Rsa, D::Sha384),
+        ("1.2.840.113549.1.1.13", Rsa, D::Sha512),
+        ("1.2.840.113549.1.1.14", Rsa, D::Sha224),
+        ("1.2.840.113549.1.1.15", Rsa, D::Sha512_224),
+        ("1.2.840.113549.1.1.16", Rsa, D::Sha512_256),
+        ("2.16.840.1.101.3.4.3.13", Rsa, D::Sha3_224),
+        ("2.16.840.1.101.3.4.3.14", Rsa, D::Sha3_256),
+        ("2.16.840.1.101.3.4.3.15", Rsa, D::Sha3_384),
+        ("2.16.840.1.101.3.4.3.16", Rsa, D::Sha3_512),
+        ("1.2.156.10197.1.504", Rsa, D::Sm3),
+        ("1.2.840.10045.4.1", Ecdsa, D::Sha1),
+        ("1.2.840.10045.4.3.1", Ecdsa, D::Sha224),
+        ("1.2.840.10045.4.3.2", Ecdsa, D::Sha256),
+        ("1.2.840.10045.4.3.3", Ecdsa, D::Sha384),
+        ("1.2.840.10045.4.3.4", Ecdsa, D::Sha512),
+        ("2.16.840.1.101.3.4.3.9", Ecdsa, D::Sha3_224),
+        ("2.16.840.1.101.3.4.3.10", Ecdsa, D::Sha3_256),
+        ("2.16.840.1.101.3.4.3.11", Ecdsa, D::Sha3_384),
+        ("2.16.840.1.101.3.4.3.12", Ecdsa, D::Sha3_512),
+    ]
+};
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Rsa,
+    Ecdsa,
+}
 
 pub(crate) fn malformed(what: impl std::fmt::Display) -> Errno {
     log_debug!("Failed to parse a certificate or signature: {what}");
@@ -118,6 +157,16 @@ impl<'a> Elements<'a> {
             return Ok(None);
         }
         self.next().map(Some)
+    }
+
+    /// What is in the next one, if the context gives it this number.
+    pub(crate) fn explicit(&mut self, number: u32) -> Result<Option<Self>> {
+        let Some(element) = self.optional(number, true)? else {
+            return Ok(None);
+        };
+        SliceReader::new(element.value())
+            .map(|r| Some(Self(r)))
+            .map_err(malformed)
     }
 
     pub(crate) fn is_finished(&self) -> bool {
@@ -268,8 +317,7 @@ impl Certificate {
         }
         certificate.finish()?;
 
-        if let Some(version) = tbs.optional(0, true)? {
-            let mut version = Elements(SliceReader::new(version.value()).map_err(malformed)?);
+        if let Some(mut version) = tbs.explicit(0)? {
             version.integer()?;
             version.finish()?;
         }
@@ -295,8 +343,7 @@ impl Certificate {
         for number in [1, 2] {
             tbs.optional(number, false)?;
         }
-        if let Some(extensions) = tbs.optional(3, true)? {
-            let mut outer = Elements(SliceReader::new(extensions.value()).map_err(malformed)?);
+        if let Some(mut outer) = tbs.explicit(3)? {
             let mut extensions = Elements::of(outer.next()?, Tag::Sequence)?;
             outer.finish()?;
             while !extensions.is_finished() {
@@ -346,9 +393,62 @@ impl Certificate {
         &self.issuer
     }
 
+    /// `Name` in DER
+    pub fn subject(&self) -> &[u8] {
+        &self.subject
+    }
+
     /// `EOPNOTSUPP` for a kind of key that is not supported.
     pub fn public_key(&self) -> Result<PublicKey> {
         PublicKey::from_der(&self.key)
+    }
+
+    /// Whether the certificate has a good signature by this key. Says nothing about how strong it is. `EOPNOTSUPP` for algorithms
+    /// that we do not have.
+    pub fn is_signed_by(&self, issuer: &PublicKey) -> Result<bool> {
+        let (mut certificate, _) = Elements::of_first(&self.der)?;
+        let signed = certificate.next_whole(Tag::Sequence)?;
+        let algorithm = certificate.next_whole(Tag::Sequence)?;
+        let signature: BitStringRef<'_> = certificate.next()?;
+        let signature = signature.as_bytes().unwrap_or_default();
+
+        // It is also in the part that is signed. If they were different, somebody could have replaced the other one.
+        let (mut tbs, _) = Elements::of_first(signed)?;
+        tbs.explicit(0)?;
+        tbs.integer()?;
+        if tbs.next_whole(Tag::Sequence)? != algorithm {
+            log_debug!("The certificate names two signature algorithms.");
+            return Ok(false);
+        }
+
+        let (mut algorithm, _) = Elements::of_first(algorithm)?;
+        let oid = algorithm.oid()?;
+        let parameters = if algorithm.is_finished() {
+            None
+        } else {
+            Some(algorithm.next::<AnyRef<'_>>()?)
+        };
+        match (oid, issuer, parameters) {
+            (RSASSA_PSS, _, Some(p)) => {
+                issuer.verify_pss(Pss::from_parameters(p)?, signature, signed)
+            }
+            (_, PublicKey::Ed(k), None) if k.curve().oid() == oid => {
+                Ok(k.verify(signed, signature))
+            }
+            _ => {
+                let name = oid.to_string();
+                let Some((_, kind, digest)) = SIGNATURES.iter().find(|(o, ..)| *o == name) else {
+                    log_debug!("Unknown signature algorithm {oid}");
+                    return Err(Errno::EOPNOTSUPP);
+                };
+                match (kind, issuer) {
+                    (Kind::Rsa, PublicKey::Rsa(_)) | (Kind::Ecdsa, PublicKey::Ec(_)) => {
+                        issuer.verify(Some(*digest), signature, signed)
+                    }
+                    _ => Ok(false),
+                }
+            }
+        }
     }
 
     /// `X509_NAME_oneline()`: `/C=DE/O=...`, with whatever is not ASCII as `\xNN`, as OpenSSL 4 does it

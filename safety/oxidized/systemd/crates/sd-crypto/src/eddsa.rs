@@ -1,5 +1,6 @@
 //! Ed25519 and Ed448
 
+use der::asn1::ObjectIdentifier;
 use ed25519_dalek::{Signer, Verifier};
 use getrandom::SysRng;
 use getrandom::rand_core::TryRng;
@@ -13,6 +14,13 @@ pub enum EdCurve {
 }
 
 impl EdCurve {
+    pub const fn oid(self) -> ObjectIdentifier {
+        ObjectIdentifier::new_unwrap(match self {
+            Self::Ed25519 => "1.3.101.112",
+            Self::Ed448 => "1.3.101.113",
+        })
+    }
+
     /// Of a key, public or private
     pub fn key_size(self) -> usize {
         match self {

@@ -78,6 +78,14 @@ impl Curve {
         Self::ALL.into_iter().find(|c| c.oid() == oid)
     }
 
+    /// How long OpenSSL says that a key is
+    pub fn bits(self) -> usize {
+        match self {
+            Self::P521 => 521,
+            _ => self.field_size() * 8,
+        }
+    }
+
     /// How many bytes a coordinate has.
     pub fn field_size(self) -> usize {
         match self {

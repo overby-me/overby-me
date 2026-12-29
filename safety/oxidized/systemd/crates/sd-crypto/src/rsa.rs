@@ -1,20 +1,99 @@
-//! RSA: signatures with PKCS#1 v1.5, encryption with OAEP. Nothing here decrypts, and nothing should.
+//! RSA: signatures with PKCS#1 v1.5 and PSS, encryption with OAEP. Nothing here decrypts, and nothing should.
 
 use std::ops::RangeInclusive;
 
+use der::asn1::{AnyRef, ObjectIdentifier};
+use der::{Decode, Encode, SliceReader, Tag};
 use getrandom::SysRng;
-use pkcs1::der::{Decode, Encode, SliceReader};
 use pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey, UintRef};
 use rsa::pkcs1v15::Pkcs1v15Sign;
+use rsa::pss;
+use rsa::signature::SignatureEncoding;
+use rsa::signature::hazmat::{PrehashVerifier, RandomizedPrehashSigner};
 use rsa::traits::PublicKeyParts;
 use rsa::{BoxedUint, Oaep};
 use sd_basic::memory_util::Erased;
 use sd_basic::{Errno, Result};
 
 use crate::digest::{Digest, with_digest};
+use crate::pkcs7::{context, digest_of, digest_oid, tlv};
+use crate::x509::{Elements, malformed};
 
 /// In bits. The largest is that of OpenSSL, and DNSSEC allows for keys of 512 bits.
 const SIZES: RangeInclusive<usize> = 512..=16384;
+
+const MGF1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.8");
+
+/// `RSASSA-PSS-params` (RFC 4055): how a signature is made, or the only way that a key may be used
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pss {
+    /// Of the data, and for the mask
+    pub digest: Digest,
+    /// How long it is. For a key, how long at least.
+    pub salt: usize,
+}
+
+impl Pss {
+    /// What is not said
+    const DEFAULT: Self = Self {
+        digest: Digest::Sha1,
+        salt: 20,
+    };
+
+    /// `EOPNOTSUPP` for digests that we do not have, or if there are two: `rsa` only knows one for everything.
+    pub(crate) fn from_parameters(parameters: AnyRef<'_>) -> Result<Self> {
+        let mut all = Elements::of(parameters, Tag::Sequence)?;
+        let mut pss = Self::DEFAULT;
+        let mut mask = Self::DEFAULT.digest;
+        if let Some(mut e) = all.explicit(0)? {
+            pss.digest = digest_of(&e.next()?)?;
+            e.finish()?;
+        }
+        if let Some(mut e) = all.explicit(1)? {
+            let mut mgf = Elements::of(e.next()?, Tag::Sequence)?;
+            e.finish()?;
+            if mgf.oid()? != MGF1 {
+                return Err(Errno::EOPNOTSUPP);
+            }
+            mask = digest_of(&mgf.next()?)?;
+            mgf.finish()?;
+        }
+        if let Some(mut e) = all.explicit(2)? {
+            pss.salt = e.next::<u16>()?.into();
+            e.finish()?;
+        }
+        if let Some(mut e) = all.explicit(3)? {
+            if e.next::<u8>()? != 1 {
+                return Err(malformed("there is only one trailer"));
+            }
+            e.finish()?;
+        }
+        all.finish()?;
+        if mask == pss.digest {
+            Ok(pss)
+        } else {
+            log_debug!("PSS with two digests is not supported.");
+            Err(Errno::EOPNOTSUPP)
+        }
+    }
+
+    pub(crate) fn to_parameters(self) -> Result<Vec<u8>> {
+        let mut content = Vec::new();
+        if self.digest != Self::DEFAULT.digest {
+            let oid = digest_oid(self.digest).ok_or(Errno::EOPNOTSUPP)?;
+            let algorithm = [oid.to_der().map_err(malformed)?, vec![5, 0]].concat();
+            let algorithm = tlv(Tag::Sequence, &algorithm)?;
+            content.extend(context(0, &algorithm)?);
+            let mask = [MGF1.to_der().map_err(malformed)?, algorithm].concat();
+            content.extend(context(1, &tlv(Tag::Sequence, &mask)?)?);
+        }
+        if self.salt != Self::DEFAULT.salt {
+            let salt = u16::try_from(self.salt).map_err(malformed)?;
+            content.extend(context(2, &salt.to_der().map_err(malformed)?)?);
+        }
+        tlv(Tag::Sequence, &content)
+    }
+}
 
 fn failed(what: impl std::fmt::Display) -> Errno {
     log_debug!("{what}");
@@ -82,6 +161,27 @@ impl RsaPublicKey {
         with_digest!(digest, D => self.0.verify(Pkcs1v15Sign::new::<D>(), hash, signature).is_ok())
     }
 
+    /// The same with PSS. Without a length of the salt any is right.
+    pub fn verify_pss(
+        &self,
+        digest: Digest,
+        hash: &[u8],
+        signature: &[u8],
+        salt: Option<usize>,
+    ) -> bool {
+        let Ok(signature) = pss::Signature::from_bytes_with_max_len(signature, SIZES.end() / 8)
+        else {
+            return false;
+        };
+        let key = self.0.clone();
+        with_digest!(digest, D => match salt {
+            Some(salt) => pss::VerifyingKey::<D>::new_with_salt_len(key, salt),
+            None => pss::VerifyingKey::<D>::new_with_auto_salt_len(key),
+        }
+        .verify_prehash(hash, &signature)
+        .is_ok())
+    }
+
     /// OAEP with this digest, for the mask as well. `ENOTRECOVERABLE` if there is not enough room for the data.
     pub fn encrypt_oaep(&self, digest: Digest, label: &[u8], data: &[u8]) -> Result<Vec<u8>> {
         with_digest!(digest, D => self.0.encrypt(&mut SysRng, Oaep::<D>::new_with_label(label), data).map_err(failed))
@@ -111,5 +211,14 @@ impl RsaPrivateKey {
     /// With PKCS#1 v1.5, and with blinding: a random number goes into the calculation, so that its time says less about the key.
     pub fn sign(&self, digest: Digest, hash: &[u8]) -> Result<Vec<u8>> {
         with_digest!(digest, D => self.0.sign_with_rng(&mut SysRng, Pkcs1v15Sign::new::<D>(), hash).map_err(failed))
+    }
+
+    /// The same with PSS, and a salt of this length.
+    pub fn sign_pss(&self, digest: Digest, hash: &[u8], salt: usize) -> Result<Vec<u8>> {
+        let key = (*self.0).clone();
+        with_digest!(digest, D => pss::SigningKey::<D>::new_with_salt_len(key, salt)
+            .sign_prehash_with_rng(&mut SysRng, hash)
+            .map(|s| s.to_vec())
+            .map_err(failed))
     }
 }

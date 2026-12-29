@@ -3,7 +3,7 @@
 
 use sd_basic::Errno;
 
-#[cfg(any(test, not(crypto_in_rust)))]
+#[cfg(not(crypto_in_rust))]
 pub mod library;
 #[cfg(any(test, crypto_in_rust))]
 pub mod rust;
@@ -46,6 +46,6 @@ pub fn dnssec_verify_errno(e: Errno) -> Errno {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(crypto_in_rust)))]
 #[path = "../tests/dns_dnssec_crypto_comparison.rs"]
 mod comparison;

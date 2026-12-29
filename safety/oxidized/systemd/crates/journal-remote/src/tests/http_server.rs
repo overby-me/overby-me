@@ -15,7 +15,7 @@ use crate::microhttpd_util::{check_permissions, mhd_respond};
 
 macro_rules! pki {
     ($name:literal) => {
-        include_bytes!(concat!("pki/", $name))
+        include_bytes!(concat!("../../../sd-tls/src/tests/pki/", $name))
     };
 }
 

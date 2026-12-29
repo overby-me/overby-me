@@ -475,6 +475,11 @@ impl Certificate {
         (n.len() - zeros) * 8 - first
     }
 
+    /// Whether it has an RSA key that is shorter than what ring takes.
+    pub fn has_short_rsa_key(&self) -> bool {
+        self.key_kind() == KeyKind::Rsa && self.rsa_bits() < 2048
+    }
+
     /// Whether the key is long enough.
     pub fn is_strong(&self, library: Library) -> bool {
         match (self.key_kind(), library) {
@@ -507,8 +512,7 @@ impl Certificate {
             .filter(|a| a.signature_alg_id().as_ref() == self.signature_algorithm)
             .filter(|a| a.public_key_alg_id().as_ref() == issuer.key_algorithm)
             .collect();
-        let short = issuer.key_kind() == KeyKind::Rsa && issuer.rsa_bits() < 2048;
-        let good = if candidates.is_empty() || short {
+        let good = if candidates.is_empty() || issuer.has_short_rsa_key() {
             tls_libcrypto::verify_certificate(self, issuer)
                 .ok_or(VerifyError::UnsupportedAlgorithm)?
         } else {
@@ -657,6 +661,23 @@ impl Certificate {
             ));
         }
         Ok(())
+    }
+
+    /// `X509_check_host()` with `X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS`, as OpenSSL 4 has it: the common name does not count.
+    /// Before, it did if there was no other name.
+    pub fn check_host(&self, host: &str) -> bool {
+        self.alternative_names
+            .iter()
+            .any(|n| matches!(n, GeneralName::Dns(name) if hostcheck_openssl(name, host)))
+    }
+
+    /// `X509_check_ip()`
+    pub fn check_ip(&self, address: IpAddr) -> bool {
+        self.alternative_names.iter().any(|n| match (n, address) {
+            (GeneralName::Ip(ip), IpAddr::V4(a)) => a.octets()[..] == ip[..],
+            (GeneralName::Ip(ip), IpAddr::V6(a)) => a.octets()[..] == ip[..],
+            _ => false,
+        })
     }
 
     /// The algorithms that `message` can have been signed with, given the key.
@@ -833,6 +854,31 @@ fn hostcheck(pattern: &[u8], host: &str) -> bool {
         .is_some_and(|i| i > 0 && host[i + 1..].eq_ignore_ascii_case(suffix))
 }
 
+/// The same as OpenSSL has it: a wildcard stands for the whole first label only, and at least two others have to follow. A dot at the
+/// end is part of a name here.
+fn hostcheck_openssl(pattern: &[u8], host: &str) -> bool {
+    let host = host.as_bytes();
+    let Some(suffix) = pattern.strip_prefix(b"*") else {
+        return !pattern.is_empty() && pattern.eq_ignore_ascii_case(host);
+    };
+    let labels = suffix.strip_prefix(b".").unwrap_or_default();
+    let valid = labels.split(|c| *c == b'.').count() >= 2
+        && labels.split(|c| *c == b'.').all(|l| {
+            !l.is_empty()
+                && l[0] != b'-'
+                && l[l.len() - 1] != b'-'
+                && l.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+        });
+    valid
+        && host.iter().position(|c| *c == b'.').is_some_and(|i| {
+            i > 0
+                && host[i..].eq_ignore_ascii_case(suffix)
+                && host[..i]
+                    .iter()
+                    .all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+        })
+}
+
 fn oid_to_string(oid: &[u8]) -> String {
     let mut numbers = Vec::new();
     let mut n = 0u128;
@@ -969,6 +1015,15 @@ impl TrustStore {
         (!certificates.is_empty()).then_some(Self(certificates))
     }
 
+    /// Those of the certificates in PEM format that can be read, in addition.
+    pub fn add_pem(&mut self, pem: &[u8]) {
+        for c in Self::from_pem(pem).into_iter().flat_map(|t| t.0) {
+            if !self.contains(&c) {
+                self.0.push(c);
+            }
+        }
+    }
+
     /// Those that GnuTLS can read as well. `None` if there is none.
     pub fn for_gnutls(mut self) -> Option<Self> {
         self.0.retain(|c| !c.has_repeated_extensions);
@@ -995,6 +1050,29 @@ impl TrustStore {
         now: i64,
         algorithms: &WebPkiSupportedAlgorithms,
     ) -> Result<(), VerifyError> {
+        self.verify_with(chain, purpose, now, algorithms, true)
+    }
+
+    /// The same by the default rules of OpenSSL: the chain has to end at a certificate of ours that signs itself. Another one of ours,
+    /// which curl and GnuTLS are content with, only helps on the way there.
+    pub fn verify_to_root(
+        &self,
+        chain: &[Certificate],
+        purpose: &[u8],
+        now: i64,
+        algorithms: &WebPkiSupportedAlgorithms,
+    ) -> Result<(), VerifyError> {
+        self.verify_with(chain, Some(purpose), now, algorithms, false)
+    }
+
+    fn verify_with(
+        &self,
+        chain: &[Certificate],
+        purpose: Option<&[u8]>,
+        now: i64,
+        algorithms: &WebPkiSupportedAlgorithms,
+        partial_chain: bool,
+    ) -> Result<(), VerifyError> {
         let end = chain.first().ok_or(VerifyError::Malformed)?;
         if !end.allows_purpose(purpose) {
             return Err(VerifyError::Purpose);
@@ -1011,6 +1089,7 @@ impl TrustStore {
             purpose,
             now,
             algorithms,
+            partial_chain,
             budget: MAX_SIGNATURES,
             name_checks: MAX_NAME_CHECKS,
         };
@@ -1037,11 +1116,17 @@ struct Search<'a> {
     purpose: Option<&'a [u8]>,
     now: i64,
     algorithms: &'a WebPkiSupportedAlgorithms,
+    /// Whether any certificate of the store is the end, and not only one that signs itself
+    partial_chain: bool,
     budget: usize,
     name_checks: usize,
 }
 
 impl<'a> Search<'a> {
+    fn is_end(&self, c: &Certificate) -> bool {
+        self.partial_chain || c.self_issued()
+    }
+
     /// `path` leads from the end to where we are.
     fn build(&mut self, path: &mut Vec<&'a Certificate>) -> Result<(), VerifyError> {
         let c = path[path.len() - 1];
@@ -1049,7 +1134,7 @@ impl<'a> Search<'a> {
             return Err(VerifyError::UnknownCriticalExtension);
         }
         c.verify_time(self.now)?;
-        if self.store.contains(c) {
+        if self.is_end(c) && self.store.contains(c) {
             return Ok(());
         }
         if path.len() > MAX_DEPTH {
@@ -1070,7 +1155,7 @@ impl<'a> Search<'a> {
                 continue;
             }
             let r = self.verify_issuer(path, c, issuer, trusted).and_then(|()| {
-                if trusted {
+                if trusted && self.is_end(issuer) {
                     return issuer.verify_time(self.now);
                 }
                 path.push(issuer);

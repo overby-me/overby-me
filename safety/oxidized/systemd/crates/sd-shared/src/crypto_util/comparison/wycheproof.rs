@@ -2,9 +2,9 @@
 //! JSON files.
 
 use sd_basic::hexdecoct::unhexmem;
+use sd_basic::json::Value;
 use sd_crypto::digest::Digest;
 use sd_crypto::ec::{Curve, EcPrivateKey};
-use serde_json::Value;
 
 use super::*;
 
@@ -14,7 +14,7 @@ fn cases(names: &[String]) -> Vec<(Value, Value)> {
     let mut cases = Vec::new();
     for name in names {
         let text = std::fs::read_to_string(format!("{directory}/{name}_test.json")).unwrap();
-        let mut file: Value = serde_json::from_str(&text).unwrap();
+        let mut file: Value = text.parse().unwrap();
         for mut group in std::mem::take(file["testGroups"].as_array_mut().unwrap()) {
             for case in std::mem::take(group["tests"].as_array_mut().unwrap()) {
                 cases.push((group.clone(), case));

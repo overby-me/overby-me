@@ -868,7 +868,9 @@ fn certificate() {
     if !available() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("test-crypto-util-cert-{}", std::process::id()));
+    // These tests run twice at the same time, with the library and with the crates.
+    let module = module_path!().replace("::", "-");
+    let dir = std::env::temp_dir().join(format!("test-{module}-cert-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let path = dir.join("cert.pem").into_os_string().into_string().unwrap();
     std::fs::write(&path, CERTIFICATE).unwrap();

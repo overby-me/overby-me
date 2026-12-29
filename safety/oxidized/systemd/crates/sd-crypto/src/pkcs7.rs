@@ -16,7 +16,7 @@ const MESSAGE_DIGEST: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.1
 const RSA_ENCRYPTION: &str = "1.2.840.113549.1.1.1";
 const ECDSA_WITH_SHA256: &str = "1.2.840.10045.4.3.2";
 
-fn digest_oid(digest: Digest) -> Option<ObjectIdentifier> {
+pub(crate) fn digest_oid(digest: Digest) -> Option<ObjectIdentifier> {
     ObjectIdentifier::new(match digest {
         Digest::Sha1 => "1.3.14.3.2.26",
         Digest::Sha256 => "2.16.840.1.101.3.4.2.1",
@@ -35,13 +35,13 @@ fn digest_oid(digest: Digest) -> Option<ObjectIdentifier> {
     .ok()
 }
 
-fn tlv(tag: Tag, content: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn tlv(tag: Tag, content: &[u8]) -> Result<Vec<u8>> {
     AnyRef::new(tag, content)
         .and_then(|a| a.to_der())
         .map_err(malformed)
 }
 
-fn context(number: u32, content: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn context(number: u32, content: &[u8]) -> Result<Vec<u8>> {
     let number = der::TagNumber(number);
     tlv(
         Tag::ContextSpecific {
@@ -64,7 +64,7 @@ pub fn sign_detached(certificate: &Certificate, key: &PrivateKey, data: &[u8]) -
     let signature_algorithm = match key {
         PrivateKey::Rsa(_) => null(RSA_ENCRYPTION)?,
         PrivateKey::Ec(_) => tlv(Tag::Sequence, &oid_der(ECDSA_WITH_SHA256)?)?,
-        PrivateKey::Ed(_) => return Err(Errno::EOPNOTSUPP),
+        PrivateKey::RsaPss(..) | PrivateKey::Ed(_) => return Err(Errno::EOPNOTSUPP),
     };
     let signature = tlv(Tag::OctetString, &key.sign(Some(Digest::Sha256), data)?)?;
     let issuer_and_serial = tlv(
@@ -145,8 +145,8 @@ impl<'a> Signer<'a> {
     }
 
     fn verify(&self, key: &PublicKey, data: &[u8]) -> Result<bool> {
-        // PKCS#7 has no signatures that are made without a digest.
-        if matches!(key, PublicKey::Ed(_)) {
+        // PKCS#7 has no signatures that are made without a digest, and no parameters for PSS.
+        if matches!(key, PublicKey::Ed(_) | PublicKey::RsaPss(..)) {
             return Ok(false);
         }
         let Some(attributes) = self.attributes else {
@@ -184,7 +184,7 @@ impl<'a> Signer<'a> {
     }
 }
 
-fn digest_of(algorithm: &AlgorithmIdentifierRef<'_>) -> Result<Digest> {
+pub(crate) fn digest_of(algorithm: &AlgorithmIdentifierRef<'_>) -> Result<Digest> {
     if algorithm.parameters.is_some_and(|p| !p.is_null()) {
         return Err(malformed("a digest algorithm has no parameters"));
     }
