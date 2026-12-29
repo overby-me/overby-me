@@ -1,5 +1,4 @@
-//! `src/resolve/resolved-dns-dnssec-crypto.h`: signatures and digests of raw keys and data, by the functions of libcrypto that
-//! sd-shared has no use for.
+//! The functions of upstream, by those of libcrypto that sd-shared has no use for.
 
 use std::ffi::{CStr, c_char, c_int, c_uchar, c_uint, c_ulong, c_void};
 use std::ptr::{null, null_mut};
@@ -7,6 +6,8 @@ use std::sync::OnceLock;
 
 use sd_basic::dlfcn_util::{Library, load_once};
 use sd_basic::{Errno, Result, log_debug, log_warning_errno_field};
+
+use super::{Digest, dnssec_verify_errno};
 
 const EVP_PKEY_RSA: c_int = 6;
 const EVP_PKEY_EC: c_int = 408;
@@ -215,25 +216,7 @@ impl<T> Drop for Owned<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Digest {
-    Sha1,
-    Sha256,
-    Sha384,
-    Sha512,
-}
-
 impl Digest {
-    /// In bytes.
-    pub fn size(self) -> usize {
-        match self {
-            Self::Sha1 => 20,
-            Self::Sha256 => 32,
-            Self::Sha384 => 48,
-            Self::Sha512 => 64,
-        }
-    }
-
     fn md(self, lib: &LibCrypto) -> *const EVP_MD {
         let f = match self {
             Self::Sha1 => lib.EVP_sha1,
@@ -243,15 +226,6 @@ impl Digest {
         };
         // SAFETY: takes nothing and returns a constant.
         unsafe { f() }
-    }
-}
-
-/// `dnssec_verify_errno()`: callers take `EOPNOTSUPP` for an algorithm that is not supported, which makes an answer insecure but
-/// not invalid. A failure of the library with an algorithm that is supported must not look like that.
-pub fn dnssec_verify_errno(e: Errno) -> Errno {
-    match e {
-        Errno::EOPNOTSUPP => Errno::EIO,
-        e => e,
     }
 }
 
@@ -454,5 +428,13 @@ pub fn dnssec_eddsa_verify_raw(signature: &[u8], data: &[u8], key: &[u8]) -> Res
 }
 
 #[cfg(test)]
-#[path = "tests/dns_dnssec_crypto.rs"]
+#[allow(
+    clippy::duplicate_mod,
+    reason = "the other way has to pass the same tests"
+)]
+#[path = "../tests/dns_dnssec_crypto.rs"]
 pub mod tests;
+
+#[cfg(test)]
+#[path = "../tests/dns_dnssec_crypto_library.rs"]
+mod library_tests;

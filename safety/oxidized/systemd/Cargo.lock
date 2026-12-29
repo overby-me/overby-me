@@ -3381,6 +3381,7 @@ dependencies = [
  "sd-basic",
  "sd-bus",
  "sd-bus-shared",
+ "sd-crypto",
  "sd-daemon-shared",
  "sd-dns",
  "sd-event",

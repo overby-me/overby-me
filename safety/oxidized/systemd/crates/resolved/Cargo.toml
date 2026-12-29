@@ -43,6 +43,13 @@ sd-varlink = { path = "../sd-varlink" }
 
 [dev-dependencies]
 fuzz-harness = { path = "../fuzz-harness" }
+sd-crypto = { path = "../sd-crypto" }
+
+[target."cfg(crypto_in_rust)".dependencies]
+sd-crypto = { path = "../sd-crypto" }
 
 [target."cfg(systemd_shared)".dependencies]
 systemd-shared = { path = "../systemd-shared" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(crypto_in_rust)", "cfg(systemd_shared)"] }

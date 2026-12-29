@@ -5,7 +5,7 @@ use sd_dns::dns_answer::dns_answer_add;
 use sd_shared::crypto_util::Pkey;
 
 use super::*;
-use crate::dns_dnssec_crypto::tests::{new_key, sign, skip};
+use crate::dns_dnssec_crypto::active_tests::{new_key, sign, skip};
 
 const IN: u16 = DNS_CLASS_IN;
 

@@ -8,6 +8,7 @@ use sd_shared::crypto_util::{
 };
 
 use super::*;
+use crate::dns_dnssec_crypto::Digest;
 
 /// Whether there is no libcrypto, which is said then.
 pub fn skip() -> bool {
@@ -116,32 +117,6 @@ fn dnssec_ecdsa_verify_raw_() {
 
 /// Not in upstream's test.
 #[test]
-fn der() {
-    for (r, s, expected) in [
-        (
-            &b"\x01"[..],
-            &b"\x7f"[..],
-            &b"\x30\x06\x02\x01\x01\x02\x01\x7f"[..],
-        ),
-        (
-            b"\x00\x00\x05",
-            b"\x80",
-            b"\x30\x07\x02\x01\x05\x02\x02\x00\x80",
-        ),
-        (b"", b"\x00", b"\x30\x06\x02\x01\x00\x02\x01\x00"),
-        (
-            b"\xff\x00",
-            b"\x01",
-            b"\x30\x08\x02\x03\x00\xff\x00\x02\x01\x01",
-        ),
-    ] {
-        assert_eq!(ecdsa_signature_to_der(r, s).as_deref(), Ok(expected));
-    }
-    assert_eq!(ecdsa_signature_to_der(&[1; 128], &[1]), Err(Errno::EINVAL));
-}
-
-/// Not in upstream's test.
-#[test]
 fn digests() {
     if skip() {
         return;
@@ -169,7 +144,7 @@ fn digests() {
 }
 
 /// The numbers in a signature in DER.
-fn numbers(der: &[u8]) -> [&[u8]; 2] {
+pub fn numbers(der: &[u8]) -> [&[u8]; 2] {
     let mut d = &der[2..];
     [(); 2].map(|()| {
         let (number, rest) = d[2..].split_at(d[1].into());
@@ -180,7 +155,7 @@ fn numbers(der: &[u8]) -> [&[u8]; 2] {
 }
 
 /// A number with as many bytes as this, whatever zeros it begins with.
-fn pad(n: &[u8], size: usize) -> Vec<u8> {
+pub fn pad(n: &[u8], size: usize) -> Vec<u8> {
     let n = &n[n.iter().take_while(|b| **b == 0).count()..];
     [&vec![0; size - n.len()], n].concat()
 }
@@ -221,7 +196,6 @@ fn ecdsa_with_new_keys() {
         for i in 0..64u8 {
             let der = digest_and_sign(Some(name), &private, &[i]).unwrap();
             let [r, s] = numbers(&der);
-            assert_eq!(ecdsa_signature_to_der(r, s).as_deref(), Ok(&der[..]));
             let verify = |data: u8| {
                 let hash = digest(algorithm, &[&[data]]).unwrap();
                 dnssec_ecdsa_verify_raw(algorithm, curve, r, s, &hash, &key)
@@ -250,20 +224,4 @@ fn eddsa_with_new_key() {
     assert_eq!(verify(&signature, b"Hello"), Ok(true));
     assert_eq!(verify(&signature, b"hello"), Ok(false));
     assert_eq!(verify(&flip(&signature, 5), b"Hello"), Ok(false));
-}
-
-/// Not in upstream's test: callers take `EOPNOTSUPP` for insecure, so nothing that goes wrong may look like it.
-#[test]
-fn errors() {
-    assert_eq!(dnssec_verify_errno(Errno::EOPNOTSUPP), Errno::EIO);
-    assert_eq!(dnssec_verify_errno(Errno::EINVAL), Errno::EINVAL);
-    for (e, errno) in [
-        (0x0300_0000 | 268 | 2 << 18, Errno::EOPNOTSUPP),
-        (0x0300_0000 | 256 | 3 << 18, Errno::ENOMEM),
-        (0x0300_0000 | 101, Errno::ENOTRECOVERABLE),
-        (0x8000_0000 | 2, Errno::ENOENT),
-        (0x8000_0000, Errno::ENOTRECOVERABLE),
-    ] {
-        assert_eq!(openssl_to_errno(e), errno, "{e:x}");
-    }
 }

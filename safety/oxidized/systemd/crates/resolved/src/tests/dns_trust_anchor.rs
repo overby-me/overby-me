@@ -4,7 +4,7 @@ use std::fs;
 
 use super::*;
 use crate::dns_dnssec::tests::{Zone, answer};
-use crate::dns_dnssec_crypto::tests::skip;
+use crate::dns_dnssec_crypto::active_tests::skip;
 
 /// The trust anchors with these files.
 fn load(test: &str, files: &[(&str, &str)]) -> DnsTrustAnchor {
