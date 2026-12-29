@@ -248,9 +248,6 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
   seen already, so it does not take exponential time.
 - **Fixed**: `systemd-sbsign` writes signing times after 2049 with the right ASN.1 tag.
 - **Accepted**: the text for a file that is not ASN.1 is ours, not that of libcrypto.
-- **Gap**: `systemd-pcrlock lock-kernel-cmdline` measures a command line that is not UTF-8 differently from C on x86. C itself
-  differs between architectures there.
-- **Gap**: an unencrypted credential with a NUL byte gives another debug message in the debug and getty generators.
 
 ## Images from the network, updates, installation
 
@@ -346,6 +343,7 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
   often there is no message either. `--ephemeral` with `--image-disk-type=virtio-scsi` fails, since nobody adds the SCSI controller.
   Storage that is added to a running machine as `virtio-blk`, the default, or `nvme` fails, as it gets no port that can be plugged.
   At the end the scope is not terminated, since the calls name the machine instead of the scope. It goes away with its last process.
+- pcrlock: `lock-kernel-cmdline` measures a byte that is not UTF-8, such as 0xff, as 0xffff on x86 and as 0x00ff on AArch64.
 - repart: `Flags=` with one of the lower 48 bits loses all flags without a message.
 - homework: updating an active home of storage `subvolume` leaves `.identity` with the wrong owner, and later updates fail with
   `EOVERFLOW`. Homes on block devices cannot be resized.

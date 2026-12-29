@@ -1,7 +1,7 @@
 //! `src/basic/proc-cmdline.c`: options on the kernel command line, or in a container on the one
 //! of PID 1. In keys `-` and `_` are the same.
 
-use crate::env_util::secure_getenv;
+use crate::env_util::{secure_getenv, secure_getenv_bytes};
 use crate::extract_word::ExtractFlags;
 use crate::fileio::read_full_file;
 use crate::initrd_util::in_initrd;
@@ -77,13 +77,18 @@ fn read_proc_cmdline() -> Result<String> {
 
 /// `$SYSTEMD_PROC_CMDLINE` overrides it for testing.
 pub fn proc_cmdline() -> Result<String> {
-    if let Some(e) = secure_getenv("SYSTEMD_PROC_CMDLINE") {
-        return Ok(e);
+    Ok(String::from_utf8_lossy(&proc_cmdline_bytes()?).into_owned())
+}
+
+/// The same as it is. The kernel does not care whether it is UTF-8.
+pub fn proc_cmdline_bytes() -> Result<Vec<u8>> {
+    if let Some(e) = secure_getenv_bytes("SYSTEMD_PROC_CMDLINE") {
+        return Ok(e.into_bytes());
     }
     if in_container() {
-        return pid_get_cmdline(1, None, ProcessCmdlineFlags::empty());
+        return pid_get_cmdline(1, None, ProcessCmdlineFlags::empty()).map(String::into_bytes);
     }
-    read_proc_cmdline()
+    read_full_file("/proc/cmdline")
 }
 
 fn split(s: &str) -> Result<Vec<String>> {

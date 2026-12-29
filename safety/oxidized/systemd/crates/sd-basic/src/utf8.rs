@@ -291,7 +291,7 @@ pub fn utf16_to_utf8(s: &[u8]) -> String {
     into_string(out)
 }
 
-/// Bytes that are not valid UTF-8 are copied as one unit each.
+/// Bytes that are not valid UTF-8 are copied as one unit each, extended like a `char` in C: 0xff becomes 0xffff on x86.
 pub fn utf8_to_utf16(s: impl AsRef<[u8]>) -> Vec<u16> {
     let s = s.as_ref();
     let mut out = Vec::with_capacity(s.len());
@@ -314,7 +314,7 @@ pub fn utf8_to_utf16(s: impl AsRef<[u8]>) -> Vec<u16> {
             i += e;
             continue;
         }
-        out.push(u16::from(s[i]));
+        out.push(s[i] as std::ffi::c_char as u16);
         i += 1;
     }
     out

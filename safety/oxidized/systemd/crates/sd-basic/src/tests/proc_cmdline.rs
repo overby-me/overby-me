@@ -1,5 +1,6 @@
 use super::*;
 use crate::initrd_util::in_initrd_force;
+use std::os::unix::ffi::OsStrExt;
 
 #[path = "in_child.rs"]
 mod in_child;
@@ -8,7 +9,7 @@ use in_child::in_child_of;
 const NO: ProcCmdlineFlags = ProcCmdlineFlags::empty();
 const OPTIONAL: ProcCmdlineFlags = ProcCmdlineFlags::VALUE_OPTIONAL;
 
-fn with_cmdline<F: FnOnce()>(s: &str, f: F) {
+fn with_cmdline<F: FnOnce()>(s: impl AsRef<std::ffi::OsStr>, f: F) {
     in_child_of(std::any::type_name::<F>(), || {
         // SAFETY: this process has no other thread.
         unsafe { std::env::set_var("SYSTEMD_PROC_CMDLINE", s) };
@@ -56,6 +57,11 @@ fn overridden() {
     with_cmdline("hoge", || {
         assert_eq!(proc_cmdline().as_deref(), Ok("hoge"));
         assert_eq!(proc_cmdline_strv(), Ok(strv(&["hoge"])));
+    });
+    let raw = b"a=\xff b";
+    with_cmdline(std::ffi::OsStr::from_bytes(raw), move || {
+        assert_eq!(proc_cmdline_bytes().as_deref(), Ok(raw.as_slice()));
+        assert_eq!(proc_cmdline().as_deref(), Ok("a=\u{fffd} b"));
     });
 }
 

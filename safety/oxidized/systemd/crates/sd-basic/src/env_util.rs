@@ -414,23 +414,22 @@ pub fn replace_env_argv(argv: &[String], env: &[String]) -> Result<ReplacedEnv<V
 fn from_environment(
     name: &str,
     get: impl FnOnce(*const libc::c_char) -> *mut libc::c_char,
-) -> Option<String> {
+) -> Option<CString> {
     let name = CString::new(name).ok()?;
     let value = get(name.as_ptr());
     if value.is_null() {
         return None;
     }
     // SAFETY: a string in the environment block, copied before anybody changes it.
-    unsafe { CStr::from_ptr(value) }
-        .to_str()
-        .ok()
-        .map(String::from)
+    Some(unsafe { CStr::from_ptr(value) }.to_owned())
 }
 
 /// `None` for a variable that is not set; one that is not UTF-8 counts as unset.
 pub fn getenv(name: &str) -> Option<String> {
     // SAFETY: the name is NUL-terminated.
-    from_environment(name, |n| unsafe { libc::getenv(n) })
+    from_environment(name, |n| unsafe { libc::getenv(n) })?
+        .into_string()
+        .ok()
 }
 
 unsafe extern "C" {
@@ -440,6 +439,10 @@ unsafe extern "C" {
 
 /// Ignores the environment if we run with elevated privileges.
 pub fn secure_getenv(name: &str) -> Option<String> {
+    secure_getenv_bytes(name)?.into_string().ok()
+}
+
+pub fn secure_getenv_bytes(name: &str) -> Option<CString> {
     // SAFETY: the name is NUL-terminated.
     from_environment(name, |n| unsafe { secure_getenv_c(n) })
 }

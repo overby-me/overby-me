@@ -21,7 +21,7 @@ use sd_basic::fs_util::{rmdir_parents, var_tmp_dir};
 use sd_basic::id128::{Id128, sd_id128_from_string};
 use sd_basic::memory_util::memeqzero;
 use sd_basic::mkdir::mkdir_parents_label;
-use sd_basic::proc_cmdline::proc_cmdline;
+use sd_basic::proc_cmdline::proc_cmdline_bytes;
 use sd_basic::sha1::Sha1;
 use sd_basic::string_util::{MakeCStringMode, empty_or_dash, make_cstring};
 use sd_basic::tmpfile_util::open_tmpfile_unlinkable;
@@ -773,7 +773,7 @@ pub fn verb_unlock_file_system(argv: &[String], _: usize, args: &mut Args) -> Re
 
 pub fn verb_lock_kernel_cmdline(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
     let cmdline = match argv.get(1) {
-        None => proc_cmdline().map(String::into_bytes),
+        None => proc_cmdline_bytes(),
         Some(p) if empty_or_dash(p) => {
             read_full_fd(stdin().as_fd(), None, None, ReadFullFileFlags::empty())
         }
@@ -792,10 +792,13 @@ pub fn verb_lock_kernel_cmdline(argv: &[String], _: usize, args: &mut Args) -> R
         .iter()
         .rposition(|c| *c != b'\n')
         .map_or(0, |i| i + 1);
-    // The kernel measures it as it got it: in UTF-16, with the NUL at its end.
-    let mut u = utf8_to_utf16(&cmdline[..end]);
-    u.push(0);
-    let data: Vec<u8> = u.iter().flat_map(|c| c.to_le_bytes()).collect();
+    // The kernel measures it as it got it: in UTF-16, with the NUL at its end. An overlong NUL ends it as well.
+    let data: Vec<u8> = utf8_to_utf16(&cmdline[..end])
+        .into_iter()
+        .take_while(|c| *c != 0)
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
     let record = make_pcrlock_record(TPM2_PCR_KERNEL_INITRD, &data);
     write_pcrlock(args, vec![record], Some(PCRLOCK_KERNEL_CMDLINE_PATH)).map(|()| 0)
 }

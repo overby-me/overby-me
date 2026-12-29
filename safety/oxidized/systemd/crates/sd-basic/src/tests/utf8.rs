@@ -136,6 +136,13 @@ fn utf16_round_trip() {
             .collect();
         assert_eq!(utf16_to_utf8(&bytes), s);
     }
+    let raw = |b: u8| b as std::ffi::c_char as u16;
+    assert_eq!(
+        utf8_to_utf16(b"a\xffb\xc3\xa4\xe4"),
+        [0x61, raw(0xff), 0x62, 0xe4, raw(0xe4)]
+    );
+    #[cfg(target_arch = "x86_64")]
+    assert_eq!(raw(0xe4), 0xffe4);
 }
 
 #[test]
