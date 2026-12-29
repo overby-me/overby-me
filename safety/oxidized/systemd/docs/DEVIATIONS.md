@@ -70,11 +70,9 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 ## Not there at all
 
-- **Gap**: the C library `libsystemd.so.0`. Programs of others that link to it need upstream's, which works with our daemons.
-  `crates/libsystemd` is the beginning of ours: `sd-event.h`, `sd-device.h`, `sd-journal.h`, `sd-json.h`, `sd-varlink.h`,
-  `sd-varlink-idl.h`, `sd-id128.h`, `sd-daemon.h`, `sd-login.h`, `sd-path.h` and `sd-hwdb.h` are complete, the rest is missing, so the
-  package does not install it. `tools/build-c-libraries.nu` builds it, `tools/check-symbols.nu` says what is missing, and
-  `c-tests/compare.nu` compares it with upstream's.
+- **Gap**: the C library `libsystemd.so.0`. `crates/libsystemd` has all 887 symbols of upstream's, but the package does not install it
+  yet, so programs of others need upstream's, which works with our daemons. `tools/build-c-libraries.nu` builds it,
+  `tools/check-symbols.nu` compares the symbols, and `c-tests/compare.nu` what the functions do.
 - **Gap**: `crates/libudev` has all of `libudev.so.1`, but the package does not install it yet.
 - **Gap**: the boot loader and the stubs (`systemd-bootx64.efi`, `linuxx64.efi.stub`, `addonx64.efi.stub`). `crates/sd-boot` and
   `crates/sd-stub` are from before the rewrite, do not follow upstream's sources, and no test boots them.
@@ -102,6 +100,19 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Fixed**: the connect callback of a Varlink server may close the connection and return an error. C uses it after it was freed, and
   crashes.
 - **Fixed**: `sd_varlink_get_peer_uid()` and its siblings return `EBADF` for a connection that is closed. C fails an assertion.
+- **Fixed**: `sd_bus_emit_properties_changed()` with a property that is only invalidated, of an interface that has two vtables at
+  the same path. C fails an assertion.
+- **Fixed**: a server that answers the authentication of an `sd_bus` client with more lines than it was asked for. C fails an
+  assertion in the client, ours takes the rest for the begin of a message.
+- **Fixed**: the descriptors that came with an invalid D-Bus message are closed. C leaks them.
+- **Fixed**: `sd_bus_message_enter_container()` with NULL for the contents, where the next thing is no container, returns `EINVAL`. C
+  crashes.
+- **Accepted**: the `find` callback of `sd_bus_add_fallback_vtable()` is called once for a `PropertiesChanged` signal. In C it is asked
+  again for the properties that are only invalidated.
+- **Accepted**: `sd_bus_track_first()` and `sd_bus_track_next()` return the names in the order of the alphabet, C in one that is another
+  in each process.
+- **Accepted**: vtable flag 10, which is not in `sd-bus-vtable.h` and makes upstream's own programs run a method in a coroutine, is
+  ignored. The method runs like any other.
 
 ## PID 1 and systemd-executor
 
@@ -295,6 +306,8 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
 - importd: `io.systemd.Import.Pull` called without `more` returns the ID and then ends the transfer.
 - updatectl: `--reboot update` reboots after a failure without an errno (read). A pending version that is not the newest ends `list`
   with a failed assertion.
+- libsystemd: `sd_bus_open_with_description()` forgets the description if `$DBUS_STARTER_ADDRESS` is set. A D-Bus message with a header
+  field that is not in the specification is dropped if the field has a struct in it, or an array of more than one element.
 - libsystemd: `sd_json_dispatch_strv()` takes its flags for the errno if the field is neither an array nor a string. So without flags it
   returns 0 and leaves the list as it was, and it logs a warning in any case. `sd_json_variant_normalize()` also sorts arrays that contain
   something to normalize, two elements at a time, by the first of them if these are strings.

@@ -231,7 +231,7 @@ What makes such a comparison worth something:
 - Count what succeeds in C. A hundred cases that both refuse say little.
 
 The C libraries have such a comparison in the repository, `c-tests/`. Each program there calls all functions of a header, and
-`compare.nu` runs it with upstream's library and with ours. `sd-device` and `libudev` say most as root in a VM, with `$ALL_DEVICES`.
+`compare.nu` runs it with upstream's library and with ours. With `$DBUS_DAEMON` there is also a real bus, which nobody else uses. `sd-device` and `libudev` say most as root in a VM, with `$ALL_DEVICES`.
 
 ```sh
 nu tools/build-c-libraries.nu --out OURS

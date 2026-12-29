@@ -109,7 +109,13 @@ library, in a virtual machine except for `test-libudev-sym`, which only compares
 | `test-journal-send` | passes, 3 of 3 functions. `close_journal_fd()`, which is not exported and only does something in valgrind, is an empty function |
 | `test-journal-enum` | passes |
 | `test-journal-interleaving` | 9 of 14 functions pass. Four look into C's `struct sd_journal`, one (`generic_array_bisect`) is only about private functions. Three private functions of `sd-journal.c` that the helpers call are written with public ones |
-| `test-libsystemd-sym` | cannot start before all of `libsystemd.so.0` is there |
+| `test-libsystemd-sym` | passes, 887 of 887 symbols |
+| `test-bus-track`, `test-bus-queue-ref-cycle`, `test-bus-chat`, `test-bus-peersockaddr`, `test-bus-creds` | pass, with a `dbus-daemon` of their own, on the host. `test_ctrunc()` of `test-bus-chat` skips itself with a `dbus-daemon`. Fibers are private to upstream, so a stand-in starts threads, and the function that prints credentials does nothing |
+| `test-bus-server` | 6 of 7 cases pass. The last one expects `EACCES`, which comes from upstream's fibers. With the stand-in it gets `EPERM`, also from upstream's library |
+| `test-bus-objects` | passes after two changes: it reads the path from C's `struct sd_bus_message`, now with `sd_bus_message_get_path()` |
+| `test-bus-watch-bind` | prints the same as with upstream's library, and hangs at the end with both, because of the stand-in for fibers |
+| `test-bus-vtable` | stops with both libraries where it calls a private function for the introspection |
+| `test-bus-introspect`, `test-bus-marshal`, `test-bus-match`, `test-bus-signature`, `test-bus-address`, `test-bus-fiber` | not possible: private functions, or C's structs. `c-tests/bus-*.c` has what the public functions show of it |
 | `test-journal-init`, `test-sd-device`, `test-sd-device-monitor`, `test-device-util`, `test-journal`, `test-journal-match`, `test-journal-stream`, `test-journal-flush`, `test-journal-verify` | not possible: they look into C's structs or call private functions for them. All have a counterpart in the crates below |
 
 `test-json`, `test-varlink-idl` and `test-varlink` do not test ours if they are linked like this. Upstream's own programs ran with our
