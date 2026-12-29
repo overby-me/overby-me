@@ -162,6 +162,9 @@ fn install() {
     };
     // SAFETY: the pointer is valid.
     unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
+    // Input can ask for a sparse file of any size. Beyond `ulimit -f` that is to be an error like others.
+    // SAFETY: nothing else in this program has to do with the signal.
+    unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
 
     for signal in [
         libc::SIGSEGV,

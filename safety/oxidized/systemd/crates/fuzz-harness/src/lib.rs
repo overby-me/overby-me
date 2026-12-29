@@ -255,8 +255,10 @@ impl Target {
             if let Some(queue) = &queue {
                 fs::create_dir_all(queue)
                     .unwrap_or_else(|e| fail(&format!("{}: {e}", queue.display())));
+                let kept = files(queue).into_iter().map(|(_, data)| data);
+                // The limit may have been another one when they were written.
                 self.seeds
-                    .extend(files(queue).into_iter().map(|(_, data)| data));
+                    .extend(kept.filter(|data| data.len() <= self.max_len));
             }
         }
 
