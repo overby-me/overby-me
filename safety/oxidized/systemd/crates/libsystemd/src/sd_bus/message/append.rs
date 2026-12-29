@@ -30,7 +30,7 @@ unsafe fn part_make_space(
     size: usize,
 ) -> *mut u8 {
     if (*part).allocated == 0 || size > (*part).allocated {
-        let new_allocated = if size > 0 { 2 * size } else { 64 };
+        let new_allocated = if size > 0 { size.saturating_mul(2) } else { 64 };
         let new = libc::realloc((*part).data.cast(), new_allocated);
         if new.is_null() {
             (*m).poisoned = true;
@@ -62,11 +62,13 @@ unsafe fn message_extend_body(m: *mut sd_bus_message, align: usize, size: usize)
     }
     let start_body = align_to((*m).body_size, align);
     let padding = start_body - (*m).body_size;
-    let end_body = start_body.saturating_add(size);
-    if end_body > u32::MAX as usize {
+    let end_body = start_body
+        .checked_add(size)
+        .filter(|n| u32::try_from(*n).is_ok());
+    let Some(end_body) = end_body else {
         (*m).poisoned = true;
         return ptr::null_mut();
-    }
+    };
     let added = padding + size;
 
     // Not NULL, and aligned.

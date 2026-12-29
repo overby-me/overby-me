@@ -941,7 +941,9 @@ unsafe fn bus_socket_read_message_need(bus: *mut sd_bus) -> std::result::Result<
         }
     };
     let (body_size, fields_size) = (u32_at(4)? as usize, u32_at(12)? as usize);
-    let sum = HEADER_SIZE + align8(fields_size) + body_size;
+    let sum = HEADER_SIZE
+        .saturating_add(align8(fields_size))
+        .saturating_add(body_size);
     if sum >= BUS_MESSAGE_SIZE_MAX {
         return Err(-ENOBUFS);
     }

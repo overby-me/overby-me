@@ -312,9 +312,12 @@ pub(super) fn label_unescape(s: &[u8]) -> Vec<u8> {
     r
 }
 
+/// `usize::MAX` if the result would be larger: with 32 bits the sizes in a message can cause that, and no message is as long.
 pub(super) const fn align_to(n: usize, align: usize) -> usize {
-    // Callers check whether the sum of this and something else overflows.
-    n.wrapping_add(align - 1) & !(align - 1)
+    match n.checked_add(align - 1) {
+        Some(n) => n & !(align - 1),
+        None => usize::MAX,
+    }
 }
 
 pub(super) const fn align8(n: usize) -> usize {
@@ -447,5 +450,25 @@ impl Drop for Fd {
 pub(super) unsafe fn close_many(fds: *const c_int, n: usize) {
     for i in 0..n {
         sd_basic::fd_util::safe_close(*fds.add(i));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is too large must not become a small number, which would be a valid size.
+    #[test]
+    fn alignment_does_not_wrap_around() {
+        for (n, want) in [
+            (0, 0),
+            (1, 8),
+            (8, 8),
+            (usize::MAX - 7, usize::MAX - 7),
+            (usize::MAX - 6, usize::MAX),
+            (usize::MAX, usize::MAX),
+        ] {
+            assert_eq!(align8(n), want, "{n:#x}");
+        }
     }
 }
