@@ -29,9 +29,12 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Accepted**: what C keeps in a hash table comes out in another order each time. Ours comes in the order it was added, or
   sorted. Seen in lists of units, machines, images, homes, inhibitors, sessions, links and tags of devices, features and
   targets of sysupdate, symbolic links in `--list-devices`, and in the order of messages.
+- **Fixed**: a time of day with the name of another time zone, such as `12:00 Asia/Tokyo`, and `today` and its siblings with one, are on the
+  day that it is there. C takes the day of the local zone, since it sets `$TZ` without `tzset()`.
 
 ### Output and errors
 
+- **Accepted**: messages have any length. C cuts them off after 2047 bytes.
 - **Accepted**: standard output is written line by line, also into a pipe or file. C collects larger blocks then, so its lines
   can come after messages on standard error that were printed later.
 - **Accepted**: a program that is started with standard input, output or error closed finds `/dev/null` there, as Rust's runtime
@@ -118,6 +121,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Fixed**: `io.systemd.Unit.List` works for units with `RestrictFileSystems=`. C frees memory twice.
 - **Fixed**: the programs of `SocketBindAllow=` and `SocketBindDeny=` stay in force during a reload without a gap. C writes them
   under names that it does not look for.
+- **Fixed**: `systemd-analyze dump` shows the options of `RootImageOptions=`, `MountImages=` and `ExtensionImages=`. C prints `%s:%s:` in front
+  of the first.
 - **Fixed**: PID 1 keeps the sockets of its Varlink services when it executes itself again. C does not recognize them among those it
   was given and binds each anew. With SELinux theirs has the label of the directory after that, where the policy has one of its own:
   `/run/systemd/io.systemd.ManagedOOM` is `init_var_run_t` with C and `systemd_oomd_var_run_t` with ours.
@@ -178,6 +183,7 @@ networkd, networkctl, networkd-wait-online, network-generator:
 - **Fixed**: network-generator leaves a file alone whose contents do not change. C means to, but always replaces it.
 - **Accepted**: addresses are removed last to first, so that the kernel does not promote the others each time.
 - **Accepted**: the sysctl monitor compares values in networkd instead of in its BPF program.
+- **Fixed**: the message about a `RouteTable=` of `[DHCPv6]` or `[IPv6AcceptRA]` with too few parts says "Invalid argument", C "Success".
 - **Accepted**: messages say `n/a` where C prints `(null)`, and the one about `IPv4LL=` names the setting that it needs.
 
 resolved, resolvectl, nss-resolve, nss-myhostname:

@@ -1,0 +1,33 @@
+[
+    {
+        groups: [verify load security]
+        command: ""
+        line: "^.{1900}"
+        reason: "C cuts messages off after 2047 bytes, DEVIATIONS.md: Output and errors"
+    }
+    {
+        groups: [load]
+        command: ""
+        line: "(RootImageOptions|MountImages|ExtensionImages): "
+        reason: "C prints its format string, DEVIATIONS.md: PID 1 and systemd-executor"
+    }
+    {
+        groups: [timestamp]
+        command: " \\d+:\\d+|today|tomorrow|yesterday"
+        line: "Normalized form:|\\(in UTC\\):|UNIX seconds:|From now:"
+        always: false
+        reason: "today in the other time zone, DEVIATIONS.md: Text, JSON and order"
+    }
+    {
+        groups: [networkd]
+        command: "Network"
+        line: "IPv4LL=.* is deprecated, please use LinkLocalAddressing="
+        reason: "C prints (null), DEVIATIONS.md: Network"
+    }
+    {
+        groups: [networkd]
+        command: "DHCPv6|IPv6AcceptRA"
+        line: "Failed to parse RouteTable=.*, ignoring assignment: (Success|Invalid argument)$"
+        reason: "C says Success, DEVIATIONS.md: Network"
+    }
+]

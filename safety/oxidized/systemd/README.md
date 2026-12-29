@@ -58,10 +58,12 @@ On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daem
 In numbers:
 
 - 180 crates with about 850,000 lines, unit tests and generated tables included
-- About 3,480 unit tests, and 94 more that need privileges, a TPM or upstream's programs and are ignored by `cargo test`. A Nix check
+- About 3,440 unit tests, and 149 more that need privileges, a TPM, upstream's programs or time and are ignored by `cargo test`. A Nix check
   runs all of them in a virtual machine
-- The programs were compared with C directly as well, over tens of thousands of command lines and calls. That is not part of the
-  suite and does not run by itself, see [docs/TESTING.md](docs/TESTING.md#comparing-with-c)
+- All 43 of upstream's fuzz corpora are among them, each with input that is made from it
+- The programs were compared with C directly as well, over tens of thousands of command lines and calls. A Nix check does that with the
+  parsers of the command line tools, unit files, journals and the network's configuration, the rest does not run by itself, see
+  [docs/TESTING.md](docs/TESTING.md#comparing-with-c)
 
 It runs in virtual machines. Nobody has used it on a real machine for any length of time.
 

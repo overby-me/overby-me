@@ -79,6 +79,12 @@ in {
             inherit pkgs;
             package = pkgs.oxidized-systemd;
           }))
+        # The programs that work without a running system.
+        (check "comparisons" (pkgs:
+          import ./comparisons {
+            inherit pkgs;
+            inherit (upstream pkgs) pristine package;
+          }))
         (check "c-libraries" (pkgs: (libraries pkgs).compare))
         (check "c-libraries-programs" (pkgs: (libraries pkgs).programs))
         (check "upstream-registry" (pkgs: (upstream pkgs).registry))

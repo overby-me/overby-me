@@ -63,12 +63,11 @@ All of these are entries in [DEVIATIONS.md](DEVIATIONS.md) with the mark "Gap".
   - The order of overlapping seccomp rules with different actions is not libseccomp's. Only OCI bundles can have such rules.
   - Some functions should be `unsafe` as they rely on their caller: `bpf()` in `sd-bpf`, `own_fd()` in journald, `borrow()` in `sd-varlink`.
   - Not looked at: the xz and zstd encoders, the patterns of `--grep=`, and most of `sd-tpm2` above the command layer.
-- **Fuzzing.** Unit tests replay 16 of upstream's 43 corpora. Those of unit files, calendar expressions, D-Bus messages, JSON,
-  Varlink and user records are missing, and nothing generates new input.
-- **Comparisons with C** found more than the suite did, and are not in the repository. They would have to go in, run against a
-  pinned C build, and fail on a new difference only.
+- **Fuzzing.** Each of upstream's targets is there and runs for a moment in the check of the unit tests. Somebody has to let `just fuzz` run for
+  hours now and then. What has no target: the replies of netlink, QEMU's protocol, `/proc` and `/sys`.
+- **Comparisons with C** for the daemons and what talks to them, for homed, cryptsetup, repart and images: `comparisons/` only has what works
+  without a running system, [TESTING.md](TESTING.md#comparing-with-c).
 - **Tests that only run by hand**: 77 of the 87 that nixpkgs has for its systemd: [TESTING.md](TESTING.md#on-nixos).
-- **Unit tests** of upstream that could be ported: 22 files, [TEST-OVERRIDES.md](TEST-OVERRIDES.md#upstreams-unit-tests).
 - **New releases of systemd.** The version is pinned: a check fails when nixpkgs moves on. Then `tools/upstream-changes.nu OLD NEW` lists
   the files of upstream that differ, with their ports. Without tests, 262.3 has 337 of them with 8,300 new lines and 3,000 removed, and
   263 another 1,579 with 96,000 and 29,000. So a stable release is some work, and a new version about an eighth of this port again.

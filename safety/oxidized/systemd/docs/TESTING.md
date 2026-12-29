@@ -6,7 +6,7 @@ There are three layers. Each one finds what the others do not:
 |-|-|-|
 | [Unit tests](#unit-tests) | functions behave like upstream's, with upstream's vectors | `cargo test`, and all of them in one Nix check |
 | [Upstream's integration suite](#upstreams-integration-suite) | the programs work together in a system, as upstream wants it | one Nix check per test |
-| [Comparisons with C](#comparing-with-c) | same output, status, files and messages, also where nobody has written a test | no |
+| [Comparisons with C](#comparing-with-c) | same output, status, files and messages, also where nobody has written a test | one Nix check for what works without a running system, one for the C libraries |
 
 ## Unit tests
 
@@ -49,12 +49,39 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | Variable | What for |
 |-|-|
 | `BOOT_LOADER=.../lib/boot-loader.so` | upstream's boot loader as a library for Linux, for boot: compares random input. `nix build .#checks.x86_64-linux.oxidized-systemd-unit-tests.bootLoader` builds it |
-| `FUZZ_CORPUS=.../test/fuzz` | upstream's corpora, for libsystemd-network and networkd: `-- --ignored fuzz` |
+| `FUZZ_CORPUS=.../test/fuzz` | upstream's corpora, for the tests in [Random input](#random-input): `-- --ignored fuzz` |
 | `SYSTEMD_TPM2_DEVICE_TEST=swtpm:path=SOCKET` | a software TPM for sd-tpm2: `-- --ignored --test-threads=1`. Never the TPM of your machine |
 | `TEST_VARLINK_IDL`, `TEST_VARLINKCTL` | upstream's `test-varlink-idl` and `varlinkctl`, for sd-varlink |
 | `UNIT_TESTS` | the directory of upstream's compiled unit tests, for sd-dns: compares mutated records |
 | `NETWORK_GPERF_DIR` | upstream's `src/network`, for networkd: are all settings of the gperf tables there? |
 | `SYSTEMD_ANALYZE`, `SYSTEMD_CREDS`, `SYSTEMD_ESCAPE`, `SYSTEMD_FSTAB_GENERATOR`, `SYSTEMD_ID128`, `SYSTEMD_SYSCTL`, `SYSTEMD_SYSTEMCTL`, `SYSTEMD_SYSUSERS`, `SYSTEMD_TMPFILES` | upstream's program of that name, for `tests/differential_vs_c.rs` of the crate. Without it the tests pass and test nothing |
+
+### Random input
+
+Upstream has a `fuzz-*.c` for most parsers of data from outside, and for 43 of them a corpus in `test/fuzz`. Here each is a unit test with the
+same function under test, named `fuzz_*`. There are more for what this port has in place of a library: journal files, file systems and
+partition tables, certificates, HTTP, structures of a TPM and its event log. A target gets the files of the corpus, and then input
+that `crates/fuzz-harness` makes from them. What counts as a failure: a panic, which includes arithmetic that overflows, a signal, an exit, a
+round that does not end, one that takes too much memory, and rounds that together keep more than a megabyte. The input that did it is written
+to a file. So is the slowest one, if it took longer than 0.2 seconds, but whether that is too long is for you to say.
+
+```sh
+just fuzz --corpus SYSTEMD/test/fuzz --seconds 600 unit_file json     # the targets with that in their name, ten minutes each
+just fuzz --corpus SYSTEMD/test/fuzz --seed 2                         # all, a minute each, other input than before
+```
+
+`just fuzz` has the compiler count the branches that input takes, and goes on from input that has reached new ones. That needs no nightly
+compiler and nothing from the network. Such input is kept in `target/fuzz-output/queue`, and the next run begins with it. `cargo test -- --ignored
+fuzz` runs the same tests without that. The Nix check gives each target 1000 rounds, always the same. The variables are in
+`crates/fuzz-harness/src/lib.rs`.
+
+To add a target, write a test that calls `fuzz_harness::Target::new("fuzz-NAME").run(|data| ...)`, and name the program that it is in under
+`[package.metadata.fuzz]` in the crate's `Cargo.toml`. Call `fuzz_setup_logging()` first: messages are put together, since that can fail
+too, but not written. The function must not touch the system. Programs run as you, so give a parser that opens what it reads
+about a sandbox.
+
+The targets of `crates/libsystemd` are the C functions. A mistake there can be one with memory, which nothing notices by itself: build the
+test program with `cargo test -p libsystemd --no-run` and run it in valgrind, with `$FUZZ_ROUNDS=0` and the queue as `$FUZZ_CORPUS`.
 
 ### Privileged unit tests in a virtual machine
 
@@ -83,10 +110,11 @@ Mount a Btrfs over `/var/tmp` first for `nsresourced`, `nspawn` and `sd-machine-
 
 - Port upstream's test with its vectors, under the name of its C file. If one does not make sense here, it goes into
   [TEST-OVERRIDES.md](TEST-OVERRIDES.md).
-- A parser of data from outside gets upstream's corpus and damaged copies of it as input, and must not panic.
+- A parser of data from outside gets a target for [random input](#random-input).
 - A test that skips says so on standard output.
 - A test is a thread among others. It gets no user namespace, and `/proc/self` is about the first thread. Use `in_namespaces()` and `forked()`
-  of `crates/sd-basic/src/tests/fs_helpers.rs`.
+  of `crates/sd-basic/src/tests/fs_helpers.rs`. What belongs to the whole process, such as the handler of a signal, is for `in_child()` of
+  `crates/sd-basic/src/tests/in_child.rs`.
 - What a test needs in addition belongs in `unit-tests/default.nix`, or else nobody runs it.
 
 ## Upstream's integration suite
@@ -219,7 +247,34 @@ the same input, and standard output, standard error, exit status and the files, 
 compared. Many of the entries in [DEVIATIONS.md](DEVIATIONS.md) come from that. The numbers are in
 [TEST-OVERRIDES.md](TEST-OVERRIDES.md#what-covers-the-programs-now).
 
-The scripts for it are not in the repository, see [ROADMAP.md](ROADMAP.md#5-keeping-it-right).
+Part of that is in the repository and runs by itself:
+
+```sh
+nix build .#checks.x86_64-linux.oxidized-systemd-comparisons -L     # in a virtual machine
+```
+
+| Groups | What |
+|-|-|
+| `calendar`, `timespan`, `timestamp`, `condition`, `analyze` | what `systemd-analyze` parses, and the tables that it prints |
+| `verify`, `security`, `load` | upstream's unit files, and for each setting that PID 1 knows one with all of a list of values, and one with those only at which upstream does not refuse the file: what `systemd-analyze` says about them, and how PID 1 dumps the unit |
+| `escape`, `id128` | `systemd-escape` and `systemd-id128` |
+| `tmpfiles`, `sysusers`, `systemctl` | with `--root=`, and the files that they leave |
+| `journalctl` | on journals of all formats, damaged ones among them |
+| `networkd`, `resolved` | each of their settings with 84 values, and what resolved makes of them |
+
+`comparisons/cases.nu` has the cases, `compare.nu` runs them, and `accepted.nuon` lists the differences that are meant to be there, with their
+entry in [DEVIATIONS.md](DEVIATIONS.md). A difference that is not on it makes the check fail. So does an entry that is not needed any more, and a
+group in which nothing succeeds with C, since then the case is wrong. A difference has to show three times in a row. After a change to the
+cases look at the column "succeed with C" of the table: two programs that both refuse their input early are the same, and tell you nothing.
+
+To look for more, let it make up cases of its own, and take other ones each time. As root in a sandbox or VM whose `/usr` is upstream's,
+see `comparisons/default.nix`:
+
+```sh
+nu comparisons/compare.nu --reference PRISTINE --ours OURS --corpus SYSTEMD/test --random 5000 --seed 7 calendar load tmpfiles
+```
+
+The scripts for daemons, for what talks to them and for images are not in the repository, see [ROADMAP.md](ROADMAP.md#5-keeping-it-right).
 
 What makes such a comparison worth something:
 
