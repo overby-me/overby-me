@@ -23,8 +23,8 @@ def --wrapped main [--out (-o): path, --profile: string = "release", ...args: st
         let soname = $"($l.name).($l.version | split row '.' | first)"
         let file = $"($l.name).($l.version)"
         let sym = $"($ROOT)/crates/($l.crate)/($l.crate).sym"
-        # Whatever has no version is hidden, and what nothing in the interface needs is dropped.
-        (^($env.CC? | default "cc") -shared -o $"($out)/($file)"
+        # Whatever has no version is hidden, and what nothing in the interface needs is dropped. Like upstream'"'"'s they need nothing but libc.
+        (^($env.CC? | default "cc") -shared -static-libgcc -o $"($out)/($file)"
             $"-Wl,-soname,($soname)"
             $"-Wl,--version-script=($sym)"
             -Wl,--whole-archive $"($target)/($profile)/($l.archive)" -Wl,--no-whole-archive
