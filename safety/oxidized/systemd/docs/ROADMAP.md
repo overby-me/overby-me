@@ -19,7 +19,6 @@ under C's PID 1 and leave it at that. Decide it then, by the list of faults, and
 | What                              | Who misses it                                                                                 | Remarks                                                                                                     |
 | --------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Boot loader and stubs             | nobody who keeps upstream's                                                                   | `crates/sd-boot` and `crates/sd-stub` are from before the rewrite. Either port `src/boot` or remove them    |
-| AppArmor                          | Debian, Ubuntu, openSUSE and NixOS lose `AppArmorProfile=`                                    | one setting, and loading a policy at boot                                                                   |
 
 ## 3. Never seen to work
 
@@ -78,7 +77,11 @@ All of these are entries in [DEVIATIONS.md](DEVIATIONS.md) with the mark "Gap".
   pinned C build, and fail on a new difference only.
 - **Tests that only run by hand**: 77 of the 87 that nixpkgs has for its systemd: [TESTING.md](TESTING.md#on-nixos).
 - **Unit tests** of upstream that could be ported: 22 files, [TEST-OVERRIDES.md](TEST-OVERRIDES.md#upstreams-unit-tests).
-- **New releases of systemd.** The version is pinned: a check fails when nixpkgs moves on. Then the diff of upstream's sources is
-  the list of work, file by file. Nobody has done that yet, so nobody knows what it costs.
+- **New releases of systemd.** The version is pinned: a check fails when nixpkgs moves on. Then `tools/upstream-changes.nu OLD NEW` lists
+  the files of upstream that differ, with their ports. Without tests, 262.3 has 337 of them with 8,300 new lines and 3,000 removed, and
+  263 another 1,579 with 96,000 and 29,000. So a stable release is some work, and a new version about an eighth of this port again.
+  Nobody has done either yet.
+- **Upstream begins with Rust as well.** 263 can be built with programs in Rust (`-Drust=`): systemd-keyring-setup is the first, on
+  bindings to C's libsystemd-shared. What becomes of that decides what this port is good for in the long run.
 - **Upstream** should hear about the mistakes that were found: the entries marked "Fixed" in [DEVIATIONS.md](DEVIATIONS.md), and those
   at its end. Nothing has been sent.
