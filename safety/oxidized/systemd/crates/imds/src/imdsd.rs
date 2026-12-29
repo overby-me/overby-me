@@ -9,7 +9,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    required: "libcurl.so.4";
+    suggested: "libcrypto.so.4";
 }
 
 mod imdsd_args;
@@ -55,16 +55,20 @@ use sd_daemon_shared::daemon::{Daemon, event_loop};
 use sd_daemon_shared::varlink_event::varlink_server_loop_auto;
 use sd_daemon_shared::{AttachedClient, VarlinkLink, VarlinkServer, application};
 use sd_event::{Enabled, EventLoop, SourceId};
+use sd_http::codes::{
+    CURLE_COULDNT_CONNECT, CURLE_GOT_NOTHING, CURLE_OPERATION_TIMEDOUT, CURLE_RECV_ERROR,
+    CURLE_SEND_ERROR, CURLE_WRITE_ERROR,
+};
+use sd_http::curl_util::{
+    CURLE_OK, CURLOPT_CUSTOMREQUEST, CURLOPT_LOCALPORT, CURLOPT_LOCALPORTRANGE, CURLSOCKTYPE_IPCXN,
+    CURLcode, CurlEasy, CurlGlue, CurlSlot, HasCurl, curl_easy_strerror, curl_glue_make,
+    curl_glue_new, curl_glue_perform_async, curl_slot_unref,
+};
 use sd_netlink::netlink_types_rtnl::{RTM_GETADDR, RTM_NEWADDR};
 use sd_netlink::netlink_util::{
     rtnl_get_ifname_full, rtnl_resolve_interface, rtnl_resolve_interface_or_warn,
 };
 use sd_netlink::{EventNetlink, Message, Netlink, NetlinkSlot};
-use sd_shared::curl_util::{
-    CURLE_OK, CURLOPT_CUSTOMREQUEST, CURLOPT_LOCALPORT, CURLOPT_LOCALPORTRANGE, CURLSOCKTYPE_IPCXN,
-    CURLcode, CurlEasy, CurlGlue, CurlSlot, HasCurl, curl_easy_strerror, curl_glue_make,
-    curl_glue_new, curl_glue_perform_async, curl_slot_unref, dlopen_curl,
-};
 use sd_shared::log_full_synthetic;
 use sd_shared::main_func::{log_setup, main_function_with_positive_failure};
 use sd_varlink::interfaces::varlink_io_systemd_instance_metadata::VL_INTERFACE_IO_SYSTEMD_INSTANCE_METADATA;
@@ -92,13 +96,6 @@ const INDIRECT_OVERALL_TIMEOUT_USEC: Usec = DIRECT_OVERALL_TIMEOUT_USEC + 5 * US
 const RETRY_MIN_USEC: Usec = 20 * USEC_PER_MSEC;
 const RETRY_MAX_USEC: Usec = 3 * USEC_PER_SEC;
 const RETRY_MAX: u32 = 10;
-
-const CURLE_COULDNT_CONNECT: CURLcode = 7;
-const CURLE_WRITE_ERROR: CURLcode = 23;
-const CURLE_OPERATION_TIMEDOUT: CURLcode = 28;
-const CURLE_GOT_NOTHING: CURLcode = 52;
-const CURLE_SEND_ERROR: CURLcode = 55;
-const CURLE_RECV_ERROR: CURLcode = 56;
 
 const VL_KEY_NOT_FOUND: &str = "io.systemd.InstanceMetadata.KeyNotFound";
 const VL_WELL_KNOWN_KEY_UNSET: &str = "io.systemd.InstanceMetadata.WellKnownKeyUnset";
@@ -1871,8 +1868,6 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     let Some(mut args) = parse_argv(argv)? else {
         return Ok(0);
     };
-
-    dlopen_curl(LOG_DEBUG)?;
 
     environment_server_info(&mut args)?;
     parse_proc_cmdline(&mut args);

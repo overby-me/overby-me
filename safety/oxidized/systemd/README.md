@@ -78,10 +78,10 @@ Known differences are in [docs/DEVIATIONS.md](docs/DEVIATIONS.md), what was neve
 All code in this repository is. There are three things to know:
 
 - One dependency compiles code that is not Rust: `ring`, which rustls needs, has C and assembly. That concerns the journal's
-  network programs and systemd-report. A [build option](docs/ARCHITECTURE.md#cryptography) does without it, and without OpenSSL, but experts
-  have to look at that first.
+  network programs, systemd-report, systemd-pull and systemd-imdsd. A [build option](docs/ARCHITECTURE.md#cryptography) does without it, and
+  without OpenSSL, but experts have to look at that first.
 - Libraries that are not reimplemented are loaded when they are needed, as upstream does it: OpenSSL, libcryptsetup,
-  libcurl, libarchive, PAM and others. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#libraries-loaded-at-run-time) has the list.
+  libarchive, PAM and others. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#libraries-loaded-at-run-time) has the list.
   What they do with data from outside is as safe as they are.
 - System calls and these libraries take `unsafe` blocks, about 2,300 of them. Each has a comment that says why it is sound.
 

@@ -36,7 +36,7 @@ To run such a test by hand:
 
 ```sh
 libs=$(nix build --no-link --print-out-paths \
-  nixpkgs#{openssl,cryptsetup,elfutils,libxcrypt,libidn2,curl,libfido2,p11-kit}^out \
+  nixpkgs#{openssl,cryptsetup,elfutils,libxcrypt,libidn2,libfido2,p11-kit}^out \
   nixpkgs#{util-linux,libarchive,libpwquality}^lib | sed 's,$,/lib,' | paste -sd:)
 LD_LIBRARY_PATH=$libs cargo test -p sd-shared -- --nocapture
 ```
@@ -54,6 +54,7 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | `LIBMOUNT=.../lib/libmount.so.1` | the original of our parsers and of the monitor, for sd-basic and systemd-core: `-- --ignored libmount` compares random tables, and what is noticed of random changes |
 | `LIBPCRE2=.../lib/libpcre2-8.so.0` | the original of our matcher, for sd-basic: `-- --ignored pcre2` compares 200,000 random patterns, or as many as `$N` says |
 | `LIBSELINUX=.../lib/libselinux.so.1`, `SELINUX_POLICIES=/etc/selinux/targeted:...`, `SEFCONTEXT_COMPILE=.../bin/sefcontext_compile` | the original of `sd_basic::selinux`: `-- --ignored same_labels` looks up paths in these policies and in 20,000 random ones, or as many as `$N` says, and compiles some of them with that program |
+| `LIBCURL=.../lib/libcurl.so.4` | for sd-http: `-- --ignored as_libcurl` has both download from a server that says all kinds of things, 20,000 random ones or `$N` among them, compares dates, and takes three minutes to find out when they lose patience |
 | `LIBAPPARMOR=.../lib/libapparmor.so.1` | for sd-basic: `-- --ignored same_caches` makes up features and policies, and compares what libapparmor and ours find and load |
 | `LIBSEPOL=.../lib/libsepol.so.2`, `SELINUX_POLICY_FILES=.../policy.35:...` | `-- --ignored same_downgrades` makes these policies older with libsepol and with ours |
 | `COMPRESSION_LIBRARIES=.../lib:.../lib` | the directories of liblzma, liblz4, libzstd, zlib and libbz2, for sd-compress: `cargo test --release -p sd-compress -- --ignored --nocapture` compresses and decompresses random data and the files in `$COMPRESSION_CORPUS` with them and with ours, and compares sizes and what becomes of damaged data |

@@ -9,7 +9,6 @@ pub mod battery_util;
 pub mod build;
 pub mod crypto_util;
 pub mod cryptsetup_util;
-pub mod curl_util;
 pub mod daemon_util;
 pub mod dns_domain;
 pub mod elf_util;

@@ -18,6 +18,7 @@ sd-compress = { path = "../sd-compress" }
 sd-daemon-shared = { path = "../sd-daemon-shared" }
 sd-dissect = { path = "../sd-dissect" }
 sd-event = { path = "../sd-event" }
+sd-http = { path = "../sd-http" }
 sd-machine-shared = { path = "../sd-machine-shared" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }

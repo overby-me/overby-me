@@ -2,7 +2,7 @@
 
 use std::os::fd::AsFd;
 
-use sd_basic::time::now;
+use sd_basic::time::{USEC_PER_MSEC, now};
 use sd_event::EventLoop;
 
 use super::*;
@@ -54,13 +54,6 @@ impl App {
 }
 
 /// None if there is no libcurl here, in which case nothing can be tested.
-fn available() -> Option<()> {
-    if dlopen_curl(LOG_DEBUG).is_err() {
-        eprintln!("libcurl not available, skipping");
-        return None;
-    }
-    Some(())
-}
 
 struct TmpUrl(String);
 
@@ -106,9 +99,6 @@ fn build_easy(m: &mut App, url: &str) -> (CurlEasy<App>, FinishedHandler<App>) {
 
 #[test]
 fn glue_make() {
-    if available().is_none() {
-        return;
-    }
     let mut m = App::new(0);
     drop(curl_glue_new(&mut m).unwrap());
     curl_glue_make::<App>("file:///dev/null").unwrap();
@@ -116,9 +106,6 @@ fn glue_make() {
 
 #[test]
 fn perform_floating() {
-    if available().is_none() {
-        return;
-    }
     let mut m = App::new(1);
     let g = curl_glue_new(&mut m).unwrap();
     let tmp = TmpUrl::new("hello world");
@@ -131,9 +118,6 @@ fn perform_floating() {
 
 #[test]
 fn perform_slot() {
-    if available().is_none() {
-        return;
-    }
     let mut m = App::new(1);
     let g = curl_glue_new(&mut m).unwrap();
     let tmp = TmpUrl::new("slot test");
@@ -153,9 +137,6 @@ fn perform_slot() {
 
 #[test]
 fn perform_cancel() {
-    if available().is_none() {
-        return;
-    }
     let mut m = App::new(1);
     let g = curl_glue_new(&mut m).unwrap();
     let tmp = TmpUrl::new("payload");
@@ -171,9 +152,6 @@ fn perform_cancel() {
 
 #[test]
 fn concurrent() {
-    if available().is_none() {
-        return;
-    }
     let mut m = App::new(3);
     let g = curl_glue_new(&mut m).unwrap();
     let bodies = ["alpha", "bravo", "charlie"];
@@ -193,9 +171,6 @@ fn concurrent() {
 /// The timer that starts a transfer must not be subject to the default accuracy of 250 ms.
 #[test]
 fn glue_start_latency() {
-    if available().is_none() {
-        return;
-    }
     let tmp = TmpUrl::new("latency");
     let start = now(libc::CLOCK_MONOTONIC);
     for _ in 0..N_TRANSFERS {
@@ -214,9 +189,6 @@ fn glue_start_latency() {
 /// A callback may restart its own transfer, which drops the slot it is called for.
 #[test]
 fn restart_in_callback() {
-    if available().is_none() {
-        return;
-    }
     let mut m = App::new(1);
     let g = curl_glue_new(&mut m).unwrap();
     let tmp = TmpUrl::new("again");
@@ -256,9 +228,6 @@ fn header() {
 
 #[test]
 fn http_time() {
-    if available().is_none() {
-        return;
-    }
     assert_eq!(
         curl_parse_http_time("Sun, 06 Nov 1994 08:49:37 GMT"),
         Ok(784_111_777 * USEC_PER_SEC)

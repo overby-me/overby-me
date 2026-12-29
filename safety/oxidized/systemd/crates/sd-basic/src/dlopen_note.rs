@@ -52,9 +52,6 @@ macro_rules! __dlopen_library {
         $crate::__dlopen_emit! { $kind cryptsetup_of_plugin $p "cryptsetup"
             "Support for disk encryption, integrity, and authentication" "libcryptsetup.so.12" }
     };
-    ($kind:ident $p:ident "libcurl.so.4") => {
-        $crate::__dlopen_emit! { $kind curl $p "curl" "Support for downloading and uploading files over HTTP" "libcurl.so.4" }
-    };
     ($kind:ident $p:ident "libdw.so.1") => {
         $crate::__dlopen_emit! { $kind dw $p "dw"
             "Support for backtrace and ELF package metadata decoding from core files" "libdw.so.1" }

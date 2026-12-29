@@ -24,7 +24,7 @@ No program is missing. The boot loader and the stubs were only built for x86-64.
 All programs are, but they load C libraries. `tools/check-pure.nu PACKAGE` lists what is left. On 2026-12-30 that were 20 things in the package for
 NixOS: 15 libraries, four parts of the C library, and `ring`, which contains C and assembly. The way from there:
 
-1. Being written: libarchive, libcrypt, libpwquality, libxkbcommon, libidn2, libdw with libelf, libcurl.
+1. Being written: libarchive, libcrypt, libpwquality, libxkbcommon, libidn2, libdw with libelf.
 2. Cryptography: libcryptsetup, OpenSSL and `ring`, libfido2. The options `$SYSTEMD_OPTION_CRYPTSETUP=rust` and `$SYSTEMD_OPTION_CRYPTO=rust` choose ours, and
    are off until somebody with experience has reviewed the crates that do it.
 3. What connects to the rest of the system: PAM and p11-kit. Modules of PAM and drivers of tokens that others write in C need

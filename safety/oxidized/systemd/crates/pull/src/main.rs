@@ -4,7 +4,6 @@ sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
     recommended: "libarchive.so.13", "libcrypto.so.4";
-    suggested: "libcurl.so.4";
 }
 
 mod pull_common;
@@ -30,8 +29,8 @@ use sd_basic::{
     log_info, log_warning_errno,
 };
 use sd_daemon_shared::daemon::{Daemon, event_loop};
+use sd_http::curl_util::{CurlGlue, HasCurl, curl_glue_new};
 use sd_machine_shared::discover_image::{image_find, image_root_pick};
-use sd_shared::curl_util::{CurlGlue, HasCurl, curl_glue_new};
 use sd_shared::import_util::{
     ImportVerify, import_url_last_component, raw_strip_suffixes, tar_strip_suffixes,
 };

@@ -130,6 +130,7 @@ members = [
   "crates/sd-fdisk",
   "crates/sd-fido2",
   "crates/sd-home-shared",
+  "crates/sd-http",
   "crates/sd-hwdb",
   "crates/sd-journal",
   "crates/sd-machine-shared",

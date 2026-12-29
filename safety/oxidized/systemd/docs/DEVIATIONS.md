@@ -50,8 +50,7 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 - **Accepted**: these libraries are not used, ours does the work: libacl, libaudit, libbpf, libkmod, libseccomp, the TSS
   libraries, libqrencode, libpcre2, libselinux, libapparmor, libmount, liblzma, liblz4, libzstd, zlib, libbz2, libmicrohttpd, GnuTLS,
-  libdevmapper, libblkid, libfdisk. libcurl is used by some programs only: see
-  [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time).
+  libdevmapper, libblkid, libfdisk, libcurl.
 - **Accepted**: what is compressed with gzip and LZ4 is not the same as with zlib and liblz4: for a system image it is 3% longer with gzip,
   which takes half the time, and 0.2% longer with LZ4. With gzip some tables of numbers can be 30% longer. xz and bzip2 give the same
   bytes, zstd as well up to some megabytes, and after that a little less.
@@ -298,6 +297,11 @@ libcryptsetup 2.8.8 then.
 
 ## Images from the network, updates, installation
 
+- **Accepted**: systemd-pull and systemd-imdsd do without libcurl. For TLS the same goes as for the [journal](#journal). Two transfers from the same server at
+  the same time have a connection each, so their messages can come in another order. Names of hosts that are not ASCII are not found, after a
+  redirect that is, since the programs refuse such URLs themselves. What libcurl prints at debug level is missing.
+- **Fixed**: an answer of a server that ends within its header is an error, for libcurl it is a good one without a body. So is a first line that has
+  `HTTP` but no version in it.
 - **Fixed**: `updatectl list TARGET` prints an empty table if there are no versions, C does not end.
 - **Fixed**: sysupdate takes both from a tool that sends `ERRNO=` and `X_IMPORT_PROGRESS=` in one message, and replies with an error
   where C asserts that a tool has printed something.

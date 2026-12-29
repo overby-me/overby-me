@@ -183,6 +183,7 @@ in
         FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
         LIBAPPARMOR = "${lib.getLib pkgs.libapparmor}/lib/libapparmor.so.1";
         LIBBLKID = "${lib.getLib pkgs.util-linux}/lib/libblkid.so.1";
+        LIBCURL = "${lib.getLib pkgs.curl}/lib/libcurl.so.4";
         LIBFDISK = "${lib.getLib pkgs.util-linux}/lib/libfdisk.so.1";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
         LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";

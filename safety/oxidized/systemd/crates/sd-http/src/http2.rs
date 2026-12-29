@@ -1,4 +1,4 @@
-//! What systemd-journal-upload uses of libcurl and nghttp2: one request at a time over a connection with TLS, whose server prefers HTTP/2
+//! What systemd uses of libcurl and nghttp2: one request at a time over a connection with TLS, whose server prefers HTTP/2
 //! (RFC 9113). The messages are theirs.
 
 use sd_basic::log_debug;
@@ -6,8 +6,8 @@ use sd_basic::time::{Usec, now};
 
 use crate::hpack::{self, Header};
 use crate::http_client::{
-    Body, Failure, HeaderSize, Response, TRUNCATED, Upload, WriteFunction, poll, receive_error,
-    timed_out,
+    Body, Failure, HeaderSize, Receiver, Response, TRUNCATED, Upload, WriteFunction, make_room,
+    poll, receive_error, timed_out,
 };
 use crate::http_transport::{Progress, Transport};
 
@@ -28,6 +28,8 @@ const OUTPUT_MAX: usize = 1024 * 1024;
 /// How much the peer may send at once on a stream, and on the connection.
 const STREAM_WINDOW: u32 = 65536;
 const CONNECTION_WINDOW: u32 = 1000 * 1024 * 1024;
+/// The first for a download, for which a small one takes a round trip each time it is full
+const DOWNLOAD_WINDOW: u32 = 10 * 1024 * 1024;
 /// How much of the body is asked for at once.
 const UPLOAD_SIZE: usize = 64 * 1024;
 
@@ -183,8 +185,9 @@ impl Frame {
 }
 
 /// A request and its answer.
-struct Stream {
+struct Stream<'a> {
     id: u32,
+    receiver: Option<&'a dyn Receiver>,
     send_window: i64,
     /// Nothing has come yet, and the connection was there before. Then it may be a dead one.
     silent: bool,
@@ -201,7 +204,26 @@ struct Stream {
     ignored: bool,
 }
 
-impl Stream {
+impl Stream<'_> {
+    /// Tells the receiver what curl would, in the form of HTTP/1. The status is that of the answer if these are trailers.
+    fn give_head(&mut self, status: u16, r: &Response) {
+        let Some(receiver) = self.receiver else {
+            return;
+        };
+        let line = |(name, value): &(String, String)| format!("{name}: {value}\r\n");
+        let ok = if r.status == 0 {
+            let mut headers = r.headers.iter();
+            headers.all(|h| receiver.trailer(status, line(h).as_bytes()))
+        } else {
+            let headers: String = r.headers.iter().map(line).collect();
+            let lines = format!("HTTP/2 {status} \r\n{headers}\r\n");
+            receiver.head(status, lines.as_bytes())
+        };
+        if !ok {
+            self.failed = Some("Failure writing output to destination, passed 0 returned 0".into());
+        }
+    }
+
     /// How much of an answer the peer has announced.
     fn length(&self) -> Option<u64> {
         let r = self.response.as_ref()?;
@@ -367,7 +389,7 @@ impl Session {
     /// All frames of the input.
     fn process(
         &mut self,
-        s: &mut Option<&mut Stream>,
+        s: &mut Option<&mut Stream<'_>>,
         write: &mut Option<WriteFunction<'_>>,
     ) -> Result<(), ConnectionError> {
         while let Some(f) = self.next_frame()? {
@@ -461,7 +483,7 @@ impl Session {
     fn on_continuation(
         &mut self,
         f: &Frame,
-        s: &mut Option<&mut Stream>,
+        s: &mut Option<&mut Stream<'_>>,
     ) -> Result<(), ConnectionError> {
         let Some((mut h, count)) = self.headers.take() else {
             return Ok(());
@@ -496,7 +518,7 @@ impl Session {
     fn on_settings(
         &mut self,
         f: &Frame,
-        s: &mut Option<&mut Stream>,
+        s: &mut Option<&mut Stream<'_>>,
     ) -> Result<(), ConnectionError> {
         if f.has(ACK) {
             return Ok(());
@@ -548,7 +570,7 @@ impl Session {
     fn on_window_update(
         &mut self,
         f: &Frame,
-        s: &mut Option<&mut Stream>,
+        s: &mut Option<&mut Stream<'_>>,
     ) -> Result<(), ConnectionError> {
         let more = f.number() & ID_MASK;
         if more == 0 {
@@ -572,7 +594,7 @@ impl Session {
     }
 
     /// Something is wrong with an answer, but not with the connection.
-    fn fail_stream(&mut self, s: &mut Stream, message: String) {
+    fn fail_stream(&mut self, s: &mut Stream<'_>, message: String) {
         self.reset(s.id, PROTOCOL_ERROR);
         s.reset = Some(PROTOCOL_ERROR);
         s.failed = Some(message);
@@ -581,7 +603,7 @@ impl Session {
     fn on_headers(
         &mut self,
         f: &Frame,
-        s: &mut Option<&mut Stream>,
+        s: &mut Option<&mut Stream<'_>>,
     ) -> Result<(), ConnectionError> {
         // Also for a stream that nobody is interested in anymore, or the next ones would be wrong.
         let mut size = HeaderSize::default();
@@ -624,6 +646,10 @@ impl Session {
             }
         };
         let end = f.has(END_STREAM);
+        let status = s.response.as_ref().map_or(head.status, |r| r.status);
+        if head.status != 0 || s.response.is_some() {
+            s.give_head(status, &head);
+        }
         match (&mut s.response, head.status) {
             (None, 100..=199) if !end => return Ok(()),
             (None, 200..) => s.response = Some(head),
@@ -639,7 +665,7 @@ impl Session {
         Ok(())
     }
 
-    fn end_stream(&mut self, s: &mut Stream, f: &Frame) {
+    fn end_stream(&mut self, s: &mut Stream<'_>, f: &Frame) {
         s.ended = true;
         if s.length().is_some_and(|n| n != s.received) {
             self.fail_stream(s, f.invalid(MESSAGING));
@@ -649,7 +675,7 @@ impl Session {
     fn on_data(
         &mut self,
         f: &Frame,
-        s: &mut Option<&mut Stream>,
+        s: &mut Option<&mut Stream<'_>>,
         write: &mut Option<WriteFunction<'_>>,
     ) -> Result<(), ConnectionError> {
         if f.stream == 0 {
@@ -679,7 +705,19 @@ impl Session {
             self.fail_stream(s, f.invalid(PROTOCOL));
             return Ok(());
         };
-        if let Err(e) = r.keep(write, data) {
+        let kept = match s.receiver {
+            None => r.keep(write, data),
+            Some(receiver) => {
+                let mut give = |d: &[u8]| receiver.data(d);
+                let write: WriteFunction<'_> = &mut give;
+                // Nobody wants what comes with a redirect.
+                match r.location() {
+                    Some(_) => Ok(()),
+                    None => r.keep(&mut Some(write), data),
+                }
+            }
+        };
+        if let Err(e) = kept {
             s.failed = Some(e);
         } else if f.has(END_STREAM) {
             self.end_stream(s, f);
@@ -712,7 +750,7 @@ impl Session {
     }
 
     /// Queues as much of `data` as the peer takes now, the last of it with a mark. Whether that was all.
-    fn send_data(&mut self, s: &mut Stream, data: &mut Vec<u8>, last: bool) -> bool {
+    fn send_data(&mut self, s: &mut Stream<'_>, data: &mut Vec<u8>, last: bool) -> bool {
         loop {
             let window = self.send_window.min(s.send_window).max(0);
             let n = data
@@ -741,7 +779,7 @@ impl Session {
     }
 
     /// One request and its answer, and whether the connection can be used again.
-    pub(crate) fn exchange(
+    pub(crate) async fn perform(
         &mut self,
         t: &mut Transport,
         headers: &[(String, String)],
@@ -750,9 +788,19 @@ impl Session {
         start: Usec,
         deadline: Usec,
     ) -> Result<(Response, bool), Failure> {
-        let empty = matches!(body, Body::Data([], _));
+        let empty = matches!(body, Body::Data([], _) | Body::Get(_));
+        let receiver = match body {
+            Body::Get(receiver) => Some(*receiver),
+            _ => None,
+        };
+        let id = self.send_headers(headers, empty);
+        if receiver.is_some() {
+            let more = (DOWNLOAD_WINDOW - STREAM_WINDOW).to_be_bytes();
+            put_frame(&mut self.output, WINDOW_UPDATE, 0, id, &more);
+        }
         let mut s = Stream {
-            id: self.send_headers(headers, empty),
+            id,
+            receiver,
             send_window: self.peer_window,
             silent: reused,
             opened: false,
@@ -768,7 +816,9 @@ impl Session {
             done: empty,
             ..Default::default()
         };
-        let r = self.transfer(t, &mut s, body, &mut upload, start, deadline);
+        let r = self
+            .transfer(t, &mut s, body, &mut upload, start, deadline)
+            .await;
         let closed = s.ended && upload.done && !upload.aborted || s.reset.is_some() || s.ignored;
         if !closed && !self.dead {
             self.reset(s.id, STREAM_CLOSED);
@@ -776,10 +826,10 @@ impl Session {
         r.map(|()| (s.response.unwrap_or_default(), !self.going_away))
     }
 
-    fn transfer(
+    async fn transfer(
         &mut self,
         t: &mut Transport,
-        s: &mut Stream,
+        s: &mut Stream<'_>,
         body: &mut Body<'_>,
         upload: &mut UploadState,
         start: Usec,
@@ -795,13 +845,14 @@ impl Session {
                         s.silent = false;
                         let mut write: Option<WriteFunction<'_>> = match body {
                             Body::Data(_, write) => Some(write),
-                            Body::Upload(_) => None,
+                            Body::Upload(_) | Body::Get(_) => None,
                         };
                         if let Err(e) = self.process(&mut Some(s), &mut write) {
                             return Err(Failure::Error(self.fail(t, e)));
                         }
                         upload.waits = false;
                         judge(s, upload)?;
+                        make_room(body).await?;
                     }
                     Ok(Progress::End) if !s.silent => end = true,
                     Err(e) if !s.silent => return Err(Failure::Error(receive_error(&e))),
@@ -845,7 +896,7 @@ impl Session {
                 if blocked {
                     events |= libc::EPOLLOUT;
                 }
-                poll(t, t.events(events as u32) as i16, deadline)
+                poll(t, t.events(events as u32) as i16, deadline).await
             };
             if !ready {
                 let e = timed_out(start, s.received, s.length());
@@ -872,7 +923,7 @@ impl Session {
     /// Gets more of the body and queues it.
     fn fill(
         &mut self,
-        stream: &mut Stream,
+        stream: &mut Stream<'_>,
         body: &mut Body<'_>,
         upload: &mut UploadState,
     ) -> Result<(), Failure> {
@@ -880,6 +931,7 @@ impl Session {
         while upload.data.len() < UPLOAD_SIZE && !upload.last {
             match body {
                 Body::Data(data, _) => (upload.data, upload.last) = (data.to_vec(), true),
+                Body::Get(_) => upload.last = true,
                 Body::Upload(body) => {
                     upload.started = true;
                     match body(UPLOAD_SIZE - upload.data.len()) {
@@ -903,7 +955,7 @@ impl Session {
 }
 
 /// Whether what has come so far ends the exchange.
-fn judge(s: &mut Stream, upload: &mut UploadState) -> Result<(), Failure> {
+fn judge(s: &mut Stream<'_>, upload: &mut UploadState) -> Result<(), Failure> {
     if let Some(e) = s.failed.take() {
         return Err(Failure::Error(e));
     }
@@ -960,6 +1012,21 @@ impl UploadState {
         } else {
             how
         }
+    }
+}
+
+#[cfg(test)]
+impl Session {
+    fn exchange(
+        &mut self,
+        t: &mut Transport,
+        headers: &[(String, String)],
+        reused: bool,
+        body: &mut Body<'_>,
+        start: Usec,
+        deadline: Usec,
+    ) -> Result<(Response, bool), Failure> {
+        crate::wait::block_on(self.perform(t, headers, reused, body, start, deadline))
     }
 }
 

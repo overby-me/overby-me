@@ -17,7 +17,6 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-basic` | `src/basic`, `src/fundamental`, the part of `src/shared` that needs no event loop, bus or Varlink | strings, files, processes, mounts, logging, unit files, parsers, namespaces, seccomp, credentials, JSON |
 | `sd-compress` | `src/basic/compress.c`, and the libraries it needs | xz, LZ4, Zstandard, gzip, bzip2 |
 | `sd-crypto` | libcrypto's role, with one of the [build options](#build-options) | digests, ciphers, keys, certificates and PKCS#7, from [crates](#cryptography) |
-| `sd-tls` | the role of GnuTLS in `src/journal-remote`, and with the same option that of libssl in `src/resolve` | rustls, chains of certificates |
 | `sd-event` | `sd-event` | the event loop |
 | `sd-bus` | `sd-bus` | D-Bus: connections, messages, objects, introspection |
 | `sd-varlink` | `sd-varlink`, the dispatcher of `sd-json` | Varlink, its interface definitions, `sd_basic::json` with what takes objects apart |
@@ -26,6 +25,8 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-blkid` | libblkid | what is on a disk: file systems, RAID, encryption, partition tables |
 | `sd-fdisk` | libfdisk | GUID partition tables: reading, changing, writing |
 | `sd-shared` | `src/shared` for command line tools | options, verbs, tables, pager, generators, bindings of C libraries |
+| `sd-tls` | the role of GnuTLS and OpenSSL where there is HTTP, and with one of the [build options](#build-options) that of libssl in `src/resolve` | rustls, chains of certificates |
+| `sd-http` | libcurl's role, `curl-util` | HTTP/1.1 and HTTP/2, proxies, transfers in an event loop |
 | `sd-device`, `sd-hwdb` | `sd-device`, `sd-hwdb` | devices, monitor, hardware database |
 | `sd-journal` | `sd-journal`, `logs-show`, `catalog` | the journal's files, reading, writing, sealing, output formats |
 | `sd-fido2` | what `libfido2-util.c` calls | FIDO2 tokens: by means of libfido2, or with one of the [build options](#build-options) a translation of it |
@@ -53,7 +54,7 @@ programs of one directory share a crate: `crates/report` has six. `crates/core` 
 Some programs use code of another program, as in upstream:
 
 - `executor` and `analyze` use `core`: the types of the settings, and the loader and verifier of units.
-- `journal-upload`, `journal-gatewayd` and `report` use the HTTP half of `journal-remote`, and through it `sd-tls`.
+- `journal-upload` and `journal-gatewayd` use the library half of `journal-remote`, which has the HTTP server.
 - `pull` uses `import`, `resolvectl` uses `resolved`, `rfkill` uses `udev`.
 
 ### From a C file to a Rust one
@@ -83,7 +84,11 @@ commands to QEMU and goes on in a callback when the reply is there. So does ours
 what it needs, and replies are handled in the order in which they come. A program that waits in fibers would have to be cut at each
 wait, or bring an executor for `async` functions into `sd-event`.
 
-Threads exist where upstream has them: `getaddrinfo()` in timesyncd and networkd, the writeback of journal files, and modules-load.
+`sd-http` does have `async` functions, of its own: a transfer is one that speaks to a server as if it could wait, and `curl_util` lets it go on
+whenever the event loop says that its socket is ready. `sd_http::wait` is all of the executor. What has come is handed to the callbacks between two
+steps, with the state `M` of the loop.
+
+Threads exist where upstream has them: `getaddrinfo()` in timesyncd, networkd and `sd-http`, the writeback of journal files, and modules-load.
 PID 1 has one thread.
 
 ## PID 1
@@ -133,7 +138,6 @@ not there.
 | `libcrypto.so.4` or `.3`, unless `CRYPTO=rust` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup, and the journal's network programs for keys that ring does not know |
 | `libssl.so.4` or `.3`, unless `CRYPTO=rust` | resolved (DNS over TLS) |
 | `libcryptsetup.so.12` | cryptsetup, veritysetup, integritysetup, cryptenroll, growfs, homework, repart, and whatever opens an encrypted image |
-| `libcurl.so.4` | pull, imdsd |
 | `libarchive.so.13` | import, export, pull, `systemd-dissect --make-archive` |
 | `libcrypt.so.2` or `.1` | sysusers, firstboot, homectl, homed, homework |
 | `libpwquality.so.1` | firstboot, homectl, homed |
@@ -148,10 +152,10 @@ not there.
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID 1),
 libqrencode (`qrencode`), PCRE2 (`pcre2_util`), libselinux (`selinux`), libapparmor (`apparmor_util`), the TSS (`sd_tpm2::tss`),
-libmicrohttpd and libcurl for the journal (`journal-remote`), liblzma, liblz4 and libzstd (`sd-compress`, where crates stand in for zlib
-and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`). rustls stands in for GnuTLS and OpenSSL in the journal's network programs. What
-is security relevant and new here is worth a second look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of `sd-tls`, and
-`sd_tpm2::tss`.
+libmicrohttpd (`journal-remote`), libcurl (`sd-http`), liblzma, liblz4 and libzstd (`sd-compress`, where crates stand in for zlib and
+libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`). rustls stands in for GnuTLS and OpenSSL where there is HTTP, `sd-tls`. What is
+security relevant and new here is worth a second look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of `sd-tls`, `sd-http`,
+and `sd_tpm2::tss`.
 
 The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
 source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`. The same goes for the
@@ -160,7 +164,7 @@ translation of libfido2, whose license is BSD-2-Clause: `crates/sd-fido2/LICENSE
 ## Cryptography
 
 Nothing here is an algorithm of our own. What needs one loads libcrypto of OpenSSL, as in upstream, or uses the crates below: that is the
-[build option](#build-options) `CRYPTO`. It is `library` by default, where OpenSSL, and `ring` for the TLS of the journal, stay as they
+[build option](#build-options) `CRYPTO`. It is `library` by default, where OpenSSL, and `ring` for TLS over HTTP, stay as they
 are. With `rust` nothing needs OpenSSL, `ring` is not even compiled, and there is no C and no assembly from anybody else.
 `sd_shared::crypto_util` is the interface to both, and programs do not see which one they have.
 
@@ -191,7 +195,7 @@ take the best there is, so that everything can be tried and reviewed, and say he
 | PKCS#7 signatures: dm-verity, Secure Boot | the structures of RFC 2315 in `sd_crypto::pkcs7`, and the signatures of the rows above | ours as well, since `cms` needs `x509-cert` | a disk image whose signature we take for good |
 | Sealing the journal: powers modulo a product of two primes, and finding these (**by default**) | `crypto-bigint` 0.7.12, `crypto-primes` 0.7.2 | never audited. They erase what they return, but not what they had in between | to break in, and to find an old state of the seal in the memory of `journalctl` or systemd-journald. Then older entries can be forged |
 | FIDO2 tokens: what passes between us and one at the USB port or an NFC reader | `p256` 0.14.0, `aes` 0.9.4, `cbc` 0.2.1, `hmac` 0.13.0, `hkdf` 0.13.0, `sha2` 0.11.3 | as above. The protocol is libfido2's, translated in `sd_fido2::rust` | to listen at the USB port, or near the reader, while somebody enters a PIN. Our key is another one each time, so there is only one try to measure anything |
-| TLS: the journal's programs, DNS over TLS | `rustls` 0.23.49, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0. What it leaves out is in `sd_tls`: a limit to what one key encrypts with AES-GCM, refusing an X25519 key that gives 0, and whether a certificate belongs to its key. The journal's programs also know P-521, Ed448, keys for PSS only and short RSA keys, as OpenSSL and GnuTLS do. That goes through `sd_crypto` | to sit in the network, or just to connect |
+| TLS: the journal's programs, systemd-pull, systemd-imdsd, DNS over TLS | `rustls` 0.23.49, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0. What it leaves out is in `sd_tls`: a limit to what one key encrypts with AES-GCM, refusing an X25519 key that gives 0, and whether a certificate belongs to its key. All but the last also know P-521, Ed448, keys for PSS only and short RSA keys, as OpenSSL and GnuTLS do. That goes through `sd_crypto` | to sit in the network, or just to connect |
 
 `sd-crypt`, with an option of its own, takes `blake2`, `ccm`, `ripemd`, `streebog` and `whirlpool` in addition. Nobody has written down here yet what is
 wrong with these.

@@ -1,12 +1,14 @@
-//! What systemd-journal-upload uses of libcurl: one POST at a time, with a body that is made up on the way. Like
-//! `curl_easy_perform()` it waits until the server has answered. The messages are curl's.
+//! Requests over HTTP/1.1 or HTTP/2, one at a time on a connection. [`Client`] waits until the server has answered, like `curl_easy_perform()`,
+//! which is what systemd-journal-upload and systemd-report want. The messages are curl's.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::Arc;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, ToSocketAddrs};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rustls::ClientConnection;
 use rustls::pki_types::ServerName;
@@ -21,9 +23,12 @@ use crate::http_socks;
 use crate::http_transport::{Progress, Transport, TransportError};
 use crate::http2;
 use crate::tls::{KeyPairError, ServerCertificateError, client_config};
+use crate::wait::{Wait, block_on, hand_over, poll_fds, wait_for};
 use crate::x509::TrustStore;
 
 const CONNECT_TIMEOUT_USEC: Usec = 300 * USEC_PER_SEC;
+/// When to try the next address as well
+const NEXT_ADDRESS_USEC: Usec = 200 * USEC_PER_MSEC;
 /// How long to wait for the server to agree to a body before it is sent anyway.
 const EXPECT_100_TIMEOUT_USEC: Usec = USEC_PER_SEC;
 /// Smaller bodies of a known length are sent right away.
@@ -38,6 +43,8 @@ const TRAILER_MAX: usize = 4094;
 const CHUNK_DIGITS_MAX: usize = 17;
 /// More of an answer than this nobody wants to see.
 const ANSWER_MAX: usize = 16 * 1024;
+/// How much of what comes with a redirect is read, to use the connection again
+const REDIRECT_BODY_MAX: u64 = 1024 * 1024;
 /// When the other side does not say that it is done.
 pub(crate) const TRUNCATED: &str =
     "OpenSSL SSL_read: error:0A000126:SSL routines::unexpected eof while reading, errno 0";
@@ -58,10 +65,13 @@ impl Url {
     /// Of an `http://` or `https://` URL.
     pub fn parse(url: &str) -> Result<Self, String> {
         let error = |what: &str| Err(format!("URL rejected: {what}"));
-        let (tls, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
-            (Some(rest), _) => (true, rest),
-            (_, Some(rest)) => (false, rest),
-            _ => return error("Unsupported URL scheme"),
+        let (scheme, rest) = url.split_once("://").unwrap_or_default();
+        let tls = if scheme.eq_ignore_ascii_case("https") {
+            true
+        } else if scheme.eq_ignore_ascii_case("http") {
+            false
+        } else {
+            return error("Unsupported URL scheme");
         };
         if url.bytes().any(|c| c < 0x20 || c == 0x7f) {
             return error("Malformed input to a URL function");
@@ -127,6 +137,82 @@ impl Url {
         })
     }
 
+    /// What a `Location:` of this one leads to, after RFC 3986, with the few liberties that curl takes.
+    pub(crate) fn join(&self, location: &str) -> Result<Self, String> {
+        let scheme = if self.tls { "https" } else { "http" };
+        let has_scheme = location.split_once(':').is_some_and(|(s, _)| {
+            s.starts_with(|c: char| c.is_ascii_alphabetic())
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"+-.".contains(&c))
+        });
+        let encoded = encode_location(location);
+        if has_scheme {
+            return Self::parse(&encoded).map(Self::with_clean_path);
+        }
+        if encoded.starts_with("//") {
+            return Self::parse(&format!("{scheme}:{encoded}")).map(Self::with_clean_path);
+        }
+        let encoded = encoded.split('#').next().unwrap_or_default();
+        let (path, query) = self.target.split_once('?').unwrap_or((&self.target, ""));
+        let target = match encoded.chars().next() {
+            None if query.is_empty() => path.to_owned(),
+            None => format!("{path}?{query}"),
+            Some('/') => encoded.to_owned(),
+            Some('?') => format!("{path}{encoded}"),
+            Some(_) => {
+                let directory = path.rfind('/').map_or("/", |n| &path[..=n]);
+                format!("{directory}{encoded}")
+            }
+        };
+        let next = Self {
+            target,
+            // They belong to the server, whoever asks for the next one decides about them.
+            credentials: None,
+            ..self.clone()
+        };
+        Ok(next.with_clean_path())
+    }
+
+    /// Without dots
+    pub(crate) fn with_clean_path(mut self) -> Self {
+        let (path, query) = match self.target.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (self.target.as_str(), None),
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        let mut segments = path.split('/').skip(1).peekable();
+        while let Some(segment) = segments.next() {
+            let is_last = segments.peek().is_none();
+            match segment.to_ascii_lowercase().replace("%2e", ".").as_str() {
+                "." => {
+                    if is_last {
+                        parts.push("");
+                    }
+                }
+                ".." => {
+                    parts.pop();
+                    if is_last {
+                        parts.push("");
+                    }
+                }
+                _ => parts.push(segment),
+            }
+        }
+        let mut target = format!("/{}", parts.join("/"));
+        if let Some(q) = query {
+            target.push('?');
+            target.push_str(q);
+        }
+        self.target = target;
+        self
+    }
+
+    /// For messages
+    pub(crate) fn without_credentials(&self) -> String {
+        let scheme = if self.tls { "https" } else { "http" };
+        format!("{scheme}://{}{}", self.host_header(), self.target)
+    }
+
     /// The value of the Host: header.
     pub(crate) fn host_header(&self) -> String {
         let host = self.host.split('%').next().unwrap_or_default();
@@ -143,7 +229,31 @@ impl Url {
     }
 }
 
-fn percent_decode(s: &str) -> String {
+/// `urlencode_str()`: what must not be in a request. Spaces are `+` in a query, and escapes are in upper case.
+fn encode_location(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_query = false;
+    let mut escape = 0;
+    for (n, c) in s.bytes().enumerate() {
+        in_query |= c == b'?';
+        if c == b'%' && s.as_bytes()[n + 1..].len() >= 2 {
+            let is_escape = s.as_bytes()[n + 1..n + 3].iter().all(u8::is_ascii_hexdigit);
+            escape = if is_escape { 3 } else { 0 };
+        }
+        match c {
+            b' ' if in_query => out.push('+'),
+            0..=b' ' | 0x7f.. => {
+                let _ = write!(out, "%{c:02X}");
+            }
+            c if escape > 0 => out.push(char::from(c.to_ascii_uppercase())),
+            c => out.push(char::from(c)),
+        }
+        escape = u32::saturating_sub(escape, 1);
+    }
+    out
+}
+
+pub(crate) fn percent_decode_bytes(s: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let mut rest = s.as_bytes();
     while let [c, tail @ ..] = rest {
@@ -162,7 +272,11 @@ fn percent_decode(s: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    String::from_utf8_lossy(&percent_decode_bytes(s)).into_owned()
 }
 
 /// Files in PEM format, read when a connection is made.
@@ -195,6 +309,8 @@ pub enum Upload {
 pub struct Response {
     pub status: u16,
     pub(crate) headers: Vec<(String, String)>,
+    /// The lines they came from
+    pub(crate) lines: Vec<u8>,
     /// The beginning of what the server had to say.
     pub body: Vec<u8>,
 }
@@ -206,6 +322,12 @@ impl Response {
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
+    }
+
+    /// Where the server sends us instead. Empty ones do not count.
+    pub(crate) fn location(&self) -> Option<&str> {
+        let l = self.header("Location").filter(|l| !l.is_empty());
+        l.filter(|_| (300..400).contains(&self.status))
     }
 
     fn has_token(&self, name: &str, token: &str) -> bool {
@@ -249,16 +371,21 @@ struct Connection {
 }
 
 impl Connection {
-    /// Whether it leads to `url` and is still open.
-    fn is_usable(&mut self, url: &Url) -> bool {
-        self.url.host == url.host
-            && self.url.port == url.port
-            && self.url.tls == url.tls
-            && match &mut self.session {
-                Some(s) => s.is_alive(&mut self.transport),
-                // Closed in the meantime, or it said something we did not ask for.
-                None => !poll(&self.transport, libc::POLLIN, 0),
-            }
+    /// Whether it leads to `url`.
+    fn leads_to(&self, url: &Url) -> bool {
+        self.url.host == url.host && self.url.port == url.port && self.url.tls == url.tls
+    }
+
+    /// Whether it is still open.
+    fn is_usable(&mut self) -> bool {
+        match &mut self.session {
+            Some(s) => s.is_alive(&mut self.transport),
+            // Closed in the meantime, or it said something we did not ask for.
+            None => !poll_fds(&Wait {
+                fds: vec![(self.transport.raw_fd(), libc::POLLIN)],
+                until: 0,
+            }),
+        }
     }
 
     fn close(self) {
@@ -269,18 +396,59 @@ impl Connection {
     }
 }
 
-/// A server that we may still be connected to.
-pub struct Client {
-    options: ClientOptions,
-    connection: Option<Connection>,
+/// Connections that nobody uses at the moment
+#[derive(Default)]
+pub(crate) struct Pool(RefCell<Vec<Connection>>);
+
+impl Pool {
+    const MAX: usize = 8;
+
+    fn take(&self, url: &Url) -> Option<Connection> {
+        loop {
+            let mut idle = self.0.borrow_mut();
+            let n = idle.iter().position(|c| c.leads_to(url))?;
+            let mut c = idle.remove(n);
+            if c.is_usable() {
+                return Some(c);
+            }
+        }
+    }
+
+    fn put(&self, c: Connection) {
+        let mut idle = self.0.borrow_mut();
+        if idle.len() == Self::MAX {
+            idle.remove(0).close();
+        }
+        idle.push(c);
+    }
 }
 
-impl Drop for Client {
+impl Drop for Pool {
     fn drop(&mut self) {
-        if let Some(c) = self.connection.take() {
+        for c in self.0.take() {
             c.close();
         }
     }
+}
+
+/// A server that we may still be connected to.
+pub struct Client {
+    options: ClientOptions,
+    pool: Pool,
+}
+
+/// One request, whose body is a [`Body`].
+pub(crate) struct Request<'a> {
+    pub options: &'a ClientOptions,
+    pub pool: &'a Pool,
+    pub method: &'a str,
+    pub url: &'a Url,
+    /// Whole lines
+    pub headers: &'a [String],
+    /// A range of ports to connect from: the first, and how many. Any if it is 0.
+    pub local_port: (u16, u16),
+    /// Accept servers that the system trusts, whatever the options say.
+    pub system_trust: bool,
 }
 
 pub(crate) enum Failure {
@@ -305,6 +473,152 @@ pub(crate) enum Body<'a> {
     Upload(&'a mut dyn FnMut(usize) -> Upload),
     /// All of it, whose length the header tells, and what takes the answer
     Data(&'a [u8], WriteFunction<'a>),
+    /// None
+    Get(&'a dyn Receiver),
+}
+
+/// Takes an answer while it comes, without waiting for whoever looks at it. False says that it does not want more.
+pub(crate) trait Receiver {
+    /// What is in front of a body, line by line as it came, for each answer: also those that redirect or are preliminary.
+    fn head(&self, status: u16, lines: &[u8]) -> bool;
+    /// A line of a header that comes after the body.
+    fn trailer(&self, status: u16, line: &[u8]) -> bool;
+    fn data(&self, data: &[u8]) -> bool;
+    /// Whether we are on the way to a server, which takes as long as it takes.
+    fn connecting(&self, yes: bool);
+    /// Somebody may want to do something with a new socket. Returns whether to wait for that.
+    fn socket(&self, fd: RawFd) -> bool;
+    /// Whether somebody has to look at it before there is more.
+    fn is_full(&self) -> bool;
+}
+
+const REFUSED: &str = "Failure writing output to destination, passed 0 returned 0";
+
+/// Waits until the receiver has room again.
+pub(crate) async fn make_room(body: &Body<'_>) -> Result<(), String> {
+    if let Body::Get(receiver) = body
+        && receiver.is_full()
+    {
+        hand_over().await;
+        if !receiver.data(&[]) {
+            return Err(REFUSED.into());
+        }
+    }
+    Ok(())
+}
+
+enum LengthValue {
+    Known(u64),
+    /// As good as none
+    TooLarge,
+    Bad,
+}
+
+/// A length, which may be there several times.
+fn content_length(value: &str) -> LengthValue {
+    let mut first = None;
+    for v in value.split(',').map(str::trim) {
+        let digits = v.bytes().take_while(u8::is_ascii_digit).count();
+        let length = v[..digits].parse::<i64>();
+        if digits > 0 && length.is_err() {
+            return LengthValue::TooLarge;
+        }
+        let Some(length) = length.ok().filter(|_| digits == v.len()) else {
+            return LengthValue::Bad;
+        };
+        if *first.get_or_insert(length) != length {
+            return LengthValue::Bad;
+        }
+    }
+    LengthValue::Known(first.unwrap_or_default().unsigned_abs())
+}
+
+/// What of a header must not be there with several values
+#[derive(Default)]
+struct Unique {
+    location: Option<String>,
+    length: Option<u64>,
+    is_chunked: bool,
+}
+
+/// `Curl_verify_header()`. Returns the line without its end.
+fn check_bytes(line: &[u8]) -> Result<&[u8], String> {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    if line.contains(&0) {
+        return Err("NUL byte in header".into());
+    }
+    if line.contains(&b'\r') {
+        return Err("Carriage return found in header".into());
+    }
+    Ok(line)
+}
+
+const NO_COLON: &str = "Header without colon";
+
+/// What is wrong with a line of a header, given those before it.
+fn check_line(line: &[u8], has_body: bool, unique: &mut Unique) -> Result<(), String> {
+    let line = String::from_utf8_lossy(check_bytes(line)?);
+    if line.is_empty() {
+        return Ok(());
+    }
+    let (name, value) = line.split_once(':').ok_or(NO_COLON)?;
+    let value = value.trim();
+    if name.eq_ignore_ascii_case("Content-Length") && has_body {
+        let bad = || Err("Invalid Content-Length: value".to_owned());
+        match content_length(value) {
+            LengthValue::Bad => return bad(),
+            LengthValue::TooLarge => {}
+            LengthValue::Known(n) => {
+                if *unique.length.get_or_insert(n) != n {
+                    return bad();
+                }
+            }
+        }
+    }
+    if name.eq_ignore_ascii_case("Transfer-Encoding") && has_body {
+        for coding in value.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+            if unique.is_chunked && !coding.eq_ignore_ascii_case("chunked") {
+                return Err(format!(
+                    "A Transfer-Encoding ({coding}) was listed after chunked"
+                ));
+            }
+            if coding.eq_ignore_ascii_case("chunked") {
+                unique.is_chunked = true;
+            } else if !coding.eq_ignore_ascii_case("identity") {
+                return Err(format!("Unsolicited Transfer-Encoding ({coding}) found"));
+            }
+        }
+    }
+    if name.eq_ignore_ascii_case("Location") && !value.is_empty() {
+        let first = unique.location.get_or_insert_with(|| value.to_owned());
+        if first != value {
+            return Err("Multiple Location headers".into());
+        }
+    }
+    Ok(())
+}
+
+/// Passes on a head up to the first line that cannot be.
+pub(crate) fn give_head(body: &Body<'_>, status: u16, lines: &[u8]) -> Result<(), String> {
+    let has_body = !matches!(status, ..200 | 204 | 304);
+    let mut unique = Unique::default();
+    let mut good = 0;
+    let mut r = Ok(());
+    for (n, line) in lines.split_inclusive(|c| *c == b'\n').enumerate() {
+        r = match n {
+            0 => check_bytes(line).map(drop),
+            _ => check_line(line, has_body, &mut unique),
+        };
+        if r.is_err() {
+            break;
+        }
+        good += line.len();
+    }
+    match body {
+        Body::Get(receiver) if !receiver.head(status, &lines[..good]) => Err(REFUSED.into()),
+        _ => r,
+    }
 }
 
 /// Gets the answer piece by piece, and returns whether it can take more. `CURLOPT_WRITEFUNCTION`
@@ -318,8 +632,24 @@ enum Length {
     UntilClose,
 }
 
+/// An address of a link has the link behind it, `%eth0` or `%25eth0`.
+fn literal_address(host: &str, port: u16) -> Option<SocketAddr> {
+    let Some((address, scope)) = host.split_once('%') else {
+        return host.parse().ok().map(|a: IpAddr| (a, port).into());
+    };
+    let scope = scope.strip_prefix("25").unwrap_or(scope);
+    let index = scope
+        .parse()
+        .or_else(|_e| nix::net::if_::if_nametoindex(scope))
+        .ok()?;
+    Some(SocketAddrV6::new(address.parse().ok()?, port, 0, index).into())
+}
+
 /// The addresses of a host. curl does not ask anybody about `localhost`.
-pub(crate) fn resolve(host: &str, port: u16) -> Option<Vec<SocketAddr>> {
+pub(crate) async fn resolve(host: &str, port: u16, deadline: Usec) -> Option<Vec<SocketAddr>> {
+    if let Some(a) = literal_address(host, port) {
+        return Some(vec![a]);
+    }
     let name = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
     if name == "localhost" || name.ends_with(".localhost") {
         return Some(vec![
@@ -327,8 +657,21 @@ pub(crate) fn resolve(host: &str, port: u16) -> Option<Vec<SocketAddr>> {
             (Ipv4Addr::LOCALHOST, port).into(),
         ]);
     }
-    // This may take longer than the timeout, there is no way to interrupt it.
-    (host, port).to_socket_addrs().ok().map(Iterator::collect)
+    // Nobody can interrupt this, so it gets a thread, as in curl.
+    let (done, tell) = UnixStream::pair().ok()?;
+    let result = Arc::new(Mutex::new(None));
+    let (host, theirs) = (host.to_owned(), Arc::clone(&result));
+    let ask = move || {
+        let addresses = (host.as_str(), port).to_socket_addrs().ok();
+        *theirs.lock().unwrap_or_else(PoisonError::into_inner) = addresses.map(Iterator::collect);
+        drop(tell);
+    };
+    std::thread::Builder::new()
+        .name("resolver".into())
+        .spawn(ask)
+        .ok()?;
+    wait_for(vec![(done.as_raw_fd(), libc::POLLIN)], deadline).await;
+    result.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
 /// The certificates that this system trusts: where OpenSSL is told that they are, or where distributions have them. curl does not use those
@@ -353,31 +696,15 @@ pub(crate) fn since_ms(start: Usec) -> Usec {
 }
 
 /// Whether there is anything to do before the deadline.
-pub(crate) fn poll(t: &Transport, events: i16, deadline: Usec) -> bool {
-    poll_fd(t.raw_fd(), events, deadline)
-}
-
-fn poll_fd(fd: RawFd, events: i16, deadline: Usec) -> bool {
-    let mut fd = libc::pollfd {
-        fd,
-        events,
-        revents: 0,
-    };
-    let left = deadline.saturating_sub(now(libc::CLOCK_MONOTONIC));
-    let timeout = if deadline == USEC_INFINITY {
-        -1
-    } else {
-        left.div_ceil(USEC_PER_MSEC).min(i32::MAX as u64) as i32
-    };
-    // SAFETY: one valid structure.
-    unsafe { libc::poll(&raw mut fd, 1, timeout) != 0 }
+pub(crate) async fn poll(t: &Transport, events: i16, deadline: Usec) -> bool {
+    wait_for(vec![(t.raw_fd(), events)], deadline).await
 }
 
 impl Client {
     pub fn new(options: ClientOptions) -> Self {
         Self {
             options,
-            connection: None,
+            pool: Pool::default(),
         }
     }
 
@@ -411,27 +738,48 @@ impl Client {
         headers: &[String],
         body: &mut Body<'_>,
     ) -> Result<Response, String> {
+        let request = Request {
+            options: &self.options,
+            pool: &self.pool,
+            method: "POST",
+            url: &Url::parse(url)?,
+            headers,
+            local_port: (0, 0),
+            system_trust: false,
+        };
+        block_on(request.perform(body))
+    }
+}
+
+impl Request<'_> {
+    pub(crate) async fn perform(&self, body: &mut Body<'_>) -> Result<Response, String> {
         let start = now(libc::CLOCK_MONOTONIC);
         let deadline = if self.options.timeout == USEC_INFINITY {
             USEC_INFINITY
         } else {
             usec_add(start, self.options.timeout)
         };
-        let url = Url::parse(url)?;
+        let url = self.url;
         let mut expect = match body {
             Body::Upload(_) => true,
             Body::Data(d, _) => d.len() > EXPECT_100_THRESHOLD,
+            Body::Get(_) => false,
         };
         let mut retries = 0;
         let mut http2 = true;
         loop {
-            let mut reused = self.connection.take();
-            reused = reused.and_then(|mut c| c.is_usable(&url).then_some(c));
+            let reused = self.pool.take(url);
             let is_reused = reused.is_some();
             let mut c = match reused {
                 Some(c) => c,
                 None => {
-                    let transport = self.connect(&url, http2, start, deadline)?;
+                    if let Body::Get(receiver) = body {
+                        receiver.connecting(true);
+                    }
+                    let transport = self.connect(body, http2, start, deadline).await?;
+                    if let Body::Get(receiver) = body {
+                        receiver.connecting(false);
+                    }
                     Connection {
                         url: url.clone(),
                         session: transport.is_http2().then(http2::Session::new),
@@ -441,23 +789,27 @@ impl Client {
             };
             let r = match &mut c.session {
                 Some(s) => {
-                    let request = self.request_http2(&url, headers);
-                    s.exchange(&mut c.transport, &request, is_reused, body, start, deadline)
+                    let request = self.request_http2();
+                    s.perform(&mut c.transport, &request, is_reused, body, start, deadline)
+                        .await
                 }
-                None => exchange(
-                    &mut c.transport,
-                    &self.request(&url, headers, expect)?,
-                    expect,
-                    is_reused,
-                    body,
-                    start,
-                    deadline,
-                ),
+                None => {
+                    exchange(
+                        &mut c.transport,
+                        &self.request(expect)?,
+                        expect,
+                        is_reused,
+                        body,
+                        start,
+                        deadline,
+                    )
+                    .await
+                }
             };
             match r {
                 Ok((response, keep)) => {
                     if keep {
-                        self.connection = Some(c);
+                        self.pool.put(c);
                     } else {
                         c.close();
                     }
@@ -491,8 +843,43 @@ impl Client {
         }
     }
 
+    /// The value that the caller has given a header, or nothing if he does not want it at all.
+    fn custom(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find_map(|h| {
+            let (n, value) = h.split_once(':')?;
+            n.trim().eq_ignore_ascii_case(name).then_some(value.trim())
+        })
+    }
+
+    /// What every request but a POST says that it accepts, unless there is a header about that.
+    fn accept(&self) -> Option<&'static str> {
+        (self.method != "POST" && self.custom("Accept").is_none()).then_some("*/*")
+    }
+
+    /// That of the caller comes before what is in the URL.
+    fn authorization(&self) -> String {
+        match self.custom("Authorization") {
+            Some(_) => String::new(),
+            None => authorization("Authorization", self.url),
+        }
+    }
+
+    fn host(&self) -> String {
+        let own = self.custom("Host").filter(|h| !h.is_empty());
+        own.map_or_else(|| self.url.host_header(), str::to_owned)
+    }
+
+    /// The other headers of the caller. Those without a value only say that there shall be none.
+    fn others(&self) -> impl Iterator<Item = &String> {
+        self.headers.iter().filter(|h| {
+            h.split_once(':').is_none_or(|(name, value)| {
+                !value.trim().is_empty() && !name.trim().eq_ignore_ascii_case("Host")
+            })
+        })
+    }
+
     /// The headers, with what has become of the request line.
-    fn request_http2(&self, url: &Url, headers: &[String]) -> Vec<(String, String)> {
+    fn request_http2(&self) -> Vec<(String, String)> {
         // What is about the connection has no meaning here.
         const DROPPED: [&str; 8] = [
             "connection",
@@ -509,21 +896,23 @@ impl Client {
             Some((name.trim().to_ascii_lowercase(), value.trim().to_owned()))
         };
         let mut request: Vec<(String, String)> = [
-            (":method", "POST"),
+            (":method", self.method),
             (":scheme", "https"),
-            (":authority", &url.host_header()),
-            (":path", &url.target),
+            (":authority", &self.host()),
+            (":path", &self.url.target),
         ]
         .map(|(n, v)| (n.to_owned(), v.to_owned()))
         .into();
-        request.extend(line(&authorization("Authorization", url)));
+        request.extend(line(&self.authorization()));
         request.push(("user-agent".into(), self.options.user_agent.clone()));
-        let headers = headers.iter().filter_map(|h| line(h));
+        request.extend(self.accept().map(|a| ("accept".into(), a.into())));
+        let headers = self.others().filter_map(|h| line(h));
         request.extend(headers.filter(|(n, _)| !DROPPED.contains(&n.as_str())));
         request
     }
 
-    fn request(&self, url: &Url, headers: &[String], expect: bool) -> Result<String, String> {
+    fn request(&self, expect: bool) -> Result<String, String> {
+        let url = self.url;
         // Through a tunnel the server does not have to know about the proxy.
         let proxy = if url.tls { None } else { detect_proxy(url)? };
         let proxy = proxy.filter(Proxy::speaks_http);
@@ -533,19 +922,23 @@ impl Client {
             String::new()
         };
         let mut r = format!(
-            "POST {origin}{} HTTP/1.1\r\nHost: {}\r\n",
+            "{} {origin}{} HTTP/1.1\r\nHost: {}\r\n",
+            self.method,
             url.target,
-            url.host_header()
+            self.host()
         );
         if let Some(p) = &proxy {
             r.push_str(&authorization("Proxy-Authorization", &p.url));
         }
-        r.push_str(&authorization("Authorization", url));
+        r.push_str(&self.authorization());
         let _ = write!(r, "User-Agent: {}\r\n", self.options.user_agent);
+        if let Some(a) = self.accept() {
+            let _ = write!(r, "Accept: {a}\r\n");
+        }
         if proxy.is_some() {
             r.push_str("Proxy-Connection: Keep-Alive\r\n");
         }
-        for h in headers {
+        for h in self.others() {
             let _ = write!(r, "{h}\r\n");
         }
         r.push_str(if expect {
@@ -556,32 +949,37 @@ impl Client {
         Ok(r)
     }
 
-    fn connect(
+    async fn connect(
         &self,
-        url: &Url,
+        body: &Body<'_>,
         http2: bool,
         start: Usec,
         deadline: Usec,
     ) -> Result<Transport, String> {
+        let url = self.url;
         let proxy = detect_proxy(url)?;
         let connect_deadline = deadline.min(usec_add(start, CONNECT_TIMEOUT_USEC));
-        let socket = Self::connect_socket(url, proxy.as_ref(), start, connect_deadline)?;
+        let socket = self
+            .connect_socket(body, proxy.as_ref(), start, connect_deadline)
+            .await?;
         let mut transport = Transport::new(socket);
         if let Some(p) = &proxy {
             if p.kind == ProxyKind::Https {
                 let trust = Some(system_trust());
                 let tls = tls_connection(&p.url, &TlsFiles::default(), trust, false)?;
                 transport = Transport::client(transport, tls);
-                handshake(&mut transport, &p.url, start, connect_deadline)?;
+                handshake(&mut transport, &p.url, start, connect_deadline).await?;
             }
-            http_socks::connect(&mut transport, p, url, start, connect_deadline)?;
+            http_socks::connect_through(&mut transport, p, url, start, connect_deadline).await?;
             if url.tls && p.speaks_http() {
-                self.tunnel(&mut transport, &p.url, url, start, connect_deadline)?;
+                self.tunnel(&mut transport, &p.url, start, connect_deadline)
+                    .await?;
             }
         }
         if url.tls {
             let trust =
                 match &self.options.tls.trust {
+                    _ if self.system_trust => Some(system_trust()),
                     None => None,
                     Some(file) => {
                         let store = std::fs::read(file)
@@ -594,22 +992,25 @@ impl Client {
                 };
             let tls = tls_connection(url, &self.options.tls, trust, http2)?;
             transport = Transport::client(transport, tls);
-            handshake(&mut transport, url, start, connect_deadline)?;
+            handshake(&mut transport, url, start, connect_deadline).await?;
         }
         Ok(transport)
     }
 
     /// Connects to the proxy, or to the server without one.
-    fn connect_socket(
-        url: &Url,
+    async fn connect_socket(
+        &self,
+        body: &Body<'_>,
         proxy: Option<&Proxy>,
         start: Usec,
         connect_deadline: Usec,
     ) -> Result<OwnedFd, String> {
+        let url = self.url;
         let first = proxy.map_or(url, |p| &p.url);
         let addresses: Vec<Sockaddr> = match proxy.and_then(|p| p.path.as_ref()) {
             Some(path) => vec![Sockaddr::Unix(path.clone().into_bytes())],
-            None => resolve(&first.host, first.port)
+            None => resolve(&first.host, first.port, connect_deadline)
+                .await
                 .ok_or_else(|| {
                     let what = if proxy.is_some() { "proxy" } else { "host" };
                     format!("Could not resolve {what}: {}", first.host)
@@ -621,52 +1022,55 @@ impl Client {
                 })
                 .collect(),
         };
-        let mut socket = Err(Errno::ENOENT);
-        for (i, address) in addresses.iter().enumerate() {
-            let t = now(libc::CLOCK_MONOTONIC);
-            let share = connect_deadline.saturating_sub(t) / (addresses.len() - i) as u64;
-            socket = connect_address(address, t + share);
-            match &socket {
-                Ok(_) => {
-                    log_debug!("Established connection to {}", first.host);
-                    break;
-                }
-                Err(e) => log_debug!("connect to {} failed: {}", first.host, e.desc()),
-            }
+        let mut attempts = Attempts {
+            next: by_turns(addresses).into_iter(),
+            pending: Vec::new(),
+            local_port: self.local_port,
+            timed_out: false,
+            error: None,
+        };
+        if let Some(socket) = attempts.connect(body, connect_deadline).await? {
+            log_debug!("Established connection to {}", first.host);
+            return Ok(socket);
         }
-        socket.ok().ok_or({
-            if now(libc::CLOCK_MONOTONIC) >= connect_deadline {
-                format!(
-                    "Connection timed out after {} milliseconds",
-                    since_ms(start)
-                )
+        if now(libc::CLOCK_MONOTONIC) >= connect_deadline {
+            return Err(format!(
+                "Connection timed out after {} milliseconds",
+                since_ms(start)
+            ));
+        }
+        if let Some(e) = attempts.error {
+            return Err(e);
+        }
+        let over = proxy
+            .map(|p| format!("over proxy {} ", p.name()))
+            .unwrap_or_default();
+        // A proxy that takes the request itself is as good as the server.
+        let to = proxy
+            .filter(|p| p.speaks_http() && !url.tls)
+            .map_or(url, |p| &p.url);
+        Err(format!(
+            "Failed to connect to {}:{} {over}after {} ms: {}",
+            to.host,
+            to.port,
+            since_ms(start),
+            if attempts.timed_out {
+                "Timeout was reached"
             } else {
-                let over = proxy
-                    .map(|p| format!("over proxy {} ", p.name()))
-                    .unwrap_or_default();
-                // A proxy that takes the request itself is as good as the server.
-                let to = proxy
-                    .filter(|p| p.speaks_http() && !url.tls)
-                    .map_or(url, |p| &p.url);
-                format!(
-                    "Failed to connect to {}:{} {over}after {} ms: Could not connect to server",
-                    to.host,
-                    to.port,
-                    since_ms(start)
-                )
+                "Could not connect to server"
             }
-        })
+        ))
     }
 
     /// Has the proxy connect us to the server.
-    fn tunnel(
+    async fn tunnel(
         &self,
         t: &mut Transport,
         proxy: &Url,
-        url: &Url,
         start: Usec,
         deadline: Usec,
     ) -> Result<(), String> {
+        let url = self.url;
         let host = if url.host.contains(':') {
             format!("[{}]", url.host)
         } else {
@@ -690,7 +1094,7 @@ impl Client {
                 Progress::End => return Err("Proxy CONNECT aborted".into()),
                 Progress::Done => {}
                 Progress::Blocked => {
-                    if !poll(t, t.events(events as u32) as i16, deadline) {
+                    if !poll(t, t.events(events as u32) as i16, deadline).await {
                         return Err(format!(
                             "Proxy CONNECT aborted due to timeout after {} ms",
                             since_ms(start)
@@ -706,6 +1110,164 @@ impl Client {
             }
         }
     }
+}
+
+/// IPv6 and IPv4 take turns, in the order that the resolver has chosen.
+fn by_turns(addresses: Vec<Sockaddr>) -> Vec<Sockaddr> {
+    let is_6 = |a: &Sockaddr| matches!(a, Sockaddr::Inet6(_));
+    let first = addresses.first().is_some_and(is_6);
+    let (first, second): (Vec<_>, Vec<_>) = addresses.into_iter().partition(|a| is_6(a) == first);
+    let (mut first, mut second) = (first.into_iter(), second.into_iter());
+    let mut out = Vec::with_capacity(first.len() + second.len());
+    loop {
+        let pair = [first.next(), second.next()];
+        if pair.iter().all(Option::is_none) {
+            return out;
+        }
+        out.extend(pair.into_iter().flatten());
+    }
+}
+
+/// Connecting to one of several addresses (RFC 8305): whoever does not answer at once gets competition.
+struct Attempts {
+    next: std::vec::IntoIter<Sockaddr>,
+    pending: Vec<OwnedFd>,
+    local_port: (u16, u16),
+    /// The kernel has given up on one of them.
+    timed_out: bool,
+    /// What went wrong before we could try to connect at all
+    error: Option<String>,
+}
+
+impl Attempts {
+    /// `None` if nobody is there, or not in time.
+    async fn connect(
+        &mut self,
+        body: &Body<'_>,
+        deadline: Usec,
+    ) -> Result<Option<OwnedFd>, String> {
+        let mut next_at = 0;
+        loop {
+            let t = now(libc::CLOCK_MONOTONIC);
+            if t >= deadline {
+                return Ok(None);
+            }
+            if (self.pending.is_empty() || t >= next_at)
+                && let Some(address) = self.next.next()
+            {
+                next_at = usec_add(t, NEXT_ADDRESS_USEC);
+                match self.start(&address, body).await? {
+                    Some(socket) => return Ok(Some(socket)),
+                    None => continue,
+                }
+            }
+            if self.pending.is_empty() {
+                return Ok(None);
+            }
+            let until = if self.next.len() == 0 {
+                deadline
+            } else {
+                deadline.min(next_at)
+            };
+            let fd = |s: &OwnedFd| (s.as_raw_fd(), libc::POLLOUT);
+            wait_for(self.pending.iter().map(fd).collect(), until).await;
+            let is_done = |s: &OwnedFd| {
+                poll_fds(&Wait {
+                    fds: vec![fd(s)],
+                    until: 0,
+                })
+            };
+            while let Some(n) = self.pending.iter().position(is_done) {
+                let socket = self.pending.remove(n);
+                match nix::sys::socket::getsockopt(&socket, nix::sys::socket::sockopt::SocketError)
+                {
+                    Ok(0) => return Ok(Some(socket)),
+                    Ok(e) => {
+                        let e = Errno::from_raw(e);
+                        self.timed_out |= e == Errno::ETIMEDOUT;
+                        log_debug!("connect failed: {}", e.desc());
+                    }
+                    Err(e) => return Err(format!("Recv failure: {}", e.desc())),
+                }
+                next_at = 0;
+            }
+        }
+    }
+
+    /// Returns the socket if it is connected already.
+    async fn start(
+        &mut self,
+        address: &Sockaddr,
+        body: &Body<'_>,
+    ) -> Result<Option<OwnedFd>, String> {
+        let family = match address {
+            Sockaddr::Inet(_) => libc::AF_INET,
+            Sockaddr::Inet6(_) => libc::AF_INET6,
+            _ => libc::AF_UNIX,
+        };
+        let type_ = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        // SAFETY: only takes numbers.
+        let fd = match Errno::result(unsafe { libc::socket(family, type_, 0) }) {
+            Ok(fd) => fd,
+            Err(e) => {
+                log_debug!("Failed to create a socket: {}", e.desc());
+                return Ok(None);
+            }
+        };
+        // SAFETY: the new descriptor is owned by nobody else.
+        let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+        let _ = nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::TcpNoDelay, &true);
+        let _ = nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::KeepAlive, &true);
+        if let Body::Get(receiver) = body
+            && receiver.socket(fd)
+        {
+            hand_over().await;
+            if !receiver.data(&[]) {
+                return Err("operation aborted by callback".into());
+            }
+        }
+        if let Err(e) = bind_local(&socket, family, self.local_port) {
+            self.error = Some(format!(
+                "bind failed with errno {}: {}",
+                e as i32,
+                sd_basic::errno::strerror(e)
+            ));
+            return Ok(None);
+        }
+        let raw = address.to_raw();
+        // SAFETY: the address goes with its size.
+        match Errno::result(unsafe { libc::connect(fd, raw.as_ptr(), raw.len()) }) {
+            Ok(_) => return Ok(Some(socket)),
+            Err(Errno::EINPROGRESS) => self.pending.push(socket),
+            Err(e) => log_debug!("connect failed: {}", e.desc()),
+        }
+        Ok(None)
+    }
+}
+
+/// To the first port of the range that is free
+fn bind_local(socket: &OwnedFd, family: i32, (first, n): (u16, u16)) -> Result<(), Errno> {
+    let ports = first..=first.saturating_add(n.saturating_sub(1));
+    let any: IpAddr = match family {
+        libc::AF_INET => Ipv4Addr::UNSPECIFIED.into(),
+        libc::AF_INET6 => Ipv6Addr::UNSPECIFIED.into(),
+        _ => return Ok(()),
+    };
+    if first == 0 {
+        return Ok(());
+    }
+    let mut r = Ok(());
+    for port in ports {
+        let address = match any {
+            IpAddr::V4(a) => Sockaddr::Inet(std::net::SocketAddrV4::new(a, port)),
+            IpAddr::V6(a) => Sockaddr::Inet6(SocketAddrV6::new(a, port, 0, 0)),
+        };
+        r = sd_basic::socket_address::bind(socket.as_fd(), &address);
+        if r.is_ok() {
+            break;
+        }
+    }
+    r
 }
 
 /// `files` only matter for the certificate of the client.
@@ -765,12 +1327,17 @@ fn tls_connection(
 }
 
 /// Waits until the handshake with `url` is over.
-fn handshake(t: &mut Transport, url: &Url, start: Usec, deadline: Usec) -> Result<(), String> {
+async fn handshake(
+    t: &mut Transport,
+    url: &Url,
+    start: Usec,
+    deadline: Usec,
+) -> Result<(), String> {
     loop {
         match t.handshake() {
             Ok(Progress::Done) => return Ok(()),
             Ok(Progress::Blocked) => {
-                if !poll(t, t.events(libc::EPOLLIN as u32) as i16, deadline) {
+                if !poll(t, t.events(libc::EPOLLIN as u32) as i16, deadline).await {
                     return Err(format!(
                         "SSL connection timed out after {} milliseconds",
                         since_ms(start)
@@ -789,37 +1356,6 @@ fn authorization(name: &str, url: &Url) -> String {
         Some(c) if c.contains(':') => format!("{name}: Basic {}\r\n", base64mem(c)),
         Some(c) => format!("{name}: Basic {}\r\n", base64mem(format!("{c}:"))),
         None => String::new(),
-    }
-}
-
-fn connect_address(address: &Sockaddr, deadline: Usec) -> Result<OwnedFd, Errno> {
-    let family = match address {
-        Sockaddr::Inet(_) => libc::AF_INET,
-        Sockaddr::Inet6(_) => libc::AF_INET6,
-        _ => libc::AF_UNIX,
-    };
-    let raw = address.to_raw();
-    let type_ = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
-    // SAFETY: only takes numbers.
-    let fd = Errno::result(unsafe { libc::socket(family, type_, 0) })?;
-    // SAFETY: the new descriptor is owned by nobody else.
-    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
-    // SAFETY: the address goes with its size.
-    let r = unsafe { libc::connect(socket.as_raw_fd(), raw.as_ptr(), raw.len()) };
-    let r = Errno::result(r);
-    let _ = nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::TcpNoDelay, &true);
-    let _ = nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::KeepAlive, &true);
-    match r {
-        Ok(_) => return Ok(socket),
-        Err(Errno::EINPROGRESS) => {}
-        Err(e) => return Err(e),
-    }
-    if !poll_fd(socket.as_raw_fd(), libc::POLLOUT, deadline) {
-        return Err(Errno::ETIMEDOUT);
-    }
-    match nix::sys::socket::getsockopt(&socket, nix::sys::socket::sockopt::SocketError)? {
-        0 => Ok(socket),
-        e => Err(Errno::from_raw(e)),
     }
 }
 
@@ -888,6 +1424,60 @@ impl HeaderSize {
     }
 }
 
+/// Lines that begin with a space belong to the one before them.
+fn unfold(head: &[u8]) -> Vec<u8> {
+    let is_blank = |c: &u8| matches!(c, b' ' | b'\t');
+    let mut out: Vec<u8> = Vec::with_capacity(head.len());
+    for (n, line) in head.split_inclusive(|c| *c == b'\n').enumerate() {
+        if n < 2 || !line.first().is_some_and(is_blank) {
+            out.extend_from_slice(line);
+            continue;
+        }
+        while out
+            .last()
+            .is_some_and(|c| is_blank(c) || matches!(c, b'\r' | b'\n'))
+        {
+            out.pop();
+        }
+        out.push(b' ');
+        let start = line.iter().position(|c| !is_blank(c)).unwrap_or(line.len());
+        out.extend_from_slice(&line[start..]);
+    }
+    out
+}
+
+fn parse_status(line: &[u8]) -> Result<u16, String> {
+    let line = line.trim_ascii_start();
+    let code = |s: &[u8]| {
+        let digits = s
+            .first_chunk::<3>()
+            .filter(|d| d.iter().all(u8::is_ascii_digit))?;
+        Some(digits.iter().fold(0, |n, d| n * 10 + u16::from(d - b'0')))
+    };
+    let status = match line {
+        [b'H', b'T', b'T', b'P', b'/', b'1', rest @ ..] => match rest {
+            [b'.', b'0' | b'1', b' ' | b'\t', rest @ ..] => code(rest),
+            _ => None,
+        }
+        .ok_or("Unsupported HTTP/1 subversion in response")?,
+        [
+            b'H',
+            b'T',
+            b'T',
+            b'P',
+            b'/',
+            b'2' | b'3',
+            b' ' | b'\t',
+            rest @ ..,
+        ] => code(rest).ok_or("Received HTTP/0.9 when not allowed")?,
+        _ => return Err("Unsupported HTTP version in response".into()),
+    };
+    if status < 100 {
+        return Err("Unsupported response code in HTTP response".into());
+    }
+    Ok(status)
+}
+
 /// Takes one head of an answer off the input, `None` if it is not complete.
 fn parse_head(input: &mut Vec<u8>, size: &mut HeaderSize) -> Result<Option<Response>, String> {
     let prefix = &input[..input.len().min(5)];
@@ -925,13 +1515,12 @@ fn parse_head(input: &mut Vec<u8>, size: &mut HeaderSize) -> Result<Option<Respo
         seen: 0,
         ..new_size
     };
-    let head: Vec<u8> = input.drain(..end).collect();
-    let head = String::from_utf8_lossy(&head);
+    let raw: Vec<u8> = input.drain(..end).collect();
+    let raw = unfold(&raw);
+    let status = parse_status(raw.split(|c| *c == b'\n').next().unwrap_or_default())?;
+    let head = String::from_utf8_lossy(&raw);
     let mut lines = head.lines();
-    let status = lines.next().unwrap_or_default().split_whitespace().nth(1);
-    let Some(status) = status.filter(|s| s.len() == 3).and_then(|s| s.parse().ok()) else {
-        return Err("Unsupported HTTP/1 subversion in response".into());
-    };
+    lines.next();
     let headers = lines
         .filter_map(|l| l.split_once(':'))
         .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
@@ -940,6 +1529,7 @@ fn parse_head(input: &mut Vec<u8>, size: &mut HeaderSize) -> Result<Option<Respo
         status,
         headers,
         body: Vec::new(),
+        lines: raw,
     }))
 }
 
@@ -965,6 +1555,7 @@ struct Answer {
     chunk: Chunk,
     /// The trailers count as well.
     headers: HeaderSize,
+    trailers: Vec<Vec<u8>>,
     complete: bool,
 }
 
@@ -974,16 +1565,27 @@ impl Answer {
             Length::Known(0)
         } else if r.has_token("Transfer-Encoding", "chunked") {
             Length::Chunked
-        } else if let Some(n) = r.header("Content-Length") {
-            Length::Known(n.parse().ok().ok_or("Invalid Content-Length: value")?)
         } else {
-            Length::UntilClose
+            let mut length = Length::UntilClose;
+            for (_, n) in r
+                .headers
+                .iter()
+                .filter(|(n, _)| n.eq_ignore_ascii_case("Content-Length"))
+            {
+                match content_length(n) {
+                    LengthValue::Known(n) => length = Length::Known(n),
+                    LengthValue::TooLarge => {}
+                    LengthValue::Bad => return Err("Invalid Content-Length: value".into()),
+                }
+            }
+            length
         };
         Ok(Self {
             length,
             received: 0,
             chunk: Chunk::Length(String::new()),
             headers: HeaderSize::default(),
+            trailers: Vec::new(),
             complete: false,
         })
     }
@@ -1084,6 +1686,11 @@ impl Answer {
                         break;
                     }
                     self.headers.add_header(line.len() + 1)?;
+                    let line = check_bytes(&line)?;
+                    if !line.contains(&b':') {
+                        return Err(NO_COLON.into());
+                    }
+                    self.trailers.push([line, b"\r\n"].concat());
                 }
                 Chunk::Trailer(line) => {
                     if line.ends_with(b"\r") {
@@ -1113,7 +1720,7 @@ enum Sending {
     clippy::too_many_lines,
     reason = "one loop, whose arms share their state"
 )]
-fn exchange(
+async fn exchange(
     t: &mut Transport,
     request: &str,
     expect: bool,
@@ -1136,11 +1743,14 @@ fn exchange(
     };
     let mut response: Option<(Response, Answer)> = None;
     let mut headers = HeaderSize::default();
+    let mut early = false;
     let mut anything = false;
     let mut body_used = false;
     let mut send_error = None;
     // The request will not be complete.
     let mut broken = false;
+    let is_taken = !matches!(body, Body::Upload(_));
+    let is_get = matches!(body, Body::Get(_));
 
     loop {
         if let Sending::Waiting(until) = sending
@@ -1149,11 +1759,11 @@ fn exchange(
             log_debug!("Done waiting for 100-continue");
             sending = Sending::Body;
         }
-        if sending == Sending::Body
-            && let Body::Data(data, _) = body
-        {
-            // Can be sent again on another connection, hence `body_used` stays as it is.
-            output.extend_from_slice(data);
+        if sending == Sending::Body && !matches!(body, Body::Upload(_)) {
+            if let Body::Data(data, _) = body {
+                // Can be sent again on another connection, hence `body_used` stays as it is.
+                output.extend_from_slice(data);
+            }
             sending = Sending::Done;
         }
         if sending == Sending::Body
@@ -1245,7 +1855,7 @@ fn exchange(
                     } else {
                         deadline
                     };
-                    poll(t, t.events(wanted as u32) as i16, until);
+                    poll(t, t.events(wanted as u32) as i16, until).await;
                 }
                 continue;
             }
@@ -1262,14 +1872,25 @@ fn exchange(
 
         if response.is_none() {
             while !input.is_empty() {
-                match parse_head(&mut input, &mut headers)? {
+                let head = parse_head(&mut input, &mut headers).map_err(|e| {
+                    // It has spoken HTTP before.
+                    if early && e.starts_with("Received HTTP/0.9") {
+                        "Invalid status line".into()
+                    } else {
+                        e
+                    }
+                })?;
+                match head {
                     None => break,
                     Some(r) if r.status == 101 => {
+                        give_head(body, r.status, &r.lines)?;
                         return Err(Failure::Error(
                             "unexpected 101 response while not upgrading".into(),
                         ));
                     }
                     Some(r) if r.status < 200 => {
+                        give_head(body, r.status, &r.lines)?;
+                        early = true;
                         if r.status == 100 && matches!(sending, Sending::Waiting(_)) {
                             sending = Sending::Body;
                         }
@@ -1278,6 +1899,7 @@ fn exchange(
                         if r.status == 417 && matches!(sending, Sending::Waiting(_)) {
                             return Err(Failure::ExpectationFailed);
                         }
+                        give_head(body, r.status, &r.lines)?;
                         let mut answer = Answer::new(&r)?;
                         answer.headers = headers;
                         if r.status >= 300 && sending != Sending::Done {
@@ -1292,13 +1914,23 @@ fn exchange(
             }
         }
         if let Some((r, answer)) = &mut response {
-            let mut write: Option<WriteFunction<'_>> = match body {
-                Body::Data(_, write) => Some(write),
-                Body::Upload(_) => None,
+            let follow = r.location().is_some();
+            let mut give = |d: &[u8]| match body {
+                Body::Get(receiver) => follow || receiver.data(d),
+                Body::Data(_, write) => write(d),
+                Body::Upload(_) => true,
             };
+            let mut write: Option<WriteFunction<'_>> = is_taken.then_some(&mut give);
             // Somebody else may have cut it off, if the server does not say that it is done.
             answer.complete |= answer.parse(r, &mut write, &mut input)?
                 || end && answer.length == Length::UntilClose && !t.is_truncated();
+            for line in answer.trailers.drain(..) {
+                if let Body::Get(receiver) = body
+                    && !receiver.trailer(r.status, &line)
+                {
+                    return Err(Failure::Error(REFUSED.into()));
+                }
+            }
             if r.status >= 300 && (sending != Sending::Done || !output.is_empty()) {
                 // Whatever is left of the request, nobody wants it.
                 output.clear();
@@ -1308,7 +1940,11 @@ fn exchange(
             if answer.complete && (end || broken) {
                 return Ok((response.map(|(r, _)| r).unwrap_or_default(), false));
             }
+            if is_get && follow && answer.received > REDIRECT_BODY_MAX {
+                return Ok((response.map(|(r, _)| r).unwrap_or_default(), false));
+            }
         }
+        make_room(body).await?;
         if end {
             return Err(match &response {
                 None if !anything && reused && !body_used => Failure::Stale,

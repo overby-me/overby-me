@@ -25,6 +25,7 @@ rustls = { version = "=0.23.49", default-features = false, features = ["std", "t
 sd-basic = { path = "../sd-basic" }
 sd-compress = { path = "../sd-compress" }
 sd-event = { path = "../sd-event" }
+sd-http = { path = "../sd-http" }
 sd-journal = { path = "../sd-journal" }
 sd-shared = { path = "../sd-shared" }
 sd-tls = { path = "../sd-tls" }

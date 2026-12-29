@@ -1,17 +1,12 @@
 //! What systemd-journal-remote, systemd-journal-upload and systemd-journal-gatewayd have in common: a small
-//! HTTP server and client, which stand in for libmicrohttpd and libcurl, and the helpers around them.
+//! HTTP server, which stands in for libmicrohttpd, and the helpers around it. The client is in `sd-http`.
 
 pub mod event_util;
-mod hpack;
-mod http2;
-pub mod http_client;
-pub mod http_proxy;
 pub mod http_request;
 pub mod http_server;
-mod http_socks;
-pub mod http_transport;
 pub mod journal_compression_util;
 pub mod journal_header_util;
 pub mod microhttpd_util;
 
+pub use sd_http::{http_client, http_proxy, http_transport};
 pub use sd_tls::{tls, x509};

@@ -1845,6 +1845,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-http"
+version = "0.1.0"
+dependencies = [
+ "fuzz-harness",
+ "libc",
+ "nix",
+ "rustls",
+ "sd-basic",
+ "sd-event",
+ "sd-tls",
+]
+
+[[package]]
 name = "sd-hwdb"
 version = "0.1.0"
 dependencies = [
@@ -2707,6 +2720,7 @@ dependencies = [
  "sd-device",
  "sd-dns",
  "sd-event",
+ "sd-http",
  "sd-hwdb",
  "sd-netlink",
  "sd-shared",
@@ -2790,6 +2804,7 @@ dependencies = [
  "sd-basic",
  "sd-compress",
  "sd-event",
+ "sd-http",
  "sd-journal",
  "sd-shared",
  "sd-tls",
@@ -3244,6 +3259,7 @@ dependencies = [
  "sd-daemon-shared",
  "sd-dissect",
  "sd-event",
+ "sd-http",
  "sd-machine-shared",
  "sd-shared",
  "sd-varlink",

@@ -19,12 +19,12 @@ use sd_basic::time::{USEC_PER_SEC, Usec, format_timespan, now, timespec_store};
 use sd_basic::xattr_util::{fd_setcrtime, xsetxattr_full};
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info};
 use sd_compress::{Compression, Decompressor};
-use sd_shared::crypto_util::{DigestContext, dlopen_libcrypto};
-use sd_shared::curl_util::{
+use sd_http::curl_util::{
     CURLE_FILE_COULDNT_READ_FILE, CURLE_OK, CURLOPT_NOPROGRESS, CURLcode, CurlEasy, CurlSlot,
     curl_easy_strerror, curl_glue_make, curl_glue_perform_async, curl_header_strdup,
     curl_parse_http_time, curl_slot_unref,
 };
+use sd_shared::crypto_util::{DigestContext, dlopen_libcrypto};
 use sd_shared::{log_error_synthetic, log_full_synthetic};
 use systemd_import::import_common::import_zero_fill;
 
