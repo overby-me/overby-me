@@ -39,7 +39,7 @@ const CRC32: [u32; 256] = {
     table
 };
 
-fn crc32<'a>(data: impl IntoIterator<Item = &'a u8>) -> u32 {
+pub(crate) fn crc32<'a>(data: impl IntoIterator<Item = &'a u8>) -> u32 {
     !data.into_iter().fold(!0, |c, b| {
         c >> 8 ^ CRC32[((c ^ u32::from(*b)) & 0xff) as usize]
     })
@@ -159,8 +159,8 @@ impl Header {
         self.set_u32(F32::Crc, self.checksum());
     }
 
-    /// `gpt_copy_header()`: the other header for this one. What is not known here is not copied.
-    fn counterpart(&self, m: &Metrics) -> Self {
+    /// `gpt_copy_header()`: the other header for this one, to be put at `lba`. What is not known here is not copied.
+    fn counterpart(&self, m: &Metrics, lba: u64) -> Self {
         let mut other = Self(vec![0; self.0.len()]);
         // Signature, revision and size
         put(&mut other.0, 0, &self.0[..16]);
@@ -172,9 +172,9 @@ impl Header {
         for field in [F32::Entries, F32::EntrySize] {
             other.set_u32(field, self.u32(field));
         }
-        other.set_u64(F64::MyLba, self.u64(F64::AlternativeLba));
+        other.set_u64(F64::MyLba, lba);
         other.set_u64(F64::AlternativeLba, self.u64(F64::MyLba));
-        let entries = if other.u64(F64::MyLba) == PRIMARY_LBA {
+        let entries = if lba == PRIMARY_LBA {
             2
         } else {
             let sectors = self.entries_size().div_ceil(m.sector_size);
@@ -425,7 +425,7 @@ impl Gpt {
         primary.set_u64(F64::AlternativeLba, m.total_sectors - 1);
         primary.set_u64(F64::EntriesLba, 2);
         let mut gpt = Self {
-            backup: primary.counterpart(m),
+            backup: primary.counterpart(m, m.total_sectors - 1),
             entries: vec![0; primary.entries_size() as usize],
             primary,
             only_backup: false,
@@ -439,13 +439,14 @@ impl Gpt {
     pub fn read(dev: &impl Device, m: &Metrics, is_read_only: bool) -> Option<Self> {
         let mut gpt = match Header::read(dev, m, PRIMARY_LBA) {
             Some((primary, entries)) => {
-                let backup = Header::read(dev, m, primary.u64(F64::AlternativeLba));
+                let lba = primary.u64(F64::AlternativeLba);
+                let backup = Header::read(dev, m, lba);
                 // The array is written for both, so it has to have the same shape.
                 let backup = backup
                     .map(|(backup, _)| backup)
                     .filter(|backup| backup.0[80..88] == primary.0[80..88]);
                 Self {
-                    backup: backup.unwrap_or_else(|| primary.counterpart(m)),
+                    backup: backup.unwrap_or_else(|| primary.counterpart(m, lba)),
                     primary,
                     entries,
                     only_backup: false,
@@ -453,11 +454,8 @@ impl Gpt {
             }
             None => {
                 let (backup, entries) = Header::read(dev, m, m.total_sectors - 1)?;
-                if backup.u64(F64::AlternativeLba) != PRIMARY_LBA {
-                    return None;
-                }
                 Self {
-                    primary: backup.counterpart(m),
+                    primary: backup.counterpart(m, PRIMARY_LBA),
                     backup,
                     entries,
                     only_backup: true,
@@ -1005,6 +1003,23 @@ mod tests {
         let gpt = image.read_table().unwrap();
         assert_eq!(gpt.backup.u32(F32::Entries), 128);
         assert_eq!(starts(&gpt), [100]);
+    }
+
+    #[test]
+    fn a_backup_alone_gets_a_primary_header_in_its_place() {
+        let image = Image::new();
+        let m = image.metrics();
+        let mut gpt = table(&m, &[100]);
+        gpt.backup.set_u64(F64::AlternativeLba, 5000);
+        image.write_table(&mut gpt);
+        image.destroy(1);
+
+        let mut gpt = image.read_table().unwrap();
+        assert_eq!(gpt.primary.u64(F64::MyLba), 1);
+        assert_eq!(starts(&gpt), [100]);
+        image.write_table(&mut gpt);
+        image.destroy(Image::SECTORS - 1);
+        assert_eq!(starts(&image.read_table().unwrap()), [100]);
     }
 
     #[test]

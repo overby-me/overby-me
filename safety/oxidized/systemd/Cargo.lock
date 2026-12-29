@@ -1064,6 +1064,7 @@ name = "sd-blkid"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "libc",
  "nix",
  "sd-basic",
@@ -1201,7 +1202,6 @@ name = "sd-dissect"
 version = "0.1.0"
 dependencies = [
  "bitflags",
- "fuzz-harness",
  "libc",
  "nix",
  "sd-basic",
@@ -1241,6 +1241,7 @@ dependencies = [
 name = "sd-fdisk"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "libc",
  "nix",
  "sd-basic",

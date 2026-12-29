@@ -241,8 +241,9 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Fixed**: if only the backup of a GPT is valid, the primary table is written first. libfdisk overwrites the backup first, so that for a
   moment there is no valid table at all.
 - **Fixed**: what somebody can put into a GPT so that libfdisk reads behind its memory, aborts or does not end is refused: a
-  backup header for an array of another size (a new one is made), two copies that overlap (nothing is written), a backup alone that
-  does not belong to a header in sector 1 (that is no GPT), partitions at the end of the 64 bits.
+  backup header for an array of another size (a new one is made), two copies that overlap (nothing is written), partitions at the end
+  of the 64 bits. If a backup alone says that its primary header is not in sector 1, that header still gets there, with that number in
+  it: libfdisk writes one that nobody accepts.
 - **Accepted**: of the partition tables of DOS, BSD, SGI and Sun `systemd-repart` only knows that they are there. libfdisk corrects wrong
   checksums in those of SGI and Sun if repart makes the disk image larger, before it refuses them.
 - **Accepted**: of an MBR no more than 4096 partitions are read. libblkid has no limit, and takes hours for a disk that is made for that.

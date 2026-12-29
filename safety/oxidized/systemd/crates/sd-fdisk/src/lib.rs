@@ -17,3 +17,7 @@ mod partition;
 pub use context::FdiskContext;
 pub use names::fdisk_partname;
 pub use partition::FdiskPartition;
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;

@@ -23,3 +23,7 @@ pub use partitions::{Partition, PartitionFlags, PartitionList, PartitionTable};
 pub use probe::{Filter, Hints, Probe};
 pub use superblocks::{SuperblockFlags, Usage, is_known_filesystem};
 pub use topology::Topology;
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;
