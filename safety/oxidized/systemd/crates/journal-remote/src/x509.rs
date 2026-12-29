@@ -9,6 +9,8 @@ use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 use sd_basic::hexdecoct::hexmem;
 
+use crate::tls_libcrypto;
+
 const MAX_DEPTH: usize = 16;
 /// How many signatures one chain may cost, since who sends it also chooses what to look at.
 const MAX_SIGNATURES: usize = 100;
@@ -39,6 +41,29 @@ const OID_ANY_PURPOSE: &[u8] = &[0x55, 0x1d, 0x25, 0];
 const KEY_USAGE_DIGITAL_SIGNATURE: u8 = 0x80;
 const KEY_USAGE_CERT_SIGN: u8 = 0x04;
 
+/// Whose idea of a good certificate counts: the one that the program uses in C.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Library {
+    /// Of libmicrohttpd: the servers.
+    GnuTls,
+    /// Of libcurl: the clients.
+    OpenSsl,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyKind {
+    Rsa,
+    /// Only for signatures with this padding.
+    RsaPss,
+    P224,
+    P256,
+    P384,
+    P521,
+    Ed25519,
+    Ed448,
+    Other,
+}
+
 /// What is wrong with a chain, in the order of what matters most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VerifyError {
@@ -53,6 +78,10 @@ pub enum VerifyError {
     Purpose,
     UnknownCriticalExtension,
     UnsupportedAlgorithm,
+    /// The key of a CA is too short.
+    WeakCaKey,
+    /// That of the first certificate.
+    WeakKey,
     BadSignature,
     NotYetValid,
     Expired,
@@ -73,7 +102,9 @@ impl VerifyError {
             Self::UnknownCriticalExtension => {
                 "The certificate contains an unknown critical extension. "
             }
-            Self::UnsupportedAlgorithm => "The certificate chain uses insecure algorithm. ",
+            Self::UnsupportedAlgorithm | Self::WeakCaKey | Self::WeakKey => {
+                "The certificate chain uses insecure algorithm. "
+            }
             Self::BadSignature => "The signature in the certificate is invalid. ",
             Self::NotYetValid => "The certificate chain uses not yet valid certificate. ",
             Self::Expired => "The certificate chain uses expired certificate. ",
@@ -94,6 +125,8 @@ impl VerifyError {
             Self::Purpose => ("unsuitable certificate purpose", 26),
             Self::UnknownCriticalExtension => ("unhandled critical extension", 34),
             Self::UnsupportedAlgorithm => ("CA signature digest algorithm too weak", 68),
+            Self::WeakCaKey => ("CA certificate key too weak", 67),
+            Self::WeakKey => ("EE certificate key too weak", 66),
             Self::BadSignature => ("certificate signature failure", 7),
             Self::NotYetValid => ("certificate is not yet valid", 9),
             Self::Expired => ("certificate has expired", 10),
@@ -250,6 +283,10 @@ pub struct Certificate {
     subject_key_id: Option<Vec<u8>>,
     authority_key_id: Option<Vec<u8>>,
     unknown_critical_extension: bool,
+    /// GnuTLS does not read those at all.
+    has_repeated_extensions: bool,
+    /// Has an extension twice, so that nobody knows which one counts.
+    ambiguous: bool,
 }
 
 /// Seconds since the epoch
@@ -293,8 +330,27 @@ fn parse_bit_string(v: &Value<'_>) -> Option<Vec<u8>> {
     v.content.strip_prefix(&[0]).map(<[u8]>::to_vec)
 }
 
+/// Whether nobody trusts the digest of this algorithm for signatures anymore.
+fn has_weak_digest(algorithm: &[u8]) -> bool {
+    const PKCS1: &[u8] = &[6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1];
+    const ECDSA_SHA1: &[u8] = &[6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 1];
+    const SHA1: &[u8] = &[6, 5, 0x2b, 0x0e, 3, 2, 0x1a];
+    match algorithm.strip_prefix(PKCS1) {
+        // MD2, MD5 and SHA-1
+        Some([2 | 4 | 5, ..]) => true,
+        // PSS has the digest among its parameters, the default being SHA-1.
+        Some([10, rest @ ..]) => {
+            !Der(rest)
+                .expect(SEQUENCE)
+                .is_some_and(|p| p.content.starts_with(&[0xa0]))
+                || rest.windows(SHA1.len()).any(|w| w == SHA1)
+        }
+        _ => algorithm.starts_with(ECDSA_SHA1),
+    }
+}
+
 impl Certificate {
-    pub fn from_der(der: &[u8]) -> Option<Self> {
+    pub fn from_der(der: &[u8], library: Library) -> Option<Self> {
         let mut certificate = Der(Der(der).expect(SEQUENCE)?.content);
         let tbs = certificate.expect(SEQUENCE)?;
         let signature_algorithm = certificate.expect(SEQUENCE)?.content.to_vec();
@@ -344,20 +400,112 @@ impl Certificate {
             subject_key_id: None,
             authority_key_id: None,
             unknown_critical_extension: false,
+            has_repeated_extensions: false,
+            ambiguous: false,
         };
         if let Some(extensions) = t.optional(0xa3) {
             let mut seen = BTreeSet::new();
             for e in Der(Der(extensions.content).expect(SEQUENCE)?.content) {
                 let e = Der(e.filter(|v| v.tag == SEQUENCE)?.content);
-                // Of two with the same meaning one would be ignored.
                 let oid = Der(e.0).expect(OID)?.content;
-                if !seen.insert(oid) {
+                if seen.insert(oid) {
+                    c.parse_extension(e)?;
+                } else if library == Library::GnuTls {
                     return None;
+                } else {
+                    c.repeated_extension(oid);
                 }
-                c.parse_extension(e)?;
             }
         }
         Some(c)
+    }
+
+    /// What OpenSSL makes of an extension that comes again: it matters if it knows it, but two lists of names only count as none.
+    fn repeated_extension(&mut self, oid: &[u8]) {
+        self.has_repeated_extensions = true;
+        match oid {
+            [0x55, 0x1d, 0x11] => self.alternative_names.clear(),
+            [0x55, 0x1d, 0x0e | 0x0f | 0x13 | 0x1e | 0x23 | 0x25] => self.ambiguous = true,
+            _ => {}
+        }
+    }
+
+    pub fn der(&self) -> &[u8] {
+        &self.der
+    }
+
+    pub fn key_kind(&self) -> KeyKind {
+        match self.key_algorithm.as_slice() {
+            [6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1, ..] => KeyKind::Rsa,
+            [6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 10, ..] => KeyKind::RsaPss,
+            [6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, curve @ ..] => match curve {
+                [6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7] => KeyKind::P256,
+                [6, 5, 0x2b, 0x81, 4, 0, 0x21] => KeyKind::P224,
+                [6, 5, 0x2b, 0x81, 4, 0, 0x22] => KeyKind::P384,
+                [6, 5, 0x2b, 0x81, 4, 0, 0x23] => KeyKind::P521,
+                _ => KeyKind::Other,
+            },
+            [6, 3, 0x2b, 0x65, 0x70] => KeyKind::Ed25519,
+            [6, 3, 0x2b, 0x65, 0x71] => KeyKind::Ed448,
+            _ => KeyKind::Other,
+        }
+    }
+
+    /// The length of the modulus
+    fn rsa_bits(&self) -> usize {
+        let n = Der(&self.key)
+            .expect(SEQUENCE)
+            .and_then(|k| Der(k.content).expect(INTEGER));
+        let n = n.map(|n| n.content).unwrap_or_default();
+        let zeros = n.iter().take_while(|b| **b == 0).count();
+        let first = n.get(zeros).map_or(0, |b| b.leading_zeros() as usize);
+        (n.len() - zeros) * 8 - first
+    }
+
+    /// Whether the key is long enough.
+    pub fn is_strong(&self, library: Library) -> bool {
+        match (self.key_kind(), library) {
+            (KeyKind::Rsa | KeyKind::RsaPss, Library::GnuTls) => self.rsa_bits() >= 1024,
+            (KeyKind::Rsa | KeyKind::RsaPss, Library::OpenSsl) => self.rsa_bits() >= 2048,
+            // GnuTLS does not know any other curve. OpenSSL does, and an elliptic curve has to have as many bits as P-224.
+            (KeyKind::Other, Library::GnuTls) => false,
+            (KeyKind::Other, Library::OpenSsl) => tls_libcrypto::key_bits(self) >= 224,
+            _ => true,
+        }
+    }
+
+    /// Whether `issuer` has signed it.
+    fn verify_signed_by(
+        &self,
+        issuer: &Self,
+        algorithms: &WebPkiSupportedAlgorithms,
+        library: Library,
+    ) -> Result<(), VerifyError> {
+        if has_weak_digest(&self.signature_algorithm) {
+            return Err(VerifyError::UnsupportedAlgorithm);
+        }
+        if !issuer.is_strong(library) {
+            return Err(VerifyError::WeakCaKey);
+        }
+        let candidates: Vec<_> = algorithms
+            .all
+            .iter()
+            .copied()
+            .filter(|a| a.signature_alg_id().as_ref() == self.signature_algorithm)
+            .filter(|a| a.public_key_alg_id().as_ref() == issuer.key_algorithm)
+            .collect();
+        let short = issuer.key_kind() == KeyKind::Rsa && issuer.rsa_bits() < 2048;
+        let good = if candidates.is_empty() || short {
+            tls_libcrypto::verify_certificate(self, issuer)
+                .ok_or(VerifyError::UnsupportedAlgorithm)?
+        } else {
+            issuer.verify_signature(&candidates, &self.tbs, &self.signature)
+        };
+        if good {
+            Ok(())
+        } else {
+            Err(VerifyError::BadSignature)
+        }
     }
 
     fn parse_extension(&mut self, mut e: Der<'_>) -> Option<()> {
@@ -419,7 +567,9 @@ impl Certificate {
 
     /// Whether this can be the issuer of `c`.
     fn matches_issuer_of(&self, c: &Self) -> bool {
-        self.subject == c.issuer
+        !self.ambiguous
+            && !c.ambiguous
+            && self.subject == c.issuer
             && match (&self.subject_key_id, &c.authority_key_id) {
                 (Some(a), Some(b)) => a == b,
                 _ => true,
@@ -509,6 +659,11 @@ impl Certificate {
             .any(|a| a.verify_signature(&self.key, message, signature).is_ok())
     }
 
+    /// Whether its signature is not worth anything, that of somebody who signs for himself aside.
+    pub fn has_weak_signature(&self) -> bool {
+        !self.self_issued() && has_weak_digest(&self.signature_algorithm)
+    }
+
     /// Whether the key is there for handshakes, and not only for certificates.
     pub fn allows_digital_signature(&self) -> bool {
         self.key_usage
@@ -539,19 +694,21 @@ impl Certificate {
             .any(|p| p == purpose || p == OID_ANY_PURPOSE)
     }
 
-    /// As the issuer of a certificate with `below` CAs between the two and the end. `lenient` is GnuTLS' view: a
+    /// As the issuer of a certificate with `below` CAs between the two and the end. In GnuTLS' view a
     /// trusted certificate that signs itself is a CA unless it says that it is none.
-    fn verify_ca(&self, trusted: bool, lenient: bool, below: usize) -> Result<(), VerifyError> {
+    fn verify_ca(&self, trusted: bool, library: Library, below: usize) -> Result<(), VerifyError> {
         match self.basic_constraints {
             Some((true, None)) => {}
             Some((true, Some(n))) if below as u64 <= n => {}
             Some((true, Some(_))) => return Err(VerifyError::PathLength),
             Some((false, _)) => return Err(VerifyError::NotACa),
             // Version 1 has no way to say so, thus whoever trusts it says it.
-            None if trusted && self.self_issued() && (lenient || self.version == 0) => {}
+            None if trusted
+                && self.self_issued()
+                && (library == Library::GnuTls || self.version == 0) => {}
             // OpenSSL takes the word of the key usage for it.
             None if trusted
-                && !lenient
+                && library == Library::OpenSsl
                 && self.key_usage.is_some_and(|u| u & KEY_USAGE_CERT_SIGN != 0) => {}
             None => return Err(VerifyError::NotACa),
         }
@@ -763,7 +920,7 @@ fn attribute_to_string(a: &Attribute) -> Option<String> {
 }
 
 /// What is trusted, usually one certificate authority.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct TrustStore(Vec<Certificate>);
 
 impl TrustStore {
@@ -771,9 +928,15 @@ impl TrustStore {
     pub fn from_pem(pem: &[u8]) -> Option<Self> {
         let certificates: Vec<_> = CertificateDer::pem_slice_iter(pem)
             .map_while(Result::ok)
-            .filter_map(|c| Certificate::from_der(&c))
+            .filter_map(|c| Certificate::from_der(&c, Library::OpenSsl))
             .collect();
         (!certificates.is_empty()).then_some(Self(certificates))
+    }
+
+    /// Those that GnuTLS can read as well. `None` if there is none.
+    pub fn for_gnutls(mut self) -> Option<Self> {
+        self.0.retain(|c| !c.has_repeated_extensions);
+        (!self.0.is_empty()).then_some(self)
     }
 
     /// The names, for a server to tell which certificates it would like to see.
@@ -783,7 +946,7 @@ impl TrustStore {
 
     /// Whether the first certificate of the chain leads to one of ours. The others can be in any order.
     /// `purpose` is an extended key usage that it and its issuers have to allow for if they list any. Clients give
-    /// one, and servers, which are GnuTLS, do not.
+    /// one, so the rules are those of OpenSSL. Servers, which are GnuTLS, do not.
     pub fn verify(
         &self,
         chain: &[Certificate],
@@ -795,16 +958,28 @@ impl TrustStore {
         if !end.allows_purpose(purpose) {
             return Err(VerifyError::Purpose);
         }
+        let library = if purpose.is_some() {
+            Library::OpenSsl
+        } else {
+            Library::GnuTls
+        };
         let mut search = Search {
             store: self,
             chain,
+            library,
             purpose,
             now,
             algorithms,
             budget: MAX_SIGNATURES,
             name_checks: MAX_NAME_CHECKS,
         };
-        search.build(&mut vec![end])
+        let r = search.build(&mut vec![end]);
+        // OpenSSL looks at the keys once it has a chain, and before it looks at signatures and times.
+        let has_chain = r.is_ok() || r.is_err_and(|e| e >= VerifyError::UnsupportedAlgorithm);
+        if has_chain && !end.is_strong(library) {
+            return Err(VerifyError::WeakKey);
+        }
+        r
     }
 
     /// Whether we trust the certificate itself. Another one of the same name with the same key will not do: anybody
@@ -817,6 +992,7 @@ impl TrustStore {
 struct Search<'a> {
     store: &'a TrustStore,
     chain: &'a [Certificate],
+    library: Library,
     purpose: Option<&'a [u8]>,
     now: i64,
     algorithms: &'a WebPkiSupportedAlgorithms,
@@ -879,7 +1055,7 @@ impl<'a> Search<'a> {
         // Those that renew their own certificate do not make the path longer.
         issuer.verify_ca(
             trusted,
-            self.purpose.is_none(),
+            self.library,
             path.iter().skip(1).filter(|p| !p.self_issued()).count(),
         )?;
         if !issuer.allows_purpose(self.purpose) {
@@ -900,23 +1076,7 @@ impl<'a> Search<'a> {
             .budget
             .checked_sub(1)
             .ok_or(VerifyError::UnknownIssuer)?;
-        let candidates: Vec<_> = self
-            .algorithms
-            .all
-            .iter()
-            .copied()
-            .filter(|a| {
-                a.signature_alg_id().as_ref() == c.signature_algorithm
-                    && a.public_key_alg_id().as_ref() == issuer.key_algorithm
-            })
-            .collect();
-        if candidates.is_empty() {
-            return Err(VerifyError::UnsupportedAlgorithm);
-        }
-        if !issuer.verify_signature(&candidates, &c.tbs, &c.signature) {
-            return Err(VerifyError::BadSignature);
-        }
-        Ok(())
+        c.verify_signed_by(issuer, self.algorithms, self.library)
     }
 }
 

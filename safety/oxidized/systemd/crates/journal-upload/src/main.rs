@@ -2,6 +2,10 @@
 
 sd_basic::link_shared_library!();
 
+sd_basic::dlopen_notes! {
+    suggested: "libcrypto.so.4";
+}
+
 mod journal_upload_journal;
 
 use std::ffi::{CString, OsStr, OsString};

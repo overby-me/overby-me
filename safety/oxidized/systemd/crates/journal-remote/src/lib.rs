@@ -11,4 +11,5 @@ pub mod journal_compression_util;
 pub mod journal_header_util;
 pub mod microhttpd_util;
 pub mod tls;
+mod tls_libcrypto;
 pub mod x509;

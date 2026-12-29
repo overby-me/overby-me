@@ -58,7 +58,7 @@ can show, with the hardware that QEMU and the kernel emulate, is in the tests in
 ## 4. Worse than C
 
 - `--grep=` and `LogFilterPatterns=` lack PCRE2's UTF mode.
-- The journal's network programs: P-521, Ed448, HTTPS and SOCKS proxies, HTTP/2.
+- The journal's network programs: HTTPS and SOCKS proxies, HTTP/2.
 - Messages about JSON do not say where the mistake is. `sd_varlink::json::Value` would have to carry positions.
 - `ERRNO=` is missing in some messages.
 - Size: 54 MB for all programs and their shared library, C has 29.

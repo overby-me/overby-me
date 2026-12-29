@@ -1,5 +1,5 @@
 //! What libmicrohttpd uses of GnuTLS and libcurl of OpenSSL, by means of rustls. Certificates are looked at by
-//! [`crate::x509`], since rustls-webpki refuses many that the two accept.
+//! [`crate::x509`], since rustls-webpki refuses many that the two accept, and [`crate::tls_libcrypto`] knows more algorithms.
 
 use std::fmt;
 use std::sync::Arc;
@@ -18,7 +18,8 @@ use rustls::{
 };
 use sd_basic::time::{USEC_PER_SEC, now};
 
-use crate::x509::{Certificate, OID_SERVER_AUTH, TrustStore, VerifyError};
+use crate::tls_libcrypto;
+use crate::x509::{Certificate, KeyKind, Library, OID_SERVER_AUTH, TrustStore, VerifyError};
 
 // Later versions of rustls deprecate it for not having post-quantum algorithms, but the others are not made of
 // Rust at all, or not finished.
@@ -35,6 +36,19 @@ fn algorithms() -> WebPkiSupportedAlgorithms {
     crypto_provider().signature_verification_algorithms
 }
 
+fn supported_schemes() -> Vec<SignatureScheme> {
+    let mut schemes = algorithms().supported_schemes();
+    schemes.extend(tls_libcrypto::more_schemes());
+    // The peer may take the first one that suits its key, and a short RSA key has no room for the longest digests.
+    let rank = |s: &SignatureScheme| match u16::from(*s) {
+        0x0403 | 0x0503 | 0x0603 | 0x0807 | 0x0808 => 0,
+        0x0804..=0x080b => 1,
+        _ => 2,
+    };
+    schemes.sort_by_key(|s| (rank(s), u16::from(*s)));
+    schemes
+}
+
 fn now_seconds() -> i64 {
     (now(libc::CLOCK_REALTIME) / USEC_PER_SEC) as i64
 }
@@ -45,6 +59,10 @@ pub enum KeyPairError {
     BadCertificate,
     BadKey,
     Mismatch,
+    /// Only for OpenSSL
+    ShortKey,
+    /// Of the signature of the certificate, likewise
+    WeakDigest,
 }
 
 impl fmt::Display for KeyPairError {
@@ -55,27 +73,47 @@ impl fmt::Display for KeyPairError {
                 "The private key cannot be read, or is of a kind that is not supported."
             }
             Self::Mismatch => "Private key does not match the certificate public key",
+            Self::ShortKey => "The key of the certificate is too short.",
+            Self::WeakDigest => "The certificate has a signature with a weak digest.",
         })
     }
 }
 
 /// A key with its certificates, the one that belongs to the key first.
-fn load_key_pair(key: &[u8], certificates: &[u8]) -> Result<CertifiedKey, KeyPairError> {
+fn load_key_pair(
+    pem: &[u8],
+    certificates: &[u8],
+    library: Library,
+) -> Result<CertifiedKey, KeyPairError> {
     let chain = CertificateDer::pem_slice_iter(certificates).collect::<Result<Vec<_>, _>>();
     let chain = chain.ok().ok_or(KeyPairError::BadCertificate)?;
     let certificate = chain
         .first()
-        .and_then(|c| Certificate::from_der(c))
+        .and_then(|c| Certificate::from_der(c, library))
         .ok_or(KeyPairError::BadCertificate)?;
+    if library == Library::OpenSsl {
+        if !certificate.is_strong(library) {
+            return Err(KeyPairError::ShortKey);
+        }
+        if certificate.has_weak_signature() {
+            return Err(KeyPairError::WeakDigest);
+        }
+    }
 
-    let key = PrivateKeyDer::from_pem_slice(key)
+    let key = PrivateKeyDer::from_pem_slice(pem)
         .ok()
-        .ok_or(KeyPairError::BadKey)?;
-    let key = provider()
-        .key_provider
-        .load_private_key(key)
-        .ok()
-        .ok_or(KeyPairError::BadKey)?;
+        .and_then(|k| provider().key_provider.load_private_key(k).ok());
+    let Some(key) = key else {
+        // Only OpenSSL knows other curves, though there is no use for them.
+        if library == Library::GnuTls && certificate.key_kind() == KeyKind::Other {
+            return Err(KeyPairError::BadKey);
+        }
+        return match tls_libcrypto::load_key(pem, &certificate) {
+            None => Err(KeyPairError::BadKey),
+            Some(None) => Err(KeyPairError::Mismatch),
+            Some(Some(key)) => Ok(CertifiedKey::new(chain, key)),
+        };
+    };
     if key
         .public_key()
         .is_some_and(|k| k.as_ref() != certificate.key_info())
@@ -112,8 +150,9 @@ fn verify_handshake_signature(
     certificate: &CertificateDer<'_>,
     signature: &DigitallySignedStruct,
     tls13: bool,
+    library: Library,
 ) -> Result<HandshakeSignatureValid, Error> {
-    let certificate = Certificate::from_der(certificate)
+    let certificate = Certificate::from_der(certificate, library)
         .ok_or(Error::InvalidCertificate(CertificateError::BadEncoding))?;
     if !certificate.allows_digital_signature() {
         return Err(Error::InvalidCertificate(CertificateError::InvalidPurpose));
@@ -124,16 +163,31 @@ fn verify_handshake_signature(
             | SignatureScheme::RSA_PKCS1_SHA384
             | SignatureScheme::RSA_PKCS1_SHA512
     );
-    let (_, candidates) = algorithms()
+    let algorithms = algorithms();
+    let candidates = algorithms
         .mapping
         .iter()
         .find(|(scheme, _)| *scheme == signature.scheme && !(tls13 && pkcs1))
-        .ok_or(Error::PeerMisbehaved(
+        .map(|(_, candidates)| *candidates);
+    if candidates.is_none() && !tls_libcrypto::more_schemes().contains(&signature.scheme) {
+        return Err(Error::PeerMisbehaved(
             PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme,
-        ))?;
-    // Only up to version 1.2 is the curve independent of the scheme.
-    let candidates = if tls13 { &candidates[..1] } else { candidates };
-    if certificate.verify_signature(candidates, message, signature.signature()) {
+        ));
+    }
+    let good = candidates.is_some_and(|c| {
+        // Only up to version 1.2 is the curve independent of the scheme.
+        let c = if tls13 { &c[..1] } else { c };
+        certificate.verify_signature(c, message, signature.signature())
+    });
+    if good
+        || tls_libcrypto::verify_handshake_signature(
+            &certificate,
+            signature.scheme,
+            message,
+            signature.signature(),
+            tls13,
+        )
+    {
         Ok(HandshakeSignatureValid::assertion())
     } else {
         Err(Error::InvalidCertificate(CertificateError::BadSignature))
@@ -171,7 +225,7 @@ impl ClientCertVerifier for RequestCertificate {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_handshake_signature(message, certificate, signature, false)
+        verify_handshake_signature(message, certificate, signature, false, Library::GnuTls)
     }
 
     fn verify_tls13_signature(
@@ -180,11 +234,11 @@ impl ClientCertVerifier for RequestCertificate {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_handshake_signature(message, certificate, signature, true)
+        verify_handshake_signature(message, certificate, signature, true, Library::GnuTls)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        algorithms().supported_schemes()
+        supported_schemes()
     }
 }
 
@@ -199,12 +253,14 @@ pub struct ServerTls {
 impl ServerTls {
     /// All arguments are in PEM format.
     pub fn new(key: &[u8], certificates: &[u8], trust: Option<&[u8]>) -> Result<Self, String> {
-        let key = load_key_pair(key, certificates)
+        let key = load_key_pair(key, certificates, Library::GnuTls)
             .map_err(|e| format!("GnuTLS failed to setup x509 certificate/key: {e}"))?;
         let key = SingleKey(Arc::new(key));
         let trust = match trust {
             Some(pem) => Some(Arc::new(
-                TrustStore::from_pem(pem).ok_or("Bad trust certificate format.")?,
+                TrustStore::from_pem(pem)
+                    .and_then(TrustStore::for_gnutls)
+                    .ok_or("Bad trust certificate format.")?,
             )),
             None => None,
         };
@@ -266,7 +322,7 @@ impl ServerCertVerifier for VerifyServer {
         let error = |s| Error::Other(rustls::OtherError(Arc::new(ServerCertificateError(s))));
         let chain: Vec<_> = std::iter::once(end)
             .chain(intermediates)
-            .map_while(|c| Certificate::from_der(c))
+            .map_while(|c| Certificate::from_der(c, Library::OpenSsl))
             .collect();
         trust
             .verify(&chain, Some(OID_SERVER_AUTH), now_seconds(), &algorithms())
@@ -286,7 +342,7 @@ impl ServerCertVerifier for VerifyServer {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_handshake_signature(message, certificate, signature, false)
+        verify_handshake_signature(message, certificate, signature, false, Library::OpenSsl)
     }
 
     fn verify_tls13_signature(
@@ -295,11 +351,11 @@ impl ServerCertVerifier for VerifyServer {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_handshake_signature(message, certificate, signature, true)
+        verify_handshake_signature(message, certificate, signature, true, Library::OpenSsl)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        algorithms().supported_schemes()
+        supported_schemes()
     }
 }
 
@@ -328,7 +384,7 @@ pub fn client_config(
         }));
     let mut config = match key {
         Some((key, certificates)) => builder.with_client_cert_resolver(Arc::new(SingleKey(
-            Arc::new(load_key_pair(key, certificates)?),
+            Arc::new(load_key_pair(key, certificates, Library::OpenSsl)?),
         ))),
         None => builder.with_no_client_auth(),
     };

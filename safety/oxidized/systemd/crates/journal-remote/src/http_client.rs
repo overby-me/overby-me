@@ -546,6 +546,12 @@ impl Client {
                 bad_certificate("error:0480006C:PEM routines::no start line")
             }
             KeyPairError::BadKey => bad_key(),
+            KeyPairError::ShortKey => {
+                bad_certificate("error:0A00018F:SSL routines::ee key too small")
+            }
+            KeyPairError::WeakDigest => {
+                bad_certificate("error:0A00018E:SSL routines::ca md too weak")
+            }
             KeyPairError::Mismatch => e.to_string(),
         })?;
         // What is not a valid name is not sent. The certificate is compared with the real one.

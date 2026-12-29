@@ -124,7 +124,7 @@ not there.
 
 | Library | Used by |
 |-|-|
-| `libcrypto.so.4` or `.3` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup |
+| `libcrypto.so.4` or `.3` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup, and the journal's network programs for keys that ring does not know |
 | `libssl.so.4` or `.3` | resolved (DNS over TLS) |
 | `libcryptsetup.so.12` | cryptsetup, veritysetup, integritysetup, cryptenroll, growfs, homework, repart, and whatever opens an encrypted image |
 | `libblkid.so.1` | udevd, repart, makefs, growfs, validatefs, cryptsetup, bootctl and all that look for the ESP, pcrextend |

@@ -147,8 +147,10 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Accepted**: `--vacuum-size=` and its relatives, and journald, skip journal files whose names are not UTF-8. Whatever reads a journal
   opens them, but has other characters in place of these bytes in its messages. Wall messages that are not UTF-8 are converted.
 - **Accepted**: `journalctl --header` always prints a decimal point, C follows the locale.
-- **Gap**: TLS is rustls instead of GnuTLS and OpenSSL. P-521, Ed448, SHA-1 and RSA below 2048 bits are refused, and so are
-  certificates that have an extension twice. `--gnutls-log=` is checked and has no effect.
+- **Accepted**: TLS is rustls instead of GnuTLS and OpenSSL. It has no TLS 1.0 and 1.1, of TLS 1.2 only the cipher suites with ECDHE and
+  GCM or ChaCha20, and no key exchange with P-521, X448, finite fields or ML-KEM. Keys and signatures that it does not have are left to
+  libcrypto, if there is one: P-521, Ed448, and RSA below 2048 bits, which only the servers accept, as in C. Messages about handshakes
+  that fail are others. `--gnutls-log=` is checked and has no effect.
 - **Gap**: journal-upload has no SOCKS and no HTTPS proxies (an error) and no HTTP/2.
 - **Accepted**: journal-gatewayd serves all connections in one thread.
 

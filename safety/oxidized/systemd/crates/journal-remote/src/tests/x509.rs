@@ -214,11 +214,11 @@ fn times() {
 fn garbage_does_not_panic() {
     let der = certificates(pem!("server-san")).remove(0).der;
     for i in 0..der.len() {
-        assert!(Certificate::from_der(&der[..i]).is_none());
+        assert!(Certificate::from_der(&der[..i], Library::GnuTls).is_none());
         for flip in [1, 0x20, 0x80, 0xff] {
             let mut d = der.clone();
             d[i] ^= flip;
-            if let Some(c) = Certificate::from_der(&d) {
+            if let Some(c) = Certificate::from_der(&d, Library::GnuTls) {
                 let _ = c.distinguished_name();
                 let _ = c.verify_host("localhost");
             }
@@ -254,8 +254,10 @@ fn duplicate_extensions() {
     }
 
     let der = &certificates(include_bytes!("pki/ca.crt"))[0].der;
-    assert!(Certificate::from_der(&rebuild(der, 1)).is_some());
-    assert!(Certificate::from_der(&rebuild(der, 2)).is_none());
+    assert!(Certificate::from_der(&rebuild(der, 1), Library::GnuTls).is_some());
+    let lenient = Certificate::from_der(&rebuild(der, 2), Library::OpenSsl).unwrap();
+    assert!(lenient.ambiguous);
+    assert!(Certificate::from_der(&rebuild(der, 2), Library::GnuTls).is_none());
 }
 
 /// The verdicts are those of `openssl verify -partial_chain -purpose sslserver`, and without a purpose those of
@@ -342,14 +344,16 @@ fn fuzz_x509() {
         .seeds(seeds)
         .run(|data| {
             let _ = TrustStore::from_pem(data);
-            let Some(certificate) = Certificate::from_der(data) else {
-                return;
-            };
-            let _ = certificate.distinguished_name();
-            let _ = certificate.common_name();
-            let _ = certificate.verify_host("example.com");
-            let _ = certificate.verify_host("192.0.2.1");
-            let _ = certificate.allows_digital_signature();
-            let _ = trust.verify(&[certificate], None, NOW, &algorithms);
+            for library in [Library::GnuTls, Library::OpenSsl] {
+                let Some(certificate) = Certificate::from_der(data, library) else {
+                    continue;
+                };
+                let _ = certificate.distinguished_name();
+                let _ = certificate.common_name();
+                let _ = certificate.verify_host("example.com");
+                let _ = certificate.verify_host("192.0.2.1");
+                let _ = certificate.allows_digital_signature();
+                let _ = trust.verify(&[certificate], None, NOW, &algorithms);
+            }
         });
 }

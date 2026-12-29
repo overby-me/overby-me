@@ -449,6 +449,67 @@ fn pem(label: &str, der: &[u8]) -> String {
     )
 }
 
+/// What each library says about keys that ring does not know, or thinks too short.
+#[test]
+fn keys_for_libcrypto() {
+    if sd_shared::crypto_util::dlopen_libcrypto(sd_basic::log::LOG_DEBUG).is_err() {
+        eprintln!("There is no libcrypto, skipping.");
+        return;
+    }
+    let directory =
+        std::env::temp_dir().join(format!("test-journal-remote-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let file = |name: &str, contents: &[u8]| {
+        let path = directory.join(name);
+        std::fs::write(&path, contents).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    // Each signs itself, and is trusted by both sides.
+    const PKCS8: &str = "PRIVATE KEY";
+    let keys: [(&str, &[u8], &[u8]); 4] = [
+        (
+            "EC PRIVATE KEY",
+            pki!("self-p521.sec1"),
+            pki!("self-p521.crt"),
+        ),
+        (PKCS8, pki!("self-ed448.pkcs8"), pki!("self-ed448.crt")),
+        (PKCS8, pki!("self-pss.pkcs8"), pki!("self-pss.crt")),
+        (
+            "RSA PRIVATE KEY",
+            pki!("self-rsa1024.pkcs1"),
+            pki!("self-rsa1024.crt"),
+        ),
+    ];
+    for (label, key, certificate) in keys {
+        let key = pem(label, key);
+        let tls = ServerTls::new(key.as_bytes(), certificate, Some(certificate)).unwrap();
+        let server = Server::start(Some(tls), true);
+        let url = format!("https://localhost:{}/", server.address.port());
+        let trust = file("trust", certificate);
+        let send = |client_files| {
+            let tls = TlsFiles {
+                client: client_files,
+                trust: Some(trust.clone()),
+            };
+            post(&mut client(tls), &url, &[b"x"]).map(|(status, _)| status)
+        };
+        let files = Some((file("key", key.as_bytes()), trust.clone()));
+        if label == "RSA PRIVATE KEY" {
+            // The server would take it, but curl neither sends nor accepts it.
+            let e = send(files).unwrap_err();
+            assert!(e.contains("0A00018F:SSL routines::ee key too small"), "{e}");
+            assert_eq!(
+                send(None).unwrap_err(),
+                "SSL certificate OpenSSL verify result: EE certificate key too weak (66)"
+            );
+        } else {
+            assert_eq!(send(files), Ok(202), "{certificate:?}");
+            assert_eq!(send(None), Ok(401), "{certificate:?}");
+        }
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
 /// The keys are not secret, they were made for these tests. They come without the PEM format, which they get
 /// here, so that all of its variants are covered.
 #[test]

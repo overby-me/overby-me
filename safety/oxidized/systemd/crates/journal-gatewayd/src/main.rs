@@ -2,6 +2,10 @@
 
 sd_basic::link_shared_library!();
 
+sd_basic::dlopen_notes! {
+    suggested: "libcrypto.so.4";
+}
+
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::File;

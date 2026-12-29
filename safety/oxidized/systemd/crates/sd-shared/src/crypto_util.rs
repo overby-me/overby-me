@@ -35,6 +35,9 @@ pub const NID_SM2: i32 = 1172;
 
 const EVP_PKEY_PUBLIC_KEY: c_int = 0x02 | 0x04 | 0x80;
 const RSA_PKCS1_OAEP_PADDING: c_int = 4;
+const RSA_PKCS1_PSS_PADDING: c_int = 6;
+/// As long as the digest
+const RSA_PSS_SALTLEN_DIGEST: c_int = -1;
 const POINT_CONVERSION_COMPRESSED: c_uint = 2;
 const POINT_CONVERSION_UNCOMPRESSED: c_uint = 4;
 const BIO_CTRL_INFO: c_int = 3;
@@ -258,6 +261,7 @@ symbol_table! {
         EVP_PKEY_CTX_set_ec_paramgen_curve_nid: unsafe extern "C" fn(*mut EVP_PKEY_CTX, c_int) -> c_int,
         EVP_PKEY_CTX_set_rsa_oaep_md: unsafe extern "C" fn(*mut EVP_PKEY_CTX, *const EVP_MD) -> c_int,
         EVP_PKEY_CTX_set_rsa_padding: unsafe extern "C" fn(*mut EVP_PKEY_CTX, c_int) -> c_int,
+        EVP_PKEY_CTX_set_rsa_pss_saltlen: unsafe extern "C" fn(*mut EVP_PKEY_CTX, c_int) -> c_int,
         EVP_PKEY_derive: unsafe extern "C" fn(*mut EVP_PKEY_CTX, *mut c_uchar, *mut usize) -> c_int,
         EVP_PKEY_derive_init: unsafe extern "C" fn(*mut EVP_PKEY_CTX) -> c_int,
         EVP_PKEY_derive_set_peer: unsafe extern "C" fn(*mut EVP_PKEY_CTX, *mut EVP_PKEY) -> c_int,
@@ -315,6 +319,7 @@ symbol_table! {
         X509_NAME_oneline: unsafe extern "C" fn(*const X509_NAME, *mut c_char, c_int) -> *mut c_char,
         X509_free: unsafe extern "C" fn(*mut X509_st),
         X509_get_pubkey: unsafe extern "C" fn(*mut X509_st) -> *mut EVP_PKEY,
+        X509_verify: unsafe extern "C" fn(*mut X509_st, *mut EVP_PKEY) -> c_int,
         X509_get_subject_name: unsafe extern "C" fn(*const X509_st) -> *const X509_NAME,
         d2i_ECPKParameters: unsafe extern "C" fn(
             *mut *mut EC_GROUP, *mut *const c_uchar, c_long) -> *mut EC_GROUP,
@@ -580,6 +585,47 @@ impl Pkey {
     pub fn base_id(&self) -> i32 {
         // SAFETY: the key is valid.
         unsafe { (self.0.lib.EVP_PKEY_get_base_id)(self.0.p) }
+    }
+
+    pub fn bits(&self) -> u32 {
+        // SAFETY: the key is valid.
+        let bits = unsafe { (self.0.lib.EVP_PKEY_get_bits)(self.0.p) };
+        u32::try_from(bits).unwrap_or_default()
+    }
+
+    /// The public part in DER, as in a certificate (SubjectPublicKeyInfo)
+    pub fn public_to_der(&self) -> Result<Vec<u8>> {
+        to_der(
+            &self.0,
+            self.0.lib.i2d_PUBKEY,
+            LOG_DEBUG,
+            "Unable to convert public key to DER format",
+        )
+    }
+}
+
+/// How the digest is padded before a RSA key signs it
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RsaPadding {
+    Pkcs1,
+    /// With a salt that is as long as the digest
+    Pss,
+}
+
+impl RsaPadding {
+    /// # Safety
+    ///
+    /// `ctx` is the context of a signature with a RSA key.
+    unsafe fn set(self, lib: &LibCrypto, ctx: *mut EVP_PKEY_CTX) -> Result {
+        if self == Self::Pss {
+            // SAFETY: see above.
+            let r = unsafe { (lib.EVP_PKEY_CTX_set_rsa_padding)(ctx, RSA_PKCS1_PSS_PADDING) };
+            lib.check(r > 0, "Failed to set RSA padding")?;
+            // SAFETY: see above.
+            let r = unsafe { (lib.EVP_PKEY_CTX_set_rsa_pss_saltlen)(ctx, RSA_PSS_SALTLEN_DIGEST) };
+            lib.check(r > 0, "Failed to set the length of the salt")?;
+        }
+        Ok(())
     }
 }
 
@@ -1664,12 +1710,22 @@ pub fn digest_and_sign(
     private_key: &Pkey,
     data: &[u8],
 ) -> Result<Vec<u8>> {
+    digest_and_sign_full(digest_alg, private_key, data, RsaPadding::Pkcs1)
+}
+
+pub fn digest_and_sign_full(
+    digest_alg: Option<&str>,
+    private_key: &Pkey,
+    data: &[u8],
+    padding: RsaPadding,
+) -> Result<Vec<u8>> {
     let lib = private_key.0.lib;
     let md = digest_alg.map(|alg| fetch_digest(lib, alg)).transpose()?;
     let ctx = md_ctx_new(lib)?;
     let (md, key) = (md.as_ref().map_or(null_mut(), |md| md.p), private_key.0.p);
+    let mut pctx = null_mut();
     // SAFETY: the context and the key are valid. The digest is, too, or it is NULL, which stands for none.
-    if unsafe { (lib.EVP_DigestSignInit)(ctx.p, null_mut(), md, null_mut(), key) } != 1 {
+    if unsafe { (lib.EVP_DigestSignInit)(ctx.p, &raw mut pctx, md, null_mut(), key) } != 1 {
         // SAFETY: the function takes no arguments.
         let last = unsafe { (lib.ERR_peek_last_error)() };
         let e = log_openssl_errors(
@@ -1684,6 +1740,8 @@ pub fn digest_and_sign(
             e
         });
     }
+    // SAFETY: EVP_DigestSignInit() has filled it in, and it belongs to the other context.
+    unsafe { padding.set(lib, pctx) }?;
     let (p, len) = (data.as_ptr(), data.len());
     let mut size = 0;
     // SAFETY: the size is that of the data, and without a buffer nothing is written but its size.
@@ -1704,13 +1762,26 @@ pub fn digest_verify(
     signature: &[u8],
     data: &[u8],
 ) -> Result<bool> {
+    digest_verify_full(digest_alg, public_key, signature, data, RsaPadding::Pkcs1)
+}
+
+pub fn digest_verify_full(
+    digest_alg: Option<&str>,
+    public_key: &Pkey,
+    signature: &[u8],
+    data: &[u8],
+    padding: RsaPadding,
+) -> Result<bool> {
     let lib = public_key.0.lib;
     let md = digest_alg.map(|alg| fetch_digest(lib, alg)).transpose()?;
     let ctx = md_ctx_new(lib)?;
     let (md, key) = (md.as_ref().map_or(null_mut(), |md| md.p), public_key.0.p);
+    let mut pctx = null_mut();
     // SAFETY: the context and the key are valid. The digest is, too, or it is NULL, which stands for none.
-    let r = unsafe { (lib.EVP_DigestVerifyInit)(ctx.p, null_mut(), md, null_mut(), key) };
+    let r = unsafe { (lib.EVP_DigestVerifyInit)(ctx.p, &raw mut pctx, md, null_mut(), key) };
     lib.check(r > 0, "Failed to initialize signature verification")?;
+    // SAFETY: EVP_DigestVerifyInit() has filled it in, and it belongs to the other context.
+    unsafe { padding.set(lib, pctx) }?;
     // SAFETY: the context is valid, and the sizes are those of the slices.
     let r = unsafe {
         (lib.EVP_DigestVerify)(
@@ -2357,6 +2428,17 @@ pub fn x509_get_pubkey(certificate: &X509) -> Result<Pkey> {
     let p = unsafe { (lib.X509_get_pubkey)(certificate.0.p) };
     lib.own(p, "Failed to extract public key from X.509 certificate")
         .map(Pkey::new)
+}
+
+/// Whether the certificate has a good signature by this key. Says nothing about how strong it is.
+pub fn x509_verify(certificate: &X509, issuer: &Pkey) -> bool {
+    let lib = certificate.0.lib;
+    // SAFETY: both are valid.
+    let good = unsafe { (lib.X509_verify)(certificate.0.p, issuer.0.p) } == 1;
+    if !good {
+        lib.clear_errors();
+    }
+    good
 }
 
 /// A public key in DER, as in a certificate (SubjectPublicKeyInfo)
