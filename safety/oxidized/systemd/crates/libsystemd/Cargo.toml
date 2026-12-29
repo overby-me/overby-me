@@ -21,3 +21,4 @@ sd-basic = { path = "../sd-basic" }
 sd-device = { path = "../sd-device" }
 sd-event = { path = "../sd-event" }
 sd-hwdb = { path = "../sd-hwdb" }
+sd-journal = { path = "../sd-journal" }

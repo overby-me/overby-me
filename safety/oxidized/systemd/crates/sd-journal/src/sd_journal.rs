@@ -3,8 +3,8 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
-use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Once};
 
 use bitflags::bitflags;
 use indexmap::{IndexMap, IndexSet};
@@ -140,7 +140,7 @@ struct FileState {
 /// `sd_journal`
 #[derive(Debug)]
 pub struct Journal {
-    toplevel_fd: Option<OwnedFd>,
+    toplevel_fd: Option<Arc<OwnedFd>>,
 
     pub path: Option<String>,
     pub prefix: Option<String>,
@@ -191,7 +191,7 @@ pub struct Journal {
     no_inotify: bool,
     /// The file that was being iterated over was removed, hence the iteration is over.
     unique_file_lost: bool,
-    fields_file_lost: bool,
+    pub fields_file_lost: bool,
     pub has_runtime_files: bool,
     pub has_persistent_files: bool,
 
@@ -213,6 +213,11 @@ impl Journal {
 
     pub fn current_file_mut(&mut self) -> Option<&mut JournalFile> {
         self.current_file.map(|i| &mut self.files[i])
+    }
+
+    /// The file with the value that [`sd_journal_enumerate_unique`] returned last
+    pub fn unique_file(&self) -> Option<&JournalFile> {
+        self.unique_file.map(|i| &self.files[i])
     }
 
     /// The file by its path, which does not need to be normalized
@@ -244,7 +249,8 @@ fn origin_id_query() -> u64 {
     ORIGIN_ID.load(Relaxed)
 }
 
-fn journal_origin_changed(j: &Journal) -> bool {
+/// Whether this is a child of the process that opened the journal. Nothing works then.
+pub fn journal_origin_changed(j: &Journal) -> bool {
     j.origin_id != origin_id_query()
 }
 
@@ -1436,7 +1442,7 @@ fn track_file_disposition(j: &mut Journal, path: &str) {
 /// At least one of `fd` and `path` has to be there. `path` is replaced with the one that errors are about.
 fn add_any_file_impl(
     j: &mut Journal,
-    fd: Option<OwnedFd>,
+    fd: Option<Arc<OwnedFd>>,
     path: &mut Option<Cow<'_, str>>,
 ) -> Result {
     let fd = match fd {
@@ -1455,7 +1461,7 @@ fn add_any_file_impl(
             let resolved = fd_get_path(fd.as_fd())
                 .map_err(|e| log_debug_errno!(e, "Failed to resolve path '{p}'"))?;
             *path = Some(resolved.into());
-            fd
+            Arc::new(fd)
         }
     };
     let path = path.as_deref();
@@ -1485,7 +1491,7 @@ fn add_any_file_impl(
         ));
     }
 
-    let f = journal_file_open(
+    let f = journal_file_open_shared(
         Some(fd),
         path,
         libc::O_RDONLY,
@@ -1504,7 +1510,7 @@ fn add_any_file_impl(
         )
     })?;
 
-    // journal_file_open() made up a path if there is none.
+    // journal_file_open_shared() made up a path if there is none.
     let path = f.path.clone();
     let key = path_simplify(&path);
     if j.files.contains_key(&key) {
@@ -1529,7 +1535,7 @@ fn add_any_file_impl(
     Ok(())
 }
 
-fn add_any_file(j: &mut Journal, fd: Option<OwnedFd>, path: Option<&str>) -> Result {
+fn add_any_file(j: &mut Journal, fd: Option<Arc<OwnedFd>>, path: Option<&str>) -> Result {
     let mut path = path.map(Cow::Borrowed);
     let r = add_any_file_impl(j, fd, &mut path);
     if let Err(e) = r {
@@ -2024,11 +2030,16 @@ pub fn sd_journal_open_files(paths: &[impl AsRef<str>], flags: JournalFlags) -> 
 }
 
 pub fn sd_journal_open_directory_fd(fd: OwnedFd, flags: JournalFlags) -> Result<Journal> {
+    journal_open_directory_shared(&Arc::new(fd), flags)
+}
+
+/// Likewise, for a caller that also needs the descriptor, or keeps it if this fails.
+pub fn journal_open_directory_shared(fd: &Arc<OwnedFd>, flags: JournalFlags) -> Result<Journal> {
     check_flags(flags, OPEN_DIRECTORY_ALLOWED_FLAGS)?;
     fd_verify_directory(fd.as_fd())?;
 
     let mut j = journal_new(flags, None, None);
-    j.toplevel_fd = Some(fd);
+    j.toplevel_fd = Some(fd.clone());
     if flags.contains(JournalFlags::OS_ROOT) {
         add_search_paths(&mut j);
     } else {
@@ -2038,6 +2049,12 @@ pub fn sd_journal_open_directory_fd(fd: OwnedFd, flags: JournalFlags) -> Result<
 }
 
 pub fn sd_journal_open_files_fd(fds: Vec<OwnedFd>, flags: JournalFlags) -> Result<Journal> {
+    let fds: Vec<_> = fds.into_iter().map(Arc::new).collect();
+    journal_open_files_shared(&fds, flags)
+}
+
+/// Likewise, for a caller that keeps the descriptors if this fails.
+pub fn journal_open_files_shared(fds: &[Arc<OwnedFd>], flags: JournalFlags) -> Result<Journal> {
     if fds.is_empty() {
         return Err(Errno::EBADF);
     }
@@ -2045,8 +2062,8 @@ pub fn sd_journal_open_files_fd(fds: Vec<OwnedFd>, flags: JournalFlags) -> Resul
 
     let mut j = journal_new(flags, None, None);
     for fd in fds {
-        stat_verify_regular(&fstat(&fd)?)?;
-        add_any_file(&mut j, Some(fd), None)?;
+        stat_verify_regular(&fstat(fd)?)?;
+        add_any_file(&mut j, Some(fd.clone()), None)?;
     }
     j.no_new_files = true;
     j.no_inotify = true;
@@ -2829,7 +2846,7 @@ pub fn sd_journal_reliable_fd(j: &mut Journal) -> Result<bool> {
 }
 
 /// `replace_var()` of upstream: replaces every `@FOO@` with what `lookup` returns for `FOO`.
-fn replace_var(text: &str, mut lookup: impl FnMut(&str) -> Vec<u8>) -> String {
+fn replace_var(text: &str, mut lookup: impl FnMut(&str) -> Vec<u8>) -> Vec<u8> {
     fn variable(b: &str) -> Option<&str> {
         let b = b.strip_prefix('@')?;
         let k = b
@@ -2854,7 +2871,7 @@ fn replace_var(text: &str, mut lookup: impl FnMut(&str) -> Vec<u8>) -> String {
             i += 1;
         }
     }
-    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    out
 }
 
 fn lookup_field(j: &mut Journal, field: &str) -> Vec<u8> {
@@ -2870,6 +2887,13 @@ fn lookup_field(j: &mut Journal, field: &str) -> Vec<u8> {
 
 /// The catalog entry for the current entry, with the values of its fields filled in
 pub fn sd_journal_get_catalog(j: &mut Journal) -> Result<String> {
+    let text = journal_get_catalog_bytes(j)?;
+    Ok(String::from_utf8(text)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
+/// Likewise, with values that may not be UTF-8
+pub fn journal_get_catalog_bytes(j: &mut Journal) -> Result<Vec<u8>> {
     let data = sd_journal_get_data(j, "MESSAGE_ID")?;
     let id = std::str::from_utf8(&data["MESSAGE_ID=".len()..])
         .ok()

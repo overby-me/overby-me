@@ -23,7 +23,6 @@ static size_t use(int priority) {
         udev_set_log_priority_(NULL, priority);
         struct udev *udev = udev_new_();
         struct udev_enumerate *e = udev_enumerate_new_(udev);
-        udev_enumerate_add_match_subsystem_(e, "input");
         udev_enumerate_add_match_subsystem_(e, "mem");
         udev_enumerate_scan_devices_(e);
         for (struct udev_list_entry *i = udev_enumerate_get_list_entry_(e); i; i = udev_list_entry_get_next_(i)) {

@@ -26,5 +26,6 @@ pub mod sd_device;
 pub mod sd_event;
 pub mod sd_hwdb;
 pub mod sd_id128;
+pub mod sd_journal;
 pub mod sd_login;
 pub mod sd_path;

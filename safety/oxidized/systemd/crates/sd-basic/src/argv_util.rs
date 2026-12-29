@@ -20,15 +20,18 @@ pub fn invoked_as(argv0: &str, token: &str) -> bool {
 
 /// `program_invocation_short_name`, which is argv[0] without the directory at first.
 pub fn get_program_name() -> String {
-    // SAFETY: glibc sets it before main(), and only the functions below write to it.
+    get_program_name_bytes().map_or_else(
+        || "systemd".to_owned(),
+        |name| String::from_utf8_lossy(&name).into_owned(),
+    )
+}
+
+/// As it is, which may be no UTF-8, and `None` if there is none.
+pub fn get_program_name_bytes() -> Option<Vec<u8>> {
+    // SAFETY: glibc sets it before main(), and only the functions below and programs that use our libraries write to it.
     let name = unsafe { program_invocation_short_name };
-    if name.is_null() {
-        return "systemd".to_owned();
-    }
-    // SAFETY: glibc and the functions below let it point to terminated strings that are never freed.
-    unsafe { CStr::from_ptr(name) }
-        .to_string_lossy()
-        .into_owned()
+    // SAFETY: whoever sets it lets it point to a terminated string that stays.
+    (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) }.to_bytes().to_vec())
 }
 
 /// Changes what we call ourselves in messages, but not what others see.

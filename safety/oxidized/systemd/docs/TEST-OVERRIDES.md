@@ -64,7 +64,7 @@ Repeat these before you look for a fault. Everything else that fails now and the
 
 ## Upstream's unit tests
 
-331 of the 414 files have a counterpart: a Rust test module of the same name, or one that says which C file it is from. The
+332 of the 414 files have a counterpart: a Rust test module of the same name, or one that says which C file it is from. The
 authors report all `TEST()` functions as ported for the DNS, DHCP, network, user record, netlink, hwdb and udev files that their entries
 name. For the others nobody has compared vector by vector. Fewer functions often means that several were put into one, but where there
 are far fewer something may be missing. Of `test-options.c` what follows `option_parsing_stops_at_second_nonoption` is not ported.
@@ -81,12 +81,13 @@ are far fewer something may be missing. Of `test-options.c` what follows `option
 | `test-ellipsize.c` | 7 | 1 |
 | `test-oomd-util.c` | 9 | 5, the others create cgroups |
 
-The 83 without a counterpart:
+The 82 without a counterpart:
 
 | Files | Why | What it would take |
 |-|-|-|
 | **35**, there is nothing to test: `alloc-util`, `bitfield`, `bus-queue-ref-cycle`, `bus-vtable`, `dlopen`, `dlopen-so`, `hash-funcs`, `hashmap`, `hashmap-plain`, `iovec-util`, `iovec-wrapper`, `label`, `logarithm`, `macro`, `math-util`, `memory-util`, `mempool`, `memstream-util`, `ordered-set`, `printf`, `prioq`, `raw-clone`, `sd-device-thread`, `set`, `set-disable-mempool`, `sizeof`, `static-destruct`, `strxcpyx`, `unaligned`; `fiber`, `fiber-io`, `fiber-ops`, `event-future`, `bus-fiber`, `main-func-fiber` | data structures, macros and memory management of C. Rust's standard library or `indexmap` stands in for them. The last six are about upstream's coroutines, which no program uses: [ARCHITECTURE.md](ARCHITECTURE.md#the-event-loop) | nothing |
-| **6**, the thing itself is missing: `bcd`, `chid-match`, `efi-string`, `sbat` (boot loader); `libudev`, `udev-device-thread` (libudev) | see [DEVIATIONS.md](DEVIATIONS.md#not-there-at-all) | writing it |
+| **4**, the thing itself is missing: `bcd`, `chid-match`, `efi-string`, `sbat` (boot loader) | see [DEVIATIONS.md](DEVIATIONS.md#not-there-at-all) | writing it |
+| **1**, `udev-device-thread` | upstream's own program runs with our library, see [below](#upstreams-tests-with-the-c-libraries) | nothing |
 | **20**, programs to be run by hand, and benchmarks: `acd`, `bus-benchmark`, `chase-manual`, `compress-benchmark`, `coredump-stacktrace`, `dbus-name-holder`, `display-quota`, `dnssec-complex`, `execve`, `fdstore`, `hostname-pick-word`, `inhibit`, `ipcrm`, `ipv4ll-manual`, `netlink-manual`, `nft-set`, `ns`, `reread-partition-table-manual`, `resolved-dummy-server`, `session-properties` | they have no verdict of their own. The suite uses upstream's builds of those that it needs, against our daemons | nothing |
 | **22**, could be ported: `binfmt-util`, `bus-chat`, `bus-cleanup`, `chown-rec`, `console-stdio`, `date`, `engine`, `fiemap`, `group-record-nss`, `gunicode`, `loop-util`, `main-func`, `offline-passwd`, `parse-argument`, `pretty-print`, `progress-bar`, `reread-partition-table`, `sched-prio`, `sigbus`, `udev-builtin`, `utmp`, `verbs` | not done | `date`, `group-record-nss`, `gunicode`, `parse-argument`, `pretty-print`, `verbs` are an hour each. `engine` and `sched-prio` need units from upstream's `test/`. `binfmt-util`, `chown-rec`, `fiemap`, `loop-util`, `reread-partition-table`, `utmp` need root in a VM |
 
@@ -94,6 +95,22 @@ The 83 without a counterpart:
 `parse_file()` is missing (it wants files as arguments), of `test-dnssec-crypto.c` the two functions that only make vectors, and of
 `test-vmspawn-util.c` that for `escape_qemu_value()`, which upstream does not call any more. `test-qmp-client.c` waits for replies in
 coroutines, ours runs the event loop until the callback was there.
+
+### Upstream's tests with the C libraries
+
+Compiled without a change and linked to our `libsystemd.so.0` and `libudev.so.1`. The helpers of the tests come from upstream's static
+libraries. If the linker takes something of the interface from there as well, the test is about C and says nothing. Run on 2026-12-29 once with each
+library, in a virtual machine except for `test-libudev-sym`, which only compares names.
+
+| Test | With ours |
+|-|-|
+| `test-libudev-sym`, `test-udev-device-thread`, `test-sd-device-thread` | pass |
+| `test-libudev` | passes up to `test_list()`, the last function. It is about functions that no library exports, and is in `crates/libudev/src/list.rs` |
+| `test-journal-send` | passes, 3 of 3 functions. `close_journal_fd()`, which is not exported and only does something in valgrind, is an empty function |
+| `test-journal-enum` | passes |
+| `test-journal-interleaving` | 9 of 14 functions pass. Four look into C's `struct sd_journal`, one (`generic_array_bisect`) is only about private functions. Three private functions of `sd-journal.c` that the helpers call are written with public ones |
+| `test-libsystemd-sym` | cannot start before all of `libsystemd.so.0` is there |
+| `test-journal-init`, `test-sd-device`, `test-sd-device-monitor`, `test-device-util`, `test-journal`, `test-journal-match`, `test-journal-stream`, `test-journal-flush`, `test-journal-verify` | not possible: they look into C's structs or call private functions for them. All have a counterpart in the crates below |
 
 ### Ignored unit tests
 

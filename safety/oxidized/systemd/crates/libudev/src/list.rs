@@ -140,3 +140,87 @@ pub unsafe extern "C" fn udev_list_entry_get_value(
     let value = unsafe { (*list_entry).value.as_deref() };
     value.map_or(ptr::null(), CStr::as_ptr)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Name and value of each entry.
+    fn entries(list: &mut udev_list) -> Vec<(&str, Option<&str>)> {
+        let mut l = Vec::new();
+        let mut e = list.first();
+        while !e.is_null() {
+            // SAFETY: entries of a list that nobody changes.
+            unsafe {
+                let value = udev_list_entry_get_value(e);
+                let value = (!value.is_null()).then(|| CStr::from_ptr(value).to_str().unwrap());
+                let name = CStr::from_ptr(udev_list_entry_get_name(e));
+                l.push((name.to_str().unwrap(), value));
+                e = udev_list_entry_get_next(e);
+            }
+        }
+        l
+    }
+
+    fn fill(unique: bool) -> Box<udev_list> {
+        let mut list = udev_list::new(unique);
+        assert!(list.first().is_null());
+        list.add(c"aaa", Some(c"hoge"));
+        list.add(c"aaa", Some(c"hogehoge"));
+        list.add(c"bbb", Some(c"foo"));
+        list
+    }
+
+    // test_list() of test-libudev.c.
+    #[test]
+    fn list() {
+        let mut list = fill(false);
+        assert_eq!(
+            entries(&mut list),
+            [
+                ("aaa", Some("hoge")),
+                ("aaa", Some("hogehoge")),
+                ("bbb", Some("foo"))
+            ]
+        );
+        // SAFETY: an entry and C strings.
+        unsafe {
+            for name in [c"aaa", c"bbb", c"ccc"] {
+                assert!(udev_list_entry_get_by_name(list.first(), name.as_ptr()).is_null());
+            }
+        }
+
+        let mut list = fill(true);
+        assert_eq!(
+            entries(&mut list),
+            [("aaa", Some("hogehoge")), ("bbb", Some("foo"))]
+        );
+        let first = list.first();
+        // SAFETY: likewise.
+        unsafe {
+            let e = udev_list_entry_get_by_name(first, c"bbb".as_ptr());
+            assert_eq!(e, udev_list_entry_get_next(first));
+            assert_eq!(udev_list_entry_get_by_name(e, c"aaa".as_ptr()), first);
+            assert!(udev_list_entry_get_by_name(e, c"ccc".as_ptr()).is_null());
+        }
+    }
+
+    #[test]
+    fn unique_list_is_sorted_and_stands_still_after_a_change() {
+        let mut list = udev_list::new(true);
+        for name in [c"b", c"c", c"a"] {
+            list.add(name, None);
+        }
+        assert_eq!(entries(&mut list), [("a", None), ("b", None), ("c", None)]);
+        let first = list.first();
+        list.add(c"d", None);
+        // SAFETY: still there.
+        unsafe {
+            assert!(udev_list_entry_get_next(first).is_null());
+            assert!(udev_list_entry_get_by_name(first, c"a".as_ptr()).is_null());
+        }
+        assert_eq!(entries(&mut list).len(), 4);
+        list.cleanup();
+        assert!(list.first().is_null());
+    }
+}

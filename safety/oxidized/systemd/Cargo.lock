@@ -473,6 +473,7 @@ dependencies = [
  "sd-device",
  "sd-event",
  "sd-hwdb",
+ "sd-journal",
 ]
 
 [[package]]

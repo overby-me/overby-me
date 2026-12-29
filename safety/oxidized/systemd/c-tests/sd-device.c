@@ -1,5 +1,6 @@
-/* sd-device.c: asks the libsystemd it is linked to about every device of the computer and prints every result. Run once with each library
- * and compare. Reads only. What C keeps in hash tables has no order, so it is sorted here. */
+/* sd-device.c: asks the libsystemd it is linked to about devices and prints every result: about some virtual ones, and with $ALL_DEVICES
+ * about all of the computer, which has to be a virtual machine then. Run once with each library and compare. Reads only. What C keeps in
+ * hash tables has no order, so it is sorted here. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -367,6 +368,11 @@ static size_t list(sd_device_enumerator *e, int subsystems, int details) {
         return n;
 }
 
+/* Reading an attribute can wake a device, and some drivers do not take that well, so this is for a virtual machine only. */
+static int all_devices(void) {
+        return getenv("ALL_DEVICES") != NULL;
+}
+
 static void enumerate(void) {
         sd_device_enumerator *e = NULL;
         sd_device *d, *first, *parent = NULL;
@@ -385,6 +391,14 @@ static void enumerate(void) {
         P(sd_device_enumerator_add_match_tag(e, NULL)); P(sd_device_enumerator_add_match_parent(e, NULL));
         /* Nothing was looked for yet. */
         P(sd_device_enumerator_get_device_next(e)); P(sd_device_enumerator_get_subsystem_next(e));
+        if (!all_devices()) {
+                P(sd_device_new_from_syspath(&parent, "/sys/devices/virtual/mem/null")); P(sd_device_enumerator_add_match_parent(e, parent)); P(sd_device_unref(parent));
+                list(e, 0, 1);
+                P(sd_device_enumerator_allow_uninitialized(e)); P(sd_device_enumerator_add_match_sysname(e, "x")); P(sd_device_enumerator_add_match_sysname(e, "null"));
+                list(e, 0, 1);
+                P(sd_device_enumerator_unref(e));
+                return;
+        }
         puts("everything that is initialized");
         list(e, 0, 1);
         puts("subsystems");

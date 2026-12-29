@@ -70,14 +70,27 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 ## Not there at all
 
-- **Gap**: the C libraries `libsystemd.so.0` and `libudev.so.1`. Programs of others that link to them need upstream's, which
-  work with our daemons. `crates/libsystemd` is the beginning of ours: `sd-event.h`, `sd-id128.h`, `sd-daemon.h`, `sd-login.h`, `sd-path.h` and
-  `sd-hwdb.h` are complete, the rest is missing, so the package does not install it. `tools/build-c-libraries.nu` builds it,
-  `tools/check-symbols.nu` says what is missing, and `c-tests/compare.nu` compares it with upstream's.
+- **Gap**: the C library `libsystemd.so.0`. Programs of others that link to it need upstream's, which works with our daemons.
+  `crates/libsystemd` is the beginning of ours: `sd-event.h`, `sd-device.h`, `sd-journal.h`, `sd-id128.h`, `sd-daemon.h`, `sd-login.h`,
+  `sd-path.h` and `sd-hwdb.h` are complete, the rest is missing, so the package does not install it. `tools/build-c-libraries.nu` builds
+  it, `tools/check-symbols.nu` says what is missing, and `c-tests/compare.nu` compares it with upstream's.
+- **Gap**: `crates/libudev` has all of `libudev.so.1`, but the package does not install it yet.
 - **Gap**: the boot loader and the stubs (`systemd-bootx64.efi`, `linuxx64.efi.stub`, `addonx64.efi.stub`). `crates/sd-boot` and
   `crates/sd-stub` are from before the rewrite, do not follow upstream's sources, and no test boots them.
 - **Accepted**: what is no C in upstream is used as it is: units, rules, configuration, hwdb, catalogs, `ukify` (Python), the
   plugins of kernel-install and `systemd-update-helper` (shell).
+
+## The C libraries
+
+- **Fixed**: `udev_device_new_from_environment()` leaves the environment alone. In C it cuts off every variable that it reads, so that
+  `getenv()` finds none of them afterwards, and a second call fails.
+- **Fixed**: `sd_journal_open_files_fd()` with the same descriptor twice fails with `EEXIST`. C uses freed memory.
+- **Accepted**: `dlclose()` does not unload `libudev.so.1` while a thread exists that has logged a debug message in it. Nothing logs one
+  unless a program calls `udev_set_log_priority()`.
+- **Gap**: `sd_journal_send()` with a `long double` that another field follows. Rust has no type for it, so the list of arguments is
+  taken apart by hand: on x86-64, on AArch64, where nobody has tested it, and nowhere else (`EOPNOTSUPP`).
+- **Accepted**: data of the journal that was compressed stays readable a little longer than in C, where the next look at any field
+  overwrites it.
 
 ## PID 1 and systemd-executor
 

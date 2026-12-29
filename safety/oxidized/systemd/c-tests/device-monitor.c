@@ -1,5 +1,6 @@
 /* device-monitor.c: uevents, the database of udev, and writing to attributes, in namespaces of its own. Run once with each library and
- * compare. */
+ * compare. With $ALL_DEVICES it also asks the kernel for events of real devices and waits for what udevd makes of them, which only a
+ * virtual machine is there for. */
 #define _GNU_SOURCE
 #include "namespace.h"
 #include <endian.h>
@@ -454,8 +455,46 @@ static void database(void) {
         P(sd_device_enumerator_unref(en));
 }
 
+/* From the kernel over udevd to both monitors. */
+static void with_udevd(void) {
+        static const char *const paths[] = { "/sys/devices/virtual/mem/null", "/sys/class/net/lo", "/sys/devices/virtual/tty/tty1", "/sys/devices/virtual/mem/zero" };
+        for (size_t i = 0; i < ELEMENTS(paths); i++) {
+                sd_device *d = NULL, *e = NULL;
+                sd_device_monitor *m = NULL;
+                sd_id128_t sent = SD_ID128_NULL, got = SD_ID128_NULL;
+                struct udev_monitor *u = udev_monitor_new_from_netlink(NULL, "udev");
+                printf("%s\n", paths[i]);
+                P(sd_device_new_from_syspath(&d, paths[i])); P(sd_device_monitor_new(&m)); P(sd_device_monitor_filter_add_match_parent(m, d, 1)); P(sd_device_monitor_filter_update(m)); P(udev_monitor_enable_receiving(u));
+                P(sd_device_trigger_with_uuid(d, SD_DEVICE_CHANGE, &sent));
+                struct pollfd p = { .fd = sd_device_monitor_get_fd(m), .events = POLLIN }, q = { .fd = udev_monitor_get_fd(u), .events = POLLIN };
+                int r = 0;
+                while (r <= 0 && poll(&p, 1, 10000) > 0)
+                        r = sd_device_monitor_receive(m, &e);
+                P(r);
+                if (r > 0) {
+                        P(sd_device_get_trigger_uuid(e, &got)); P(sd_id128_equal(sent, got));
+                        show(e);
+                }
+                for (struct udev_device *f; poll(&q, 1, 10000) > 0; udev_device_unref(f)) {
+                        f = udev_monitor_receive_device(u);
+                        const char *id = f ? udev_device_get_property_value(f, "SYNTH_UUID") : NULL;
+                        if (!id || !sd_id128_string_equal(id, sent))
+                                continue;
+                        struct udev_list_entry *l;
+                        printf("  %s %s initialized %d\n", udev_device_get_action(f), udev_device_get_syspath(f), udev_device_get_is_initialized(f));
+                        udev_list_entry_foreach(l, udev_device_get_tags_list_entry(f))
+                                printf("  tag %s\n", udev_list_entry_get_name(l));
+                        udev_device_unref(f);
+                        break;
+                }
+                sd_device_unref(e); sd_device_unref(d); sd_device_monitor_unref(m); udev_monitor_unref(u);
+        }
+}
+
 int main(void) {
         setvbuf(stdout, NULL, _IOLBF, 0);
+        if (getenv("ALL_DEVICES"))
+                with_udevd();
         enter_namespaces();
         mount_new("sysfs", "/sys");
         mount_new("tmpfs", "/run/udev");

@@ -3132,6 +3132,32 @@ pub fn journal_file_open(
     mmap_cache: &MMapCache,
     template: Option<&JournalFile>,
 ) -> Result<JournalFile> {
+    journal_file_open_shared(
+        fd.map(Arc::new),
+        fname,
+        open_flags,
+        file_flags,
+        mode,
+        compress_threshold_bytes,
+        metrics,
+        mmap_cache,
+        template,
+    )
+}
+
+/// Likewise, for a caller that keeps `fd` if this fails.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn journal_file_open_shared(
+    fd: Option<Arc<OwnedFd>>,
+    fname: Option<&str>,
+    open_flags: i32,
+    file_flags: JournalFileFlags,
+    mode: u32,
+    compress_threshold_bytes: u64,
+    metrics: Option<&mut JournalMetrics>,
+    mmap_cache: &MMapCache,
+    template: Option<&JournalFile>,
+) -> Result<JournalFile> {
     let accmode = open_flags & libc::O_ACCMODE;
     if !matches!(accmode, libc::O_RDONLY | libc::O_RDWR)
         || (accmode == libc::O_RDONLY && open_flags & libc::O_CREAT != 0)
@@ -3160,7 +3186,7 @@ pub fn journal_file_open(
                 } else {
                     Some(checked_fstat(&fd)?)
                 };
-                (fd, path, newly_created, st)
+                (Arc::new(fd), path, newly_created, st)
             }
             (Some(fd), fname) => {
                 // Without a path, something explanatory and vaguely useful
@@ -3171,7 +3197,6 @@ pub fn journal_file_open(
                 (fd, path, newly_created, Some(st))
             }
         };
-        let fd = Arc::new(fd);
         let cache_fd = mmap_cache_add_fd(
             mmap_cache,
             fd.as_fd(),

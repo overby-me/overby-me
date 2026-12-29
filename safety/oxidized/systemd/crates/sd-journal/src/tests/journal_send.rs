@@ -6,6 +6,7 @@ use std::os::unix::net::{UnixDatagram, UnixListener};
 use nix::mount::{MsFlags, mount};
 use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::{ForkResult, fork};
+use sd_basic::argv_util::get_program_name;
 use sd_basic::fileio::read_full_file;
 use sd_basic::log::{LOG_INFO, LOG_NOTICE};
 use sd_basic::memfd_util::memfd_get_sealed;

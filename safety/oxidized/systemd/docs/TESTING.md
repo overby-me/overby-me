@@ -230,6 +230,15 @@ What makes such a comparison worth something:
 - Prove that your program ran, and that a wrong one would have been noticed: break something once and look.
 - Count what succeeds in C. A hundred cases that both refuse say little.
 
+The C libraries have such a comparison in the repository, `c-tests/`. Each program there calls all functions of a header, and
+`compare.nu` runs it with upstream's library and with ours. `sd-device` and `libudev` say most as root in a VM, with `$ALL_DEVICES`.
+
+```sh
+nu tools/build-c-libraries.nu --out OURS
+nu c-tests/journal-data.nu --upstream PRISTINE/usr DATA
+JOURNAL_DATA=DATA nu c-tests/compare.nu --reference PRISTINE/usr/lib --ours OURS --headers INCLUDE
+```
+
 What not to do on your own machine:
 
 - **Clients talk to the running daemons.** `hostnamectl`, `systemctl`, `busctl call` and the like reach the real ones, an invalid

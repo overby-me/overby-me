@@ -8,7 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 
 use nix::sys::socket::{AddressFamily, MsgFlags, SockFlag, SockType, UnixAddr, sendmsg, socket};
-use sd_basic::argv_util::get_program_name;
+use sd_basic::argv_util::get_program_name_bytes;
 use sd_basic::env_util::secure_getenv;
 use sd_basic::errno::{errno_of, strerror};
 use sd_basic::fd_util::{AT_FDCWD, fd_nonblock};
@@ -208,8 +208,11 @@ pub fn sd_journal_sendv(iov: &[&[u8]]) -> Result {
     }
 
     // Everything else that could be added here is much nicer to retrieve from the outside.
-    let program = get_program_name();
-    if !have_syslog_identifier && string_is_safe(&program, StringSafeFlags::empty()) {
+    let program = get_program_name_bytes().and_then(|name| String::from_utf8(name).ok());
+    if let Some(program) = &program
+        && !have_syslog_identifier
+        && string_is_safe(program, StringSafeFlags::empty())
+    {
         w.extend([
             IoSlice::new(b"SYSLOG_IDENTIFIER="),
             IoSlice::new(program.as_bytes()),
@@ -298,8 +301,19 @@ pub fn sd_journal_stream_fd(
 }
 
 pub fn sd_journal_stream_fd_with_namespace(
-    mut namespace: Option<&str>,
+    namespace: Option<&str>,
     identifier: Option<&str>,
+    priority: i32,
+    level_prefix: bool,
+) -> Result<OwnedFd> {
+    let identifier = identifier.unwrap_or_default().as_bytes();
+    journal_stream_fd(namespace, identifier, priority, level_prefix)
+}
+
+/// Likewise, with an identifier that may not be UTF-8
+pub fn journal_stream_fd(
+    mut namespace: Option<&str>,
+    identifier: &[u8],
     priority: i32,
     level_prefix: bool,
 ) -> Result<OwnedFd> {
@@ -333,11 +347,8 @@ pub fn sd_journal_stream_fd_with_namespace(
     let _ = fd_inc_sndbuf(fd.as_fd(), SNDBUF_SIZE);
 
     // Identifier, unit, priority, level prefix, and whether to forward to syslog, kmsg and the console
-    let header = format!(
-        "{}\n\n{priority}\n{}\n0\n0\n0\n",
-        identifier.unwrap_or_default(),
-        i32::from(level_prefix)
-    );
+    let mut header = identifier.to_vec();
+    header.extend(format!("\n\n{priority}\n{}\n0\n0\n0\n", i32::from(level_prefix)).bytes());
     loop_write(fd.as_fd(), header)?;
     Ok(fd)
 }

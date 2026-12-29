@@ -1,5 +1,7 @@
 /* libudev.c: calls every function of the libudev it is linked to and prints the results, with errno where the function promises one. Run
- * once with each library and compare. Reads only: the monitors listen, and nothing is written to an attribute that exists. */
+ * once with each library and compare. Reads only: the monitors listen, and nothing is written to an attribute that exists. With
+ * $ALL_DEVICES it goes over all devices of the computer, which has to be a virtual machine then. With $DEBUG the library logs on standard
+ * error what it does. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <poll.h>
@@ -139,13 +141,22 @@ static void one(struct udev *udev, const char *what, struct udev_device *d, int 
 }
 #define NEW(f, ...) do { errno = 0; struct udev_device *d_ = f(udev, __VA_ARGS__); one(udev, #f "(" #__VA_ARGS__ ")", d_, errno); } while (0)
 
+/* Reading an attribute can wake a device, and some drivers do not take that well, so this is for a virtual machine only. */
+static int all_devices(void) {
+        return getenv("ALL_DEVICES") != NULL;
+}
+
 static void devices(struct udev *udev) {
         static const char *const syspaths[] = {
                 "/sys/class/mem/null", "/sys//devices/./virtual/mem/zero/", "/sys/class/net/lo", "/sys/class/tty/tty1", "/sys", "/sys/devices", "/sys/nonexistent", "/dev/null", "", "/sys/bus/usb",
-                "/sys/bus/usb/devices/usb1", "/sys/bus/usb/drivers/hub", "/sys/class/mem/\xff", "/sys/module/kernel", "/sys/class/input/event0", "/sys/class/input/mouse0", "/sys/class/drm/card0",
+                "/sys/bus/usb/drivers/hub", "/sys/class/mem/\xff", "/sys/module/kernel", NULL, "/sys/bus/usb/devices/usb1", "/sys/class/input/event0", "/sys/class/input/mouse0", "/sys/class/drm/card0",
                 "/sys/class/drm/card1", "/sys/class/sound/card0", "/sys/class/sound/controlC0",
         };
         for (size_t i = 0; i < ELEMENTS(syspaths); i++) {
+                if (!syspaths[i] && !all_devices())
+                        break;
+                if (!syspaths[i])
+                        continue;
                 printf("%s: ", syspaths[i]);
                 NEW(udev_device_new_from_syspath, syspaths[i]);
         }
@@ -217,6 +228,13 @@ static size_t count(struct udev_enumerate *e, int details) {
 static void enumerate(struct udev *udev) {
         struct udev_enumerate *e = udev_enumerate_new(udev);
         P(udev_enumerate_get_udev(e) == udev);
+        if (!all_devices()) {
+                struct udev_device *null = udev_device_new_from_syspath(udev, "/sys/devices/virtual/mem/null");
+                P(udev_enumerate_add_match_parent(e, null)); udev_device_unref(null);
+                count(e, 0); P(udev_enumerate_scan_devices(e)); count(e, 0); P(udev_enumerate_add_match_sysname(e, "null")); P(udev_enumerate_scan_devices(e)); count(e, 1);
+                P(udev_enumerate_add_syspath(e, "/sys/class/mem/zero")); count(e, 0); P(udev_enumerate_unref(e));
+                return;
+        }
         /* Before a scan there is nothing, and after a scan still not, until there is a condition. */
         count(e, 0);
         P(udev_enumerate_scan_devices(e));
@@ -386,7 +404,9 @@ static void nothing(void) {
 static void *in_a_thread(void *p) {
         struct udev_device *d = p;
         list("properties", udev_device_get_properties_list_entry(d));
-        list("properties of the parent", udev_device_get_properties_list_entry(udev_device_get_parent(d)));
+        struct udev_device *parent = udev_device_get_parent(d);
+        if (parent)
+                list("properties of the parent", udev_device_get_properties_list_entry(parent));
         return udev_device_unref(d);
 }
 
@@ -396,7 +416,7 @@ int main(void) {
         struct udev *udev = udev_new();
         int userdata;
         P(udev_get_userdata(udev)); udev_set_userdata(udev, &userdata); P(udev_get_userdata(udev) == &userdata); P(udev_ref(udev) == udev); P(udev_unref(udev) == udev);
-        P(udev_get_log_priority(udev)); udev_set_log_priority(udev, 3); P(udev_get_log_priority(udev)); udev_set_log_priority(udev, 6);
+        P(udev_get_log_priority(udev)); udev_set_log_priority(udev, 3); P(udev_get_log_priority(udev)); udev_set_log_priority(udev, getenv("DEBUG") ? 7 : 6);
         encode();
         devices(udev);
         devices(NULL);
@@ -404,14 +424,14 @@ int main(void) {
         queue(udev);
         hwdb(udev);
         monitor(udev);
-        struct udev_device *lo = udev_device_new_from_syspath(udev, "/sys/bus/usb/devices/usb1");
+        struct udev_device *lo = udev_device_new_from_syspath(udev, all_devices() ? "/sys/bus/usb/devices/usb1" : "/sys/class/net/lo");
         pthread_t t;
         void *r = udev;
         if (lo) {
                 pthread_create(&t, NULL, in_a_thread, lo);
                 pthread_join(t, &r);
+                P(r);
         }
-        P(r);
         environment(udev);
         P(udev_unref(udev));
         return 0;
