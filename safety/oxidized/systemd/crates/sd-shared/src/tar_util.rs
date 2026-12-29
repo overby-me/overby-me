@@ -1,16 +1,17 @@
 //! `src/shared/tar-util.c`: archives of directory trees, with all that belongs to a tree of an operating system: ACLs,
 //! extended attributes, file flags, holes and hard links.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
-use nix::fcntl::{AtFlags, OFlag, openat};
-use nix::sys::stat::{Mode, fstat};
-use nix::unistd::{Whence, ftruncate, linkat, lseek};
+use nix::fcntl::{AtFlags, OFlag, openat, renameat};
+use nix::sys::stat::{Mode, fstat, mkdirat};
+use nix::unistd::{UnlinkatFlags, Whence, ftruncate, linkat, lseek, symlinkat, unlinkat};
 use sd_basic::acl_util::{Acl, AclEntry, AclPerm, AclTag, AclType, inode_type_can_acl};
-use sd_basic::chase::{ChaseFlags, chaseat};
+
 use sd_basic::chattr_util::{
     CHATTR_EARLY_FL, ChattrApplyFlags, FS_DIRSYNC_FL, FS_NOATIME_FL, FS_NOCOW_FL, FS_NODUMP_FL,
     FS_PROJINHERIT_FL, FS_SYNC_FL, chattr_full, inode_type_can_chattr, read_attr_fd,
@@ -19,7 +20,7 @@ use sd_basic::errno::{errno_is_not_supported, errno_of};
 use sd_basic::fd_util::fd_reopen;
 use sd_basic::fs_util::{
     SymlinkFlags, fchmod_and_chown_with_fallback, futimens_opath, mknodat_atomic, open_mkdir_at,
-    readlinkat_malloc, symlinkat_atomic_full, var_tmp_dir,
+    readlinkat_bytes, symlinkat_atomic_full, var_tmp_dir,
 };
 use sd_basic::log::LOG_DEBUG;
 use sd_basic::missing_syscall::{
@@ -27,10 +28,7 @@ use sd_basic::missing_syscall::{
     MOUNT_ATTR_NOSUID, fsconfig_cmd, fsconfig_set, fsmount, fsopen,
 };
 use sd_basic::mountpoint_util::{MountId, name_to_handle_at_try_fid};
-use sd_basic::path_util::{
-    empty_to_root, filename_is_valid, path_find_first_component, path_is_safe, path_join,
-    path_startswith,
-};
+use sd_basic::path_util::{empty_to_root, path_is_safe, path_join};
 use sd_basic::recurse_dir::{
     RecurseDirEvent, RecurseDirFlags, RecurseDirItem, RecurseDirResult, recurse_dir,
 };
@@ -41,10 +39,11 @@ use sd_basic::stat_util::{
 };
 use sd_basic::tmpfile_util::{
     LinkTmpfileFlags, TmpfileCleanup, link_tmpfile_at, mkdtemp_open, open_tmpfile_linkable_at,
+    tempfn_random,
 };
 use sd_basic::user_util::{GID_INVALID, UID_INVALID, UID_NOBODY, gid_is_valid, uid_is_valid};
 use sd_basic::xattr_util::{
-    fgetxattr_malloc, flistxattr_malloc, xattr_is_acl, xattr_is_selinux, xsetxattr, xsetxattr_full,
+    fgetxattr_malloc, listxattr_at_bytes, xattr_is_acl, xattr_is_selinux, xsetxattr, xsetxattr_full,
 };
 use sd_basic::{
     Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_warning,
@@ -100,7 +99,7 @@ struct InodeAttributes {
     uid: libc::uid_t,
     gid: libc::gid_t,
     fflags: u32,
-    xattrs: Vec<(String, Vec<u8>)>,
+    xattrs: Vec<(Vec<u8>, Vec<u8>)>,
     acl_access: Option<Acl>,
     acl_default: Option<Acl>,
 }
@@ -215,7 +214,7 @@ fn archive_entry_read_acl(
 struct OpenInode<'a> {
     fd: InodeFd<'a>,
     /// Relative to the root, which has none.
-    path: Option<String>,
+    path: Option<Vec<u8>>,
     attributes: InodeAttributes,
 }
 
@@ -252,7 +251,7 @@ impl OpenInode<'_> {
 
     /// Goes through all steps, whatever fails, and returns the first error.
     fn finalize(self) -> Result {
-        let path = self.path.as_deref().unwrap_or("(null)");
+        let path = &text(self.path.as_deref().unwrap_or(b"(null)"));
         let a = &self.attributes;
         let mut r = Ok(());
 
@@ -288,8 +287,10 @@ impl OpenInode<'_> {
         // Some of them can make us lose access to the inode.
         for (name, value) in &a.xattrs {
             r = r.and(
-                xsetxattr_full(self.fd(), "", libc::AT_EMPTY_PATH, name, value, 0)
-                    .map_err(|e| log_error_errno!(e, "Failed to set xattr '{name}' of '{path}'")),
+                xsetxattr_full(self.fd(), "", libc::AT_EMPTY_PATH, name, value, 0).map_err(|e| {
+                    let name = text(name);
+                    log_error_errno!(e, "Failed to set xattr '{name}' of '{path}'")
+                }),
             );
         }
         r
@@ -308,17 +309,61 @@ fn chattr_or_warn(fd: BorrowedFd, fflags: u32, mask: u32, path: &str) -> Result 
     }
 }
 
+/// Has `create` make an inode that replaces `filename` in `parent_fd`. Names of files need not be UTF-8, but what makes
+/// inodes wants text, so any other name comes with a rename.
+fn create_inode(
+    parent_fd: BorrowedFd,
+    filename: &[u8],
+    create: impl FnOnce(&str) -> Result,
+) -> Result {
+    if let Ok(filename) = str::from_utf8(filename) {
+        return create(filename);
+    }
+    let tmp = tempfn_random(&ascii(filename), None)?;
+    create(&tmp)?;
+    renameat(parent_fd, tmp.as_str(), parent_fd, filename).inspect_err(|_| {
+        let _ = unlinkat(parent_fd, tmp.as_str(), UnlinkatFlags::NoRemoveDir);
+    })
+}
+
+/// A file to be moved to its name by [`install_tmpfile`].
+fn create_tmpfile<'a>(
+    parent_fd: BorrowedFd<'a>,
+    filename: &[u8],
+) -> Result<(OwnedFd, TmpfileCleanup<'a>)> {
+    let flags = OFlag::O_CLOEXEC | OFlag::O_WRONLY;
+    let (fd, tmp) = open_tmpfile_linkable_at(parent_fd, &ascii(filename), flags)?;
+    Ok((fd, TmpfileCleanup::new(parent_fd, tmp)))
+}
+
+fn install_tmpfile(
+    fd: BorrowedFd,
+    mut tmp: TmpfileCleanup,
+    parent_fd: BorrowedFd,
+    filename: &[u8],
+) -> Result {
+    create_inode(parent_fd, filename, |filename| {
+        let replace = LinkTmpfileFlags::REPLACE;
+        link_tmpfile_at(fd, parent_fd, tmp.path(), filename, replace)
+    })
+    .map_err(|e| match (e, tmp.path()) {
+        // linkat_replace()
+        (Errno::EISDIR, None) => Errno::EEXIST,
+        _ => e,
+    })?;
+    tmp.disarm();
+    Ok(())
+}
+
 fn archive_unpack_regular(
     entry: &ReadEntry,
     parent_fd: BorrowedFd,
-    filename: &str,
+    filename: &[u8],
     path: &str,
     fflags: u32,
 ) -> Result<OwnedFd> {
-    let (fd, tmp) =
-        open_tmpfile_linkable_at(parent_fd, filename, OFlag::O_CLOEXEC | OFlag::O_WRONLY)
-            .map_err(|e| log_error_errno!(e, "Failed to create regular file '{path}'"))?;
-    let mut tmp = TmpfileCleanup::new(parent_fd, tmp);
+    let (fd, tmp) = create_tmpfile(parent_fd, filename)
+        .map_err(|e| log_error_errno!(e, "Failed to create regular file '{path}'"))?;
 
     if fflags & CHATTR_EARLY_FL != 0 {
         chattr_or_warn(fd.as_fd(), fflags, CHATTR_EARLY_FL, path)?;
@@ -336,10 +381,8 @@ fn archive_unpack_regular(
     ftruncate(&fd, l)
         .map_err(|e| log_error_errno!(e, "Failed to truncate regular file '{path}' to {l}"))?;
 
-    let replace = LinkTmpfileFlags::REPLACE;
-    link_tmpfile_at(fd.as_fd(), parent_fd, tmp.path(), filename, replace)
+    install_tmpfile(fd.as_fd(), tmp, parent_fd, filename)
         .map_err(|e| log_error_errno!(e, "Failed to install regular file '{path}'"))?;
-    tmp.disarm();
     Ok(fd)
 }
 
@@ -354,37 +397,47 @@ fn overlayfs_fsetfattr(path: &str, fd: BorrowedFd, name: &str, value: &str) -> R
 fn archive_unpack_whiteout(
     parent_fd: BorrowedFd,
     parent_path: &str,
-    filename: &str,
+    filename: &[u8],
     path: &str,
 ) -> Result {
-    let (fd, tmp) =
-        open_tmpfile_linkable_at(parent_fd, filename, OFlag::O_CLOEXEC | OFlag::O_WRONLY)
-            .map_err(|e| log_error_errno!(e, "Failed to create whiteout file for '{path}'"))?;
-    let mut tmp = TmpfileCleanup::new(parent_fd, tmp);
+    let (fd, tmp) = create_tmpfile(parent_fd, filename)
+        .map_err(|e| log_error_errno!(e, "Failed to create whiteout file for '{path}'"))?;
 
     overlayfs_fsetfattr(path, fd.as_fd(), "whiteout", "y")?;
     // The documentation of overlayfs wants the parent marked as well.
     overlayfs_fsetfattr(parent_path, parent_fd, "opaque", "x")?;
 
-    let replace = LinkTmpfileFlags::REPLACE;
-    link_tmpfile_at(fd.as_fd(), parent_fd, tmp.path(), filename, replace)
-        .map_err(|e| log_error_errno!(e, "Failed to install regular file '{path}'"))?;
-    tmp.disarm();
-    Ok(())
+    install_tmpfile(fd.as_fd(), tmp, parent_fd, filename)
+        .map_err(|e| log_error_errno!(e, "Failed to install regular file '{path}'"))
 }
 
 fn archive_unpack_opaque(parent_fd: BorrowedFd, parent_path: &str) -> Result {
     overlayfs_fsetfattr(parent_path, parent_fd, "opaque", "y")
 }
 
+fn open_directory(parent_fd: BorrowedFd, filename: &[u8]) -> Result<OwnedFd> {
+    if let Ok(filename) = str::from_utf8(filename) {
+        return open_mkdir_at(parent_fd, filename, OFlag::O_CLOEXEC, 0o700);
+    }
+    match mkdirat(parent_fd, filename, Mode::from_bits_truncate(0o700)) {
+        Ok(()) | Err(Errno::EEXIST) => {}
+        Err(e) => return Err(e),
+    }
+    let flags = OFlag::O_CLOEXEC | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW;
+    openat(parent_fd, filename, flags, Mode::empty()).map_err(|e| match e {
+        Errno::ELOOP | Errno::ENOTDIR => Errno::EEXIST,
+        e => e,
+    })
+}
+
 /// Unlike everything else a directory is not replaced, one that exists is used.
 fn archive_unpack_directory(
     parent_fd: BorrowedFd,
-    filename: &str,
+    filename: &[u8],
     path: &str,
     fflags: u32,
 ) -> Result<OwnedFd> {
-    let fd = open_mkdir_at(parent_fd, filename, OFlag::O_CLOEXEC, 0o700)
+    let fd = open_directory(parent_fd, filename)
         .map_err(|e| log_error_errno!(e, "Failed to create directory '{path}'"))?;
     if fflags & CHATTR_EARLY_FL != 0 {
         chattr_or_warn(fd.as_fd(), fflags, CHATTR_EARLY_FL, path)?;
@@ -392,7 +445,7 @@ fn archive_unpack_directory(
     Ok(fd)
 }
 
-fn open_path_nofollow(parent_fd: BorrowedFd, filename: &str) -> Result<OwnedFd> {
+fn open_path_nofollow(parent_fd: BorrowedFd, filename: &[u8]) -> Result<OwnedFd> {
     let flags = OFlag::O_CLOEXEC | OFlag::O_PATH | OFlag::O_NOFOLLOW;
     openat(parent_fd, filename, flags, Mode::empty())
 }
@@ -400,17 +453,30 @@ fn open_path_nofollow(parent_fd: BorrowedFd, filename: &str) -> Result<OwnedFd> 
 fn archive_unpack_symlink(
     entry: &ReadEntry,
     parent_fd: BorrowedFd,
-    filename: &str,
+    filename: &[u8],
     path: &str,
 ) -> Result<OwnedFd> {
-    let Some(target) = entry.symlink().ok().flatten() else {
+    let Some(target) = entry.symlink() else {
         return Err(log_error_errno!(
             Errno::ENOTRECOVERABLE,
             "Failed to get symlink target for '{path}'"
         ));
     };
-    symlinkat_atomic_full(&target, parent_fd, filename, SymlinkFlags::empty())
-        .map_err(|e| log_error_errno!(e, "Failed to create symlink '{path}' → '{target}'"))?;
+    match str::from_utf8(&target) {
+        Ok(target) => create_inode(parent_fd, filename, |filename| {
+            symlinkat_atomic_full(target, parent_fd, filename, SymlinkFlags::empty())
+        }),
+        Err(_) => tempfn_random(&ascii(filename), None).and_then(|tmp| {
+            symlinkat(target.as_slice(), parent_fd, tmp.as_str())?;
+            renameat(parent_fd, tmp.as_str(), parent_fd, filename).inspect_err(|_| {
+                let _ = unlinkat(parent_fd, tmp.as_str(), UnlinkatFlags::NoRemoveDir);
+            })
+        }),
+    }
+    .map_err(|e| {
+        let target = text(&target);
+        log_error_errno!(e, "Failed to create symlink '{path}' → '{target}'")
+    })?;
     let fd = open_path_nofollow(parent_fd, filename)
         .map_err(|e| log_error_errno!(e, "Failed to open symlink '{path}' we just created"))?;
     fd_verify_symlink(fd.as_fd())
@@ -421,7 +487,7 @@ fn archive_unpack_symlink(
 fn archive_unpack_special_inode(
     entry: &ReadEntry,
     parent_fd: BorrowedFd,
-    filename: &str,
+    filename: &[u8],
     path: &str,
     filetype: libc::mode_t,
 ) -> Result<OwnedFd> {
@@ -429,8 +495,10 @@ fn archive_unpack_special_inode(
         libc::S_IFCHR | libc::S_IFBLK => entry.rdev(),
         _ => (0, 0),
     };
-    mknodat_atomic(parent_fd, filename, filetype, libc::makedev(major, minor))
-        .map_err(|e| log_error_errno!(e, "Failed to create special node '{path}'"))?;
+    create_inode(parent_fd, filename, |filename| {
+        mknodat_atomic(parent_fd, filename, filetype, libc::makedev(major, minor))
+    })
+    .map_err(|e| log_error_errno!(e, "Failed to create special node '{path}'"))?;
     let fd = open_path_nofollow(parent_fd, filename)
         .map_err(|e| log_error_errno!(e, "Failed to open special node '{path}' we just created"))?;
     let st = fstat(&fd).map_err(|e| log_error_errno!(e, "Failed to fstat() '{path}'"))?;
@@ -443,51 +511,87 @@ fn archive_unpack_special_inode(
     Ok(fd)
 }
 
+/// For messages.
+fn text(b: &[u8]) -> Cow<'_, str> {
+    String::from_utf8_lossy(b)
+}
+
+/// Text of the same length, in which one byte that is not ASCII is as good as another.
+fn ascii(b: &[u8]) -> String {
+    b.iter()
+        .map(|b| if b.is_ascii() { char::from(*b) } else { 'x' })
+        .collect()
+}
+
+fn is_safe(path: &[u8]) -> bool {
+    path_is_safe(&ascii(path))
+}
+
+/// The names in a path that [`is_safe`].
+fn components(path: &[u8]) -> Vec<&[u8]> {
+    path.split(|b| *b == b'/')
+        .filter(|c| !c.is_empty() && *c != b".")
+        .collect()
+}
+
 /// `None` for the root. The library puts "./" in front of all paths.
-fn archive_entry_pathname_safe(entry: &ReadEntry) -> Result<Option<String>> {
-    let p = entry.pathname().ok().flatten().ok_or(Errno::EBADMSG)?;
-    let e = p.strip_prefix("./").unwrap_or(&p);
+fn archive_entry_pathname_safe(entry: &ReadEntry) -> Result<Option<Vec<u8>>> {
+    let p = entry.pathname().ok_or(Errno::EBADMSG)?;
+    let e = p.strip_prefix(b"./").unwrap_or(&p);
     if e.is_empty() {
         return Ok(None);
     }
-    if !path_is_safe(e) {
+    if !is_safe(e) {
         return Err(Errno::EBADMSG);
     }
     Ok(Some(e.to_owned()))
+}
+
+/// Opens an inode without following any symlink, and also the directory it is in, for its name in it.
+fn open_inode<'a>(
+    tree_fd: BorrowedFd,
+    components: &[&'a [u8]],
+) -> Result<(OwnedFd, OwnedFd, &'a [u8])> {
+    let (name, parents) = components.split_last().ok_or(Errno::EISDIR)?;
+    let mut parent = fd_reopen(
+        tree_fd,
+        OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+    )?;
+    for p in parents {
+        let fd = open_path_nofollow(parent.as_fd(), p)?;
+        match fstat(&fd)?.st_mode & libc::S_IFMT {
+            libc::S_IFDIR => {}
+            libc::S_IFLNK => return Err(Errno::ELOOP),
+            _ => return Err(Errno::ENOTDIR),
+        }
+        parent = fd;
+    }
+    Ok((open_path_nofollow(parent.as_fd(), name)?, parent, name))
 }
 
 fn archive_unpack_hardlink(
     entry: &ReadEntry,
     tree_fd: BorrowedFd,
     parent_fd: BorrowedFd,
-    filename: &str,
+    filename: &[u8],
     path: &str,
 ) -> Result {
-    let Some(h) = entry.hardlink().ok().flatten() else {
+    let Some(h) = entry.hardlink() else {
         log_error!("No hardlink target in hardlink entry, refusing.");
         return Err(Errno::EBADMSG);
     };
-    let target = h.strip_prefix("./").unwrap_or(&h);
-    if !path_is_safe(target) {
+    let h = h.strip_prefix(b"./").unwrap_or(&h);
+    let target = &text(h);
+    if !is_safe(h) {
         log_error!("Invalid hardlink path name '{target}' in entry, refusing.");
         return Err(Errno::EBADMSG);
     }
-    let find = |flags: ChaseFlags| {
-        chaseat(
-            tree_fd,
-            tree_fd,
-            target,
-            flags | ChaseFlags::PROHIBIT_SYMLINKS | ChaseFlags::NOFOLLOW,
+    let (target_fd, target_parent_fd, name) = open_inode(tree_fd, &components(h)).map_err(|e| {
+        log_error_errno!(
+            e,
+            "Failed to find inode '{target}' which shall be hardlinked as '{path}'"
         )
-        .and_then(|c| Ok((c.path, c.fd.ok_or(Errno::ENOENT)?)))
-        .map_err(|e| {
-            log_error_errno!(
-                e,
-                "Failed to find inode '{target}' which shall be hardlinked as '{path}'"
-            )
-        })
-    };
-    let (_, target_fd) = find(ChaseFlags::empty())?;
+    })?;
     let st =
         fstat(&target_fd).map_err(|e| log_error_errno!(e, "Failed to stat inode '{target}'"))?;
     if !inode_type_can_hardlink(st.st_mode) {
@@ -505,10 +609,9 @@ fn archive_unpack_hardlink(
         Err(Errno::ENOENT) => {}
         Err(e) => return Err(failed(e)),
     }
-    let (name, target_parent_fd) = find(ChaseFlags::PARENT | ChaseFlags::EXTRACT_FILENAME)?;
     linkat(
         &target_parent_fd,
-        name.as_str(),
+        name,
         parent_fd,
         filename,
         AtFlags::empty(),
@@ -521,7 +624,7 @@ fn archive_unpack_inode(
     entry: &ReadEntry,
     parent_fd: BorrowedFd,
     parent_path: Option<&str>,
-    filename: &str,
+    filename: &[u8],
     path: &str,
     attributes: &InodeAttributes,
     flags: TarFlags,
@@ -530,12 +633,13 @@ fn archive_unpack_inode(
     match filetype {
         libc::S_IFREG => {
             if flags.contains(TarFlags::OCI_WHITEOUTS) {
-                if filename == ".wh..wh..opq" {
+                if filename == b".wh..wh..opq" {
                     archive_unpack_opaque(parent_fd, empty_to_root(parent_path))?;
                     return Ok(None);
                 }
-                if let Some(w) = filename.strip_prefix(".wh.") {
-                    if !filename_is_valid(w) {
+                if let Some(w) = filename.strip_prefix(b".wh.") {
+                    if !is_safe(w) || w == b"." {
+                        let filename = text(filename);
                         log_error!("Invalid whiteout file entry '{filename}', refusing.");
                         return Err(Errno::EBADMSG);
                     }
@@ -592,7 +696,7 @@ pub fn tar_x(input_fd: BorrowedFd, tree_fd: BorrowedFd, flags: TarFlags) -> Resu
         if warn {
             log_warning!(
                 "Non-critical error found while parsing '{}' from the archive, ignoring: {}",
-                p.as_deref().unwrap_or("."),
+                text(p.as_deref().unwrap_or(b".")),
                 entry.error_string()
             );
         }
@@ -607,13 +711,12 @@ pub fn tar_x(input_fd: BorrowedFd, tree_fd: BorrowedFd, flags: TarFlags) -> Resu
         };
 
         // The part that is open already. What was extracted before and is no parent of this is finished.
-        let mut rest = p.as_str();
+        let elements = components(&p);
         let mut i = 1;
-        while let Some(path) = open_inodes.get(i).and_then(|o| o.path.as_deref()) {
-            match path_startswith(&p, path) {
-                None | Some("") => break,
-                Some(e) => rest = e,
-            }
+        while let Some(path) = open_inodes.get(i).and_then(|o| o.path.as_deref())
+            && i < elements.len()
+            && components(path) == elements[..i]
+        {
             i += 1;
         }
         while open_inodes.len() > i {
@@ -622,38 +725,45 @@ pub fn tar_x(input_fd: BorrowedFd, tree_fd: BorrowedFd, flags: TarFlags) -> Resu
             }
         }
 
-        while let Some(element) = path_find_first_component(&mut rest, false)
-            .map_err(|e| log_error_errno!(e, "Failed to extract next element from path"))?
-        {
+        for (at, e) in elements.iter().enumerate().skip(i - 1) {
             if open_inodes.len() >= DEPTH_MAX {
                 log_error!(
                     "Archive's directory tree nested too deeply, refusing to descend more than {DEPTH_MAX} levels."
                 );
                 return Err(Errno::E2BIG);
             }
-            let e = element.name;
             let parent = &open_inodes[open_inodes.len() - 1];
             let parent_path = parent.path.as_deref();
-            let j = parent_path.map_or_else(|| e.to_owned(), |p| path_join(&[p, e]));
+            let path = elements[..=at].join(&b'/');
+            let j = text(&path);
 
             let mut attributes = InodeAttributes::new(libc::S_IFDIR);
-            let fd = if rest.is_empty() {
+            let fd = if at + 1 == elements.len() {
                 if entry.hardlink_is_set() {
                     archive_unpack_hardlink(&entry, tree_fd, parent.fd(), e, &j)?;
                     continue;
                 }
                 attributes.read_stat(&entry, flags)?;
-                archive_unpack_inode(&entry, parent.fd(), parent_path, e, &j, &attributes, flags)?
+                let parent_path = parent_path.map(text);
+                archive_unpack_inode(
+                    &entry,
+                    parent.fd(),
+                    parent_path.as_deref(),
+                    e,
+                    &j,
+                    &attributes,
+                    flags,
+                )?
             } else {
                 // The archive has not mentioned it so far.
-                let fd = open_mkdir_at(parent.fd(), e, OFlag::O_CLOEXEC, 0o700)
+                let fd = open_directory(parent.fd(), e)
                     .map_err(|e| log_error_errno!(e, "Failed to create directory '{j}'"))?;
                 Some(fd)
             };
             if let Some(fd) = fd {
                 open_inodes.push(OpenInode {
                     fd: InodeFd::Owned(fd),
-                    path: Some(j),
+                    path: Some(path),
                     attributes,
                 });
             }
@@ -754,8 +864,8 @@ impl MakeArchiveData<'_> {
         &self,
         inode_fd: BorrowedFd,
         sx: &libc::statx,
-        path: &str,
-    ) -> Result<Option<String>> {
+        path: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
         if sx.stx_mask & libc::STATX_NLINK != 0 && sx.stx_nlink == 1
             || !inode_type_can_hardlink(sx.stx_mode.into())
         {
@@ -776,9 +886,9 @@ impl MakeArchiveData<'_> {
         let mut db = self.hardlink_db.borrow_mut();
         match db.fd() {
             None => *db = HardlinkDb::new_own()?,
-            Some(fd) => match readlinkat_malloc(fd, &name) {
+            Some(fd) => match readlinkat_bytes(fd, &name) {
                 Ok(p) => {
-                    log_debug!("hardlinkdb: found {name} → {p}");
+                    log_debug!("hardlinkdb: found {name} → {}", text(&p));
                     return Ok(Some(p));
                 }
                 Err(Errno::ENOENT) => {}
@@ -788,9 +898,10 @@ impl MakeArchiveData<'_> {
             },
         }
         let fd = db.fd().ok_or(Errno::EBADF)?;
-        nix::unistd::symlinkat(path, fd, name.as_str())
-            .map_err(|e| log_error_errno!(e, "Failed to create symlink '{name}' → '{path}'"))?;
-        log_debug!("hardlinkdb: created {name} → {path}");
+        let target = text(path);
+        symlinkat(path, fd, name.as_str())
+            .map_err(|e| log_error_errno!(e, "Failed to create symlink '{name}' → '{target}'"))?;
+        log_debug!("hardlinkdb: created {name} → {target}");
         Ok(None)
     }
 
@@ -802,6 +913,7 @@ impl MakeArchiveData<'_> {
             return Ok(());
         };
         let path = item.path.unwrap_or(".");
+        let path_bytes = item.path_bytes.unwrap_or(b".");
         if !filter_item(inode_fd, sx, path)? {
             return Ok(());
         }
@@ -811,8 +923,8 @@ impl MakeArchiveData<'_> {
 
         log_debug!("Archiving '{path}'...");
         let entry = ArchiveEntry::new(self.lib)?;
-        entry.set_pathname(path)?;
-        if let Some(hardlink) = self.hardlink_lookup(inode_fd, sx, path)? {
+        entry.set_pathname(path_bytes)?;
+        if let Some(hardlink) = self.hardlink_lookup(inode_fd, sx, path_bytes)? {
             entry.set_hardlink(&hardlink)?;
             return self
                 .archive
@@ -848,7 +960,7 @@ impl MakeArchiveData<'_> {
             entry.set_ctime(&sx.stx_ctime);
         }
         if kind == libc::S_IFLNK {
-            let target = readlinkat_malloc(inode_fd, "")
+            let target = readlinkat_bytes(inode_fd, "")
                 .map_err(|e| log_error_errno!(e, "Failed to read symlink target of '{path}'"))?;
             entry.set_symlink(&target)?;
         }
@@ -928,7 +1040,7 @@ impl MakeArchiveData<'_> {
     }
 
     fn add_xattrs(&self, entry: &ArchiveEntry, inode_fd: BorrowedFd, path: &str) -> Result {
-        let names = match flistxattr_malloc(inode_fd) {
+        let names = match listxattr_at_bytes(inode_fd, "", libc::AT_EMPTY_PATH) {
             Ok(l) => l,
             Err(e) if errno_is_not_supported(e) || e == Errno::ENODATA => return Ok(()),
             Err(e) => {
@@ -945,6 +1057,7 @@ impl MakeArchiveData<'_> {
                 Ok(value) => entry.xattr_add_entry(&name, &value)?,
                 Err(Errno::ENODATA) => {} // deleted meanwhile
                 Err(e) => {
+                    let name = text(&name);
                     return Err(log_error_errno!(
                         e,
                         "Failed to read xattr '{name}' of '{path}'"

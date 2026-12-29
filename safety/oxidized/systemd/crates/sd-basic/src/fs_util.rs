@@ -108,6 +108,10 @@ pub fn rename_noreplace(
 
 /// `EILSEQ` if the target is not UTF-8.
 pub fn readlinkat_malloc(fd: BorrowedFd, p: &str) -> Result<String> {
+    String::from_utf8(readlinkat_bytes(fd, p)?).map_err(|_e| Errno::EILSEQ)
+}
+
+pub fn readlinkat_bytes(fd: BorrowedFd, p: &str) -> Result<Vec<u8>> {
     if p.is_empty() && (is_fdcwd(fd) || is_fdroot(fd)) {
         return Err(Errno::EISDIR);
     }
@@ -126,7 +130,7 @@ pub fn readlinkat_malloc(fd: BorrowedFd, p: &str) -> Result<String> {
         })? as usize;
         if n < l {
             buf.truncate(n);
-            return String::from_utf8(buf).map_err(|_e| Errno::EILSEQ);
+            return Ok(buf);
         }
         l = l
             .checked_mul(2)

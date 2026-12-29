@@ -30,7 +30,7 @@ use crate::tmpfile_util::{
 use crate::umask_util::UmaskGuard;
 use crate::user_util::{gid_is_valid, uid_is_valid};
 use crate::xattr_util::{
-    fd_getcrtime, fd_setcrtime, getxattr_at_malloc, listxattr_at_malloc, xsetxattr_full,
+    fd_getcrtime, fd_setcrtime, getxattr_at_malloc, listxattr_at_bytes, xsetxattr_full,
 };
 use crate::{Errno, Result};
 use nix::fcntl::{FallocateFlags, OFlag, fallocate, openat};
@@ -1505,8 +1505,8 @@ pub fn copy_xattr(
     copy_flags: CopyFlags,
 ) -> Result {
     let mut ret = Ok(());
-    for p in listxattr_at_malloc(df, from, 0)? {
-        if !copy_flags.contains(CopyFlags::ALL_XATTRS) && !p.starts_with("user.") {
+    for p in listxattr_at_bytes(df, from, 0)? {
+        if !copy_flags.contains(CopyFlags::ALL_XATTRS) && !p.starts_with(b"user.") {
             continue;
         }
         let value = match getxattr_at_malloc(df, from, &p, 0) {

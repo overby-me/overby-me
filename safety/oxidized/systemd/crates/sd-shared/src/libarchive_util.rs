@@ -203,7 +203,7 @@ impl Drop for ArchiveEntry {
     }
 }
 
-fn cstring(s: &str) -> Result<CString> {
+fn cstring(s: &[u8]) -> Result<CString> {
     CString::new(s).ok().ok_or(Errno::EINVAL)
 }
 
@@ -214,21 +214,21 @@ impl ArchiveEntry {
         Ok(Self { lib, entry })
     }
 
-    pub fn set_pathname(&self, path: &str) -> Result {
+    pub fn set_pathname(&self, path: &[u8]) -> Result {
         let path = cstring(path)?;
         // SAFETY: the entry is valid until it is dropped, and the string is copied.
         unsafe { (self.lib.archive_entry_set_pathname)(self.entry.as_ptr(), path.as_ptr()) };
         Ok(())
     }
 
-    pub fn set_hardlink(&self, target: &str) -> Result {
+    pub fn set_hardlink(&self, target: &[u8]) -> Result {
         let target = cstring(target)?;
         // SAFETY: the entry is valid until it is dropped, and the string is copied.
         unsafe { (self.lib.archive_entry_set_hardlink)(self.entry.as_ptr(), target.as_ptr()) };
         Ok(())
     }
 
-    pub fn set_symlink(&self, target: &str) -> Result {
+    pub fn set_symlink(&self, target: &[u8]) -> Result {
         let target = cstring(target)?;
         // SAFETY: the entry is valid until it is dropped, and the string is copied.
         unsafe { (self.lib.archive_entry_set_symlink)(self.entry.as_ptr(), target.as_ptr()) };
@@ -292,7 +292,7 @@ impl ArchiveEntry {
         unsafe { (self.lib.archive_entry_sparse_add_entry)(self.entry.as_ptr(), offset, length) }
     }
 
-    pub fn xattr_add_entry(&self, name: &str, value: &[u8]) -> Result {
+    pub fn xattr_add_entry(&self, name: &[u8], value: &[u8]) -> Result {
         let name = cstring(name)?;
         // SAFETY: the entry is valid until it is dropped, the size is that of the slice, and both are copied.
         unsafe {
@@ -329,19 +329,17 @@ pub fn setlocale_from_environment() {
     unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
 }
 
-/// A string that belongs to the library. `None` if there is none, `EILSEQ` if it is not UTF-8.
+/// A string that belongs to the library, in whatever character set. `None` if there is none.
 ///
 /// # Safety
 ///
 /// `s` has to be null or a string that is valid during the call.
-unsafe fn string(s: Str) -> Result<Option<String>> {
+unsafe fn string(s: Str) -> Option<Vec<u8>> {
     if s.is_null() {
-        return Ok(None);
+        return None;
     }
     // SAFETY: not null, else what the caller promises.
-    let s = unsafe { CStr::from_ptr(s) };
-    let s = s.to_str().ok().ok_or(Errno::EILSEQ)?;
-    Ok(Some(s.to_owned()))
+    Some(unsafe { CStr::from_ptr(s) }.to_bytes().to_vec())
 }
 
 /// A `struct archive` to read from, freed when dropped. Its errors are messages of the library.
@@ -448,14 +446,14 @@ impl ReadEntry<'_> {
             .check(unsafe { (self.lib().archive_read_data_into_fd)(a, fd.as_raw_fd()) })
     }
 
-    pub fn pathname(&self) -> Result<Option<String>> {
+    pub fn pathname(&self) -> Option<Vec<u8>> {
         // SAFETY: the entry is valid as long as the archive is borrowed.
         let s = unsafe { (self.lib().archive_entry_pathname)(self.entry.as_ptr()) };
         // SAFETY: a string of the entry.
         unsafe { string(s) }
     }
 
-    pub fn hardlink(&self) -> Result<Option<String>> {
+    pub fn hardlink(&self) -> Option<Vec<u8>> {
         // SAFETY: as for pathname().
         let s = unsafe { (self.lib().archive_entry_hardlink)(self.entry.as_ptr()) };
         // SAFETY: a string of the entry.
@@ -466,11 +464,11 @@ impl ReadEntry<'_> {
         match LibArchive375::get(LOG_DEBUG) {
             // SAFETY: as for pathname().
             Ok(lib) => unsafe { (lib.archive_entry_hardlink_is_set)(self.entry.as_ptr()) != 0 },
-            Err(_) => !matches!(self.hardlink(), Ok(None)),
+            Err(_) => self.hardlink().is_some(),
         }
     }
 
-    pub fn symlink(&self) -> Result<Option<String>> {
+    pub fn symlink(&self) -> Option<Vec<u8>> {
         // SAFETY: as for pathname().
         let s = unsafe { (self.lib().archive_entry_symlink)(self.entry.as_ptr()) };
         // SAFETY: a string of the entry.
@@ -545,7 +543,7 @@ impl ReadEntry<'_> {
     }
 
     /// Names and values, without those whose name is not UTF-8, which the kernel does not have either.
-    pub fn xattrs(&self) -> Vec<(String, Vec<u8>)> {
+    pub fn xattrs(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
         let e = self.entry.as_ptr();
         // SAFETY: as for pathname().
         unsafe { (self.lib().archive_entry_xattr_reset)(e) };
@@ -560,7 +558,7 @@ impl ReadEntry<'_> {
                 return l;
             }
             // SAFETY: a string of the entry.
-            let Ok(Some(name)) = (unsafe { string(name) }) else {
+            let Some(name) = (unsafe { string(name) }) else {
                 continue;
             };
             let value = if value.is_null() {

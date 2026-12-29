@@ -1,8 +1,9 @@
 //! What a reader makes of the archives is compared with C's in the tests of systemd-dissect and systemd-import.
 
-use std::io::{Read, Seek};
+use std::io::{Read, Seek, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::symlink;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, symlink};
 
 use super::*;
 
@@ -100,7 +101,7 @@ fn there_and_back() {
         eprintln!("There is no libarchive, skipping.");
         return;
     }
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let from = TempDir::new();
     std::fs::create_dir_all(from.path("a/b")).unwrap();
     std::fs::write(from.path("a/file"), "hello").unwrap();
@@ -148,6 +149,98 @@ fn there_and_back() {
     }
 }
 
+/// An entry as other programs write it. The library has no way to write a name that is not UTF-8.
+fn ustar_entry(name: &[u8], kind: u8, link: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut h = vec![0; 512];
+    let mut put = |at: usize, b: &[u8]| h[at..at + b.len()].copy_from_slice(b);
+    let id = |id: u32| format!("{id:07o}");
+    put(0, name);
+    put(100, b"0000755");
+    put(108, id(nix::unistd::getuid().as_raw()).as_bytes());
+    put(116, id(nix::unistd::getgid().as_raw()).as_bytes());
+    put(124, format!("{:011o}", data.len()).as_bytes());
+    put(136, b"00000001750");
+    put(148, b"        ");
+    put(156, &[kind]);
+    put(157, link);
+    put(257, b"ustar\x0000");
+    let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
+    h[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+    h.extend_from_slice(data);
+    h.resize(h.len().next_multiple_of(512), 0);
+    h
+}
+
+#[test]
+fn names_that_are_not_utf8() {
+    if dlopen_libarchive(LOG_DEBUG).is_err() {
+        eprintln!("There is no libarchive, skipping.");
+        return;
+    }
+    let mut tar = File::from(tmpfile());
+    let long = [b"\xe4".as_slice(); 99].concat();
+    for entry in [
+        ustar_entry(b"./d\xe4/sub/f\xfc", b'0', b"", b"hello"),
+        ustar_entry(b"./d\xe4/\xc3\xa4", b'0', b"", b"UTF-8"),
+        ustar_entry(b"./h\xf6", b'1', b"./d\xe4/sub/f\xfc", b""),
+        ustar_entry(b"./l\xff", b'2', b"d\xe4/sub/f\xfc", b""),
+        ustar_entry(b"./link", b'2', b"\xfe", b""),
+        ustar_entry(b"./p\xff", b'6', b"", b""),
+        ustar_entry(&long, b'5', b"", b""),
+        ustar_entry(b"./d\xe4/f\xf6", b'0', b"", b"1"),
+        ustar_entry(b"./link", b'2', b"\xfe", b""),
+        ustar_entry(b"./d\xe4/f\xf6", b'0', b"", b"22"),
+        vec![0; 1024],
+    ] {
+        tar.write_all(&entry).unwrap();
+    }
+    let to = TempDir::new();
+    tar.rewind().unwrap();
+    tar_x(tar.as_fd(), to.0.as_fd(), TarFlags::empty()).unwrap();
+
+    let path = |name: &[u8]| {
+        let mut p = to.path("").into_bytes();
+        p.extend_from_slice(name);
+        std::ffi::OsString::from_vec(p)
+    };
+    let list = |dir: &[u8]| {
+        let mut l: Vec<_> = std::fs::read_dir(path(dir))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_vec())
+            .collect();
+        l.sort();
+        l
+    };
+    assert_eq!(
+        list(b""),
+        [
+            b"d\xe4",
+            b"h\xf6",
+            b"link".as_slice(),
+            b"l\xff",
+            b"p\xff",
+            &long
+        ]
+    );
+    assert_eq!(list(b"d\xe4"), [b"f\xf6", b"sub".as_slice(), b"\xc3\xa4"]);
+    assert_eq!(std::fs::read(path(b"d\xe4/f\xf6")).unwrap(), b"22");
+    assert_eq!(std::fs::read(path(b"l\xff")).unwrap(), b"hello");
+    let link = std::fs::read_link(to.path("link")).unwrap();
+    assert_eq!(link.as_os_str().as_bytes(), b"\xfe");
+    let ino = |name: &[u8]| std::fs::metadata(path(name)).unwrap().ino();
+    assert_eq!(ino(b"h\xf6"), ino(b"d\xe4/sub/f\xfc"));
+
+    // And back: an error, not an archive with other names in it.
+    let r = tar_c(
+        to.0.as_fd(),
+        tmpfile().as_fd(),
+        None,
+        None,
+        TarFlags::empty(),
+    );
+    assert_eq!(r, Err(Errno::ENOTRECOVERABLE));
+}
+
 /// An archive made of names, types and contents, or the targets of links.
 fn archive(entries: &[(&str, char, &str)]) -> OwnedFd {
     let lib = dlopen_libarchive(LOG_DEBUG).unwrap();
@@ -157,14 +250,14 @@ fn archive(entries: &[(&str, char, &str)]) -> OwnedFd {
     w.open_fd(fd.as_fd()).unwrap();
     for (name, kind, data) in entries {
         let e = ArchiveEntry::new(lib).unwrap();
-        e.set_pathname(name).unwrap();
+        e.set_pathname(name.as_bytes()).unwrap();
         e.set_perm(0o755);
         e.set_uid(nix::unistd::getuid().as_raw());
         e.set_gid(nix::unistd::getgid().as_raw());
         match kind {
             'd' => e.set_filetype(libc::S_IFDIR),
             'p' => e.set_filetype(libc::S_IFIFO),
-            'h' => e.set_hardlink(data).unwrap(),
+            'h' => e.set_hardlink(data.as_bytes()).unwrap(),
             _ => {
                 e.set_filetype(libc::S_IFREG);
                 e.set_size(data.len() as u64);

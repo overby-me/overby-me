@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// The system calls with descriptor and path exist since kernel 6.13.
 static HAVE_XATTRAT: AtomicBool = AtomicBool::new(true);
 
-fn cstring(s: &str) -> Result<CString> {
-    CString::new(s).map_err(|_e| Errno::EINVAL)
+fn cstring(s: impl AsRef<[u8]>) -> Result<CString> {
+    CString::new(s.as_ref()).map_err(|_e| Errno::EINVAL)
 }
 
 /// What the classic system calls can work on.
@@ -34,13 +34,13 @@ fn pin_inode<'a>(fd: BorrowedFd<'a>, path: &str, at_flags: i32) -> Result<Target
     let (fd, path) = resolve_xat_fdroot(fd, path);
     if is_fdcwd(fd) {
         return Ok(Target::Path(
-            cstring(if path.is_empty() { "." } else { &path })?,
+            cstring(if path.is_empty() { "." } else { path.as_str() })?,
             follow,
         ));
     }
     if path.is_empty() {
         return if fd_is_opath(fd)? {
-            Ok(Target::Opath(cstring(&format_proc_fd_path(fd))?, None))
+            Ok(Target::Opath(cstring(format_proc_fd_path(fd))?, None))
         } else {
             Ok(Target::Fd(fd))
         };
@@ -48,7 +48,7 @@ fn pin_inode<'a>(fd: BorrowedFd<'a>, path: &str, at_flags: i32) -> Result<Target
     let mut flags = OFlag::O_PATH | OFlag::O_CLOEXEC;
     flags.set(OFlag::O_NOFOLLOW, !follow);
     let tfd = openat(fd, path.as_str(), flags, Mode::empty())?;
-    let proc_path = cstring(&format_proc_fd_path(std::os::fd::AsFd::as_fd(&tfd)))?;
+    let proc_path = cstring(format_proc_fd_path(std::os::fd::AsFd::as_fd(&tfd)))?;
     Ok(Target::Opath(proc_path, Some(tfd)))
 }
 
@@ -74,7 +74,7 @@ fn read_growing(mut read: impl FnMut(*mut c_void, usize) -> isize) -> Result<Vec
 pub fn getxattr_at_malloc(
     fd: BorrowedFd,
     path: &str,
-    name: &str,
+    name: impl AsRef<[u8]>,
     at_flags: i32,
 ) -> Result<Vec<u8>> {
     let target = pin_inode(fd, path, at_flags)?;
@@ -117,7 +117,7 @@ pub fn lgetxattr_malloc(path: &str, name: &str) -> Result<Vec<u8>> {
     getxattr_at_malloc(crate::fd_util::AT_FDCWD, path, name, 0)
 }
 
-pub fn fgetxattr_malloc(fd: BorrowedFd, name: &str) -> Result<Vec<u8>> {
+pub fn fgetxattr_malloc(fd: BorrowedFd, name: impl AsRef<[u8]>) -> Result<Vec<u8>> {
     getxattr_at_malloc(fd, "", name, libc::AT_EMPTY_PATH)
 }
 
@@ -139,8 +139,8 @@ pub fn getxattr_at_strv(
         .collect())
 }
 
-/// The names of all extended attributes.
-pub fn listxattr_at_malloc(fd: BorrowedFd, path: &str, at_flags: i32) -> Result<Vec<String>> {
+/// The names of all extended attributes, which need not be UTF-8.
+pub fn listxattr_at_bytes(fd: BorrowedFd, path: &str, at_flags: i32) -> Result<Vec<Vec<u8>>> {
     let target = pin_inode(fd, path, at_flags)?;
     let v = read_growing(|buf, size| match &target {
         // SAFETY: the path is terminated, and the buffer has this size, see read_growing().
@@ -154,8 +154,14 @@ pub fn listxattr_at_malloc(fd: BorrowedFd, path: &str, at_flags: i32) -> Result<
     })?;
     Ok(strv_parse_nulstr(&v)
         .into_iter()
-        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .map(<[u8]>::to_vec)
         .collect())
+}
+
+/// The same as text.
+pub fn listxattr_at_malloc(fd: BorrowedFd, path: &str, at_flags: i32) -> Result<Vec<String>> {
+    let names = listxattr_at_bytes(fd, path, at_flags)?;
+    Ok(names.into_iter().map(crate::utf8::into_string).collect())
 }
 
 pub fn listxattr_malloc(path: &str) -> Result<Vec<String>> {
@@ -187,10 +193,11 @@ pub fn xsetxattr_full(
     fd: BorrowedFd,
     path: &str,
     at_flags: i32,
-    name: &str,
+    name: impl AsRef<[u8]>,
     value: &[u8],
     xattr_flags: i32,
 ) -> Result {
+    let name = name.as_ref();
     if xattr_flags == 0
         && getxattr_at_malloc(fd, path, name, at_flags).is_ok_and(|old| old == value)
     {
@@ -345,12 +352,15 @@ pub fn fd_setcrtime(fd: BorrowedFd, usec: Usec) -> Result {
     )
 }
 
-pub fn xattr_is_acl(name: &str) -> bool {
-    matches!(name, "system.posix_acl_access" | "system.posix_acl_default")
+pub fn xattr_is_acl(name: impl AsRef<[u8]>) -> bool {
+    matches!(
+        name.as_ref(),
+        b"system.posix_acl_access" | b"system.posix_acl_default"
+    )
 }
 
-pub fn xattr_is_selinux(name: &str) -> bool {
-    name == "security.selinux"
+pub fn xattr_is_selinux(name: impl AsRef<[u8]>) -> bool {
+    name.as_ref() == b"security.selinux"
 }
 
 #[cfg(test)]

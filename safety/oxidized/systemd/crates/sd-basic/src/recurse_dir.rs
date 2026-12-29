@@ -4,7 +4,6 @@ use crate::dirent_util::{Dirent, mode_to_dirent_type, read_entries_no_type, stat
 use crate::fd_util::fd_reopen;
 use crate::fs_util::xopenat;
 use crate::mountpoint_util::is_mount_point_at;
-use crate::path_util::path_join;
 use crate::stat_util::STATX_ATTR_MOUNT_ROOT;
 use crate::{Errno, Result};
 use nix::dir::Dir;
@@ -118,6 +117,8 @@ pub enum RecurseDirResult {
 pub struct RecurseDirItem<'a> {
     /// What was passed in, with the entry appended. Lossy if a name is not UTF-8.
     pub path: Option<&'a str>,
+    /// The same as it is.
+    pub path_bytes: Option<&'a [u8]>,
     /// The directory the entry is in, `None` for the top level.
     pub dir_fd: Option<BorrowedFd<'a>>,
     /// A directory opened for reading, or with `INODE_FD` anything else opened with `O_PATH`.
@@ -132,13 +133,35 @@ pub type RecurseDirFunc<'a> =
     dyn FnMut(RecurseDirEvent, &RecurseDirItem) -> Result<RecurseDirResult> + 'a;
 
 /// `n_depth_max` is limited to 100 by default. Returns true if the callback asked to stop.
+pub fn recurse_dir(
+    dir_fd: BorrowedFd,
+    path: Option<&str>,
+    statx_mask: u32,
+    n_depth_max: Option<u32>,
+    flags: RecurseDirFlags,
+    func: &mut RecurseDirFunc,
+) -> Result<bool> {
+    let path = path.map(str::as_bytes);
+    recurse_dir_bytes(dir_fd, path, statx_mask, n_depth_max, flags, func)
+}
+
+/// `path_join()`
+fn path_append(path: &[u8], name: &[u8]) -> Vec<u8> {
+    let slash: &[u8] = if path.is_empty() || path.ends_with(b"/") {
+        b""
+    } else {
+        b"/"
+    };
+    [path, slash, name].concat()
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one loop with the steps of upstream's function, which share the descriptors and the statx data"
 )]
-pub fn recurse_dir(
+fn recurse_dir_bytes(
     dir_fd: BorrowedFd,
-    path: Option<&str>,
+    path: Option<&[u8]>,
     statx_mask: u32,
     n_depth_max: Option<u32>,
     flags: RecurseDirFlags,
@@ -152,13 +175,15 @@ pub fn recurse_dir(
         return Err(Errno::EOVERFLOW);
     }
 
+    let text = path.map(String::from_utf8_lossy);
     let mut root_sx = None;
     if flags.contains(RecurseDirFlags::TOPLEVEL) {
         if statx_mask != 0 {
             root_sx = Some(statx_cstr(dir_fd, c"", libc::AT_EMPTY_PATH, statx_mask)?);
         }
         let item = RecurseDirItem {
-            path,
+            path: text.as_deref(),
+            path_bytes: path,
             dir_fd: None,
             inode_fd: Some(dir_fd),
             de: None,
@@ -172,8 +197,9 @@ pub fn recurse_dir(
     }
 
     for mut de in readdir_all(dir_fd, flags & !RecurseDirFlags::ENSURE_TYPE)? {
-        let name = de.name.to_string_lossy().into_owned();
-        let p = path.map_or(name.clone(), |path| path_join(&[path, &name]));
+        let name = de.name.to_bytes();
+        let path_bytes = path.map_or_else(|| name.to_vec(), |path| path_append(path, name));
+        let p = String::from_utf8_lossy(&path_bytes);
 
         // Tells the callback about something it cannot do more about than to give up. Returns
         // whether to go on with the next entry.
@@ -184,6 +210,7 @@ pub fn recurse_dir(
                     event,
                     &RecurseDirItem {
                         path: Some(&p),
+                        path_bytes: Some(&path_bytes),
                         dir_fd: Some(dir_fd),
                         inode_fd,
                         de: Some(de),
@@ -319,9 +346,9 @@ pub fn recurse_dir(
             match skip(E::Enter, Some(subdir_fd), &de, user_sx)? {
                 R::Continue => {
                     let flags = flags & !RecurseDirFlags::TOPLEVEL;
-                    if recurse_dir(
+                    if recurse_dir_bytes(
                         subdir_fd.as_fd(),
-                        Some(&p),
+                        Some(&path_bytes),
                         statx_mask,
                         Some(n_depth_max - 1),
                         flags,
@@ -331,6 +358,7 @@ pub fn recurse_dir(
                     }
                     let item = RecurseDirItem {
                         path: Some(&p),
+                        path_bytes: Some(&path_bytes),
                         dir_fd: Some(dir_fd),
                         inode_fd: Some(subdir_fd.as_fd()),
                         de: Some(&de),
@@ -367,7 +395,8 @@ pub fn recurse_dir(
 
     if flags.contains(RecurseDirFlags::TOPLEVEL) {
         let item = RecurseDirItem {
-            path,
+            path: text.as_deref(),
+            path_bytes: path,
             dir_fd: None,
             inode_fd: Some(dir_fd),
             de: None,

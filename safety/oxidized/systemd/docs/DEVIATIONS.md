@@ -257,7 +257,6 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Fixed**: `systemd.pull=oci,...` on the kernel command line is refused with C's message for a missing type, C's generator
   crashes.
 - **Fixed**: a client of `systemd-imdsd` gets a real errno if the data is larger than 4M.
-- **Gap**: names in archives that are not UTF-8 are refused, C extracts them.
 - **Gap**: Network Time Security, which the old timesyncd of this port had, is gone. Upstream has no such thing.
 
 ## Small programs
