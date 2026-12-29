@@ -23,7 +23,6 @@ No program is missing. The boot loader and the stubs were only built for x86-64.
 
 Ported and compared by reading, but no test or comparison has reached it. The first ones are what a laptop needs.
 
-- **Graphics**: logind handing the DRM master from one session to the next, and hidraw devices. The VM's kernel has no DRM.
 - **Batteries, radios**: the warning of battery-check, saving and restoring rfkill, chassis types from ACPI and device trees.
 - **Security tokens**: a real FIDO2 token, a PKCS#11 token with a PIN pad. Tests use a mock and SoftHSM. The TPM was always `swtpm`.
 - **Network**: wifi, a real ModemManager, NetLabel, teql, SR-IOV on real cards. DNS over TLS was only tried against `openssl s_server`,

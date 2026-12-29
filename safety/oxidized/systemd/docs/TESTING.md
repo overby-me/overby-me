@@ -298,6 +298,7 @@ example, and takes the systemd as an argument: upstream's of nixpkgs passes all 
 |-|-|
 | `apparmor` | services with a profile, and a policy that PID 1 loads |
 | `sleep` | lid and power keys, inhibitors, hibernation into a partition and a file and back, suspend-then-hibernate with a battery |
+| `graphics` | a graphics card, input and hidraw devices that logind hands from one session to the next, on seats with terminals and without |
 
 `oxidized-nixos-boot` boots the configuration in `safety/oxidized/nixos` with systemd in the initrd, logs in, starts a container, switches to
 another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.

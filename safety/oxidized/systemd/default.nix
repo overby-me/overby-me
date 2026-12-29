@@ -60,6 +60,7 @@ in {
           })) [
         "apparmor"
         "sleep"
+        "graphics"
       ]
       ++ [
         (check "unit-tests" (pkgs:

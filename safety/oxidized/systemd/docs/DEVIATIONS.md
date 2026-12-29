@@ -321,6 +321,9 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
   to the unit file (read). `systemd-analyze dump` shows "Clean Result" and "LiveMount Result" of a service the wrong way around, and
   the message that a swap process exited does not name the command (read).
 - PID 1: `daemon-reload` and `daemon-reexec` start the time of `OnActiveSec=` again.
+- logind: on a seat without terminals the session that goes to the background gets `force`, not the `pause` that it could answer, since logind
+  asks the session that is to come. Nobody is told that a hidraw device was unplugged. If logind crashes, PID 1 does not have the input
+  devices that were opened anew after a change of sessions, and their session gets `ResumeDevice` once more.
 - systemd-sleep: suspend-then-hibernate can take its own alarm for a key that somebody pressed, and then stays awake. The clock that wakes
   the machine knows whole seconds only, so it can be early, and a machine that resumes in less than a second notices (seen with C only).
 - With SELinux: `SELinuxContextFromNet=` together with `SELinuxContext=` fails with "Invalid argument" (read). A context that cannot be
