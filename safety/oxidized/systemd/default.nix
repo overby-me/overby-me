@@ -51,14 +51,19 @@ in {
       ++ map (name: check "/c-systemd-upstream-${name}" (pkgs: (upstream pkgs).upstream.check {inherit name;})) upstreamTests
       # Tests of nixpkgs for its systemd, with ours. For the comparison there is `nixosTests` of nixpkgs.
       ++ map (name: check "nixos-${name}" (pkgs: (nixos pkgs).${name})) (readList ./nixos/tests.txt)
+      # Tests of ours for what upstream's do not reach. With `package = pkgs.systemd` they run upstream's programs.
+      ++ map (name:
+        check name (pkgs:
+          import (./nixos + "/${name}.nix") {
+            inherit pkgs;
+            package = pkgs.oxidized-systemd;
+          })) [
+        "apparmor"
+        "sleep"
+      ]
       ++ [
         (check "unit-tests" (pkgs:
           import ./unit-tests {
-            inherit pkgs;
-            package = pkgs.oxidized-systemd;
-          }))
-        (check "apparmor" (pkgs:
-          import ./nixos/apparmor.nix {
             inherit pkgs;
             package = pkgs.oxidized-systemd;
           }))

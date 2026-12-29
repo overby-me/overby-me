@@ -291,7 +291,13 @@ nu safety/oxidized/systemd/nixos/run.nu                                      # a
 nu safety/oxidized/systemd/nixos/run.nu --upstream systemd-journal           # with the systemd of nixpkgs
 ```
 
-`oxidized-systemd-apparmor` has services with a profile and a policy that PID 1 loads. Upstream's systemd passes it as well.
+These are tests of our own in `nixos/`, for what upstream's suite does not reach. Each is a check of the flake, `oxidized-systemd-sleep` for
+example, and takes the systemd as an argument: upstream's of nixpkgs passes all of them as well, which shows that they are right.
+
+| Test | What is in it |
+|-|-|
+| `apparmor` | services with a profile, and a policy that PID 1 loads |
+| `sleep` | lid and power keys, inhibitors, hibernation into a partition and a file and back, suspend-then-hibernate with a battery |
 
 `oxidized-nixos-boot` boots the configuration in `safety/oxidized/nixos` with systemd in the initrd, logs in, starts a container, switches to
 another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.

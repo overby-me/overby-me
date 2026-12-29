@@ -321,6 +321,8 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
   to the unit file (read). `systemd-analyze dump` shows "Clean Result" and "LiveMount Result" of a service the wrong way around, and
   the message that a swap process exited does not name the command (read).
 - PID 1: `daemon-reload` and `daemon-reexec` start the time of `OnActiveSec=` again.
+- systemd-sleep: suspend-then-hibernate can take its own alarm for a key that somebody pressed, and then stays awake. The clock that wakes
+  the machine knows whole seconds only, so it can be early, and a machine that resumes in less than a second notices (seen with C only).
 - With SELinux: `SELinuxContextFromNet=` together with `SELinuxContext=` fails with "Invalid argument" (read). A context that cannot be
   set is always reported as "Operation not permitted" (read).
 - journald: an entry with `MESSAGE=` ends the processing of its native datagram, further entries in it are lost. A sealed file that is
