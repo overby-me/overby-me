@@ -290,3 +290,121 @@ pub fn graphics_splash(content: &[u8]) -> Result {
     graphics_mode(true)?;
     blt(output, &mut buffer, EfiBltBufferToVideo, position, size)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file with a color table of these bytes, or masks in the header.
+    fn bmp(size: (u32, u32), depth: u16, masks: &[u32], map: &[u8], pixmap: &[u8]) -> Vec<u8> {
+        let dib_size = BMP_DIB_SIZE + masks.len() * 4;
+        let offset = (BMP_FILE_SIZE + dib_size + map.len()) as u32;
+        let compression = if masks.is_empty() { 0u32 } else { 3 };
+        [
+            b"BM",
+            &(offset + pixmap.len() as u32).to_le_bytes()[..],
+            &[0; 4],
+            &offset.to_le_bytes(),
+            &(dib_size as u32).to_le_bytes(),
+            &size.0.to_le_bytes(),
+            &size.1.to_le_bytes(),
+            &1u16.to_le_bytes(),
+            &depth.to_le_bytes(),
+            &compression.to_le_bytes(),
+            &[0; 20],
+            &masks
+                .iter()
+                .flat_map(|m| m.to_le_bytes())
+                .collect::<Vec<u8>>(),
+            map,
+            pixmap,
+        ]
+        .concat()
+    }
+
+    /// Red, green and blue of every pixel, over a gray screen.
+    fn draw(bmp: &[u8]) -> Result<Vec<[u8; 3]>> {
+        let bmp = bmp_parse_header(bmp)?;
+        let gray = Pixel {
+            Blue: 100,
+            Green: 100,
+            Red: 100,
+            Reserved: 0,
+        };
+        let mut buf = alloc::vec![gray; bmp.width * bmp.height];
+        bmp_to_blt(&mut buf, &bmp)?;
+        Ok(buf.iter().map(|p| [p.Red, p.Green, p.Blue]).collect())
+    }
+
+    #[test]
+    fn depths() {
+        let (black, white) = ([0, 0, 0], [255, 255, 255]);
+        // The last row comes first, and rows are multiples of 4 bytes.
+        let map = [0, 0, 0, 0, 255, 255, 255, 0];
+        let pixmap = [0b1000_0000, 0b1000_0000, 0, 0, 0b0100_0000, 0, 0, 0];
+        let picture = draw(&bmp((9, 2), 1, &[], &map, &pixmap)).unwrap();
+        let mut expected = [black; 18];
+        (expected[1], expected[9], expected[17]) = (white, white, white);
+        assert_eq!(picture, expected);
+
+        let map: Vec<u8> = (0..16).flat_map(|i| [i, i * 2, i * 3, 0]).collect();
+        let picture = draw(&bmp((3, 1), 4, &[], &map, &[0x1f, 0x20, 0, 0])).unwrap();
+        assert_eq!(picture, [[3, 2, 1], [45, 30, 15], [6, 4, 2]]);
+
+        let picture = draw(&bmp((1, 1), 24, &[], &[], &[1, 2, 3, 0])).unwrap();
+        assert_eq!(picture, [[3, 2, 1]]);
+
+        // 5 bits for each color
+        let picture = draw(&bmp((2, 1), 16, &[], &[], &[0, 0x7c, 0x1f, 0])).unwrap();
+        assert_eq!(picture, [[247, 0, 0], [0, 0, 247]]);
+
+        let masks = [0xff, 0xff00, 0xff0000, 0xff000000];
+        let pixels = [255, 0, 128, 255, 255, 0, 128, 0, 255, 0, 128, 128];
+        let picture = draw(&bmp((3, 1), 32, &masks, &[], &pixels)).unwrap();
+        assert_eq!(picture, [[254, 0, 127], [99, 99, 99], [177, 49, 113]]);
+    }
+
+    #[test]
+    fn bad_files() {
+        let good = bmp((2, 2), 8, &[], &[0; 1024], &[0; 8]);
+        assert!(draw(&good).is_ok());
+        let changed = |at: usize, value: u32| {
+            let mut b = good.clone();
+            b[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            draw(&b)
+        };
+        let invalid = Err(EFI_INVALID_PARAMETER);
+        assert_eq!(draw(&good[..53]), invalid);
+        assert_eq!(draw(&good[..good.len() - 1]), invalid);
+        assert_eq!(changed(0, 0), invalid);
+        // Offset of the picture, sizes, compression, colors
+        for (at, value) in [
+            (10, 0),
+            (10, u32::MAX),
+            (10, 1082),
+            (14, 1068),
+            (14, u32::MAX),
+            (18, 0),
+            (18, 5),
+            (18, u32::MAX),
+            (22, 0),
+            (22, 3),
+            (22, u32::MAX),
+            (46, 255),
+            (46, u32::MAX),
+        ] {
+            assert_eq!(changed(at, value), invalid, "{value} at {at}");
+        }
+        let unsupported = Err(EFI_UNSUPPORTED);
+        assert_eq!(changed(14, 39), unsupported);
+        assert_eq!(changed(26, 7 << 16 | 1), unsupported);
+        assert_eq!(changed(30, 1), unsupported);
+        // Masks without a bit, and with all of them
+        assert_eq!(draw(&bmp((1, 1), 32, &[0, 1, 1], &[], &[0; 4])), invalid);
+        assert_eq!(
+            draw(&bmp((1, 1), 32, &[1, 1, u32::MAX], &[], &[0; 4])),
+            invalid
+        );
+        assert!(draw(&bmp((1, 1), 32, &[1, 1, u32::MAX >> 1], &[], &[0; 4])).is_ok());
+    }
+}

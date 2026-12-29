@@ -354,3 +354,48 @@ fn mark_code_sections(
     }
     Ok(nx_restore)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sections() {
+        let kernel: Vec<u8> = (0..100).collect();
+        let load = |va, vsize, raw, raw_size, relocations| {
+            let h = PeSectionHeader {
+                VirtualAddress: va,
+                VirtualSize: vsize,
+                PointerToRawData: raw,
+                SizeOfRawData: raw_size,
+                PointerToRelocations: relocations,
+                ..Default::default()
+            };
+            let mut memory = [0xff; 50];
+            load_section(&h, &kernel, &mut memory).map(|()| memory)
+        };
+        let memory = load(10, 30, 60, 20, 0).unwrap();
+        assert!(memory[..10].iter().all(|b| *b == 0xff));
+        assert_eq!(memory[10..30], kernel[60..80]);
+        assert_eq!(memory[30..40], [0; 10]);
+        assert!(memory[40..].iter().all(|b| *b == 0xff));
+        // Up to the end of both
+        assert!(load(30, 20, 80, 20, 0).is_ok());
+        // Without contents nothing happens, not even with a bad address.
+        assert_eq!(load(u32::MAX, 5, 0, 0, 0), Ok([0xff; 50]));
+
+        for (h, message) in [
+            ((0, 5, 0, 5, 1), "with relocations"),
+            ((u32::MAX, 5, 0, 5, 0), "VirtualAddress, overflows"),
+            ((46, 5, 0, 5, 0), "Section would write"),
+            ((0, 4, 0, 5, 0), "greater than virtual size"),
+            ((40, u32::MAX, 0, 5, 0), "VirtualSize + "),
+            ((40, 11, 0, 5, 0), "Section virtual size"),
+            ((0, 5, u32::MAX, 5, 0), "PointerToRawData + "),
+            ((0, 5, 96, 5, 0), "outside of file"),
+        ] {
+            let r = load(h.0, h.1, h.2, h.3, h.4);
+            assert!(r.is_err_and(|m| m.contains(message)), "{message}");
+        }
+    }
+}

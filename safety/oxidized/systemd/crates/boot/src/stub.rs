@@ -101,10 +101,6 @@ fn section_of<'a>(
     sections[section as usize].data(loaded_image.image())
 }
 
-fn is_empty(s: Option<&CString16>) -> bool {
-    s.is_none_or(|s| s.is_empty())
-}
-
 fn mangle_section(section: &[u8]) -> CString16 {
     mangle_stub_cmdline(&xstr8_to_16(section))
 }
@@ -753,7 +749,7 @@ fn settle_command_line(
             combine_measured_flag(parameters_measured, m);
         }
     }
-    if is_empty(cmdline.as_ref()) {
+    if cmdline.as_ref().is_none_or(|c| c.is_empty()) {
         *cmdline = uki.section(UnifiedSection::Cmdline).map(mangle_section);
     }
 }
@@ -773,6 +769,7 @@ fn measure_profile(profile: u32, parameters_measured: &mut Measured) {
     combine_measured_flag(parameters_measured, m.unwrap_or(false));
 }
 
+/// Does not return if everything goes well.
 pub fn run(image: EFI_HANDLE) -> Result {
     let mut measured = AllMeasured::default();
     let mut dt_state = devicetree_state::default();
@@ -861,7 +858,10 @@ pub fn run(image: EFI_HANDLE) -> Result {
     let mut combined = None;
     if all_initrds.len() > 1 {
         let all: Vec<&[u8]> = all_initrds.iter().map(|i| &**i).collect();
-        combined = Some(combine_initrds(&all)?);
+        combined =
+            Some(combine_initrds(&all).map_err(|err| {
+                log_error_status!(err, "Failed to allocate memory for the initrds")
+            })?);
         // They can be large, and Linux may need the memory.
         all_initrds.clear();
     }

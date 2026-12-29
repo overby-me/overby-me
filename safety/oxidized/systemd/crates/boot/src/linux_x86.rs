@@ -244,3 +244,46 @@ pub fn linux_exec_efi_handover(
 fn halves(n: u64) -> (u32, u32) {
     (n as u32, (n >> 32) as u32)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_header() {
+        let mut image = [0x11; EFI_PAGE_SIZE];
+        // The header ends 3 bytes behind the field with the signature, thus in the middle of the version.
+        image[0x201] = 5;
+        let params = copy_setup_header(&image);
+        assert_eq!(params.pad, [0; 192]);
+        assert_eq!({ params.hdr.header }, 0x11111111);
+        assert_eq!({ params.hdr.version }, 0x0011);
+        assert_eq!({ params.hdr.realmode_swtch }, 0);
+        assert_eq!({ params.hdr.handover_offset }, 0);
+        assert_eq!(params.hdr.type_of_loader, 0xff);
+        assert_eq!(params.hdr.setup_sects, 0x11);
+
+        // Longer than what we know
+        image[0x201] = 0xff;
+        image[0x1f1] = 0;
+        let params = copy_setup_header(&image);
+        assert_eq!({ params.hdr.handover_offset }, 0x11111111);
+        assert_eq!(params.pad3, [0; 3480]);
+        assert_eq!(params.hdr.setup_sects, 4);
+    }
+
+    #[test]
+    fn entry_point() {
+        let mut params = copy_setup_header(&[0; EFI_PAGE_SIZE]);
+        params.hdr.handover_offset = 0x190;
+        let start = 5 * 512;
+        let entry = start + 512 + 0x190;
+        assert_eq!(
+            handover_offsets(&params.hdr, entry + 1),
+            Some((start, entry))
+        );
+        assert_eq!(handover_offsets(&params.hdr, entry), None);
+        params.hdr.handover_offset = u32::MAX;
+        assert_eq!(handover_offsets(&params.hdr, 1 << 20), None);
+    }
+}
