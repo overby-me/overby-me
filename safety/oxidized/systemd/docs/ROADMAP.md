@@ -28,9 +28,6 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
   CanoKey, which is always touched, and SoftHSM. The TPM was always `swtpm`.
 - **Network**: a real ModemManager, NetLabel, teql, SR-IOV on real cards. DNS over TLS was only tried against `openssl s_server`,
   LLMNR over TCP only in unit tests.
-- **Questions at a terminal**: firstboot asking for the root password, cryptenroll for a PIN, password agents on several consoles, with
-  Plymouth and with `--wall`.
-- **polkit** that asks a user who answers. Only refusals and rules that say yes were tried.
 - **Disks**: ATA, SCSI, optical, MTD. BitLocker volumes, lock-gpt and lock-file-system of pcrlock on real disks, btrfs behind
   `/dev/root`.
 - **Boot loader and stub**: real firmware, first of all, and that of Apple's computers. A real shim, whose protocols were only imitated.

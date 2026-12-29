@@ -63,6 +63,7 @@ in {
         "graphics"
         "radios"
         "tokens"
+        "terminal"
       ]
       ++ [
         (check "unit-tests" (pkgs:

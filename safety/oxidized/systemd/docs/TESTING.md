@@ -301,6 +301,7 @@ example, and takes the systemd as an argument: upstream's of nixpkgs passes all 
 | `graphics` | a graphics card, input and hidraw devices that logind hands from one session to the next, on seats with terminals and without |
 | `radios` | wifi with networkd next to iwd and wpa_supplicant, rfkill, `systemd-battery-check`, the type of the chassis |
 | `tokens` | a FIDO2 token (QEMU's CanoKey) with a PIN: cryptenroll, cryptsetup, homed and a login, and a token that is plugged in late |
+| `terminal` | questions to somebody at a keyboard: cryptenroll and cryptsetup with the PIN of a TPM, firstboot, polkit, and the password agents on two consoles, with Plymouth and with `--wall` |
 
 `oxidized-nixos-boot` boots the configuration in `safety/oxidized/nixos` with systemd in the initrd, logs in, starts a container, switches to
 another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.
