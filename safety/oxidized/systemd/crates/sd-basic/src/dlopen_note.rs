@@ -5,7 +5,7 @@
 /// together with it. `dlsym_table!` does this itself.
 ///
 /// ```ignore
-/// dlopen_note!("libmount.so.1", suggested);
+/// dlopen_note!("libcurl.so.4", suggested);
 /// ```
 ///
 /// The library is named by its first soname, and has to be known here.
@@ -20,7 +20,7 @@ macro_rules! dlopen_note {
 /// which only says `suggested`. The linker always keeps these.
 ///
 /// ```ignore
-/// dlopen_notes! { required: "libmount.so.1"; suggested: "libcrypto.so.4"; }
+/// dlopen_notes! { required: "libcurl.so.4"; suggested: "libcrypto.so.4"; }
 /// ```
 #[macro_export]
 macro_rules! dlopen_notes {
@@ -81,9 +81,6 @@ macro_rules! __dlopen_library {
     };
     ($kind:ident $p:ident "liblzma.so.5") => {
         $crate::__dlopen_emit! { $kind lzma $p "lzma" "Support lzma compression in journal and coredump files" "liblzma.so.5" }
-    };
-    ($kind:ident $p:ident "libmount.so.1") => {
-        $crate::__dlopen_emit! { $kind mount $p "mount" "Support for mount enumeration" "libmount.so.1" }
     };
     ($kind:ident $p:ident "libp11-kit.so.0") => {
         $crate::__dlopen_emit! { $kind p11kit $p "p11-kit" "Support for PKCS11 hardware tokens" "libp11-kit.so.0" }
@@ -218,8 +215,8 @@ macro_rules! __dlopen_emit {
 mod tests {
     #[test]
     fn notes_of_this_program() {
-        crate::dlopen_note!("libmount.so.1", suggested);
-        crate::dlopen_note!("libmount.so.1", suggested);
+        crate::dlopen_note!("libelf.so.1", suggested);
+        crate::dlopen_note!("libelf.so.1", suggested);
         crate::dlopen_note!("libcrypto.so.4", recommended);
         let program = std::fs::read("/proc/self/exe").unwrap();
         let notes = |json: &[u8]| {
@@ -228,8 +225,8 @@ mod tests {
             note.push(0);
             program.windows(note.len()).filter(|w| **w == note).count()
         };
-        let mount = br#"[{"feature":"mount","description":"Support for mount enumeration","priority":"suggested","soname":["libmount.so.1"]}]"#;
+        let elf = br#"[{"feature":"elf","description":"Support for backtraces and reading ELF package metadata from core files","priority":"suggested","soname":["libelf.so.1"]}]"#;
         let crypto = br#"[{"feature":"libcrypto","description":"Support for cryptographic operations","priority":"recommended","soname":["libcrypto.so.4","libcrypto.so.3"]}]"#;
-        assert_eq!((notes(mount), notes(crypto)), (1, 1));
+        assert_eq!((notes(elf), notes(crypto)), (1, 1));
     }
 }

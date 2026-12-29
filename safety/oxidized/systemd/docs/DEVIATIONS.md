@@ -53,9 +53,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 ### Libraries and features
 
 - **Accepted**: these libraries are not used, ours does the work: libacl, libaudit, libbpf, libkmod, libseccomp, the TSS
-  libraries, libqrencode, libpcre2, libmicrohttpd, GnuTLS, libdevmapper. libcurl, libblkid and libmount are used by some programs
-  only: see [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time). PID 1 works without libmount, but then does not see
-  options of mounts that only user space knows, such as `_netdev`.
+  libraries, libqrencode, libpcre2, libmount, libmicrohttpd, GnuTLS, libdevmapper. libcurl and libblkid are used by some programs
+  only: see [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time).
 - **Accepted**: `--version` prints the features of the reference build, with `+GNUTLS`, `+KMOD` and so on, since other programs
   read that line. For the same reason `has-tpm2` says that the TSS libraries are there.
 - **Accepted**: SELinux and AppArmor are options of the build as in upstream, and off unless asked for, as in the reference build: see
@@ -66,8 +65,6 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   the mount API of Linux 5.12, and `$SYSTEMD_PIDFD=0` has no effect.
 - **Gap**: a TPM2 is reached through its device or through swtpm. Other values of `$SYSTEMD_TPM2_DEVICE`, which name a module
   of the TSS (`mssim`, `tabrmd`, `cmd`), are refused with `ENOPKG`, as if the module were not installed.
-- **Gap**: numbers of more than 32 bits in the last two fields of `/etc/fstab` make the line invalid, libmount cuts them. A line
-  with a NUL byte is kept, libmount drops it.
 - **Gap**: a "post" event source that a handler adds runs in the next iteration of the event loop, in C in the same one.
 
 ## Not there at all

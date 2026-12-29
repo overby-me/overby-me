@@ -49,6 +49,7 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | Variable | What for |
 |-|-|
 | `BOOT_LOADER=.../lib/boot-loader.so` | upstream's boot loader as a library for Linux, for boot: compares random input. `nix build .#checks.x86_64-linux.oxidized-systemd-unit-tests.bootLoader` builds it |
+| `LIBMOUNT=.../lib/libmount.so.1` | the original of our parsers and of the monitor, for sd-basic and systemd-core: `-- --ignored libmount` compares random tables, and what is noticed of random changes |
 | `LIBPCRE2=.../lib/libpcre2-8.so.0` | the original of our matcher, for sd-basic: `-- --ignored pcre2` compares 200,000 random patterns, or as many as `$N` says |
 | `FUZZ_CORPUS=.../test/fuzz` | upstream's corpora, for the tests in [Random input](#random-input): `-- --ignored fuzz` |
 | `SYSTEMD_TPM2_DEVICE_TEST=swtpm:path=SOCKET` | a software TPM for sd-tpm2: `-- --ignored --test-threads=1`. Never the TPM of your machine |

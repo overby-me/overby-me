@@ -198,10 +198,6 @@ fn our_own_mounts_can_be_parsed() {
 #[test]
 fn options_of_utab() {
     const INNER: &str = "TEST_LIBMOUNT_INNER";
-    if dlopen_libmount(LOG_DEBUG).is_err() {
-        eprintln!("SKIPPED: libmount is not available");
-        return;
-    }
     if std::env::var_os(INNER).is_none() {
         let dir = std::env::temp_dir().join(format!("test-libmount.{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
@@ -233,20 +229,84 @@ fn options_of_utab() {
         format!("{},_netdev,x-a=b c", own[proc].options())
     );
 
-    // Apart from that, the library and we have to come to the same conclusions.
-    for (theirs, ours) in with_utab.into_iter().zip(own) {
-        let options = theirs.options();
-        let options = options.strip_suffix(",_netdev,x-a=b c").unwrap_or(&options);
-        assert_eq!(options, ours.options());
-        assert_eq!(
-            (
-                theirs.id,
-                theirs.devno,
-                theirs.source,
-                theirs.target,
-                theirs.fstype
-            ),
-            (ours.id, ours.devno, ours.source, ours.target, ours.fstype)
-        );
+    // Apart from that nothing changes.
+    assert_eq!(with_utab.len(), own.len());
+    for (i, (with_utab, own)) in with_utab.into_iter().zip(own).enumerate() {
+        let user_options = if i == proc { "_netdev,x-a=b c" } else { "" };
+        assert_eq!(with_utab.user_options, user_options);
+        let without = MountFs {
+            user_options: String::new(),
+            ..with_utab
+        };
+        assert_eq!(without, own);
     }
+}
+
+#[test]
+fn lines_of_utab_and_their_mounts() {
+    let mounts = parse_mountinfo_data(
+        b"21 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
+        22 21 0:5 / /a\\040b rw - tmpfs tmpfs rw\n\
+        23 21 0:6 / /a\\040b rw - tmpfs tmpfs rw\n\
+        24 21 0:7 /sub /c rw - nfs4 h:/x rw\n",
+    );
+    let options = |utab: &str| {
+        let mut mounts = mounts.clone();
+        merge_utab(&mut mounts, utab.as_bytes());
+        let options = mounts.iter().map(|fs| fs.user_options.clone());
+        options.collect::<Vec<_>>().join("|")
+    };
+    let tmpfs = "SRC=tmpfs TARGET=/a\\040b ROOT=/";
+    // The one on top comes first, and each mount only once.
+    assert_eq!(options(&format!("{tmpfs} OPTS=x\n")), "||x|");
+    assert_eq!(
+        options(&format!("{tmpfs} OPTS=x\n{tmpfs} OPTS=y\n{tmpfs} OPTS=z\n")),
+        "|y|z|"
+    );
+    assert_eq!(options(&format!("ID=22 {tmpfs} OPTS=x\\040y")), "|x y||");
+    // The ID decides, if there is one.
+    assert_eq!(options("OPTS=x ID=21 ROOT=/z SRC=z TARGET=/z"), "x|||");
+    assert_eq!(options(&format!("ID=5 {tmpfs} OPTS=x")), "|||");
+    assert_eq!(
+        options("SRC=h:/x ROOT=/sub TARGET=//c/ OPTS=x NEW=y\n"),
+        "|||x"
+    );
+    for bad in [
+        "SRC=h:/x ROOT=/ TARGET=/c OPTS=x",
+        "SRC=h:/x ROOT=/sub TARGET=/c",
+        "SRC=h:/x ROOT=/sub OPTS=x",
+        "SRC= ROOT=/sub TARGET=/c OPTS=x",
+        "ID=x SRC=h:/x ROOT=/sub TARGET=/c OPTS=x",
+        "# SRC=h:/x ROOT=/sub TARGET=/c OPTS=x",
+        "UUID=1 ID=24 SRC=UUID=1 ROOT=/sub TARGET=/c OPTS=x",
+    ] {
+        assert_eq!(options(bad), "|||", "{bad}");
+    }
+}
+
+#[test]
+fn root_on_the_kernel_command_line() {
+    assert_eq!(root_to_node("/dev/null").as_deref(), Some("/dev/null"));
+    assert_eq!(
+        root_to_node("/dev/../dev/null").as_deref(),
+        Some("/dev/null")
+    );
+    assert_eq!(
+        root_to_node("/dev/not/there").as_deref(),
+        Some("/dev/not/there")
+    );
+    assert_eq!(root_to_node("PARTUUID=not-there"), None);
+    // Of the first disk, if there is one: as in /proc/partitions, and as lilo wrote it.
+    let partitions = std::fs::read_to_string("/proc/partitions").unwrap();
+    let Some(line) = partitions.lines().nth(2) else {
+        return;
+    };
+    let words: Vec<_> = line.split_ascii_whitespace().collect();
+    let (major, minor) = (
+        words[0].parse::<u32>().unwrap(),
+        words[1].parse::<u32>().unwrap(),
+    );
+    let node = root_to_node(&format!("{major}:{minor}"));
+    assert_eq!(node, devnum_to_node(makedev(major.into(), minor.into())));
+    assert_eq!(node, root_to_node(&format!("{major:x}{minor:02x}")));
 }

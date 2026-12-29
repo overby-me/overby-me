@@ -24,7 +24,8 @@ The files of upstream's package that are installed next to the programs, such as
 ## Copyright
 
 Upstream's sources carry these notices. Most of its files have none and belong to their many authors, who are in the history of its repository.
-The checks for file systems and partition tables in `crates/sd-dissect` follow libblkid and libfdisk of util-linux (LGPL-2.1-or-later).
+The checks for file systems and partition tables in `crates/sd-dissect` follow libblkid and libfdisk of util-linux (LGPL-2.1-or-later), and
+`libmount_util.rs` and `mount_monitor.rs` follow its libmount.
 
 - Copyright © 2000, 2005 Red Hat, Inc.
 - Copyright © 2003-2004 Greg Kroah-Hartman \<greg@kroah.com\>
@@ -39,7 +40,7 @@ The checks for file systems and partition tables in `crates/sd-dissect` follow l
 - Copyright © 2010 Maarten Lankhorst
 - Copyright © 2010 - Maxim Levitsky
 - Copyright © 2010 ProFUSION embedded systems
-- Copyright © 2011 Karel Zak \<kzak@redhat.com\>
+- Copyright © 2009-2025 Karel Zak \<kzak@redhat.com\>
 - Copyright © 2011 ProFUSION embedded systems
 - Copyright © 2012 B. Poettering
 - Copyright © 2012 Holger Hans Peter Freyther

@@ -1,21 +1,22 @@
-//! `src/shared/libmount-util.c`: the mount table, /etc/fstab and the names of mount flags.
+//! `src/shared/libmount-util.c`, with what it needs of libmount: the mount table with the options that only userspace knows about,
+//! /etc/fstab, and the names of mount flags.
 //!
-//! What the kernel writes and what fstab(5) describes is parsed here. The options that only userspace knows about are in a
-//! file of libmount, /run/mount/utab, so the library itself reads and watches that one. Without it they are missing.
+//! Follows libmount of util-linux 2.42 (Copyright (C) 2009-2025 Karel Zak, LGPL-2.1-or-later). Who wants to hear of changes uses
+//! `mount_monitor` of PID 1.
 
-use crate::dlfcn_util::copy_string;
+use crate::Result;
+use crate::devnum_util::parse_devnum;
 use crate::errno::errno_of;
-use crate::fstab_util::fstab_path;
-use crate::log::LOG_DEBUG;
+use crate::fstab_util::{fstab_node_to_udev_node, fstab_path};
 use crate::mountpoint_util::path_get_mnt_id;
 use crate::parse_util::safe_atoi;
-use crate::{Errno, Result, dlsym_table};
+use crate::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_get_key};
 use nix::mount::MsFlags;
-use std::ffi::{c_char, c_int};
+use nix::sys::stat::{SFlag, stat};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek};
-use std::os::fd::{BorrowedFd, RawFd};
-use std::ptr::{NonNull, null, null_mut};
+use std::num::IntErrorKind;
 
 pub const MS_NOSYMFOLLOW: MsFlags = MsFlags::from_bits_retain(0x100);
 pub const MS_LAZYTIME: MsFlags = MsFlags::from_bits_retain(1 << 25);
@@ -39,8 +40,6 @@ pub struct MountFs {
     pub fs_options: String,
     /// Options only userspace knows about, or all options in fstab.
     pub user_options: String,
-    /// All of them, if libmount has put them together.
-    pub all_options: Option<String>,
     pub freq: i32,
     pub passno: i32,
 }
@@ -48,9 +47,6 @@ pub struct MountFs {
 impl MountFs {
     /// All options, starting with `ro` if any of them is, else with `rw`.
     pub fn options(&self) -> String {
-        if let Some(options) = &self.all_options {
-            return options.clone();
-        }
         let mut l = merge_options(&self.vfs_options, &self.fs_options);
         if !self.user_options.is_empty() {
             if !l.is_empty() {
@@ -150,9 +146,7 @@ fn parse_mountinfo_line(line: &[u8]) -> Option<MountFs> {
     })
 }
 
-/// The device node of the root file system, for which the kernel makes up /dev/root if it mounted
-/// it itself.
-fn resolve_dev_root(devno: libc::dev_t) -> Option<String> {
+fn devnum_to_node(devno: libc::dev_t) -> Option<String> {
     let uevent = std::fs::read_to_string(format!(
         "/sys/dev/block/{}:{}/uevent",
         libc::major(devno),
@@ -161,7 +155,38 @@ fn resolve_dev_root(devno: libc::dev_t) -> Option<String> {
     .ok()?;
     let name = uevent.lines().find_map(|l| l.strip_prefix("DEVNAME="))?;
     let node = format!("/dev/{name}");
-    std::path::Path::new(&node).exists().then_some(node)
+    // In a container the name can be that of another device, or of none.
+    let st = stat(node.as_str()).ok()?;
+    (SFlag::from_bits_truncate(st.st_mode).contains(SFlag::S_IFBLK) && st.st_rdev == devno)
+        .then_some(node)
+}
+
+/// `mnt_guess_system_root()`: the device of the root file system, for which the kernel makes up /dev/root if it mounted it itself.
+fn guess_system_root(devno: libc::dev_t) -> Option<String> {
+    // That of btrfs is none of a device.
+    if libc::major(devno) > 0
+        && let Some(node) = devnum_to_node(devno)
+    {
+        return Some(node);
+    }
+    let root = proc_cmdline_get_key("root", ProcCmdlineFlags::empty()).ok()??;
+    root_to_node(&root)
+}
+
+/// What `root=` names, as far as the kernel understands it without an initrd.
+fn root_to_node(root: &str) -> Option<String> {
+    if let Ok(devno) = parse_devnum(root) {
+        return devnum_to_node(devno);
+    }
+    if let Ok(n) = u32::from_str_radix(root, 16) {
+        // new_decode_dev() of the kernel
+        return devnum_to_node(libc::makedev(n >> 8 & 0xfff, n & 0xff | n >> 12 & 0xfff00));
+    }
+    match std::fs::canonicalize(fstab_node_to_udev_node(root)) {
+        Ok(node) => node.into_os_string().into_string().ok(),
+        // A container does not have the device, but can tell which one it is.
+        Err(_) => (!is_tag(root)).then(|| root.to_owned()),
+    }
 }
 
 /// The mounts in the order of the file: later ones are on top of earlier ones with the same target.
@@ -171,11 +196,11 @@ pub fn parse_mountinfo_data(data: &[u8]) -> Vec<MountFs> {
         .split(|b| *b == b'\n')
         .filter_map(parse_mountinfo_line)
         .collect();
-    for fs in &mut l {
-        if fs.source == "/dev/root"
-            && let Some(node) = resolve_dev_root(fs.devno)
-        {
-            fs.source = node;
+    // In a container there can be many, all of the same file system.
+    let mut root = None;
+    for fs in l.iter_mut().filter(|fs| fs.source == "/dev/root") {
+        if let Some(node) = root.get_or_insert_with(|| guess_system_root(fs.devno)) {
+            fs.source.clone_from(node);
         }
     }
     l
@@ -200,197 +225,119 @@ pub fn libmount_parse_mountinfo() -> Result<Vec<MountFs>> {
     ))
 }
 
-/// With options like `_netdev`, which mount(8) keeps in a file for the users of libmount. Only [`MountFs::options()`] has them, and none
-/// of the fields with a part of the options is set if there are any.
+/// With options like `_netdev`, which mount(8) keeps in a file for those who ask.
 pub fn libmount_parse_with_utab() -> Result<Vec<MountFs>> {
-    // The library ignores an empty file, too. It is slower than we are, which counts if there are thousands of mounts.
-    let utab = utab_path();
-    if std::fs::metadata(&utab).map_or(0, |m| m.len()) == 0 {
-        return libmount_parse_mountinfo();
+    let mut l = libmount_parse_mountinfo()?;
+    // Without it, or if it cannot be read, there are no such options.
+    if let Ok(utab) = std::fs::read(utab_path()) {
+        merge_utab(&mut l, &utab);
     }
-    match LibMount::get(LOG_DEBUG) {
-        Ok(library) => library.parse_mtab(),
-        Err(_) => libmount_parse_mountinfo(),
-    }
+    Ok(l)
 }
 
-/// `mnt_get_utab_path()`, which is not public
-fn utab_path() -> String {
+/// `mnt_get_utab_path()`
+pub fn utab_path() -> String {
     crate::env_util::secure_getenv("LIBMOUNT_UTAB").unwrap_or_else(|| "/run/mount/utab".into())
 }
 
-enum Table {}
-enum Iter {}
-enum Fs {}
-enum Monitor {}
-
-const MNT_ITER_FORWARD: c_int = 0;
-
-dlsym_table! {
-    struct LibMount("libmount.so.1") {
-        mnt_free_iter: fn(*mut Iter),
-        mnt_free_table: fn(*mut Table),
-        mnt_fs_get_devno: fn(*mut Fs) -> libc::dev_t,
-        mnt_fs_get_fstype: fn(*mut Fs) -> *const c_char,
-        mnt_fs_get_id: fn(*mut Fs) -> c_int,
-        mnt_fs_get_options: fn(*mut Fs) -> *const c_char,
-        mnt_fs_get_source: fn(*mut Fs) -> *const c_char,
-        mnt_fs_get_target: fn(*mut Fs) -> *const c_char,
-        mnt_init_debug: fn(c_int),
-        mnt_monitor_enable_kernel: fn(*mut Monitor, c_int) -> c_int,
-        mnt_monitor_enable_userspace: fn(*mut Monitor, c_int, *const c_char) -> c_int,
-        mnt_monitor_get_fd: fn(*mut Monitor) -> c_int,
-        mnt_monitor_next_change: fn(*mut Monitor, *mut *const c_char, *mut c_int) -> c_int,
-        mnt_new_iter: fn(c_int) -> *mut Iter,
-        mnt_new_monitor: fn() -> *mut Monitor,
-        mnt_new_table: fn() -> *mut Table,
-        mnt_table_next_fs: fn(*mut Table, *mut Iter, *mut *mut Fs) -> c_int,
-        mnt_table_parse_mtab: fn(*mut Table, *const c_char) -> c_int,
-        mnt_unref_monitor: fn(*mut Monitor),
-    }
+/// A line of utab: `ID=36 SRC=/dev/sda1 TARGET=/a\\040b ROOT=/ OPTS=_netdev`, in any order, and more that nobody needs here.
+#[derive(Default)]
+struct UtabEntry {
+    id: i32,
+    source: Option<String>,
+    target: Option<String>,
+    root: Option<String>,
+    options: Option<String>,
+    has_attributes: bool,
 }
 
-/// `EOPNOTSUPP` if there is no libmount.
-pub fn dlopen_libmount(log_level: i32) -> Result {
-    LibMount::get(log_level).map(drop)
-}
-
-/// The functions of the library return negative errno values.
-fn check(r: c_int) -> Result<c_int> {
-    if r < 0 {
-        Err(Errno::from_raw(-r))
-    } else {
-        Ok(r)
-    }
-}
-
-impl LibMount {
-    /// The table of this process, with the options from utab.
-    fn parse_mtab(&'static self) -> Result<Vec<MountFs>> {
-        struct Parsed(&'static LibMount, NonNull<Table>, NonNull<Iter>);
-        impl Drop for Parsed {
-            fn drop(&mut self) {
-                // SAFETY: nobody else has the iterator.
-                unsafe { (self.0.mnt_free_iter)(self.2.as_ptr()) };
-                // SAFETY: nor the table, and all strings from it have been copied.
-                unsafe { (self.0.mnt_free_table)(self.1.as_ptr()) };
-            }
-        }
-        // SAFETY: it takes nothing.
-        let table = NonNull::new(unsafe { (self.mnt_new_table)() }).ok_or(Errno::ENOMEM)?;
-        // SAFETY: a valid direction.
-        let iter = unsafe { (self.mnt_new_iter)(MNT_ITER_FORWARD) };
-        let Some(iter) = NonNull::new(iter) else {
-            // SAFETY: only we have the table.
-            unsafe { (self.mnt_free_table)(table.as_ptr()) };
-            return Err(Errno::ENOMEM);
+/// `None` if one of the values makes no sense, or if there is none.
+fn parse_utab_line(line: &[u8]) -> Option<UtabEntry> {
+    let mut e = UtabEntry::default();
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    for word in line.split(|b| *b == b' ') {
+        let Some(i) = word.iter().position(|b| *b == b'=') else {
+            continue;
         };
-        let parsed = Parsed(self, table, iter);
-        // SAFETY: the table is valid, and NULL stands for the default file.
-        check(unsafe { (self.mnt_table_parse_mtab)(parsed.1.as_ptr(), null()) })?;
-        let mut l = Vec::new();
-        loop {
-            let mut fs = null_mut();
-            // SAFETY: the table and its iterator are valid, and fs is one that belongs to the table.
-            let r = unsafe {
-                (self.mnt_table_next_fs)(parsed.1.as_ptr(), parsed.2.as_ptr(), &raw mut fs)
-            };
-            if check(r)? == 1 {
-                return Ok(l);
+        let (key, value) = (&word[..i], &word[i + 1..]);
+        let value = value.split(|b| *b == b'\t').next().unwrap_or_default();
+        let field = match key {
+            b"ID" if e.id == 0 => {
+                e.id = str::from_utf8(value).ok()?.parse().ok()?;
+                continue;
             }
-            // Entries without one of these are of no use to anybody.
-            if let (Some(source), Some(target)) = (
-                self.string(self.mnt_fs_get_source, fs),
-                self.string(self.mnt_fs_get_target, fs),
-            ) {
-                l.push(self.mount_fs(fs, source, target));
+            b"SRC" => &mut e.source,
+            b"TARGET" => &mut e.target,
+            b"ROOT" => &mut e.root,
+            b"OPTS" => &mut e.options,
+            b"ATTRS" => {
+                e.has_attributes = true;
+                continue;
             }
+            _ => continue,
+        };
+        if field.is_none() {
+            *field = Some(unmangle(value)).filter(|v| !v.is_empty());
+            field.as_ref()?;
         }
     }
+    Some(e)
+}
 
-    fn string(
-        &self,
-        get: unsafe extern "C" fn(*mut Fs) -> *const c_char,
-        fs: *mut Fs,
-    ) -> Option<String> {
-        // SAFETY: only parse_mtab() calls this, with an entry of the table that it has.
-        let s = unsafe { get(fs) };
-        // SAFETY: NULL or a string that belongs to the entry.
-        unsafe { copy_string(s) }
+/// Whether the source of a mount stands for a device with this property. mount(8) writes the device itself.
+fn is_tag(source: &str) -> bool {
+    source
+        .split_once('=')
+        .is_some_and(|(name, _)| ["LABEL", "UUID", "PARTLABEL", "PARTUUID", "ID"].contains(&name))
+}
+
+/// `streq_paths()`: slashes that do not matter are ignored, but nothing else.
+fn same_path(a: &str, b: &str) -> bool {
+    fn names(path: &str) -> impl Iterator<Item = &str> {
+        path.split('/').filter(|name| !name.is_empty())
     }
+    a == b || (a.starts_with('/') == b.starts_with('/') && names(a).eq(names(b)))
+}
 
-    /// Only copies what is asked for, since PID 1 does this for each mount whenever one of them changes.
-    fn mount_fs(&self, fs: *mut Fs, source: String, target: String) -> MountFs {
-        MountFs {
-            // SAFETY: fs is an entry of the table that parse_mtab() has.
-            id: unsafe { (self.mnt_fs_get_id)(fs) },
-            // SAFETY: as above.
-            devno: unsafe { (self.mnt_fs_get_devno)(fs) },
-            target,
-            fstype: self.string(self.mnt_fs_get_fstype, fs).unwrap_or_default(),
-            source,
-            all_options: Some(self.string(self.mnt_fs_get_options, fs).unwrap_or_default()),
-            ..Default::default()
+/// Adds the options to the mounts that the lines are about.
+fn merge_utab(mounts: &mut [MountFs], utab: &[u8]) {
+    let entries: Vec<_> = utab
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.trim_ascii_start().starts_with(b"#"))
+        .filter_map(parse_utab_line)
+        .collect();
+    if entries.is_empty() {
+        return;
+    }
+    // There can be thousands of both.
+    let by_id: HashMap<i32, usize> = mounts
+        .iter()
+        .enumerate()
+        .map(|(i, fs)| (fs.id, i))
+        .collect();
+    let mut is_merged = vec![false; mounts.len()];
+    // The last mount of a directory is the one on top, and the last line the one about it.
+    for e in entries.into_iter().rev() {
+        let (Some(source), Some(target), Some(root)) = (&e.source, &e.target, &e.root) else {
+            continue;
+        };
+        if is_tag(source) || (e.options.is_none() && !e.has_attributes) {
+            continue;
         }
-    }
-}
-
-/// `struct libmnt_monitor`, which notices changes of the mount table and of utab.
-pub struct LibMountMonitor {
-    library: &'static LibMount,
-    monitor: NonNull<Monitor>,
-    fd: RawFd,
-}
-
-impl LibMountMonitor {
-    /// Logs what fails, except for `EOPNOTSUPP`, which means that there is no libmount.
-    pub fn new() -> Result<Self> {
-        let library = LibMount::get(LOG_DEBUG)?;
-        // SAFETY: a valid mask. The library takes it from the environment then.
-        unsafe { (library.mnt_init_debug)(0) };
-        // SAFETY: it takes nothing.
-        let monitor = unsafe { (library.mnt_new_monitor)() };
-        let monitor = NonNull::new(monitor)
-            .ok_or_else(|| log_error_errno!(Errno::ENOMEM, "Out of memory"))?;
-        let mut this = Self {
-            library,
-            monitor,
-            fd: -1,
+        let found = if e.id > 0 {
+            by_id.get(&e.id).copied().filter(|i| !is_merged[*i])
+        } else {
+            mounts.iter().enumerate().rposition(|(i, fs)| {
+                !is_merged[i]
+                    && fs.root == *root
+                    && same_path(&fs.target, target)
+                    && same_path(&fs.source, source)
+            })
         };
-        // SAFETY: the monitor is valid, here and below.
-        check(unsafe { (library.mnt_monitor_enable_kernel)(monitor.as_ptr(), 1) })
-            .map_err(|e| log_error_errno!(e, "Failed to enable watching of kernel mount events"))?;
-        // SAFETY: NULL stands for the default file.
-        check(unsafe { (library.mnt_monitor_enable_userspace)(monitor.as_ptr(), 1, null()) })
-            .map_err(|e| {
-                log_error_errno!(e, "Failed to enable watching of userspace mount events")
-            })?;
-        // SAFETY: as above.
-        this.fd = check(unsafe { (library.mnt_monitor_get_fd)(monitor.as_ptr()) })
-            .map_err(|e| log_error_errno!(e, "Failed to acquire watch file descriptor"))?;
-        Ok(this)
-    }
-
-    /// To be watched for `EPOLLIN`.
-    pub fn fd(&self) -> BorrowedFd<'_> {
-        // SAFETY: new() has set it, and the library closes it in drop().
-        unsafe { BorrowedFd::borrow_raw(self.fd) }
-    }
-
-    /// Takes one change. False if there is none left.
-    pub fn next_change(&mut self) -> Result<bool> {
-        // SAFETY: the monitor is valid, and NULL is allowed where we do not want to know.
-        let r = unsafe {
-            (self.library.mnt_monitor_next_change)(self.monitor.as_ptr(), null_mut(), null_mut())
-        };
-        Ok(check(r)? == 0)
-    }
-}
-
-impl Drop for LibMountMonitor {
-    fn drop(&mut self) {
-        // SAFETY: it is the only reference. This closes the descriptor.
-        unsafe { (self.library.mnt_unref_monitor)(self.monitor.as_ptr()) };
+        if let Some(i) = found {
+            is_merged[i] = true;
+            mounts[i].user_options = e.options.unwrap_or_default();
+        }
     }
 }
 
@@ -421,29 +368,38 @@ pub fn parse_fstab_data(data: &[u8]) -> Vec<MountFs> {
 
 fn parse_fstab_line(line: &[u8]) -> Option<MountFs> {
     let blank = |b: &u8| matches!(b, b' ' | b'\t');
-    let mut fields = line.split(blank).filter(|f| !f.is_empty()).peekable();
-    if fields.peek()?.starts_with(b"#") {
-        return None;
-    }
-    let source = unmangle(fields.next()?);
-    let target = unmangle(fields.next()?);
-    let fstype = unmangle(fields.next()?);
-    let user_options = fields.next().map(unmangle).unwrap_or_default();
-    let mut number = || match fields.next() {
-        None => Some(0),
-        // strtol(), of which libmount keeps the lower half.
-        Some(f) => str::from_utf8(f)
-            .ok()?
-            .parse::<i64>()
-            .ok()
-            .map(|n| n as i32),
+    let mut rest = line;
+    let mut next = || {
+        rest = &rest[rest.iter().take_while(|b| blank(b)).count()..];
+        let (word, after) = rest.split_at(rest.iter().take_while(|b| !blank(b)).count());
+        rest = after;
+        (!word.is_empty()).then_some((word, after.is_empty()))
+    };
+    let (source, _) = next().filter(|(word, _)| !word.starts_with(b"#"))?;
+    let (target, _) = next()?;
+    let (fstype, _) = next()?;
+    let (user_options, _) = next().unwrap_or_default();
+    // strtol(), of which libmount keeps the lower half. A number that is too large is only an error if something follows.
+    let mut number = || {
+        let Some((word, is_last)) = next() else {
+            return Some(0);
+        };
+        match str::from_utf8(word).ok()?.parse::<i64>() {
+            Ok(n) => Some(n as i32),
+            Err(_) if !is_last => None,
+            Err(e) => match e.kind() {
+                IntErrorKind::PosOverflow => Some(i64::MAX as i32),
+                IntErrorKind::NegOverflow => Some(i64::MIN as i32),
+                _ => None,
+            },
+        }
     };
     let (freq, passno) = (number()?, number()?);
     Some(MountFs {
-        source,
-        target,
-        fstype,
-        user_options,
+        source: unmangle(source),
+        target: unmangle(target),
+        fstype: unmangle(fstype),
+        user_options: unmangle(user_options),
         freq,
         passno,
         ..Default::default()
@@ -519,3 +475,7 @@ pub fn mount_options_to_flags(options: &str) -> MsFlags {
 #[cfg(test)]
 #[path = "tests/libmount_util.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/libmount_oracle.rs"]
+mod oracle;

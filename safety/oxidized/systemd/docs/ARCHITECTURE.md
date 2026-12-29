@@ -138,12 +138,11 @@ not there.
 | `libidn2.so.0` | networkd, resolved, resolvectl |
 | `libdw.so.1`, `libelf.so.1` | coredump, `systemd-analyze inspect-elf` |
 | `libxkbcommon.so.0` | localed |
-| `libmount.so.1` | PID 1 (options of mounts that only user space knows, such as `_netdev`) |
 | `libselinux.so.1` | PID 1, systemd-executor and all that create files, if SELinux is compiled in |
 | `libapparmor.so.1` | PID 1 and systemd-executor, if AppArmor is compiled in |
 
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
-(`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount's parsers (`libmount_util`), libqrencode
+(`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID 1), libqrencode
 (`qrencode`), PCRE2 (`pcre2_util`), the TSS (`sd_tpm2::tss`), libmicrohttpd and libcurl for the journal (`journal-remote`), liblzma
 and the encoder of libzstd for the journal (`sd_journal::compress`), libblkid for dissection (`sd_dissect::blkid_util`). rustls stands in for GnuTLS and OpenSSL in the journal's network programs. What is security relevant
 and new here is worth a second look: the seccomp compiler, the X.509 code of `journal-remote`, and `sd_tpm2::tss`.

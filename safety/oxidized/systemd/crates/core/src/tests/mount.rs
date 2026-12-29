@@ -164,10 +164,6 @@ fn ignored_mounts(t: &mut Test) {
 }
 
 fn options_from_utab(t: &mut Test) {
-    if sd_basic::libmount_util::dlopen_libmount(sd_basic::log::LOG_DEBUG).is_err() {
-        eprintln!("SKIPPED: libmount is not available");
-        return;
-    }
     let dir = t.path("utab.d");
     std::fs::create_dir(&dir).unwrap();
     t.mount("a", MsFlags::empty());
