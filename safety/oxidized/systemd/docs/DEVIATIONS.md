@@ -285,7 +285,8 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Fixed**: `LoaderTimeInitUSec` and its relatives are right after a few hours in the firmware, too, C multiplies with too few bits.
 - **Accepted**: half of a surrogate pair is U+FFFD in messages, C prints it as it is. A newline within a name begins at the left
   edge of the screen.
-- **Accepted**: there is no stack protector.
+- **Accepted**: there is no stack protector, and nothing of what upstream has in debug builds only (`EFI_DEBUG`): waiting for a
+  debugger, checking SHA-256 at each start, and the undefined behavior sanitizer.
 
 ## Mistakes of upstream that ours has as well
 
@@ -321,7 +322,7 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
   with a failed assertion.
 - systemd-boot: `LoaderEntrySysFail` has no effect, since it is read after the default entry was chosen. One of the reasons it writes
   to `LoaderSysFailReason` is spelled `firmware-updare-failure`. `uki-url` with a relative name keeps the colon: `:foo.efi` becomes
-  `http://host/dir//:foo.efi` (read). If the first header of a GPT is damaged the second one is not tried. A variable `BootOrder` with
+  `http://host/dir//:foo.efi`. If the first header of a GPT is damaged the second one is not tried. A variable `BootOrder` with
   an odd size makes "Windows Boot Manager" with BitLocker do nothing, and it is not found
   if its number has a letter, since `Boot%04x` writes those in lower case (read).
 - libsystemd: `sd_bus_open_with_description()` forgets the description if `$DBUS_STARTER_ADDRESS` is set. A D-Bus message with a header
