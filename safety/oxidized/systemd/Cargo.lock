@@ -900,6 +900,7 @@ dependencies = [
  "sd-basic",
  "sd-device",
  "sd-event",
+ "sd-idn",
  "sd-net-shared",
  "sd-shared",
  "sd-varlink",
@@ -1795,6 +1796,7 @@ dependencies = [
  "libsystemd-network",
  "nix",
  "sd-basic",
+ "sd-idn",
  "sd-netlink",
  "sd-shared",
  "sd-varlink",
@@ -1879,6 +1881,14 @@ dependencies = [
  "nix",
  "sd-basic",
  "sd-shared",
+]
+
+[[package]]
+name = "sd-idn"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sd-basic",
 ]
 
 [[package]]
@@ -3515,6 +3525,7 @@ dependencies = [
  "sd-fdisk",
  "sd-home-shared",
  "sd-hwdb",
+ "sd-idn",
  "sd-journal",
  "sd-machine-shared",
  "sd-net-shared",

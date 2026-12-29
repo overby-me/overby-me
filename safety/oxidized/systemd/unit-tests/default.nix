@@ -91,6 +91,11 @@
       for f in file_contexts file_contexts.homedirs; do sefcontext_compile $out/compiled/contexts/files/$f; done
     '';
 
+  # The test of Unicode, which nixpkgs only has in there.
+  idnaTest = pkgs.runCommand "IdnaTestV2.txt" {} ''
+    tar -xOf ${pkgs.icu.src} --wildcards '*/IdnaTestV2.txt' >$out
+  '';
+
   # These are the outputs for compiling.
   libraries = lib.concatMapStringsSep ":" (p: "${p.lib or p.out or p}/lib") package.buildInputs;
 in
@@ -213,6 +218,10 @@ in
         LIBCRACK = "${pkgs.cracklib}/lib/libcrack.so.2";
         CRACKLIB_DICT = "${pkgs.cracklib}/share/cracklib/pw_dict";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
+        LIBIDN2 = "${lib.getLib pkgs.libidn2}/lib/libidn2.so.0";
+        UNICODE_DATA = "${pkgs.unicode-character-database}/share/unicode";
+        UNICODE_IDNA = "${pkgs.unicode-idna}/share/unicode/idna";
+        IDNA_TEST = idnaTest;
         LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";
         P11KIT_LIBRARY = "${lib.getLib pkgs.p11-kit}/lib/libp11-kit.so.0";
         P11KIT_PROGRAM = "${lib.getBin pkgs.p11-kit}/bin/p11-kit";

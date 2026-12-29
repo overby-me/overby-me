@@ -2,10 +2,7 @@
 
 use std::net::Ipv4Addr;
 
-use sd_basic::log::LOG_DEBUG;
-
 use super::*;
-use crate::idn_util::dlopen_idn;
 
 const IN: u16 = DNS_CLASS_IN;
 const NONE: DnsQuestionFlags = DnsQuestionFlags::empty();
@@ -73,10 +70,6 @@ fn dns_question_new_address_() {
 
 #[test]
 fn dns_question_new_address_convert_idna() {
-    if dlopen_idn(LOG_DEBUG).is_err() {
-        eprintln!("skipped: no libidn2.so.0");
-        return;
-    }
     let q = dns_question_new_address(libc::AF_INET, "www.\u{1F631}.com", true).unwrap();
     has(&q, &[(DNS_TYPE_A, "www.xn--s38h.com")]);
     assert_eq!(
@@ -116,19 +109,15 @@ fn dns_question_new_service_() {
         &new(None, xmpp, "example.com", false, false),
         &[(DNS_TYPE_SRV, "_xmpp._tcp.example.com")],
     );
-    if dlopen_idn(LOG_DEBUG).is_err() {
-        eprintln!("partly skipped: no libidn2.so.0");
-    } else {
-        let name = "_xmpp._tcp.xn--s38h.com";
-        has(
-            &new(None, xmpp, "\u{1F631}.com", false, true),
-            &[(DNS_TYPE_SRV, name)],
-        );
-        has(
-            &new(None, xmpp, "\u{1F631}.com", true, true),
-            &[(DNS_TYPE_SRV, name), (DNS_TYPE_TXT, name)],
-        );
-    }
+    let name = "_xmpp._tcp.xn--s38h.com";
+    has(
+        &new(None, xmpp, "\u{1F631}.com", false, true),
+        &[(DNS_TYPE_SRV, name)],
+    );
+    has(
+        &new(None, xmpp, "\u{1F631}.com", true, true),
+        &[(DNS_TYPE_SRV, name), (DNS_TYPE_TXT, name)],
+    );
     // Invalid, too short, too long.
     fails(None, Some("_xmpp.tcp"), example);
     fails(None, Some("_xmpp"), example);

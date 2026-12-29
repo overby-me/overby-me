@@ -1,10 +1,8 @@
 //! test-dns-domain.c. There are no buffers here that could be too small, and no names that are NULL or no UTF-8.
 
 use sd_basic::in_addr_util::in_addr_from_string_auto;
-use sd_basic::log::LOG_DEBUG;
 
 use super::*;
-use crate::idn_util::dlopen_idn;
 
 const EINVAL: Errno = Errno::EINVAL;
 
@@ -650,10 +648,6 @@ fn dns_name_common_suffix_() {
 
 #[test]
 fn dns_name_apply_idna_() {
-    if dlopen_idn(LOG_DEBUG).is_err() {
-        eprintln!("skipped: no libidn2.so.0");
-        return;
-    }
     for (s, expect) in [
         ("", ""),
         ("foo", "foo"),

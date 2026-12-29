@@ -16,6 +16,7 @@ nix = { version = "0.31", features = ["fs", "net", "socket", "uio"] }
 sd-basic = { path = "../sd-basic" }
 sd-device = { path = "../sd-device" }
 sd-event = { path = "../sd-event" }
+sd-idn = { path = "../sd-idn" }
 sd-net-shared = { path = "../sd-net-shared" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }

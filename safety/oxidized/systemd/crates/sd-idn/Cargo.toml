@@ -1,0 +1,10 @@
+[package]
+name = "sd-idn"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later AND Unicode-3.0"
+
+[dev-dependencies]
+libc = "0.2"
+sd-basic = { path = "../sd-basic" }

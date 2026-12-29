@@ -56,9 +56,6 @@ macro_rules! __dlopen_library {
     ($kind:ident $p:ident "libfido2.so.1") => {
         $crate::__dlopen_emit! { $kind fido2 $p "fido2" "Support fido2 for encryption and authentication" "libfido2.so.1" }
     };
-    ($kind:ident $p:ident "libidn2.so.0") => {
-        $crate::__dlopen_emit! { $kind idn $p "idn" "Support for internationalized domain names" "libidn2.so.0" }
-    };
     ($kind:ident $p:ident "libssl.so.4") => {
         $crate::__dlopen_emit! { $kind libssl $p "libssl" "Support for TLS" "libssl.so.4", "libssl.so.3" }
     };

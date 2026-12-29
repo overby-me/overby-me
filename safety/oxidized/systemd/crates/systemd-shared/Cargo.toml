@@ -34,6 +34,7 @@ sd-event = { path = "../sd-event" }
 sd-fdisk = { path = "../sd-fdisk" }
 sd-home-shared = { path = "../sd-home-shared" }
 sd-hwdb = { path = "../sd-hwdb" }
+sd-idn = { path = "../sd-idn" }
 sd-journal = { path = "../sd-journal" }
 sd-machine-shared = { path = "../sd-machine-shared" }
 sd-net-shared = { path = "../sd-net-shared" }

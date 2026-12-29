@@ -215,6 +215,8 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Fixed**: `resolvectl --raw` says for NAPTR, SVCB, HTTPS and CAA that there is no payload, C prints something else.
 - **Fixed**: packet IDs in debug messages are the same number everywhere.
 - **Accepted**: the coordinates of LOC records have a decimal point in every locale.
+- **Accepted**: international names are converted with the data of Unicode 17. libidn2 2.3.8 has those of 15.1 and refuses 10,059 characters
+  that are newer, or whose mapping has changed since.
 
 ## Users, sessions and home directories
 

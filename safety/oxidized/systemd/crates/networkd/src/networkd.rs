@@ -2,10 +2,6 @@
 
 sd_basic::link_shared_library!();
 
-sd_basic::dlopen_notes! {
-    suggested: "libidn2.so.0";
-}
-
 #[macro_use]
 mod log_macros;
 

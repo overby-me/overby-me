@@ -134,6 +134,7 @@ members = [
   "crates/sd-home-shared",
   "crates/sd-http",
   "crates/sd-hwdb",
+  "crates/sd-idn",
   "crates/sd-journal",
   "crates/sd-machine-shared",
   "crates/sd-net-shared",

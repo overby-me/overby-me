@@ -23,15 +23,6 @@ fn address(name: &str, convert_idna: bool) -> DnsQuestion {
     dns_question_new_address(AF_INET, name, convert_idna).unwrap()
 }
 
-/// Without it nothing is converted, and C does not compile these tests.
-fn has_libidn2() -> bool {
-    let r = sd_dns::idn_util::dlopen_idn(LOG_DEBUG);
-    if r.is_err() {
-        eprintln!("skipped: no libidn2.so.0");
-    }
-    r.is_ok()
-}
-
 fn none() -> DnsQuestion {
     DnsQuestion::default()
 }
@@ -90,9 +81,6 @@ fn dns_query_new_multi_question_different_domain() {
 
 #[test]
 fn dns_query_new_same_utf8_and_idna() {
-    if !has_libidn2() {
-        return;
-    }
     let mut m = Manager::new_for_test();
     let q_utf8 = address("www.\u{1F631}.com", false);
     let q_idna = address("www.\u{1F631}.com", true);
@@ -102,9 +90,6 @@ fn dns_query_new_same_utf8_and_idna() {
 
 #[test]
 fn dns_query_new_different_utf8_and_idna() {
-    if !has_libidn2() {
-        return;
-    }
     let mut m = Manager::new_for_test();
     let q_utf8 = address("www.\u{1F631}.com", false);
     let q_idna = address("www.\u{1F3BC}.com", true);
@@ -341,9 +326,6 @@ fn dns_query_process_cname_one_success_match_dname() {
 
 #[test]
 fn dns_query_process_cname_one_success_match_dname_utf8_same() {
-    if !has_libidn2() {
-        return;
-    }
     let mut m = Manager::new_for_test();
     let q_utf8 = address("www.xn--tl8h.com", false);
     let q_idna = address("www.\u{1F3BC}.com", true);
@@ -369,9 +351,6 @@ fn dns_query_process_cname_one_success_match_dname_utf8_same() {
 
 #[test]
 fn dns_query_process_cname_one_success_match_dname_utf8_different() {
-    if !has_libidn2() {
-        return;
-    }
     let mut m = Manager::new_for_test();
     let q_utf8 = address("www.\u{1F631}.com", false);
     let q_idna = address("www.\u{1F3BC}.com", true);

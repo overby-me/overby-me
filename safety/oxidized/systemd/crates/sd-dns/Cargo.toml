@@ -15,6 +15,7 @@ libc = "0.2"
 libsystemd-network = { path = "../libsystemd-network" }
 nix = { version = "0.31", features = ["fs", "net", "socket", "uio"] }
 sd-basic = { path = "../sd-basic" }
+sd-idn = { path = "../sd-idn" }
 sd-netlink = { path = "../sd-netlink" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }

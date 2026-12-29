@@ -36,7 +36,7 @@ To run such a test by hand:
 
 ```sh
 libs=$(nix build --no-link --print-out-paths \
-  nixpkgs#{openssl,cryptsetup,elfutils,libidn2,libfido2}^out \
+  nixpkgs#{openssl,cryptsetup,elfutils,libfido2}^out \
   nixpkgs#{util-linux}^lib | sed 's,$,/lib,' | paste -sd:)
 LD_LIBRARY_PATH=$libs cargo test -p sd-shared -- --nocapture
 ```
@@ -62,6 +62,8 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | `PAM_SYSTEMD=.../lib/security/pam_systemd.so` | for sd-pam: `-- --ignored our_module` loads this one, ours or upstream's, neither of which is linked against libpam |
 | `LIBAPPARMOR=.../lib/libapparmor.so.1` | for sd-basic: `-- --ignored same_caches` makes up features and policies, and compares what libapparmor and ours find and load |
 | `LIBSEPOL=.../lib/libsepol.so.2`, `SELINUX_POLICY_FILES=.../policy.35:...` | `-- --ignored same_downgrades` makes these policies older with libsepol and with ours |
+| `LIBIDN2=.../lib/libidn2.so.0` | libidn2, for sd-idn: `cargo test --release -p sd-idn -- --ignored --nocapture` compares names with every character, those of Unicode's test and `$N` random ones |
+| `UNICODE_DATA=.../share/unicode`, `UNICODE_IDNA=.../share/unicode/idna`, `IDNA_TEST=.../IdnaTestV2.txt` | the files of Unicode, from `unicode-character-database` and `unicode-idna` of nixpkgs and from the sources of ICU, for sd-idn as well. With `WRITE_TABLES=1` the test `tables_are` writes `crates/sd-idn/src/tables.rs` from them, which is how to go to a new version of Unicode |
 | `LIBXKBCOMMON=.../lib/libxkbcommon.so.0`, `XKB_CONFIG_ROOT=.../share/X11/xkb` | the original of sd-xkb, and the files of xkeyboard-config: `cargo test --release -p sd-xkb -- --ignored --nocapture` compares verdicts and errors for all models, layouts, variants and options, `$N` random names, and `$N` times files with a mistake |
 | `COMPRESSION_LIBRARIES=.../lib:.../lib` | the directories of liblzma, liblz4, libzstd, zlib and libbz2, for sd-compress: `cargo test --release -p sd-compress -- --ignored --nocapture` compresses and decompresses random data and the files in `$COMPRESSION_CORPUS` with them and with ours, and compares sizes and what becomes of damaged data |
 | `WYCHEPROOF=.../third_party/wycheproof_testvectors` | the vectors of Project Wycheproof, for sd-shared, for example from `nix build nixpkgs#boringssl.src`. `LD_LIBRARY_PATH=$libs cargo test -p sd-shared -- --ignored comparison --nocapture` compares the two ways to do [cryptography](ARCHITECTURE.md#cryptography) with each other, on these and on random input: `$N` rounds, other ones for each `$SEED`. `cargo test -p systemd-resolved -- --ignored ssl_util` does it for TLS, with `openssl` in `$PATH` as the server. To test the programs with crates only, set `$SYSTEMD_OPTION_CRYPTO=rust` and `--cfg crypto_in_rust` in `$RUSTFLAGS` and `$RUSTDOCFLAGS` |
