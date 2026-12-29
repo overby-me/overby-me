@@ -775,6 +775,9 @@ impl Answer {
                     continue;
                 }
                 let Some(lf) = input.iter().position(|c| *c == b'\n') else {
+                    if input.len() > RESPONSE_HEAD_MAX {
+                        return Err("Too long line in chunked-encoding".into());
+                    }
                     return Ok(false);
                 };
                 let line: Vec<u8> = input.drain(..=lf).collect();

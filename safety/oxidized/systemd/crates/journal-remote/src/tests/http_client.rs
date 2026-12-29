@@ -41,3 +41,21 @@ fn urls() {
         );
     }
 }
+
+/// Otherwise a server could make us keep everything it sends.
+#[test]
+fn lines_between_chunks_are_not_endless() {
+    let mut response = Response::default();
+    response
+        .headers
+        .push(("Transfer-Encoding".into(), "chunked".into()));
+    let mut answer = Answer::new(&response).unwrap();
+    let mut input = b"5\r\nhello\r\n1;".to_vec();
+    assert_eq!(
+        answer.parse(&mut response, &mut None, &mut input),
+        Ok(false)
+    );
+    assert_eq!(response.body, b"hello");
+    input.resize(input.len() + RESPONSE_HEAD_MAX, b'x');
+    assert!(answer.parse(&mut response, &mut None, &mut input).is_err());
+}
