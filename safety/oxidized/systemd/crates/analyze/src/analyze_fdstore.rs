@@ -3,12 +3,11 @@
 use nix::fcntl::OFlag;
 use sd_basic::fd_util::accmode_to_string;
 use sd_basic::unit_name::{UnitNameMangle, unit_name_mangle_with_suffix};
-use sd_basic::{Result, log_error_errno, log_info};
+use sd_basic::{Result, log_error_errno, log_error_errno_field, log_info};
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_util::bus_log_parse_error;
 use sd_shared::format_table::{Cell, CellData, Table, TableErsatz};
-use sd_shared::log_error_synthetic;
 
 use crate::analyze::{Args, acquire_bus};
 
@@ -24,7 +23,7 @@ fn dump_fdstore(bus: &Bus, args: &Args, arg: &str) -> Result {
         &(unit.as_str(),),
     )
     .map_err(|e| {
-        log_error_synthetic!(e.errno(), "Failed to call DumpUnitFileDescriptorStore: {e}")
+        log_error_errno_field!(e.errno(), "Failed to call DumpUnitFileDescriptorStore: {e}")
     })?;
     reply
         .enter_container(b'a', Some("(suuutuusu)"))

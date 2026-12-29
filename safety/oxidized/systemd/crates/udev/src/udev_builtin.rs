@@ -6,7 +6,7 @@ use sd_basic::Result;
 use sd_basic::extract_word::ExtractFlags;
 use sd_basic::string_util::{WHITESPACE, empty_to_null};
 use sd_basic::strv::strv_split_full;
-use sd_device::log_device_debug_errno;
+use sd_device::{log_device_debug_errno, log_device_debug_errno_field};
 
 use crate::udev_def::{EventMode, UdevBuiltinCommand, UdevReloadFlags};
 use crate::udev_event::UdevEvent;
@@ -138,7 +138,7 @@ pub fn udev_builtin_run(event: &mut UdevEvent, cmd: UdevBuiltinCommand, command:
 pub fn udev_builtin_add_property(event: &UdevEvent, key: &str, val: Option<&str>) -> Result {
     let val = empty_to_null(val);
     event.dev.add_property(key, val).map_err(|e| {
-        log_device_debug_errno!(
+        log_device_debug_errno_field!(
             &event.dev,
             e,
             "Failed to {} property '{key}{}{}'",

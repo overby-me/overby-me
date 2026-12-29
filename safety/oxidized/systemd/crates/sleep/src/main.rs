@@ -40,8 +40,9 @@ use sd_basic::time::{
     usec_sub_unsigned,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno, log_notice,
-    log_notice_errno, log_struct, log_struct_errno, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field,
+    log_full_errno, log_notice, log_notice_errno, log_struct, log_struct_errno, log_warning,
+    log_warning_errno,
 };
 use sd_bus::Bus;
 use sd_bus::bus_util::bus_error_is_unknown_service;
@@ -249,7 +250,7 @@ fn lock_all_homes() -> Result {
             log_debug!("systemd-homed is not running, locking of home directories skipped.");
         }
         Err(e) => {
-            return Err(log_error_synthetic!(
+            return Err(log_error_errno_field!(
                 e.errno(),
                 "Failed to lock home directories: {}",
                 e.bus_error_message()
@@ -290,7 +291,7 @@ fn configure_hibernation(sleep_config: &SleepConfig, operation: SleepOperation) 
     if !suitable.resume_set {
         r.map_err(|e| match e {
             Errno::EOPNOTSUPP => {
-                log_error_synthetic!(e, "No valid 'resume=' option found, refusing to hibernate.")
+                log_error_errno_field!(e, "No valid 'resume=' option found, refusing to hibernate.")
             }
             e => e,
         })?;

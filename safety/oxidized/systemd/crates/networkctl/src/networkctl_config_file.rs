@@ -22,7 +22,8 @@ use sd_basic::stat_util::null_or_empty_path;
 use sd_basic::strv::strv_split_full;
 use sd_basic::virt::running_in_chroot;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info, log_warning, string_table,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_error_errno_field, log_full_errno_field, log_info, log_warning, string_table,
 };
 use sd_device::Device;
 use sd_netlink::Netlink;
@@ -128,7 +129,7 @@ fn get_link_files_by_link(link: &str, ignore_missing: bool) -> Result<ConfigFile
     let path = match device.property_value("ID_NET_LINK_FILE") {
         Err(Errno::ENOENT) => {
             let level = if ignore_missing { LOG_DEBUG } else { LOG_ERR };
-            return Err(log_full_synthetic!(
+            return Err(log_full_errno_field!(
                 level,
                 Errno::ENOENT,
                 "Link '{link}' has no associated link file."
@@ -208,7 +209,7 @@ fn parse_link_config(link_config: &str) -> Result<(String, Option<LinkConfigType
         "" => Some(LinkConfigType::Network),
         "all" => None,
         p => Some(LinkConfigType::from_string(p).ok_or_else(|| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 Errno::EINVAL,
                 "Invalid config type '{p}' for link '{ifname}'."
             )
@@ -398,14 +399,14 @@ pub fn verb_edit(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
         match get_config_files_by_name(name) {
             Ok(config) => add_config_to_edit(c, &mut context, &config)?,
             Err(Errno::ERFKILL) => {
-                return Err(log_error_synthetic!(
+                return Err(log_error_errno_field!(
                     Errno::ERFKILL,
                     "Network config '{name}' is masked."
                 ));
             }
             Err(Errno::ENOENT) => {
                 if c.drop_in.is_some() {
-                    return Err(log_error_synthetic!(
+                    return Err(log_error_errno_field!(
                         Errno::ENOENT,
                         "Cannot find network config '{name}'."
                     ));
@@ -493,14 +494,17 @@ pub fn verb_cat(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
         match get_config_files_by_name(name) {
             Ok(config) => print_files(&config, &mut first)?,
             Err(Errno::ENOENT) => {
-                let e = log_error_synthetic!(
+                let e = log_error_errno_field!(
                     Errno::ENOENT,
                     "Cannot find network config file '{name}'."
                 );
                 ret = ret.and(Err(e));
             }
             Err(Errno::ERFKILL) => {
-                log_debug!("Network config '{name}' is masked, ignoring.");
+                log_debug_errno_field!(
+                    Errno::ERFKILL,
+                    "Network config '{name}' is masked, ignoring."
+                );
                 ret = ret.and(Err(Errno::ERFKILL));
             }
             Err(e) => {
@@ -571,7 +575,10 @@ pub fn verb_unmask(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
 
         let path = match get_config_path_by_name(name, true) {
             Err(Errno::ENOENT) => {
-                log_debug!("Network configuration '{name}' doesn't exist, skipping.");
+                log_debug_errno_field!(
+                    Errno::ENOENT,
+                    "Network configuration '{name}' doesn't exist, skipping."
+                );
                 continue;
             }
             r => r.map_err(|e| {
@@ -584,7 +591,7 @@ pub fn verb_unmask(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
             continue;
         }
         if starts_with(&path, "/usr") {
-            return Err(log_error_synthetic!(
+            return Err(log_error_errno_field!(
                 Errno::EPERM,
                 "Cannot unmask network config under /usr/: {path}"
             ));

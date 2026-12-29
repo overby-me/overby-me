@@ -1,5 +1,6 @@
 //! `networkd-bridge-fdb.c`: static entries of the forwarding database of a bridge or VXLAN interface.
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::ether_addr_util::{ETHER_ADDR_NULL, parse_ether_addr};
 use sd_basic::in_addr_util::{in_addr_from_string_auto, in_addr_is_null};
 use sd_basic::parse_util::{parse_ifindex, safe_atou};
@@ -44,8 +45,7 @@ fn parse_bridge_fdb(
     if entries.len() >= STATIC_BRIDGE_FDB_ENTRIES_PER_NETWORK_MAX
         && !entries.contains_key(&ConfigSection::new(c.filename, c.section_line))
     {
-        log_error!("Out of memory.");
-        return Err(Errno::ENOMEM);
+        return Err(sd_basic::log_oom!());
     }
     let fdb = section_object(entries, c, |_| BridgeFdb {
         invalid: false,
@@ -185,10 +185,11 @@ pub fn config_parse_fdb_hwaddr(c: &ParseContext<'_>, network: &mut Network) -> R
             fdb.mac_addr = mac_addr;
             true
         }
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Not a valid MAC address, ignoring assignment: {}",
                 c.rvalue
             );
@@ -210,10 +211,11 @@ pub fn config_parse_fdb_destination(c: &ParseContext<'_>, network: &mut Network)
             fdb.destination_addr = Some(address);
             true
         }
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "FDB destination IP address is invalid, ignoring assignment: {}",
                 c.rvalue
             );
@@ -235,12 +237,15 @@ pub fn config_parse_fdb_vxlan_vni(c: &ParseContext<'_>, network: &mut Network) -
                 "FDB invalid VXLAN Network Identifier (VNI), ignoring assignment: {}",
                 c.rvalue
             ),
-            Err(_) => conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse VXLAN Network Identifier (VNI), ignoring assignment: {}",
-                c.rvalue
-            ),
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse VXLAN Network Identifier (VNI), ignoring assignment: {}",
+                    c.rvalue
+                );
+            }
         }
         false
     })
@@ -254,9 +259,10 @@ pub fn config_parse_fdb_ntf_flags(c: &ParseContext<'_>, network: &mut Network) -
             "master" => NTF_MASTER,
             "router" => NTF_ROUTER,
             rvalue => {
-                conf_log!(
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    Errno::EINVAL,
                     "FDB failed to parse AssociatedWith=, ignoring assignment: {rvalue}"
                 );
                 return false;

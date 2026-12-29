@@ -539,8 +539,9 @@ fn loop_device_make_internal(
                     "Failed to reopen file descriptor without O_DIRECT"
                 ));
             }
-            Err(_) => {
-                log_debug!(
+            Err(e) => {
+                log_debug_errno_field!(
+                    e,
                     "Failed to enable O_DIRECT for backing file descriptor for loopback device. Continuing without."
                 );
                 loop_flags &= !LO_FLAGS_DIRECT_IO;

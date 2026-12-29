@@ -46,8 +46,8 @@ use sd_basic::terminal_util::isatty_safe;
 use sd_basic::tmpfile_util::{mkdtemp_malloc, tempfn_random};
 use sd_basic::volatile_util::VolatileMode;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full, log_info, log_notice,
-    log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_full,
+    log_info, log_notice, log_warning, log_warning_errno,
 };
 use sd_device::udev_available;
 use sd_dissect::dissect_image::{
@@ -299,7 +299,7 @@ fn populate_from_template(args: &mut Args) -> Result {
             )
         }
         Err(e @ Errno::EINTR) => {
-            return Err(log_error_synthetic!(
+            return Err(log_error_errno_field!(
                 e,
                 "Interrupted while copying file system tree to {directory}, removed again."
             ));
@@ -350,7 +350,7 @@ fn check_directory(args: &Args, directory: &str) -> Result {
     } else {
         access_nofollow(&path_join(&[&root, "/usr/"]), libc::F_OK).map_err(|e| {
             if e == Errno::ENOENT {
-                log_error_synthetic!(
+                log_error_errno_field!(
                     e,
                     "Directory {directory} doesn't look like it has an OS tree (/usr/ directory is missing). \
                      Refusing."
@@ -404,7 +404,7 @@ fn prepare_directory(
         let directory = args.directory.as_deref().unwrap_or_default();
         run.tree_lock = Some(lock_image(args, directory).map_err(|e| {
             if e == Errno::EBUSY {
-                log_error_synthetic!(e, "Directory tree {directory} is currently busy.")
+                log_error_errno_field!(e, "Directory tree {directory} is currently busy.")
             } else {
                 log_error_errno!(e, "Failed to lock {directory}")
             }
@@ -510,7 +510,7 @@ fn prepare_image(
         let copy_flags = CopyFlags::CRTIME | CopyFlags::SIGINT | CopyFlags::NOCOW_AFTER;
         copy_file(&image, &np, OFlag::O_EXCL, mode, copy_flags).map_err(|e| {
             if e == Errno::EINTR {
-                log_error_synthetic!(
+                log_error_errno_field!(
                     e,
                     "Interrupted while copying image file to {np}, removed again."
                 )
@@ -523,7 +523,7 @@ fn prepare_image(
     } else {
         run.tree_lock = Some(lock_image(args, &image).map_err(|e| {
             if e == Errno::EBUSY {
-                log_error_synthetic!(e, "Disk image {image} is currently busy.")
+                log_error_errno_field!(e, "Disk image {image} is currently busy.")
             } else {
                 log_error_errno!(e, "Failed to create image lock")
             }

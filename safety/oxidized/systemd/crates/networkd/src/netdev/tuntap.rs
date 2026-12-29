@@ -208,8 +208,9 @@ fn tuntap_verify(_m: &Manager, netdev: &mut NetDev, filename: &str) -> Result {
     if let Some(name) = &t.user_name {
         match userdb_by_name(name, None, flags) {
             Err(e) => {
-                log_link_warning!(
+                log_link_warning_errno_field!(
                     ifname,
+                    e,
                     "Cannot resolve user name '{name}', ignoring: {}",
                     strerror_user(e)
                 );
@@ -225,8 +226,9 @@ fn tuntap_verify(_m: &Manager, netdev: &mut NetDev, filename: &str) -> Result {
     if let Some(name) = &t.group_name {
         match groupdb_by_name(name, None, flags) {
             Err(e) => {
-                log_link_warning!(
+                log_link_warning_errno_field!(
                     ifname,
+                    e,
                     "Cannot resolve group name '{name}', ignoring: {}",
                     strerror_group(e)
                 );

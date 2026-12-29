@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use sd_basic::daemon_util::notify_start;
 use sd_basic::printk_util::{sysctl_printk_read, sysctl_printk_write};
 use sd_basic::virt::{Virtualization, detect_container};
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_info};
+use sd_basic::{Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_info};
 use sd_bus::bus_util::bus_connect_system_systemd;
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_event::{EventLoop, HasEventLoop};
@@ -84,7 +84,7 @@ fn set_show_status(value: &str) -> Result {
     let r = bus_call_method(&bus, &BUS_SYSTEMD_MGR, "SetShowStatus", &(value,));
     bus.flush_close();
     r.map(drop).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to issue SetShowStatus() method call: {}",
             e.bus_error_message()

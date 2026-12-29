@@ -91,8 +91,13 @@ pub fn config_parse_in_addr_prefixes(
         let word = match extract_first_word(&mut p, None, ExtractFlags::empty()) {
             Ok(Some(word)) => word,
             Ok(None) => return,
-            Err(_) => {
-                crate::conf_log!(at, LOG_WARNING, "Invalid syntax, ignoring: {rvalue}");
+            Err(e) => {
+                crate::conf_log_errno_field!(
+                    at,
+                    LOG_WARNING,
+                    e,
+                    "Invalid syntax, ignoring: {rvalue}"
+                );
                 return;
             }
         };
@@ -119,10 +124,11 @@ pub fn config_parse_in_addr_prefixes(
             Ok(a) => {
                 in_addr_prefix_add(prefixes, &a);
             }
-            Err(_) => {
-                crate::conf_log!(
+            Err(e) => {
+                crate::conf_log_errno_field!(
                     at,
                     LOG_WARNING,
+                    e,
                     "Invalid address prefix is specified in [{section}] {lvalue}=, ignoring assignment: {word}"
                 );
             }

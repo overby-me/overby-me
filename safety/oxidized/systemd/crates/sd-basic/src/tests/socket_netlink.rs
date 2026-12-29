@@ -257,6 +257,11 @@ fn full_addresses() {
             "{s}"
         );
     }
+    let address = "1.2.3.4".parse().unwrap();
+    let parse = in_addr_port_from_string_auto;
+    assert_eq!(parse("1.2.3.4:53"), Ok((address, 53)));
+    assert_eq!(parse("1.2.3.4:53#x"), Err(Errno::EINVAL));
+    assert_eq!(parse("1.2.3.4:53%lo"), Err(Errno::EINVAL));
 }
 
 #[test]

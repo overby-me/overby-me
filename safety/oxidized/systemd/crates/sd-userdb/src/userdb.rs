@@ -36,7 +36,7 @@ use sd_basic::user_util::{
     uid_is_valid, valid_user_group_name,
 };
 use sd_basic::xattr_util::{getxattr_at_malloc, getxattr_at_strv};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field};
 use sd_varlink::json::{self, Builder, DispatchField, DispatchFlags, Value, VariantType};
 use sd_varlink::{ERROR_TIMEOUT, Reply, Step, Varlink, dispatch_table, error_is_invalid_parameter};
 
@@ -631,8 +631,11 @@ fn socket_filter_id_test(
         match parse_uid_range(i) {
             Ok((x, y)) if (x..=y).contains(&id) => return true,
             Ok(_) => {}
-            Err(_) => {
-                log_debug!("Malformed extended attribute '{xattr}' on '{full_path}', ignoring.");
+            Err(e) => {
+                log_debug_errno_field!(
+                    e,
+                    "Malformed extended attribute '{xattr}' on '{full_path}', ignoring."
+                );
                 return true;
             }
         }
@@ -1458,7 +1461,10 @@ pub fn userdb_block_nss_systemd(b: bool) -> Result {
         // Nothing to complain about if it is not installed.
         Err((e, error)) => {
             let error = error.unwrap_or_else(|| strerror(e));
-            log_debug!("Failed to dlopen(libnss_systemd.so.2), ignoring: {error}");
+            log_debug_errno_field!(
+                e,
+                "Failed to dlopen(libnss_systemd.so.2), ignoring: {error}"
+            );
             return Ok(());
         }
     };

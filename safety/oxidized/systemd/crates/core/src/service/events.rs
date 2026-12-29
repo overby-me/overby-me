@@ -770,9 +770,10 @@ fn bus_name_pid_lookup_callback(m: &mut Manager, u: UnitIdx, reply: &Message) {
     };
 
     if let Some(e) = reply.error() {
-        log_unit_warning!(
+        log_unit_warning_errno_field!(
             m,
             u,
+            e,
             "GetConnectionUnixProcessID() failed: {}",
             e.bus_error_message()
         );

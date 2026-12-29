@@ -10,11 +10,11 @@ use nix::sys::stat::{Mode, umask};
 use sd_basic::libaudit_util::{audit_log_user_comm_message, open_audit_fd_or_warn};
 use sd_basic::time::{Usec, map_clock_usec};
 use sd_basic::utmp_wtmp::{utmp_put_reboot, utmp_put_shutdown};
-use sd_basic::{Errno, Result, log_error_errno, log_warning_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_full_errno_field, log_warning_errno};
 use sd_bus::Bus;
 use sd_bus::bus_util::bus_connect_system_systemd;
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_get_property_value};
-use sd_shared::log_full_synthetic;
+
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::verbs::{Cli, verb_noarg};
 
@@ -51,7 +51,7 @@ fn get_startup_monotonic_time(c: &mut Context) -> Result<Usec> {
         .map_err(|e| log_warning_errno!(e, "Failed to get D-Bus connection, ignoring"))?;
     let bus = c.bus.insert(bus);
     bus_get_property_value(bus, &BUS_SYSTEMD_MGR, "UserspaceTimestampMonotonic").map_err(|e| {
-        log_full_synthetic!(
+        log_full_errno_field!(
             sd_basic::log::LOG_WARNING,
             e.errno(),
             "Failed to get timestamp, ignoring: {}",

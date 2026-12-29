@@ -24,10 +24,11 @@ use sd_basic::time::USEC_INFINITY;
 use sd_basic::tmpfile_util::fopen_temporary;
 use sd_basic::unit_name::{UNIT_NAME_MAX, UnitNameFlags, unit_name_is_valid};
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_error, log_error_errno, log_error_errno_field, log_warning,
+    log_warning_errno,
 };
 use sd_event::{Enabled, Fired, PRIORITY_NORMAL, SourceId};
-use sd_journal::{log_ratelimit_full, log_ratelimit_full_errno};
+use sd_journal::{log_ratelimit_full, log_ratelimit_full_errno, log_ratelimit_full_errno_field};
 
 use crate::client::client_context_check_keep_log;
 use crate::console::manager_forward_console;
@@ -418,9 +419,13 @@ fn stdout_stream_line(m: &mut Manager, id: StreamId, line: &[u8], line_break: Li
             s.state = State::ForwardToConsole;
         }
         State::ForwardToConsole => {
-            s.forward_to_console = text.and_then(parse_boolean).inspect_err(|_| {
+            s.forward_to_console = text.and_then(parse_boolean).inspect_err(|e| {
                 // Upstream's message is without the error.
-                log_ratelimit_full!(LOG_WARNING, "Failed to parse copy to console line.");
+                log_ratelimit_full_errno_field!(
+                    LOG_WARNING,
+                    *e,
+                    "Failed to parse copy to console line."
+                );
             })?;
             s.state = State::Running;
             let _ = stdout_stream_save(m, id);
@@ -700,8 +705,8 @@ fn stdout_stream_load(m: &mut Manager, id: StreamId, fname: &str) -> Result {
         identifier,
         unit,
         stream_id,
-    ] = parse_env_file(&state_file, keys).inspect_err(|_| {
-        log_error!("Failed to read: {state_file}");
+    ] = parse_env_file(&state_file, keys).inspect_err(|e| {
+        log_error_errno_field!(e, "Failed to read: {state_file}");
     })?;
 
     if let Some(i) = identifier {

@@ -1241,10 +1241,12 @@ unsafe extern "C" fn add_match_callback(
     sd_bus_slot_ref(match_slot);
     let failed = sd_bus_message_is_method_error(m, ptr::null()) != 0;
     if failed {
-        log_debug!(
+        let e = sd_bus_message_get_errno(m);
+        sd_basic::log_debug_errno_field!(
+            sd_basic::Errno::from_raw(e),
             "Unable to add match {}, failing connection: {}",
             Na((*c).match_string),
-            bus_error_message(&raw const (*m).error, sd_bus_message_get_errno(m))
+            bus_error_message(&raw const (*m).error, e)
         );
     } else {
         log_debug!("Match {} successfully installed.", Na((*c).match_string));

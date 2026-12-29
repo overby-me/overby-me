@@ -47,6 +47,7 @@ fn parse_etc_hosts() {
          1.2.3 short.address\n\
          1.2.3.4.5 long.address\n\
          1::2::3 multi.colon\n\
+         fe80::1%lo link.local\n\
          ::0 some.where some.other\n\
          0.0.0.0 deny.listed\n\
          ::5\t\t\t \tsome.where\tsome.other foobar.foo.foo\t\t\t\n\
@@ -71,7 +72,7 @@ fn parse_etc_hosts() {
         assert!(!hosts.by_name.contains_key(&DnsName::from(name)), "{name}");
     }
 
-    for name in ["short.address", "long.address", "multi.colon"] {
+    for name in ["short.address", "long.address", "multi.colon", "link.local"] {
         assert!(!hosts.by_name.contains_key(&DnsName::from(name)), "{name}");
         assert!(!hosts.no_address.contains(&DnsName::from(name)), "{name}");
     }

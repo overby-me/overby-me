@@ -19,7 +19,10 @@ use sd_basic::polkit_agent::polkit_agent_open_if_enabled;
 use sd_basic::string_util::{ALPHANUMERICAL, StringSafeFlags, in_charset, string_is_safe, strna};
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::unit_name::{UnitNameFlags, unit_name_is_valid};
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_info, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug_errno_field, log_error, log_error_errno, log_error_errno_field,
+    log_info, log_warning,
+};
 use sd_bus::names::{
     BUS_ERROR_NO_MATCHING_UNIT_FILES, SD_BUS_ERROR_INVALID_ARGS, SD_BUS_ERROR_UNKNOWN_METHOD,
 };
@@ -40,7 +43,7 @@ use sd_bus_shared::bus_wait_for_jobs::{
 };
 use sd_bus_shared::parse_argument::parse_machine_argument;
 use sd_shared::format_table::{Cell, CellData, Table};
-use sd_shared::log_error_synthetic;
+
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{
     HELP, HOST, INTROSPECT_CLI, MACHINE, NO_ASK_PASSWORD, NO_LEGEND, NO_PAGER, Opt, VERSION,
@@ -275,7 +278,7 @@ macro_rules! out {
 }
 
 fn call_failed(what: String) -> impl Fn(Error) -> Errno {
-    move |e| log_error_synthetic!(e.errno(), "{what}: {}", e.bus_error_message())
+    move |e| log_error_errno_field!(e.errno(), "{what}: {}", e.bus_error_message())
 }
 
 fn is_portable_managed(unit: &str) -> bool {
@@ -451,7 +454,8 @@ fn determine_matches_from_os_release(bus: &Bus, image: &str) -> Result<Vec<Strin
     let reply = match bus_call_method(bus, &BUS_PORTABLE_MGR, "GetImageOSRelease", &(image,)) {
         Ok(reply) => reply,
         Err(e) => {
-            log_debug!(
+            log_debug_errno_field!(
+                e,
                 "Failed to inspect image os-release: {}",
                 e.bus_error_message()
             );
@@ -795,7 +799,8 @@ fn maybe_start_stop_restart_units(
             Ok(())
         }
         Err(e) if e.has_names(&[SD_BUS_ERROR_UNKNOWN_METHOD, SD_BUS_ERROR_INVALID_ARGS]) => {
-            log_debug!(
+            log_debug_errno_field!(
+                e,
                 "EnqueueUnitJobMany() not supported ({}), falling back to per-unit calls.",
                 e.bus_error_message()
             );
@@ -1021,9 +1026,8 @@ fn verb_is_image_attached(args: &[String], _: usize, c: &mut Context) -> Result<
 
 fn verb_read_only_image(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
     let b = match args.get(2) {
-        Some(s) => {
-            parse_boolean(s).inspect_err(|_| log_error!("Failed to parse boolean argument: {s}"))?
-        }
+        Some(s) => parse_boolean(s)
+            .map_err(|e| log_error_errno_field!(e, "Failed to parse boolean argument: {s}"))?,
         None => true,
     };
     let image = determine_image(c, &args[1], false)?;
@@ -1054,7 +1058,9 @@ fn verb_set_limit(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
     let last = args.last().map_or("", String::as_str);
     let limit = match last {
         "-" | "none" | "infinity" => u64::MAX,
-        s => parse_size(s, 1024).inspect_err(|_| log_error!("Failed to parse size: {s}"))?,
+        s => parse_size(s, 1024).inspect_err(|e| {
+            log_error_errno_field!(e, "Failed to parse size: {s}");
+        })?,
     };
     let r = if args.len() > 2 {
         let image = determine_image(c, &args[1], false)?;

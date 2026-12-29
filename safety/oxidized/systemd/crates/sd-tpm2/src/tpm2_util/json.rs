@@ -16,7 +16,7 @@ use sd_basic::log::{LOG_DEBUG, LOG_ERR};
 use sd_basic::memory_util::Erased;
 use sd_basic::parse_util::safe_atoi;
 use sd_basic::path_util::{last_path_component, path_join};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_full_errno, log_info};
+use sd_basic::{Errno, Result, log_debug_errno, log_debug_errno_field, log_full_errno, log_info};
 use sd_shared::crypto_util::{Argon2IdParameters, kdf_argon2id_derive, kdf_hkdf_sha256};
 use sd_shared::format_table::{Cell, Table};
 use sd_varlink::json::{self, Builder, Kind, ParseFlags, Value};
@@ -208,7 +208,11 @@ fn tpm2_parse_shard_array(
     };
     items
         .iter()
-        .map(|i| decode(i).inspect_err(|_| log_debug!("Invalid data in '{name}' field.")))
+        .map(|i| {
+            decode(i).inspect_err(|e| {
+                log_debug_errno_field!(e, "Invalid data in '{name}' field.");
+            })
+        })
         .collect()
 }
 
@@ -259,7 +263,9 @@ pub fn tpm2_parse_luks2_json_no_keyslot(v: &Value) -> Result<Tpm2Luks2> {
     let base64_field = |name: &str| {
         v.get(name)
             .map(|w| {
-                unbase64(w).inspect_err(|_| log_debug!("Invalid base64 data in '{name}' field."))
+                unbase64(w).map_err(|e| {
+                    log_debug_errno_field!(e, "Invalid base64 data in '{name}' field.")
+                })
             })
             .transpose()
             .map(Option::unwrap_or_default)
@@ -273,15 +279,16 @@ pub fn tpm2_parse_luks2_json_no_keyslot(v: &Value) -> Result<Tpm2Luks2> {
         let s = w
             .as_str()
             .ok_or_else(|| not_a("TPM2 PCR bank", "a string"))?;
-        p.pcr_bank = tpm2_hash_alg_from_string(s)
-            .inspect_err(|_| log_debug!("TPM2 PCR bank invalid or not supported: {s}"))?;
+        p.pcr_bank = tpm2_hash_alg_from_string(s).inspect_err(|e| {
+            log_debug_errno_field!(e, "TPM2 PCR bank invalid or not supported: {s}");
+        })?;
     }
     if let Some(w) = v.get("tpm2-primary-alg") {
         let s = w
             .as_str()
             .ok_or_else(|| not_a("TPM2 primary key algorithm", "a string"))?;
-        p.primary_alg = tpm2_asym_alg_from_string(s).inspect_err(|_| {
-            log_debug!("TPM2 asymmetric algorithm invalid or not supported: {s}")
+        p.primary_alg = tpm2_asym_alg_from_string(s).inspect_err(|e| {
+            log_debug_errno_field!(e, "TPM2 asymmetric algorithm invalid or not supported: {s}");
         })?;
     }
 
@@ -306,7 +313,9 @@ pub fn tpm2_parse_luks2_json_no_keyslot(v: &Value) -> Result<Tpm2Luks2> {
         p.pubkey_pcr_mask = tpm2_parse_pcr_json_array(w)?;
     }
     if let Some(w) = v.get("tpm2_pubkey") {
-        p.pubkey = unbase64(w).inspect_err(|_| log_debug!("Failed to decode PCR public key."))?;
+        p.pubkey = unbase64(w).inspect_err(|e| {
+            log_debug_errno_field!(e, "Failed to decode PCR public key.");
+        })?;
     } else if p.pubkey_pcr_mask != 0 {
         return Err(log_debug_synthetic!(
             Errno::EINVAL,

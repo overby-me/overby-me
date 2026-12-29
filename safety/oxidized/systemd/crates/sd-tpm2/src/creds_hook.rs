@@ -6,8 +6,7 @@ use sd_basic::creds_util::{
     install_tpm2_hook,
 };
 use sd_basic::memory_util::Erased;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno};
-use sd_shared::log_error_synthetic;
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field};
 
 use crate::tpm2_util::*;
 use crate::tss::*;
@@ -101,15 +100,15 @@ fn unseal(r: &Tpm2UnsealRequest<'_>) -> Result<Erased> {
         ..Default::default()
     };
     tpm2_unseal(&c, &parameters).map_err(|e| match e {
-        Errno::EREMOTE => log_error_synthetic!(
+        Errno::EREMOTE => log_error_errno_field!(
             e,
             "TPM key integrity check failed. Key most likely does not belong to this TPM."
         ),
-        Errno::EADDRNOTAVAIL => log_error_synthetic!(
+        Errno::EADDRNOTAVAIL => log_error_errno_field!(
             e,
             "NV index referenced by key is missing, unwritten, or unusable, it could be for another system."
         ),
-        Errno::EUCLEAN => log_error_synthetic!(
+        Errno::EUCLEAN => log_error_errno_field!(
             e,
             "PCR values kept changing while unsealing the TPM2 secret, giving up. Something on this system extends a PCR continuously."
         ),

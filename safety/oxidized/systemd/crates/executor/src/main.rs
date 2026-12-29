@@ -31,7 +31,10 @@ use sd_basic::parse_util::{parse_boolean, parse_fd};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::sd_messages::SD_MESSAGE_SPAWN_FAILED;
 use sd_basic::selinux_util::mac_selinux_finish;
-use sd_basic::{Errno, Result, log_error, log_error_errno, log_struct_errno, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_error, log_error_errno, log_error_errno_field, log_struct_errno,
+    log_warning_errno,
+};
 use sd_shared::options::{
     HELP, INTROSPECT_CLI, LOG_COLOR, LOG_LEVEL, LOG_LOCATION, LOG_TARGET, LOG_TIME, Opt, VERSION,
     option_long,
@@ -75,10 +78,10 @@ fn open_serialization(arg: &str) -> Result<OwnedFd> {
     // This also verifies that there is such a descriptor.
     // SAFETY: only used for the check.
     match fd_cloexec(unsafe { BorrowedFd::borrow_raw(raw) }, true) {
-        Err(Errno::EBADF) => {
-            log_error!("Serialization fd {raw} is not valid.");
-            Err(Errno::EBADF)
-        }
+        Err(e @ Errno::EBADF) => Err(log_error_errno_field!(
+            e,
+            "Serialization fd {raw} is not valid."
+        )),
         r => {
             r.map_err(|e| {
                 log_error_errno!(e, "Failed to set serialization fd {raw} to close-on-exec")

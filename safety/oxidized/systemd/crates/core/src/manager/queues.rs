@@ -202,7 +202,7 @@ fn check_ratelimit_or_warn(m: &mut Manager, u: UnitIdx, what: &str) -> bool {
 
 fn enqueue_or_warn(m: &mut Manager, u: UnitIdx, kind: JobType, mode: JobMode) {
     if let Err(e) = manager_add_job(m, kind, u, mode) {
-        log_unit_warning!(m, u, "Failed to enqueue {kind} job, ignoring: {e}");
+        log_unit_warning_errno_field!(m, u, e, "Failed to enqueue {kind} job, ignoring: {e}");
     }
 }
 

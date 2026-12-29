@@ -15,7 +15,7 @@ use sd_basic::log::LOG_DEBUG;
 use sd_basic::path_util::{path_is_normalized, path_is_valid, path_simplify};
 use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, Usec, now};
 use sd_basic::user_util::uid_is_valid;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_full_errno_field};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno};
 use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::rc::Rc;
@@ -857,14 +857,14 @@ impl Varlink {
     fn connect_ssh_unix(where_: &str) -> Result<Self> {
         let ssh = ssh_path()?;
         let Some((host, path)) = where_.split_once(':') else {
-            return Err(log_full_errno_field!(
+            return Err(sd_basic::log_full_synthetic!(
                 LOG_DEBUG,
                 Errno::EINVAL,
                 "SSH specification lacks a : separator between host and path, refusing: {where_}"
             ));
         };
         if !path.starts_with('/') {
-            return Err(log_full_errno_field!(
+            return Err(sd_basic::log_full_synthetic!(
                 LOG_DEBUG,
                 Errno::EINVAL,
                 "Remote AF_UNIX socket path is not absolute, refusing: {path}"
@@ -872,7 +872,7 @@ impl Varlink {
         }
         let path = path_simplify(path);
         if !path_is_normalized(&path) {
-            return Err(log_full_errno_field!(
+            return Err(sd_basic::log_full_synthetic!(
                 LOG_DEBUG,
                 Errno::EINVAL,
                 "Specified path is not normalized, refusing: {path}"
@@ -898,7 +898,7 @@ impl Varlink {
 
         let ssh = ssh_path()?;
         let Some((host, command)) = where_.split_once(':') else {
-            return Err(log_full_errno_field!(
+            return Err(sd_basic::log_full_synthetic!(
                 LOG_DEBUG,
                 Errno::EINVAL,
                 "SSH specification lacks a : separator between host and path, refusing: {where_}"
@@ -913,7 +913,7 @@ impl Varlink {
             log_debug_errno!(e, "Failed to split command line");
         })?;
         if command.is_empty() {
-            return Err(log_full_errno_field!(
+            return Err(sd_basic::log_full_synthetic!(
                 LOG_DEBUG,
                 Errno::EINVAL,
                 "Remote command line is empty, refusing."
@@ -948,7 +948,7 @@ impl Varlink {
     ///   URL as its argument
     pub fn connect_url(url: &str) -> Result<Self> {
         let Some((scheme, p)) = url.split_once(':') else {
-            return Err(log_full_errno_field!(
+            return Err(sd_basic::log_full_synthetic!(
                 LOG_DEBUG,
                 Errno::EPROTONOSUPPORT,
                 "Invalid URL '{url}': does not contain a ':'"
@@ -959,7 +959,7 @@ impl Varlink {
         }
         // The reference library has parameters after the path, which nothing here supports.
         if p.contains([';', '?', '#']) {
-            return Err(log_full_errno_field!(
+            return Err(sd_basic::log_full_synthetic!(
                 LOG_DEBUG,
                 Errno::EPROTONOSUPPORT,
                 "URL parameterization with ';', '?', '#' not supported."
@@ -976,7 +976,7 @@ impl Varlink {
 
     fn connect_bridge(scheme: &str, url: &str) -> Result<Self> {
         if !is_valid_url_scheme(scheme) {
-            return Err(log_full_errno_field!(
+            return Err(sd_basic::log_full_synthetic!(
                 LOG_DEBUG,
                 Errno::EPROTONOSUPPORT,
                 "URL scheme not valid as bridge name: {scheme}"
@@ -986,7 +986,7 @@ impl Varlink {
         let bridge = format!("{}/{scheme}", dir.as_deref().unwrap_or(VARLINK_BRIDGES_DIR));
         match nix::unistd::access(bridge.as_str(), nix::unistd::AccessFlags::X_OK) {
             Ok(()) => Self::connect_exec(&bridge, &[bridge.as_str(), url]),
-            Err(Errno::ENOENT) => Err(log_full_errno_field!(
+            Err(Errno::ENOENT) => Err(sd_basic::log_full_synthetic!(
                 LOG_DEBUG,
                 Errno::EPROTONOSUPPORT,
                 "URL scheme '{scheme}' not supported (and no auxiliary bridge binary is available)."
@@ -1521,7 +1521,7 @@ fn socketpair() -> Result<(OwnedFd, OwnedFd)> {
 fn ssh_path() -> Result<String> {
     let ssh = secure_getenv("SYSTEMD_SSH").unwrap_or_else(|| "ssh".into());
     if !path_is_valid(&ssh) {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EINVAL,
             "SSH path is not valid, refusing: {ssh}"
@@ -1532,7 +1532,7 @@ fn ssh_path() -> Result<String> {
 
 fn absolute_path(p: &str) -> Result<String> {
     if !p.starts_with('/') {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EINVAL,
             "Specified path not absolute, refusing."
@@ -1540,7 +1540,7 @@ fn absolute_path(p: &str) -> Result<String> {
     }
     let p = path_simplify(p);
     if !path_is_normalized(&p) {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EINVAL,
             "Specified path is not normalized, refusing."

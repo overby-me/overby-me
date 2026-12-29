@@ -10,7 +10,7 @@ use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::path_util::path_extract_filename;
 use sd_basic::socket_netlink::in_addr_port_ifindex_name_from_string_auto;
 use sd_basic::string_util::{StringSafeFlags, string_is_safe};
-use sd_basic::{conf_log, config_items};
+use sd_basic::{conf_log_errno_field, config_items};
 use sd_dns::resolve_util::dns_server_address_valid;
 
 use crate::conf::ResolveConfigSource;
@@ -226,10 +226,11 @@ pub fn config_parse_delegate_dns_servers(
         return Ok(false);
     }
 
-    let warn = |s: &str| {
-        conf_log!(
+    let warn = |e: Errno, s: &str| {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Failed to parse DNS server string '{s}', ignoring."
         );
     };
@@ -238,14 +239,17 @@ pub fn config_parse_delegate_dns_servers(
         let word = match extract_first_word(&mut p, None, ExtractFlags::empty()) {
             Ok(Some(word)) => word,
             Ok(None) => return Ok(false),
-            Err(_) => {
-                warn(p.unwrap_or_default());
+            Err(e) => {
+                warn(e, p.unwrap_or_default());
                 return Ok(false);
             }
         };
-        let Ok(a) = in_addr_port_ifindex_name_from_string_auto(&word) else {
-            warn(&word);
-            continue;
+        let a = match in_addr_port_ifindex_name_from_string_auto(&word) {
+            Ok(a) => a,
+            Err(e) => {
+                warn(e, &word);
+                continue;
+            }
         };
 
         // Silently filter out 0.0.0.0, 127.0.0.53, 127.0.0.54 (our own stub DNS listener).
@@ -295,10 +299,11 @@ pub fn config_parse_delegate_domains(
         let word = match extract_first_word(&mut p, None, ExtractFlags::empty()) {
             Ok(Some(word)) => word,
             Ok(None) => return Ok(false),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse search domains string '{}', ignoring.",
                     p.unwrap_or_default()
                 );

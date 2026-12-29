@@ -13,7 +13,7 @@ use sd_basic::mkdir::mkdir_parents;
 use sd_basic::stat_util::fd_verify_regular;
 use sd_basic::sync_util::fsync_full;
 use sd_basic::time::now;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno};
+use sd_basic::{Errno, Result, log_debug_errno, log_debug_errno_field};
 use sd_varlink::json::{self, Builder, FormatFlags, Value};
 
 use super::*;
@@ -217,8 +217,9 @@ pub fn tpm2_pcr_extend_bytes(
     }
     let mut values = Vec::new();
     for bank in banks {
-        let hash_alg = tpm2_hash_alg_from_string(bank)
-            .inspect_err(|_| log_debug!("Can't map hash name to TPM2."))?;
+        let hash_alg = tpm2_hash_alg_from_string(bank).inspect_err(|e| {
+            log_debug_errno_field!(e, "Can't map hash name to TPM2.");
+        })?;
         let digest = measured_digest(hash_alg, data, secret).ok_or_else(|| {
             log_debug_synthetic!(Errno::ENOTRECOVERABLE, "Failed to hash data to measure.")
         })?;

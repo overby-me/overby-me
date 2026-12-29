@@ -1323,9 +1323,8 @@ pub fn socket_load_service_unit(
             // E.g. ENOTCONN if we got a TCP RST. That is the end of this
             // connection, not of the socket unit.
             if errno_is_disconnect(*e) {
-                log_unit_debug!(
-                    m,
-                    u,
+                log_unit_debug_errno_field!(
+                    m, u, e,
                     "Got error {} on incoming socket, assuming aborted connection attempt, ignoring.",
                     strnull(errno_to_name(*e as i32))
                 );
@@ -1850,9 +1849,10 @@ fn chown_in_child(m: &Manager, u: UnitIdx) -> i32 {
                 (uid, gid) = (Some(Uid::from_raw(id)), Some(Gid::from_raw(group)))
             }
             Err(e) => {
-                log_unit_error!(
+                log_unit_error_errno_field!(
                     m,
                     u,
+                    e,
                     "Failed to resolve user '{user}': {}",
                     strerror_user(e)
                 );
@@ -1864,9 +1864,10 @@ fn chown_in_child(m: &Manager, u: UnitIdx) -> i32 {
         match get_group_creds(group, UserCredsFlags::empty()) {
             Ok((_, id)) => gid = Some(Gid::from_raw(id)),
             Err(e) => {
-                log_unit_error!(
+                log_unit_error_errno_field!(
                     m,
                     u,
+                    e,
                     "Failed to resolve group '{group}': {}",
                     strerror_group(e)
                 );
@@ -2145,16 +2146,18 @@ fn socket_stop_notify(m: &mut Manager, u: UnitIdx) -> bool {
             if m[u].socket().defer_trigger == SocketDeferTrigger::Patient || !m.jobs.is_empty() {
                 return false;
             }
-            log_unit_warning!(
+            log_unit_warning_errno_field!(
                 m,
                 u,
+                e,
                 "Service conflicts with active units even after all jobs have completed, giving up."
             );
         }
         Some(Err(e)) => {
-            log_unit_warning!(
+            log_unit_warning_errno_field!(
                 m,
                 u,
+                e,
                 "Failed to queue service startup job: {}",
                 e.bus_error_message()
             );
@@ -2219,9 +2222,10 @@ fn socket_enter_running(m: &mut Manager, u: UnitIdx, cfd: Option<OwnedFd>) {
 }
 
 fn log_queue_error(m: &Manager, u: UnitIdx, e: &sd_bus::Error) -> Errno {
-    log_unit_warning!(
+    log_unit_warning_errno_field!(
         m,
         u,
+        e,
         "Failed to queue service startup job: {}",
         e.bus_error_message()
     );

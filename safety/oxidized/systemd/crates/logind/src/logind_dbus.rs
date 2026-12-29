@@ -32,8 +32,8 @@ use sd_basic::unit_def::{unit_dbus_path_from_name, unit_name_from_dbus_path};
 use sd_basic::user_util::{UID_INVALID, getpwuid_malloc, parse_uid, uid_is_valid, uid_to_name};
 use sd_basic::wall::wall;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_notice,
-    log_struct, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error, log_error_errno,
+    log_info, log_notice, log_struct, log_warning, log_warning_errno,
 };
 use sd_bus::bus_creds::*;
 use sd_bus::bus_objects::*;
@@ -1597,19 +1597,25 @@ pub fn manager_load_scheduled_shutdown(m: &mut Manager) {
     if let Some(warn_wall) = warn_wall {
         match parse_boolean(&warn_wall) {
             Ok(b) => m.wall_messages = b,
-            Err(_) => log_debug!("Failed to parse enabling wall messages"),
+            Err(e) => {
+                log_debug_errno_field!(e, "Failed to parse enabling wall messages");
+            }
         }
     }
     if let Some(wall_message) = wall_message {
         match cunescape(&wall_message, UnescapeFlags::empty()) {
             Ok(unescaped) => m.wall_message = Some(unescaped),
-            Err(_) => log_debug!("Failed to parse wall message: {wall_message}"),
+            Err(e) => {
+                log_debug_errno_field!(e, "Failed to parse wall message: {wall_message}");
+            }
         }
     }
     if let Some(uid) = uid {
         match parse_uid(&uid) {
             Ok(uid) => m.scheduled_shutdown_uid = uid,
-            Err(_) => log_debug!("Failed to parse wall uid: {uid}"),
+            Err(e) => {
+                log_debug_errno_field!(e, "Failed to parse wall uid: {uid}");
+            }
         }
     }
     m.scheduled_shutdown_tty = tty;

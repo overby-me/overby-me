@@ -19,7 +19,10 @@ use sd_basic::time::{
     USEC_INFINITY, Usec, format_timespan, format_timestamp, localtime_or_gmtime_usec, now,
     parse_timestamp,
 };
-use sd_basic::{Errno, Result, log_error, log_error_errno, log_warning, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_error, log_error_errno, log_error_errno_field, log_warning,
+    log_warning_errno,
+};
 use sd_bus::bus_type::SD_BUS_TYPE_STRUCT;
 use sd_bus::bus_util::bus_error_is_unknown_service;
 use sd_bus::{Bus, Error, Message, ObjectPath, Processed, RuntimeScope};
@@ -346,7 +349,7 @@ fn verb_status(_: &[String], _: usize, c: &mut Context) -> Result<i32> {
     let mut info = StatusInfo::default();
     let (name, path) = ("org.freedesktop.timedate1", "/org/freedesktop/timedate1");
     bus_map_all_properties(c.bus(), name, path, STATUS_MAP, &mut info).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to query server: {}",
             e.bus_error_message()
@@ -372,7 +375,7 @@ fn verb_show(_: &[String], _: usize, c: &mut Context) -> Result<i32> {
 
 /// The error of a call: "Failed to do something: ...".
 fn failed(what: &str) -> impl Fn(Error) -> Errno {
-    move |e| log_error_synthetic!(e.errno(), "Failed to {what}: {}", e.bus_error_message())
+    move |e| log_error_errno_field!(e.errno(), "Failed to {what}: {}", e.bus_error_message())
 }
 
 fn verb_set_time(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
@@ -663,7 +666,7 @@ static TIMESYNC_MAP: &[BusPropertiesMap<NtpStatusInfo>] = &[
 /// `otherwise` is for errors other than that the service is not there.
 fn timesyncd_failed(e: &Error, otherwise: impl FnOnce() -> Errno) -> Errno {
     if bus_error_is_unknown_service(e) {
-        return log_error_synthetic!(
+        return log_error_errno_field!(
             e.errno(),
             "Command requires systemd-timesyncd.service, but it is not available: {}",
             e.bus_error_message()

@@ -28,7 +28,8 @@ use sd_basic::string_util::{VersionFlags, string_has_cc, version_is_valid};
 use sd_basic::tmpfile_util::LinkTmpfileFlags;
 use sd_basic::vpick::{PickFilter, PickFlags, path_pick};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info, log_notice, log_warning,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_error_errno_field, log_full_errno_field, log_info, log_notice, log_warning,
     log_warning_errno,
 };
 use sd_boot_shared::boot_entry::{BootEntryToken, BootEntryTokenType, boot_entry_token_ensure_at};
@@ -38,8 +39,8 @@ use sd_boot_shared::bootspec::{
 };
 use sd_boot_shared::find_esp::{BootPartition, find_esp_and_warn_at, find_xbootldr_and_warn_at};
 use sd_boot_shared::kernel_image::{KernelImageType, inspect_kernel};
+use sd_shared::log_error_synthetic;
 use sd_shared::parse_argument::parse_path_argument;
-use sd_shared::{log_error_synthetic, log_full_synthetic};
 use sd_varlink::json::{self, Builder, DispatchField, DispatchFlags, Value, VariantType};
 use sd_varlink::varlink_util::varlink_check_privileged_peer;
 use sd_varlink::{Link, MethodFlags};
@@ -163,7 +164,7 @@ fn link_context_add_cmdline_extras(args: &Args, b: &mut LinkContext) -> Result {
 
 fn validate_kernel(kernel_fd: BorrowedFd<'_>, filename: &str) -> Result {
     let k = inspect_kernel(kernel_fd, "").map_err(|e| match e {
-        Errno::EBADMSG => log_error_synthetic!(e, "UKI '{filename}' is not valid."),
+        Errno::EBADMSG => log_error_errno_field!(e, "UKI '{filename}' is not valid."),
         e => log_error_errno!(e, "Failed to determine kernel image type of '{filename}'"),
     })?;
     if k.kind != KernelImageType::Uki {
@@ -266,7 +267,7 @@ fn begin_write_entry_file<'a>(
     loader_entries_dir_fd: BorrowedFd<'a>,
 ) -> Result<(String, Tmpfile<'a>)> {
     let os = bootspec_extract_osrelease(texts.osrelease.as_bytes()).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e,
             "Failed to extract name/version/sort-key from os-release data from unified kernel image, refusing."
         )
@@ -394,8 +395,11 @@ fn link_context_pick_entry_commit(
                 m = m.max(ec);
             }
             Ok(_) => {}
-            Err(_) => {
-                log_debug!("Cannot extract entry token/commit number from '{name}', ignoring.");
+            Err(e) => {
+                log_debug_errno_field!(
+                    e,
+                    "Cannot extract entry token/commit number from '{name}', ignoring."
+                );
             }
         }
     }
@@ -445,9 +449,9 @@ fn link_context_unlink_oldest(c: &LinkContext, dollar_boot: &DollarBoot) -> Resu
     let mut config = boot_config_load_and_select(c.root.path.as_deref(), (esp, 0), (xbootldr, 0))?;
 
     let ids = boot_config_find_oldest_commit(&config, c.token()).map_err(|e| match e {
-        Errno::ENXIO => log_error_synthetic!(e, "No suitable boot menu entry to delete found."),
+        Errno::ENXIO => log_error_errno_field!(e, "No suitable boot menu entry to delete found."),
         Errno::EBUSY => {
-            log_error_synthetic!(e, "Refusing to remove currently booted boot menu entry.")
+            log_error_errno_field!(e, "Refusing to remove currently booted boot menu entry.")
         }
         e => log_error_errno!(e, "Failed to find suitable oldest boot menu entry"),
     })?;
@@ -554,7 +558,7 @@ fn run_link_now(c: &mut LinkContext, kernel: &Kernel, dollar_boot: &DollarBoot) 
     for (filename, t) in profiles {
         finalize_file(&filename, Some(t))?;
         let id = boot_filename_extract_tries(&filename).map_err(|e| {
-            log_full_synthetic!(
+            log_full_errno_field!(
                 LOG_WARNING,
                 e,
                 "Failed to extract tries counters from id '{filename}'"

@@ -67,11 +67,11 @@ impl Drop for DecryptedImage {
                 log_debug_errno!(e, "Failed to forget btrfs device {node}, ignoring");
             }
             // Lazily, since others may use the volume too by now.
-            if p.device
+            if let Err(e) = p
+                .device
                 .deactivate_by_name(&p.name, CRYPT_DEACTIVATE_DEFERRED)
-                .is_err()
             {
-                log_debug!("Failed to deactivate encrypted partition {}", p.name);
+                log_debug_errno_field!(e, "Failed to deactivate encrypted partition {}", p.name);
             }
         }
     }
@@ -140,8 +140,9 @@ fn validate_signature_userspace(
             );
             return Ok(false);
         }
-        Err(_) => {
-            log_debug!(
+        Err(e) => {
+            log_debug_errno_field!(
+                e,
                 "Failed to parse $SYSTEMD_ALLOW_USERSPACE_VERITY environment variable, refusing userspace dm-verity signature authentication."
             );
             return Ok(false);
@@ -158,8 +159,9 @@ fn validate_signature_userspace(
             return Ok(false);
         }
         Ok(_) => {}
-        Err(_) => {
-            log_debug!(
+        Err(e) => {
+            log_debug_errno_field!(
+                e,
                 "Failed to parse systemd.allow_userspace_verity= kernel command line option, refusing userspace dm-verity signature authentication."
             );
             return Ok(false);
@@ -232,7 +234,10 @@ pub fn pcrextend_verity_now(name: &str, root_hash: &[u8], root_hash_sig: Option<
     if let Some(id) = &reply.error_id {
         let e = error_to_errno(id, &reply.parameters);
         if e == Errno::EBADR {
-            log_debug!("Failed to issue io.systemd.PCRExtend.Extend() varlink call: {id}");
+            log_debug_errno_field!(
+                Errno::EBADR,
+                "Failed to issue io.systemd.PCRExtend.Extend() varlink call: {id}"
+            );
         } else {
             log_debug_errno!(
                 e,
@@ -261,7 +266,9 @@ fn activate_verity(
         match secure_getenv_bool("SYSTEMD_DISSECT_VERITY_SIGNATURE") {
             Ok(b) => check_signature = b,
             Err(Errno::ENXIO) => {}
-            Err(_) => log_debug!("Failed to parse $SYSTEMD_DISSECT_VERITY_SIGNATURE"),
+            Err(e) => {
+                log_debug_errno_field!(e, "Failed to parse $SYSTEMD_DISSECT_VERITY_SIGNATURE");
+            }
         }
     }
     let signature = check_signature.then_some(verity.root_hash_sig.as_slice());
@@ -320,9 +327,9 @@ fn verity_timeout() -> Usec {
     let Ok(e) = std::env::var("SYSTEMD_DISSECT_VERITY_TIMEOUT_SEC") else {
         return default;
     };
-    parse_sec(&e).unwrap_or_else(|_| {
-        log_debug!(
-            "Failed to parse timeout specified in $SYSTEMD_DISSECT_VERITY_TIMEOUT_SEC, using the default timeout ({}).",
+    parse_sec(&e).unwrap_or_else(|e| {
+        log_debug_errno_field!(
+            e, "Failed to parse timeout specified in $SYSTEMD_DISSECT_VERITY_TIMEOUT_SEC, using the default timeout ({}).",
             format_timespan(default, USEC_PER_MSEC)
         );
         default
@@ -769,14 +776,17 @@ pub fn dissected_image_decrypt_interactively(
         match dissected_image_decrypt(m, None, passphrase, verity, image_policy, flags) {
             Ok(r) => return Ok(r),
             Err(Errno::EKEYREJECTED) => {
-                log_error!("Incorrect passphrase, try again!");
+                log_error_errno_field!(Errno::EKEYREJECTED, "Incorrect passphrase, try again!");
             }
             Err(Errno::EDESTADDRREQ) => {
-                log_error!("Image lacks recognized signature.");
+                log_error_errno_field!(Errno::EDESTADDRREQ, "Image lacks recognized signature.");
                 return Err(Errno::EDESTADDRREQ);
             }
             Err(Errno::ERFKILL) => {
-                log_error!("Unlocking of Verity/LUKS volumes not permitted by policy.");
+                log_error_errno_field!(
+                    Errno::ERFKILL,
+                    "Unlocking of Verity/LUKS volumes not permitted by policy."
+                );
                 return Err(Errno::ERFKILL);
             }
             Err(Errno::ENOKEY) => {}

@@ -34,8 +34,8 @@ use sd_basic::tmpfile_util::{
     LinkTmpfileFlags, TmpfileCleanup, link_tmpfile, open_tmpfile_linkable,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno_field, log_info,
-    log_notice, log_struct, log_struct_errno, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_info,
+    log_notice, log_struct_errno, log_struct_errno_field, log_warning, log_warning_errno,
 };
 use sd_boot_shared::boot_entry::{BootEntryToken, boot_entry_token_ensure};
 use sd_boot_shared::creds_util::get_global_boot_credentials_path;
@@ -105,7 +105,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             "early" => {
                 let arg = opts.arg();
                 args.early = parse_boolean(arg).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --early= argument: {arg}")
+                    log_error_errno_field!(e, "Failed to parse --early= argument: {arg}")
                 })?;
             }
             "graceful" => args.graceful = true,
@@ -228,9 +228,10 @@ fn setup_srk(args: &Args) -> Result<i32> {
     }
 
     let (public, tpm2_key) = match load_public_key_tpm2(args) {
-        Err(Errno::EDEADLK) => {
-            log_struct!(
+        Err(e @ Errno::EDEADLK) => {
+            log_struct_errno_field!(
                 LOG_INFO,
+                e,
                 ["MESSAGE_ID" => SD_MESSAGE_SRK_ENROLLMENT_NEEDS_AUTHORIZATION],
                 "Insufficient permissions to access TPM, not generating SRK."
             );
@@ -317,7 +318,7 @@ fn cleanup_old_nvpcr_creds(args: &Args) -> Result {
         entry_token.token.unwrap_or_default()
     );
     if !filename_is_valid(&fname) {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::ENOTRECOVERABLE,
             "'{fname}' is not a valid file name, not removing old NvPCR anchor secret boot credential."
@@ -480,9 +481,10 @@ fn setup_ek(args: &Args) -> Result<i32> {
     }
     let c = tpm2_context_new_or_warn(args.tpm2_device.as_deref())?;
     match tpm2_get_or_create_ek(&c, None) {
-        Err(Errno::EDEADLK) => {
-            log_struct!(
+        Err(e @ Errno::EDEADLK) => {
+            log_struct_errno_field!(
                 LOG_INFO,
+                e,
                 ["MESSAGE_ID" => SD_MESSAGE_EK_ENROLLMENT_NEEDS_AUTHORIZATION],
                 "Insufficient permissions to access TPM, not generating EK."
             );

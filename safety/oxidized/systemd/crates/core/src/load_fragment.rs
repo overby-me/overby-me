@@ -246,9 +246,10 @@ pub fn unit_load_fragment(m: &mut Manager, u: UnitIdx) -> Result {
         m[u].fragment_mtime = 0;
         parse_builtin(m, u, data.as_bytes()).inspect_err(|e| {
             if *e == Errno::ENOEXEC {
-                log_unit_notice!(
+                log_unit_notice_errno_field!(
                     m,
                     u,
+                    Errno::ENOEXEC,
                     "Built-in unit configuration has fatal error, unit will not be started."
                 );
             }
@@ -298,9 +299,10 @@ fn load_fragment_file(m: &mut Manager, u: UnitIdx, fragment: &str) -> Result {
     m[u].fragment_mtime = mtime(&st);
     parse_file(m, u, fragment, Some(f)).inspect_err(|e| {
         if *e == Errno::ENOEXEC {
-            log_unit_notice!(
+            log_unit_notice_errno_field!(
                 m,
                 u,
+                Errno::ENOEXEC,
                 "Unit configuration has fatal error, unit will not be started."
             );
         }

@@ -43,8 +43,9 @@ use sd_basic::user_util::{
 };
 use sd_basic::xattr_util::xsetxattr;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full, log_full_errno, log_info,
-    log_notice, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_full_errno, log_full_errno_field, log_info, log_notice, log_warning, log_warning_errno,
+    log_warning_errno_field,
 };
 use sd_bus::{Bus, Message};
 use sd_daemon_shared::bus_event::{bus_attach_event, bus_request_name_async};
@@ -258,8 +259,9 @@ fn manager_watch_home(m: &mut Manager) {
         Ok(sfs) => sfs,
         Err(e) => {
             // Without the reason, as upstream.
-            log_full!(
+            log_full_errno_field!(
                 debug_if_absent(e, LOG_WARNING),
+                e,
                 "Failed to statfs() {root} directory, disabling automatic scanning."
             );
             return;
@@ -296,10 +298,13 @@ fn manager_watch_home(m: &mut Manager) {
             m.daemon.event.set_description(source, "home-inotify");
             m.inotify_event_source = Some(source);
         }
-        Err(e) => log_full!(
-            debug_if_absent(e, LOG_WARNING),
-            "Failed to create inotify watch on {root}, ignoring."
-        ),
+        Err(e) => {
+            log_full_errno_field!(
+                debug_if_absent(e, LOG_WARNING),
+                e,
+                "Failed to create inotify watch on {root}, ignoring."
+            );
+        }
     }
     log_info!("Watching {root}.");
 }
@@ -537,7 +542,10 @@ fn manager_add_home_by_record(m: &mut Manager, name: &str, dir: &Dir, file: &str
 
     let is_signed = match manager_verify_user_record(m, &hr) {
         Err(e @ Errno::ENOKEY) => {
-            log_warning!("User record {file} is not signed by any accepted key, ignoring.");
+            log_warning_errno_field!(
+                e,
+                "User record {file} is not signed by any accepted key, ignoring."
+            );
             return Err(e);
         }
         Err(e) => {
@@ -679,11 +687,17 @@ fn search_quota(uid: uid_t, exclude_quota_path: Option<&str>) -> Result<bool> {
             Ok(()) => {}
             Err(e) => {
                 if errno_is_not_supported(e) {
-                    log_debug!("No UID quota support on {place}, ignoring.");
+                    log_debug_errno_field!(e, "No UID quota support on {place}, ignoring.");
                 } else if e == Errno::ESRCH {
-                    log_debug!("UID quota not enabled on {place} (for user {uid}), ignoring.");
+                    log_debug_errno_field!(
+                        Errno::ESRCH,
+                        "UID quota not enabled on {place} (for user {uid}), ignoring."
+                    );
                 } else if errno_is_privilege(e) {
-                    log_debug!("UID quota support for {place} prohibited, ignoring.");
+                    log_debug_errno_field!(
+                        e,
+                        "UID quota support for {place} prohibited, ignoring."
+                    );
                 } else {
                     log_warning_errno!(e, "Failed to query quota on {place}, ignoring");
                 }
@@ -922,10 +936,18 @@ fn directory_storage(fd: &OwnedFd, path: &str) -> Result<UserStorage> {
     // SAFETY: the kernel writes a structure of this size to it.
     match unsafe { fs_ioc_get_encryption_policy(fd.as_raw_fd(), &raw mut policy) } {
         Ok(_) => return Ok(UserStorage::Fscrypt),
-        Err(Errno::ENODATA) => log_debug!("Determined {path} is not fscrypt encrypted."),
-        Err(e) if errno_is_not_supported(e) => log_debug!(
-            "Determined {path} is not fscrypt encrypted because kernel or file system doesn't support it."
-        ),
+        Err(Errno::ENODATA) => {
+            log_debug_errno_field!(
+                Errno::ENODATA,
+                "Determined {path} is not fscrypt encrypted."
+            );
+        }
+        Err(e) if errno_is_not_supported(e) => {
+            log_debug_errno_field!(
+                e,
+                "Determined {path} is not fscrypt encrypted because kernel or file system doesn't support it."
+            );
+        }
         Err(e) => drop(log_debug_errno!(
             e,
             "FS_IOC_GET_ENCRYPTION_POLICY failed with unexpected error code on {path}, ignoring"
@@ -1185,8 +1207,8 @@ fn manager_add_device(m: &mut Manager, d: &Device) -> Result {
     let partname = required("ID_PART_ENTRY_NAME")?;
     let (user_name, realm) = split_user_name_realm(&partname).map_err(|e| match e {
         Errno::EINVAL => {
-            log_warning!(
-                "Found partition with correct partition type but a non-parsable partition name '{partname}', ignoring."
+            log_warning_errno_field!(
+                e, "Found partition with correct partition type but a non-parsable partition name '{partname}', ignoring."
             );
             e
         }
@@ -1599,12 +1621,16 @@ fn manager_rebalance_calculate(m: &mut Manager) -> Result<bool> {
         if home_is_busy(h) {
             return Err(Errno::EBUSY);
         }
-        let Ok(d) = home_get_disk_status(h) else {
-            log_warning!(
-                "Failed to get free space of home '{}', ignoring.",
-                h.user_name
-            );
-            continue;
+        let d = match home_get_disk_status(h) {
+            Ok(v) => v,
+            Err(e) => {
+                log_warning_errno_field!(
+                    e,
+                    "Failed to get free space of home '{}', ignoring.",
+                    h.user_name
+                );
+                continue;
+            }
         };
         h.rebalance_size = d.size;
         h.rebalance_usage = d.usage;
@@ -1711,11 +1737,14 @@ fn manager_rebalance_apply(m: &mut Manager) -> bool {
         let goal = m[h].rebalance_goal;
         match home_resize(m, h, goal, None) {
             Ok(()) => any = true,
-            Err(f) => log_warning!(
-                "Failed to resize home '{}' for rebalancing, ignoring: {}",
-                m[h].user_name,
-                f.message()
-            ),
+            Err(f) => {
+                log_warning_errno_field!(
+                    f,
+                    "Failed to resize home '{}' for rebalancing, ignoring: {}",
+                    m[h].user_name,
+                    f.message()
+                );
+            }
         }
     }
     any

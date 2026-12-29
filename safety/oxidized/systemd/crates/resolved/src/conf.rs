@@ -8,8 +8,8 @@ use sd_basic::config::DNS_SERVERS;
 use sd_basic::creds_util::read_credential_strings_many;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_parse, proc_cmdline_value_missing};
-use sd_basic::socket_netlink::in_addr_port_ifindex_name_from_string_auto;
-use sd_basic::{conf_log, conf_log_errno, config_items};
+use sd_basic::socket_netlink::in_addr_port_from_string_auto;
+use sd_basic::{conf_log_errno, conf_log_errno_field, config_items, log_warning_errno_field};
 use sd_dns::dns_type::dns_type_from_string;
 use sd_dns::resolve_util::{
     config_parse_dns_cache_mode, config_parse_dns_over_tls_mode, config_parse_dnssec_mode,
@@ -68,10 +68,11 @@ pub fn config_parse_dns_servers(c: &ParseContext<'_>, m: &mut Manager) -> Result
     let type_ = DnsServerType::ALL[c.ltype as usize];
     if c.rvalue.is_empty() {
         unlink_dns_servers(m, type_);
-    } else if manager_parse_dns_server_string_and_warn(m, type_, c.rvalue).is_err() {
-        conf_log!(
+    } else if let Err(e) = manager_parse_dns_server_string_and_warn(m, type_, c.rvalue) {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Failed to parse DNS server string '{}', ignoring.",
             c.rvalue
         );
@@ -102,10 +103,11 @@ fn unlink_search_domains(m: &mut Manager) {
 pub fn config_parse_search_domains(c: &ParseContext<'_>, m: &mut Manager) -> Result<bool> {
     if c.rvalue.is_empty() {
         unlink_search_domains(m);
-    } else if manager_parse_search_domains_and_warn(m, c.rvalue).is_err() {
-        conf_log!(
+    } else if let Err(e) = manager_parse_search_domains_and_warn(m, c.rvalue) {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Failed to parse search domains string '{}', ignoring.",
             c.rvalue
         );
@@ -139,13 +141,7 @@ pub fn config_parse_dns_stub_listener_extra(c: &ParseContext<'_>, m: &mut Manage
     } else {
         (DnsStubListenerMode::Yes, c.rvalue)
     };
-    // Neither an interface nor a name has a meaning here.
-    let r = if p.contains(['%', '#']) {
-        Err(Errno::EINVAL)
-    } else {
-        in_addr_port_ifindex_name_from_string_auto(p)
-    };
-    let a = match r {
+    let (address, port) = match in_addr_port_from_string_auto(p) {
         Ok(a) => a,
         Err(e) => {
             conf_log_errno!(
@@ -159,7 +155,7 @@ pub fn config_parse_dns_stub_listener_extra(c: &ParseContext<'_>, m: &mut Manage
             return Ok(false);
         }
     };
-    let stub = dns_stub_listener_extra_new(mode, a.address, a.port);
+    let stub = dns_stub_listener_extra_new(mode, address, port);
     if m.dns_extra_stub_listeners.contains(&stub) {
         conf_log_errno!(
             c,
@@ -199,7 +195,14 @@ pub fn config_parse_record_types(c: &ParseContext<'_>, data: &mut IndexSet<u16>)
         };
         match dns_type_from_string(&word) {
             Some(t) => drop(data.insert(t)),
-            None => conf_log!(c, LOG_WARNING, "Invalid DNS record type, ignoring: {word}"),
+            None => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    Errno::EINVAL,
+                    "Invalid DNS record type, ignoring: {word}"
+                );
+            }
         }
     }
 }
@@ -218,14 +221,18 @@ fn read_credentials(m: &mut Manager) {
     let [dns, domains] = values;
 
     if let Some(dns) = dns {
-        if manager_parse_dns_server_string_and_warn(m, DnsServerType::System, &dns).is_err() {
-            log_warning!("Failed to parse credential network.dns '{dns}', ignoring.");
+        if let Err(e) = manager_parse_dns_server_string_and_warn(m, DnsServerType::System, &dns) {
+            log_warning_errno_field!(
+                e,
+                "Failed to parse credential network.dns '{dns}', ignoring."
+            );
         }
         m.read_resolv_conf = false;
     }
     if let Some(domains) = domains {
-        if manager_parse_search_domains_and_warn(m, &domains).is_err() {
-            log_warning!(
+        if let Err(e) = manager_parse_search_domains_and_warn(m, &domains) {
+            log_warning_errno_field!(
+                e,
                 "Failed to parse credential network.search_domains '{domains}', ignoring."
             );
         }
@@ -250,18 +257,22 @@ fn read_proc_cmdline(m: &mut Manager) {
                     unlink_dns_servers(m, DnsServerType::System);
                     dns_server_unlinked = true;
                 }
-                if manager_parse_dns_server_string_and_warn(m, DnsServerType::System, value)
-                    .is_err()
+                if let Err(e) =
+                    manager_parse_dns_server_string_and_warn(m, DnsServerType::System, value)
                 {
-                    log_warning!("Failed to parse DNS server string '{value}', ignoring.");
+                    log_warning_errno_field!(
+                        e,
+                        "Failed to parse DNS server string '{value}', ignoring."
+                    );
                 }
             } else {
                 if !search_domain_unlinked {
                     unlink_search_domains(m);
                     search_domain_unlinked = true;
                 }
-                if manager_parse_search_domains_and_warn(m, value).is_err() {
-                    log_warning!(
+                if let Err(e) = manager_parse_search_domains_and_warn(m, value) {
+                    log_warning_errno_field!(
+                        e,
                         "Failed to parse credential provided search domain string '{value}', ignoring."
                     );
                 }

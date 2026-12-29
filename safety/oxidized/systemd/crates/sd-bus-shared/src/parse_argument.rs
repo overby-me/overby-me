@@ -2,7 +2,7 @@
 
 use sd_basic::hostname_util::machine_spec_valid;
 use sd_basic::signal_util::{signal_from_string, signal_to_string};
-use sd_basic::{Errno, Result};
+use sd_basic::{Errno, Result, log_error_errno_field};
 use sd_shared::format_table::{Cell, CellData, Table};
 use sd_shared::log_error_synthetic;
 
@@ -37,7 +37,7 @@ pub fn parse_signal_argument(s: &str) -> Result<Option<i32>> {
         }
         _ => signal_from_string(s)
             .map(Some)
-            .map_err(|e| log_error_synthetic!(e, "Failed to parse signal string \"{s}\".")),
+            .map_err(|e| log_error_errno_field!(e, "Failed to parse signal string \"{s}\".")),
     }
 }
 

@@ -28,7 +28,9 @@ use sd_basic::socket_util::{socket_address_print, vsock_cid_is_regular};
 use sd_basic::special::SPECIAL_SOCKETS_TARGET;
 use sd_basic::strv::strv_sort_uniq;
 use sd_basic::virt::{Virtualization, detect_container, detect_virtualization};
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_warning, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_error_errno, log_warning_errno, log_warning_errno_field,
+};
 use sd_shared::generator::{
     generator_add_symlink, generator_add_symlink_full, generator_open_unit_file, generator_setup,
 };
@@ -63,8 +65,11 @@ impl Generator {
                     .map_err(|e| log_error_errno!(e, "Failed to format socket address"))?;
                 self.listen_extra.push(s);
             }
-            Err(_e) => {
-                log_warning!("Failed to parse systemd.ssh_listen= expression, ignoring: {value}");
+            Err(e) => {
+                log_warning_errno_field!(
+                    e,
+                    "Failed to parse systemd.ssh_listen= expression, ignoring: {value}"
+                );
             }
         }
         Ok(())
@@ -101,7 +106,8 @@ impl Generator {
                 Ok(None) => return Ok(()),
                 // The manager would ignore the setting. Do not listen at the path that is left of this one.
                 Ok(Some(item)) if str::from_utf8(&before[..before.len() - f.len()]).is_err() => {
-                    log_warning!(
+                    log_warning_errno_field!(
+                        Errno::EINVAL,
                         "Failed to parse systemd.ssh_listen= expression, ignoring: {item}"
                     );
                 }

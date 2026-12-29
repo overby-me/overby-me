@@ -14,6 +14,7 @@ use libsystemd_network::sd_radv::{
     RADV_MAX_ROUTER_LIFETIME_USEC, RADV_MAX_UINT32_MSEC_USEC, RADV_MIN_ROUTER_LIFETIME_USEC,
     RADV_PREF64_DEFAULT_LIFETIME_USEC,
 };
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::{
     config_parse_bool, config_parse_sec, config_parse_uint8, config_parse_uint16,
 };
@@ -637,10 +638,11 @@ fn parse_prefix(c: &ParseContext<'_>, what: &str) -> Option<(Ipv6Addr, u8)> {
     let prefix = in_addr_prefix_from_string(c.rvalue, AF_INET6);
     match prefix.map(|p| (in_addr_mask(p.address, p.prefixlen), p.prefixlen)) {
         Ok((IpAddr::V6(address), prefixlen)) => Some((address, prefixlen)),
-        _ => {
-            conf_log!(
+        r => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                r,
                 "{what} is invalid, ignoring assignment: {}",
                 c.rvalue
             );
@@ -696,10 +698,11 @@ fn config_parse_pref64_prefix(c: &ParseContext<'_>, prefix64: &mut NDiscPrefix64
 
 /// Complains, and then there is nothing to assign.
 fn parsed<T>(c: &ParseContext<'_>, r: Result<T>) -> Option<T> {
-    if r.is_err() {
-        conf_log!(
+    if let Err(e) = r {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Failed to parse {}=, ignoring assignment: {}",
             c.lvalue,
             c.rvalue
@@ -741,12 +744,15 @@ fn config_parse_prefix_token(c: &ParseContext<'_>, p: &mut Prefix) -> Result<boo
 /// See [`parse_prefix`] for `what`.
 fn config_parse_lifetime(c: &ParseContext<'_>, lifetime: &mut Usec, what: &str) -> Result<bool> {
     match parse_sec(c.rvalue) {
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "{what} is invalid, ignoring assignment: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "{what} is invalid, ignoring assignment: {}",
+                c.rvalue
+            );
+        }
         Ok(usec) if usec != USEC_INFINITY && usec.div_ceil(USEC_PER_SEC) >= u32::MAX.into() => {
             conf_log!(
                 c,
@@ -768,12 +774,15 @@ fn config_parse_pref64_prefix_lifetime(
     prefix64: &mut NDiscPrefix64,
 ) -> Result<bool> {
     match parse_sec(c.rvalue) {
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "PREF64 lifetime is invalid, ignoring assignment: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "PREF64 lifetime is invalid, ignoring assignment: {}",
+                c.rvalue
+            );
+        }
         // There are 13 bits for multiples of 8 seconds.
         Ok(usec) if usec.div_ceil(8 * USEC_PER_SEC) >= 1 << 13 => {
             conf_log!(
@@ -804,11 +813,14 @@ fn config_parse_radv_dns(c: &ParseContext<'_>, dns: &mut Vec<Ipv6Addr>) -> Resul
                 conf_log!(c, LOG_WARNING, "DNS server address is null, ignoring: {w}")
             }
             Ok(IpAddr::V6(a)) => dns.push(a),
-            _ => conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse DNS server address, ignoring: {w}"
-            ),
+            r => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    r,
+                    "Failed to parse DNS server address, ignoring: {w}"
+                );
+            }
         }
     })
 }
@@ -826,10 +838,11 @@ fn config_parse_radv_search_domains(
         let w = match extract_first_word(&mut p, None, ExtractFlags::empty()) {
             Ok(Some(w)) => w,
             Ok(None) => return Ok(false),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to extract word, ignoring: {}",
                     c.rvalue
                 );
@@ -840,8 +853,7 @@ fn config_parse_radv_search_domains(
             Ok(idna) => {
                 // Ends the whole file, as in C: that takes the error of its set about a domain it already has for a lack of memory.
                 if !domains.insert(idna.unwrap_or(w)) {
-                    log_error!("Out of memory.");
-                    return Err(Errno::ENOMEM);
+                    return Err(sd_basic::log_oom!());
                 }
             }
             Err(e) => {
@@ -887,11 +899,14 @@ pub fn config_parse_router_prefix_delegation(
     };
     match val {
         Some(val) => *ra = val,
-        None => conf_log!(
-            c,
-            LOG_WARNING,
-            "Invalid {lvalue}= setting, ignoring assignment: {rvalue}"
-        ),
+        None => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                Errno::EINVAL,
+                "Invalid {lvalue}= setting, ignoring assignment: {rvalue}"
+            );
+        }
     }
     Ok(val.is_some())
 }
@@ -901,14 +916,18 @@ fn config_parse_router_lifetime(c: &ParseContext<'_>, lifetime: &mut Usec) -> Re
         *lifetime = RADV_DEFAULT_ROUTER_LIFETIME_USEC;
         return Ok(true);
     }
-    let Ok(usec) = parse_sec(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse router lifetime, ignoring assignment: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let usec = match parse_sec(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse router lifetime, ignoring assignment: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let used = if usec == 0 {
         0

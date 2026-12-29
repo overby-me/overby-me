@@ -27,11 +27,13 @@ use sd_basic::path_util::find_executable;
 use sd_basic::path_util::path_join;
 use sd_basic::rm_rf::{RemoveFlags, rm_rf_children};
 use sd_basic::runtime_scope::RuntimeScope;
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug, log_error_errno, log_full_errno_field, log_warning_errno_field,
+};
 use sd_boot_shared::find_esp::find_esp_and_warn;
 use sd_shared::daemon_util::sd_notify;
+use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
-use sd_shared::{log_error_synthetic, log_full_synthetic};
 use sd_tpm2::swtpm_util::{SWTPM_MANUFACTURED_MARKER, manufacture_swtpm};
 
 const BOOT_SECRET_SIZE: usize = 32;
@@ -47,7 +49,10 @@ fn load_boot_secret() -> Result<Option<Erased>> {
     let secret = match read_full_file_full(AT_FDCWD, bs, None, Some(BOOT_SECRET_SIZE), flags, None)
     {
         Err(Errno::ENOENT) => {
-            log_warning!("Boot secret ({bs}) not found, not encrypting software TPM state!");
+            log_warning_errno_field!(
+                Errno::ENOENT,
+                "Boot secret ({bs}) not found, not encrypting software TPM state!"
+            );
             return Ok(None);
         }
         r => Erased::from(r.map_err(|e| log_error_errno!(e, "Failed to read '{bs}'"))?),
@@ -146,7 +151,7 @@ fn find_state_dir() -> Result<(String, OwnedFd)> {
         (c.path, c.fd)
     } else {
         let esp = find_esp_and_warn(None, None, Some(false)).map_err(|e| match e {
-            Errno::ENOKEY => log_full_synthetic!(sd_basic::log::LOG_ERR, e, "No ESP discovered."),
+            Errno::ENOKEY => log_full_errno_field!(sd_basic::log::LOG_ERR, e, "No ESP discovered."),
             _ => e,
         })?;
         let c = chaseat(esp.fd.as_fd(), esp.fd.as_fd(), "/loader/swtpm", flags).map_err(failed)?;

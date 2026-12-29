@@ -19,7 +19,7 @@ use sd_basic::unit_name::unit_name_escape;
 use sd_basic::user_util::get_home_dir;
 use sd_basic::{
     Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno, log_info_errno,
-    log_syntax, log_warning,
+    log_syntax, log_warning, log_warning_errno_field,
 };
 use sd_shared::generator::{UnitFile, generator_add_symlink, generator_open_unit_file};
 use sd_shared::{log_full_synthetic, unit_write};
@@ -200,8 +200,8 @@ pub fn xdg_autostart_service_parse_desktop(path: &str) -> XdgAutostartService {
         &mut service,
     );
     // Only hidden, so that it still masks others.
-    if r.is_err() {
-        log_warning!("Failed to parse {path}, ignoring it");
+    if let Err(e) = r {
+        log_warning_errno_field!(e, "Failed to parse {path}, ignoring it");
         service.hidden = true;
     }
     service

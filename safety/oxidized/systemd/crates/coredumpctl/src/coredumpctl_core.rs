@@ -15,7 +15,7 @@ use sd_basic::fd_util::fd_reopen;
 use sd_basic::fs_util::var_tmp_dir;
 use sd_basic::io_util::loop_write;
 use sd_basic::tmpfile_util::mkostemp_safe;
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_notice};
+use sd_basic::{Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_notice};
 use sd_compress::{Compression, compression_from_filename, decompress_stream};
 use sd_journal::sd_journal::{
     Journal, sd_journal_get_data, sd_journal_previous, sd_journal_set_data_threshold,
@@ -78,7 +78,7 @@ fn acquire_core_from_journal(j: &mut Journal, fd: Option<BorrowedFd<'_>>) -> Res
         // All of it.
         sd_journal_set_data_threshold(j, 0);
         let data = sd_journal_get_data(j, "COREDUMP").map_err(|e| match e {
-            Errno::ENOENT => log_error_synthetic!(
+            Errno::ENOENT => log_error_errno_field!(
                 e,
                 "Coredump entry has no core attached (neither internally in the journal nor externally on \
                  disk)."

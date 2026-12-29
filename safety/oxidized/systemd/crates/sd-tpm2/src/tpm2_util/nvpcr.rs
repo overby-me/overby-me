@@ -17,7 +17,7 @@ use sd_basic::fs_util::{access_nofollow, access_nofollow_at, open_mkdir, touch};
 use sd_basic::hexdecoct::{hexmem, unhexmem};
 use sd_basic::initrd_util::in_initrd;
 use sd_basic::path_util::path_extract_filename;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno};
 use sd_device::Device;
 use sd_varlink::json::{self, DispatchFlags, Value, VariantType};
 
@@ -235,8 +235,9 @@ fn reuse_or_redefine_nvpcr_nv_index(
     };
 
     // The name covers all attributes. At the first use after boot TPMA_NV_WRITTEN is not set.
-    let expected = tpm2_calculate_nv_index_name(public)
-        .inspect_err(|_| log_debug!("Failed to compute expected NvPCR index name"))?;
+    let expected = tpm2_calculate_nv_index_name(public).inspect_err(|e| {
+        log_debug_errno_field!(e, "Failed to compute expected NvPCR index name");
+    })?;
     if expected == name {
         log_debug!(
             "NV index 0x{nv_index:x} for NvPCR already exists and not yet initialized, reusing."
@@ -267,8 +268,9 @@ fn reuse_or_redefine_nvpcr_nv_index(
     }
 
     log_debug!("Public info for nvindex 0x{nv_index:x} looks like an existing NvPCR, replacing.");
-    tpm2_undefine_nv_index(c, session, nv_index, &handle)
-        .inspect_err(|_| log_debug!("Failed to undefine existing nvindex 0x{nv_index:x}."))?;
+    tpm2_undefine_nv_index(c, session, nv_index, &handle).map_err(|e| {
+        log_debug_errno_field!(e, "Failed to undefine existing nvindex 0x{nv_index:x}.")
+    })?;
     let handle = nv_define_space(c, session, public).map_err(|rc| match rc.0 {
         TPM2_RC_NV_SPACE => {
             log_debug_synthetic!(
@@ -486,7 +488,7 @@ pub fn tpm2_nvpcr_extend_bytes(
         r => return r,
     }
     if !in_initrd() {
-        return Err(log_debug_synthetic!(
+        return Err(log_debug_errno_field!(
             Errno::ENETDOWN,
             "NvPCR is not initialized and lazy initialization is only available in the initrd, refusing."
         ));
@@ -509,7 +511,10 @@ fn context_can_nvindex(c: &Tpm2Context) -> Result<bool> {
         .map_err(|e| log_debug_errno!(e, "Failed to acquire udev entry for device '{param}'"))?;
     match d.property_bool("TPM2_BROKEN_NVPCR") {
         Err(Errno::ENOENT) => {
-            log_debug!("No TPM2_BROKEN_NVPCR property for '{param}', assuming NvPCRs work.");
+            log_debug_errno_field!(
+                Errno::ENOENT,
+                "No TPM2_BROKEN_NVPCR property for '{param}', assuming NvPCRs work."
+            );
             Ok(true)
         }
         Err(e) => Err(log_debug_errno!(
@@ -719,8 +724,9 @@ pub fn tpm2_nvpcr_read(
         r => r.map_err(|e| log_debug_errno!(e, "Failed to check if '{auth_fname}' exists"))?,
     }
 
-    let nv_handle = tpm2_index_to_handle(c, nv_index, session)
-        .inspect_err(|_| log_debug!("Failed to acquire handle to NV index 0x{nv_index:x}."))?;
+    let nv_handle = tpm2_index_to_handle(c, nv_index, session).map_err(|e| {
+        log_debug_errno_field!(e, "Failed to acquire handle to NV index 0x{nv_index:x}.")
+    })?;
     log_debug!("Successfully acquired handle to NV index 0x{nv_index:x}.");
     let value = nv_handle
         .map(|h| tpm2_read_nv_index(c, None, nv_index, &h))

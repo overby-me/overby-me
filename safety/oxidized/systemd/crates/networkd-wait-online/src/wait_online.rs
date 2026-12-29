@@ -18,7 +18,7 @@ use sd_basic::daemon_util::{NotifyOnDrop, notify_start};
 use sd_basic::log::{LOG_ERR, log_set_max_level};
 use sd_basic::socket_util::ifname_valid;
 use sd_basic::time::{USEC_PER_SEC, Usec, parse_sec};
-use sd_basic::{Errno, Result, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_daemon_shared::daemon::event_loop;
 use sd_shared::build::version;
 use sd_shared::log_error_synthetic;
@@ -99,8 +99,9 @@ impl Args {
     fn parse_interface_with_operstate_range(&mut self, s: &str) -> Result {
         let (ifname, range) = match s.split_once(':') {
             Some((ifname, range)) => {
-                let range = parse_operational_state_range(range)
-                    .inspect_err(|_| log_error!("Invalid operational state range: {range}"))?;
+                let range = parse_operational_state_range(range).inspect_err(|e| {
+                    log_error_errno_field!(e, "Invalid operational state range: {range}");
+                })?;
                 (ifname, Some(range))
             }
             None => (s, None),
@@ -152,8 +153,8 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             "interface" => a.parse_interface_with_operstate_range(opts.arg())?,
             "ignore" => a.ignore.push(opts.arg().into()),
             "operational-state" => {
-                let range = parse_operational_state_range(opts.arg()).inspect_err(|_| {
-                    log_error!("Invalid operational state range '{}'", opts.arg())
+                let range = parse_operational_state_range(opts.arg()).inspect_err(|e| {
+                    log_error_errno_field!(e, "Invalid operational state range '{}'", opts.arg());
                 })?;
                 a.required_operstate = Some(range);
             }
@@ -193,7 +194,7 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     );
     match event_loop(&mut m) {
         Err(Errno::ETIMEDOUT) => {
-            return Err(log_error_synthetic!(
+            return Err(log_error_errno_field!(
                 Errno::ETIMEDOUT,
                 "Timeout occurred while waiting for network connectivity."
             ));

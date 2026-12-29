@@ -1,6 +1,7 @@
 //! `src/udev/test-udev-rules.c`
 
 use super::*;
+use sd_basic::Errno;
 
 #[test]
 fn values() {

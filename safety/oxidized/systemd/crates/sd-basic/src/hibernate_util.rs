@@ -271,7 +271,8 @@ pub fn find_suitable_hibernation_device() -> Result<SuitableDevice> {
         let (devno, offset) = match swap_entry_get_resume_config(&swap) {
             Ok(config) => config,
             Err(Errno::EMEDIUMTYPE) => {
-                log_debug!(
+                log_debug_errno_field!(
+                    Errno::EMEDIUMTYPE,
                     "Unable to acquire backing block device for swap file '{}' (maybe on a RAID btrfs?), ignoring.",
                     swap.path
                 );

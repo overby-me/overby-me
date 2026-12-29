@@ -997,7 +997,7 @@ fn fork_refresh_child(
         }
         (4, r) if r < 0 => Err(Errno::from_raw(-r)),
         (4, _) => Ok(Some((child, ours))),
-        (n, _) => Err(log_full_errno_field!(
+        (n, _) => Err(sd_basic::log_full_synthetic!(
             LOG_ERR,
             Errno::EIO,
             "Received unexpected amount of bytes ({n}) while reading errno."

@@ -2,6 +2,7 @@
 
 use std::rc::Weak;
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::{
     ConfigParseStringFlags, config_parse_bool, config_parse_string, config_parse_tristate,
 };
@@ -553,7 +554,12 @@ fn config_parse_mm_allowed_auth(c: &ParseContext<'_>, allowed_auth: &mut u32) ->
             "mschapv2" => MM_BEARER_ALLOWED_AUTH_MSCHAPV2,
             "eap" => MM_BEARER_ALLOWED_AUTH_EAP,
             _ => {
-                conf_log!(c, LOG_WARNING, "Unknown auth value '{auth}', ignoring");
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    Errno::EINVAL,
+                    "Unknown auth value '{auth}', ignoring"
+                );
                 continue;
             }
         };

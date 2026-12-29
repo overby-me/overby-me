@@ -3,11 +3,10 @@
 use sd_basic::install::{
     InstallChangeType, UnitFileFlags, UnitFileState, unit_file_disable, unit_file_get_state,
 };
-use sd_basic::{Errno, Result, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_util::bus_log_parse_error;
-use sd_shared::log_error_synthetic;
 
 use crate::systemctl::Context;
 use crate::util::*;
@@ -42,7 +41,7 @@ fn show_installation_targets(c: &Context, bus: &Bus, name: &str) -> Result {
         &(name, c.runtime),
     )
     .map_err(|e| {
-        log_error_synthetic!(e.errno(), "Failed to get unit file links for {name}: {e}")
+        log_error_errno_field!(e.errno(), "Failed to get unit file links for {name}: {e}")
     })?;
     for link in reply.read::<Vec<&str>>().map_err(bus_log_parse_error)? {
         println!("  {link}");
@@ -72,7 +71,7 @@ pub fn verb_is_enabled(args: &[String], _data: usize, c: &mut Context) -> Result
             {
                 Ok(reply) => Ok(reply.read::<String>().map_err(bus_log_parse_error)?),
                 Err(e) if e.errno() == Errno::ENOENT => Err(Errno::ENOENT),
-                Err(e) => Err(log_error_synthetic!(
+                Err(e) => Err(log_error_errno_field!(
                     e.errno(),
                     "Failed to get unit file state for {name}: {e}"
                 )),

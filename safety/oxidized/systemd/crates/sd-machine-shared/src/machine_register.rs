@@ -12,7 +12,8 @@ use sd_basic::pidref::{PidRef, pidref_is_set};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::terminal_util::isatty_safe;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno, log_notice_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_full_errno, log_notice_errno,
 };
 use sd_bus::names::SD_BUS_ERROR_UNKNOWN_METHOD;
 use sd_bus::{Bus, BusResult, Error, Message, Variant};
@@ -105,7 +106,8 @@ fn register_machine_dbus_ex(bus: &Bus, reg: &MachineRegistration<'_>) -> BusResu
 
 fn register_machine_dbus(bus: &Bus, reg: &MachineRegistration<'_>) -> Result {
     let failed = |e: Error| {
-        log_debug!(
+        log_debug_errno_field!(
+            e,
             "Failed to register machine via D-Bus: {}",
             e.bus_error_message()
         );
@@ -225,8 +227,11 @@ pub fn register_machine(
         .call_full("io.systemd.Machine.Register", parameters)
         .map_err(failed)?;
     if let Some(error_id) = reply.error_id {
-        log_debug!("Failed to register machine via varlink: {error_id}");
-        return Err(error_to_errno(&error_id, &reply.parameters));
+        let e = error_to_errno(&error_id, &reply.parameters);
+        return Err(log_debug_errno_field!(
+            e,
+            "Failed to register machine via varlink: {error_id}"
+        ));
     }
     Ok(())
 }
@@ -343,7 +348,8 @@ pub fn unregister_machine(bus: Option<&Bus>, machine_name: &str, scope: RuntimeS
     bus_call_method(bus, &BUS_MACHINE_MGR, "UnregisterMachine", &(machine_name,))
         .map(drop)
         .map_err(|e| {
-            log_debug!(
+            log_debug_errno_field!(
+                e,
                 "Failed to unregister machine via D-Bus: {}",
                 e.bus_error_message()
             );

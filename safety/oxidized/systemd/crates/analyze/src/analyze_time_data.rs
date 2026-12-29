@@ -6,7 +6,7 @@ use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::special::SPECIAL_DEFAULT_TARGET;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_MSEC, Usec, format_timespan, timestamp_is_set};
 use sd_basic::unit_def::unit_dbus_path_from_name;
-use sd_basic::{Errno, Result, log_warning, log_warning_errno};
+use sd_basic::{Errno, Result, log_error_errno_field, log_warning_errno, log_warning_errno_field};
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_map_properties::{BusPropertiesMap, bus_map_all_properties};
@@ -230,7 +230,7 @@ pub fn acquire_boot_times(bus: &Bus, args: &Args, require_finished: bool) -> Res
         BOOT_PROPERTIES,
         &mut times,
     )
-    .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get timestamp properties: {e}"))?;
+    .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get timestamp properties: {e}"))?;
 
     if require_finished && times.finish_time == 0 {
         return Err(log_not_finished(args, times.finish_time));
@@ -269,13 +269,13 @@ pub fn pretty_boot_time(bus: &Bus, t: &BootTimes) -> String {
     let path = unit_dbus_path_from_name(SPECIAL_DEFAULT_TARGET);
     let unit_id = get_property::<String>(bus, &path, UNIT_INTERFACE, "Id")
         .map_err(|e| {
-            log_warning!("default.target doesn't seem to exist, ignoring: {e}");
+            log_warning_errno_field!(e, "default.target doesn't seem to exist, ignoring: {e}");
         })
         .ok();
     let activated_time =
         get_property::<Usec>(bus, &path, UNIT_INTERFACE, "ActiveEnterTimestampMonotonic")
             .unwrap_or_else(|e| {
-                let e = log_error_synthetic!(e.errno(), "Failed to parse reply: {e}");
+                let e = log_error_errno_field!(e.errno(), "Failed to parse reply: {e}");
                 log_warning_errno!(e, "Could not get time to reach default.target, ignoring");
                 USEC_INFINITY
             });
@@ -378,7 +378,7 @@ static UNIT_PROPERTIES: &[BusPropertiesMap<UnitTimes>] = &[
 /// The units that were activated since the boot, or the last soft reboot.
 pub fn acquire_time_data(bus: &Bus, boot_times: &BootTimes) -> Result<Vec<UnitTimes>> {
     let reply = bus_call_method(bus, &BUS_SYSTEMD_MGR, "ListUnits", &())
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to list units: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to list units: {e}"))?;
     reply
         .enter_container(b'a', Some("(ssssssouso)"))
         .map_err(bus_log_parse_error)?;
@@ -390,7 +390,7 @@ pub fn acquire_time_data(bus: &Bus, boot_times: &BootTimes) -> Result<Vec<UnitTi
         let mut t = UnitTimes::default();
         bus_map_all_properties(bus, SYSTEMD1, &u.unit_path, UNIT_PROPERTIES, &mut t).map_err(
             |e| {
-                log_error_synthetic!(
+                log_error_errno_field!(
                     e.errno(),
                     "Failed to get timestamp properties of unit {}: {e}",
                     u.id

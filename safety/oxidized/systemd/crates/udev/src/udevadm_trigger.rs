@@ -339,7 +339,7 @@ fn parse_argv(argv: &[String]) -> Result<Option<Args>> {
                     false,
                 )
                 .ok()
-                .ok_or_else(|| log_error_synthetic!(Errno::ENOMEM, "Out of memory."))?;
+                .ok_or_else(|| sd_basic::log_oom!())?;
             }
             _ => return common_option(c, "trigger"),
         }

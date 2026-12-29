@@ -31,7 +31,7 @@ use sd_basic::time::{USEC_INFINITY, format_timestamp, now, parse_calendar_date, 
 use sd_basic::utf8::utf8_is_valid;
 use sd_basic::{
     Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_warning,
-    string_table,
+    log_warning_errno_field, string_table,
 };
 use sd_boot_shared::find_esp::{find_esp_and_warn, find_xbootldr_and_warn};
 use sd_device::devname_from_devnum;
@@ -470,9 +470,15 @@ fn process_magic_file(name: &str, hash: &[u8]) -> Result<bool> {
         );
     }
 
-    let Ok(best_before) = parse_calendar_date(date) else {
-        log_warning!("Found best before marker with an invalid date, ignoring: {name}");
-        return Ok(false);
+    let best_before = match parse_calendar_date(date) {
+        Ok(v) => v,
+        Err(e) => {
+            log_warning_errno_field!(
+                e,
+                "Found best before marker with an invalid date, ignoring: {name}"
+            );
+            return Ok(false);
+        }
     };
     let nw = now(libc::CLOCK_REALTIME);
     if best_before < nw {

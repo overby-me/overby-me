@@ -17,7 +17,10 @@ use sd_basic::memory_util::Erased;
 use sd_basic::random_util::{random_pool_size, random_write_entropy};
 use sd_basic::string_util::{in_charset, strstrip};
 use sd_basic::time::{USEC_INFINITY, Usec};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_error_errno_field, log_info, log_info_errno_field, log_warning,
+};
 use sd_shared::crypto_util::{
     EVP_PKEY_RSA, Pkey, X509, dlopen_libcrypto, ecc_pkey_from_params_point, ecc_point_compress,
     openssl_pubkey_from_der, rsa_pkey_from_n_e, x509_from_der, x509_get_pubkey,
@@ -682,7 +685,7 @@ pub fn pkcs11_token_read_public_key(t: &Token<'_>, object: CK_OBJECT_HANDLE) -> 
             ];
             let [n, e] = read_key_parts(t, object, "an RSA", parts)?;
             rsa_pkey_from_n_e(&n, &e).map_err(|e| {
-                log_debug_synthetic!(e, "Failed to create an EVP_PKEY from RSA parameters.")
+                log_debug_errno_field!(e, "Failed to create an EVP_PKEY from RSA parameters.")
             })
         }
         CKK_EC => {
@@ -909,7 +912,7 @@ fn ecc_convert_to_compressed(
     } else {
         let public_key =
             pkcs11_token_find_related_object(t, object, CKO_PUBLIC_KEY).map_err(|e| {
-                log_error_synthetic!(e, "Failed to find a public key for compressing a EC point")
+                log_error_errno_field!(e, "Failed to find a public key for compressing a EC point")
             })?;
         let size = size_of_params(public_key)?;
         if size == CK_UNAVAILABLE_INFORMATION {
@@ -1530,7 +1533,7 @@ fn pkcs11_acquire_public_key_callback(
         (Some(Ok(pkey)), _) => pkey,
         (_, Some(certificate)) => {
             let certificate = pkcs11_token_read_x509_certificate(t, *certificate).map_err(|e| {
-                log_error_synthetic!(e, "Failed to read a found X.509 certificate.")
+                log_error_errno_field!(e, "Failed to read a found X.509 certificate.")
             })?;
             x509_get_pubkey(&certificate).map_err(|e| {
                 log_error_synthetic!(e, "Failed to extract public key from X.509 certificate.")
@@ -1538,7 +1541,7 @@ fn pkcs11_acquire_public_key_callback(
         }
         (e, None) => {
             let e = e.and_then(Result::err).unwrap_or(Errno::ENOENT);
-            return Err(log_error_synthetic!(
+            return Err(log_error_errno_field!(
                 e,
                 "Failed to read a found public key."
             ));
@@ -1559,9 +1562,12 @@ fn pkcs11_acquire_public_key_callback(
         {
             Ok(private_key) => match pkcs11_token_probe_rsa_oaep_padding(t, private_key) {
                 Ok(p) => padding = p,
-                Err(_) => log_info!(
-                    "Token rejected both OAEP-SHA256 and OAEP-SHA1, defaulting RSA enrollment to OAEP-SHA1."
-                ),
+                Err(e) => {
+                    log_info_errno_field!(
+                        e,
+                        "Token rejected both OAEP-SHA256 and OAEP-SHA1, defaulting RSA enrollment to OAEP-SHA1."
+                    );
+                }
             },
             Err(_) => log_info!(
                 "No matching PKCS#11 private key found, OAEP padding probe skipped, defaulting RSA enrollment to OAEP-SHA1."

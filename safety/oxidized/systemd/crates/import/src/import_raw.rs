@@ -13,7 +13,9 @@ use sd_basic::mkdir::mkdir_parents_label;
 use sd_basic::stat_util::stat_verify_regular_or_block;
 use sd_basic::terminal_util::isatty_safe;
 use sd_basic::tmpfile_util::tempfn_random;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_info,
+};
 use sd_compress::{COMPRESS_PIPE_BUFFER_SIZE, Compression, Decompressor};
 use sd_event::{EventLoop, Handler};
 use sd_shared::import_util::import_set_nocow_and_log;
@@ -248,7 +250,7 @@ impl RawImport {
         let stat = fstat(&fd).map_err(|e| log_error_errno!(e, "Failed to stat() output file"))?;
         let output = self.output.insert(Output { fd, stat });
         stat_verify_regular_or_block(&stat).map_err(|e| {
-            log_error_synthetic!(e, "Target file is not a regular file or block device.")
+            log_error_errno_field!(e, "Target file is not a regular file or block device.")
         })?;
         if let Some(offset) = self.offset {
             lseek(&output.fd, offset as libc::off_t, Whence::SeekSet)

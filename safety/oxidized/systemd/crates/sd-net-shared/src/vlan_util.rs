@@ -3,7 +3,7 @@
 use sd_basic::conf_parser::ParseContext;
 use sd_basic::log::LOG_WARNING;
 use sd_basic::parse_util::{parse_range, safe_atou16};
-use sd_basic::{Errno, Result, conf_log};
+use sd_basic::{Errno, Result, conf_log_errno_field};
 
 pub const VLANID_MAX: u16 = 4094;
 /// For what is not set.
@@ -47,19 +47,23 @@ pub fn config_parse_vlanid(c: &ParseContext<'_>, data: &mut u16) -> Result<bool>
     match parse_vlanid(c.rvalue) {
         Ok(id) => *data = id,
         Err(Errno::ERANGE) => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::ERANGE,
                 "VLAN identifier outside of valid range 0…4094, ignoring: {}",
                 c.rvalue
             );
         }
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse VLAN identifier value, ignoring: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse VLAN identifier value, ignoring: {}",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }

@@ -372,9 +372,10 @@ pub fn unit_start_on_termination_deps(m: &mut Manager, u: UnitIdx, atom: UnitDep
     let n_jobs = others.len();
     for other in others {
         if let Err(e) = manager_add_job(m, JobType::Start, other, job_mode) {
-            log_unit_warning!(
+            log_unit_warning_errno_field!(
                 m,
                 u,
+                e,
                 "Failed to enqueue {dependency_name}{} job, ignoring: {}",
                 m[other].id,
                 e.bus_error_message()

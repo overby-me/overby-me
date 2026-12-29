@@ -1,5 +1,6 @@
 //! `netdev/wlan.c`: wireless interfaces, which are made via nl80211.
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::ether_addr_util::hw_addr_is_null;
 use sd_basic::parse_util::safe_atou;
 use sd_net_shared::wifi_util::Nl80211Iftype;
@@ -113,9 +114,10 @@ pub fn config_parse_wlan_iftype(c: &ParseContext<'_>, iftype: &mut Nl80211Iftype
     match Nl80211Iftype::from_string(c.rvalue) {
         Some(t) => *iftype = t,
         None => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::EINVAL,
                 "Failed to parse wlan interface type, ignoring assignment: {}",
                 c.rvalue
             );

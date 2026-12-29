@@ -8,8 +8,7 @@ use sd_basic::errno::errno_of;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::fileio::{LONG_LINE_MAX, read_line};
 use sd_basic::hostname_util::is_localhost;
-use sd_basic::in_addr_util::{in_addr_is_localhost, in_addr_is_null};
-use sd_basic::socket_netlink::in_addr_ifindex_from_string_auto;
+use sd_basic::in_addr_util::{in_addr_from_string_auto, in_addr_is_localhost, in_addr_is_null};
 use sd_basic::stat_util::stat_inode_unmodified;
 use sd_basic::string_util::strstrip;
 use sd_dns::dns_answer::{DnsAnswerFlags, dns_answer_add, dns_answer_reserve};
@@ -63,8 +62,8 @@ fn parse_line(hosts: &mut EtcHosts, nr: u32, line: &str) -> Result {
         .and_then(|word| word.ok_or(Errno::EINVAL))
         .map_err(|r| log_error_errno!(r, "/etc/hosts:{nr}: failed to extract address"))?;
 
-    let address = match in_addr_ifindex_from_string_auto(&address_str) {
-        Ok((address, _)) => address,
+    let address = match in_addr_from_string_auto(&address_str) {
+        Ok(address) => address,
         Err(r) => {
             log_warning_errno!(
                 r,

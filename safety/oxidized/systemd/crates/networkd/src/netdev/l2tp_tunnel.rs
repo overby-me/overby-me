@@ -1,5 +1,6 @@
 //! `netdev/l2tp-tunnel.c`: a tunnel, which is no interface, with sessions, which are.
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::config_parse_enum;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::in_addr_util::{
@@ -316,8 +317,9 @@ fn l2tp_create_tunnel(m: &mut Manager, netdev: &Rc<NetDev>) -> Result {
         return Ok(());
     }
     let t = netdev.l2tp()?;
-    let local_address = l2tp_get_local_address(m, t)
-        .inspect_err(|_| log_link_error!(netdev, "Could not find local address."))?;
+    let local_address = l2tp_get_local_address(m, t).inspect_err(|r| {
+        log_link_error_errno_field!(netdev, r, "Could not find local address.");
+    })?;
     if t.local_address_type.is_some() {
         log_link_debug!(
             netdev,
@@ -391,10 +393,11 @@ pub fn config_parse_l2tp_tunnel_local_address(
         None
     } else {
         match in_addr_from_string_auto(&addr_or_type) {
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Invalid L2TP Tunnel local address \"{addr_or_type}\" specified, ignoring assignment: {rvalue}"
                 );
                 return Ok(false);
@@ -427,12 +430,13 @@ pub fn config_parse_l2tp_tunnel_remote_address(
         return Ok(false);
     }
     match in_addr_from_string_auto(rvalue) {
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Invalid L2TP Tunnel remote address specified, ignoring assignment: {rvalue}"
-            )
+            );
         }
         Ok(a) if in_addr_is_null(a) => {
             conf_log!(
@@ -489,9 +493,10 @@ pub fn config_parse_l2tp_session_id(c: &ParseContext<'_>, t: &mut L2tpTunnel) ->
 pub fn config_parse_l2tp_session_l2spec(c: &ParseContext<'_>, t: &mut L2tpTunnel) -> Result<bool> {
     parse_in_session(c, t, |c, session| {
         let Some(spec) = L2tpL2specType::from_string(c.rvalue) else {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::EINVAL,
                 "Failed to parse layer2 specific header type. Ignoring assignment: {}",
                 c.rvalue
             );

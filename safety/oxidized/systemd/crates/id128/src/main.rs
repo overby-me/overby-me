@@ -16,7 +16,7 @@ use sd_basic::id128::{
 use sd_basic::id128_print::{
     Id128PrettyPrintMode as Mode, id128_pretty_print, id128_pretty_print_sample,
 };
-use sd_basic::{Errno, Result, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_shared::format_table::{Cell, CellData, Table};
 use sd_shared::gpt::{
     GPT_PARTITION_TYPE_TABLE, SD_GPT_VAR, gpt_partition_type_from_string,
@@ -232,8 +232,9 @@ fn verb_show(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
         let (mut uuid, name) = match sd_id128_from_string(p) {
             Ok(uuid) => (uuid, gpt_partition_type_uuid_to_string(uuid)),
             Err(_) => {
-                let t = gpt_partition_type_from_string(p)
-                    .inspect_err(|_| log_error!("Unknown identifier \"{p}\"."))?;
+                let t = gpt_partition_type_from_string(p).inspect_err(|e| {
+                    log_error_errno_field!(e, "Unknown identifier \"{p}\".");
+                })?;
                 (t.uuid, Some(p.as_str()))
             }
         };
@@ -301,7 +302,9 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<(Args, Vec<String>)>> {
             }
             "app-specific" => {
                 args.app = Some(id128_from_string_nonzero(opts.arg()).map_err(|e| match e {
-                    Errno::ENXIO => log_error_synthetic!(e, "Application ID cannot be all zeros."),
+                    Errno::ENXIO => {
+                        log_error_errno_field!(e, "Application ID cannot be all zeros.")
+                    }
                     _ => {
                         log_error_errno!(e, "Failed to parse \"{}\" as application ID", opts.arg())
                     }

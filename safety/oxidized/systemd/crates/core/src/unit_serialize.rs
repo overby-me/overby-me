@@ -53,7 +53,14 @@ fn deserialize_markers(m: &mut Manager, u: UnitIdx, value: &str) -> Result {
     while let Some(word) = extract_first_word(&mut rest, None, ExtractFlags::empty())? {
         match UnitMarker::from_string(&word) {
             Some(marker) => m[u].markers |= 1 << marker as u32,
-            None => log_unit_debug!(m, u, "Unknown unit marker \"{word}\", ignoring."),
+            None => {
+                log_unit_debug_errno_field!(
+                    m,
+                    u,
+                    Errno::EINVAL,
+                    "Unknown unit marker \"{word}\", ignoring."
+                );
+            }
         }
     }
     Ok(())
@@ -193,7 +200,14 @@ fn deserialize_generic_item(m: &mut Manager, u: UnitIdx, key: &str, value: &str)
     if let Some((_, field)) = RESULTS.iter().chain(&FLAGS).find(|(k, _)| *k == key) {
         match parse_boolean(value) {
             Ok(b) => *field(&mut m[u]) = b,
-            Err(_) => log_unit_debug!(m, u, "Failed to parse \"{key}={value}\", ignoring."),
+            Err(e) => {
+                log_unit_debug_errno_field!(
+                    m,
+                    u,
+                    e,
+                    "Failed to parse \"{key}={value}\", ignoring."
+                );
+            }
         }
         return true;
     }
@@ -226,7 +240,14 @@ fn deserialize_generic_item(m: &mut Manager, u: UnitIdx, key: &str, value: &str)
         },
         "freezer-state" => match FreezerState::from_string(value) {
             Some(state) => m[u].freezer_state = state,
-            None => log_unit_debug!(m, u, "Failed to parse \"{key}={value}\", ignoring."),
+            None => {
+                log_unit_debug_errno_field!(
+                    m,
+                    u,
+                    Errno::EINVAL,
+                    "Failed to parse \"{key}={value}\", ignoring."
+                );
+            }
         },
         "markers" => {
             if let Err(e) = deserialize_markers(m, u, value) {

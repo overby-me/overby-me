@@ -9,7 +9,7 @@ use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::glob_util::fnmatch;
 use sd_basic::log::LOG_WARNING;
 use sd_basic::socket_util::{IfnameValidFlags, ifname_valid_full};
-use sd_basic::{Errno, Result, conf_log};
+use sd_basic::{Errno, Result, conf_log, conf_log_errno_field};
 use sd_device::Device;
 
 use crate::netif_util::net_get_type_string;
@@ -173,7 +173,9 @@ fn parse_match_words(
 
 pub fn config_parse_match_strv(c: &ParseContext<'_>, sv: &mut Vec<String>) -> Result<bool> {
     let flags = ExtractFlags::UNQUOTE | ExtractFlags::RETAIN_ESCAPE;
-    let on_error = |_| conf_log!(c, LOG_WARNING, "Invalid syntax, ignoring: {}", c.rvalue);
+    let on_error = |e| {
+        conf_log_errno_field!(c, LOG_WARNING, e, "Invalid syntax, ignoring: {}", c.rvalue);
+    };
     parse_match_words(c, sv, flags, on_error, |_| true)
 }
 

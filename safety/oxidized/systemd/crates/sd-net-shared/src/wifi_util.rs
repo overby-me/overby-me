@@ -1,7 +1,7 @@
 //! `wifi-util.c`: questions about wireless interfaces.
 
 use sd_basic::ether_addr_util::EtherAddr;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, string_table};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, string_table};
 use sd_netlink::netlink_types_genl::*;
 use sd_netlink::{Message, Netlink};
 
@@ -59,7 +59,8 @@ pub fn wifi_get_interface(
     let reply = match genl.call(&mut m, 0) {
         // The obsolete WEXT driver.
         Err(Errno::ENODEV) => {
-            log_debug!(
+            log_debug_errno_field!(
+                Errno::ENODEV,
                 "Failed to request information about wifi interface {ifindex}. The device doesn't seem to have \
                  nl80211 interface. Ignoring."
             );

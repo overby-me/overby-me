@@ -2,6 +2,7 @@
 //! DHCPPrefixDelegation=.
 
 use libsystemd_network::sd_dhcp6_lease::Dhcp6Lease;
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::{
     ConfigParseStringFlags, config_parse_bool, config_parse_string, config_parse_uint32,
 };
@@ -478,9 +479,10 @@ fn dhcp_pd_get_preferred_subnet_prefix(
     // such interface yet.
     for n in 0..=u64::MAX {
         let prefix =
-            dhcp_pd_calculate_subnet_prefix(pd_prefix, pd_prefix_len, n).inspect_err(|_| {
-                log_link_warning!(
+            dhcp_pd_calculate_subnet_prefix(pd_prefix, pd_prefix_len, n).inspect_err(|e| {
+                log_link_warning_errno_field!(
                     link,
+                    e,
                     "Couldn't find a suitable prefix. Ran out of address space."
                 );
             })?;
@@ -1183,11 +1185,14 @@ fn config_parse_dhcp_pd_subnet_id(c: &ParseContext<'_>, p: &mut Option<u64>) -> 
             LOG_WARNING,
             "Invalid subnet id '{rvalue}', ignoring assignment."
         ),
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse {lvalue}=, ignoring assignment: {rvalue}"
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse {lvalue}=, ignoring assignment: {rvalue}"
+            );
+        }
     }
     Ok(false)
 }
@@ -1209,9 +1214,10 @@ pub fn config_parse_dhcp_pd_prefix_route_type(c: &ParseContext<'_>, p: &mut u8) 
                 return Ok(false);
             }
             None => {
-                conf_log!(
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    Errno::EINVAL,
                     "Failed to parse {lvalue}=, ignoring assignment: {rvalue}"
                 );
                 return Ok(false);

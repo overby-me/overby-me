@@ -29,7 +29,8 @@ use sd_basic::stat_util::MODE_INVALID;
 use sd_basic::string_table;
 use sd_basic::time::{USEC_INFINITY, get_timezone_prefer_env};
 use sd_basic::{
-    Errno, Result, log_debug_errno, log_error_errno, log_info, log_notice, log_warning_errno,
+    Errno, Result, log_debug_errno, log_error_errno, log_error_errno_field, log_info, log_notice,
+    log_warning_errno,
 };
 use sd_boot_shared::find_esp::{BootPartition, find_esp_and_warn, find_xbootldr_and_warn};
 use sd_dissect::dissect_image::{DissectImageFlags, mount_image_privately_interactively};
@@ -233,7 +234,7 @@ pub fn invoke_repart_dry_run(
 /// The stub knows which file on which partition it is, that is the ESP or XBOOTLDR of this system, not of the new one.
 fn find_current_kernel() -> Result<(String, OwnedFd)> {
     let uuid = efi_stub_get_device_part_uuid().map_err(|e| match e {
-        Errno::ENOENT => log_error_synthetic!(
+        Errno::ENOENT => log_error_errno_field!(
             e,
             "Cannot find current kernel, no stub partition UUID passed via EFI variables."
         ),
@@ -241,7 +242,7 @@ fn find_current_kernel() -> Result<(String, OwnedFd)> {
     })?;
     let image = efi_get_variable_path(&efi_loader_variable("StubImageIdentifier")).map_err(
         |e| match e {
-            Errno::ENOENT => log_error_synthetic!(
+            Errno::ENOENT => log_error_errno_field!(
                 e,
                 "Cannot find current kernel, no stub EFI binary path passed."
             ),
@@ -366,8 +367,7 @@ fn current_locale(category: libc::c_int) -> Option<String> {
 }
 
 fn add_credential(credentials: &mut MachineCredentialContext, id: &str, value: String) -> Result {
-    machine_credential_add(credentials, id, value.into_bytes())
-        .map_err(|_e| log_error_synthetic!(Errno::ENOMEM, "Out of memory."))
+    machine_credential_add(credentials, id, value.into_bytes()).map_err(|_e| sd_basic::log_oom!())
 }
 
 fn read_credential_locale(credentials: &mut MachineCredentialContext) -> Result {

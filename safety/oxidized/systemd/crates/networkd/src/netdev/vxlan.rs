@@ -1,5 +1,6 @@
 //! `netdev/vxlan.c`
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::{config_parse_enum, config_parse_unsigned_bounded};
 use sd_basic::in_addr_util::{in_addr_from_string_auto, in_addr_is_multicast, in_addr_is_null};
 use sd_basic::parse_util::{parse_ip_port_range, safe_atou};
@@ -203,13 +204,17 @@ pub fn config_parse_vxlan_address(c: &ParseContext<'_>, v: &mut VxLan) -> Result
         return Ok(false);
     }
 
-    let Ok(a) = in_addr_from_string_auto(rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse {lvalue}=, ignoring assignment: {rvalue}"
-        );
-        return Ok(false);
+    let a = match in_addr_from_string_auto(rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse {lvalue}=, ignoring assignment: {rvalue}"
+            );
+            return Ok(false);
+        }
     };
     if in_addr_is_multicast(a) != is_group {
         let requirement = if is_group { "must" } else { "cannot" };
@@ -230,12 +235,15 @@ pub fn config_parse_vxlan_address(c: &ParseContext<'_>, v: &mut VxLan) -> Result
 pub fn config_parse_port_range(c: &ParseContext<'_>, port_range: &mut (u16, u16)) -> Result<bool> {
     match parse_ip_port_range(c.rvalue, false) {
         Ok(range) => *port_range = range,
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse VXLAN port range '{}'. Port should be greater than 0 and less than 65535.",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse VXLAN port range '{}'. Port should be greater than 0 and less than 65535.",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }
@@ -243,11 +251,14 @@ pub fn config_parse_port_range(c: &ParseContext<'_>, port_range: &mut (u16, u16)
 pub fn config_parse_flow_label(c: &ParseContext<'_>, flow_label: &mut u32) -> Result<bool> {
     let rvalue = c.rvalue;
     match safe_atou(rvalue) {
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse VXLAN flow label '{rvalue}'."
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse VXLAN flow label '{rvalue}'."
+            );
+        }
         Ok(f) if f & !VXLAN_FLOW_LABEL_MAX_MASK != 0 => {
             conf_log!(
                 c,

@@ -6,8 +6,8 @@ use nix::unistd::read;
 use sd_basic::device_nodes::encode_devnode_name;
 use sd_basic::{Errno, Result};
 use sd_device::{
-    Device, log_device_debug, log_device_debug_errno, log_device_warning, udev_replace_chars,
-    udev_replace_whitespace,
+    Device, log_device_debug, log_device_debug_errno, log_device_debug_errno_field,
+    log_device_warning, udev_replace_chars, udev_replace_whitespace,
 };
 
 use crate::udev_builtin::{UdevBuiltin, udev_builtin_add_property};
@@ -171,8 +171,8 @@ impl UsbId {
     fn scsi_info(&mut self, dev: &Device) -> Result {
         let dev_scsi = &dev
             .parent_with_subsystem_devtype("scsi", Some("scsi_device"))
-            .inspect_err(|_| {
-                log_device_debug!(dev, "Unable to find parent SCSI device");
+            .inspect_err(|r| {
+                log_device_debug_errno_field!(dev, r, "Unable to find parent SCSI device");
             })?;
         let Some([_, _, target, lun]) = scsi_address(&dev_scsi.sysname()?) else {
             log_device_debug!(dev_scsi, "Invalid SCSI device");
@@ -293,8 +293,12 @@ fn builtin_usb_id(event: &mut UdevEvent, _argv: &[String]) -> Result {
 
         let dev_usb = dev_interface
             .parent_with_subsystem_devtype("usb", Some("usb_device"))
-            .inspect_err(|_| {
-                log_device_debug!(&dev_interface, "Failed to find parent 'usb' device");
+            .inspect_err(|e| {
+                log_device_debug_errno_field!(
+                    &dev_interface,
+                    e,
+                    "Failed to find parent 'usb' device"
+                );
             })?;
         let packed_if = dev_if_packed_info(&dev_usb);
 

@@ -30,7 +30,7 @@ use sd_basic::user_util::{
     GID_INVALID, UID_INVALID, ValidUserFlags, parse_uid, valid_user_group_name,
 };
 use sd_basic::volatile_util::VolatileMode;
-use sd_basic::{Errno, Result, conf_log, conf_log_errno, string_table};
+use sd_basic::{Errno, Result, conf_log, conf_log_errno, conf_log_errno_field, string_table};
 use sd_shared::dns_domain::dns_name_is_valid;
 
 use crate::nspawn_expose_ports::{ExposePort, expose_port_parse};
@@ -448,12 +448,13 @@ fn config_parse_expose_port(c: &ParseContext<'_>, s: &mut Settings) -> Result<bo
     match expose_port_parse(&mut s.expose_ports, c.rvalue) {
         Ok(()) => return Ok(true),
         Err(Errno::EEXIST) => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::EEXIST,
                 "Duplicate port specification, ignoring: {}",
                 c.rvalue
-            )
+            );
         }
         Err(e) => {
             conf_log_errno!(c, LOG_WARNING, e, "Failed to parse host port {}", c.rvalue);
@@ -469,11 +470,12 @@ fn config_parse_capability(c: &ParseContext<'_>, result: &mut u64) -> Result<boo
         let word = match extract_first_word(&mut p, None, ExtractFlags::empty()) {
             Ok(Some(word)) => word,
             Ok(None) => break,
-            Err(_) => {
+            Err(e) => {
                 let rest = p.unwrap_or_default();
-                conf_log!(
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to extract capability string, ignoring: {rest}"
                 );
                 return Ok(false);
@@ -484,11 +486,14 @@ fn config_parse_capability(c: &ParseContext<'_>, result: &mut u64) -> Result<boo
         } else {
             match capability_from_name(&word) {
                 Ok(cap) => u |= 1 << cap,
-                Err(_) => conf_log!(
-                    c,
-                    LOG_WARNING,
-                    "Failed to parse capability, ignoring: {word}"
-                ),
+                Err(e) => {
+                    conf_log_errno_field!(
+                        c,
+                        LOG_WARNING,
+                        e,
+                        "Failed to parse capability, ignoring: {word}"
+                    );
+                }
             }
         }
     }
@@ -635,16 +640,29 @@ fn config_parse_private_users(c: &ParseContext<'_>, s: &mut Settings) -> Result<
             let (shift, rn) = match rvalue.split_once(':') {
                 Some((shift, range)) => match safe_atou(range) {
                     Ok(rn) => (shift, rn),
-                    Err(_) => {
-                        conf_log!(c, LOG_WARNING, "UID/GID range invalid, ignoring: {range}");
+                    Err(e) => {
+                        conf_log_errno_field!(
+                            c,
+                            LOG_WARNING,
+                            e,
+                            "UID/GID range invalid, ignoring: {range}"
+                        );
                         return Ok(false);
                     }
                 },
                 None => (rvalue, DEFAULT_UID_RANGE),
             };
-            let Ok(sh) = parse_uid(shift) else {
-                conf_log!(c, LOG_WARNING, "UID/GID shift invalid, ignoring: {rvalue}");
-                return Ok(false);
+            let sh = match parse_uid(shift) {
+                Ok(v) => v,
+                Err(e) => {
+                    conf_log_errno_field!(
+                        c,
+                        LOG_WARNING,
+                        e,
+                        "UID/GID shift invalid, ignoring: {rvalue}"
+                    );
+                    return Ok(false);
+                }
             };
             if !userns_shift_range_valid(sh, rn) {
                 conf_log!(
@@ -725,20 +743,22 @@ fn config_parse_oom_score_adjust(
             return Ok(true);
         }
         Err(Errno::ERANGE) => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::ERANGE,
                 "OOM score adjust value out of range, ignoring: {}",
                 c.rvalue
             );
         }
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to parse the OOM score adjust value, ignoring: {}",
                 c.rvalue
-            )
+            );
         }
     }
     Ok(false)
@@ -770,10 +790,11 @@ fn config_parse_link_journal(c: &ParseContext<'_>, s: &mut Settings) -> Result<b
             s.link_journal_try = try_;
             Ok(true)
         }
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to parse link journal mode, ignoring: {}",
                 c.rvalue
             );
@@ -796,10 +817,11 @@ fn config_parse_userns_chown(
             });
             Ok(true)
         }
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to parse user namespace ownership mode, ignoring: {}",
                 c.rvalue
             );
@@ -824,10 +846,11 @@ fn config_parse_bind_user(c: &ParseContext<'_>, bind_user: &mut Vec<String>) -> 
                 conf_log!(c, LOG_WARNING, "User name '{word}' not valid, ignoring.");
                 return Ok(false);
             }
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse BindUser= list, ignoring: {}",
                     c.rvalue
                 );
@@ -848,10 +871,11 @@ fn config_parse_bind_user_shell(c: &ParseContext<'_>, s: &mut Settings) -> Resul
         match parse_user_shell(c.rvalue) {
             Ok(UserShell::Path(sh)) => (Some(sh), false, true),
             Ok(UserShell::Copy(copy)) => (None, copy, true),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse BindUserShell= value, ignoring: {}",
                     c.rvalue
                 );
@@ -869,10 +893,11 @@ fn config_parse_restrict_address_families(c: &ParseContext<'_>, s: &mut Settings
         families,
         &mut s.restrict_address_families_is_allowlist,
     );
-    if r.is_err() {
-        conf_log!(
+    if let Err(e) = r {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Failed to parse address family, ignoring: {}",
             c.rvalue
         );

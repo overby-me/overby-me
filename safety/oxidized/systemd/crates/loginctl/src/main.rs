@@ -20,7 +20,7 @@ use sd_basic::string_util::yes_no;
 use sd_basic::terminal_util::columns;
 use sd_basic::time::{DualTimestamp, format_timestamp, format_timestamp_relative_monotonic};
 use sd_basic::user_util::{UID_INVALID, UserCredsFlags, get_user_creds_uid, uid_is_valid};
-use sd_basic::{Errno, Result, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_error, log_error_errno, log_error_errno_field};
 use sd_bus::bus_type::{SD_BUS_TYPE_ARRAY, SD_BUS_TYPE_STRUCT};
 use sd_bus::names::{SD_BUS_ERROR_UNKNOWN_METHOD, SD_BUS_ERROR_UNKNOWN_OBJECT};
 use sd_bus::{Bus, Decode, EncodeArgs, Error, Message, ObjectPath, RuntimeScope};
@@ -41,6 +41,7 @@ use sd_bus_shared::parse_argument::{parse_machine_argument, parse_signal_argumen
 use sd_journal::logs_show::{journal_browse_prepare, show_journal_by_unit};
 use sd_journal::sd_journal::JournalFlags;
 use sd_shared::format_table::{Cell, CellData, Table, TableErsatz};
+use sd_shared::log_full_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{
     HELP, HOST, INTROSPECT_CLI, JSON, LOWERCASE_J, MACHINE, NO_ASK_PASSWORD, NO_LEGEND, NO_PAGER,
@@ -53,7 +54,6 @@ use sd_shared::verbs::{
     Cli, CommandDescription, VERB_ANY, VerbFlags, command, verb, verb_default_noarg, verb_group,
     verb_noarg,
 };
-use sd_shared::{log_error_synthetic, log_full_synthetic};
 use sd_varlink::json::FormatFlags;
 
 use crate::sysfs_show::show_sysfs;
@@ -110,7 +110,7 @@ impl Context {
 }
 
 fn failed(e: &Error, what: &str) -> Errno {
-    log_error_synthetic!(e.errno(), "{what}: {}", e.bus_error_message())
+    log_error_errno_field!(e.errno(), "{what}: {}", e.bus_error_message())
 }
 
 const NO_FLAGS: VerbFlags = VerbFlags::empty();
@@ -1220,7 +1220,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<(Context, Vec<String>)>> {
                     return Ok(None);
                 }
                 c.output = OutputMode::from_string(opts.arg()).ok_or_else(|| {
-                    log_error!("Unknown output '{}'.", opts.arg());
+                    log_error_errno_field!(Errno::EINVAL, "Unknown output '{}'.", opts.arg());
                     Errno::EINVAL
                 })?;
             }

@@ -18,7 +18,8 @@ use crate::dhcp6_protocol::*;
 use crate::dns_domain::dns_name_is_valid_ldh;
 use crate::network_common::{time_span_to_stamp, u32_sec_to_usec};
 use crate::sd_dhcp6_client::{
-    Dhcp6Client, log_dhcp6_client, log_dhcp6_client_errno, log_dhcp6_client_synthetic,
+    Dhcp6Client, log_dhcp6_client, log_dhcp6_client_errno, log_dhcp6_client_errno_field,
+    log_dhcp6_client_synthetic,
 };
 use crate::sd_dhcp6_protocol::*;
 use crate::sd_dns_resolver::{DnsResolver, dnr_parse_svc_params, dns_resolver_prio_compare};
@@ -586,7 +587,7 @@ impl Dhcp6Lease {
             return Ok(());
         }
         if self.serverid.is_none() {
-            return Err(log_dhcp6_client_synthetic!(
+            return Err(log_dhcp6_client_errno_field!(
                 client,
                 Errno::ENODATA,
                 "{} has no server id",

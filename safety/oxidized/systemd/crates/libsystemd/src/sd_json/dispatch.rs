@@ -3,14 +3,13 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{fmt, ptr};
 
-use sd_basic::errno::strerror;
-use sd_basic::log::{LOG_DEBUG, LOG_ERR, LOG_WARNING, log_enabled, log_internal};
+use sd_basic::Errno;
+use sd_basic::log::{Cause, LOG_DEBUG, LOG_ERR, LOG_WARNING, log_enabled, log_internal};
 use sd_basic::parse_util::{safe_atod, safe_atoi64, safe_atou64};
 use sd_basic::sd_messages::SD_MESSAGE_INVALID_CONFIGURATION;
 use sd_basic::signal_util::{signal_from_string, signal_valid};
 use sd_basic::string_util::{StringSafeFlags, string_is_safe};
 use sd_basic::user_util::uid_is_valid;
-use sd_basic::{Errno, log_error};
 
 use super::{
     ARRAY, BOOLEAN, CResult, EINVAL, INTEGER, MAGIC_EMPTY_OBJECT, NULL, OBJECT, Ptr, REAL, STRING,
@@ -97,7 +96,12 @@ const fn dispatch_level(flags: sd_json_dispatch_flags_t) -> i32 {
     }
 }
 
-unsafe fn json_log(variant: Ptr, flags: sd_json_dispatch_flags_t, message: fmt::Arguments<'_>) {
+unsafe fn json_log(
+    variant: Ptr,
+    flags: sd_json_dispatch_flags_t,
+    cause: Cause,
+    message: fmt::Arguments<'_>,
+) {
     let level = dispatch_level(flags);
     if !log_enabled(level) {
         return;
@@ -119,7 +123,7 @@ unsafe fn json_log(variant: Ptr, flags: sd_json_dispatch_flags_t, message: fmt::
     let log = |message| {
         log_internal(
             level,
-            None,
+            cause,
             (file!(), line!(), module_path!()),
             &fields,
             message,
@@ -137,7 +141,7 @@ unsafe fn json_log(variant: Ptr, flags: sd_json_dispatch_flags_t, message: fmt::
 /// Logs, and evaluates to the error.
 macro_rules! refuse {
     ($variant:expr, $flags:expr, $error:ident, $($arg:tt)+) => {{
-        json_log($variant, $flags, format_args!($($arg)+));
+        json_log($variant, $flags, Cause::None, format_args!($($arg)+));
         neg(Errno::$error)
     }};
 }
@@ -558,7 +562,8 @@ pub unsafe extern "C" fn sd_json_dispatch_string(
             json_log(
                 variant,
                 flags,
-                format_args!("Failed to allocate string: {}", strerror(e)),
+                Cause::Described(e),
+                format_args!("Failed to allocate string"),
             );
             neg(e)
         }
@@ -621,6 +626,7 @@ pub unsafe extern "C" fn sd_json_dispatch_strv(
         json_log(
             variant,
             i64::from(libc::EINVAL),
+            Cause::None,
             format_args!("JSON field '{}' is not an array.", Text(name)),
         );
         return -((flags as c_int).wrapping_abs() & !(1 << 30));
@@ -637,7 +643,7 @@ pub unsafe extern "C" fn sd_json_dispatch_strv(
         match strv(&l) {
             Ok(new) => new,
             Err(e) => {
-                log_error!("Out of memory.");
+                sd_basic::log_oom!();
                 return neg(e);
             }
         }
@@ -699,6 +705,7 @@ pub unsafe extern "C" fn sd_json_dispatch_id128(
         json_log(
             variant,
             flags,
+            Cause::Field(Errno::from_raw(-r)),
             format_args!("JSON field '{name}' is not a valid UID."),
         );
         return r;

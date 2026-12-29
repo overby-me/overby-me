@@ -271,10 +271,11 @@ fn service_notify_message_parse_new_pid(
     let Some(e) = strv_find_startswith(tags, "MAINPIDFDID=") else {
         return Ok(Some(pidref));
     };
-    let pidfd_id = safe_atou64(e).inspect_err(|_| {
-        log_unit_warning!(
+    let pidfd_id = safe_atou64(e).inspect_err(|r| {
+        log_unit_warning_errno_field!(
             m,
             u,
+            r,
             "Failed to parse MAINPIDFDID= in notification message, refusing: {e}"
         );
     })?;
@@ -309,10 +310,11 @@ fn service_notify_message_process_state(m: &mut Manager, u: UnitIdx, tags: &[Str
 
     let monotonic_usec = match strv_find_startswith(tags, "MONOTONIC_USEC=") {
         None => USEC_INFINITY,
-        Some(e) => safe_atou64(e).unwrap_or_else(|_| {
-            log_unit_warning!(
+        Some(e) => safe_atou64(e).unwrap_or_else(|r| {
+            log_unit_warning_errno_field!(
                 m,
                 u,
+                r,
                 "Failed to parse MONOTONIC_USEC= field in notification message, ignoring: {e}"
             );
             USEC_INFINITY

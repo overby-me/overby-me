@@ -534,12 +534,12 @@ pub fn tpm2_context_new(device: Option<&str>) -> Result<Tpm2Context> {
 
 pub fn tpm2_context_new_or_warn(device: Option<&str>) -> Result<Tpm2Context> {
     tpm2_context_new(device).map_err(|e| match e {
-        Errno::EOPNOTSUPP => sd_shared::log_error_synthetic!(
+        Errno::EOPNOTSUPP => sd_basic::log_error_errno_field!(
             e,
             "TPM device not usable as it does not support the required functionality (AES-128-CFB missing?)."
         ),
-        Errno::ENOPKG => sd_shared::log_error_synthetic!(e, "TPM TCTI driver not available."),
-        Errno::ENOENT => sd_shared::log_error_synthetic!(e, "TPM device not found."),
+        Errno::ENOPKG => sd_basic::log_error_errno_field!(e, "TPM TCTI driver not available."),
+        Errno::ENOENT => sd_basic::log_error_errno_field!(e, "TPM device not found."),
         _ => log_error_errno!(e, "Failed to create TPM2 context"),
     })
 }

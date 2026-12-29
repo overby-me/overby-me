@@ -45,7 +45,8 @@ use sd_basic::unit_name::{
     unit_name_replace_instance,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_warning,
+    log_warning_errno,
 };
 
 use crate::log_error_synthetic;
@@ -198,7 +199,7 @@ pub fn generator_open_unit_file(
 ) -> Result<UnitFile> {
     let p = path_join(&[dir, filename]);
     let f = File::options().write(true).create_new(true).open(&p).map_err(|e| match source {
-        Some(source) if e.kind() == ErrorKind::AlreadyExists => log_error_synthetic!(
+        Some(source) if e.kind() == ErrorKind::AlreadyExists => log_error_errno_field!(
             Errno::EEXIST,
             "Failed to create unit file '{p}', as it already exists. Duplicate entry in '{source}'?"
         ),

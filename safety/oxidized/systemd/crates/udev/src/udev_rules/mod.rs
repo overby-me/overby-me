@@ -14,8 +14,8 @@ use bitflags::bitflags;
 use sd_basic::conf_files::{ConfFilesFlags, conf_files_list_strv_full};
 use sd_basic::conf_parser::{StatsByPath, config_get_stats_by_path, stats_by_path_equal};
 use sd_basic::constants::conf_paths;
-use sd_basic::log::{LOG_ERR, LOG_WARNING};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_warning_errno};
+use sd_basic::log::{Cause, LOG_ERR, LOG_WARNING};
+use sd_basic::{Result, log_debug, log_debug_errno, log_warning_errno};
 use sd_device::log_device_internal;
 use sd_varlink::json::FormatFlags;
 
@@ -223,7 +223,7 @@ pub struct UdevRuleFile {
 
 impl UdevRuleFile {
     /// A message about a line while reading the file.
-    fn log(&self, line_nr: u32, level: i32, error: Option<Errno>, message: fmt::Arguments<'_>) {
+    fn log(&self, line_nr: u32, level: i32, error: impl Into<Cause>, message: fmt::Arguments<'_>) {
         self.issues.set(self.issues.get() | 1 << level);
         log_device_internal(
             None,

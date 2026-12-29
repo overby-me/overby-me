@@ -47,7 +47,10 @@ use sd_basic::strv::{strv_split_colon_pairs, strv_split_full};
 use sd_basic::syslog_util::log_facility_unshifted_from_string;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, parse_nsec, parse_sec};
 use sd_basic::unit_def::{UnitDependency, UnitType, unit_dbus_path_from_name};
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_info, log_notice, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug_errno_field, log_error_errno, log_error_errno_field, log_info,
+    log_notice, log_notice_errno_field, log_warning,
+};
 use sd_bus::names::*;
 use sd_bus::{Bus, Encode, Message, Variant};
 use sd_netlink::firewall_util::nfproto_from_string;
@@ -670,7 +673,7 @@ fn bus_append_set_credential(m: &mut Message, field: &str, eq: &str) -> Result<b
                 .map_err(|e| log_error_errno!(e, "Failed to decode base64 data for {field}="))?
         } else {
             cunescape_bytes(p, UnescapeFlags::ACCEPT_NUL).map_err(|e| {
-                log_error_synthetic!(e, "Failed to unescape value for {field}=: {p}")
+                log_error_errno_field!(e, "Failed to unescape value for {field}=: {p}")
             })?
         };
         l.push((word, data));
@@ -738,7 +741,7 @@ fn bus_append_standard_inputs(m: &mut Message, field: &str, eq: &str) -> Result<
 
 fn bus_append_standard_input_text(m: &mut Message, field: &str, eq: &str) -> Result<bool> {
     let mut unescaped = cunescape(eq, UnescapeFlags::empty())
-        .map_err(|e| log_error_synthetic!(e, "Failed to unescape value for {field}=: {eq}"))?;
+        .map_err(|e| log_error_errno_field!(e, "Failed to unescape value for {field}=: {eq}"))?;
     unescaped.push('\n');
     // Specifiers are not expanded, this is a programmatic interface anyway.
     append(m, "StandardInputData", unescaped.into_bytes())
@@ -1102,7 +1105,7 @@ fn bus_append_quota_directory(m: &mut Message, field: &str, eq: &str) -> Result<
             Ok(r) => quota_scale = uint32_scale_from_permyriad(r),
             Err(_) => {
                 quota_absolute = parse_size(eq, 1024).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse argument: {field}={eq}")
+                    log_error_errno_field!(e, "Failed to parse argument: {field}={eq}")
                 })?;
             }
         }
@@ -1825,7 +1828,8 @@ pub fn bus_deserialize_and_dump_unit_file_changes(m: &Message, quiet: bool) -> R
     {
         // Errors are not sent over the bus, and hence none of the types.
         let Some(t) = InstallChangeType::from_string(type_) else {
-            log_notice!(
+            log_notice_errno_field!(
+                Errno::EINVAL,
                 "Manager reported unknown change type \"{type_}\" for path \"{path}\", ignoring."
             );
             continue;
@@ -1849,7 +1853,7 @@ pub fn unit_load_state(bus: &Bus, name: &str) -> Result<String> {
         ..BUS_SYSTEMD_MGR
     };
     bus_get_property_value(bus, &locator, "LoadState")
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get load state of {name}: {e}"))
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get load state of {name}: {e}"))
 }
 
 pub fn bus_service_manager_reload(bus: &Bus) -> Result {
@@ -1858,7 +1862,7 @@ pub fn bus_service_manager_reload(bus: &Bus) -> Result {
     // Reloading may take long.
     bus.call(m, DAEMON_RELOAD_TIMEOUT_SEC)
         .map(drop)
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to reload service manager: {e}"))
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to reload service manager: {e}"))
 }
 
 /// Freezes a unit while something is going on, on a connection that survives that.
@@ -1895,10 +1899,10 @@ fn unit_freezer_action(f: &UnitFreezer, freeze: bool) -> Result<bool> {
             BUS_ERROR_UNIT_INACTIVE,
             SD_BUS_ERROR_NOT_SUPPORTED,
         ]) {
-            log_debug!("Skipping freezer for '{name}': {e}");
+            log_debug_errno_field!(e, "Skipping freezer for '{name}': {e}");
             return Ok(false);
         }
-        return Err(log_error_synthetic!(
+        return Err(log_error_errno_field!(
             e.errno(),
             "Failed to {} unit '{name}': {e}",
             if freeze { "freeze" } else { "thaw" }

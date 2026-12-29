@@ -5,7 +5,7 @@ use sd_basic::conf_parser::ParseContext;
 use sd_basic::escape::{UnescapeFlags, cunescape};
 use sd_basic::log::LOG_WARNING;
 use sd_basic::string_util::{WHITESPACE, skip_leading_chars, strstrip};
-use sd_basic::{Errno, Result, log_syntax};
+use sd_basic::{Errno, Result, log_syntax, log_syntax_errno_field};
 
 /// From name to all values.
 pub type Headers = IndexMap<String, Vec<String>>;
@@ -50,13 +50,17 @@ pub fn config_parse_header(c: &ParseContext<'_>, headers: &mut Headers) -> Resul
         return Ok(true);
     }
 
-    let Ok(unescaped) = cunescape(rvalue, UnescapeFlags::empty()) else {
-        log_syntax!(
-            c.at(),
-            LOG_WARNING,
-            "Failed to unescape headers, ignoring: {rvalue}"
-        );
-        return Ok(false);
+    let unescaped = match cunescape(rvalue, UnescapeFlags::empty()) {
+        Ok(v) => v,
+        Err(e) => {
+            log_syntax_errno_field!(
+                c.at(),
+                LOG_WARNING,
+                e,
+                "Failed to unescape headers, ignoring: {rvalue}"
+            );
+            return Ok(false);
+        }
     };
 
     let Some((name, value)) = unescaped.split_once(':') else {
@@ -68,16 +72,15 @@ pub fn config_parse_header(c: &ParseContext<'_>, headers: &mut Headers) -> Resul
         return Ok(false);
     };
 
-    if header_put(
+    if let Err(e) = header_put(
         headers,
         strstrip(name),
         skip_leading_chars(value, WHITESPACE),
-    )
-    .is_err()
-    {
-        log_syntax!(
+    ) {
+        log_syntax_errno_field!(
             c.at(),
             LOG_WARNING,
+            e,
             "Failed to update headers, ignoring: {rvalue}"
         );
         return Ok(false);

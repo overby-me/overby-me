@@ -12,7 +12,7 @@ use sd_basic::errno::errno_of;
 use sd_basic::initrd_util::in_initrd;
 use sd_basic::special::SPECIAL_BASIC_TARGET;
 use sd_basic::virt::{Virtualization, detect_container};
-use sd_basic::{Errno, Result, log_debug, log_error_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno_field, log_error_errno};
 use sd_shared::generator::{generator_add_symlink, generator_setup, generator_soft_rebooted};
 use sd_shared::main_func::main_function;
 
@@ -42,7 +42,10 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     if let Err(e) = std::fs::metadata(variable) {
         let e = errno_of(&e);
         if e == Errno::ENOENT {
-            log_debug!("Skipping generator, not booted with boot counting in effect.");
+            log_debug_errno_field!(
+                Errno::ENOENT,
+                "Skipping generator, not booted with boot counting in effect."
+            );
             return Ok(0);
         }
         return Err(log_error_errno!(

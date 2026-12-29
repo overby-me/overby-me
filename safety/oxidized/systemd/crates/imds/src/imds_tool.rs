@@ -33,8 +33,8 @@ use sd_basic::string_util::{MakeCStringMode, make_cstring};
 use sd_basic::time::{Usec, parse_sec};
 use sd_basic::tmpfile_util::{LinkTmpfileFlags, link_tmpfile_at, open_tmpfile_linkable_at};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full, log_full_errno_field,
-    log_info, log_notice, log_syntax, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_full,
+    log_full_errno_field, log_info, log_notice, log_syntax_errno_field, log_warning_errno,
 };
 use sd_dns::dns_rr::{
     dns_resource_record_new_address, dns_resource_record_to_json, dns_resource_record_to_string,
@@ -139,7 +139,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 }
                 _ => {
                     let wk = ImdsWellKnown::from_string(arg).ok_or_else(|| {
-                        log_error_synthetic!(
+                        log_error_errno_field!(
                             Errno::EINVAL,
                             "Failed to parse --well-known= argument: {arg}"
                         )
@@ -525,7 +525,7 @@ fn import_credentials(text: &[u8]) -> Result {
                 config_file: None,
                 config_line: e.line,
             };
-            log_syntax!(at, LOG_WARNING, "JSON parse failure, ignoring user data");
+            log_syntax_errno_field!(at, LOG_WARNING, e, "JSON parse failure, ignoring user data");
             return Ok(());
         }
         Err(e) => {

@@ -44,19 +44,4 @@ pub mod tsm_report;
 pub mod udev_util;
 pub mod verbs;
 
-pub use sd_basic::{Errno, Result};
-
-/// `log_full_synthetic!(level, errno, "format", args...)` logs a message about
-/// an error that no system call reported, and evaluates to the errno.
-#[macro_export]
-macro_rules! log_full_synthetic {
-    ($level:expr, $errno:expr, $($arg:tt)+) => {{
-        sd_basic::log_full!($level, $($arg)+);
-        $errno
-    }};
-}
-
-#[macro_export]
-macro_rules! log_error_synthetic {
-    ($errno:expr, $($arg:tt)+) => { $crate::log_full_synthetic!(sd_basic::log::LOG_ERR, $errno, $($arg)+) };
-}
+pub use sd_basic::{Errno, Result, log_error_synthetic, log_full_synthetic};

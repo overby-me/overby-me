@@ -47,8 +47,8 @@ use sd_basic::strv::{strv_env_pairs_get, strv_split, strv_split_newlines};
 use sd_basic::unit_name::{UnitNameFlags, unit_name_is_valid};
 use sd_basic::user_util::UID_INVALID;
 use sd_basic::{
-    Errno, Result, blockdev_util::get_block_device, log_debug, log_debug_errno, log_error,
-    log_error_errno, log_info, log_warning, log_warning_errno,
+    Errno, Result, blockdev_util::get_block_device, log_debug, log_debug_errno,
+    log_debug_errno_field, log_error, log_error_errno, log_info, log_warning, log_warning_errno,
 };
 use sd_bus::names::{BUS_ERROR_LOAD_FAILED, BUS_ERROR_NO_SUCH_UNIT};
 use sd_bus::{Bus, ObjectPath, bus_util::bus_connect_system_systemd};
@@ -100,7 +100,7 @@ pub fn is_our_mount_point(image_class: ImageClass, p: &str) -> Result<bool> {
             return Ok(false);
         }
         Err(Errno::ENOENT) => {
-            log_debug!("Hierarchy '{p}' doesn't exist.");
+            log_debug_errno_field!(Errno::ENOENT, "Hierarchy '{p}' doesn't exist.");
             return Ok(false);
         }
         Err(e) => {
@@ -171,7 +171,8 @@ fn get_extension_release_metadata(c: &Context) -> Result<UnitActions> {
         let resolved = match chase(p, c.root.as_deref(), ChaseFlags::PREFIX_ROOT) {
             Ok(r) => r.path,
             Err(Errno::ENOENT) => {
-                log_debug!(
+                log_debug_errno_field!(
+                    Errno::ENOENT,
                     "Hierarchy '{}{p}' does not exist, ignoring.",
                     c.root_prefix()
                 );
@@ -548,7 +549,10 @@ fn determine_used_extensions(hierarchy: &str, paths: &[String]) -> Result<Vec<St
                 )
             })?
         else {
-            log_debug!("Hierarchy '{hierarchy}' in extension '{p}' doesn't exist, not merging.");
+            log_debug_errno_field!(
+                Errno::ENOENT,
+                "Hierarchy '{hierarchy}' in extension '{p}' doesn't exist, not merging."
+            );
             continue;
         };
         let resolved = resolved.path;
@@ -1012,7 +1016,8 @@ fn unmerge_subprocess(c: &Context) -> Result {
         let resolved = match chase(h, c.root.as_deref(), ChaseFlags::PREFIX_ROOT) {
             Ok(r) => r.path,
             Err(Errno::ENOENT) => {
-                log_debug!(
+                log_debug_errno_field!(
+                    Errno::ENOENT,
                     "Hierarchy '{}{h}' does not exist, ignoring.",
                     c.root_prefix()
                 );

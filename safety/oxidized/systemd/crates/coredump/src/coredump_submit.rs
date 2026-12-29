@@ -30,8 +30,8 @@ use sd_basic::tmpfile_util::{LinkTmpfileFlags, link_tmpfile, open_tmpfile_linkab
 use sd_basic::uid_classification::{uid_is_dynamic, uid_is_greeter, uid_is_system};
 use sd_basic::user_util::{UserCredsFlags, get_user_creds};
 use sd_basic::{
-    Errno, Result, log_debug, log_error_errno, log_info, log_info_errno, log_struct,
-    log_warning_errno,
+    Errno, Result, log_debug, log_error_errno, log_full_errno_field, log_info, log_info_errno,
+    log_struct, log_warning_errno,
 };
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::{BusLocator, bus_get_property_value};
@@ -252,9 +252,9 @@ fn limit_size_on_tmpfs(fd: BorrowedFd<'_>, max_size: u64) -> u64 {
         Ok(bus) => match bus_get_property_value::<u64>(&bus, &UNIT_SELF, "MemoryAvailable") {
             Ok(limit) => cgroup_limit = limit,
             Err(e) => {
-                log_full_synthetic!(
+                log_full_errno_field!(
                     LOG_WARNING,
-                    (),
+                    e,
                     "Failed to query MemoryAvailable for current unit, falling back to static config \
                      settings: {}",
                     e.bus_error_message()

@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::mem::discriminant;
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::log::log_enabled;
 use sd_basic::parse_util::safe_atou16_full;
 use sd_basic::string_util::strna;
@@ -563,10 +564,11 @@ pub fn config_parse_qdisc_parent<P: Parameters<QDiscKind>>(
             }
             rvalue => match parse_handle(rvalue) {
                 Ok(parent) => qdisc.parent = parent,
-                Err(_) => {
-                    conf_log!(
+                Err(e) => {
+                    conf_log_errno_field!(
                         c,
                         LOG_WARNING,
+                        e,
                         "Failed to parse 'Parent=', ignoring assignment: {rvalue}"
                     );
                     return false;

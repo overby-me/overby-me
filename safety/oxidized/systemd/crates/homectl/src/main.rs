@@ -32,7 +32,7 @@ use std::process::ExitCode;
 
 use indexmap::IndexMap;
 use sd_basic::polkit_agent::polkit_agent_open_if_enabled;
-use sd_basic::{Errno, Result, string_table};
+use sd_basic::{Errno, Result, log_error_errno_field, string_table};
 use sd_bus::{Bus, BusResult, Error, Message, RuntimeScope};
 use sd_bus_shared::bus_locator::{BUS_HOME_MGR, BusLocator, bus_message_new_method_call};
 use sd_bus_shared::bus_util::{
@@ -40,7 +40,7 @@ use sd_bus_shared::bus_util::{
 };
 use sd_cryptsetup::libfido2_util::Fido2EnrollFlags;
 use sd_home_shared::HOME_SLOW_BUS_CALL_TIMEOUT_USEC;
-use sd_shared::log_error_synthetic;
+
 use sd_shared::main_func::{log_setup, main_function_with_positive_failure};
 use sd_shared::pager::PagerFlags;
 use sd_varlink::json::{FormatFlags, Value};
@@ -159,7 +159,7 @@ impl Context {
 
 /// Logs "WHAT: ERROR".
 fn failed(e: &Error, what: impl std::fmt::Display) -> Errno {
-    log_error_synthetic!(e.errno(), "{what}: {}", e.bus_error_message())
+    log_error_errno_field!(e.errno(), "{what}: {}", e.bus_error_message())
 }
 
 fn is_blank_object(v: &Value) -> bool {

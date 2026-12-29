@@ -5,13 +5,15 @@ use sd_basic::os_util::os_release_pretty_name;
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::time::{USEC_PER_MSEC, USEC_PER_SEC, Usec, format_timespan, timestamp_is_set};
 use sd_basic::unit_def::UnitDependency;
-use sd_basic::{Result, log_debug, log_debug_errno, log_error_errno};
+use sd_basic::{
+    Result, log_debug_errno, log_debug_errno_field, log_error_errno, log_error_errno_field,
+};
 use sd_bus::Bus;
 use sd_bus_shared::bus_map_properties::{BusPropertiesMap, bus_map_all_properties};
 use sd_bus_shared::bus_property;
 use sd_bus_shared::bus_util::bus_connect_transport;
 use sd_shared::format_table::{Cell, CellData, Table};
-use sd_shared::log_error_synthetic;
+
 use sd_varlink::json::FormatFlags;
 
 use crate::analyze::{Args, ClosingBus, SYSTEMD1, acquire_bus_full};
@@ -110,7 +112,10 @@ fn acquire_host_info(bus: &Bus, args: &Args) -> Result<HostInfo> {
             &mut host,
         )
     {
-        log_debug!("Failed to get host information from systemd-hostnamed, ignoring: {e}");
+        log_debug_errno_field!(
+            e,
+            "Failed to get host information from systemd-hostnamed, ignoring: {e}"
+        );
     }
 
     bus_map_all_properties(
@@ -121,7 +126,7 @@ fn acquire_host_info(bus: &Bus, args: &Args) -> Result<HostInfo> {
         &mut host,
     )
     .map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to get host information from systemd: {e}"
         )

@@ -14,7 +14,7 @@ use sd_basic::format_util::format_bytes;
 use sd_basic::fs_util::var_tmp_dir;
 use sd_basic::tmpfile_util::mkostemp_safe;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno_field, log_error_errno, log_info, log_warning_errno,
 };
 use sd_dissect::blockdev_util::{
     block_device_add_partition, block_device_remove_partition, block_device_resize_partition,
@@ -289,7 +289,7 @@ impl Context {
                     ));
                 }
                 Err(e) => {
-                    log_debug_errno!(
+                    log_debug_errno_field!(
                         e,
                         "No access to loop devices, falling back to a regular file"
                     );

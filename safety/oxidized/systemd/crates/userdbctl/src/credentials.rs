@@ -17,8 +17,8 @@ use sd_basic::path_util::filename_is_valid;
 use sd_basic::recurse_dir::{RecurseDirFlags, readdir_all};
 use sd_basic::umask_util::UmaskGuard;
 use sd_basic::user_util::{gid_is_valid, uid_is_valid};
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_info};
-use sd_shared::{log_error_synthetic, log_full_synthetic};
+use sd_basic::{Errno, Result, log_debug, log_error_errno, log_full_errno_field, log_info};
+use sd_shared::log_error_synthetic;
 use sd_userdb::user_record::UserDisposition;
 use sd_userdb::{
     GroupRecord, UserDBFlags, UserRecord, UserRecordLoadFlags, groupdb_by_gid, groupdb_by_name,
@@ -40,7 +40,7 @@ impl UserdbDir {
     fn open(&mut self) -> Result<BorrowedFd<'_>> {
         let path = self.path;
         if let Some(Err(e)) = &self.fd {
-            return Err(log_full_synthetic!(
+            return Err(log_full_errno_field!(
                 LOG_DEBUG,
                 *e,
                 "Previous attempt to open '{path}/' failed, skipping."

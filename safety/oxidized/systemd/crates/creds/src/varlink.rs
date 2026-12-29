@@ -2,12 +2,11 @@
 
 use sd_basic::creds_util::*;
 use sd_basic::id128::Id128;
-use sd_basic::log_error_errno;
 use sd_basic::memory_util::explicit_bzero_safe;
 use sd_basic::string_table;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, Usec, now};
 use sd_basic::user_util::{UID_INVALID, uid_is_valid};
-use sd_basic::{Errno, Result};
+use sd_basic::{Errno, Result, log_error_errno};
 use sd_daemon_shared::bus_polkit::varlink_verify_polkit_async;
 use sd_daemon_shared::varlink_event::varlink_server_loop_auto;
 use sd_daemon_shared::{Daemon, VarlinkLink, VarlinkServer, application};

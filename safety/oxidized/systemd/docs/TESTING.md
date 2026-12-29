@@ -334,8 +334,8 @@ tree, such as `TREE/usr/lib/systemd/tests/testdata/units/TEST-74-AUX-UTILS.zz-mi
 - `SYSTEMD_LOG_LEVEL=debug SYSTEMD_LOG_TARGET=console PROGRAM` for a program, `systemd.log_level=debug` on the kernel command line for
   PID 1. The messages are upstream's, so upstream's source explains them.
 - Use release builds where time matters: with debug builds TEST-04-JOURNAL runs into its limits.
-- A panic of a program prints `panicked at FILE:LINE` and ends it with status 101. One of PID 1 prints "Assertion ... failed" and ends
-  in the crash handler. `RUST_BACKTRACE=1` helps in both cases.
+- A panic of a program prints `panicked at FILE:LINE` and ends it with status 101, in a release build in `abort()`. One of PID 1 prints
+  "Assertion ... failed" and ends in the crash handler. `RUST_BACKTRACE=1` helps in all cases.
 - PID 1 in a debugger or without a VM: `target/release/systemd --test --system` loads the units and prints the transaction, and
   `target/release/systemd --user` runs as the manager of a user.
 

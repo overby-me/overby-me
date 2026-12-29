@@ -4,7 +4,7 @@ use sd_basic::ansi_color::{ansi_grey, ansi_highlight, ansi_highlight_green};
 use sd_basic::architecture::{
     ARCHITECTURE_SECONDARY, Architecture, native_architecture, uname_architecture,
 };
-use sd_basic::{Errno, Result};
+use sd_basic::{Errno, Result, log_error_errno_field};
 use sd_shared::format_table::{Cell, Table};
 use sd_shared::log_error_synthetic;
 
@@ -40,7 +40,7 @@ pub fn verb_architectures(argv: &[String], _data: usize, args: &mut Args) -> Res
                     log_error_synthetic!(Errno::EINVAL, "No secondary architecture.")
                 })?,
                 _ => Architecture::from_string(arg).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Architecture \"{arg}\" not known.")
+                    log_error_errno_field!(Errno::EINVAL, "Architecture \"{arg}\" not known.")
                 })?,
             };
             add_arch(&mut table, a);

@@ -3,7 +3,7 @@
 use indexmap::IndexMap;
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::unit_def::unit_dbus_path_from_name;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_warning};
+use sd_basic::{Errno, Result, log_debug_errno, log_debug_errno_field, log_warning};
 use sd_bus::{Bus, Message, Processed};
 
 use crate::bus_locator::{
@@ -180,7 +180,7 @@ impl BusWaitForUnits {
         self.items[path].get_all = None;
         if let Some(e) = m.error() {
             self.has_failed = true;
-            log_debug!("GetAll() failed for {path}: {e}");
+            log_debug_errno_field!(e, "GetAll() failed for {path}: {e}");
             self.call_unit_callback_and_free(path, false);
             self.check_ready();
             return;

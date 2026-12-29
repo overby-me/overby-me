@@ -9,13 +9,14 @@ use sd_basic::install::{
 use sd_basic::path_util::path_extract_filename;
 use sd_basic::string_util::ascii_strcasecmp;
 use sd_basic::strv::{strv_contains, strv_fnmatch_or_empty};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno};
+use sd_basic::{
+    Errno, Result, log_debug_errno, log_debug_errno_field, log_error_errno, log_error_errno_field,
+};
 use sd_bus::names::SD_BUS_ERROR_UNKNOWN_METHOD;
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method, bus_message_new_method_call};
 use sd_bus_shared::bus_util::{bus_log_create_error, bus_log_parse_error};
 use sd_shared::ansi_color::ansi_grey_underline;
 use sd_shared::format_table::{Cell, Table, TableErsatz};
-use sd_shared::log_error_synthetic;
 
 use crate::systemctl::Context;
 use crate::util::*;
@@ -189,15 +190,15 @@ fn get_unit_files_from_manager(c: &mut Context, patterns: &[String]) -> Result<V
     let mut fallback = false;
     let reply = match bus.call(m, 0) {
         Err(e) if e.has_name(SD_BUS_ERROR_UNKNOWN_METHOD) => {
-            log_debug!(
-                "Unable to list unit files through ListUnitFilesByPatterns, falling back to ListUnitsFiles method."
+            log_debug_errno_field!(
+                e, "Unable to list unit files through ListUnitFilesByPatterns, falling back to ListUnitsFiles method."
             );
             fallback = true;
             bus_call_method(&bus, &BUS_SYSTEMD_MGR, "ListUnitFiles", &())
         }
         r => r,
     }
-    .map_err(|e| log_error_synthetic!(e.errno(), "Failed to list unit files: {e}"))?;
+    .map_err(|e| log_error_errno_field!(e.errno(), "Failed to list unit files: {e}"))?;
 
     // An old manager did not look at the arguments, so we have to.
     let (states, patterns) = if fallback {

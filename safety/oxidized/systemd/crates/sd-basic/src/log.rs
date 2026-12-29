@@ -1077,10 +1077,57 @@ impl<T: ToErrno> ToErrno for &T {
     }
 }
 
-/// Behind the macros. `error` is appended to the message like ": %m".
+/// For messages that C gives the result of a call, whether it failed or not: 0 is no error, and makes no `ERRNO=`.
+impl ToErrno for Option<Errno> {
+    fn to_errno(&self) -> Errno {
+        self.unwrap_or(Errno::UnknownErrno)
+    }
+}
+
+impl<T, E: ToErrno> ToErrno for std::result::Result<T, E> {
+    fn to_errno(&self) -> Errno {
+        self.as_ref().err().map_or(Errno::UnknownErrno, E::to_errno)
+    }
+}
+
+/// The error that a message is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cause {
+    #[default]
+    None,
+    /// Its description comes after the message, like ": %m".
+    Described(Errno),
+    /// The message does not say what it is, there is only the field `ERRNO=`.
+    Field(Errno),
+}
+
+impl Cause {
+    pub fn errno(self) -> Option<Errno> {
+        match self {
+            Self::Described(e) | Self::Field(e) if e != Errno::UnknownErrno => Some(e),
+            _ => None,
+        }
+    }
+
+    /// The whole message.
+    pub fn describe(self, message: fmt::Arguments<'_>) -> String {
+        match self {
+            Self::Described(e) => format!("{message}: {}", strerror(e)),
+            _ => message.to_string(),
+        }
+    }
+}
+
+impl From<Option<Errno>> for Cause {
+    fn from(error: Option<Errno>) -> Self {
+        error.map_or(Self::None, Self::Described)
+    }
+}
+
+/// Behind the macros.
 pub fn log_internal(
     level: i32,
-    error: Option<Errno>,
+    cause: impl Into<Cause>,
     (file, line, func): (&'static str, u32, &'static str),
     fields: &[(&str, &dyn Display)],
     message: fmt::Arguments<'_>,
@@ -1088,13 +1135,11 @@ pub fn log_internal(
     if !log_enabled(level) {
         return;
     }
-    let message = match error {
-        Some(e) => format!("{message}: {}", strerror(e)),
-        None => message.to_string(),
-    };
+    let cause = cause.into();
+    let message = cause.describe(message);
     log_dispatch(&Record {
         level,
-        error: error.map_or(0, |e| e as i32),
+        error: cause.errno().map_or(0, |e| e as i32),
         file,
         line,
         func,
@@ -1131,9 +1176,35 @@ macro_rules! log_full_errno {
 macro_rules! log_full_errno_field {
     ($level:expr, $error:expr, $($arg:tt)+) => {{
         let error = $crate::log::ToErrno::to_errno(&$error);
-        $crate::log_struct!($level, ["ERRNO" => error as i32], $($arg)+);
+        $crate::log::log_internal(
+            $level, $crate::log::Cause::Field(error), (file!(), line!(), module_path!()), &[], format_args!($($arg)+));
         error
     }};
+}
+
+/// Logs that there is no memory, and evaluates to `ENOMEM`.
+#[macro_export]
+macro_rules! log_oom {
+    () => {
+        $crate::log_error_errno_field!($crate::Errno::ENOMEM, "Out of memory.")
+    };
+}
+
+/// `SYNTHETIC_ERRNO()`: a message about a mistake that we have noticed ourselves. It has no `ERRNO=`, and evaluates to the errno.
+#[macro_export]
+macro_rules! log_full_synthetic {
+    ($level:expr, $errno:expr, $($arg:tt)+) => {{
+        $crate::log_full!($level, $($arg)+);
+        $errno
+    }};
+}
+#[macro_export]
+macro_rules! log_debug_synthetic {
+    ($errno:expr, $($arg:tt)+) => { $crate::log_full_synthetic!($crate::log::LOG_DEBUG, $errno, $($arg)+) };
+}
+#[macro_export]
+macro_rules! log_error_synthetic {
+    ($errno:expr, $($arg:tt)+) => { $crate::log_full_synthetic!($crate::log::LOG_ERR, $errno, $($arg)+) };
 }
 
 /// `log_struct!(level, ["FIELD" => value, ...], "format", args...)`
@@ -1143,6 +1214,18 @@ macro_rules! log_struct {
         $crate::log::log_internal(
             $level, None, (file!(), line!(), module_path!()), &[$(($name, &$value)),*], format_args!($($arg)+))
     };
+}
+
+/// `log_struct!` with an error like `log_full_errno_field!`.
+#[macro_export]
+macro_rules! log_struct_errno_field {
+    ($level:expr, $error:expr, [$($name:expr => $value:expr),* $(,)?], $($arg:tt)+) => {{
+        let error = $crate::log::ToErrno::to_errno(&$error);
+        $crate::log::log_internal(
+            $level, $crate::log::Cause::Field(error), (file!(), line!(), module_path!()), &[$(($name, &$value)),*],
+            format_args!($($arg)+));
+        error
+    }};
 }
 
 /// `log_struct!` with an error like `log_full_errno!`.
@@ -1196,6 +1279,27 @@ macro_rules! log_emergency_errno {
     ($e:expr, $($arg:tt)+) => { $crate::log_full_errno!($crate::log::log_emergency_level(), $e, $($arg)+) };
 }
 
+#[macro_export]
+macro_rules! log_debug_errno_field {
+    ($e:expr, $($arg:tt)+) => { $crate::log_full_errno_field!($crate::log::LOG_DEBUG, $e, $($arg)+) };
+}
+#[macro_export]
+macro_rules! log_info_errno_field {
+    ($e:expr, $($arg:tt)+) => { $crate::log_full_errno_field!($crate::log::LOG_INFO, $e, $($arg)+) };
+}
+#[macro_export]
+macro_rules! log_notice_errno_field {
+    ($e:expr, $($arg:tt)+) => { $crate::log_full_errno_field!($crate::log::LOG_NOTICE, $e, $($arg)+) };
+}
+#[macro_export]
+macro_rules! log_warning_errno_field {
+    ($e:expr, $($arg:tt)+) => { $crate::log_full_errno_field!($crate::log::LOG_WARNING, $e, $($arg)+) };
+}
+#[macro_export]
+macro_rules! log_error_errno_field {
+    ($e:expr, $($arg:tt)+) => { $crate::log_full_errno_field!($crate::log::LOG_ERR, $e, $($arg)+) };
+}
+
 /// Where a unit file setting is: unit, file, and line (0 if not known).
 #[derive(Clone, Copy, Default)]
 pub struct SyntaxLocation<'a> {
@@ -1207,11 +1311,11 @@ pub struct SyntaxLocation<'a> {
 /// SD_MESSAGE_INVALID_CONFIGURATION
 const MESSAGE_INVALID_CONFIGURATION: &str = "c772d24e9a884cbeb9ea12625c306c01";
 
-/// Behind `log_syntax!`.
-pub fn log_syntax_internal(
+/// Behind [`log_syntax_full()`](crate::conf_parser::log_syntax_full).
+pub(crate) fn log_syntax_internal(
     at: SyntaxLocation<'_>,
     level: i32,
-    error: Option<Errno>,
+    error: impl Into<Cause>,
     code: (&'static str, u32, &'static str),
     message: fmt::Arguments<'_>,
 ) {
@@ -1258,7 +1362,7 @@ pub fn log_syntax_internal(
 #[macro_export]
 macro_rules! log_syntax {
     ($at:expr, $level:expr, $($arg:tt)+) => {
-        $crate::log::log_syntax_internal(
+        $crate::conf_parser::log_syntax_full(
             $at, $level, None, (file!(), line!(), module_path!()), format_args!($($arg)+))
     };
 }
@@ -1268,8 +1372,19 @@ macro_rules! log_syntax {
 macro_rules! log_syntax_errno {
     ($at:expr, $level:expr, $error:expr, $($arg:tt)+) => {{
         let error = $crate::log::ToErrno::to_errno(&$error);
-        $crate::log::log_syntax_internal(
+        $crate::conf_parser::log_syntax_full(
             $at, $level, Some(error), (file!(), line!(), module_path!()), format_args!($($arg)+));
+        error
+    }};
+}
+
+/// `log_syntax_errno!` for messages that do not say what the error is.
+#[macro_export]
+macro_rules! log_syntax_errno_field {
+    ($at:expr, $level:expr, $error:expr, $($arg:tt)+) => {{
+        let error = $crate::log::ToErrno::to_errno(&$error);
+        $crate::conf_parser::log_syntax_full(
+            $at, $level, $crate::log::Cause::Field(error), (file!(), line!(), module_path!()), format_args!($($arg)+));
         error
     }};
 }

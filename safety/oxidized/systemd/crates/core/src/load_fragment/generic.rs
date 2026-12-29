@@ -16,7 +16,7 @@ use sd_basic::unit_name::{
     UnitNameFlags, unit_name_is_valid, unit_name_prefix_equal, unit_name_to_type,
 };
 use sd_basic::web_util::documentation_url_is_valid;
-use sd_basic::{Errno, Result, conf_log, conf_log_errno};
+use sd_basic::{Errno, Result, conf_log, conf_log_errno, conf_log_errno_field};
 
 use super::util::{Field, INVALID_SYNTAX, expanded, expanded_unquoted, next_word};
 use crate::manager::Manager;
@@ -219,10 +219,11 @@ pub fn config_parse_colon_separated_paths(
             match extract_first_word(&mut p, Some(":"), ExtractFlags::DONT_COALESCE_SEPARATORS) {
                 Ok(Some(word)) => word,
                 Ok(None) => return Ok(false),
-                Err(_) => {
-                    conf_log!(
+                Err(e) => {
+                    conf_log_errno_field!(
                         c,
                         LOG_WARNING,
+                        e,
                         "Failed to extract first word, ignoring: {}",
                         c.rvalue
                     );

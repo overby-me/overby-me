@@ -25,7 +25,10 @@ use sd_basic::parse_util::{
 use sd_basic::path_util::{path_equal, path_find_first_component, path_startswith};
 use sd_basic::string_util::strna;
 use sd_basic::{Errno, Result, log_debug_errno};
-use sd_device::{Device, log_device_debug, log_device_debug_errno, log_device_warning_errno};
+use sd_device::{
+    Device, log_device_debug, log_device_debug_errno, log_device_debug_errno_field,
+    log_device_warning_errno,
+};
 use sd_net_shared::netif_naming_scheme::{
     NamingSchemeFlags as Naming, device_get_sysattr_bool_filtered, device_get_sysattr_int_filtered,
     device_get_sysattr_safe_string_filtered, device_get_sysattr_unsigned_filtered, naming_scheme,
@@ -284,11 +287,11 @@ impl Slots {
             return Ok(None);
         };
         let Ok(function_id) = safe_atou64(&attr) else {
-            refuse!(
+            return Err(log_device_debug_errno_field!(
                 dev,
-                EINVAL,
+                Errno::EINVAL,
                 "Failed to parse function_id, ignoring: '{attr}'"
-            );
+            ));
         };
         let Some(slot) = u32::try_from(function_id).ok().filter(|id| *id > 0) else {
             refuse!(

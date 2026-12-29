@@ -9,9 +9,9 @@ use sd_basic::errno::errno_of;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word, extract_many_words};
 use sd_basic::fileio::{LONG_LINE_MAX, read_stripped_line};
 use sd_basic::hexdecoct::{unbase64mem, unhexmem};
-use sd_basic::log_struct;
 use sd_basic::parse_util::safe_atou16;
 use sd_basic::sd_messages::SD_MESSAGE_DNSSEC_TRUST_ANCHOR_REVOKED;
+use sd_basic::{log_struct, log_warning_errno_field};
 use sd_dns::dns_answer::{DnsAnswerFlags, dns_answer_add, dns_answer_remove_by_rr};
 use sd_dns::dns_domain::{dns_name_compare_func, dns_name_is_valid, dns_name_parent};
 use sd_dns::dns_rr::*;
@@ -206,8 +206,8 @@ fn dns_trust_anchor_load_positive(d: &mut DnsTrustAnchor, at: &str, line: &str) 
         if protocol != "3" {
             return Err(invalid!("DNSKEY Protocol is not 3 on line {at}"));
         }
-        let f = safe_atou16(&flags).inspect_err(|_| {
-            log_warning!("Failed to parse DNSKEY flags field {flags} on line {at}")
+        let f = safe_atou16(&flags).map_err(|e| {
+            log_warning_errno_field!(e, "Failed to parse DNSKEY flags field {flags} on line {at}")
         })?;
         if f & DNSKEY_FLAG_ZONE_KEY == 0 {
             return Err(invalid!("DNSKEY lacks zone key bit set on line {at}"));
@@ -220,8 +220,9 @@ fn dns_trust_anchor_load_positive(d: &mut DnsTrustAnchor, at: &str, line: &str) 
         let p = p
             .filter(|p| !p.is_empty())
             .ok_or_else(|| invalid!("Missing DNSKEY key on line {at}"))?;
-        let key = unbase64mem(p)
-            .inspect_err(|_| log_warning!("Failed to parse DNSKEY key data {p} on line {at}"))?;
+        let key = unbase64mem(p).map_err(|e| {
+            log_warning_errno_field!(e, "Failed to parse DNSKEY key data {p} on line {at}")
+        })?;
         let dnskey = Dnskey {
             flags: f,
             protocol: 3,

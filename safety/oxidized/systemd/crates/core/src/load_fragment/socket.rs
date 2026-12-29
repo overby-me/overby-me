@@ -21,7 +21,7 @@ use sd_basic::string_util::split_pair;
 use sd_basic::time::parse_sec;
 use sd_basic::unit_def::UnitDependency;
 use sd_basic::unit_name::unit_name_to_type;
-use sd_basic::{Errno, Result, conf_log, conf_log_errno};
+use sd_basic::{Errno, Result, conf_log, conf_log_errno, conf_log_errno_field};
 
 use super::generic::patch_var_run;
 use super::util::{Field, expanded, expanded_unquoted};
@@ -218,9 +218,10 @@ pub fn config_parse_socket_service(
     match manager_load_unit(m, Some(&p), None) {
         Ok(x) => unit_ref_set(m, u, RefField::SocketService, x),
         Err(e) => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to load unit {}, ignoring: {}",
                 c.rvalue,
                 e.bus_error_message()
@@ -241,21 +242,26 @@ pub fn config_parse_xattr(
         field(&mut m[u]).clear();
         return Ok(false);
     }
-    let Ok((name, value)) = split_pair(c.rvalue, "=") else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse extended attribute expression, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let (name, value) = match split_pair(c.rvalue, "=") {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse extended attribute expression, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let expand = |text| {
         unit_full_printf(m, u, text)
-            .inspect_err(|_| {
-                conf_log!(
+            .inspect_err(|e| {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to expand specifiers in extended attribute expression, ignoring: {text}"
                 );
             })
@@ -318,13 +324,17 @@ pub fn config_parse_timer(c: &ParseContext<'_>, m: &mut Manager, u: UnitIdx) -> 
         next_elapse: 0,
     };
     if base == TimerBase::Calendar {
-        let Ok(spec) = calendar_spec_from_string(&k) else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse calendar specification, ignoring: {k}"
-            );
-            return Ok(false);
+        let spec = match calendar_spec_from_string(&k) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse calendar specification, ignoring: {k}"
+                );
+                return Ok(false);
+            }
         };
         if let Some(weekday) = calendar_spec_weekday_conflicts(&spec) {
             conf_log!(
@@ -339,9 +349,17 @@ pub fn config_parse_timer(c: &ParseContext<'_>, m: &mut Manager, u: UnitIdx) -> 
         }
         value.calendar_spec = Some(spec);
     } else {
-        let Ok(usec) = parse_sec(&k) else {
-            conf_log!(c, LOG_WARNING, "Failed to parse timer value, ignoring: {k}");
-            return Ok(false);
+        let usec = match parse_sec(&k) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse timer value, ignoring: {k}"
+                );
+                return Ok(false);
+            }
         };
         value.value = usec;
     }
@@ -367,9 +385,10 @@ pub fn config_parse_trigger_unit(
         return Ok(false);
     };
     if unit_name_to_type(&p).is_none() {
-        conf_log!(
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            Errno::EINVAL,
             "Unit type not valid, ignoring: {}",
             c.rvalue
         );
@@ -406,9 +425,10 @@ pub fn config_parse_path_spec(c: &ParseContext<'_>, m: &mut Manager, u: UnitIdx)
         return Ok(false);
     }
     let Some(kind) = PathType::from_string(c.lvalue) else {
-        conf_log!(
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            Errno::EINVAL,
             "Failed to parse path type, ignoring: {}",
             c.lvalue
         );

@@ -15,7 +15,8 @@ use sd_basic::log::LOG_DEBUG;
 use sd_basic::mountpoint_util::is_mount_point_at;
 use sd_basic::sha256::sha256_direct_hex;
 use sd_basic::{
-    Errno, Result, dlsym_table, log_debug, log_debug_errno, log_error_errno, log_notice_errno,
+    Errno, Result, dlsym_table, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_notice_errno,
 };
 use sd_device::Device;
 use sd_shared::log_error_synthetic;
@@ -23,7 +24,6 @@ use sd_userdb::user_record::{UserRecord, UserRecordLoadFlags, user_group_record_
 use sd_varlink::Varlink;
 use sd_varlink::json::{Builder, FormatFlags, format, normalize};
 
-use crate::log_debug_synthetic;
 use crate::tpm2_util::TPM2_PCR_KERNEL_CONFIG;
 
 fn pcrextend_call(what: &str, parameters: Builder) -> Result {
@@ -39,7 +39,7 @@ fn pcrextend_call(what: &str, parameters: Builder) -> Result {
     if let Some(id) = &reply.error_id {
         return Err(match sd_varlink::error_to_errno(id, &reply.parameters) {
             e @ Errno::EBADR => {
-                log_debug_synthetic!(
+                log_debug_errno_field!(
                     e,
                     "Failed to issue io.systemd.PCRExtend.Extend() varlink call: {id}"
                 )

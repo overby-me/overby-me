@@ -92,9 +92,14 @@ fn on_child_notify(fd: std::os::fd::BorrowedFd<'_>, child: &PidRef) -> Result<bo
         match safe_atoi(e) {
             Ok(error) if error > 0 => return Err(Errno::from_raw(error)),
             Ok(error) => {
-                log_debug!("Received non-positive ERRNO= notification message, ignoring: {error}")
+                log_debug!("Received non-positive ERRNO= notification message, ignoring: {error}");
             }
-            Err(_) => log_debug!("Received invalid ERRNO= notification message, ignoring: {e}"),
+            Err(r) => {
+                log_debug_errno_field!(
+                    r,
+                    "Received invalid ERRNO= notification message, ignoring: {e}"
+                );
+            }
         }
     }
     Ok(false)

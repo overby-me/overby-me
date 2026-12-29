@@ -15,7 +15,7 @@ use sd_basic::path_util::path_extract_filename;
 use sd_basic::stat_util::{stat_inode_same, stat_inode_unmodified};
 use sd_basic::string_util::first_word;
 use sd_basic::tmpfile_util::{TmpfileCleanup, fopen_temporary_label};
-use sd_basic::{log_syntax, string_table};
+use sd_basic::{log_syntax, log_warning_errno_field, string_table};
 use sd_dns::resolve_util::{
     PRIVATE_STATIC_RESOLV_CONF, PRIVATE_STUB_RESOLV_CONF, PRIVATE_UPLINK_RESOLV_CONF,
 };
@@ -169,13 +169,13 @@ fn manager_parse_resolv_conf_line(m: &mut Manager, line: &str, n: u32) {
         return;
     }
     if let Some(a) = first_word(line, "nameserver") {
-        if manager_parse_dns_server_string_and_warn(m, DnsServerType::System, a).is_err() {
-            log_warning!("Failed to parse DNS server address '{a}', ignoring.");
+        if let Err(e) = manager_parse_dns_server_string_and_warn(m, DnsServerType::System, a) {
+            log_warning_errno_field!(e, "Failed to parse DNS server address '{a}', ignoring.");
         }
     } else if let Some(a) = first_word(line, "domain").or_else(|| first_word(line, "search")) {
         // Both are added to our list.
-        if manager_parse_search_domains_and_warn(m, a).is_err() {
-            log_warning!("Failed to parse search domain string '{a}', ignoring.");
+        if let Err(e) = manager_parse_search_domains_and_warn(m, a) {
+            log_warning_errno_field!(e, "Failed to parse search domain string '{a}', ignoring.");
         }
     } else {
         let at = SyntaxLocation {

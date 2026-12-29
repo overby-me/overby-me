@@ -60,8 +60,8 @@ use sd_basic::time::{
 use sd_basic::unit_def::{FreezerState, UnitLoadState, UnitType};
 use sd_basic::virt::in_container;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full, log_warning,
-    log_warning_errno, string_table,
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full_errno_field,
+    log_warning, log_warning_errno, string_table,
 };
 use sd_event::{Enabled, Fired, SourceId};
 use sd_netlink::Netlink;
@@ -1699,11 +1699,11 @@ fn cgroup_apply_devices(m: &mut Manager, u: UnitIdx) -> Result {
     let Some(crt) = &mut m[u].cgroup_runtime else {
         return Err(Errno::EOWNERDEAD);
     };
-    bpf_devices_apply_policy(prog, policy, any, &path, &mut crt.bpf_device_control_installed).inspect_err(|_| {
+    bpf_devices_apply_policy(prog, policy, any, &path, &mut crt.bpf_device_control_installed).inspect_err(|e| {
         let level = if WARNED.swap(true, Ordering::Relaxed) { LOG_DEBUG } else { LOG_WARNING };
-        log_full!(
+        log_full_errno_field!(
             level,
-            "Unit {} configures device ACL, but the local system doesn't seem to support the BPF-based device controller.\n\
+            e, "Unit {} configures device ACL, but the local system doesn't seem to support the BPF-based device controller.\n\
              Proceeding WITHOUT applying ACL (all devices will be accessible)!\n\
              (This warning is only shown for the first loaded unit using device ACL.)",
             m[u].id
@@ -2176,9 +2176,10 @@ fn unit_update_cgroup(
 
     if set_path && let Err(e) = unit_set_cgroup_path(m, u, &cgroup) {
         if e == Errno::EEXIST {
-            log_unit_error!(
+            log_unit_error_errno_field!(
                 m,
                 u,
+                Errno::EEXIST,
                 "Picked control group '{}' as default, but it's in use already.",
                 root_path(&cgroup)
             );
@@ -2273,9 +2274,10 @@ fn unit_attach_pid_to_cgroup_via_bus(
     )
     .map(drop)
     .map_err(|e| {
-        log_unit_debug!(
+        log_unit_debug_errno_field!(
             m,
             u,
+            e,
             "Failed to attach unit process {pid} via the bus: {}",
             e.bus_error_message()
         );
@@ -2652,9 +2654,10 @@ fn unit_prune_cgroup_via_bus(m: &Manager, u: UnitIdx) -> Result {
     )
     .map(drop)
     .map_err(|e| {
-        log_unit_debug!(
+        log_unit_debug_errno_field!(
             m,
             u,
+            e,
             "Failed to trim cgroup via the bus: {}",
             e.bus_error_message()
         );
@@ -3855,8 +3858,8 @@ pub fn cgroup_runtime_deserialize_one(
         }
     }
 
-    if parsed.is_err() {
-        log_unit_debug!(m, u, "Failed to parse \"{key}={value}\", ignoring");
+    if let Err(e) = parsed {
+        log_unit_debug_errno_field!(m, u, e, "Failed to parse \"{key}={value}\", ignoring");
     }
     Ok(true)
 }

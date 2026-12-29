@@ -14,6 +14,7 @@ use sd_basic::daemon_util::{
 };
 use sd_basic::env_util::getenv_bool;
 use sd_basic::initrd_util::in_initrd;
+use sd_basic::log_warning_errno_field;
 use sd_basic::mount_util::path_is_network_fs_harder;
 use sd_basic::sd_daemon::{SD_LISTEN_FDS_START, sd_is_socket, sd_listen_fds_with_names, sd_notify};
 use sd_basic::stat_util::fd_is_read_only_fs;
@@ -1129,7 +1130,7 @@ fn set_by_bus(
     };
     let handler: BusReplyHandler<Manager> = Rc::new(move |_, reply| {
         if let Some(e) = reply.error() {
-            log_warning!("Could not set {what}: {}", e.bus_error_message());
+            log_warning_errno_field!(e, "Could not set {what}: {}", e.bus_error_message());
         }
     });
     let mut message = bus.new_method_call(

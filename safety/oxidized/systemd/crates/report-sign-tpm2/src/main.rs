@@ -13,7 +13,7 @@ mod varlink_service;
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use sd_basic::{Errno, Result, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::verbs::{Cli, CommandDescription, command};
@@ -54,8 +54,9 @@ fn make_default_report_options() -> Result<Tpm2ReportOptions> {
         | 1 << TPM2_PCR_SYSEXTS
         | 1 << TPM2_PCR_SHIM_POLICY
         | 1 << TPM2_PCR_SYSTEM_IDENTITY;
-    let nv_pcrs =
-        tpm2_nvpcr_all_names().inspect_err(|_| log_error!("Failed to obtain all NvPCR names"))?;
+    let nv_pcrs = tpm2_nvpcr_all_names().inspect_err(|e| {
+        log_error_errno_field!(e, "Failed to obtain all NvPCR names");
+    })?;
     Ok(Tpm2ReportOptions {
         pcr_mask: PCR_MASK,
         nv_pcrs,

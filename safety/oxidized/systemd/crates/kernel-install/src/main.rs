@@ -24,7 +24,9 @@ use sd_basic::mount_util::umount_recursive;
 use sd_basic::path_util::path_join;
 use sd_basic::recurse_dir::{RecurseDirFlags, readdir_all};
 use sd_basic::string_util::delete_chars;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_notice};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_notice,
+};
 use sd_boot_shared::boot_entry::{BootEntryToken, parse_boot_entry_token_type};
 use sd_boot_shared::bootspec::BootEntryType;
 use sd_dissect::dissect_image::{DissectImageFlags, mount_image_privately_interactively};
@@ -195,7 +197,7 @@ fn running_kernel() -> Result<String> {
 fn kernel_from_version(version: &str) -> Result<String> {
     let vmlinuz = path_join(&["/usr/lib/modules/", version, "/vmlinuz"]);
     match access_nofollow(&vmlinuz, libc::F_OK) {
-        Err(Errno::ENOENT) => Err(log_error_synthetic!(
+        Err(Errno::ENOENT) => Err(log_error_errno_field!(
             Errno::ENOENT,
             "Kernel image not installed to '{vmlinuz}', specify kernel kernel image path explicitly."
         )),
@@ -469,7 +471,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
                     None
                 } else {
                     Some(BootEntryType::from_string(arg).ok_or_else(|| {
-                        log_error_synthetic!(Errno::EINVAL, "Invalid entry type: {arg}")
+                        log_error_errno_field!(Errno::EINVAL, "Invalid entry type: {arg}")
                     })?)
                 };
             }

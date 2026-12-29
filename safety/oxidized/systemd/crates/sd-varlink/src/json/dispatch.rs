@@ -29,7 +29,7 @@ use sd_basic::env_util::env_assignment_is_valid;
 use sd_basic::errno::errno_is_not_supported;
 use sd_basic::hexdecoct::{unbase64mem, unhexmem};
 use sd_basic::id128::{Id128, sd_id128_from_string, sd_id128_get_boot};
-use sd_basic::log::{LOG_DEBUG, LOG_ERR, LOG_NULL, LOG_WARNING, log_enabled, log_internal};
+use sd_basic::log::{Cause, LOG_DEBUG, LOG_ERR, LOG_NULL, LOG_WARNING, log_enabled, log_internal};
 use sd_basic::parse_util::{parse_mode, safe_atod, safe_atoi64, safe_atou64};
 use sd_basic::path_util::{filename_is_valid, path_is_normalized, path_is_valid};
 use sd_basic::pidref::{PidRef, pidref_acquire_pidfd_id, pidref_set_pid};
@@ -141,11 +141,11 @@ fn json_dispatch_level(flags: DispatchFlags) -> i32 {
     }
 }
 
-/// Behind the macros. With the errno goes whether the message says what it means.
+/// Behind the macros.
 pub fn json_log_internal(
     v: Option<&Value>,
     flags: DispatchFlags,
-    error: Option<(Errno, bool)>,
+    cause: Cause,
     code: (&'static str, u32, &'static str),
     message: std::fmt::Arguments<'_>,
 ) {
@@ -155,15 +155,8 @@ pub fn json_log_internal(
     }
     let mut fields: Vec<(&str, &dyn std::fmt::Display)> =
         vec![("MESSAGE_ID", &SD_MESSAGE_INVALID_CONFIGURATION)];
-    let (number, appended) = match error {
-        Some((e, appended)) => (Some(e as i32), appended.then_some(e)),
-        None => (None, None),
-    };
-    if let (Some(e), None) = (&number, appended) {
-        fields.push(("ERRNO", e));
-    }
     let Some(at) = v.map(Value::position).filter(|p| p.line > 0) else {
-        return log_internal(level, appended, code, &fields, message);
+        return log_internal(level, cause, code, &fields, message);
     };
     if let Some(source) = &at.source {
         fields.push(("CONFIG_FILE", source));
@@ -171,7 +164,7 @@ pub fn json_log_internal(
     fields.push(("CONFIG_LINE", &at.line));
     fields.push(("CONFIG_COLUMN", &at.column));
     let message = format_args!("{at}: {message}");
-    log_internal(level, appended, code, &fields, message);
+    log_internal(level, cause, code, &fields, message);
 }
 
 /// `json_log!(value, flags, "format", args...)`: what is wrong with a value, with the place where it was in front. Without a value
@@ -180,7 +173,7 @@ pub fn json_log_internal(
 macro_rules! json_log {
     ($v:expr, $flags:expr, $($arg:tt)+) => {
         $crate::json::json_log_internal(
-            ::core::convert::Into::into($v), $flags, None, (file!(), line!(), module_path!()), format_args!($($arg)+))
+            ::core::convert::Into::into($v), $flags, ::sd_basic::log::Cause::None, (file!(), line!(), module_path!()), format_args!($($arg)+))
     };
 }
 
@@ -190,7 +183,7 @@ macro_rules! json_log_errno {
     ($v:expr, $flags:expr, $error:expr, $($arg:tt)+) => {{
         let error = ::sd_basic::log::ToErrno::to_errno(&$error);
         $crate::json::json_log_internal(
-            ::core::convert::Into::into($v), $flags, Some((error, true)), (file!(), line!(), module_path!()),
+            ::core::convert::Into::into($v), $flags, ::sd_basic::log::Cause::Described(error), (file!(), line!(), module_path!()),
             format_args!($($arg)+));
         error
     }};
@@ -202,7 +195,7 @@ macro_rules! json_log_errno_field {
     ($v:expr, $flags:expr, $error:expr, $($arg:tt)+) => {{
         let error = ::sd_basic::log::ToErrno::to_errno(&$error);
         $crate::json::json_log_internal(
-            ::core::convert::Into::into($v), $flags, Some((error, false)), (file!(), line!(), module_path!()),
+            ::core::convert::Into::into($v), $flags, ::sd_basic::log::Cause::Field(error), (file!(), line!(), module_path!()),
             format_args!($($arg)+));
         error
     }};

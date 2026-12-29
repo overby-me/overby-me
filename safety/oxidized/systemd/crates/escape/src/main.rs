@@ -16,7 +16,7 @@ use sd_basic::unit_name::{
     unit_name_path_escape, unit_name_path_unescape, unit_name_replace_instance, unit_name_template,
     unit_name_to_instance, unit_name_unescape,
 };
-use sd_basic::{Errno, Result, log_error_errno, log_warning};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_warning};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION, option, option_long};
@@ -100,7 +100,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<(Args, Vec<String>)>> {
             }
             "suffix" => {
                 if UnitType::from_string(opts.arg()).is_none() {
-                    return Err(log_error_synthetic!(
+                    return Err(log_error_errno_field!(
                         Errno::EINVAL,
                         "Invalid unit suffix type \"{}\".",
                         opts.arg()
@@ -251,7 +251,7 @@ fn read_line(stdin: &mut impl BufRead) -> Result<Option<String>> {
     if line.last() == Some(&b'\n') {
         line.pop();
     } else if n as u64 > LONG_LINE_MAX {
-        return Err(log_error_synthetic!(
+        return Err(log_error_errno_field!(
             Errno::ENOBUFS,
             "Input line from standard input is too long, refusing."
         ));

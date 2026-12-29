@@ -329,14 +329,26 @@ fn enqueue_marked_job(
     if let Err(e) =
         mac_selinux_unit_access_check_varlink!(m, u, link, job_type_to_access_method(kind))
     {
-        crate::log_unit_warning!(m, u, "Failed to enqueue marked job: {}", strerror(e));
+        crate::log_unit_warning_errno_field!(
+            m,
+            u,
+            e,
+            "Failed to enqueue marked job: {}",
+            strerror(e)
+        );
         return Err((e, Builder::new().string("error", ERROR_PERMISSION_DENIED)));
     }
     match varlink_unit_queue_job_one(m, u, kind, JobMode::Fail, reload_if_possible) {
         Ok(j) => Ok(m[j].id),
         Err(e) => {
             if !errno_is_resource(e.errno()) {
-                crate::log_unit_warning!(m, u, "Failed to enqueue marked job: {}", e.message);
+                crate::log_unit_warning_errno_field!(
+                    m,
+                    u,
+                    e,
+                    "Failed to enqueue marked job: {}",
+                    e.message
+                );
             }
             let error = Builder::new()
                 .string_non_empty("error", varlink_error_id_from_bus_error(&e))

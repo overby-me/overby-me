@@ -1,5 +1,6 @@
 //! `networkd-bridge-vlan.c`: the VLANs of bridges and their ports.
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::parse_util::parse_boolean;
 use sd_netlink::linux::*;
 use sd_netlink::netlink_types_rtnl::*;
@@ -238,10 +239,11 @@ pub fn config_parse_bridge_vlan_id(c: &ParseContext<'_>, data: &mut u16) -> Resu
         rvalue if parse_boolean(rvalue) == Ok(false) => BRIDGE_VLAN_REMOVE_PVID,
         rvalue => match parse_vlanid(rvalue) {
             Ok(id) => id,
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse {}=, ignoring: {rvalue}",
                     c.lvalue
                 );
@@ -261,15 +263,19 @@ pub fn config_parse_bridge_vlan_id_range(
         *data = [0; BRIDGE_VLAN_BITMAP_LEN];
         return Ok(true);
     }
-    let Ok((vid, vid_end)) = parse_vid_range(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse {}=, ignoring: {}",
-            c.lvalue,
-            c.rvalue
-        );
-        return Ok(false);
+    let (vid, vid_end) = match parse_vid_range(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse {}=, ignoring: {}",
+                c.lvalue,
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     (vid..=vid_end).for_each(|k| set_bit(k, data));
     Ok(true)

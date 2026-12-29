@@ -25,7 +25,7 @@ use sd_basic::seccomp_util::{
     SeccompParseFlags, parse_syscall_and_errno, seccomp_arch_from_string,
     seccomp_parse_syscall_filter,
 };
-use sd_basic::{Result, conf_log, conf_log_errno, log_error_errno};
+use sd_basic::{Errno, Result, conf_log, conf_log_errno, conf_log_errno_field, log_error_errno};
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -141,13 +141,17 @@ pub fn config_parse_syscall_filter(c: &ParseContext<'_>, data: &mut ExecContext)
 
     let mut p = Some(c.rvalue);
     while let Some(word) = next_word(&c, &mut p, ExtractFlags::empty(), INVALID_SYNTAX) {
-        let Ok((name, num)) = parse_syscall_and_errno(&word) else {
-            conf_log!(
-                &c,
-                LOG_WARNING,
-                "Failed to parse syscall:errno, ignoring: {word}"
-            );
-            continue;
+        let (name, num) = match parse_syscall_and_errno(&word) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    &c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse syscall:errno, ignoring: {word}"
+                );
+                continue;
+            }
         };
         if !invert && num >= 0 {
             conf_log!(
@@ -246,12 +250,15 @@ pub fn config_parse_syscall_errno(c: &ParseContext<'_>, data: &mut i32) -> Resul
             c.rvalue
         ),
         Ok(e) => *data = e,
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse error number, ignoring: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse error number, ignoring: {}",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }
@@ -262,16 +269,15 @@ pub fn config_parse_address_families(c: &ParseContext<'_>, data: &mut ExecContex
         address_families_allow_list,
         ..
     } = data;
-    if sd_basic::parse_helpers::parse_address_families(
+    if let Err(e) = sd_basic::parse_helpers::parse_address_families(
         c.rvalue,
         address_families,
         address_families_allow_list,
-    )
-    .is_err()
-    {
-        conf_log!(
+    ) {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Failed to parse address family, ignoring: {}",
             c.rvalue
         );
@@ -301,14 +307,18 @@ pub fn config_parse_namespace_flags(c: &ParseContext<'_>, data: &mut u64) -> Res
     }
 
     let (invert, c) = &strip_invert(c);
-    let Ok(f) = namespace_flags_from_string(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse namespace type string, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let f = match namespace_flags_from_string(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse namespace type string, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let f = match (*data == NAMESPACE_FLAGS_INITIAL, invert) {
         (true, true) => !f & all,
@@ -452,12 +462,12 @@ pub fn config_parse_exec_directories(
                 return Ok(false);
             }
         };
-        let Ok([Some(src), dest, flags]) =
-            extract_many_words(&mut Some(&*tuple), Some(":"), FIELDS)
-        else {
-            conf_log!(
+        let r = extract_many_words(&mut Some(&*tuple), Some(":"), FIELDS);
+        let Ok([Some(src), dest, flags]) = r else {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                r,
                 "Invalid syntax in {}=, ignoring: {tuple}",
                 c.lvalue
             );
@@ -523,15 +533,19 @@ pub fn config_parse_exec_quota(c: &ParseContext<'_>, data: &mut ExecQuotaLimit) 
         rvalue => {
             (data.quota_absolute, data.quota_scale) = if let Ok(r) = parse_permyriad(rvalue) {
                 (u64::MAX, uint32_scale_from_permyriad(r))
-            } else if let Ok(size) = parse_size(rvalue, 1024) {
-                (size, u32::MAX)
             } else {
-                conf_log!(
-                    c,
-                    LOG_WARNING,
-                    "Failed to parse disk quota value, ignoring: {rvalue}"
-                );
-                return Ok(false);
+                match parse_size(rvalue, 1024) {
+                    Ok(size) => (size, u32::MAX),
+                    Err(e) => {
+                        conf_log_errno_field!(
+                            c,
+                            LOG_WARNING,
+                            e,
+                            "Failed to parse disk quota value, ignoring: {rvalue}"
+                        );
+                        return Ok(false);
+                    }
+                }
             };
             true
         }
@@ -568,15 +582,18 @@ pub fn config_parse_set_credential(
         return Ok(false);
     }
     let mut p = Some(c.rvalue);
-    let Ok(word) = extract_first_word(&mut p, Some(":"), ExtractFlags::DONT_COALESCE_SEPARATORS)
-    else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to extract credential name, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let word = match extract_first_word(&mut p, Some(":"), ExtractFlags::DONT_COALESCE_SEPARATORS) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to extract credential name, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let (Some(word), Some(p)) = (word, p.filter(|p| !p.is_empty())) else {
         conf_log!(c, LOG_WARNING, "{INVALID_SYNTAX}, ignoring: {}", c.rvalue);
@@ -618,10 +635,15 @@ pub fn config_parse_load_credential(
         return Ok(false);
     }
     let mut p = Some(c.rvalue);
-    let Ok(Some(word)) =
-        extract_first_word(&mut p, Some(":"), ExtractFlags::DONT_COALESCE_SEPARATORS)
-    else {
-        conf_log!(c, LOG_WARNING, "{INVALID_SYNTAX}, ignoring: {}", c.rvalue);
+    let r = extract_first_word(&mut p, Some(":"), ExtractFlags::DONT_COALESCE_SEPARATORS);
+    let Ok(Some(word)) = r else {
+        conf_log_errno_field!(
+            c,
+            LOG_WARNING,
+            r,
+            "{INVALID_SYNTAX}, ignoring: {}",
+            c.rvalue
+        );
         return Ok(false);
     };
     let Some(id) = parse_credential_name(c, m, u, &word, "Credential name", credential_name_valid)
@@ -667,10 +689,15 @@ pub fn config_parse_import_credential(
         return Ok(false);
     }
     let mut p = Some(c.rvalue);
-    let Ok(Some(word)) =
-        extract_first_word(&mut p, Some(":"), ExtractFlags::DONT_COALESCE_SEPARATORS)
-    else {
-        conf_log!(c, LOG_WARNING, "{INVALID_SYNTAX}, ignoring: {}", c.rvalue);
+    let r = extract_first_word(&mut p, Some(":"), ExtractFlags::DONT_COALESCE_SEPARATORS);
+    let Ok(Some(word)) = r else {
+        conf_log_errno_field!(
+            c,
+            LOG_WARNING,
+            r,
+            "{INVALID_SYNTAX}, ignoring: {}",
+            c.rvalue
+        );
         return Ok(false);
     };
     let Some(glob) = parse_credential_name(
@@ -765,10 +792,11 @@ pub fn config_parse_temporary_filesystems(
                     conf_log!(c, LOG_WARNING, "{INVALID_SYNTAX}, ignoring: {word}");
                     continue;
                 }
-                Err(_) => {
-                    conf_log!(
+                Err(e) => {
+                    conf_log_errno_field!(
                         c,
                         LOG_WARNING,
+                        e,
                         "Failed to extract first word, ignoring: {word}"
                     );
                     continue;
@@ -800,10 +828,11 @@ pub fn config_parse_bind_paths(c: &ParseContext<'_>, m: &mut Manager, u: UnitIdx
         let tuple = match next_tuple(&mut p) {
             Ok(Some(tuple)) => tuple,
             Ok(None) => return Ok(false),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse {}, ignoring: {}",
                     c.lvalue,
                     c.rvalue
@@ -811,17 +840,20 @@ pub fn config_parse_bind_paths(c: &ParseContext<'_>, m: &mut Manager, u: UnitIdx
                 return Ok(false);
             }
         };
-        let Ok([Some(source), destination, options, extra]) =
-            extract_many_words(&mut Some(&*tuple), Some(":"), FIELDS)
-        else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse {}=, ignoring: {tuple}",
-                c.lvalue
-            );
-            continue;
-        };
+        let [source, destination, options, extra] =
+            match extract_many_words(&mut Some(&*tuple), Some(":"), FIELDS) {
+                Ok(words) if words[0].is_some() => words,
+                r => {
+                    conf_log_errno_field!(
+                        c,
+                        LOG_WARNING,
+                        r,
+                        "Failed to parse {}=, ignoring: {tuple}",
+                        c.lvalue
+                    );
+                    continue;
+                }
+            };
         if extra.is_some() {
             conf_log!(
                 c,
@@ -832,6 +864,7 @@ pub fn config_parse_bind_paths(c: &ParseContext<'_>, m: &mut Manager, u: UnitIdx
             continue;
         }
 
+        let source = source.unwrap_or_default();
         let Some(resolved) = expanded_double_quoted(c, unit_path_printf(m, u, &source), &source)
         else {
             continue;
@@ -897,8 +930,9 @@ fn parse_image_options(
     };
     loop {
         let rest = q.unwrap_or_default();
-        let Ok([partition, mount_options]) = extract_many_words(&mut q, Some(":"), TUPLE) else {
-            conf_log!(c, LOG_WARNING, "{INVALID_SYNTAX}, ignoring: {rest}");
+        let r = extract_many_words(&mut q, Some(":"), TUPLE);
+        let Ok([partition, mount_options]) = r else {
+            conf_log_errno_field!(c, LOG_WARNING, r, "{INVALID_SYNTAX}, ignoring: {rest}");
             return Err(());
         };
         let Some(partition) = partition else {
@@ -912,9 +946,10 @@ fn parse_image_options(
             return Ok(options);
         };
         let Some(designator) = PartitionDesignator::from_string(&partition) else {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                first.map(|_| Errno::EINVAL),
                 "Invalid partition name {partition}, ignoring"
             );
             continue;
@@ -956,10 +991,12 @@ pub fn config_parse_mount_images(
             }
         };
         let mut q = Some(&*tuple);
-        let Ok([first, second]) = extract_many_words(&mut q, Some(":"), TUPLE) else {
-            conf_log!(
+        let r = extract_many_words(&mut q, Some(":"), TUPLE);
+        let Ok([first, second]) = r else {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                r,
                 "Invalid syntax in {}=, ignoring: {tuple}",
                 c.lvalue
             );
@@ -1036,10 +1073,12 @@ pub fn config_parse_extension_images(
             }
         };
         let mut q = Some(&*tuple);
-        let Ok(source) = extract_first_word(&mut q, Some(":"), TUPLE) else {
-            conf_log!(
+        let r = extract_first_word(&mut q, Some(":"), TUPLE);
+        let Ok(source) = r else {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                r,
                 "Invalid syntax in {}=, ignoring: {tuple}",
                 c.lvalue
             );

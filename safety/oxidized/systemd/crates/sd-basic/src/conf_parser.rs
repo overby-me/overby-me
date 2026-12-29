@@ -20,7 +20,7 @@ use crate::in_addr_util::{
     in_addr_is_null, in_addr_prefix_from_string_auto, in_addr_prefix_from_string_auto_full,
 };
 use crate::ip_protocol_list::parse_ip_protocol_full;
-use crate::log::{LOG_DEBUG, LOG_ERR, LOG_INFO, LOG_NOTICE, LOG_WARNING, SyntaxLocation};
+use crate::log::{Cause, LOG_DEBUG, LOG_ERR, LOG_INFO, LOG_NOTICE, LOG_WARNING, SyntaxLocation};
 use crate::parse_helpers::{PathSimplifyWarnFlags, path_simplify_and_warn};
 use crate::parse_util::{
     IPV4_MIN_MTU, IPV6_MIN_MTU, LoadAvg, parse_boolean, parse_ip_port, parse_mode, parse_mtu,
@@ -126,39 +126,37 @@ thread_local! {
     static CALLBACK: RefCell<Option<SyntaxCallback>> = const { RefCell::new(None) };
 }
 
-/// Has a function called for every message of this module, regardless of the log level, in addition
+/// Has a function called for every message about the configuration, regardless of the log level, in addition
 /// to logging it. Applies to the current thread.
 pub fn set_log_syntax_callback(callback: Option<SyntaxCallback>) {
     CALLBACK.set(callback);
 }
 
-/// Behind [`conf_log!`](crate::conf_log).
+/// Behind [`conf_log!`](crate::conf_log) and [`log_syntax!`](crate::log_syntax).
 pub fn log_syntax_full(
     at: SyntaxLocation<'_>,
     level: i32,
-    error: Option<Errno>,
+    cause: impl Into<Cause>,
     code: (&'static str, u32, &'static str),
     message: fmt::Arguments<'_>,
 ) {
+    let cause = cause.into();
     CALLBACK.with_borrow_mut(|callback| {
         if let Some(callback) = callback {
-            let message = match error {
-                Some(e) => format!("{message}: {}", crate::errno::strerror(e)),
-                None => message.to_string(),
-            };
+            let message = cause.describe(message);
             callback(&SyntaxMessage {
                 at,
                 level,
-                error,
+                error: cause.errno(),
                 message: &message,
             });
         }
     });
-    crate::log::log_syntax_internal(at, level, error, code, message);
+    crate::log::log_syntax_internal(at, level, cause, code, message);
 }
 
 /// `conf_log!(location, level, "format", args...)`, with a [`ParseContext`] or a
-/// [`SyntaxLocation`]. Like `log_syntax!`, but known to the callback.
+/// [`SyntaxLocation`].
 #[macro_export]
 macro_rules! conf_log {
     ($at:expr, $level:expr, $($arg:tt)+) => {
@@ -181,6 +179,22 @@ macro_rules! conf_log_errno {
             $crate::log::SyntaxLocation::from($at),
             $level,
             Some(error),
+            (file!(), line!(), module_path!()),
+            format_args!($($arg)+),
+        );
+        error
+    }};
+}
+
+/// [`conf_log_errno!`] for messages that do not say what the error is.
+#[macro_export]
+macro_rules! conf_log_errno_field {
+    ($at:expr, $level:expr, $error:expr, $($arg:tt)+) => {{
+        let error = $crate::log::ToErrno::to_errno(&$error);
+        $crate::conf_parser::log_syntax_full(
+            $crate::log::SyntaxLocation::from($at),
+            $level,
+            $crate::log::Cause::Field(error),
             (file!(), line!(), module_path!()),
             format_args!($($arg)+),
         );
@@ -981,12 +995,15 @@ pub fn config_parse_enumv<T: PartialEq>(
             Err(e) => return c.parse_error(e),
         };
         match from_string(&en) {
-            None => conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse {en} in {}=, ignoring.",
-                c.lvalue
-            ),
+            None => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    Errno::EINVAL,
+                    "Failed to parse {en} in {}=, ignoring.",
+                    c.lvalue
+                );
+            }
             Some(x) if l.contains(&x) => {
                 conf_log!(
                     c,
@@ -1213,9 +1230,10 @@ pub fn config_parse_rlimit(
             Ok(true)
         }
         Err(Errno::EILSEQ) => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::EILSEQ,
                 "Soft resource limit chosen higher than hard limit, ignoring: {}",
                 c.rvalue
             );
@@ -1265,9 +1283,10 @@ pub fn config_parse_mtu(c: &ParseContext<'_>, data: &mut u32) -> Result<bool> {
             } else {
                 IPV4_MIN_MTU
             };
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::ERANGE,
                 "Maximum transfer unit (MTU) value out of range. Permitted range is {min}…{}, ignoring: {}",
                 u32::MAX,
                 c.rvalue
@@ -1304,9 +1323,10 @@ pub fn config_parse_unsigned_bounded(
         }
         Err(Errno::ERANGE) => {
             let suffix = if ignoring { ", ignoring" } else { "" };
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::ERANGE,
                 "Invalid '{}={}', allowed range is {min}..{max}{suffix}.",
                 c.lvalue,
                 c.rvalue
@@ -1335,9 +1355,10 @@ pub fn config_parse_id128(c: &ParseContext<'_>, data: &mut Id128) -> Result<bool
             Ok(true)
         }
         Err(Errno::ENXIO) => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::ENXIO,
                 "128-bit ID/UUID is all 0, ignoring: {}",
                 c.rvalue
             );
@@ -1558,11 +1579,14 @@ fn parse_address_set<T: Hash + Eq>(
         Ok(address) => {
             data.insert(address);
         }
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Not a valid {kind} address, ignoring: {word}"
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Not a valid {kind} address, ignoring: {word}"
+            );
+        }
     })
 }
 

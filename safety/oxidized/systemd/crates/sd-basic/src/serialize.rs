@@ -219,8 +219,8 @@ pub fn deserialize_read_line(f: &mut impl BufRead) -> Result<Option<String>> {
 
 /// Takes the descriptor out of the set.
 pub fn deserialize_fd(fds: &mut FdSet, value: &str) -> Result<OwnedFd> {
-    let parsed = parse_fd(value).inspect_err(|_| {
-        log_debug!("Failed to parse file descriptor serialization: {value}");
+    let parsed = parse_fd(value).inspect_err(|r| {
+        log_debug_errno_field!(r, "Failed to parse file descriptor serialization: {value}");
     })?;
     fds.remove(parsed)
         .map_err(|e| log_debug_errno!(e, "Failed to acquire fd from serialization fds"))
@@ -290,7 +290,11 @@ pub fn deserialize_environment(value: &str, list: &mut Vec<String>) -> Result {
 }
 
 pub fn deserialize_pidref(fds: &mut FdSet, value: &str) -> Result<PidRef> {
-    let pid_from = |s: &str| parse_pid(s).inspect_err(|_| log_debug!("Failed to parse PID: {s}"));
+    let pid_from = |s: &str| {
+        parse_pid(s).inspect_err(|errno| {
+            log_debug_errno_field!(errno, "Failed to parse PID: {s}");
+        })
+    };
     let r = if let Some(e) = value.strip_prefix('@') {
         let [fdstr, pidstr] = extract_many_words(&mut Some(e), Some(":"), ExtractFlags::empty())
             .map_err(|error| log_debug_errno!(error, "Failed to deserialize pidref '{e}'"))?;

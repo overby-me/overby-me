@@ -46,8 +46,9 @@ use sd_basic::tmpfile_util::{LinkTmpfileFlags, link_tmpfile_at, open_tmpfile_lin
 use sd_basic::umask_util::UmaskGuard;
 use sd_basic::utf8::utf8_to_utf16;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full, log_full_errno, log_info,
-    log_notice, log_warning, log_warning_errno, string_table,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno, log_full,
+    log_full_errno, log_full_errno_field, log_info, log_notice, log_warning, log_warning_errno,
+    string_table,
 };
 use sd_boot_shared::boot_entry::{BootEntryToken, BootEntryTokenType, boot_entry_token_ensure_at};
 use sd_boot_shared::find_esp::{BootPartition, find_esp_and_warn_at, find_xbootldr_and_warn_at};
@@ -58,8 +59,8 @@ use sd_shared::crypto_util::{
     CertificateSourceType, KeySourceType, PrivateKey, X509, openssl_load_private_key_with_request,
     openssl_load_x509_certificate, pkcs7_sign_detached, x509_to_der,
 };
+use sd_shared::log_error_synthetic;
 use sd_shared::parse_argument::parse_path_argument;
-use sd_shared::{log_error_synthetic, log_full_synthetic};
 use sd_varlink::json::{self, DispatchField, DispatchFlags, Value, VariantType};
 use sd_varlink::varlink_util::varlink_check_privileged_peer;
 use sd_varlink::{Link, MethodFlags};
@@ -312,7 +313,7 @@ fn same_product(a: &str, b: &str) -> bool {
 fn version_check(fd_from: BorrowedFd<'_>, from: &str, fd_to: BorrowedFd<'_>, to: &str) -> Result {
     let a = get_file_version(fd_from).map_err(|e| match e {
         Errno::ESRCH => {
-            log_full_synthetic!(
+            log_full_errno_field!(
                 LOG_NOTICE,
                 e,
                 "Source file \"{from}\" does not carry version information!"
@@ -321,7 +322,7 @@ fn version_check(fd_from: BorrowedFd<'_>, from: &str, fd_to: BorrowedFd<'_>, to:
         e => log_error_errno!(e, "Failed to get file version of '{from}'"),
     })?;
     let b = get_file_version(fd_to).map_err(|e| match e {
-        Errno::ESRCH => log_full_synthetic!(
+        Errno::ESRCH => log_full_errno_field!(
             LOG_INFO,
             e,
             "Skipping \"{to}\", it's owned by another boot loader (no version info found)."
@@ -1510,8 +1511,8 @@ pub fn vl_method_install(
     };
     let xbootldr =
         match find_xbootldr_and_warn_at(root.fd(), p.xbootldr_path.as_deref(), Some(false)) {
-            Err(Errno::ENOKEY) => {
-                log_debug!("Didn't find an XBOOTLDR partition, using ESP as $BOOT.");
+            Err(e @ Errno::ENOKEY) => {
+                log_debug_errno_field!(e, "Didn't find an XBOOTLDR partition, using ESP as $BOOT.");
                 None
             }
             r => Some(r?),

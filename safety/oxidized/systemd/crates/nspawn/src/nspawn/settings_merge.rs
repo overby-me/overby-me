@@ -17,7 +17,10 @@ use sd_basic::vpick::{
     PICK_FILTER_IMAGE_DIR, PICK_FILTER_IMAGE_MSTACK, PICK_FILTER_IMAGE_RAW, PickFilter, PickFlags,
     path_pick_update_warn,
 };
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_warning, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_warning,
+    log_warning_errno,
+};
 use sd_machine_shared::discover_image::{ImageType, image_find, image_is_read_only};
 use sd_shared::log_error_synthetic;
 
@@ -79,7 +82,7 @@ pub fn determine_names(args: &mut Args) -> Result {
             let i = image_find(Some(args.runtime_scope), ImageClass::Machine, machine, None)
                 .map_err(|e| {
                     if e == Errno::ENOENT {
-                        log_error_synthetic!(e, "No image for machine '{machine}'.")
+                        log_error_errno_field!(e, "No image for machine '{machine}'.")
                     } else {
                         log_error_errno!(e, "Failed to find image for machine '{machine}'")
                     }

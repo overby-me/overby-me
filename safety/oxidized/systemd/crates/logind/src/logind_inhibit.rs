@@ -18,7 +18,8 @@ use sd_basic::string_util::strna;
 use sd_basic::time::DualTimestamp;
 use sd_basic::user_util::{UID_INVALID, parse_uid, uid_is_valid};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_warning, string_table,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_warning_errno_field, string_table,
 };
 use sd_event::{PRIORITY_IDLE, SourceId};
 use sd_varlink::json::{Builder, Value, json_underscorify};
@@ -215,7 +216,9 @@ pub fn inhibitor_load(m: &mut Manager, i: InhibitorId) -> Result {
     if let Some(uid) = uid {
         match parse_uid(&uid) {
             Ok(uid) => inhibitor.uid = uid,
-            Err(_) => log_debug!("Failed to parse UID of inhibitor: {uid}"),
+            Err(e) => {
+                log_debug_errno_field!(e, "Failed to parse UID of inhibitor: {uid}");
+            }
         }
     }
 
@@ -223,13 +226,20 @@ pub fn inhibitor_load(m: &mut Manager, i: InhibitorId) -> Result {
     if let Some(pid) = pid {
         match pidref_set_pidstr(&pid) {
             Ok(pidref) => inhibitor.pid = pidref,
-            Err(_) => log_debug!("Failed to parse PID of inhibitor, ignoring: {pid}"),
+            Err(e) => {
+                log_debug_errno_field!(e, "Failed to parse PID of inhibitor, ignoring: {pid}");
+            }
         }
         if pidref_is_set(&inhibitor.pid)
             && let Some(pidfdid) = pidfdid
         {
             match safe_atou64(&pidfdid) {
-                Err(_) => log_warning!("Failed to parse leader pidfd ID, ignoring: {pidfdid}"),
+                Err(e) => {
+                    log_warning_errno_field!(
+                        e,
+                        "Failed to parse leader pidfd ID, ignoring: {pidfdid}"
+                    );
+                }
                 Ok(id) => {
                     let _ = pidref_acquire_pidfd_id(&inhibitor.pid);
                     if id != inhibitor.pid.fd_id.get() {

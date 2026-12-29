@@ -11,7 +11,7 @@ use sd_basic::user_util::{
     MAP_UID_MAX, MAP_UID_MIN, fgetgrent_sane, fgetpwent_sane, strerror_group, strerror_user,
     uid_is_valid,
 };
-use sd_basic::{Errno, Result, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_shared::log_error_synthetic;
 use sd_userdb::userdb::{UserDBFlags, groupdb_by_gid, userdb_by_name};
 use sd_userdb::{GroupRecord, UserRecord};
@@ -219,9 +219,9 @@ pub fn machine_bind_user_prepare(
     for n in bind_user {
         let u = userdb_by_name(n, None, flags).map_err(|e| {
             if e == Errno::ENOEXEC {
-                return log_error_synthetic!(e, "User '{n}' did not pass filter.");
+                return log_error_errno_field!(e, "User '{n}' did not pass filter.");
             }
-            log_error!("Failed to resolve user '{n}': {}", strerror_user(e));
+            log_error_errno_field!(e, "Failed to resolve user '{n}': {}", strerror_user(e));
             e
         })?;
         let user_name = u.user_name.clone().unwrap_or_default();
@@ -250,9 +250,13 @@ pub fn machine_bind_user_prepare(
 
         let g = groupdb_by_gid(u.gid(), None, flags).map_err(|e| {
             if e == Errno::ENOEXEC {
-                return log_error_synthetic!(e, "Group of user '{user_name}' did not pass filter.");
+                return log_error_errno_field!(
+                    e,
+                    "Group of user '{user_name}' did not pass filter."
+                );
             }
-            log_error!(
+            log_error_errno_field!(
+                e,
                 "Failed to resolve group of user '{user_name}': {}",
                 strerror_group(e)
             );

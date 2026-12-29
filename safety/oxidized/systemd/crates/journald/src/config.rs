@@ -16,8 +16,8 @@ use sd_basic::socket_address::SocketAddress;
 use sd_basic::socket_netlink::socket_address_parse;
 use sd_basic::time::{USEC_PER_MINUTE, USEC_PER_MONTH, USEC_PER_SEC, Usec, format_timespan};
 use sd_basic::{
-    Result, log_debug, log_debug_errno, log_info, log_syntax, log_warning, log_warning_errno,
-    string_table,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_info, log_syntax,
+    log_warning, log_warning_errno, string_table,
 };
 use sd_journal::journal_file::JournalMetrics;
 
@@ -447,8 +447,11 @@ fn manager_load_credentials(c: &mut JournalConfig) {
         }
         Ok(data) => match socket_address_parse(&data) {
             Ok(a) => c.forward_to_socket = Some(a),
-            Err(_) => {
-                log_debug!("Failed to parse journal.forward_to_socket credential, ignoring: {data}")
+            Err(e) => {
+                log_debug_errno_field!(
+                    e,
+                    "Failed to parse journal.forward_to_socket credential, ignoring: {data}"
+                );
             }
         },
     }
@@ -458,7 +461,12 @@ fn manager_load_credentials(c: &mut JournalConfig) {
         }
         Ok(data) => match Storage::from_string(&data) {
             Some(s) => c.storage = Some(s),
-            None => log_debug!("Failed to parse journal.storage credential, ignoring: {data}"),
+            None => {
+                log_debug_errno_field!(
+                    Errno::EINVAL,
+                    "Failed to parse journal.storage credential, ignoring: {data}"
+                );
+            }
         },
     }
 }

@@ -6,12 +6,12 @@ use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use nix::sys::socket::{AddressFamily, SockFlag, SockType, socketpair};
 use sd_basic::Errno;
 use sd_basic::json::json;
-use sd_varlink::{ERROR_SYSTEM, Reply, Server, ServerFlags, Step, Varlink};
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Mutex;
 
+use sd_varlink::{ERROR_SYSTEM, Reply, Server, ServerFlags, Step, Varlink};
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn memfd(content: &str) -> OwnedFd {

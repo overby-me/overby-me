@@ -19,7 +19,7 @@ use sd_basic::socket_util::{
     vsock_parse_port,
 };
 use sd_basic::stat_util::is_socket;
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_debug, log_error_errno, log_error_errno_field};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_varlink::json::{self, DispatchFlags, Value, VariantType};
@@ -42,8 +42,9 @@ fn send_socket(fd: BorrowedFd<'_>, family: &str) -> Result {
 }
 
 fn process_vsock_cid(cid: u32, port: &str) -> Result {
-    let port =
-        vsock_parse_port(port).inspect_err(|_| log_error!("Failed to parse vsock port: {port}"))?;
+    let port = vsock_parse_port(port).inspect_err(|r| {
+        log_error_errno_field!(r, "Failed to parse vsock port: {port}");
+    })?;
     let fd = socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0)
         .map_err(|e| log_error_errno!(e, "Failed to allocate AF_VSOCK socket"))?;
     connect(fd.as_fd(), &Sockaddr::Vsock { cid, port })
@@ -52,8 +53,9 @@ fn process_vsock_cid(cid: u32, port: &str) -> Result {
 }
 
 fn process_vsock_string(host: &str, port: &str) -> Result {
-    let cid =
-        vsock_parse_cid(host).inspect_err(|_| log_error!("Failed to parse vsock cid: {host}"))?;
+    let cid = vsock_parse_cid(host).inspect_err(|e| {
+        log_error_errno_field!(e, "Failed to parse vsock cid: {host}");
+    })?;
     if cid == libc::VMADDR_CID_ANY {
         return Err(log_error_synthetic!(
             Errno::EINVAL,
@@ -243,7 +245,7 @@ fn fetch_machine(machine: &str, scope: RuntimeScope) -> Result<Value> {
         return Err(Errno::ESRCH);
     }
     Err(match error_to_errno(error_id, &reply.parameters) {
-        Errno::EBADR => log_error_synthetic!(
+        Errno::EBADR => log_error_errno_field!(
             Errno::EBADR,
             "Failed to issue io.systemd.Machine.List() varlink call: {error_id}"
         ),

@@ -51,8 +51,8 @@ use sd_basic::time::{
 };
 use sd_basic::unit_name::unit_name_build;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno_field, log_info,
-    log_notice,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_full_errno_field, log_info, log_notice,
 };
 use sd_bus::bus_util::{
     BusTransport, bus_connect_transport, bus_log_connect_error, bus_log_parse_error,
@@ -245,7 +245,7 @@ fn non_empty(s: &str) -> Option<&str> {
 
 fn call_get_os_release(c: &Context, method: &str, name: &str) -> Result<HashMap<String, String>> {
     let reply = c.call(method, &(name,)).map_err(|e| {
-        log_debug!("Failed to call '{method}()': {}", e.bus_error_message());
+        log_debug_errno_field!(e, "Failed to call '{method}()': {}", e.bus_error_message());
         e.errno()
     })?;
     reply.read().map_err(bus_log_parse_error)
@@ -260,7 +260,7 @@ fn call_get_addresses(
     prefix2: &str,
 ) -> Result<(String, usize)> {
     let reply = c.call("GetMachineAddresses", &(name,)).map_err(|e| {
-        log_debug!("Could not get addresses: {}", e.bus_error_message());
+        log_debug_errno_field!(e, "Could not get addresses: {}", e.bus_error_message());
         e.errno()
     })?;
     let list: Vec<(i32, &[u8])> = reply.read().map_err(bus_log_parse_error)?;
@@ -413,7 +413,13 @@ fn print_os_release(c: &Context, method: &str, name: &str, prefix: &str) {
 
 fn print_uid_shift(c: &Context, name: &str) {
     match c.call("GetMachineUIDShift", &(name,)) {
-        Err(e) => log_debug!("Failed to query UID/GID shift: {}", e.bus_error_message()),
+        Err(e) => {
+            log_debug_errno_field!(
+                e,
+                "Failed to query UID/GID shift: {}",
+                e.bus_error_message()
+            );
+        }
         Ok(reply) => {
             // Trivial mappings are not shown.
             if let Ok(shift @ 1..) = reply.read::<u32>() {

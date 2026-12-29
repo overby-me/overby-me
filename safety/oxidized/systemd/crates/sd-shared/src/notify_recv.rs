@@ -9,7 +9,10 @@ use sd_basic::errno::errno_is_transient;
 use sd_basic::pidref::PidRef;
 use sd_basic::process_util::pid_is_valid;
 use sd_basic::socket_util::{cmsg_space, recvmsg_safe, setsockopt_int, socket, socket_autobind};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_warning,
+    log_warning_errno_field,
+};
 
 const SO_PASSPIDFD: libc::c_int = 76;
 const SO_PASSRIGHTS: libc::c_int = 83;
@@ -57,13 +60,14 @@ pub fn notify_recv(fd: &OwnedFd) -> Result<(String, PidRef)> {
     let mut m = recvmsg_safe(fd.as_fd(), &mut buf, control_size, flags).map_err(|e| match e {
         e if errno_is_transient(e) => Errno::EAGAIN,
         Errno::ECHRNG => {
-            log_warning!(
+            log_warning_errno_field!(
+                e,
                 "Got message with truncated control data (unexpected fds sent?), ignoring."
             );
             Errno::EAGAIN
         }
         Errno::EXFULL => {
-            log_warning!("Got message with truncated payload data, ignoring.");
+            log_warning_errno_field!(e, "Got message with truncated payload data, ignoring.");
             Errno::EAGAIN
         }
         e => log_error_errno!(e, "Failed to receive notification message"),

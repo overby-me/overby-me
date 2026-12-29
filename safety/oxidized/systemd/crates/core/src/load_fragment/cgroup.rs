@@ -25,7 +25,7 @@ use sd_basic::socket_util::{IfnameValidFlags, ifname_valid_full};
 use sd_basic::string_util::{StringSafeFlags, startswith_set, string_is_safe};
 use sd_basic::strv::strv_extend_strv;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, Usec, parse_sec};
-use sd_basic::{Errno, Result, conf_log, conf_log_errno, log_error_errno};
+use sd_basic::{Errno, Result, conf_log, conf_log_errno, conf_log_errno_field, log_error_errno};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use indexmap::IndexSet;
@@ -98,9 +98,10 @@ pub fn config_parse_unit_slice(c: &ParseContext<'_>, m: &mut Manager, u: UnitIdx
     let slice = match manager_load_unit(m, Some(&k), None) {
         Ok(slice) => slice,
         Err(e) => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to load slice unit {k}, ignoring: {}",
                 e.bus_error_message()
             );
@@ -127,12 +128,15 @@ pub fn config_parse_cpu_quota(c: &ParseContext<'_>, data: &mut CGroupContext) ->
     }
     match parse_permyriad_unbounded(c.rvalue) {
         Ok(r) if r > 0 => data.cpu_quota_per_sec_usec = r as u64 * USEC_PER_SEC / 10_000,
-        _ => conf_log!(
-            c,
-            LOG_WARNING,
-            "Invalid CPU quota '{}', ignoring.",
-            c.rvalue
-        ),
+        r => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                r,
+                "Invalid CPU quota '{}', ignoring.",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }
@@ -299,8 +303,14 @@ pub fn config_parse_delegate(c: &ParseContext<'_>, m: &mut Manager, u: UnitIdx) 
     loop {
         match extract_first_word(&mut p, None, ExtractFlags::UNQUOTE) {
             Ok(None) => break,
-            Err(_) => {
-                conf_log!(c, LOG_WARNING, "{INVALID_SYNTAX}, ignoring: {}", c.rvalue);
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "{INVALID_SYNTAX}, ignoring: {}",
+                    c.rvalue
+                );
                 return Ok(false);
             }
             Ok(Some(word)) => match CGroupController::from_string(&word) {
@@ -370,7 +380,15 @@ pub fn config_parse_managed_oom_mode(
     };
     match mode {
         Some(mode) => *field(&mut m[u]) = mode,
-        None => conf_log!(c, LOG_WARNING, "{INVALID_SYNTAX}, ignoring: {}", c.rvalue),
+        None => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                Errno::EINVAL,
+                "{INVALID_SYNTAX}, ignoring: {}",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }
@@ -390,10 +408,11 @@ pub fn config_parse_managed_oom_mem_pressure_limit(
     };
     match limit {
         Ok(limit) => m[u].cgroup_mut().moom_mem_pressure_limit = limit,
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to parse memory pressure limit value, ignoring: {}",
                 c.rvalue
             );
@@ -481,14 +500,18 @@ pub fn config_parse_device_allow(
         return Ok(false);
     }
     let mut p = Some(c.rvalue);
-    let Ok(Some(path)) = extract_first_word(&mut p, None, ExtractFlags::UNQUOTE) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to extract device path and rights from '{}', ignoring.",
-            c.rvalue
-        );
-        return Ok(false);
+    let path = match extract_first_word(&mut p, None, ExtractFlags::UNQUOTE) {
+        Ok(Some(v)) => v,
+        r => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                r,
+                "Failed to extract device path and rights from '{}', ignoring.",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let Some(mut resolved) = expanded(c, unit_path_printf(m, u, &path), &path) else {
         return Ok(false);
@@ -510,9 +533,10 @@ pub fn config_parse_device_allow(
     }
     let rights = p.unwrap_or_default();
     let Some(permissions) = cgroup_device_permissions_from_string(rights) else {
-        conf_log!(
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            Errno::EINVAL,
             "Invalid device rights '{rights}', ignoring."
         );
         return Ok(false);
@@ -531,10 +555,12 @@ fn parse_device_and_value<'a>(
     what: &str,
 ) -> Option<(String, &'a str)> {
     let mut p = Some(c.rvalue);
-    let Ok(path) = extract_first_word(&mut p, None, ExtractFlags::UNQUOTE) else {
-        conf_log!(
+    let r = extract_first_word(&mut p, None, ExtractFlags::UNQUOTE);
+    let Ok(path) = r else {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            r,
             "Failed to extract {device} and {what} from '{}', ignoring.",
             c.rvalue
         );
@@ -596,7 +622,14 @@ pub fn config_parse_io_device_latency(
             .cgroup_mut()
             .io_device_latencies
             .push(CGroupIoDeviceLatency { path, target_usec }),
-        Err(_) => conf_log!(c, LOG_WARNING, "Failed to parse timer value, ignoring: {p}"),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse timer value, ignoring: {p}"
+            );
+        }
     }
     Ok(false)
 }
@@ -647,12 +680,15 @@ pub fn config_parse_disable_controllers(
     }
     match cg_mask_from_string(c.rvalue) {
         Ok(mask) if !mask.is_empty() => data.disable_controllers |= mask,
-        _ => conf_log!(
-            c,
-            LOG_WARNING,
-            "Invalid cgroup string: {}, ignoring",
-            c.rvalue
-        ),
+        r => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                r,
+                "Invalid cgroup string: {}, ignoring",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }
@@ -728,14 +764,18 @@ pub fn config_parse_bpf_foreign_program(
         return Ok(false);
     }
     let mut p = Some(c.rvalue);
-    let Ok(word) = extract_first_word(&mut p, Some(":"), ExtractFlags::empty()) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse foreign BPF program, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let word = match extract_first_word(&mut p, Some(":"), ExtractFlags::empty()) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse foreign BPF program, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let (Some(word), Some(path)) = (word, p.filter(|p| !p.is_empty())) else {
         conf_log!(
@@ -756,14 +796,18 @@ pub fn config_parse_bpf_foreign_program(
         );
         return Ok(false);
     };
-    let Ok(resolved) = unit_path_printf(m, u, path) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to resolve unit specifiers in '{path}', ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let resolved = match unit_path_printf(m, u, path) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to resolve unit specifiers in '{path}', ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let Ok(resolved) = path_simplify_and_warn(
         &resolved,
@@ -786,15 +830,19 @@ pub fn config_parse_cgroup_socket_bind(
         data.clear();
         return Ok(false);
     }
-    let Ok(item) = parse_socket_bind_item(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Unable to parse {}= assignment, ignoring: {}",
-            c.lvalue,
-            c.rvalue
-        );
-        return Ok(false);
+    let item = match parse_socket_bind_item(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Unable to parse {}= assignment, ignoring: {}",
+                c.lvalue,
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let item = CGroupSocketBindItem {
         address_family: item.address_family,

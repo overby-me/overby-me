@@ -26,9 +26,9 @@ pub use parse::{ParseError, ParseFlags, parse, parse_continue, parse_file, parse
 pub use value::{Kind, Map, Number, Position, ToValue, Value, ValueIndex};
 
 use crate::utf8::utf8_is_valid;
-use crate::{Errno, Result};
 use std::cmp::Ordering;
 
+use crate::{Errno, Result};
 /// Refuses text that upstream's strings never have but Rust's may: `EINVAL` for NUL bytes, and
 /// `EUCLEAN` for code points that are no characters, such as U+FFFE.
 pub fn check_string(s: &str) -> Result {

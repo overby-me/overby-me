@@ -3,9 +3,9 @@
 use sd_basic::cgroup_show::{self as basic, CGroupShowFlags};
 use sd_basic::unit_def::unit_dbus_path_from_name;
 use sd_basic::unit_name::unit_name_to_type;
-use sd_basic::{Errno, Result};
+use sd_basic::{Errno, Result, log_error_errno_field};
 use sd_bus::{Bus, RuntimeScope};
-use sd_shared::log_error_synthetic;
+
 use sd_shared::output_mode::OutputFlags;
 
 pub use sd_basic::cgroup_show::{show_cgroup, show_cgroup_and_extra};
@@ -28,7 +28,7 @@ pub fn show_cgroup_get_unit_path_and_warn(bus: &Bus, unit: &str) -> Result<Strin
         ..BUS_SYSTEMD_MGR
     };
     bus_get_property_value(bus, &locator, "ControlGroup").map_err(|e| {
-        log_error_synthetic!(e.errno(), "Failed to query unit control group path: {e}")
+        log_error_errno_field!(e.errno(), "Failed to query unit control group path: {e}")
     })
 }
 

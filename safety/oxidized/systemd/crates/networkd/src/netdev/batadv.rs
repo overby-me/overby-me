@@ -1,5 +1,6 @@
 //! `netdev/batadv.c`: B.A.T.M.A.N. advanced, a mesh.
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::config_parse_enum;
 use sd_basic::parse_util::parse_size;
 use sd_basic::string_table;
@@ -84,13 +85,17 @@ pub fn config_parse_batadv_routing_algorithm(
 
 pub fn config_parse_badadv_bandwidth(c: &ParseContext<'_>, bandwidth: &mut u32) -> Result<bool> {
     let (lvalue, rvalue) = (c.lvalue, c.rvalue);
-    let Ok(k) = parse_size(rvalue, 1000) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse '{lvalue}=', ignoring assignment: {rvalue}"
-        );
-        return Ok(false);
+    let k = match parse_size(rvalue, 1000) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse '{lvalue}=', ignoring assignment: {rvalue}"
+            );
+            return Ok(false);
+        }
     };
     let k = k / 1000 / 100;
     if k > u32::MAX.into() {

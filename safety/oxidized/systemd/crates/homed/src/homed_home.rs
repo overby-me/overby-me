@@ -42,8 +42,9 @@ use sd_basic::uid_classification::{
 };
 use sd_basic::user_util::{fully_set_uid_gid, uid_is_valid};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full, log_info,
-    log_warning, log_warning_errno, string_table,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error, log_error_errno,
+    log_full_errno_field, log_info, log_warning, log_warning_errno, log_warning_errno_field,
+    string_table,
 };
 use sd_bus::names::*;
 use sd_bus::{Error, Message};
@@ -403,8 +404,8 @@ fn identity_path(h: &Home) -> String {
 
 pub fn home_save_record(h: &Home) -> Result {
     let mut v = h.record.json.clone();
-    if json::normalize(&mut v).is_err() {
-        log_warning!("User record could not be normalized.");
+    if let Err(e) = json::normalize(&mut v) {
+        log_warning_errno_field!(e, "User record could not be normalized.");
     }
     let text = json::format(&v, FormatFlags::PRETTY | FormatFlags::NEWLINE)?;
 
@@ -911,7 +912,7 @@ fn authentication_failure(h: &Home, e: Errno, what: &str) -> Failure {
     } else {
         LOG_ERR
     };
-    log_full!(level, "{what} failed: {}", f.message());
+    log_full_errno_field!(level, e, "{what} failed: {}", f.message());
     f
 }
 
@@ -1208,7 +1209,8 @@ fn home_on_worker_process(m: &mut Manager, h: HomeId, si: ChildStatus) {
         // The worker told us why if it could.
         if home.worker_error_code != 0 {
             let e = home.worker_error_code;
-            log_debug!(
+            log_debug_errno_field!(
+                Errno::from_raw(e),
                 "Worker reported error code {}.",
                 errno_to_name(e).map_or_else(|| e.to_string(), str::to_owned)
             );
@@ -1983,7 +1985,9 @@ pub fn home_process_notify(h: &mut Home, l: &[String], taken_fd: Option<OwnedFd>
         return;
     };
     match safe_atoi(e) {
-        Err(_) => log_debug!("Failed to parse received error number, ignoring: {e}"),
+        Err(r) => {
+            log_debug_errno_field!(r, "Failed to parse received error number, ignoring: {e}");
+        }
         Ok(error) if error <= 0 => log_debug!("Error number is out of range: {error}"),
         Ok(error) => h.worker_error_code = error,
     }
@@ -2037,8 +2041,9 @@ pub fn home_killall(m: &Manager, h: HomeId) -> Result {
         } else {
             LOG_WARNING
         };
-        log_full!(
+        log_full_errno_field!(
             level,
+            e,
             "Failed to kill login processes of user, ignoring: {}",
             e.bus_error_message()
         );
@@ -2125,7 +2130,9 @@ fn home_get_disk_status_luks(h: &Home, state: HomeState) -> Result<DiskStatus> {
             match read_one_line_file(&p) {
                 Err(e) => drop(log_debug_errno!(e, "Failed to read {p}, ignoring")),
                 Ok(s) => match safe_atou64(&s) {
-                    Err(_) => log_debug!("Failed to parse {p}, ignoring: {s}"),
+                    Err(e) => {
+                        log_debug_errno_field!(e, "Failed to parse {p}, ignoring: {s}");
+                    }
                     Ok(sz) => d.size = sz * 512,
                 },
             }
@@ -2257,7 +2264,9 @@ fn home_get_disk_status_directory(h: &Home, state: HomeState) -> DiskStatus {
         match quotactl_fd_with_fallback(fd.as_fd(), cmd, h.uid, &mut req) {
             // Nothing was used by a user the file system does not know.
             Err(Errno::ESRCH) => d.usage = 0,
-            Err(e) if errno_is_not_supported(e) => log_debug!("No UID quota support on {path}."),
+            Err(e) if errno_is_not_supported(e) => {
+                log_debug_errno_field!(e, "No UID quota support on {path}.");
+            }
             Err(e) => drop(log_debug_errno!(
                 e,
                 "Failed to query disk quota for UID {}",
@@ -2563,7 +2572,8 @@ fn home_dispatch_pipe_eof(m: &mut Manager, h: HomeId) -> bool {
         }
         S::Active | S::Lingering => {
             if let Err(f) = home_deactivate_internal(m, h, false) {
-                log_warning!(
+                log_warning_errno_field!(
+                    f,
                     "Failed to deactivate {}, ignoring: {}",
                     m[h].user_name,
                     f.message()
@@ -2590,7 +2600,8 @@ fn home_dispatch_deactivate_force(m: &mut Manager, h: HomeId) -> bool {
         }
         S::Active | S::Locked | S::Lingering => {
             if let Err(f) = home_deactivate_internal(m, h, true) {
-                log_warning!(
+                log_warning_errno_field!(
+                    f,
                     "Failed to forcibly deactivate {}, ignoring: {}",
                     m[h].user_name,
                     f.message()
@@ -2714,7 +2725,10 @@ pub fn home_wait_for_worker(h: &mut Home) {
     );
     match pidref_wait_for_terminate_full(&h.worker_pid, 30 * USEC_PER_SEC) {
         Err(Errno::ETIMEDOUT) => {
-            log_warning!("Waiting for worker process for home {name} timed out. Ignoring.");
+            log_warning_errno_field!(
+                Errno::ETIMEDOUT,
+                "Waiting for worker process for home {name} timed out. Ignoring."
+            );
         }
         Err(e) => drop(log_warning_errno!(
             e,

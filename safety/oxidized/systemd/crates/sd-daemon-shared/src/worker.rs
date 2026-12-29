@@ -26,7 +26,8 @@ use sd_basic::time::{
     RateLimit, USEC_INFINITY, USEC_PER_MSEC, USEC_PER_SEC, Usec, format_timespan, now, usec_add,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_warning,
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_error_errno_field,
+    log_warning,
 };
 use sd_event::SourceId;
 
@@ -444,8 +445,7 @@ pub fn worker_run_full<M: Application>(
             if pending & libc::POLLIN != 0 {
                 pidref_kill(&parent, libc::SIGUSR2).map_err(|e| {
                     if e == Errno::ESRCH {
-                        log_error!("Parent already died?");
-                        e
+                        log_error_errno_field!(e, "Parent already died?")
                     } else {
                         log_error_errno!(e, "Failed to send SIGUSR2 signal to parent")
                     }

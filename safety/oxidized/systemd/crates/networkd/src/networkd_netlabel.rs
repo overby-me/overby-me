@@ -69,10 +69,13 @@ pub fn address_add_netlabel(m: &Manager, link: &Rc<Link>, address: &Address) {
     let prefix = in_addr_prefix_to_string(address.in_addr, address.prefixlen.get().into());
     match netlabel_command(m, link, address, Some(&label)) {
         Ok(()) => log_link_debug!(link, "Adding NetLabel {label} for IP address {prefix}"),
-        Err(_) => log_link_warning!(
-            link,
-            "Adding NetLabel {label} for IP address {prefix} failed, ignoring"
-        ),
+        Err(e) => {
+            log_link_warning_errno_field!(
+                link,
+                e,
+                "Adding NetLabel {label} for IP address {prefix} failed, ignoring"
+            );
+        }
     }
 }
 
@@ -83,9 +86,12 @@ pub fn address_del_netlabel(m: &Manager, link: &Rc<Link>, address: &Address) {
     let prefix = in_addr_prefix_to_string(address.in_addr, address.prefixlen.get().into());
     match netlabel_command(m, link, address, None) {
         Ok(()) => log_link_debug!(link, "Deleting NetLabel {label} for IP address {prefix}"),
-        Err(_) => log_link_warning!(
-            link,
-            "Deleting NetLabel {label} for IP address {prefix} failed, ignoring"
-        ),
+        Err(e) => {
+            log_link_warning_errno_field!(
+                link,
+                e,
+                "Deleting NetLabel {label} for IP address {prefix} failed, ignoring"
+            );
+        }
     }
 }

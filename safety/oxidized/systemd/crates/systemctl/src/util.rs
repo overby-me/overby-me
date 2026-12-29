@@ -14,7 +14,6 @@ use sd_basic::exit_status::{
 use sd_basic::glob_util::string_is_glob;
 use sd_basic::install::{UnitFileFlags, UnitFileState};
 use sd_basic::log::{LOG_DEBUG, LOG_ERR};
-use sd_basic::log_warning_errno;
 use sd_basic::path_lookup::LookupPaths;
 use sd_basic::path_util::{is_path, path_join, path_make_absolute_cwd};
 use sd_basic::pidref::{PidRef, pidref_set_pid, pidref_verify};
@@ -29,7 +28,10 @@ use sd_basic::unit_name::{
     UnitNameFlags, UnitNameMangle, unit_name_is_valid, unit_name_mangle,
     unit_name_mangle_with_suffix, unit_name_template,
 };
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_info, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug_errno_field, log_error, log_error_errno, log_error_errno_field,
+    log_info, log_warning, log_warning_errno,
+};
 use sd_bus::names::*;
 use sd_bus::{Bus, BusResult, Decode, Error, ObjectPath, RuntimeScope};
 use sd_bus_shared::bus_locator::*;
@@ -205,15 +207,15 @@ pub fn translate_bus_error_to_exit_status(error: &Error) -> Result<i32> {
 
 pub fn get_state_one_unit(bus: &Bus, unit: &str) -> Result<UnitActiveState> {
     let buf: String = get_unit_property(bus, unit, UNIT_INTERFACE, "ActiveState")
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to retrieve unit state: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to retrieve unit state: {e}"))?;
     UnitActiveState::from_string(&buf).ok_or_else(|| {
-        log_error_synthetic!(Errno::EINVAL, "Invalid unit state '{buf}' for: {unit}")
+        log_error_errno_field!(Errno::EINVAL, "Invalid unit state '{buf}' for: {unit}")
     })
 }
 
 pub fn get_sub_state_one_unit(bus: &Bus, unit: &str) -> Result<String> {
     get_unit_property(bus, unit, UNIT_INTERFACE, "SubState")
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to retrieve unit sub state: {e}"))
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to retrieve unit sub state: {e}"))
 }
 
 /// The units that match the patterns and the options. `machine` is where the bus leads to.
@@ -236,13 +238,16 @@ pub fn get_unit_list(
     let mut fallback = false;
     let reply = match list("ListUnitsByPatterns", Some(patterns))? {
         Err(e) if e.has_names(&[SD_BUS_ERROR_UNKNOWN_METHOD, SD_BUS_ERROR_ACCESS_DENIED]) => {
-            log_debug!("Failed to list units: {e} Falling back to ListUnitsFiltered method.");
+            log_debug_errno_field!(
+                e,
+                "Failed to list units: {e} Falling back to ListUnitsFiltered method."
+            );
             fallback = true;
             list("ListUnitsFiltered", None)?
         }
         r => r,
     }
-    .map_err(|e| log_error_synthetic!(e.errno(), "Failed to list units: {e}"))?;
+    .map_err(|e| log_error_errno_field!(e.errno(), "Failed to list units: {e}"))?;
 
     reply
         .enter_container(b'a', Some("(ssssssouso)"))
@@ -299,7 +304,10 @@ fn get_active_triggering_units(bus: &Bus, unit: &str, ignore_masked: bool) -> Re
 
     let triggered_by: Vec<String> = get_unit_property(bus, &name, UNIT_INTERFACE, "TriggeredBy")
         .map_err(|e| {
-            log_debug!("Failed to get TriggeredBy property of unit '{name}': {e}");
+            log_debug_errno_field!(
+                e,
+                "Failed to get TriggeredBy property of unit '{name}': {e}"
+            );
             e.errno()
         })?;
     let mut active = vec![];
@@ -440,7 +448,7 @@ pub fn unit_find_paths(
 fn unit_find_paths_bus(bus: &Bus, unit_name: &str, paths: &mut UnitPaths) -> Result {
     fn get<T: for<'a> Decode<'a>>(bus: &Bus, unit_name: &str, member: &str) -> Result<T> {
         get_unit_property(bus, unit_name, UNIT_INTERFACE, member)
-            .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get {member}: {e}"))
+            .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get {member}: {e}"))
     }
 
     match get::<String>(bus, unit_name, "LoadState")?.as_str() {
@@ -471,7 +479,7 @@ pub fn unit_is_masked(bus: &Bus, unit: &str) -> Result<bool> {
     if unit_name_is_valid(unit, UnitNameFlags::TEMPLATE) {
         let reply =
             bus_call_method(bus, &BUS_SYSTEMD_MGR, "GetUnitFileState", &(unit,)).map_err(|e| {
-                log_debug!("Failed to get UnitFileState for '{unit}': {e}");
+                log_debug_errno_field!(e, "Failed to get UnitFileState for '{unit}': {e}");
                 e.errno()
             })?;
         let state = reply.read::<&str>().map_err(bus_log_parse_error_debug)?;
@@ -504,7 +512,7 @@ pub fn unit_exists(c: &mut Context, lp: &LookupPaths, unit: &str) -> Result<bool
         PROPERTY_MAP,
         &mut info,
     )
-    .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get properties: {e}"))?;
+    .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get properties: {e}"))?;
     Ok(info.load_state.as_deref() != Some("not-found")
         || info.active_state.as_deref() != Some("inactive"))
 }
@@ -557,7 +565,7 @@ pub fn unit_get_dependencies(c: &Context, bus: &Bus, name: &str) -> Result<Vec<S
         map,
         &mut deps,
     )
-    .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get properties of {name}: {e}"))?;
+    .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get properties of {name}: {e}"))?;
     // There can be several kinds of dependencies on the same unit.
     strv_uniq(&mut deps.deps);
     Ok(deps.deps)
@@ -712,14 +720,14 @@ pub fn get_unit_by_pid(bus: &Bus, pid: libc::pid_t) -> Result<UnitOfProcess> {
     let reply =
         bus_call_method(bus, &BUS_SYSTEMD_MGR, "GetUnitByPID", &(pid as u32,)).map_err(|e| {
             if e.has_name(BUS_ERROR_NO_UNIT_FOR_PID) {
-                log_error!("{e}");
+                log_error_errno_field!(e, "{e}");
             } else {
                 let pid = if pid > 0 {
                     Pid::from_raw(pid)
                 } else {
                     nix::unistd::getpid()
                 };
-                log_error!("Failed to get unit that PID {pid} belongs to: {e}");
+                log_error_errno_field!(e, "Failed to get unit that PID {pid} belongs to: {e}");
             }
             e.errno()
         })?;
@@ -744,9 +752,9 @@ fn get_unit_by_pidfd(bus: &Bus, pid: &PidRef) -> Result<UnitOfProcess> {
             return Errno::EOPNOTSUPP;
         }
         if e.has_names(&[BUS_ERROR_NO_UNIT_FOR_PID, BUS_ERROR_NO_SUCH_PROCESS]) {
-            log_error!("{e}");
+            log_error_errno_field!(e, "{e}");
         } else {
-            log_error!("Failed to get unit that PID {} belongs to: {e}", pid.pid);
+            log_error_errno_field!(e, "Failed to get unit that PID {} belongs to: {e}", pid.pid);
         }
         e.errno()
     })?;
@@ -781,7 +789,10 @@ pub fn lookup_unit_by_pidref(
         match get_unit_by_pidfd(bus, &pidref) {
             Err(Errno::EOPNOTSUPP) => {
                 c.use_pidfd = false;
-                log_debug!("Unable to look up process using pidfd, falling back to pid.");
+                log_debug_errno_field!(
+                    Errno::EOPNOTSUPP,
+                    "Unable to look up process using pidfd, falling back to pid."
+                );
             }
             r => return r,
         }

@@ -10,7 +10,7 @@ use sd_basic::sd_messages::{
     SD_MESSAGE_UNIT_ORDERING_CYCLE,
 };
 use sd_basic::unit_def::{JobMode, UnitLoadState};
-use sd_basic::{Errno, log_notice, log_warning};
+use sd_basic::{Errno, log_notice_errno_field, log_warning, log_warning_errno_field};
 use sd_bus::Error;
 use sd_bus::names::{
     BUS_ERROR_CONCURRENCY_LIMIT_REACHED, BUS_ERROR_JOB_TYPE_NOT_APPLICABLE, BUS_ERROR_LOAD_FAILED,
@@ -769,7 +769,8 @@ impl Transaction {
                 Ok(()) => break,
                 Err(Failure::Again) => {}
                 Err(Failure::Fatal(e)) => {
-                    log_warning!(
+                    log_warning_errno_field!(
+                        e,
                         "Requested transaction contains an unfixable cyclic ordering dependency: {}",
                         e.message
                     );
@@ -783,7 +784,8 @@ impl Transaction {
                 Ok(()) => break,
                 Err(Failure::Again) => {}
                 Err(Failure::Fatal(e)) => {
-                    log_warning!(
+                    log_warning_errno_field!(
+                        e,
                         "Requested transaction contains unmergeable jobs: {}",
                         e.message
                     );
@@ -800,7 +802,8 @@ impl Transaction {
         self.drop_redundant(m);
 
         if let Err(e) = self.is_destructive(m, mode) {
-            log_notice!(
+            log_notice_errno_field!(
+                e,
                 "Requested transaction contradicts existing jobs: {}",
                 e.message
             );
@@ -960,10 +963,11 @@ impl Transaction {
                 } else {
                     LOG_WARNING
                 };
-                log_unit_full!(
+                log_unit_full_errno_field!(
                     m,
                     dep,
                     level,
+                    e,
                     "Cannot add dependency job, ignoring: {}",
                     e.message
                 );
@@ -971,9 +975,10 @@ impl Transaction {
         }
 
         if let Err(e) = self.add_dependencies(m, t, unit, job, flags) {
-            log_unit_debug!(
+            log_unit_debug_errno_field!(
                 m,
                 unit,
+                e,
                 "Cannot add dependency job to transaction, deleting job {}/{t} again: {}",
                 m[unit].id,
                 e.message
@@ -1055,10 +1060,11 @@ impl Transaction {
                 // Masked, not startable, or not there: no reason to complain.
                 let expected = matches!(e.errno(), Errno::ERFKILL | Errno::EBADR | Errno::ENOENT);
                 let level = if expected { LOG_DEBUG } else { LOG_WARNING };
-                log_unit_full!(
+                log_unit_full_errno_field!(
                     m,
                     dep,
                     level,
+                    e,
                     "Cannot add dependency job, ignoring: {}",
                     e.message
                 );
@@ -1120,7 +1126,13 @@ impl Transaction {
             if let Err(e) =
                 self.add_job_and_dependencies(m, JobType::Stop, u, by, TransactionAddFlags::MATTERS)
             {
-                log_unit_warning!(m, u, "Cannot add isolate job, ignoring: {}", e.message);
+                log_unit_warning_errno_field!(
+                    m,
+                    u,
+                    e,
+                    "Cannot add isolate job, ignoring: {}",
+                    e.message
+                );
             }
         }
     }
@@ -1143,7 +1155,13 @@ impl Transaction {
                 TransactionAddFlags::MATTERS,
             );
             if let Err(e) = r {
-                log_unit_warning!(m, u, "Cannot add triggered by job, ignoring: {}", e.message);
+                log_unit_warning_errno_field!(
+                    m,
+                    u,
+                    e,
+                    "Cannot add triggered by job, ignoring: {}",
+                    e.message
+                );
             }
         }
     }

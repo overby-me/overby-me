@@ -35,7 +35,7 @@ use sd_basic::uid_classification::{
     uid_is_container, uid_is_dynamic, uid_is_foreign, uid_is_greeter, uid_is_system,
 };
 use sd_basic::user_util::{UID_INVALID, UID_NOBODY};
-use sd_basic::{Errno, Result, log_error_errno, log_warning_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_warning_errno};
 use sd_dissect::dissect_image::{
     dissected_image_mount_and_warn, dissected_image_relinquish, get_common_dissect_directory,
 };
@@ -183,7 +183,7 @@ fn copy_from(args: &Args, root: &str) -> Result {
     }
     fd_verify_regular(source_fd).map_err(|e| {
         if e == Errno::EISDIR {
-            log_error_synthetic!(e, "Target '{target}' exists already and is not a directory.")
+            log_error_errno_field!(e, "Target '{target}' exists already and is not a directory.")
         } else {
             log_error_errno!(
                 e,

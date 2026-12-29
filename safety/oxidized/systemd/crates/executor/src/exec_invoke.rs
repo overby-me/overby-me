@@ -123,9 +123,9 @@ use sd_basic::vpick::{
     PickResult, path_pick,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full_errno,
-    log_info, log_notice, log_notice_errno, log_struct, log_struct_errno, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error, log_error_errno,
+    log_error_errno_field, log_full_errno, log_info, log_notice, log_notice_errno, log_struct,
+    log_struct_errno, log_warning, log_warning_errno, log_warning_errno_field,
 };
 use sd_dissect::dissect_image::{VeritySettings, mountfsd_connect, verity_settings_load};
 use sd_dissect::mstack::mstack_load;
@@ -189,6 +189,11 @@ macro_rules! step {
 
 /// The same for an error that has no errno of its own.
 macro_rules! refuse {
+    // For errors that come from a call.
+    (field: $status:expr, $error:expr, $($message:tt)+) => {{
+        let error = log_error_errno_field!($error, $($message)+);
+        return Err(Failure { exit_status: $status, error });
+    }};
     ($status:expr, $error:expr, $($message:tt)+) => {{
         log_error!($($message)+);
         return Err(Failure { exit_status: $status, error: $error });
@@ -558,9 +563,12 @@ fn setup_output(
                     Ok(false) => log_warning!(
                         "Inherited stdin is not writable for TTY's {name}, falling back to opening terminal."
                     ),
-                    Err(_) => log_warning!(
-                        "Failed to check if inherited stdin is writable for TTY's {name}, falling back to opening terminal."
-                    ),
+                    Err(e) => {
+                        log_warning_errno_field!(
+                            e,
+                            "Failed to check if inherited stdin is writable for TTY's {name}, falling back to opening terminal."
+                        );
+                    }
                 }
             }
             open_terminal_as(
@@ -850,8 +858,7 @@ pub fn attach_to_subcgroup(
     cg_attach(&subgroup, 0).map_err(|e| {
         let pid = getpid_cached();
         if e == Errno::EUCLEAN {
-            log_error!(
-                "Failed to attach process {pid} to cgroup '{subgroup}', because the cgroup or one of its parents or siblings is in the threaded mode."
+            log_error_errno_field!( Errno::EUCLEAN, "Failed to attach process {pid} to cgroup '{subgroup}', because the cgroup or one of its parents or siblings is in the threaded mode."
             );
             return e;
         }
@@ -1254,7 +1261,8 @@ fn build_environment(
     let mut user = user;
     if user.name.is_none() && !c.dynamic_user && p.runtime_scope == Some(RuntimeScope::System) {
         let creds = get_user_creds("root", UserCredsFlags::CLEAN).map_err(|e| {
-            log_debug!(
+            log_debug_errno_field!(
+                e,
                 "Failed to determine credentials for user root: {}",
                 strerror_user(e)
             );
@@ -2885,15 +2893,18 @@ fn setup_keyring(context: &ExecContext, p: &ExecParameters, uid: u32, gid: u32) 
         match keyctl(KEYCTL_JOIN_SESSION_KEYRING, 0, 0) {
             Ok(_) => {}
             Err(Errno::ENOSYS) => {
-                log_debug!("Kernel keyring not supported, ignoring.");
+                log_debug_errno_field!(Errno::ENOSYS, "Kernel keyring not supported, ignoring.");
                 return Ok(());
             }
             Err(e) if errno_is_privilege(e) => {
-                log_debug!("Kernel keyring access prohibited, ignoring.");
+                log_debug_errno_field!(e, "Kernel keyring access prohibited, ignoring.");
                 return Ok(());
             }
             Err(Errno::EDQUOT) => {
-                log_debug!("Out of kernel keyrings to allocate, ignoring.");
+                log_debug_errno_field!(
+                    Errno::EDQUOT,
+                    "Out of kernel keyrings to allocate, ignoring."
+                );
                 return Ok(());
             }
             Err(e) => return Err(log_error_errno!(e, "Setting up kernel keyring failed")),
@@ -3599,7 +3610,10 @@ fn setup_cpu_scheduling(context: &ExecContext) -> Result {
     if r == Err(Errno::EINVAL) && !sched_policy_supported(context.cpu_sched_policy) {
         let policy =
             sched_policy_to_string_alloc(context.cpu_sched_policy).unwrap_or_else(|_| "n/a".into());
-        log_warning!("CPU scheduling policy {policy} is not supported, proceeding without.");
+        log_warning_errno_field!(
+            Errno::EINVAL,
+            "CPU scheduling policy {policy} is not supported, proceeding without."
+        );
         return Ok(());
     }
     r
@@ -3666,9 +3680,11 @@ fn apply_process_settings(context: &ExecContext) -> Step {
     }
     if numa_policy_get_type(&context.numa_policy).is_some() {
         match apply_numa_policy(&context.numa_policy) {
-            Err(Errno::ENOSYS) => log_debug!("NUMA support not available, ignoring."),
+            Err(Errno::ENOSYS) => {
+                log_debug_errno_field!(Errno::ENOSYS, "NUMA support not available, ignoring.");
+            }
             Err(e) if errno_is_not_supported(e) => {
-                log_warning!("NUMA policy not supported by kernel, ignoring.");
+                log_warning_errno_field!(e, "NUMA policy not supported by kernel, ignoring.");
             }
             r => step!(EXIT_NUMA_POLICY, r, "Failed to set NUMA memory policy"),
         }
@@ -3699,7 +3715,7 @@ fn apply_process_settings(context: &ExecContext) -> Step {
         const PR_SET_MEMORY_MERGE: libc::c_int = 67;
         match prctl_safe(PR_SET_MEMORY_MERGE, ksm as u64, 0, 0, 0) {
             Err(e) if errno_is_not_supported(e) => {
-                log_debug!("KSM support not available, ignoring.")
+                log_debug_errno_field!(e, "KSM support not available, ignoring.");
             }
             r => {
                 step!(EXIT_KSM, r, "Failed to set KSM");
@@ -3708,7 +3724,8 @@ fn apply_process_settings(context: &ExecContext) -> Step {
     }
     match set_memory_thp(context.memory_thp) {
         Err(Errno::EOPNOTSUPP) => {
-            log_debug!(
+            log_debug_errno_field!(
+                Errno::EOPNOTSUPP,
                 "Setting MemoryTHP={} is not supported, ignoring.",
                 context.memory_thp
             );
@@ -3795,7 +3812,8 @@ fn acquire_user(
             flags |= UserCredsFlags::PREFER_NSS;
         }
         let creds = get_user_creds(name, flags).map_err(|e| {
-            log_error!(
+            log_error_errno_field!(
+                e,
                 "Failed to determine credentials for user '{name}': {}",
                 strerror_user(e)
             );
@@ -3813,7 +3831,8 @@ fn acquire_user(
     }
     if let Some(group) = &context.group {
         let (_, id) = get_group_creds(group, UserCredsFlags::empty()).map_err(|e| {
-            log_error!(
+            log_error_errno_field!(
+                e,
                 "Failed to determine credentials for group '{group}': {}",
                 strerror_group(e)
             );
@@ -3856,7 +3875,7 @@ fn enter_cgroup(
     let target = if stay_above { cgroup_path } else { &subcgroup };
     match cg_attach(target, 0) {
         Err(Errno::EUCLEAN) => refuse!(
-            EXIT_CGROUP,
+            field: EXIT_CGROUP,
             Errno::EUCLEAN,
             "Failed to attach process to cgroup '{target}', because the cgroup or one of its parents or siblings is in the threaded mode."
         ),
@@ -3938,7 +3957,7 @@ fn apply_late_restrictions(
     if prctl_safe(libc::PR_GET_SECUREBITS, 0, 0, 0, 0) != Ok(context.secure_bits) {
         if let Err(e) = capability_gain_cap_setpcap() {
             refuse!(
-                EXIT_CAPABILITIES,
+                field: EXIT_CAPABILITIES,
                 e,
                 "Failed to gain CAP_SETPCAP for setting secure bits"
             );
@@ -4439,7 +4458,7 @@ pub fn exec_invoke(invocation: ExecInvocation) -> Step<Outcome> {
         needs_sandboxing,
     ) {
         Ok(env) => env,
-        Err(_) => refuse!(EXIT_MEMORY, Errno::ENOMEM, "Out of memory."),
+        Err(_) => refuse!(field: EXIT_MEMORY, Errno::ENOMEM, "Out of memory."),
     };
     let pass_env = build_pass_environment(&context);
     // Between the default, which is in the parameters, and what the unit sets itself.
@@ -4656,7 +4675,7 @@ pub fn exec_invoke(invocation: ExecInvocation) -> Step<Outcome> {
         }
         match setup_shareable_ns(storage, libc::CLONE_NEWUSER) {
             Err(e) if errno_is_privilege(e) => refuse!(
-                EXIT_USER,
+                field: EXIT_USER,
                 e,
                 "UserNamespacePath= is configured, but user namespace setup not permitted, refusing."
             ),

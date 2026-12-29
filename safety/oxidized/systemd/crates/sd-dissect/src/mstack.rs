@@ -234,8 +234,9 @@ fn mstack_load_one(mstack: &mut MStack, dir: &str, dir_fd: BorrowedFd, fname: &s
         .map(|p| (T::Bind, p))
         .or_else(|| Some((T::Robind, parameter("robind@")?)))
     {
-        let p = unit_name_path_unescape(p)
-            .inspect_err(|_| log_debug!("Cannot unescape path '{p}' of '{dir}/{fname}'"))?;
+        let p = unit_name_path_unescape(p).inspect_err(|e| {
+            log_debug_errno_field!(e, "Cannot unescape path '{p}' of '{dir}/{fname}'");
+        })?;
         let same = |m: &MStackMount| {
             matches!(m.mount_type, T::Bind | T::Robind)
                 && path_equal(m.r#where.as_deref().unwrap_or_default(), &p)

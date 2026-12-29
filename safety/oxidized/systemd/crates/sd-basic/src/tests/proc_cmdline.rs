@@ -1,7 +1,7 @@
 use super::*;
-use crate::initrd_util::in_initrd_force;
 use std::os::unix::ffi::OsStrExt;
 
+use crate::initrd_util::in_initrd_force;
 #[path = "in_child.rs"]
 mod in_child;
 use in_child::in_child_of;

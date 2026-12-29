@@ -47,8 +47,8 @@ use sd_basic::strv::strv_contains;
 use sd_basic::time::{USEC_INFINITY, Usec};
 use sd_basic::utf8::ascii_is_valid;
 use sd_basic::{
-    Errno, Result, conf_log, conf_log_errno, log_debug, log_debug_errno, log_error_errno, log_info,
-    log_warning, log_warning_errno, string_table,
+    Errno, Result, conf_log, conf_log_errno, conf_log_errno_field, log_debug, log_debug_errno,
+    log_error_errno, log_info, log_warning, log_warning_errno, string_table,
 };
 use sd_device::{Device, DeviceAction, device_property_can_set, log_device_debug_errno};
 use sd_net_shared::arphrd_util::arphrd_to_hw_addr_len;
@@ -60,8 +60,8 @@ use sd_net_shared::netif_naming_scheme::{
 use sd_net_shared::netif_sriov::*;
 use sd_net_shared::netif_util::{net_get_unique_predictable_data, net_verify_hardware_address};
 use sd_net_shared::{
-    log_link_debug, log_link_debug_errno, log_link_error, log_link_error_errno, log_link_info,
-    log_link_warning, log_link_warning_errno,
+    log_link_debug, log_link_debug_errno, log_link_error_errno, log_link_error_errno_field,
+    log_link_info, log_link_warning, log_link_warning_errno,
 };
 use sd_netlink::netlink_types_rtnl::RTM_SETLINK;
 use sd_netlink::netlink_util::{LinkProperties, rtnl_get_link_info_full, rtnl_set_link_properties};
@@ -1106,8 +1106,9 @@ fn link_get_msi_irqs(link: &Link) -> Result<Option<Vec<u32>>> {
         .map_err(|e| log_link_error_errno!(link, e, "Failed to read directory device/msi_irqs"))?;
     let irqs = entries.iter().map(|entry| {
         let name = entry.name().unwrap_or_default();
-        safe_atou(name)
-            .inspect_err(|_| log_link_error!(link, "Failed to convert parse IRQ number: {name}"))
+        safe_atou(name).inspect_err(|e| {
+            log_link_error_errno_field!(link, e, "Failed to convert parse IRQ number: {name}");
+        })
     });
     irqs.collect::<Result<_>>().map(Some)
 }
@@ -1499,10 +1500,11 @@ fn parse_property_words(
         ) {
             Ok(Some(word)) => word,
             Ok(None) => return Ok(true),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Invalid syntax, ignoring assignment: {}",
                     c.rvalue
                 );
@@ -1641,10 +1643,11 @@ fn config_parse_wol_password(c: &ParseContext<'_>, config: &mut LinkConfig) -> R
     }
 
     let _ = warn_file_is_world_accessible(c.filename, None);
-    if link_parse_wol_password(config, c.rvalue.as_bytes()).is_err() {
-        conf_log!(
+    if let Err(e) = link_parse_wol_password(config, c.rvalue.as_bytes()) {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Failed to parse {}=, ignoring assignment: {}.",
             c.lvalue,
             c.rvalue

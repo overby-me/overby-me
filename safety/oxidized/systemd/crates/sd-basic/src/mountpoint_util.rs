@@ -459,7 +459,10 @@ pub fn mount_new_api_supported() -> bool {
 pub fn mount_option_supported(fstype: &str, key: &str, value: Option<&str>) -> Result<bool> {
     let fd = fsopen(fstype, FSOPEN_CLOEXEC).map_err(|e| {
         if e == Errno::ENODEV {
-            log_debug!("Kernel does not support file system type '{fstype}'.");
+            log_debug_errno_field!(
+                Errno::ENODEV,
+                "Kernel does not support file system type '{fstype}'."
+            );
             e
         } else {
             log_debug_errno!(e, "Failed to open superblock context for '{fstype}'")

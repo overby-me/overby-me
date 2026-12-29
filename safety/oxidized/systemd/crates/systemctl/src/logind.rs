@@ -12,7 +12,9 @@ use sd_basic::sd_login::*;
 use sd_basic::string_util::strna;
 use sd_basic::time::{USEC_INFINITY, format_timestamp_style};
 use sd_basic::user_util::uid_to_name;
-use sd_basic::{Errno, Result, log_debug, log_info, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug, log_error_errno_field, log_info, log_warning, log_warning_errno_field,
+};
 use sd_bus::names::*;
 use sd_bus::{Bus, Encode, RuntimeScope, Variant};
 use sd_bus_shared::bus_locator::{
@@ -46,7 +48,7 @@ fn logind_set_wall_message(c: &Context, bus: &Bus) {
     if !c.dry_run
         && let Err(e) = bus_call_method(bus, &BUS_LOGIN_MGR, "SetWallMessage", &(m, !c.no_wall))
     {
-        log_warning!("Failed to set wall message, ignoring: {e}");
+        log_warning_errno_field!(e, "Failed to set wall message, ignoring: {e}");
     }
 }
 
@@ -126,7 +128,7 @@ pub fn logind_reboot(c: &mut Context, a: Action) -> Result {
     let Err(e) = r else { return Ok(()) };
 
     if geteuid().is_root() && e.has_name(SD_BUS_ERROR_INTERACTIVE_AUTHORIZATION_REQUIRED) {
-        return Err(log_error_synthetic!(
+        return Err(log_error_errno_field!(
             e.errno(),
             "The current polkit policy does not allow root to ignore inhibitors without authentication in order to {}.\n\
              To allow this action, a new polkit rule is needed.\n\
@@ -134,7 +136,8 @@ pub fn logind_reboot(c: &mut Context, a: Action) -> Result {
             action_verb(a)
         ));
     }
-    let failed = |e: sd_bus::Error| log_error_synthetic!(e.errno(), "Call to {method} failed: {e}");
+    let failed =
+        |e: sd_bus::Error| log_error_errno_field!(e.errno(), "Call to {method} failed: {e}");
     if !e.has_name(SD_BUS_ERROR_UNKNOWN_METHOD) || a == Action::Sleep {
         return Err(failed(e));
     }
@@ -254,7 +257,7 @@ fn set_reboot_to<T: Encode>(c: &mut Context, method: &str, value: T, message: &s
     let bus = c.acquire_bus(BusFocus::Full)?;
     bus_call_method(&bus, &BUS_LOGIN_MGR, method, &(value,))
         .map(drop)
-        .map_err(|e| log_error_synthetic!(e.errno(), "{message}: {e}"))
+        .map_err(|e| log_error_errno_field!(e.errno(), "{message}: {e}"))
 }
 
 pub fn prepare_firmware_setup(c: &mut Context) -> Result {
@@ -299,7 +302,7 @@ pub fn logind_schedule_shutdown(c: &mut Context, a: Action) -> Result {
 
     logind_set_wall_message(c, &bus);
     bus_call_method(&bus, &BUS_LOGIN_MGR, "ScheduleShutdown", &(action, c.when)).map_err(|e| {
-        log_warning!("Failed to schedule shutdown: {e}");
+        log_warning_errno_field!(e, "Failed to schedule shutdown: {e}");
         e.errno()
     })?;
     if !c.quiet {
@@ -314,15 +317,19 @@ pub fn logind_cancel_shutdown(c: &mut Context) -> Result {
     bus_call_method(&bus, &BUS_LOGIN_MGR, "CancelScheduledShutdown", &())
         .map(drop)
         .map_err(|e| {
-            log_warning!("Failed to talk to logind, shutdown hasn't been cancelled: {e}");
+            log_warning_errno_field!(
+                e,
+                "Failed to talk to logind, shutdown hasn't been cancelled: {e}"
+            );
             e.errno()
         })
 }
 
 pub fn logind_show_shutdown(c: &mut Context) -> Result {
     let bus = c.acquire_bus(BusFocus::Full)?;
-    let reply = bus_get_property(&bus, &BUS_LOGIN_MGR, "ScheduledShutdown")
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to query scheduled shutdown: {e}"))?;
+    let reply = bus_get_property(&bus, &BUS_LOGIN_MGR, "ScheduledShutdown").map_err(|e| {
+        log_error_errno_field!(e.errno(), "Failed to query scheduled shutdown: {e}")
+    })?;
     let Variant((action, elapse)) = reply.read::<Variant<(&str, u64)>>()?;
     if action.is_empty() {
         let level = if c.quiet { LOG_DEBUG } else { LOG_ERR };
@@ -361,7 +368,7 @@ pub fn help_boot_loader_entry(c: &mut Context) -> Result {
     let bus = c.acquire_bus(BusFocus::Full)?;
     let l: Vec<String> = bus_get_property_value(&bus, &BUS_LOGIN_MGR, "BootLoaderEntries")
         .map_err(|e| {
-            log_error_synthetic!(e.errno(), "Failed to enumerate boot loader entries: {e}")
+            log_error_errno_field!(e.errno(), "Failed to enumerate boot loader entries: {e}")
         })?;
     if l.is_empty() {
         return Err(log_error_synthetic!(

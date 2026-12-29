@@ -5,7 +5,7 @@
 //! arrays and attributes as objects, but reads plain integers for both. Its booleans are the strings YES and NO.
 
 use sd_basic::hexdecoct::base64mem_full;
-use sd_basic::{Errno, Result, log_debug};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno_field};
 use sd_shared::crypto_util::openssl_pubkey_to_pem;
 use sd_varlink::json::{self, Builder, Value};
 
@@ -446,8 +446,9 @@ pub fn tpm2_nv_certify(
         nv_public.nv_index
     );
     check_audit_session(c, audit_session)?;
-    let nv_index = tpm2_index_from_handle(c, nv_handle)
-        .inspect_err(|_| log_debug!("Failed to get index from TPM handle"))?;
+    let nv_index = tpm2_index_from_handle(c, nv_handle).inspect_err(|e| {
+        log_debug_errno_field!(e, "Failed to get index from TPM handle");
+    })?;
     if nv_index != nv_public.nv_index {
         return Err(log_debug_synthetic!(
             Errno::EINVAL,

@@ -6,7 +6,7 @@ use nix::fcntl::{FallocateFlags, fallocate};
 use nix::sys::stat::fstat;
 use sd_basic::errno::errno_is_not_supported;
 use sd_basic::log::LOG_ERR;
-use sd_basic::{Errno, Result, log_error, log_info};
+use sd_basic::{Errno, Result, log_error, log_error_errno_field, log_info};
 use sd_dissect::libblkid::{
     BLKID_PARTS_MAGIC, BLKID_SUBLKS_BADCSUM, BLKID_SUBLKS_MAGIC, BlkidProbe,
 };
@@ -37,13 +37,12 @@ impl Context {
                 log_error!("Failed to enable superblock and partition probing.");
             })?;
 
-        while probe
-            .do_probe()
-            .inspect_err(|_| log_error!("Failed to probe for file systems."))?
-        {
-            probe
-                .do_wipe(false)
-                .inspect_err(|_| log_error!("Failed to wipe file system signature."))?;
+        while probe.do_probe().inspect_err(|e| {
+            log_error_errno_field!(e, "Failed to probe for file systems.");
+        })? {
+            probe.do_wipe(false).inspect_err(|e| {
+                log_error_errno_field!(e, "Failed to wipe file system signature.");
+            })?;
         }
         Ok(())
     }

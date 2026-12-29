@@ -9,7 +9,7 @@ use sd_basic::parse_util::{parse_boolean, parse_mode, safe_atou64, safe_atoux64}
 use sd_basic::path_util::last_path_component;
 use sd_basic::string_util::{VersionFlags, one_zero, version_is_valid};
 use sd_basic::time::USEC_INFINITY;
-use sd_basic::{Errno, Result, log_debug};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno_field};
 
 use crate::sysupdate_instance::InstanceMetadata;
 
@@ -76,7 +76,7 @@ fn pattern_split(pattern: &str) -> Result<Vec<PatternElement>> {
             }
         } else if at {
             let Some(t) = Field::from_char(e) else {
-                log_debug!("Unknown pattern field marker '@{e}'.");
+                log_debug_errno_field!(Errno::EINVAL, "Unknown pattern field marker '@{e}'.");
                 return Err(Errno::EINVAL);
             };
             if found.contains(&t) {

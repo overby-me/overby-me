@@ -86,6 +86,9 @@ bitflags::bitflags! {
 fn open_read(dir_fd: BorrowedFd, filename: &str, flags: OFlag) -> Result<OwnedFd> {
     let flags = flags | OFlag::O_RDONLY | OFlag::O_CLOEXEC;
     if filename.is_empty() {
+        if std::os::fd::AsRawFd::as_raw_fd(&dir_fd) == libc::AT_FDCWD {
+            return Err(Errno::ENOENT);
+        }
         return fd_reopen(dir_fd, flags);
     }
     let (dir_fd, filename) = resolve_xat_fdroot(dir_fd, filename);

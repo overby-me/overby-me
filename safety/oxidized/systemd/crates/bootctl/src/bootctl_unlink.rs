@@ -12,8 +12,8 @@ use sd_basic::glob_util::fnmatch;
 use sd_basic::id128::{Id128, errno_is_machine_id_unset, id128_get_machine_at};
 use sd_basic::path_util::{path_extract_directory, path_join, path_startswith};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_error_errno_field, log_info, log_warning, log_warning_errno,
 };
 use sd_boot_shared::boot_entry::{BootEntryToken, BootEntryTokenType, boot_entry_token_ensure_at};
 use sd_boot_shared::bootspec::{BootConfig, BootEntry, BootEntrySource};
@@ -94,8 +94,11 @@ fn unref_unlink_file(
         }
     }
     match path_extract_directory(path) {
-        Err(_) => {
-            log_debug!("Failed to extract parent directory of '{path}', ignoring.");
+        Err(r) => {
+            log_debug_errno_field!(
+                r,
+                "Failed to extract parent directory of '{path}', ignoring."
+            );
         }
         Ok(parent) => {
             match chase_and_unlinkat(root_fd, root_fd, &parent, flags, UnlinkatFlags::RemoveDir) {
@@ -263,10 +266,13 @@ fn run_unlink(c: &mut UnlinkContext, id: Option<&str>, dry_run: bool) -> Result 
             let token = c.entry_token.token.as_deref().unwrap_or_default();
             let mut ids = boot_config_find_oldest_commit(&config, token).map_err(|e| match e {
                 Errno::ENXIO => {
-                    log_error_synthetic!(e, "No suitable boot menu entry to delete found.")
+                    log_error_errno_field!(e, "No suitable boot menu entry to delete found.")
                 }
                 Errno::EBUSY => {
-                    log_error_synthetic!(e, "Refusing to remove currently booted boot menu entry.")
+                    log_error_errno_field!(
+                        e,
+                        "Refusing to remove currently booted boot menu entry."
+                    )
                 }
                 e => log_error_errno!(e, "Failed to find suitable oldest boot menu entry"),
             })?;

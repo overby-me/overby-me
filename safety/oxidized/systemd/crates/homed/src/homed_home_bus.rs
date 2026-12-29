@@ -6,7 +6,7 @@ use libc::uid_t;
 use sd_basic::bus_label::{bus_label_escape, bus_label_unescape};
 use sd_basic::errno::strerror;
 use sd_basic::user_util::parse_uid;
-use sd_basic::{Result, log_warning, log_warning_errno};
+use sd_basic::{Result, log_warning_errno, log_warning_errno_field};
 use sd_bus::bus_creds::SD_BUS_CREDS_EUID;
 use sd_bus::bus_objects::{
     ObjectContext, SD_BUS_VTABLE_PROPERTY_CONST as CONST,
@@ -101,8 +101,11 @@ fn home_verify_polkit_async(
 
 /// The record as text, and whether something was left out. `message` is what asks for it, if anything does.
 pub fn bus_home_get_record_json(h: &Home, message: Option<&Message>) -> Result<(String, bool)> {
-    let trusted = bus_home_client_is_trusted(h, message, false).unwrap_or_else(|_| {
-        log_warning!("Failed to determine whether client is trusted, assuming untrusted.");
+    let trusted = bus_home_client_is_trusted(h, message, false).unwrap_or_else(|e| {
+        log_warning_errno_field!(
+            e,
+            "Failed to determine whether client is trusted, assuming untrusted."
+        );
         false
     });
     let augmented = home_augment_status(h, record_flags(trusted))?;

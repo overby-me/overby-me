@@ -1,10 +1,10 @@
 use super::value::Repeated;
 use super::{Kind, Map, Position, Value, check_string};
 use crate::Errno;
-use crate::utf8::utf8_encoded_valid_unichar;
 use std::io::Read;
 use std::sync::Arc;
 
+use crate::utf8::utf8_encoded_valid_unichar;
 const DEPTH_MAX: usize = 2048;
 
 bitflags::bitflags! {
@@ -25,6 +25,12 @@ pub struct ParseError {
     pub errno: Errno,
     pub line: u32,
     pub column: u32,
+}
+
+impl crate::log::ToErrno for ParseError {
+    fn to_errno(&self) -> Errno {
+        self.errno
+    }
 }
 
 impl From<ParseError> for Errno {

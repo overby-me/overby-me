@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::net::SocketAddr;
 
 use libsystemd_network::event_util::{event_reset_time_relative, event_source_disable_unref};
+use sd_basic::conf_log_errno_field;
 use sd_basic::creds_util::{read_credential, read_credential_string};
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::fileio::{ReadFullFileFlags, read_full_file_full, warn_file_is_world_accessible};
@@ -17,7 +18,7 @@ use sd_basic::parse_util::{parse_boolean, parse_ip_port, safe_atou, safe_atou16}
 use sd_basic::path_util::path_extract_filename;
 use sd_basic::random_util::random_u64_range;
 use sd_basic::socket_address::Sockaddr;
-use sd_basic::socket_netlink::in_addr_port_ifindex_name_from_string_auto;
+use sd_basic::socket_netlink::in_addr_port_from_string_auto;
 use sd_basic::string_util::strstrip;
 use sd_basic::time::USEC_PER_MSEC;
 use sd_daemon_shared::sd_resolve::{ResolveHints, ResolveReply, gai_strerror, resolve_getaddrinfo};
@@ -481,11 +482,14 @@ pub fn config_parse_wireguard_listen_port(c: &ParseContext<'_>, port: &mut u16) 
         "" | "auto" => *port = 0,
         rvalue => match parse_ip_port(rvalue) {
             Ok(p) => *port = p,
-            Err(_) => conf_log!(
-                c,
-                LOG_WARNING,
-                "Invalid port specification, ignoring assignment: {rvalue}"
-            ),
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Invalid port specification, ignoring assignment: {rvalue}"
+                );
+            }
         },
     }
     Ok(false)
@@ -649,13 +653,17 @@ pub fn config_parse_wireguard_allowed_ips(c: &ParseContext<'_>, w: &mut Wireguar
                     return true;
                 }
             };
-            let Ok(prefix) = in_addr_prefix_from_string_auto(&word) else {
-                conf_log!(
-                    c,
-                    LOG_WARNING,
-                    "Network address is invalid, ignoring assignment: {word}"
-                );
-                continue;
+            let prefix = match in_addr_prefix_from_string_auto(&word) {
+                Ok(v) => v,
+                Err(e) => {
+                    conf_log_errno_field!(
+                        c,
+                        LOG_WARNING,
+                        e,
+                        "Network address is invalid, ignoring assignment: {word}"
+                    );
+                    continue;
+                }
             };
             let masked = InAddrPrefix::new(
                 in_addr_mask(prefix.address, prefix.prefixlen),
@@ -699,8 +707,8 @@ fn parse_endpoint(c: &ParseContext<'_>, peer: &mut WireguardPeer) -> bool {
         }
     };
 
-    if let Ok(a) = in_addr_port_ifindex_name_from_string_auto(endpoint) {
-        peer.endpoint.set(Some(SocketAddr::new(a.address, a.port)));
+    if let Ok((address, port)) = in_addr_port_from_string_auto(endpoint) {
+        peer.endpoint.set(Some(SocketAddr::new(address, port)));
         peer.endpoint_host = None;
         peer.endpoint_port = None;
         return true;
@@ -722,10 +730,11 @@ fn parse_endpoint(c: &ParseContext<'_>, peer: &mut WireguardPeer) -> bool {
         );
         return false;
     }
-    if parse_ip_port(port).is_err() {
-        conf_log!(
+    if let Err(e) = parse_ip_port(port) {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Invalid port of endpoint, ignoring assignment: {rvalue}"
         );
         return false;
@@ -764,17 +773,18 @@ fn parse_route_table(c: &ParseContext<'_>, m: &Manager) -> Option<u32> {
     if parse_boolean(c.rvalue) == Ok(false) {
         return Some(0);
     }
-    let table = manager_get_route_table_from_string(&m.route_table_numbers_by_name, c.rvalue).ok();
-    if table.is_none() {
-        conf_log!(
+    let table = manager_get_route_table_from_string(&m.route_table_numbers_by_name, c.rvalue);
+    if let Err(e) = table {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Failed to parse {}=, ignoring assignment: {}",
             c.lvalue,
             c.rvalue
         );
     }
-    table
+    table.ok()
 }
 
 pub fn config_parse_wireguard_route_table(
@@ -885,7 +895,7 @@ fn wireguard_peer_verify(
     }
     let public_key_file = peer.public_key_file.as_deref();
     wireguard_read_key_file(public_key_file, &mut peer.public_key).map_err(|e| {
-        log_netdev_synthetic!(
+        log_link_full_errno_field!(
             ifname,
             LOG_ERR,
             e,
@@ -903,7 +913,7 @@ fn wireguard_peer_verify(
     }
     let preshared_key_file = peer.preshared_key_file.as_deref();
     wireguard_read_key_file(preshared_key_file, &mut peer.preshared_key).map_err(|e| {
-        log_netdev_synthetic!(
+        log_link_full_errno_field!(
             ifname,
             LOG_ERR,
             e,

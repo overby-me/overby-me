@@ -57,7 +57,7 @@ fn call(vl: &mut Varlink, method: &str, parameters: Builder) -> Result<Reply> {
     };
     let e = error_to_errno(id, &reply.parameters);
     if e == Errno::EBADR {
-        log_error!("Failed to issue {method}() varlink call: {id}");
+        log_error_errno_field!(e, "Failed to issue {method}() varlink call: {id}");
     } else {
         log_error_errno!(e, "Failed to issue {method}() varlink call");
     }

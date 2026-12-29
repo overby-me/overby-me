@@ -8,7 +8,7 @@ use sd_basic::errno::errno_is_ioctl_not_supported;
 use sd_basic::log::{LOG_DEBUG, LOG_WARNING};
 use sd_basic::string_table;
 use sd_basic::string_util::endswith_set;
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_full_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno_field, log_error_errno, log_full_errno};
 
 string_table! {
     pub enum ImportType {
@@ -118,7 +118,8 @@ pub fn raw_strip_suffixes(name: &str) -> String {
 pub fn import_assign_pool_quota_and_warn(path: &str) -> Result {
     match btrfs_subvol_auto_qgroup(path, 0, true) {
         Err(Errno::ENOTTY) => {
-            log_debug!(
+            log_debug_errno_field!(
+                Errno::ENOTTY,
                 "Failed to set up quota hierarchy for {path}, as directory is not on btrfs or not a subvolume. Ignoring."
             );
         }

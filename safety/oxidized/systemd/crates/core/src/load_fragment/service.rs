@@ -16,7 +16,7 @@ use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::signal_util::signal_from_string;
 use sd_basic::time::{USEC_INFINITY, Usec, parse_sec, parse_sec_fix_0};
 use sd_basic::unit_def::{ExecDirectoryType, JobMode, NotifyAccess, UnitDependency};
-use sd_basic::{Errno, Result, conf_log, conf_log_errno, log_notice};
+use sd_basic::{Errno, Result, conf_log, conf_log_errno, conf_log_errno_field, log_notice};
 use sd_bus::bus_internal::service_name_is_valid;
 
 use super::generic::patch_var_run;
@@ -76,9 +76,10 @@ pub fn config_parse_kill_mode(c: &ParseContext<'_>, data: &mut KillMode) -> Resu
         return Ok(false);
     }
     let Some(mode) = KillMode::from_string(c.rvalue) else {
-        conf_log!(
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            Errno::EINVAL,
             "Failed to parse kill mode specification, ignoring: {}",
             c.rvalue
         );
@@ -166,15 +167,19 @@ pub fn config_parse_service_timeout(
     m: &mut Manager,
     u: UnitIdx,
 ) -> Result<bool> {
-    let Ok(usec) = parse_sec_fix_0(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse {}= parameter, ignoring: {}",
-            c.lvalue,
-            c.rvalue
-        );
-        return Ok(false);
+    let usec = match parse_sec_fix_0(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse {}= parameter, ignoring: {}",
+                c.lvalue,
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let s = m[u].service_mut();
     s.start_timeout_defined = true;
@@ -191,10 +196,11 @@ pub fn config_parse_timeout_abort(c: &ParseContext<'_>, data: &mut Usec) -> Resu
         *data = 0;
         return Ok(false);
     }
-    *data = parse_sec(c.rvalue).inspect_err(|_| {
-        conf_log!(
+    *data = parse_sec(c.rvalue).inspect_err(|e| {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Failed to parse {}= setting, ignoring: {}",
             c.lvalue,
             c.rvalue
@@ -280,11 +286,19 @@ pub fn config_parse_set_status(c: &ParseContext<'_>, data: &mut ExitStatusSet) -
         // Numbers are statuses, although they could be signals as well.
         let r = if let Ok(status) = exit_status_from_string(&word) {
             data.status.set(status.into())
-        } else if let Ok(signal) = signal_from_string(&word) {
-            data.signal.set(signal as u32)
         } else {
-            conf_log!(c, LOG_WARNING, "Failed to parse value, ignoring: {word}");
-            continue;
+            match signal_from_string(&word) {
+                Ok(signal) => data.signal.set(signal as u32),
+                Err(e) => {
+                    conf_log_errno_field!(
+                        c,
+                        LOG_WARNING,
+                        e,
+                        "Failed to parse value, ignoring: {word}"
+                    );
+                    continue;
+                }
+            }
         };
         if let Err(e) = r {
             conf_log_errno!(
@@ -343,12 +357,15 @@ pub fn config_parse_open_file(c: &ParseContext<'_>, data: &mut Vec<OpenFile>) ->
     }
     match open_file_parse(c.rvalue) {
         Ok(of) => data.push(of),
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse OpenFile= setting, ignoring: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse OpenFile= setting, ignoring: {}",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }
@@ -364,10 +381,11 @@ pub fn config_parse_luo_sessions(c: &ParseContext<'_>, data: &mut Vec<String>) -
         let word = match extract_first_word(&mut p, None, ExtractFlags::empty()) {
             Ok(Some(word)) => word,
             Ok(None) => break,
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse LUOSession= value, ignoring: {}",
                     c.rvalue
                 );
@@ -395,14 +413,18 @@ pub fn config_parse_luo_sessions(c: &ParseContext<'_>, data: &mut Vec<String>) -
 }
 
 pub fn config_parse_job_mode_isolate(c: &ParseContext<'_>, data: &mut JobMode) -> Result<bool> {
-    let Ok(b) = parse_boolean(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse boolean, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let b = match parse_boolean(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse boolean, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     log_notice!(
         "{} is deprecated. Please use OnFailureJobMode= instead",
@@ -421,14 +443,18 @@ pub fn config_parse_job_timeout_sec(
     m: &mut Manager,
     u: UnitIdx,
 ) -> Result<bool> {
-    let Ok(usec) = parse_sec_fix_0(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse JobTimeoutSec= parameter, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let usec = match parse_sec_fix_0(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse JobTimeoutSec= parameter, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     // For old unit files, from before there were two of them.
     if !m[u].job_running_timeout_set {
@@ -443,14 +469,18 @@ pub fn config_parse_job_running_timeout_sec(
     m: &mut Manager,
     u: UnitIdx,
 ) -> Result<bool> {
-    let Ok(usec) = parse_sec_fix_0(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse JobRunningTimeoutSec= parameter, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let usec = match parse_sec_fix_0(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse JobRunningTimeoutSec= parameter, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     m[u].job_running_timeout = usec;
     m[u].job_running_timeout_set = true;
@@ -476,21 +506,25 @@ pub fn config_parse_manager_emergency_action(
     match parse_emergency_action(c.rvalue, scope) {
         Ok(action) => *data = action,
         Err(Errno::EOPNOTSUPP) => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::EOPNOTSUPP,
                 "{}= specified as {scope} mode action, ignoring: {}",
                 c.lvalue,
                 c.rvalue
             );
         }
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse {}=, ignoring: {}",
-            c.lvalue,
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse {}=, ignoring: {}",
+                c.lvalue,
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }
@@ -536,12 +570,15 @@ pub fn config_parse_swap_priority(
         return Ok(false);
     }
     match safe_atoi(c.rvalue) {
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Invalid swap priority '{}', ignoring.",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Invalid swap priority '{}', ignoring.",
+                c.rvalue
+            );
+        }
         Ok(..-1) => conf_log!(
             c,
             LOG_WARNING,
@@ -602,12 +639,15 @@ pub fn parse_show_status(s: &str) -> Result<ShowStatus> {
 pub fn config_parse_show_status(c: &ParseContext<'_>, data: &mut ShowStatus) -> Result<bool> {
     match parse_show_status(c.rvalue) {
         Ok(status) => *data = status,
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse show status setting, ignoring: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse show status setting, ignoring: {}",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }
@@ -619,9 +659,10 @@ pub fn config_parse_output_restricted(c: &ParseContext<'_>, data: &mut ExecOutpu
         "syslog+console" => (O::JournalAndConsole, true),
         rvalue => {
             let Some(output) = O::from_string(rvalue) else {
-                conf_log!(
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    Errno::EINVAL,
                     "Failed to parse output type, ignoring: {rvalue}"
                 );
                 return Ok(false);
@@ -656,12 +697,15 @@ pub fn config_parse_output_restricted(c: &ParseContext<'_>, data: &mut ExecOutpu
 pub fn config_parse_crash_chvt(c: &ParseContext<'_>, data: &mut i32) -> Result<bool> {
     match parse_crash_chvt(c.rvalue) {
         Ok(vt) => *data = vt,
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse CrashChangeVT= setting, ignoring: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse CrashChangeVT= setting, ignoring: {}",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }

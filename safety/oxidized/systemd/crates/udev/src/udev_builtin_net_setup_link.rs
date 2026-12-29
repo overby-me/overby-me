@@ -6,8 +6,8 @@ use std::cell::RefCell;
 
 use sd_basic::{Errno, Result, log_debug};
 use sd_device::{
-    DeviceAction, log_device_debug, log_device_error, log_device_error_errno,
-    log_device_warning_errno,
+    DeviceAction, log_device_debug, log_device_debug_errno_field, log_device_error,
+    log_device_error_errno, log_device_warning_errno,
 };
 use sd_net_shared::netif_naming_scheme::{NamingSchemeFlags, naming_scheme_has};
 
@@ -57,7 +57,11 @@ fn builtin_net_setup_link(event: &mut UdevEvent, argv: &[String]) -> Result {
         let ctx = ctx.as_mut().ok_or(Errno::ENXIO)?;
         let mut link = match link_new(ctx, event) {
             Err(Errno::ENODEV) => {
-                log_device_debug!(&dev, "Link vanished while getting information, ignoring.");
+                log_device_debug_errno_field!(
+                    &dev,
+                    Errno::ENODEV,
+                    "Link vanished while getting information, ignoring."
+                );
                 return Ok(());
             }
             r => {
@@ -65,16 +69,18 @@ fn builtin_net_setup_link(event: &mut UdevEvent, argv: &[String]) -> Result {
             }
         };
         let Some(config) = link_get_config(ctx, &link) else {
-            log_device_debug!(
+            log_device_debug_errno_field!(
                 &dev,
+                Errno::ENOENT,
                 "No matching link configuration found, ignoring device."
             );
             return Ok(());
         };
         match link_apply_config(ctx, &config, &mut link, event) {
             Err(Errno::ENODEV) => {
-                log_device_debug!(
+                log_device_debug_errno_field!(
                     &dev,
+                    Errno::ENODEV,
                     "Link vanished while applying configuration, ignoring."
                 );
             }

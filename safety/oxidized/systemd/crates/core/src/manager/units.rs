@@ -10,7 +10,7 @@ use sd_basic::pidref::PidRef;
 use sd_basic::unit_def::{UnitLoadState, unit_name_from_dbus_path};
 use sd_basic::unit_file::lookup_paths_timestamp_hash_same;
 use sd_basic::unit_name::{UnitNameFlags, unit_name_is_valid, unit_name_to_type};
-use sd_basic::{Errno, Result, log_full, log_warning, log_warning_errno};
+use sd_basic::{Errno, Result, log_full_errno_field, log_warning, log_warning_errno};
 use sd_bus::Error;
 use sd_bus::names::{BUS_ERROR_NO_UNIT_FOR_INVOCATION_ID, SD_BUS_ERROR_INVALID_ARGS};
 
@@ -113,13 +113,10 @@ pub fn manager_load_startable_unit_or_warn(
             (Some(name), _) => ("unit", name),
             (None, path) => ("unit file", path.unwrap_or_default()),
         };
-        log_full!(log_level, "Failed to load {what} {which}: {e}");
+        log_full_errno_field!(log_level, e, "Failed to load {what} {which}: {e}");
         e.errno()
     })?;
-    bus_unit_validate_load_state(m, u).map_err(|e| {
-        log_full!(log_level, "{e}");
-        e.errno()
-    })?;
+    bus_unit_validate_load_state(m, u).map_err(|e| log_full_errno_field!(log_level, e, "{e}"))?;
     Ok(u)
 }
 

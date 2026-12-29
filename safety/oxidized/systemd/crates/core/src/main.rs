@@ -61,8 +61,8 @@ use sd_basic::time::{DualTimestamp, USEC_PER_MSEC, format_timespan, now};
 use sd_basic::unit_def::JobMode;
 use sd_basic::virt::{in_container, running_in_chroot};
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_full, log_full_errno, log_info,
-    log_struct_errno, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno_field, log_error, log_error_errno, log_full,
+    log_full_errno, log_info, log_struct_errno, log_warning_errno,
 };
 use sd_shared::build::version;
 use sd_shared::pager::{pager_close, pager_open};
@@ -341,12 +341,16 @@ impl Systemd {
         let job = match manager_add_job(m, JobType::Start, target, JobMode::Isolate) {
             Err(e) if e.errno() == Errno::EPERM => {
                 let message = e.bus_error_message();
-                log_debug!("Default target could not be isolated, starting instead: {message}");
+                log_debug_errno_field!(
+                    e,
+                    "Default target could not be isolated, starting instead: {message}"
+                );
                 manager_add_job(m, JobType::Start, target, JobMode::Replace).map_err(|e| {
                     self.error_message = Some("Failed to start default target");
                     let message = e.bus_error_message();
-                    sd_basic::log_struct!(
+                    sd_basic::log_struct_errno_field!(
                         LOG_EMERG,
+                        e,
                         ["MESSAGE_ID" => SD_MESSAGE_CORE_START_TARGET_FAILED],
                         "Failed to start default target: {message}"
                     );
@@ -356,9 +360,10 @@ impl Systemd {
             Err(e) => {
                 self.error_message = Some("Failed to isolate default target");
                 let message = e.bus_error_message();
-                sd_basic::log_struct!(
-                    LOG_EMERG,
-                    ["MESSAGE_ID" => SD_MESSAGE_CORE_ISOLATE_TARGET_FAILED],
+                sd_basic::log_struct_errno_field!(
+                        LOG_EMERG,
+                        e,
+                        ["MESSAGE_ID" => SD_MESSAGE_CORE_ISOLATE_TARGET_FAILED],
                     "Failed to isolate default target: {message}"
                 );
                 return Err(e.errno());

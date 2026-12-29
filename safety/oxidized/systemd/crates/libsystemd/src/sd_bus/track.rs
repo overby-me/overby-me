@@ -5,8 +5,6 @@ use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::ops::Bound;
 use std::ptr;
 
-use sd_basic::log_debug;
-
 use super::bus::{
     bus_origin_changed, bus_resolve, sd_bus_add_match_async, sd_bus_ref, sd_bus_unref,
 };
@@ -17,6 +15,7 @@ use super::message::*;
 use super::slot::sd_bus_slot_unref;
 use super::types::*;
 use super::util::*;
+use sd_basic::{log_debug, log_debug_errno_field};
 
 unsafe fn track_item_free(i: *mut BusTrackItem) {
     sd_bus_slot_unref((*i).slot);
@@ -169,10 +168,12 @@ unsafe extern "C" fn name_owner_changed_install_callback(
     let item = userdata.cast::<BusTrackItem>();
     let e = sd_bus_message_get_error(message);
     if !e.is_null() {
-        log_debug!(
+        let r = sd_bus_error_get_errno(e);
+        log_debug_errno_field!(
+            sd_basic::Errno::from_raw(r),
             "Failed to install match for tracking name '{}': {}",
             Na((*item).name),
-            bus_error_message(e, sd_bus_error_get_errno(e))
+            bus_error_message(e, r)
         );
         bus_track_remove_name_fully((*item).track, (*item).name);
     }

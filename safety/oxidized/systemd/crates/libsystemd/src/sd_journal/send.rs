@@ -524,6 +524,7 @@ mod tests {
     use super::*;
 
     /// All fields as if there was a `long double` in the first one.
+    #[expect(improper_ctypes_definitions, reason = "it is only called from Rust")]
     unsafe extern "C" fn text(first: *const c_char, args: ...) -> Vec<Vec<u8>> {
         let mut fields = Vec::new();
         let mut format = first;

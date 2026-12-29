@@ -85,7 +85,10 @@ pub fn journal_access_check_and_warn(
             let _ = access_check_var_log_journal(want_other_users);
         }
         if !have_files {
-            crate::log_error!("No journal files were opened due to insufficient permissions.");
+            crate::log_error_errno_field!(
+                Errno::EACCES,
+                "No journal files were opened due to insufficient permissions."
+            );
             r = Err(Errno::EACCES);
         }
     }
@@ -93,16 +96,27 @@ pub fn journal_access_check_and_warn(
         match e {
             Errno::EACCES => {}
             Errno::ENODATA => {
-                crate::log_warning!("Journal file {path} is truncated, ignoring file.")
+                crate::log_warning_errno_field!(
+                    Errno::ENODATA,
+                    "Journal file {path} is truncated, ignoring file."
+                );
             }
             Errno::EPROTONOSUPPORT => crate::log_warning!(
                 "Journal file {path} uses an unsupported feature, ignoring file.\n\
                  Use SYSTEMD_LOG_LEVEL=debug journalctl --file={path} to see the details."
             ),
-            Errno::EBADMSG => crate::log_warning!("Journal file {path} corrupted, ignoring file."),
-            Errno::ETOOMANYREFS => crate::log_warning!(
-                "Too many journal files (limit is at {JOURNAL_FILES_MAX}) in scope, ignoring file '{path}'."
-            ),
+            Errno::EBADMSG => {
+                crate::log_warning_errno_field!(
+                    Errno::EBADMSG,
+                    "Journal file {path} corrupted, ignoring file."
+                );
+            }
+            Errno::ETOOMANYREFS => {
+                crate::log_warning_errno_field!(
+                    Errno::ETOOMANYREFS,
+                    "Too many journal files (limit is at {JOURNAL_FILES_MAX}) in scope, ignoring file '{path}'."
+                );
+            }
             _ => {
                 crate::log_warning_errno!(
                     e,

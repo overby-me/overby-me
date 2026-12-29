@@ -26,8 +26,8 @@ use sd_basic::stat_util::dir_is_empty;
 use sd_basic::string_util::empty_or_dash;
 use sd_basic::terminal_util::isatty_safe;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_notice, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_notice,
+    log_warning, log_warning_errno,
 };
 use sd_dissect::blockdev_list::{BlockDevListFlags, blockdev_list_print};
 use sd_dissect::dissect_image::VeritySettings;
@@ -438,7 +438,7 @@ fn parse_partition_types(s: &str, partitions: &mut Vec<GptPartitionType>) -> Res
     let mut p = Some(s);
     loop {
         let name = extract_first_word(&mut p, Some(","), flags).map_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e,
                 "Failed to extract partition type identifier or GUID: {}",
                 p.unwrap_or("(null)")
@@ -446,7 +446,7 @@ fn parse_partition_types(s: &str, partitions: &mut Vec<GptPartitionType>) -> Res
         })?;
         let Some(name) = name else { return Ok(()) };
         partitions.push(gpt_partition_type_from_string(&name).map_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e,
                 "'{name}' is not a valid partition type identifier or GUID"
             )
@@ -550,7 +550,13 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Arg>> {
                 } else {
                     match EmptyMode::from_string(arg()) {
                         Some(mode) => mode,
-                        None => refuse!("Failed to parse --empty= parameter: {}", arg()),
+                        None => {
+                            return Err(log_error_errno_field!(
+                                Errno::EINVAL,
+                                "Failed to parse --empty= parameter: {}",
+                                arg()
+                            ));
+                        }
                     }
                 };
             }
@@ -560,7 +566,7 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Arg>> {
             "sector-size" => a.sector_size = parse_sector_size(arg())?,
             "grain-size" => {
                 a.grain_size = parse_size(arg(), 1024).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --grain-size= parameter: {}", arg())
+                    log_error_errno_field!(e, "Failed to parse --grain-size= parameter: {}", arg())
                 })?;
                 if a.grain_size < 512 || !a.grain_size.is_power_of_two() {
                     refuse!("Grain size must be a power of 2 >= 512.");
@@ -578,7 +584,7 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Arg>> {
             }
             "size" => {
                 let parsed = parse_size(arg(), 1024).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --size= parameter: {}", arg())
+                    log_error_errno_field!(e, "Failed to parse --size= parameter: {}", arg())
                 })?;
                 let rounded = round_up_size(parsed, 4096);
                 if rounded == 0 {
@@ -609,8 +615,9 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Arg>> {
                 }
                 "random" => a.randomize = true,
                 seed => {
-                    a.seed = sd_id128_from_string(seed)
-                        .inspect_err(|_| log_error!("Failed to parse seed: {seed}"))?;
+                    a.seed = sd_id128_from_string(seed).inspect_err(|e| {
+                        log_error_errno_field!(e, "Failed to parse seed: {seed}");
+                    })?;
                     a.randomize = false;
                 }
             },
@@ -718,7 +725,13 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Arg>> {
                 } else {
                     match AppendMode::from_string(arg()) {
                         Some(mode) => mode,
-                        None => refuse!("Failed to parse --append-fstab= parameter: {}", arg()),
+                        None => {
+                            return Err(log_error_errno_field!(
+                                Errno::EINVAL,
+                                "Failed to parse --append-fstab= parameter: {}",
+                                arg()
+                            ));
+                        }
                     }
                 };
             }

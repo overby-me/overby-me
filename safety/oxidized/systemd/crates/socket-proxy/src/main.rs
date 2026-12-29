@@ -24,7 +24,8 @@ use sd_basic::socket_util::{
 };
 use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, Usec, parse_sec};
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_error, log_error_errno, log_error_errno_field, log_warning,
+    log_warning_errno,
 };
 use sd_daemon_shared::sd_resolve::{ResolveHints, ResolveReply, gai_strerror, resolve_getaddrinfo};
 use sd_event::{Enabled, EventLoop, HasEventLoop, SourceId};
@@ -472,7 +473,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             }
             "connections-max" => {
                 args.connections_max = safe_atou(opts.arg()).map_err(|e| {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         e,
                         "Failed to parse --connections-max= argument: {}",
                         opts.arg()
@@ -487,7 +488,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             }
             "exit-idle-time" => {
                 args.exit_idle_time = parse_sec(opts.arg()).map_err(|e| {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         e,
                         "Failed to parse --exit-idle-time= argument: {}",
                         opts.arg()
@@ -496,7 +497,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             }
             "proxy-protocol" => {
                 if opts.arg() != "v1" {
-                    return Err(log_error_synthetic!(
+                    return Err(log_error_errno_field!(
                         Errno::EINVAL,
                         "Failed to parse --proxy-protocol= argument: {}",
                         opts.arg()
@@ -540,8 +541,9 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
         Context::new(args).map_err(|e| log_error_errno!(e, "Failed to allocate event loop"))?;
     let _ = event_set_watchdog(&mut context.event);
 
-    let n = sd_listen_fds(true)
-        .inspect_err(|_| log_error!("Failed to receive sockets from parent."))?;
+    let n = sd_listen_fds(true).inspect_err(|error| {
+        log_error_errno_field!(error, "Failed to receive sockets from parent.");
+    })?;
     if n == 0 {
         return Err(log_error_synthetic!(
             Errno::EINVAL,

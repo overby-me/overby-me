@@ -2,9 +2,10 @@
 
 use sd_basic::Result;
 use sd_basic::install::{install_changes_dump, unit_file_preset_all};
+use sd_basic::log_error_errno_field;
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_unit_util::bus_deserialize_and_dump_unit_file_changes;
-use sd_shared::log_error_synthetic;
+
 use sd_shared::verbs::should_bypass;
 
 use crate::daemon_reload::daemon_reload;
@@ -35,7 +36,7 @@ pub fn verb_preset_all(_args: &[String], _data: usize, c: &mut Context) -> Resul
 
     let args = (c.preset_mode.as_str(), c.runtime, c.force > 0);
     let reply = bus_call_method(&bus, &BUS_SYSTEMD_MGR, "PresetAllUnitFiles", &args)
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to preset all units: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to preset all units: {e}"))?;
     bus_deserialize_and_dump_unit_file_changes(&reply, c.quiet)?;
     if !c.no_reload {
         daemon_reload(c, "Reload", false)?;

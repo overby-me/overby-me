@@ -6,7 +6,7 @@ use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
 use sd_basic::dlfcn_util::{Library, load_once};
-use sd_basic::{Errno, Result, log_debug, log_warning};
+use sd_basic::{Errno, Result, log_debug, log_warning_errno_field};
 
 const EVP_PKEY_RSA: c_int = 6;
 const EVP_PKEY_EC: c_int = 408;
@@ -119,8 +119,10 @@ fn libcrypto() -> Result<&'static LibCrypto> {
                 LibCrypto::load(&library).ok()
             })
             .ok_or_else(|| {
-                log_warning!("Neither libcrypto.so.4 nor libcrypto.so.3 could be loaded");
-                Errno::EOPNOTSUPP
+                log_warning_errno_field!(
+                    Errno::EOPNOTSUPP,
+                    "Neither libcrypto.so.4 nor libcrypto.so.3 could be loaded"
+                )
             })
     })
 }

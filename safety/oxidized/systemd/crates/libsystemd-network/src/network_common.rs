@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use sd_basic::env_util::getenv_bool;
 use sd_basic::format_ifname::format_ifname;
+use sd_basic::log::Cause;
 use sd_basic::socket_util::ReceivedMessage;
 use sd_basic::time::{
     TripleTimestamp, USEC_INFINITY, USEC_PER_MSEC, USEC_PER_SEC, Usec, timeval_load, usec_add,
@@ -60,14 +61,14 @@ macro_rules! log_interface_prefix_full {
 /// Behind the macros.
 pub fn log_interface(
     ifname: sd_basic::Result<String>,
-    error: Option<Errno>,
+    cause: impl Into<Cause>,
     code: (&'static str, u32, &'static str),
     message: std::fmt::Arguments<'_>,
 ) {
     let level = sd_basic::log::LOG_DEBUG;
     match ifname {
-        Ok(ifname) => sd_net_shared::log_interface_internal(&ifname, level, error, code, message),
-        Err(_) => sd_basic::log::log_internal(level, error, code, &[], message),
+        Ok(ifname) => sd_net_shared::log_interface_internal(&ifname, level, cause, code, message),
+        Err(_) => sd_basic::log::log_internal(level, cause, code, &[], message),
     }
 }
 

@@ -18,7 +18,7 @@ use sd_basic::log::{LOG_DEBUG, LogTarget, log_open, log_set_max_level, log_set_t
 use sd_basic::parse_util::safe_atoi;
 use sd_basic::string_util::string_has_cc;
 use sd_basic::strv::strv_split;
-use sd_basic::{Errno, Result, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_device::{udev_replace_chars, udev_replace_whitespace};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
@@ -219,8 +219,9 @@ fn set_options(argv: Vec<OsString>, settings: &mut Settings) -> Result<bool> {
             "config" => settings.config_file = opts.arg().to_string(),
             "page" => settings.page_code = parse_page_code(opts.arg())?,
             "sg-version" => {
-                settings.sg_version = safe_atoi(opts.arg())
-                    .inspect_err(|_| log_error!("Invalid SG version '{}'", opts.arg()))?;
+                settings.sg_version = safe_atoi(opts.arg()).inspect_err(|e| {
+                    log_error_errno_field!(e, "Invalid SG version '{}'", opts.arg());
+                })?;
                 if ![3, 4].contains(&settings.sg_version) {
                     return Err(log_error_synthetic!(
                         Errno::ERANGE,

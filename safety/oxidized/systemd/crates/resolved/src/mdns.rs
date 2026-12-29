@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 
 use sd_basic::in_addr_util::{in_addr_family, in_addr_prefix_covers};
+use sd_basic::log_debug_errno_field;
 use sd_basic::socket_address::socket_ipv6_is_enabled;
 use sd_dns::dns_answer::{DnsAnswerFlags, dns_answer_add, dns_answer_match_key};
 use sd_dns::dns_domain::dns_name_endswith;
@@ -213,8 +214,9 @@ fn mdns_scope_process_query(m: &mut Manager, s: &Rc<DnsScope>, p: &Rc<DnsPacket>
         // that is not us, we don't reply to the question and withdraw our conflicting records.
         if found.tentative
             && p.nscount() > 0
-            && mdns_do_tiebreak(key, &answer, p)
-                .inspect_err(|_| log_debug!("Failed to do tiebreaking"))?
+            && mdns_do_tiebreak(key, &answer, p).inspect_err(|e| {
+                log_debug_errno_field!(e, "Failed to do tiebreaking");
+            })?
         {
             for item in &answer {
                 if let Some(i) = dns_zone_get(&s.zone, &item.rr) {

@@ -28,7 +28,8 @@ use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::string_util::one_zero;
 use sd_basic::time::{NSEC_PER_USEC, USEC_PER_SEC, Usec};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_notice,
+    Errno, Result, log_debug_errno, log_debug_errno_field, log_error_errno, log_error_errno_field,
+    log_info, log_notice,
 };
 use sd_daemon_shared::bus_polkit::varlink_verify_polkit_async;
 use sd_daemon_shared::varlink_event::varlink_server_loop_auto;
@@ -146,7 +147,8 @@ fn verb_status(_: &[String], _: usize, args: &mut Args) -> Result<i32> {
         let resolved = match chase(p, c.root.as_deref(), ChaseFlags::PREFIX_ROOT) {
             Ok(r) => r.path,
             Err(Errno::ENOENT) => {
-                log_debug!(
+                log_debug_errno_field!(
+                    Errno::ENOENT,
                     "Hierarchy '{}{p}' does not exist, ignoring.",
                     c.root_prefix()
                 );
@@ -207,7 +209,8 @@ fn look_for_merged_hierarchies(c: &Context) -> Result<Option<&str>> {
         let resolved = match chase(p, c.root.as_deref(), ChaseFlags::PREFIX_ROOT) {
             Ok(r) => r.path,
             Err(Errno::ENOENT) => {
-                log_debug!(
+                log_debug_errno_field!(
+                    Errno::ENOENT,
                     "Hierarchy '{}{p}' does not exist, ignoring.",
                     c.root_prefix()
                 );
@@ -514,7 +517,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
                     return Ok(None);
                 }
                 args.mutable = Some(parse_mutable_mode(arg).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse argument to --mutable=: {arg}")
+                    log_error_errno_field!(e, "Failed to parse argument to --mutable=: {arg}")
                 })?);
             }
             "image-policy" => args.image_policy = Some(parse_image_policy_argument(arg)?),
@@ -566,7 +569,7 @@ fn vl_server(args: Args) -> Result<i32> {
         .map_err(|e| log_error_errno!(e, "Failed to bind Varlink methods"))?;
     varlink_server_loop_auto(&mut s, server).map_err(|e| match e {
         Errno::EPERM => {
-            log_error!("Invoked by unprivileged Varlink peer, refusing.");
+            log_error_errno_field!(e, "Invoked by unprivileged Varlink peer, refusing.");
             e
         }
         e => log_error_errno!(e, "Failed to run Varlink event loop"),

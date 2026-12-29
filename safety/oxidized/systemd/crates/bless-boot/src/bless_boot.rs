@@ -19,7 +19,10 @@ use sd_basic::parse_util::safe_atou64;
 use sd_basic::path_util::{path_find_last_component, path_is_absolute, path_is_normalized};
 use sd_basic::sync_util::fsync_parent_at;
 use sd_basic::virt::{Virtualization, detect_container};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_info,
+    log_warning,
+};
 use sd_boot_shared::find_esp::{BootPartition, find_esp_and_warn, find_xbootldr_and_warn};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
@@ -348,7 +351,7 @@ fn verb_set(argv: &[String], status: usize, args: &mut Args) -> Result<i32> {
         return Ok(0);
     }
     let Some(count) = BootCount::acquire()? else {
-        return Err(log_error_synthetic!(
+        return Err(log_error_errno_field!(
             Errno::EUNATCH,
             "Not booted with boot counting in effect."
         ));

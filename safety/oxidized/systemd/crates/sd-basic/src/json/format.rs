@@ -3,9 +3,9 @@ use crate::ansi_color::{
     ANSI_HIGHLIGHT, ANSI_NORMAL, ansi_green, ansi_highlight_blue, ansi_red, colors_enabled, on_tty,
 };
 use crate::errno::errno_of;
-use crate::{Errno, Result};
 use std::io::Write;
 
+use crate::{Errno, Result};
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct FormatFlags: u32 {

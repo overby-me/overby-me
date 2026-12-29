@@ -22,7 +22,7 @@ use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::signal_util::ignore_signals;
 use sd_basic::string_util::{empty_or_dash, strna};
 use sd_basic::terminal_util::isatty_safe;
-use sd_basic::{Errno, Result, log_error_errno, log_info};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_info};
 use sd_compress::{Compression, compression_from_filename, compression_from_string_harder};
 use sd_daemon_shared::daemon::event_loop;
 use sd_daemon_shared::{Daemon, application};
@@ -92,7 +92,7 @@ fn find_source(args: &Args, local: &str) -> Result<String> {
     }
     match image_find(args.runtime_scope, args.class, local, None) {
         Ok(image) => Ok(image.path),
-        Err(Errno::ENOENT) => Err(log_error_synthetic!(
+        Err(Errno::ENOENT) => Err(log_error_errno_field!(
             Errno::ENOENT,
             "Image {local} not found."
         )),
@@ -257,7 +257,10 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
             }
             "class" => {
                 args.class = ImageClass::from_string(arg).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Failed to parse --class= argument: {arg}")
+                    log_error_errno_field!(
+                        Errno::EINVAL,
+                        "Failed to parse --class= argument: {arg}"
+                    )
                 })?;
             }
             "system" => args.runtime_scope = Some(RuntimeScope::System),

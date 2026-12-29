@@ -199,9 +199,10 @@ fn measured_into(
             ));
         }
     };
-    let pcr_nr = safe_atou(&pcr_string).inspect_err(|_| {
-        log_full!(
+    let pcr_nr = safe_atou(&pcr_string).map_err(|e| {
+        log_full_errno_field!(
             log_level,
+            e,
             "Failed to parse {variable} EFI variable: {pcr_string}"
         )
     })?;

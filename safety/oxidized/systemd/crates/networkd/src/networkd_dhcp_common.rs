@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use libsystemd_network::sd_dhcp_duid::{
     MAX_DUID_DATA_LEN, SD_DUID_TYPE_EN, SD_DUID_TYPE_LL, SD_DUID_TYPE_LLT, SD_DUID_TYPE_UUID,
 };
+use sd_basic::conf_log_errno_field;
 use sd_basic::escape::{UnescapeFlags, cunescape_bytes};
 use sd_basic::extract_word::{
     ExtractFlags, extract_first_word, extract_first_word_bytes, extract_many_words,
@@ -360,9 +361,10 @@ pub fn config_parse_dhcp(c: &ParseContext<'_>, dhcp: &mut AddressFamily) -> Resu
         return Ok(true);
     }
     let Some(s) = dhcp_deprecated_address_family_from_string(rvalue) else {
-        conf_log!(
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            Errno::EINVAL,
             "Failed to parse DHCP option, ignoring: {rvalue}"
         );
         return Ok(false);
@@ -535,14 +537,18 @@ pub fn config_parse_dhcp_or_ra_route_table(
 
 /// `ltype` is the address family.
 pub fn config_parse_iaid(c: &ParseContext<'_>, network: &mut Network) -> Result<bool> {
-    let Ok(iaid) = safe_atou(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Unable to read IAID, ignoring assignment: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let iaid = match safe_atou(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Unable to read IAID, ignoring assignment: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     if c.ltype == AF_INET {
         network.dhcp_iaid = iaid;
@@ -654,10 +660,11 @@ pub fn config_parse_dhcp6_send_option(
         return Ok(true);
     }
     let mut p = Some(rvalue);
-    let invalid = || {
-        conf_log!(
+    let invalid = |e: Option<Errno>| {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Invalid DHCP option, ignoring assignment: {rvalue}"
         );
         Ok(false)
@@ -665,26 +672,33 @@ pub fn config_parse_dhcp6_send_option(
 
     let mut enterprise_identifier = 0;
     if c.lvalue == "SendVendorOption" {
-        let Ok(word) = extract_field(&mut p) else {
-            return invalid();
+        let word = match extract_field(&mut p) {
+            Ok(word) => word,
+            Err(e) => return invalid(e),
         };
-        let Ok(identifier) = safe_atou(&word) else {
-            let rest = p.unwrap_or_default();
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse DHCPv6 enterprise identifier data, ignoring assignment: {rest}"
-            );
-            return Ok(false);
+        let identifier = match safe_atou(&word) {
+            Ok(v) => v,
+            Err(e) => {
+                let rest = p.unwrap_or_default();
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse DHCPv6 enterprise identifier data, ignoring assignment: {rest}"
+                );
+                return Ok(false);
+            }
         };
         enterprise_identifier = identifier;
     }
 
-    let Ok(word) = extract_field(&mut p) else {
-        return invalid();
+    let word = match extract_field(&mut p) {
+        Ok(word) => word,
+        Err(e) => return invalid(e),
     };
-    let Ok(option) = safe_atou16(&word) else {
-        return invalid();
+    let option = match safe_atou16(&word) {
+        Ok(option) => option,
+        Err(e) => return invalid(Some(e)),
     };
     if !(1..=65534).contains(&option) {
         conf_log!(
@@ -695,27 +709,33 @@ pub fn config_parse_dhcp6_send_option(
         return Ok(false);
     }
 
-    let Ok(word) = extract_field(&mut p) else {
-        return invalid();
+    let word = match extract_field(&mut p) {
+        Ok(word) => word,
+        Err(e) => return invalid(e),
     };
     let rest = p.unwrap_or_default();
     // Ends the whole file, see below.
     let data_type = DhcpOptionDataType::from_string(&word).ok_or(Errno::EINVAL)?;
-    let Ok(data) = parse_option_data(data_type, rest) else {
-        if data_type == DhcpOptionDataType::String {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to decode DHCP option data, ignoring assignment: {rest}"
-            );
-        } else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse DHCP {data_type} data, ignoring assignment: {rest}"
-            );
+    let data = match parse_option_data(data_type, rest) {
+        Ok(data) => data,
+        Err(e) => {
+            if data_type == DhcpOptionDataType::String {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to decode DHCP option data, ignoring assignment: {rest}"
+                );
+            } else {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse DHCP {data_type} data, ignoring assignment: {rest}"
+                );
+            }
+            return Ok(false);
         }
-        return Ok(false);
     };
     options.insert(
         option.into(),
@@ -806,10 +826,11 @@ pub fn config_parse_dhcp_request_options(
         let n = match extract_first_word(&mut p, None, ExtractFlags::empty()) {
             Ok(Some(n)) => n,
             Ok(None) => return Ok(true),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse DHCP request option, ignoring assignment: {}",
                     c.rvalue
                 );
@@ -817,11 +838,14 @@ pub fn config_parse_dhcp_request_options(
             }
         };
         match safe_atou(&n) {
-            Err(_) => conf_log!(
-                c,
-                LOG_WARNING,
-                "DHCP request option is invalid, ignoring assignment: {n}"
-            ),
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "DHCP request option is invalid, ignoring assignment: {n}"
+                );
+            }
             Ok(i @ 1..=254) => {
                 options.insert(i);
             }
@@ -862,30 +886,41 @@ fn parse_duid_type(c: &ParseContext<'_>, force: bool, duid: &mut Duid) -> Result
             );
             return Ok(false);
         }
-        Err(_) => {
-            conf_log!(c, LOG_WARNING, "Invalid syntax, ignoring: {rvalue}");
+        Err(e) => {
+            conf_log_errno_field!(c, LOG_WARNING, e, "Invalid syntax, ignoring: {rvalue}");
             return Ok(false);
         }
     };
-    let Some(duid_type) =
-        duid_type_from_string(&type_string).or_else(|| safe_atou16(&type_string).ok())
-    else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse DUID type '{type_string}', ignoring."
-        );
-        return Ok(false);
-    };
+    let duid_type =
+        match duid_type_from_string(&type_string).map_or_else(|| safe_atou16(&type_string), Ok) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse DUID type '{type_string}', ignoring."
+                );
+                return Ok(false);
+            }
+        };
 
     if let Some(p) = p.filter(|p| !p.is_empty()) {
         if duid_type != SD_DUID_TYPE_LLT {
             conf_log!(c, LOG_WARNING, "Invalid syntax, ignoring: {rvalue}");
             return Ok(false);
         }
-        let Ok(u) = parse_timestamp(p) else {
-            conf_log!(c, LOG_WARNING, "Failed to parse timestamp, ignoring: {p}");
-            return Ok(false);
+        let u = match parse_timestamp(p) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse timestamp, ignoring: {p}"
+                );
+                return Ok(false);
+            }
         };
         duid.llt_time = u;
     }
@@ -925,10 +960,11 @@ fn parse_duid_rawdata(c: &ParseContext<'_>, force: bool, duid: &mut Duid) -> Res
         let cbyte = match extract_first_word(&mut p, Some(":"), ExtractFlags::empty()) {
             Ok(Some(cbyte)) => cbyte,
             Ok(None) => break,
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to read DUID, ignoring assignment: {rvalue}."
                 );
                 return Ok(false);

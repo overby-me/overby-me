@@ -24,9 +24,10 @@ fn notify_owner_change(m: &mut Manager, u: UnitIdx, new_owner: Option<&str>, fro
 
 fn signal_name_owner_changed_install_handler(m: &mut Manager, u: UnitIdx, message: &Message) {
     let Some(e) = message.error() else { return };
-    log_unit_error!(
+    log_unit_error_errno_field!(
         m,
         u,
+        e,
         "Unexpected error response on installing NameOwnerChanged signal match: {}",
         e.bus_error_message()
     );
@@ -51,9 +52,10 @@ fn get_name_owner_handler(m: &mut Manager, u: UnitIdx, message: &Message) {
 
     let new_owner = if let Some(e) = message.error() {
         if !e.has_name(SD_BUS_ERROR_NAME_HAS_NO_OWNER) {
-            log_unit_error!(
+            log_unit_error_errno_field!(
                 m,
                 u,
+                e,
                 "Unexpected error response from GetNameOwner(): {}",
                 e.bus_error_message()
             );

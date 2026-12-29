@@ -345,8 +345,7 @@ impl Manager {
 macro_rules! log_bus_error {
     ($level:expr, $error:expr, $($arg:tt)+) => {{
         let error: &sd_bus::Error = &$error;
-        sd_basic::log_struct!(
-            $level, ["ERRNO" => error.errno() as i32], "{}: {}", format_args!($($arg)+), error.bus_error_message());
-        error.errno()
+        sd_basic::log_full_errno_field!(
+            $level, error, "{}: {}", format_args!($($arg)+), error.bus_error_message())
     }};
 }

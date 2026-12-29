@@ -1,5 +1,6 @@
 //! `netdev/fou-tunnel.c`: a port that receives foo over UDP. It is no interface.
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::config_parse_enum;
 use sd_basic::in_addr_util::in_addr_from_string_auto;
 use sd_basic::string_table;
@@ -119,13 +120,16 @@ pub fn config_parse_fou_tunnel_address(
 ) -> Result<bool> {
     match in_addr_from_string_auto(c.rvalue) {
         Ok(a) => *addr = Some(a),
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "FooOverUDP tunnel '{}' address is invalid, ignoring assignment: {}",
-            c.lvalue,
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "FooOverUDP tunnel '{}' address is invalid, ignoring assignment: {}",
+                c.lvalue,
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }

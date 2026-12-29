@@ -12,8 +12,8 @@ use sd_basic::id128::Id128;
 use sd_basic::sync_util::syncfs_path;
 use sd_basic::virt::{Virtualization, detect_container};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_notice, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_notice,
+    log_warning, log_warning_errno,
 };
 use sd_boot_shared::boot_entry::boot_entry_token_ensure;
 use sd_boot_shared::pe_binary::{pe_load_headers_and_sections, pe_read_section_text_by_name};
@@ -123,8 +123,8 @@ pub fn verify_touch_variables_allowed(args: &Args, command: &str) -> Result {
         AccessFlags::F_OK,
     ) {
         Ok(()) => Ok(()),
-        Err(Errno::ENOENT) => {
-            log_error!("Not booted with a supported boot loader.");
+        Err(e @ Errno::ENOENT) => {
+            log_error_errno_field!(e, "Not booted with a supported boot loader.");
             Err(Errno::EOPNOTSUPP)
         }
         Err(e) => Err(log_error_errno!(

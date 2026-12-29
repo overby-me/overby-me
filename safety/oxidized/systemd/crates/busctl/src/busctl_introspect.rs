@@ -1,7 +1,7 @@
 //! Reads introspection data (busctl-introspect.c).
 
 use crate::xml::{Token, Tokenizer, is_whitespace};
-use sd_basic::{Errno, Result, log_error};
+use sd_basic::{Errno, Result, log_error, log_error_errno_field};
 use sd_bus::bus_objects::*;
 use sd_shared::log_error_synthetic;
 
@@ -296,7 +296,7 @@ pub fn parse_xml_introspect(prefix: &str, xml: &str, ops: &mut impl IntrospectOp
         let t = c
             .xml
             .next()
-            .inspect_err(|_| log_error!("XML parse error."))?;
+            .map_err(|e| log_error_errno_field!(e, "XML parse error"))?;
         match t {
             Token::End => return Ok(()),
             Token::TagOpen("node") => c.node(prefix, 0)?,

@@ -8,7 +8,7 @@ use std::ffi::OsString;
 
 use sd_basic::env_util::{getenv_bool, set_unset_env};
 use sd_basic::path_util::path_extract_filename_full;
-use sd_basic::{Errno, Result, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_bus::names::BUS_ERROR_HOME_NOT_REFERENCED;
 use sd_bus_shared::bus_locator::bus_call_method;
 use sd_home_shared::bus_message_append_secret;
@@ -61,7 +61,7 @@ pub fn fallback_shell(argv: &[OsString], destination: String) -> Result<i32> {
             bus_message_append_secret(m, secret)
         })? {
             if e.has_name(BUS_ERROR_HOME_NOT_REFERENCED) {
-                return Err(log_error_synthetic!(
+                return Err(log_error_errno_field!(
                     e.errno(),
                     "Called without reference on home taken, can't operate."
                 ));

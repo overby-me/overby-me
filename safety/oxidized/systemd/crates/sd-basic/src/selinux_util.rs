@@ -991,7 +991,7 @@ fn get_selinux_policy_root(rfd: BorrowedFd, root: &str) -> Result<Option<String>
         let fc_subpath = path_join(&[&policy_subdir, "contexts/files/file_contexts"]);
         match chaseat_fd(rfd, rfd, &fc_subpath, ChaseFlags::MUST_BE_REGULAR) {
             Err(e) if missing(e) => {
-                log_debug_errno!(
+                log_debug_errno_field!(
                     e,
                     "file_contexts not found at '{fc_subpath}' in root '{root}', skipping."
                 );

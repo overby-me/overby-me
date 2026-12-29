@@ -54,8 +54,8 @@ use sd_basic::tmpfile_util::tempfn_random;
 use sd_basic::user_util::UID_NOBODY;
 use sd_basic::xattr_util::{xremovexattr, xsetxattr_full};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno,
-    log_full_errno_field, log_info, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field,
+    log_full_errno, log_full_errno_field, log_info, log_warning, log_warning_errno,
 };
 use sd_device::{Device, DeviceAction, DeviceMonitor, device_open_from_devnum};
 use sd_dissect::blkid_util::{PartitionType, Probe};
@@ -1013,17 +1013,8 @@ fn open_activated_luks(
     })
 }
 
-fn log_loop_failure(e: Errno, message: &str) -> Errno {
-    if e == Errno::ENOENT {
-        // Without /dev/loop-control, for example in a container. homed knows this error.
-        log_error_synthetic!(
-            Errno::ENOLINK,
-            "Loopback block device support is not available on this system."
-        )
-    } else {
-        log_error_errno!(e, "{message}")
-    }
-}
+/// Without /dev/loop-control, for example in a container. homed knows the error that this becomes, `ENOLINK`.
+const NO_LOOP_DEVICES: &str = "Loopback block device support is not available on this system.";
 
 #[expect(
     clippy::panic_in_result_fn,
@@ -1072,7 +1063,13 @@ fn set_up_luks(
         0,
         libc::LOCK_UN,
     )
-    .map_err(|e| log_loop_failure(e, "Failed to allocate loopback context"))?;
+    .map_err(|e| match e {
+        Errno::ENOENT => {
+            log_error_errno_field!(e, "{NO_LOOP_DEVICES}");
+            Errno::ENOLINK
+        }
+        e => log_error_errno!(e, "Failed to allocate loopback context"),
+    })?;
     let node = d.node.clone();
     setup.loop_device = Some(d);
     log_info!(
@@ -1878,7 +1875,11 @@ pub fn home_create_luks(
         )
         .map_err(|e| {
             let t = setup.temporary_image_path.as_deref().unwrap_or_default();
-            log_loop_failure(e, &format!("Failed to set up loopback device for {t}"))
+            if e == Errno::ENOENT {
+                log_error_synthetic!(Errno::ENOLINK, "{NO_LOOP_DEVICES}")
+            } else {
+                log_error_errno!(e, "Failed to set up loopback device for {t}")
+            }
         })?
     };
     let node = d.node.clone();

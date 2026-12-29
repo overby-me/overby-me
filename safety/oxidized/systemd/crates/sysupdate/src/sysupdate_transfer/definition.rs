@@ -18,7 +18,7 @@ use sd_basic::path_util::{
 use sd_basic::string_util::{VersionFlags, version_is_valid};
 use sd_basic::strv::strv_uniq;
 use sd_basic::web_util::{file_url_is_valid, http_url_is_valid};
-use sd_basic::{Errno, Result, log_error_errno};
+use sd_basic::{Errno, Result, conf_log_errno_field, log_error_errno};
 use sd_shared::gpt::{gpt_partition_type_from_string, gpt_partition_type_from_uuid};
 
 use crate::sysupdate_config::{config_parse_url_specifiers_many, expand_specifiers};
@@ -112,10 +112,11 @@ fn config_parse_instances_max(c: &ParseContext<'_>, instances_max: &mut u64) -> 
         return Ok(false);
     }
     match safe_atou64(rvalue) {
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to parse InstancesMax= value, ignoring: {rvalue}"
             );
         }
@@ -152,10 +153,11 @@ fn config_parse_resource_pattern(
         let word = match extract_first_word(&mut rest, None, flags) {
             Ok(Some(word)) => word,
             Ok(None) => break,
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to extract first pattern from MatchPattern=, ignoring: {}",
                     rest.unwrap_or("(null)")
                 );
@@ -229,12 +231,15 @@ fn config_parse_resource_ptype(c: &ParseContext<'_>, rr: &mut Resource) -> Resul
     }
     match gpt_partition_type_from_string(c.rvalue) {
         Ok(t) => rr.partition_type = Some(t),
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse partition type, ignoring: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse partition type, ignoring: {}",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }
@@ -246,12 +251,15 @@ fn config_parse_partition_uuid(c: &ParseContext<'_>, t: &mut Transfer) -> Result
     }
     match sd_id128_from_string(c.rvalue) {
         Ok(id) => t.partition_uuid = Some(id),
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse partition UUID, ignoring: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse partition UUID, ignoring: {}",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }
@@ -263,12 +271,15 @@ fn config_parse_partition_flags(c: &ParseContext<'_>, t: &mut Transfer) -> Resul
     }
     match safe_atoux64(c.rvalue) {
         Ok(flags) => t.partition_flags = Some(flags),
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse partition flags, ignoring: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse partition flags, ignoring: {}",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }

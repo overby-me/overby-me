@@ -4,10 +4,9 @@ use sd_basic::extract_word::{ExtractFlags, extract_many_words};
 use sd_basic::gpt::PartitionDesignator;
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::unit_name::unit_name_mangle;
-use sd_basic::{Errno, Result, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method, bus_message_new_method_call};
 use sd_bus_shared::bus_util::bus_log_create_error;
-use sd_shared::log_error_synthetic;
 
 use crate::systemctl::Context;
 use crate::util::BusFocus;
@@ -20,7 +19,7 @@ pub fn verb_bind(args: &[String], _data: usize, c: &mut Context) -> Result<i32> 
         .map_err(|e| log_error_errno!(e, "Failed to mangle unit name"))?;
     let args = (&n, &args[2], args.get(3), c.read_only, c.mkdir);
     bus_call_method(&bus, &BUS_SYSTEMD_MGR, "BindMountUnit", &args)
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to bind mount: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to bind mount: {e}"))?;
     Ok(0)
 }
 
@@ -52,6 +51,6 @@ pub fn verb_mount_image(args: &[String], _data: usize, c: &mut Context) -> Resul
     m.append_args(&(&n, &args[2], args.get(3), c.read_only, c.mkdir, options))
         .map_err(bus_log_create_error)?;
     bus.call(m, USEC_INFINITY)
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to mount image: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to mount image: {e}"))?;
     Ok(0)
 }

@@ -7,7 +7,7 @@ use sd_basic::path_util::{
     is_path, path_extract_filename, path_is_absolute, path_make_absolute_cwd, path_simplify,
 };
 use sd_basic::unit_name::{UnitNameFlags, unit_name_is_valid, unit_name_replace_instance_full};
-use sd_basic::{Errno, Result, log_error_errno, log_notice, log_warning};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_notice, log_warning};
 use sd_bus::{Bus, RuntimeScope};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_message_new_method_call};
 use sd_bus_shared::bus_unit_util::bus_deserialize_and_dump_unit_file_changes;
@@ -134,7 +134,7 @@ fn enable_server_side(
 
     let reply = bus
         .call(m, 0)
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to {verb} unit: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to {verb} unit: {e}"))?;
 
     let carries_install_info = if expect_carries_install_info {
         Some(reply.read::<bool>().map_err(bus_log_parse_error)?)

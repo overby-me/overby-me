@@ -1,5 +1,6 @@
 //! `netdev/vrf.c`: virtual routing and forwarding.
 
+use sd_basic::conf_log_errno_field;
 use sd_netlink::linux::ARPHRD_ETHER;
 use sd_netlink::netlink_types_rtnl::IFLA_VRF_TABLE;
 
@@ -22,13 +23,16 @@ impl NetDev {
 pub fn config_parse_vrf_table(c: &ParseContext<'_>, p: &mut NetDevParser<'_>) -> Result<bool> {
     match manager_get_route_table_from_string(&p.m.route_table_numbers_by_name, c.rvalue) {
         Ok(table) => p.data.vrf_mut()?.table = table,
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse {}=, ignoring assignment: {}",
-            c.lvalue,
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse {}=, ignoring assignment: {}",
+                c.lvalue,
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }

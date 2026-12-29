@@ -1,12 +1,11 @@
 //! `src/systemctl/systemctl-set-property.c`
 
 use sd_basic::unit_name::unit_name_to_type;
-use sd_basic::{Errno, Result, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_message_new_method_call};
 use sd_bus_shared::bus_unit_util::bus_append_unit_property_assignment_many;
 use sd_bus_shared::bus_util::bus_log_create_error;
-use sd_shared::log_error_synthetic;
 
 use crate::systemctl::Context;
 use crate::util::{BusFocus, expand_unit_names, ret_gather};
@@ -15,7 +14,7 @@ fn set_property_one(c: &Context, bus: &Bus, name: &str, properties: &[String]) -
     let mut m = bus_message_new_method_call(bus, &BUS_SYSTEMD_MGR, "SetUnitProperties")
         .map_err(bus_log_create_error)?;
     let t = unit_name_to_type(name)
-        .ok_or_else(|| log_error_synthetic!(Errno::EINVAL, "Invalid unit type: {name}"))?;
+        .ok_or_else(|| log_error_errno_field!(Errno::EINVAL, "Invalid unit type: {name}"))?;
 
     m.append_args(&(name, c.runtime))
         .map_err(bus_log_create_error)?;
@@ -25,7 +24,7 @@ fn set_property_one(c: &Context, bus: &Bus, name: &str, properties: &[String]) -
     m.close_container().map_err(bus_log_create_error)?;
 
     bus.call(m, 0).map(drop).map_err(|e| {
-        log_error_synthetic!(e.errno(), "Failed to set unit properties on {name}: {e}")
+        log_error_errno_field!(e.errno(), "Failed to set unit properties on {name}: {e}")
     })
 }
 

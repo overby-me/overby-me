@@ -14,7 +14,9 @@ use sd_basic::hexdecoct::base64mem;
 use sd_basic::memory_util::Erased;
 use sd_basic::random_util::random_bytes;
 use sd_basic::time::Usec;
-use sd_basic::{Errno, Result, log_error_errno, log_info, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_error_errno, log_error_errno_field, log_info, log_warning_errno,
+};
 use sd_shared::cryptsetup_util::{
     CRYPT_LUKS2, CryptDevice, cryptsetup_get_token_as_json, errno_is_cryptsetup_token_skip,
 };
@@ -182,10 +184,7 @@ impl<'a> Unlocker<'a> {
 
 /// Logs what `tpm2_unseal()` returned, and turns it into what our callers return. Without a PIN there is no lockout.
 fn unseal_failed(e: Errno, with_pin: bool) -> Errno {
-    let warning = |what: &str| {
-        sd_basic::log_warning!("{what}");
-        e
-    };
+    let warning = |what: &str| sd_basic::log_warning_errno_field!(e, "{what}");
     match e {
         Errno::EREMOTE => warning(
             "TPM key integrity check failed. Key enrolled in superblock most likely does not belong to this TPM.",
@@ -193,12 +192,12 @@ fn unseal_failed(e: Errno, with_pin: bool) -> Errno {
         Errno::EADDRNOTAVAIL => warning(
             "NV index referenced by token is missing, unwritten, or unusable, it could be for another system.",
         ),
-        Errno::EUCLEAN => log_error_synthetic!(
+        Errno::EUCLEAN => log_error_errno_field!(
             e,
             "PCR values kept changing while unsealing the TPM2 secret, giving up. Something on this system extends a PCR continuously."
         ),
         Errno::ENOLCK if with_pin => {
-            log_error_synthetic!(e, "TPM is in dictionary attack lock-out mode.")
+            log_error_errno_field!(e, "TPM is in dictionary attack lock-out mode.")
         }
         Errno::ENOSTR => log_warning_errno!(
             e,
@@ -290,7 +289,9 @@ pub fn acquire_tpm2_key(r: &AcquireTpm2Key<'_>) -> Result<Erased> {
         let (pin, key1) = derive_pin(r.token, pin)?;
         match u.unseal(Some(&pin)) {
             Ok(unsealed) => return volume_key(key1.as_ref(), unsealed),
-            Err(Errno::EILSEQ) => sd_basic::log_warning!("Bad {what}."),
+            Err(e @ Errno::EILSEQ) => {
+                sd_basic::log_warning_errno_field!(e, "Bad {what}.");
+            }
             Err(e) => return Err(unseal_failed(e, true)),
         }
     }

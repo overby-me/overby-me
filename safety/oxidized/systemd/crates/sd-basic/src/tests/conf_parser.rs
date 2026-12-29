@@ -435,6 +435,38 @@ fn complaints_name_what_is_ignored() {
     );
 }
 
+/// The errors that end up in `ERRNO=`, of messages that have them in the text and of those that have not.
+#[test]
+fn complaints_have_an_error() {
+    let error = |parser: &dyn Fn(&ParseContext<'_>) -> Result<bool>, rvalue: &str, ltype| {
+        let found = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&found);
+        set_log_syntax_callback(Some(Box::new(move |m| sink.borrow_mut().push(m.error))));
+        parser(&context(rvalue, ltype)).unwrap();
+        set_log_syntax_callback(None);
+        found.take()
+    };
+    let mode = |c: &ParseContext<'_>| config_parse_mode(c, &mut 0);
+    assert_eq!(error(&mode, "x", 0), [Some(Errno::EINVAL)]);
+    let macs = |c: &ParseContext<'_>| config_parse_ether_addrs(c, &mut IndexSet::new());
+    assert_eq!(error(&macs, "x y", 0), [Some(Errno::EINVAL); 2]);
+    let mtu = |c: &ParseContext<'_>| config_parse_mtu(c, &mut 0);
+    assert_eq!(error(&mtu, "5", libc::AF_INET), [Some(Errno::ERANGE)]);
+    let id = |c: &ParseContext<'_>| config_parse_id128(c, &mut Id128::default());
+    assert_eq!(error(&id, &"0".repeat(32), 0), [Some(Errno::ENXIO)]);
+    let number = |c: &ParseContext<'_>| config_parse_unsigned_bounded(c, 1, 5, true, &mut 0);
+    assert_eq!(error(&number, "6", 0), [Some(Errno::ERANGE)]);
+    // Nothing failed here, it is only not wanted.
+    let address = |c: &ParseContext<'_>| config_parse_in_addr_non_null(c, &mut None);
+    assert_eq!(error(&address, "::", libc::AF_INET6), [None]);
+    let result = |c: &ParseContext<'_>| {
+        crate::log_syntax_errno_field!(c.at(), LOG_WARNING, Ok::<(), Errno>(()), "It went well.");
+        crate::log_syntax!(c.at(), LOG_WARNING, "It did not.");
+        Ok(false)
+    };
+    assert_eq!(error(&result, "", 0), [None, None]);
+}
+
 /// Collects messages the way the callers of the real function are meant to.
 fn collect_messages(f: impl FnOnce()) -> Vec<String> {
     let messages = Rc::new(RefCell::new(Vec::new()));

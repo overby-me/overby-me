@@ -53,7 +53,20 @@ macro_rules! log_dhcp6_client_synthetic {
         $error
     }};
 }
-pub(crate) use {log_dhcp6_client, log_dhcp6_client_errno, log_dhcp6_client_synthetic};
+/// Only sets `ERRNO=`, for messages that do not say what the error is.
+macro_rules! log_dhcp6_client_errno_field {
+    ($client:expr, $error:expr, $format:literal $($arg:tt)*) => {{
+        let error = $error;
+        $crate::network_common::log_interface(
+            $client.ifname(), sd_basic::log::Cause::Field(error), (file!(), line!(), module_path!()),
+            format_args!(concat!("DHCPv6 client: ", $format) $($arg)*));
+        error
+    }};
+}
+pub(crate) use {
+    log_dhcp6_client, log_dhcp6_client_errno, log_dhcp6_client_errno_field,
+    log_dhcp6_client_synthetic,
+};
 
 bitflags::bitflags! {
     /// What to ask the server for: addresses and prefixes.

@@ -12,7 +12,9 @@ use sd_basic::user_util::{
     ValidUserFlags, is_nologin_shell, parse_gid, parse_uid, valid_gecos, valid_home, valid_shell,
     valid_user_group_name,
 };
-use sd_basic::{Errno, Result, log_full_errno, log_syntax, log_syntax_errno};
+use sd_basic::{
+    Errno, Result, log_full_errno, log_syntax, log_syntax_errno, log_syntax_errno_field,
+};
 
 use crate::files::pick_shell;
 use crate::{Context, Item, ItemType};
@@ -142,7 +144,14 @@ pub fn parse_line(c: &mut Context, fname: &str, line: u32, buffer: &str) -> Resu
     let mut rest = Some(buffer);
     let words = match extract_many_words::<6>(&mut rest, None, ExtractFlags::UNQUOTE) {
         Ok(words) => words,
-        Err(e) => refuse!(at(location), e, "Syntax error."),
+        Err(e) => {
+            return Err(log_syntax_errno_field!(
+                at(location),
+                LOG_ERR,
+                e,
+                "Syntax error."
+            ));
+        }
     };
     let [Some(action), Some(name), id, description, home, shell] = words else {
         refuse!(

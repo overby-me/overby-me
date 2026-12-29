@@ -24,7 +24,7 @@ pub use device_monitor::{
 pub use device_util::{
     device_open_from_devnum, device_property_can_set, devname_from_devnum, devname_from_stat_rdev,
 };
-pub use log_device::{log_device_fields_internal, log_device_internal};
+pub use log_device::log_device_internal;
 pub use sd_device::{Device, DeviceAction, LATEST_UDEV_DATABASE_VERSION};
 pub use udev_util::{
     log_device_uevent, reset_cached_udev_availability, udev_available, udev_queue_is_empty,

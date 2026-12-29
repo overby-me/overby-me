@@ -18,10 +18,10 @@ use sd_basic::strv::{strv_extend_strv, strv_uniq};
 use sd_basic::time::{now, usec_add};
 use sd_basic::user_util::{get_home_root, gid_is_valid, uid_is_valid};
 use sd_basic::xattr_util::getxattr_malloc;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field};
 use sd_bus::error::{BusResult, Error};
 use sd_bus::names::SD_BUS_ERROR_INVALID_ARGS;
-use sd_shared::log_error_synthetic;
+
 use sd_userdb::user_record::{
     BLOB_DIR_MAX_SIZE, REBALANCE_WEIGHT_OFF, REBALANCE_WEIGHT_UNSET, per_machine_id_match,
     user_record_build_image_path,
@@ -379,12 +379,12 @@ pub fn user_record_test_home_directory(h: &UserRecord) -> Result<UserTest> {
 pub fn user_record_test_home_directory_and_warn(h: &UserRecord) -> Result<UserTest> {
     let hd = h.home_directory();
     user_record_test_home_directory(h).map_err(|e| match e {
-        Errno::ENXIO => log_error_synthetic!(e, "User record lacks home directory, refusing."),
+        Errno::ENXIO => log_error_errno_field!(e, "User record lacks home directory, refusing."),
         Errno::ENOTDIR => {
-            log_error_synthetic!(e, "Home directory {hd} is not a directory, refusing.")
+            log_error_errno_field!(e, "Home directory {hd} is not a directory, refusing.")
         }
         Errno::EBUSY => {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e,
                 "Home directory {hd} exists, is not mounted but populated, refusing."
             )
@@ -440,15 +440,15 @@ pub fn user_record_test_image_path_and_warn(h: &UserRecord) -> Result<UserTest> 
     user_record_test_image_path(h).map_err(|e| {
         let ip = h.image_path().unwrap_or("(null)");
         match e {
-            Errno::ENXIO => log_error_synthetic!(e, "User record lacks image path, refusing."),
+            Errno::ENXIO => log_error_errno_field!(e, "User record lacks image path, refusing."),
             Errno::EBADFD => {
-                log_error_synthetic!(
+                log_error_errno_field!(
                     e,
                     "Image path {ip} is not a regular file or block device, refusing."
                 )
             }
             Errno::ENOTDIR => {
-                log_error_synthetic!(e, "Image path {ip} is not a directory, refusing.")
+                log_error_errno_field!(e, "Image path {ip} is not a directory, refusing.")
             }
             _ => log_error_errno!(e, "Failed to test whether image path {ip} exists"),
         }

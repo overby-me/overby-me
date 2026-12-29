@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::parse_util::{parse_size, safe_atou8};
 use sd_netlink::linux::{TC_PRIO_MAX, TCQ_ETS_MAX_BANDS};
@@ -93,10 +94,11 @@ pub fn config_parse_ets_u8(c: &ParseContext<'_>, network: &mut Network) -> Resul
                 );
                 return false;
             }
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse '{lvalue}=', ignoring assignment: {rvalue}"
                 );
                 return false;
@@ -112,13 +114,20 @@ pub fn config_parse_ets_u8(c: &ParseContext<'_>, network: &mut Network) -> Resul
     })
 }
 
+/// The error of a call, if it was one that failed, and how the message begins.
+type Refusal = (Option<Errno>, &'static str);
+
+fn unparsable(e: Errno) -> Refusal {
+    (Some(e), "Failed to parse")
+}
+
 /// Adds every word that `parse` accepts to the list, up to `max` of them. The empty string empties it.
 fn parse_list<T>(
     c: &ParseContext<'_>,
     list: &mut Vec<T>,
     max: usize,
     what: &str,
-    parse: impl Fn(&str) -> std::result::Result<T, &'static str>,
+    parse: impl Fn(&str) -> std::result::Result<T, Refusal>,
 ) {
     if c.rvalue.is_empty() {
         list.clear();
@@ -136,11 +145,14 @@ fn parse_list<T>(
             }
         };
         match parse(&word) {
-            Err(error) => conf_log!(
-                c,
-                LOG_WARNING,
-                "{error} '{lvalue}=', ignoring assignment: {word}"
-            ),
+            Err((e, what)) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "{what} '{lvalue}=', ignoring assignment: {word}"
+                );
+            }
             Ok(_) if list.len() >= max => {
                 conf_log!(
                     c,
@@ -156,8 +168,11 @@ fn parse_list<T>(
 pub fn config_parse_ets_quanta(c: &ParseContext<'_>, network: &mut Network) -> Result<bool> {
     config_parse_qdisc_parameters(c, network, |ets: &mut EnhancedTransmissionSelection| {
         parse_list(c, &mut ets.quanta, TCQ_ETS_MAX_BANDS, "quanta", |word| {
-            let v = parse_size(word, 1024).ok().ok_or("Failed to parse")?;
-            u32::try_from(v).ok().filter(|v| *v > 0).ok_or("Invalid")
+            let v = parse_size(word, 1024).map_err(unparsable)?;
+            u32::try_from(v)
+                .ok()
+                .filter(|v| *v > 0)
+                .ok_or((None, "Invalid"))
         });
         true
     })
@@ -166,7 +181,7 @@ pub fn config_parse_ets_quanta(c: &ParseContext<'_>, network: &mut Network) -> R
 pub fn config_parse_ets_prio(c: &ParseContext<'_>, network: &mut Network) -> Result<bool> {
     config_parse_qdisc_parameters(c, network, |ets: &mut EnhancedTransmissionSelection| {
         parse_list(c, &mut ets.prio, TC_PRIO_MAX + 1, "priomap", |word| {
-            safe_atou8(word).ok().ok_or("Failed to parse")
+            safe_atou8(word).map_err(unparsable)
         });
         true
     })

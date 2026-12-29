@@ -12,7 +12,7 @@ use sd_basic::fd_util::AT_FDCWD;
 use sd_basic::pidref::{PidRef, pidref_set_pid, pidref_set_pidfd_consume};
 use sd_basic::socket_util::connect_unix_path;
 use sd_basic::time::{USEC_INFINITY, Usec, now, usec_sub_unsigned};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field};
 use std::os::fd::AsFd;
 use std::os::unix::fs::FileTypeExt;
 
@@ -32,7 +32,10 @@ pub fn varlink_call_and_log(
     };
     let e = error_to_errno(error_id, &reply.parameters);
     if e == Errno::EBADR {
-        log_error!("Failed to issue {method}() varlink call: {error_id}");
+        log_error_errno_field!(
+            Errno::EBADR,
+            "Failed to issue {method}() varlink call: {error_id}"
+        );
         return Err(e);
     }
     Err(log_error_errno!(

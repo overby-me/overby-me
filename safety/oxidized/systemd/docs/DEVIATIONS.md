@@ -16,10 +16,12 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 ### Text, JSON and order
 
-- **Accepted**: C passes on bytes that are not UTF-8, Rust's strings cannot hold them. Unit and configuration files are the same
-  in both: such a line is ignored with a message. Elsewhere invalid bytes become U+FFFD: in command line arguments (so a file
-  with such a name cannot be named), in lines of other text files such as `/etc/clonetab`, in messages. `systemd-run` refuses
-  such arguments. Fields of journal entries are bytes in both and unaffected.
+- **Accepted**: C passes on bytes that are not UTF-8, Rust's strings cannot hold them. Unit and configuration files are the same in
+  both: such a line is ignored with a message. With an escape like `\xff`, C takes them in a few places where ours refuses the line:
+  arguments of `ExecStart=`, values of `LogExtraFields=` and `RootImageOptions=`, paths of `tmpfiles.d`. Elsewhere invalid bytes become
+  U+FFFD: in command line arguments (so a file with such a name cannot be named), in lines of other text files such as `/etc/clonetab`,
+  in messages. `systemd-run` refuses such arguments. An environment variable with such a value counts as not set for the program itself,
+  but is passed on. Fields of journal entries are bytes in both and unaffected.
 - **Fixed**: a JSON value that should be a list of strings but is a number, a boolean or an object is always an error, and its message
   has the usual level. In C two arguments are the wrong way around, see the [last entry](#mistakes-of-upstream-that-ours-has-as-well)
   about libsystemd.
@@ -33,16 +35,13 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 ### Output and errors
 
 - **Accepted**: messages have any length. C cuts them off after 2047 bytes.
-- **Accepted**: standard output is written line by line, also into a pipe or file. C collects larger blocks then, so its lines
-  can come after messages on standard error that were printed later.
 - **Accepted**: a program that is started with standard input, output or error closed finds `/dev/null` there, as Rust's runtime
   opens it. Only PID 1 does without that runtime.
-- **Accepted**: a failed assertion prints a message of Rust and exits with status 101 instead of dying of `SIGABRT` with a core
-  dump. In PID 1 it calls `abort()` and ends in the crash handler, as in C.
+- **Accepted**: a failed assertion prints a message of Rust on standard error before it calls `abort()`. Only that of PID 1 is logged.
 - **Accepted**: `CODE_FILE=`, `CODE_LINE=` and `CODE_FUNC=` in the journal, and what `$SYSTEMD_LOG_LOCATION` prints, name the
   Rust sources.
-- **Gap**: some messages of C set `ERRNO=` without having the error in their text. Ours have the same text, but no
-  `ERRNO=` in portablectl, nspawn, cryptsetup, veritysetup, integritysetup and cryptenroll.
+- **Fixed**: `ERRNO=` in the journal is always an error. In some messages of C it is what the last call returned although it did not
+  fail: 300 for `Protocol=300` in a `.netdev` file, 1 for an unknown controller in `Delegate=`.
 - **Accepted**: debug messages differ where they are about the inside of a library: which ones were loaded, the names of the
   states of a Varlink connection, what a TSS library prints to standard error. The parameters of a Varlink service that is marked
   sensitive are left out of "Received message", C shows them.
@@ -181,7 +180,8 @@ networkd, networkctl, networkd-wait-online, network-generator:
 - **Fixed**: network-generator leaves a file alone whose contents do not change. C means to, but always replaces it.
 - **Accepted**: addresses are removed last to first, so that the kernel does not promote the others each time.
 - **Accepted**: the sysctl monitor compares values in networkd instead of in its BPF program.
-- **Fixed**: the message about a `RouteTable=` of `[DHCPv6]` or `[IPv6AcceptRA]` with too few parts says "Invalid argument", C "Success".
+- **Fixed**: the messages about a bad `RouteMetric=` of `[DHCPv6]` or `[IPv6AcceptRA]`, and about a `RouteTable=` there with too few parts, say
+  what is wrong. C says "Success".
 - **Accepted**: messages say `n/a` where C prints `(null)`, and the one about `IPv4LL=` names the setting that it needs.
 
 resolved, resolvectl, nss-resolve, nss-myhostname:
@@ -227,6 +227,7 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
   temporary LUKS2 header of offline encryption, which C leaves in `/var/tmp` with its key slots.
 - **Fixed**: `systemd-repart` refuses sizes close to 2^64, and makes images with a supplement whose `Subvolumes=` do not match each
   `CopyFiles=`. C fails assertions.
+- **Fixed**: an empty `--private-key=` or `--certificate=` of `systemd-repart` gives an error, C fails an assertion.
 - **Fixed**: `systemd-dissect ''`, `--root-hash-sig=` without `--root-hash=`, and `systemd-mstack -u ''` give an error, C fails an
   assertion. The message "Failed to open source path" of `--copy-to` has the real error.
 - **Fixed**: `noReload` of `io.systemd.sysext.Unmerge` works, and the working directory of a mutable hierarchy is removed
@@ -258,6 +259,8 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 
 ## Small programs
 
+- **Fixed**: an open quote in the lists of `sleep.conf` and in `SleepOperation=` of `logind.conf` is an "Invalid argument", C says "Out of
+  memory".
 - **Fixed**: `30-systemd-environment-d-generator` ignores an assignment whose value is not UTF-8, C crashes.
 - **Fixed**: `systemd-ssh-generator` ignores a line of the credential `ssh.listen` that is not UTF-8, C writes a unit with it.
 - **Fixed**: `systemd-pstore` names the real error if `dmesg.txt` cannot be opened, C always says "Operation not permitted".

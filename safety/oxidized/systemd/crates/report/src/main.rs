@@ -26,8 +26,8 @@ use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::time::{USEC_PER_SEC, Usec, parse_sec};
 use sd_basic::web_util::http_header_valid;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_info,
+    log_warning, log_warning_errno,
 };
 use sd_daemon_shared::daemon::{event_loop, set_signal_exit};
 use sd_daemon_shared::{AttachedClient, Daemon, application};
@@ -773,7 +773,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
             "trust" => args.trust = text(),
             "network-timeout" => {
                 args.network_timeout_usec = parse_sec(arg()).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --network-timeout value: {}", arg())
+                    log_error_errno_field!(e, "Failed to parse --network-timeout value: {}", arg())
                 })?;
             }
             "extra-header" if arg().is_empty() => args.extra_headers.clear(),

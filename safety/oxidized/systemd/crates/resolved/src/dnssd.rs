@@ -15,7 +15,7 @@ use sd_basic::specifier::{
     specifier_os_id, specifier_os_variant_id, specifier_os_version_id, specifier_printf,
 };
 use sd_basic::utf8::ascii_is_valid;
-use sd_basic::{conf_log, conf_log_errno};
+use sd_basic::{conf_log, conf_log_errno, conf_log_errno_field};
 use sd_bus::bus_internal::bus_path_encode;
 use sd_dns::dns_answer::{DnsAnswerFlags, dns_answer_add};
 use sd_dns::dns_def::DNS_LABEL_MAX;
@@ -500,10 +500,11 @@ pub fn config_parse_dnssd_txt(
         let word = match extract_first_word_bytes(&mut rvalue, None, flags) {
             Ok(Some(word)) => word,
             Ok(None) => break,
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Invalid syntax, ignoring: {}",
                     rvalue.unwrap_or_default()
                 );
@@ -526,14 +527,18 @@ pub fn config_parse_dnssd_txt(
         };
 
         if c.ltype == DnsTxtItemType::Data as i32 {
-            let Ok(decoded) = unbase64mem(value) else {
-                conf_log!(
-                    c,
-                    LOG_WARNING,
-                    "Invalid base64 encoding, ignoring: {}",
-                    String::from_utf8_lossy(value)
-                );
-                continue;
+            let decoded = match unbase64mem(value) {
+                Ok(v) => v,
+                Err(e) => {
+                    conf_log_errno_field!(
+                        c,
+                        LOG_WARNING,
+                        e,
+                        "Invalid base64 encoding, ignoring: {}",
+                        String::from_utf8_lossy(value)
+                    );
+                    continue;
+                }
             };
             txts.push(dnssd_txt_item_new_from_data(key, &decoded));
         } else {

@@ -32,7 +32,9 @@ use sd_basic::user_util::{
     UID_NOBODY, ValidUserFlags, parse_uid, valid_gecos, valid_home, valid_shell,
     valid_user_group_name,
 };
-use sd_basic::{Errno, Result, log_debug_errno, log_error, log_error_errno, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug_errno, log_error_errno, log_error_errno_field, log_warning,
+};
 use sd_bus_shared::bus_util::BusTransport;
 use sd_bus_shared::parse_argument::parse_machine_argument;
 use sd_cryptsetup::libfido2_util::{
@@ -636,8 +638,8 @@ pub fn parse_disk_size(t: &str) -> Result<u64> {
         "min" => Ok(0),
         "max" => Ok(DISK_SIZE_MAX),
         _ => {
-            let ds = parse_size(t, 1024).inspect_err(|_| {
-                log_error!("Failed to parse disk size parameter: {t}");
+            let ds = parse_size(t, 1024).inspect_err(|e| {
+                log_error_errno_field!(e, "Failed to parse disk size parameter: {t}");
             })?;
             if ds > DISK_SIZE_MAX {
                 return Err(log_error_synthetic!(
@@ -669,7 +671,7 @@ fn failed_to_set(field: &str) -> impl Fn(Errno) -> Errno + '_ {
 }
 
 fn failed_to_parse(field: &str, arg: &str) -> impl Fn(Errno) -> Errno {
-    move |e| log_error_synthetic!(e, "Failed to parse {field} parameter: {arg}")
+    move |e| log_error_errno_field!(e, "Failed to parse {field} parameter: {arg}")
 }
 
 impl Context {
@@ -878,7 +880,7 @@ impl Context {
     fn parse_boolean_field(&mut self, part: Part, field: &str, arg: &str) -> Result {
         self.parse_field(part, field, arg, |arg| {
             parse_boolean(arg).map_err(|e| {
-                log_error_synthetic!(e, "Failed to parse boolean parameter {field}: {arg}")
+                log_error_errno_field!(e, "Failed to parse boolean parameter {field}: {arg}")
             })
         })
     }
@@ -909,8 +911,8 @@ impl Context {
 
     fn parse_uid_field(&mut self, part: Part, field: &str, arg: &str) -> Result {
         self.parse_field(part, field, arg, |arg| {
-            let uid = parse_uid(arg).inspect_err(|_| {
-                log_error!("Failed to parse UID '{arg}'.");
+            let uid = parse_uid(arg).inspect_err(|e| {
+                log_error_errno_field!(e, "Failed to parse UID '{arg}'.");
             })?;
             let bad_range = if uid_is_system(uid) {
                 "in system range"
@@ -952,7 +954,7 @@ impl Context {
             REBALANCE_WEIGHT_OFF
         } else {
             let u = safe_atou64(arg).map_err(|e| {
-                log_error_synthetic!(e, "Failed to parse rebalance weight parameter: {arg}")
+                log_error_errno_field!(e, "Failed to parse rebalance weight parameter: {arg}")
             })?;
             if !(REBALANCE_WEIGHT_MIN..=REBALANCE_WEIGHT_MAX).contains(&u) {
                 return Err(log_error_synthetic!(
@@ -983,7 +985,7 @@ impl Context {
             )
         })?;
         let limit = rlimit_from_string_harder(s).ok_or_else(|| {
-            log_error_synthetic!(Errno::EINVAL, "Unknown resource limit type: {s}")
+            log_error_errno_field!(Errno::EINVAL, "Unknown resource limit type: {s}")
         })?;
         let rlimit_field = format!("RLIMIT_{}", rlimit_to_string(limit).unwrap_or(s));
 
@@ -995,7 +997,7 @@ impl Context {
         }
 
         let rl = rlimit_parse(limit, value).map_err(|e| {
-            log_error_synthetic!(e, "Failed to parse resource limit value: {value}")
+            log_error_errno_field!(e, "Failed to parse resource limit value: {value}")
         })?;
         let v = |l: libc::rlim_t| {
             if l == libc::RLIM_INFINITY {
@@ -1144,7 +1146,7 @@ impl Context {
             return self.drop_from_identity(&[field]);
         }
         let u = parse_size(arg, 1024).map_err(|e| {
-            log_error_synthetic!(e, "Failed to parse {field}/{field_scale} parameter: {arg}")
+            log_error_errno_field!(e, "Failed to parse {field}/{field_scale} parameter: {arg}")
         })?;
         self.set(part, field, u)?;
         self.drop_from_identity(&[field_scale])
@@ -1307,7 +1309,7 @@ pub fn parse_argv(
                     return Ok(None);
                 }
                 c.export_format = ExportFormat::from_string(arg).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Invalid export format: {arg}")
+                    log_error_errno_field!(Errno::EINVAL, "Invalid export format: {arg}")
                 })?;
             }
             "E" => {
@@ -1361,7 +1363,7 @@ pub fn parse_argv(
             "birth-date" => {
                 if !arg.is_empty() {
                     parse_birth_date(arg).map_err(|e| {
-                        log_error_synthetic!(e, "Invalid birth date (expected YYYY-MM-DD): {arg}")
+                        log_error_errno_field!(e, "Invalid birth date (expected YYYY-MM-DD): {arg}")
                     })?;
                 }
                 c.parse_string_field(Extra, "birthDate", arg)?;
@@ -1434,7 +1436,7 @@ pub fn parse_argv(
             }
             "recovery-key" => {
                 c.recovery_key = parse_boolean(arg).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --recovery-key= argument: {arg}")
+                    log_error_errno_field!(e, "Failed to parse --recovery-key= argument: {arg}")
                 })?;
                 c.drop_from_identity(&["recoveryKey", "recoveryKeyType"])?;
             }
@@ -1521,7 +1523,7 @@ pub fn parse_argv(
             "cifs-service" => {
                 if !arg.is_empty() {
                     parse_cifs_service(arg).map_err(|e| {
-                        log_error_synthetic!(e, "Failed to validate CIFS service name: {arg}")
+                        log_error_errno_field!(e, "Failed to validate CIFS service name: {arg}")
                     })?;
                 }
                 c.parse_string_field(extra, "cifsService", arg)?;
@@ -1538,7 +1540,7 @@ pub fn parse_argv(
 
             "fido2-credential-algorithm" => {
                 c.fido2_cred_alg = parse_fido2_algorithm(arg).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse COSE algorithm: {arg}")
+                    log_error_errno_field!(e, "Failed to parse COSE algorithm: {arg}")
                 })?;
             }
             "match" => {

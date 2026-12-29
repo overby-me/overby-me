@@ -29,7 +29,6 @@ use sd_basic::glyph_util::{Glyph, glyph};
 use sd_basic::image_policy::{ImagePolicy, parse_image_policy_argument};
 use sd_basic::label_util::{mac_init, mac_label_context_new};
 use sd_basic::libaudit_util::open_audit_fd_or_warn;
-use sd_basic::log_warning;
 use sd_basic::path_util::{path_equal, path_is_absolute, path_join};
 use sd_basic::selinux_util::LabelContext;
 use sd_basic::uid_classification::{
@@ -40,7 +39,10 @@ use sd_basic::uid_range::{
     UidRange, uid_range_add, uid_range_contains, uid_range_is_empty, uid_range_next_lower,
 };
 use sd_basic::user_util::{fgetgrent_sane, fgetpwent_sane, take_etc_passwd_lock};
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_info, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_info, log_warning,
+    log_warning_errno,
+};
 use sd_dissect::dissect_image::{DissectImageFlags, mount_image_privately_interactively};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
@@ -514,13 +516,15 @@ impl Context {
             Some(uid) => uid,
             None => self
                 .find_free(|c, uid| c.uid_is_ok(uid, name, true))
-                .inspect_err(|_| log_error!("No free user ID available for {name}."))?,
+                .inspect_err(|e| {
+                    log_error_errno_field!(e, "No free user ID available for {name}.");
+                })?,
         };
 
         let gid = i.gid.unwrap_or(0);
         self.items[n].uid = Some(uid);
         if self.todo_uids.contains_key(&uid) {
-            return Err(log_error_synthetic!(
+            return Err(log_error_errno_field!(
                 Errno::EEXIST,
                 "Requested user {name} with UID {uid} and gid{gid} to be created is duplicated or conflicts \
                  with another user."
@@ -590,12 +594,14 @@ impl Context {
             Some(gid) => gid,
             None => self
                 .find_free(|c, gid| c.gid_is_ok(gid, name, true))
-                .inspect_err(|_| log_error!("No free group ID available for {name}."))?,
+                .inspect_err(|e| {
+                    log_error_errno_field!(e, "No free group ID available for {name}.");
+                })?,
         };
 
         self.items[n].gid = Some(gid);
         if self.todo_gids.contains_key(&gid) {
-            return Err(log_error_synthetic!(
+            return Err(log_error_errno_field!(
                 Errno::EEXIST,
                 "Requested group {name} with GID {gid} to be created is duplicated or conflicts with another user."
             ));
@@ -628,7 +634,7 @@ impl Context {
             self.items[n].id_set_strict = true;
         } else if let Some(group_name) = &i.group_name {
             let gid = self.get_gid_by_name(group_name).ok_or_else(|| {
-                log_error_synthetic!(Errno::ENOENT, "Group {group_name} not found.")
+                log_error_errno_field!(Errno::ENOENT, "Group {group_name} not found.")
             })?;
             self.items[n].gid = Some(gid);
             self.items[n].id_set_strict = true;

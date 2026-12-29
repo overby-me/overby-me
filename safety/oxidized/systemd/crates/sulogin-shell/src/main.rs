@@ -19,7 +19,8 @@ use sd_basic::process_util::{
 use sd_basic::special::{SPECIAL_DEFAULT_TARGET, SPECIAL_INITRD_TARGET};
 use sd_basic::unit_def::unit_dbus_path_from_name;
 use sd_basic::{
-    Result, log_debug_errno, log_error_errno, log_info, log_warning, log_warning_errno,
+    Result, log_debug_errno, log_error_errno, log_error_errno_field, log_info, log_warning,
+    log_warning_errno,
 };
 use sd_bus::Bus;
 use sd_bus::bus_util::bus_connect_system_systemd;
@@ -27,7 +28,7 @@ use sd_bus_shared::bus_locator::{
     BUS_SYSTEMD_MGR, BusLocator, bus_call_method, bus_get_property_value,
 };
 use sd_bus_shared::bus_unit_util::bus_service_manager_reload;
-use sd_shared::log_error_synthetic;
+
 use sd_shared::main_func::{log_setup, main_function};
 
 const SULOGIN_C: &CStr = const_cstr!(SULOGIN);
@@ -39,7 +40,7 @@ fn target_is_inactive(bus: &Bus, target: &str) -> Result<bool> {
         ..BUS_SYSTEMD_MGR
     };
     let state: String = bus_get_property_value(bus, &locator, "ActiveState").map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to retrieve unit state: {}",
             e.bus_error_message()
@@ -51,7 +52,7 @@ fn target_is_inactive(bus: &Bus, target: &str) -> Result<bool> {
 fn start_target(bus: &Bus, target: &str) -> Result {
     log_info!("Starting {target}");
     bus_call_method(bus, &BUS_SYSTEMD_MGR, "StartUnit", &(target, "isolate")).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to start {target}: {}",
             e.bus_error_message()

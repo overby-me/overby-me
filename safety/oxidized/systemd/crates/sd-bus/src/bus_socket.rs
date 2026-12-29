@@ -13,7 +13,7 @@ use sd_basic::id128::Id128;
 use sd_basic::inotify_util::inotify_add_watch;
 use sd_basic::time::{USEC_PER_SEC, Usec, now, usec_add};
 use sd_basic::utf8::utf8_is_valid;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::rc::Rc;
@@ -728,10 +728,13 @@ impl Inner {
                 m.received(&self.message_context(), self.read_counter);
                 self.rqueue.push_back(m);
             }
-            Err(Errno::EBADMSG) => log_debug!(
-                "Received invalid message from connection {}, dropping.",
-                self.description().as_deref().unwrap_or("n/a")
-            ),
+            Err(Errno::EBADMSG) => {
+                log_debug_errno_field!(
+                    Errno::EBADMSG,
+                    "Received invalid message from connection {}, dropping.",
+                    self.description().as_deref().unwrap_or("n/a")
+                );
+            }
             Err(e) => return Err(e),
         }
         Ok(true)

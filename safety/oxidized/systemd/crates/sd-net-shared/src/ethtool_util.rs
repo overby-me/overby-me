@@ -12,7 +12,10 @@ use sd_basic::memory_util::Erased;
 use sd_basic::parse_util::safe_atou;
 use sd_basic::socket_util::socket_ioctl_fd;
 use sd_basic::time::{USEC_PER_MSEC, USEC_PER_SEC, Usec, parse_sec};
-use sd_basic::{Errno, Result, conf_log, log_debug, log_debug_errno, string_table};
+use sd_basic::{
+    Errno, Result, conf_log, conf_log_errno_field, log_debug, log_debug_errno,
+    log_debug_errno_field, string_table,
+};
 
 use crate::ethtool_link_mode::ETHTOOL_LINK_MODE_BITS;
 
@@ -548,8 +551,9 @@ pub fn ethtool_set_features(
             );
         }
     }
-    ethtool_ioctl(fd, ifname, &mut sfeatures)
-        .inspect_err(|_| log_debug!("ethtool: could not set ethtool features for {ifname}"))
+    ethtool_ioctl(fd, ifname, &mut sfeatures).inspect_err(|e| {
+        log_debug_errno_field!(e, "ethtool: could not set ethtool features for {ifname}");
+    })
 }
 
 /// What [`ethtool_set_link_settings`] changes.
@@ -849,11 +853,14 @@ pub fn config_parse_advertise(c: &ParseContext<'_>, advertise: &mut Advertise) -
         };
         match ethtool_link_mode_bit_from_string(&w) {
             Some(mode) => advertise[mode / 32] |= 1 << (mode % 32),
-            None => conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse advertise mode, ignoring: {w}"
-            ),
+            None => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    Errno::EINVAL,
+                    "Failed to parse advertise mode, ignoring: {w}"
+                );
+            }
         }
     }
 }
@@ -894,10 +901,11 @@ pub fn config_parse_ring_buffer_or_channel(c: &ParseContext<'_>, dst: &mut U32Op
                 return Ok(false);
             }
             Ok(k) => Some(k),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse {}=, ignoring: {}",
                     c.lvalue,
                     c.rvalue
@@ -952,17 +960,21 @@ pub fn config_parse_wol(c: &ParseContext<'_>, opts: &mut Option<u32>) -> Result<
 pub fn config_parse_coalesce_u32(c: &ParseContext<'_>, dst: &mut Option<u32>) -> Result<bool> {
     *dst = if c.rvalue.is_empty() {
         None
-    } else if let Ok(k) = safe_atou(c.rvalue) {
-        Some(k)
     } else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse {}=, ignoring: {}",
-            c.lvalue,
-            c.rvalue
-        );
-        return Ok(false);
+        match safe_atou(c.rvalue) {
+            Ok(k) => Some(k),
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse {}=, ignoring: {}",
+                    c.lvalue,
+                    c.rvalue
+                );
+                return Ok(false);
+            }
+        }
     };
     Ok(true)
 }
@@ -972,14 +984,18 @@ pub fn config_parse_coalesce_sec(c: &ParseContext<'_>, dst: &mut Option<u32>) ->
         *dst = None;
         return Ok(true);
     }
-    let Ok(usec) = parse_sec(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse coalesce setting value, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let usec = match parse_sec(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse coalesce setting value, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let Ok(usec) = u32::try_from(usec) else {
         conf_log!(

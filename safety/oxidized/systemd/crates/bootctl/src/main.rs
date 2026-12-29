@@ -44,7 +44,8 @@ use sd_basic::path_util::{path_equal, path_extract_filename, path_join};
 use sd_basic::string_util::{StringSafeFlags, VersionFlags, string_is_safe, version_is_valid};
 use sd_basic::virt::running_in_chroot;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full, string_table,
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_error_errno_field,
+    log_full, log_full_errno_field, string_table,
 };
 use sd_boot_shared::boot_entry::{BootEntryToken, BootEntryTokenType, parse_boot_entry_token_type};
 use sd_boot_shared::find_esp::{BootPartition, find_esp_and_warn, find_xbootldr_and_warn};
@@ -54,6 +55,7 @@ use sd_shared::crypto_util::{
     CertificateSource, KeySource, parse_openssl_certificate_source_argument,
     parse_openssl_key_source_argument,
 };
+use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function_with_positive_failure};
 use sd_shared::options::{
     CERTIFICATE_SOURCE, ENTRY_TOKEN, HELP, INTROSPECT_CLI, JSON, MAKE_ENTRY_DIRECTORY, NO_PAGER,
@@ -68,7 +70,6 @@ use sd_shared::parse_argument::{
 use sd_shared::verbs::{
     Cli, CommandDescription, VERB_ANY, VerbFlags, command, verb, verb_group, verb_noarg,
 };
-use sd_shared::{log_error_synthetic, log_full_synthetic};
 use sd_varlink::interfaces::varlink_io_systemd_boot_control::VL_INTERFACE_IO_SYSTEMD_BOOT_CONTROL;
 use sd_varlink::interfaces::varlink_io_systemd_sys_update_notify::VL_INTERFACE_IO_SYSTEMD_SYS_UPDATE_NOTIFY;
 use sd_varlink::json::{self, DispatchFlags, FormatFlags, Value};
@@ -540,12 +541,12 @@ pub fn acquire_esp(
 ) -> Result<BootPartition> {
     let p = find_esp_and_warn(args.root.as_deref(), args.esp_path.as_deref(), unprivileged_mode).map_err(
         |e| match e {
-            Errno::ENOKEY if graceful => log_full_synthetic!(
+            Errno::ENOKEY if graceful => log_full_errno_field!(
                 if args.quiet { LOG_DEBUG } else { LOG_INFO },
                 e,
                 "Couldn't find EFI system partition, skipping."
             ),
-            Errno::ENOKEY => log_error_synthetic!(
+            Errno::ENOKEY => log_error_errno_field!(
                 e,
                 "Couldn't find EFI system partition. It is recommended to mount it to /boot/ or /efi/.\n\
                      Alternatively, use --esp-path= to specify path to mount point."
@@ -708,7 +709,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
             "image-policy" => args.image_policy = Some(parse_image_policy_argument(arg())?),
             "install-source" => {
                 args.install_source = InstallSource::from_string(arg()).ok_or_else(|| {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         Errno::EINVAL,
                         "Unexpected parameter for --install-source=: {}",
                         arg()
@@ -776,8 +777,9 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
                 args.keep_free = if arg().is_empty() {
                     KEEP_FREE_BYTES_DEFAULT
                 } else {
-                    parse_size(arg(), 1024)
-                        .inspect_err(|_| log_error!("Failed to parse --keep-free=: {}", arg()))?
+                    parse_size(arg(), 1024).map_err(|e| {
+                        log_error_errno_field!(e, "Failed to parse --keep-free=: {}", arg())
+                    })?
                 };
             }
             "entry-title" => {
@@ -805,7 +807,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
                     0
                 } else {
                     let n = safe_atou64(arg()).map_err(|e| {
-                        log_error_synthetic!(
+                        log_error_errno_field!(
                             e,
                             "Failed to parse --entry-commit= parameter: {}",
                             arg()
@@ -826,7 +828,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
                     None
                 } else {
                     let u = safe_atou(arg()).map_err(|e| {
-                        log_error_synthetic!(e, "Failed to parse tries left counter: {}", arg())
+                        log_error_errno_field!(e, "Failed to parse tries left counter: {}", arg())
                     })?;
                     if u == u32::MAX {
                         return Err(log_error_synthetic!(

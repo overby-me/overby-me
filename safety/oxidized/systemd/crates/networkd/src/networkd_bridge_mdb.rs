@@ -58,8 +58,7 @@ fn parse_bridge_mdb(
     if entries.len() >= STATIC_BRIDGE_MDB_ENTRIES_PER_NETWORK_MAX
         && !entries.contains_key(&ConfigSection::new(c.filename, c.section_line))
     {
-        log_error!("Out of memory.");
-        return Err(Errno::ENOMEM);
+        return Err(sd_basic::log_oom!());
     }
     let mdb = section_object(entries, c, |section| BridgeMdb {
         section,

@@ -1,6 +1,7 @@
 //! The NTP servers that are configured, and whether those that a network has are to be used.
 
 use libsystemd_network::dns_domain::dns_name_is_valid_or_address;
+use sd_basic::conf_log_errno_field;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 
 use crate::prelude::*;
@@ -30,10 +31,11 @@ pub fn config_parse_ntp(c: &ParseContext<'_>, servers: &mut Vec<String>) -> Resu
         let w = match extract_first_word(&mut p, None, ExtractFlags::empty()) {
             Ok(Some(w)) => w,
             Ok(None) => return Ok(false),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to extract NTP server name, ignoring: {}",
                     c.rvalue
                 );

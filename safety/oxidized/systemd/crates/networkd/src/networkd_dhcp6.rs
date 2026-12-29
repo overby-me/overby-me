@@ -14,7 +14,7 @@ use sd_basic::in_addr_util::{
     in_addr_prefix_from_string, in_addr_prefix_to_string, in6_addr_is_link_local,
 };
 use sd_basic::string_util::enable_disable;
-use sd_basic::{config_items, string_table};
+use sd_basic::{conf_log_errno_field, config_items, string_table};
 use sd_netlink::firewall_util::{NFT_SET_PARSE_NETWORK, config_parse_nft_set};
 use sd_netlink::linux::IFA_F_NOPREFIXROUTE;
 
@@ -757,13 +757,12 @@ pub fn link_serialize_dhcp6_client(link: &Link, f: &mut String) -> Result {
 
 fn config_parse_dhcp6_pd_prefix_hint(c: &ParseContext<'_>, network: &mut Network) -> Result<bool> {
     let (lvalue, rvalue) = (c.lvalue, c.rvalue);
-    let Some((IpAddr::V6(hint), prefixlen)) = in_addr_prefix_from_string(rvalue, AF_INET6)
-        .ok()
-        .map(|p| (p.address, p.prefixlen))
-    else {
-        conf_log!(
+    let r = in_addr_prefix_from_string(rvalue, AF_INET6).map(|p| (p.address, p.prefixlen));
+    let Ok((IpAddr::V6(hint), prefixlen)) = r else {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            r,
             "Failed to parse {lvalue}={rvalue}, ignoring assignment."
         );
         return Ok(false);

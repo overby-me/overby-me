@@ -10,7 +10,8 @@ use sd_basic::path_util::{
 };
 use sd_basic::time::{USEC_INFINITY, USEC_PER_MSEC, Usec, parse_sec};
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_warning_errno, string_table,
+    Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_warning_errno,
+    string_table,
 };
 use sd_device::{
     Device, DeviceAction, DeviceMonitor, MonitorNetlinkGroup, log_device_warning_errno,
@@ -241,14 +242,14 @@ fn parse_argv(argv: &[String]) -> Result<Option<Args>> {
         match c {
             "timeout" => {
                 let arg = opts.arg();
-                args.timeout_usec = parse_sec(arg).inspect_err(|_| {
-                    log_error!("Failed to parse -t/--timeout= parameter: {arg}")
+                args.timeout_usec = parse_sec(arg).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse -t/--timeout= parameter: {arg}");
                 })?;
             }
             "initialized" => {
                 let arg = opts.arg();
                 let initialized = parse_boolean(arg).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --initialized= parameter: {arg}")
+                    log_error_errno_field!(e, "Failed to parse --initialized= parameter: {arg}")
                 })?;
                 args.wait_until = if initialized {
                     WaitUntil::Initialized
@@ -346,7 +347,7 @@ pub fn verb_wait_main(argv: &[String], _: usize, _: &mut ()) -> Result<i32> {
     }
     event_loop_errno(&mut m).map_err(|e| match e {
         Errno::ETIMEDOUT => {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e,
                 "Timed out for waiting devices being {}.",
                 m.args.wait_until

@@ -44,7 +44,8 @@ use sd_basic::unit_def::{
     ExecDirectoryType, UnitActiveState, unit_active_state_to_glyph, unit_dbus_path_from_name,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_full, log_info, log_warning,
+    Errno, Result, log_debug, log_error, log_error_errno, log_error_errno_field, log_full,
+    log_info, log_warning_errno_field,
 };
 use sd_bus::{Bus, Message, ObjectPath};
 use sd_bus_shared::bus_map_properties::{
@@ -58,7 +59,7 @@ use sd_bus_shared::bus_util::{BusTransport, bus_log_parse_error};
 use sd_bus_shared::cgroup_show::{cgroup_show_flags, show_cgroup, show_cgroup_and_extra};
 use sd_journal::logs_show::show_journal_by_unit;
 use sd_journal::sd_journal::JournalFlags;
-use sd_shared::log_error_synthetic;
+
 use sd_shared::output_mode::OutputFlags;
 use sd_shared::pager::pager_have;
 use sd_shared::pretty_print::{terminal_urlify, terminal_urlify_path};
@@ -1210,7 +1211,7 @@ fn print_cgroup(
             show_cgroup_and_extra(out, path, prefix, n_columns, &extra, flags)
         };
     } else {
-        log_warning!("Failed to dump process list for '{name}', ignoring: {e}");
+        log_warning_errno_field!(e, "Failed to dump process list for '{name}', ignoring: {e}");
     }
 }
 
@@ -1682,7 +1683,7 @@ fn show_one(
     };
     let mut info = UnitStatusInfo::default();
     let reply = bus_map_all_properties(bus, SYSTEMD1, path, map, &mut info)
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get properties: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get properties: {e}"))?;
 
     if let Some(unit) = unit
         && info.load_state.as_deref() == Some("not-found")
@@ -1781,7 +1782,7 @@ fn show_system_status(c: &Context, bus: &Bus) -> Result {
         MACHINE_INFO_PROPERTY_MAP,
         &mut mi,
     )
-    .map_err(|e| log_error_synthetic!(e.errno(), "Failed to read server status: {e}"))?;
+    .map_err(|e| log_error_errno_field!(e.errno(), "Failed to read server status: {e}"))?;
 
     let on = match mi.state.as_deref() {
         Some("degraded") => ansi_highlight_red(),

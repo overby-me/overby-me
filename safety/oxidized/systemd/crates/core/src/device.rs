@@ -491,10 +491,11 @@ fn device_add_udev_wants(m: &mut Manager, u: UnitIdx, dev: &UdevDevice) -> Resul
                 } else {
                     LOG_WARNING
                 };
-                log_unit_full!(
+                log_unit_full_errno_field!(
                     m,
                     u,
                     level,
+                    e,
                     "Failed to enqueue {property} job, ignoring: {}",
                     e.bus_error_message()
                 );

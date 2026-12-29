@@ -9,7 +9,8 @@ use sd_basic::path_util::path_join;
 use sd_basic::syslog_util::log_namespace_name_valid;
 use sd_basic::time::{format_timespan, usec_sub_unsigned};
 use sd_basic::{
-    Errno, Result, log_debug_errno, log_error_errno, log_full, log_notice, log_warning_errno,
+    Errno, Result, log_debug_errno, log_error_errno, log_full, log_notice, log_notice_errno_field,
+    log_warning_errno,
 };
 use sd_journal::journal_verify::journal_file_verify;
 use sd_journal::logs_show::{LogId, journal_get_boots, journal_get_log_ids};
@@ -43,7 +44,8 @@ pub fn action_verify(args: &Args) -> Result {
             Err(Errno::EKEYREJECTED) => return Err(Errno::EKEYREJECTED),
             Err(e) => {
                 if e == Errno::ENOKEY {
-                    log_notice!(
+                    log_notice_errno_field!(
+                        Errno::ENOKEY,
                         "Journal file {path} has sealing enabled but verification key has not been passed \
                          using --verify-key=."
                     );

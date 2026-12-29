@@ -26,7 +26,8 @@ use sd_basic::memory_util::memeqzero;
 use sd_basic::parse_util::safe_atou;
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_full_errno_field, log_warning,
+    Errno, Result, log_debug, log_error, log_error_errno, log_error_errno_field,
+    log_full_errno_field, log_warning,
 };
 use sd_boot_shared::uki::{UNIFIED_SECTIONS, unified_section_from_string};
 use sd_shared::crypto_util::*;
@@ -301,8 +302,9 @@ fn compare_reported_pcr_nr(pcr: u32, varname: &str, description: &str) -> Result
         Err(Errno::ENOENT) => return Ok(()),
         r => r.map_err(|e| log_error_errno!(e, "Failed to read EFI variable '{varname}'"))?,
     };
-    let v = safe_atou(&s)
-        .inspect_err(|_| log_error!("Failed to parse EFI variable '{varname}': {s}"))?;
+    let v = safe_atou(&s).inspect_err(|e| {
+        log_error_errno_field!(e, "Failed to parse EFI variable '{varname}': {s}");
+    })?;
     if pcr != v {
         log_warning!(
             "PCR number reported by stub for {description} ({v}) different from our expectation ({pcr}).\n\
@@ -703,7 +705,7 @@ fn build_policy_digest(args: &mut Args, sign: bool) -> Result<i32> {
                 .map(|k| {
                     let bank = s.bank.to_uppercase();
                     digest_and_sign(Some("SHA256"), k, &tbs).map_err(|e| match e {
-                        Errno::EADDRNOTAVAIL => log_error_synthetic!(
+                        Errno::EADDRNOTAVAIL => log_error_errno_field!(
                             e,
                             "Hash algorithm '{bank}' not available while signing. (Maybe OS security policy disables this algorithm?)"
                         ),

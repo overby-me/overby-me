@@ -46,8 +46,9 @@ fn libcrypto(log_level: i32) -> Result<&'static LibCrypto> {
             .iter()
             .find_map(|f| Library::open(f).ok())
         else {
-            log_full!(
+            log_full_errno_field!(
                 log_level,
+                Errno::EOPNOTSUPP,
                 "Neither libcrypto.so.4 nor libcrypto.so.3 could be loaded"
             );
             return Err(Errno::EOPNOTSUPP);

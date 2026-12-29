@@ -24,7 +24,7 @@ use sd_basic::path_util::{filename_is_valid, filename_part_is_valid, path_extrac
 use sd_basic::specifier::{specifier_printf, system_and_tmp_specifier_table};
 use sd_basic::string_util::{StringSafeFlags, string_is_safe};
 use sd_basic::utf8::utf8_is_valid;
-use sd_basic::{Errno, Result, conf_log, conf_log_errno, log_error_errno};
+use sd_basic::{Errno, Result, conf_log, conf_log_errno, conf_log_errno_field, log_error_errno};
 use sd_shared::cryptsetup_util::dlopen_cryptsetup;
 use sd_shared::mkfs_util::mkfs_supports_root_option;
 use sd_tpm2::tpm2_util::tpm2_parse_pcr_argument_append;
@@ -55,8 +55,15 @@ fn simplify(c: &ParseContext<'_>, path: &str) -> Result<String> {
 }
 
 fn config_parse_type(c: &ParseContext<'_>, type_: &mut GptPartitionType) -> Result<bool> {
-    let t = gpt_partition_type_from_string(c.rvalue)
-        .inspect_err(|_| conf_log!(c, LOG_ERR, "Failed to parse partition type: {}", c.rvalue))?;
+    let t = gpt_partition_type_from_string(c.rvalue).inspect_err(|e| {
+        conf_log_errno_field!(
+            c,
+            LOG_ERR,
+            e,
+            "Failed to parse partition type: {}",
+            c.rvalue
+        );
+    })?;
     *type_ = match architecture() {
         Some(a) => gpt_partition_type_override_architecture(t, a),
         None => t,
@@ -68,10 +75,11 @@ fn config_parse_type(c: &ParseContext<'_>, type_: &mut GptPartitionType) -> Resu
 fn config_parse_label(c: &ParseContext<'_>, label: &mut Option<String>) -> Result<bool> {
     let resolved = match expand(c.rvalue, GPT_LABEL_MAX) {
         Ok(r) => r,
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to expand specifiers in Label=, ignoring: {}",
                 c.rvalue
             );
@@ -104,10 +112,11 @@ fn config_parse_label(c: &ParseContext<'_>, label: &mut Option<String>) -> Resul
 fn config_parse_volume_label(c: &ParseContext<'_>, label: &mut Option<String>) -> Result<bool> {
     let resolved = match expand(c.rvalue, LUKS2_LABEL_MAX) {
         Ok(r) => r,
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to expand specifiers in {}=, or result too long for LUKS2 superblock, ignoring: {}",
                 c.lvalue,
                 c.rvalue
@@ -133,14 +142,18 @@ fn config_parse_volume_label(c: &ParseContext<'_>, label: &mut Option<String>) -
 }
 
 fn config_parse_weight(c: &ParseContext<'_>, w: &mut u32) -> Result<bool> {
-    let Ok(v) = safe_atou(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse weight value, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let v = match safe_atou(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse weight value, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     if v > 1000 * 1000 {
         conf_log!(
@@ -156,8 +169,9 @@ fn config_parse_weight(c: &ParseContext<'_>, w: &mut u32) -> Result<bool> {
 
 /// The sign of `ltype` tells in which direction to round.
 fn config_parse_size4096(c: &ParseContext<'_>, sz: &mut u64) -> Result<bool> {
-    let parsed = parse_size(c.rvalue, 1024)
-        .inspect_err(|_| conf_log!(c, LOG_ERR, "Failed to parse size value: {}", c.rvalue))?;
+    let parsed = parse_size(c.rvalue, 1024).inspect_err(|e| {
+        conf_log_errno_field!(c, LOG_ERR, e, "Failed to parse size value: {}", c.rvalue);
+    })?;
     *sz = match c.ltype {
         1.. => round_up_size(parsed, 4096),
         0 => parsed,
@@ -177,8 +191,9 @@ fn config_parse_size4096(c: &ParseContext<'_>, sz: &mut u64) -> Result<bool> {
 }
 
 fn config_parse_block_size(c: &ParseContext<'_>, blksz: &mut u64) -> Result<bool> {
-    let parsed = parse_size(c.rvalue, 1024)
-        .inspect_err(|_| conf_log!(c, LOG_ERR, "Failed to parse size value: {}", c.rvalue))?;
+    let parsed = parse_size(c.rvalue, 1024).inspect_err(|e| {
+        conf_log_errno_field!(c, LOG_ERR, e, "Failed to parse size value: {}", c.rvalue);
+    })?;
     if !(512..=4096).contains(&parsed) {
         return Err(syntax_error!(
             c,
@@ -205,8 +220,9 @@ fn config_parse_fs_sector_size(c: &ParseContext<'_>, fssecsz: &mut u64) -> Resul
         *fssecsz = u64::MAX;
         return Ok(true);
     }
-    let parsed = parse_size(c.rvalue, 1024)
-        .inspect_err(|_| conf_log!(c, LOG_ERR, "Failed to parse size value: {}", c.rvalue))?;
+    let parsed = parse_size(c.rvalue, 1024).inspect_err(|e| {
+        conf_log_errno_field!(c, LOG_ERR, e, "Failed to parse size value: {}", c.rvalue);
+    })?;
     if !parsed.is_power_of_two() {
         return Err(syntax_error!(
             c,
@@ -249,18 +265,22 @@ fn config_parse_copy_files(c: &ParseContext<'_>, partition: &mut Partition) -> R
     let rvalue = c.rvalue;
     let mut p = Some(rvalue);
 
-    let source = extract_first_word(&mut p, Some(":"), flags)
-        .inspect_err(|_| conf_log!(c, LOG_ERR, "Failed to extract source path: {rvalue}"))?;
+    let source = extract_first_word(&mut p, Some(":"), flags).inspect_err(|e| {
+        conf_log_errno_field!(c, LOG_ERR, e, "Failed to extract source path: {rvalue}");
+    })?;
     let Some(source) = source else {
         conf_log!(c, LOG_WARNING, "No argument specified: {rvalue}");
         return Ok(false);
     };
     // No target, then it's the same as the source
     let target = extract_first_word(&mut p, Some(":"), flags)
-        .inspect_err(|_| conf_log!(c, LOG_ERR, "Failed to extract target path: {rvalue}"))?
+        .inspect_err(|e| {
+            conf_log_errno_field!(c, LOG_ERR, e, "Failed to extract target path: {rvalue}");
+        })?
         .unwrap_or_else(|| source.clone());
-    let options = extract_first_word(&mut p, Some(":"), flags)
-        .inspect_err(|_| conf_log!(c, LOG_ERR, "Failed to extract options: {rvalue}"))?;
+    let options = extract_first_word(&mut p, Some(":"), flags).inspect_err(|e| {
+        conf_log_errno_field!(c, LOG_ERR, e, "Failed to extract options: {rvalue}");
+    })?;
     if p.is_some_and(|p| !p.is_empty()) {
         return Err(syntax_error!(
             c,
@@ -281,13 +301,14 @@ fn config_parse_copy_files(c: &ParseContext<'_>, partition: &mut Partition) -> R
     let mut opts = options.as_deref();
     loop {
         let flags = ExtractFlags::DONT_COALESCE_SEPARATORS | ExtractFlags::UNESCAPE_SEPARATORS;
-        let word = extract_first_word(&mut opts, Some(","), flags).inspect_err(|_| {
-            conf_log!(
+        let word = extract_first_word(&mut opts, Some(","), flags).inspect_err(|e| {
+            conf_log_errno_field!(
                 c,
                 LOG_ERR,
+                e,
                 "Failed to parse CopyFile options: {}",
                 options.as_deref().unwrap_or_default()
-            )
+            );
         })?;
         let Some(word) = word else { break };
         if word.is_empty() {
@@ -305,13 +326,17 @@ fn config_parse_copy_files(c: &ParseContext<'_>, partition: &mut Partition) -> R
         }
     }
 
-    let Ok(source) = expand(&source, PATH_MAX - 1) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to expand specifiers in CopyFiles= source, ignoring: {rvalue}"
-        );
-        return Ok(false);
+    let source = match expand(&source, PATH_MAX - 1) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to expand specifiers in CopyFiles= source, ignoring: {rvalue}"
+            );
+            return Ok(false);
+        }
     };
     let Ok(source) = simplify(c, &source) else {
         return Ok(false);
@@ -350,24 +375,29 @@ fn config_parse_exclude_files(
         let word = match extract_first_word(&mut p, None, ExtractFlags::UNQUOTE) {
             Ok(Some(word)) => word,
             Ok(None) => return Ok(true),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Invalid syntax, ignoring: {}",
                     p.unwrap_or("(null)")
                 );
                 return Ok(false);
             }
         };
-        let Ok(resolved) = expand(&word, PATH_MAX - 1) else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to expand specifiers in {} path, ignoring: {word}",
-                c.lvalue
-            );
-            return Ok(false);
+        let resolved = match expand(&word, PATH_MAX - 1) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to expand specifiers in {} path, ignoring: {word}",
+                    c.lvalue
+                );
+                return Ok(false);
+            }
         };
         let flags =
             PathSimplifyWarnFlags::CHECK_ABSOLUTE | PathSimplifyWarnFlags::KEEP_TRAILING_SLASH;
@@ -390,14 +420,18 @@ fn config_parse_copy_blocks(c: &ParseContext<'_>, partition: &mut Partition) -> 
         partition.copy_blocks_root = arg().root.clone();
         return Ok(true);
     }
-    let Ok(d) = expand(c.rvalue, PATH_MAX - 1) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to expand specifiers in CopyBlocks= source path, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let d = match expand(c.rvalue, PATH_MAX - 1) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to expand specifiers in CopyBlocks= source path, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let Ok(d) = simplify(c, &d) else {
         return Ok(false);
@@ -410,8 +444,8 @@ fn config_parse_copy_blocks(c: &ParseContext<'_>, partition: &mut Partition) -> 
 
 /// The words of a list, whose syntax errors end it with a warning.
 fn next_word(c: &ParseContext<'_>, p: &mut Option<&str>) -> Option<String> {
-    extract_first_word(p, None, ExtractFlags::UNQUOTE).unwrap_or_else(|_| {
-        conf_log!(c, LOG_WARNING, "Invalid syntax, ignoring: {}", c.rvalue);
+    extract_first_word(p, None, ExtractFlags::UNQUOTE).unwrap_or_else(|e| {
+        conf_log_errno_field!(c, LOG_WARNING, e, "Invalid syntax, ignoring: {}", c.rvalue);
         None
     })
 }
@@ -419,13 +453,17 @@ fn next_word(c: &ParseContext<'_>, p: &mut Option<&str>) -> Option<String> {
 fn config_parse_make_dirs(c: &ParseContext<'_>, sv: &mut Vec<String>) -> Result<bool> {
     let mut p = Some(c.rvalue);
     while let Some(word) = next_word(c, &mut p) {
-        let Ok(d) = expand(&word, PATH_MAX - 1) else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to expand specifiers in MakeDirectories= parameter, ignoring: {word}"
-            );
-            continue;
+        let d = match expand(&word, PATH_MAX - 1) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to expand specifiers in MakeDirectories= parameter, ignoring: {word}"
+                );
+                continue;
+            }
         };
         if let Ok(d) = simplify(c, &d)
             && !sv.contains(&d)
@@ -440,10 +478,11 @@ fn config_parse_make_dirs(c: &ParseContext<'_>, sv: &mut Vec<String>) -> Result<
 fn split_pair(c: &ParseContext<'_>, word: &str) -> Result<[Option<String>; 2]> {
     let mut q = Some(word);
     let flags = ExtractFlags::UNQUOTE | ExtractFlags::DONT_COALESCE_SEPARATORS;
-    extract_many_words::<2>(&mut q, Some(":"), flags).inspect_err(|_| {
-        conf_log!(
+    extract_many_words::<2>(&mut q, Some(":"), flags).inspect_err(|e| {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Invalid syntax, ignoring: {}",
             q.unwrap_or("(null)")
         );
@@ -469,25 +508,33 @@ fn config_parse_make_symlinks(
             }
             Err(_) => continue,
         };
-        let Ok(resolved_source) = expand(&source, PATH_MAX - 1) else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to expand specifiers in MakeSymlinks= source, ignoring: {source}"
-            );
-            continue;
+        let resolved_source = match expand(&source, PATH_MAX - 1) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to expand specifiers in MakeSymlinks= source, ignoring: {source}"
+                );
+                continue;
+            }
         };
         let Ok(resolved_source) = simplify(c, &resolved_source) else {
             continue;
         };
         // Not simplified: relative components are to be preserved.
-        let Ok(resolved_target) = expand(&target, PATH_MAX - 1) else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to expand specifiers in MakeSymlinks= target, ignoring: {target}"
-            );
-            continue;
+        let resolved_target = match expand(&target, PATH_MAX - 1) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to expand specifiers in MakeSymlinks= target, ignoring: {target}"
+                );
+                continue;
+            }
         };
         sv.push((resolved_source, resolved_target));
     }
@@ -520,13 +567,17 @@ fn config_parse_subvolumes(
             continue;
         };
         let path = path.unwrap_or_default();
-        let Ok(d) = expand(&path, PATH_MAX - 1) else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to expand specifiers in Subvolumes= parameter, ignoring: {path}"
-            );
-            continue;
+        let d = match expand(&path, PATH_MAX - 1) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to expand specifiers in Subvolumes= parameter, ignoring: {path}"
+                );
+                continue;
+            }
         };
         let Ok(d) = simplify(c, &d) else { continue };
         let flags = subvolumes.entry(d).or_default();
@@ -538,11 +589,14 @@ fn config_parse_subvolumes(
                     LOG_WARNING,
                     "Unknown subvolume flag in subvolume, ignoring: {f}"
                 ),
-                Err(_) => conf_log!(
-                    c,
-                    LOG_WARNING,
-                    "Failed to parse subvolume flags, ignoring: {f}"
-                ),
+                Err(e) => {
+                    conf_log_errno_field!(
+                        c,
+                        LOG_WARNING,
+                        e,
+                        "Failed to parse subvolume flags, ignoring: {f}"
+                    );
+                }
             }
         }
     }
@@ -557,14 +611,18 @@ fn config_parse_default_subvolume(
         *subvol = None;
         return Ok(true);
     }
-    let Ok(p) = expand(c.rvalue, PATH_MAX - 1) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to expand specifiers in DefaultSubvolume= parameter, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let p = match expand(c.rvalue, PATH_MAX - 1) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to expand specifiers in DefaultSubvolume= parameter, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let Ok(p) = simplify(c, &p) else {
         return Ok(false);
@@ -579,10 +637,11 @@ fn config_parse_gpt_flags(c: &ParseContext<'_>, gpt_flags: &mut u64) -> Result<b
             *gpt_flags = flags;
             Ok(true)
         }
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to parse Flags= value, ignoring: {}",
                 c.rvalue
             );
@@ -597,10 +656,11 @@ fn config_parse_uuid(c: &ParseContext<'_>, partition: &mut Partition) -> Result<
         "null" => (Id128::NULL, true),
         s => match sd_id128_from_string(s) {
             Ok(id) => (id, true),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse 128-bit ID/UUID, ignoring: {s}"
                 );
                 return Ok(false);
@@ -618,10 +678,12 @@ fn split_colons<const N: usize>(c: &ParseContext<'_>) -> Option<[Option<String>;
     let mut q = Some(rvalue);
     let flags =
         ExtractFlags::CUNESCAPE | ExtractFlags::DONT_COALESCE_SEPARATORS | ExtractFlags::UNQUOTE;
-    let Ok(words) = extract_many_words::<N>(&mut q, Some(":"), flags) else {
-        conf_log!(
+    let r = extract_many_words::<N>(&mut q, Some(":"), flags);
+    let Ok(words) = r else {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            r,
             "Invalid syntax in {lvalue}=, ignoring: {rvalue}"
         );
         return None;

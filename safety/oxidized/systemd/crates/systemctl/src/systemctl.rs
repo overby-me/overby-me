@@ -16,7 +16,9 @@ use sd_basic::time::{
     timestamp_style_from_string, timestamp_style_to_string,
 };
 use sd_basic::unit_def::*;
-use sd_basic::{Errno, Result, log_error, log_error_errno, log_info, log_notice};
+use sd_basic::{
+    Errno, Result, log_error, log_error_errno, log_error_errno_field, log_info, log_notice,
+};
 use sd_bus::{Bus, RuntimeScope};
 use sd_bus_shared::bus_print_properties::BusPrintPropertyFlags;
 use sd_bus_shared::bus_util::BusTransport;
@@ -1351,7 +1353,7 @@ fn parse_property_argument(value: &str, properties: &mut Option<Vec<String>>) ->
     }
     let mut p = Some(value);
     while let Some(prop) = extract_first_word(&mut p, Some(","), ExtractFlags::empty())
-        .map_err(|e| log_error_synthetic!(e, "Failed to parse property: '{value}'"))?
+        .map_err(|e| log_error_errno_field!(e, "Failed to parse property: '{value}'"))?
     {
         properties.get_or_insert_default().push(prop);
     }
@@ -1571,7 +1573,7 @@ fn systemctl_parse_argv(
                     return Ok(None);
                 }
                 c.kill_value = Some(parse_kill_value(arg).map_err(|e| {
-                    log_error_synthetic!(e, "Unable to parse signal queue value: {arg}")
+                    log_error_errno_field!(e, "Unable to parse signal queue value: {arg}")
                 })?);
             }
             "kill-subgroup" => {

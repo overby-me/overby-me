@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::{
     config_parse_bool, config_parse_enum_with_default, config_parse_ifname,
     config_parse_in_addr_prefix, config_parse_ip_protocol, config_parse_uint8,
@@ -973,14 +974,18 @@ fn config_parse_routing_policy_rule_priority(
         rule.priority_set = false;
         return Ok(true);
     }
-    let Ok(priority) = safe_atou(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse RPDB rule priority, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let priority = match safe_atou(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse RPDB rule priority, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     rule.priority = priority;
     rule.priority_set = true;
@@ -1046,14 +1051,18 @@ fn config_parse_routing_policy_rule_fwmark(
     c: &ParseContext<'_>,
     rule: &mut RoutingPolicyRule,
 ) -> Result<bool> {
-    let Ok((fwmark, fwmask)) = parse_fwmark_fwmask(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse RPDB rule firewall mark or mask, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let (fwmark, fwmask) = match parse_fwmark_fwmask(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse RPDB rule firewall mark or mask, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     (rule.fwmark, rule.fwmask) = (fwmark, fwmask);
     Ok(true)
@@ -1063,14 +1072,18 @@ fn config_parse_routing_policy_rule_port_range(
     c: &ParseContext<'_>,
     p: &mut Range<u16>,
 ) -> Result<bool> {
-    let Ok((start, end)) = parse_ip_port_range(c.rvalue, false) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse routing policy rule port range '{}'",
-            c.rvalue
-        );
-        return Ok(false);
+    let (start, end) = match parse_ip_port_range(c.rvalue, false) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse routing policy rule port range '{}'",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     *p = Range { start, end };
     Ok(true)

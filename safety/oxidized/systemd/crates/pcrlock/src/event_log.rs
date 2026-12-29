@@ -22,8 +22,9 @@ use sd_basic::string_util::{
 };
 use sd_basic::utf8::utf16_to_utf8;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_notice,
-    log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_error_errno_field, log_info, log_notice, log_notice_errno_field, log_warning,
+    log_warning_errno, log_warning_errno_field,
 };
 use sd_shared::log_error_synthetic;
 use sd_tpm2::tpm2_event_log::*;
@@ -332,8 +333,8 @@ fn describe_firmware_event(
                 };
                 Description::Text(format!("{kind}: {name}-{}", id.to_uuid_string()))
             }
-            Err(_) => {
-                log_warning!("EFI variable data invalid, ignoring.");
+            Err(e) => {
+                log_warning_errno_field!(e, "EFI variable data invalid, ignoring.");
                 Description::Invalid(None)
             }
         },
@@ -517,7 +518,10 @@ fn event_log_record_parse_json(j: &Value) -> Result<EventLogRecord> {
             .ok_or_else(|| bad("'eventType' field is not a string."))?;
         record.userspace_event_type = Tpm2UserspaceEventType::from_string(s);
         if record.userspace_event_type.is_none() {
-            log_debug!("Unknown userspace event type '{s}', ignoring.");
+            log_debug_errno_field!(
+                Errno::EINVAL,
+                "Unknown userspace event type '{s}', ignoring."
+            );
         }
     }
     record.userspace_content = Some(content.clone());
@@ -633,8 +637,9 @@ impl EventLog {
         };
         let mut e = Some(e.as_str());
         while let Some(word) = extract_first_word(&mut e, Some(":"), ExtractFlags::empty())? {
-            let algorithm = tpm2_hash_alg_from_string(&word)
-                .inspect_err(|_| log_error!("Unknown hash algorithm '{word}'."))?;
+            let algorithm = tpm2_hash_alg_from_string(&word).inspect_err(|e| {
+                log_error_errno_field!(e, "Unknown hash algorithm '{word}'.");
+            })?;
             self.add_algorithm(algorithm);
         }
         self.algorithms_locked = !self.algorithms.is_empty();
@@ -653,7 +658,10 @@ impl EventLog {
         let path = tpm2_firmware_log_path();
         let buf = match read_full_file(&path) {
             Err(Errno::ENOENT) => {
-                log_notice!("No '{path}' file, assuming TPM without firmware support.");
+                log_notice_errno_field!(
+                    Errno::ENOENT,
+                    "No '{path}' file, assuming TPM without firmware support."
+                );
                 return Ok(());
             }
             r => r.map_err(|e| log_error_errno!(e, "Failed to open TPM2 event log '{path}'"))?,

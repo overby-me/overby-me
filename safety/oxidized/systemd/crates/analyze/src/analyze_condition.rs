@@ -8,7 +8,7 @@ use sd_basic::condition::{
 use sd_basic::conf_parser::ParseContext;
 use sd_basic::log::{LOG_DEBUG, LOG_ERR, LOG_INFO, LOG_NOTICE, Record, log_dispatch, log_enabled};
 use sd_basic::string_util::WHITESPACE;
-use sd_basic::{Errno, Result, log_error_errno, log_full};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_full};
 use sd_shared::log_error_synthetic;
 use systemd_core::load_fragment::{
     Field, config_parse_unit_condition_path, config_parse_unit_condition_string,
@@ -38,7 +38,8 @@ fn parse_condition(m: &mut Manager, u: UnitIdx, line: &str) -> Result {
         } else {
             (|u| &mut u.asserts, assert_type_from_string(type_string))
         };
-    let condition_type = condition_type.ok_or_else(cannot_parse)?;
+    let condition_type = condition_type
+        .ok_or_else(|| log_error_errno_field!(Errno::EINVAL, "Cannot parse \"{line}\"."))?;
 
     let callback = if condition_takes_path(condition_type) {
         config_parse_unit_condition_path

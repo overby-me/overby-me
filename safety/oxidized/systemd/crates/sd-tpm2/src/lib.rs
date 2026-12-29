@@ -14,9 +14,4 @@ pub mod tss;
 
 pub use sd_basic::{Errno, Result};
 
-/// `log_debug_synthetic!(errno, "format", args...)` logs a message about an error that no system call reported, and
-/// evaluates to the errno.
-#[macro_export]
-macro_rules! log_debug_synthetic {
-    ($errno:expr, $($arg:tt)+) => { sd_shared::log_full_synthetic!(sd_basic::log::LOG_DEBUG, $errno, $($arg)+) };
-}
+pub use sd_basic::log_debug_synthetic;

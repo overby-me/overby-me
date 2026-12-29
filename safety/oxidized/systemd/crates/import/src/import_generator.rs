@@ -22,7 +22,9 @@ use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::specifier::specifier_escape;
 use sd_basic::unit_name::unit_name_from_path_instance;
 use sd_basic::web_util::{file_url_is_valid, http_url_is_valid};
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_info, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_error_errno, log_full_errno_field, log_info, log_warning_errno,
+};
 use sd_machine_shared::discover_image::image_root_pick;
 use sd_shared::generator::{generator_add_symlink, generator_open_unit_file, generator_setup};
 use sd_shared::import_util::{
@@ -30,7 +32,7 @@ use sd_shared::import_util::{
     raw_strip_suffixes, tar_strip_suffixes,
 };
 use sd_shared::main_func::main_function;
-use sd_shared::{log_error_synthetic, log_full_synthetic, unit_write};
+use sd_shared::{log_error_synthetic, unit_write};
 use sd_varlink::json::{self, Builder, FormatFlags, Value};
 
 const LINE_MAX: usize = 2048;
@@ -87,7 +89,7 @@ fn parse_pull_options(options: &str) -> Result<PullOptions> {
                     match parse_boolean(suffix) {
                         Ok(b) => p.runtime = b,
                         Err(e) => {
-                            log_full_synthetic!(
+                            log_full_errno_field!(
                                 LOG_WARNING,
                                 e,
                                 "Unknown runtime= parameter, ignoring: {suffix}"
@@ -98,7 +100,10 @@ fn parse_pull_options(options: &str) -> Result<PullOptions> {
                     match ImportVerify::from_string(suffix) {
                         Some(w) => p.verify = w,
                         None => {
-                            sd_basic::log_warning!("Unknown verification mode, ignoring: {suffix}")
+                            sd_basic::log_warning_errno_field!(
+                                Errno::EINVAL,
+                                "Unknown verification mode, ignoring: {suffix}"
+                            );
                         }
                     }
                 } else if let Some(c) = ImageClass::from_string(opt) {
@@ -106,7 +111,10 @@ fn parse_pull_options(options: &str) -> Result<PullOptions> {
                 } else if let Some(t) = ImportType::from_string(opt) {
                     p.kind = Some(t);
                 } else {
-                    sd_basic::log_warning!("Unknown pull option, ignoring: {opt}");
+                    sd_basic::log_warning_errno_field!(
+                        Errno::EINVAL,
+                        "Unknown pull option, ignoring: {opt}"
+                    );
                 }
             }
         }
@@ -268,7 +276,7 @@ impl Args {
             match parse_pull_expression(value) {
                 Ok(t) => self.transfers.extend(t),
                 Err(e) => {
-                    log_full_synthetic!(
+                    log_full_errno_field!(
                         LOG_WARNING,
                         e,
                         "Failed to parse {key} expression, ignoring: {value}"
@@ -302,7 +310,7 @@ impl Args {
             match parse_pull_expression(&item) {
                 Ok(t) => self.transfers.extend(t),
                 Err(e) => {
-                    log_full_synthetic!(
+                    log_full_errno_field!(
                         LOG_WARNING,
                         e,
                         "Failed to parse expression, ignoring: {item}"

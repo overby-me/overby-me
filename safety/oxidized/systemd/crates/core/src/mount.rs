@@ -53,8 +53,8 @@ use sd_basic::unit_def::{
 use sd_basic::unit_name::{unit_name_from_path, unit_name_to_path};
 use sd_basic::utf8::utf8_escape_invalid;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_struct, log_warning_errno,
-    string_table,
+    Errno, Result, log_debug_errno, log_debug_errno_field, log_error_errno, log_struct,
+    log_warning_errno, string_table,
 };
 use sd_event::SourceId;
 
@@ -1010,9 +1010,10 @@ fn mount_apply_graceful_options(
         };
         match mount_option_supported(fstype, key, value) {
             Err(Errno::EAGAIN) => {
-                log_unit_warning!(
+                log_unit_warning_errno_field!(
                     m,
                     u,
+                    Errno::EAGAIN,
                     "x-systemd.graceful-option= used but not supported by file system {fstype}, suppressing all."
                 );
                 break;
@@ -1356,27 +1357,27 @@ fn mount_deserialize_item(
     value: &str,
     fds: &mut FdSet,
 ) -> Result {
-    let invalid = |what: &str| {
-        log_unit_debug!(m, u, "Failed to parse {what} value: {value}");
+    let invalid = |e: Errno, what: &str| {
+        log_unit_debug_errno_field!(m, u, e, "Failed to parse {what} value: {value}");
     };
     match key {
         "state" => match MountState::from_string(value) {
             Some(state) => m[u].mount_mut().deserialized_state = state,
-            None => invalid("state"),
+            None => invalid(Errno::EINVAL, "state"),
         },
         "result" => match MountResult::from_string(value) {
             Some(MountResult::Success) => {}
             Some(f) => m[u].mount_mut().result = f,
-            None => invalid("result"),
+            None => invalid(Errno::EINVAL, "result"),
         },
         "reload-result" => match MountResult::from_string(value) {
             Some(MountResult::Success) => {}
             Some(f) => m[u].mount_mut().reload_result = f,
-            None => invalid("reload result"),
+            None => invalid(Errno::EINVAL, "reload result"),
         },
         "n-retry-umount" => match safe_atou(value) {
             Ok(n) => m[u].mount_mut().n_retry_umount = n,
-            Err(_) => invalid("n-retry-umount"),
+            Err(e) => invalid(e, "n-retry-umount"),
         },
         "control-pid" => {
             if !pidref_is_set(&m[u].mount().control_pid)
@@ -1387,7 +1388,7 @@ fn mount_deserialize_item(
         }
         "control-command" => match MountExecCommand::from_string(value) {
             Some(id) => mount_set_control_command(m, u, id),
-            None => invalid("exec-command"),
+            None => invalid(Errno::EINVAL, "exec-command"),
         },
         _ => log_unit_debug!(m, u, "Unknown serialization key: {key}"),
     }
@@ -1807,18 +1808,24 @@ fn mount_setup_monitor(m: &mut Manager) -> Result {
     if let Some(e) = secure_getenv("SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_INTERVAL_SEC") {
         match parse_sec(&e) {
             Ok(usec) => interval = usec,
-            Err(_) => log_debug!(
-                "Invalid value in $SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_INTERVAL_SEC, ignoring: {e}"
-            ),
+            Err(r) => {
+                log_debug_errno_field!(
+                    r,
+                    "Invalid value in $SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_INTERVAL_SEC, ignoring: {e}"
+                );
+            }
         }
     }
     let mut burst = 5;
     if let Some(e) = secure_getenv("SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST") {
         match safe_atou(&e) {
             Ok(n) => burst = n,
-            Err(_) => log_debug!(
-                "Invalid value in $SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST, ignoring: {e}"
-            ),
+            Err(r) => {
+                log_debug_errno_field!(
+                    r,
+                    "Invalid value in $SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST, ignoring: {e}"
+                );
+            }
         }
     }
     m.event

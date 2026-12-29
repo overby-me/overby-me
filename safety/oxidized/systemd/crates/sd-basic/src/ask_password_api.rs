@@ -190,8 +190,11 @@ fn keyring_cache_timeout() -> Usec {
         let Some(e) = secure_getenv("SYSTEMD_ASK_PASSWORD_KEYRING_TIMEOUT_SEC") else {
             return KEYRING_TIMEOUT_USEC;
         };
-        parse_sec(&e).unwrap_or_else(|_| {
-            log_debug!("Invalid value in $SYSTEMD_ASK_PASSWORD_KEYRING_TIMEOUT_SEC, ignoring: {e}");
+        parse_sec(&e).unwrap_or_else(|r| {
+            log_debug_errno_field!(
+                r,
+                "Invalid value in $SYSTEMD_ASK_PASSWORD_KEYRING_TIMEOUT_SEC, ignoring: {e}"
+            );
             KEYRING_TIMEOUT_USEC
         })
     })
@@ -222,7 +225,10 @@ fn keyring_cache_type() -> i32 {
             Err(_) => keyring_from_string(&e),
         };
         keyring.unwrap_or_else(|| {
-            log_debug!("Invalid value in $SYSTEMD_ASK_PASSWORD_KEYRING_TYPE, ignoring: {e}");
+            log_debug_errno_field!(
+                Errno::EINVAL,
+                "Invalid value in $SYSTEMD_ASK_PASSWORD_KEYRING_TYPE, ignoring: {e}"
+            );
             KEY_SPEC_USER_KEYRING
         })
     })

@@ -15,7 +15,9 @@ use sd_basic::log::{LOG_DEBUG, log_enabled};
 use sd_basic::path_util::path_join;
 use sd_basic::stat_util::fd_verify_regular;
 use sd_basic::time::now;
-use sd_basic::{Errno, Result, log_error_errno, log_warning, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_error_errno, log_warning, log_warning_errno, log_warning_errno_field,
+};
 use sd_bus::{Bus, Message, ObjectPath};
 use sd_bus_shared::bus_locator::bus_call_method;
 use sd_bus_shared::bus_util::bus_log_parse_error;
@@ -471,8 +473,9 @@ pub fn acquire_merged_blob_dir(c: &Context, hr: &UserRecord, existing: bool) -> 
             OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOCTTY,
         )
         .map_err(|e| log_error_errno!(e, "Failed to open {name} in {src_blob_path}"))?;
-        if fd_verify_regular(fd.as_fd()).is_err() {
-            log_warning!(
+        if let Err(e) = fd_verify_regular(fd.as_fd()) {
+            log_warning_errno_field!(
+                e,
                 "Entry {name} in blob directory {src_blob_path} is not a regular file. Skipping."
             );
             continue;

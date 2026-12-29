@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use sd_basic::env_util::{env_name_is_valid, strv_env_clean_with_callback};
 use sd_basic::escape::{ShellEscapeFlags, cescape, shell_maybe_quote};
 use sd_basic::string_util::string_has_cc;
-use sd_basic::{Errno, Result, log_debug, log_notice, log_warning};
+use sd_basic::{Errno, Result, log_debug, log_error_errno_field, log_notice, log_warning};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method, bus_get_property_value};
 use sd_shared::log_error_synthetic;
 use sd_varlink::json::{self, Map, Value};
@@ -23,7 +23,7 @@ pub fn verb_show_environment(_args: &[String], _data: usize, c: &mut Context) ->
     c.pager_open();
 
     let environment: Vec<String> = bus_get_property_value(&bus, &BUS_SYSTEMD_MGR, "Environment")
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get environment: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get environment: {e}"))?;
 
     if c.output.is_json() {
         let mut v = Map::new();
@@ -55,7 +55,7 @@ pub fn verb_set_environment(args: &[String], _data: usize, c: &mut Context) -> R
         "UnsetEnvironment"
     };
     bus_call_method(&bus, &BUS_SYSTEMD_MGR, method, &(&args[1..],))
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to set environment: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to set environment: {e}"))?;
     Ok(0)
 }
 
@@ -119,6 +119,6 @@ pub fn verb_import_environment(args: &[String], _data: usize, c: &mut Context) -
     };
 
     bus_call_method(&bus, &BUS_SYSTEMD_MGR, "SetEnvironment", &(l,))
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to import environment: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to import environment: {e}"))?;
     Ok(0)
 }

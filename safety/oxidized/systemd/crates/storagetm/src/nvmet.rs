@@ -25,8 +25,8 @@ use sd_basic::siphash24::Siphash;
 use sd_basic::stat_util::stat_verify_regular;
 use sd_basic::time::USEC_PER_SEC;
 use sd_basic::{
-    Errno, Result, log_debug, log_error_errno, log_full_errno_field, log_info, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug, log_error_errno, log_full_errno_field, log_info, log_warning_errno,
+    log_warning_errno_field,
 };
 use sd_device::Device;
 use sd_shared::log_error_synthetic;
@@ -193,7 +193,9 @@ fn nvme_namespace_write_metadata(namespace_fd: BorrowedFd, device: Option<&Devic
     if let Some(e) = secure_getenv("SYSTEMD_NVME_UUID") {
         match sd_id128_from_string(&e) {
             Ok(parsed) => id = parsed,
-            Err(_) => log_warning!("Failed to parse $SYSTEMD_NVME_UUID, ignoring: {e}"),
+            Err(r) => {
+                log_warning_errno_field!(r, "Failed to parse $SYSTEMD_NVME_UUID, ignoring: {e}");
+            }
         }
     }
     if id.is_null() {

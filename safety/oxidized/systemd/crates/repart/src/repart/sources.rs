@@ -23,7 +23,7 @@ use sd_basic::id128::Id128;
 use sd_basic::log::LOG_ERR;
 use sd_basic::mountpoint_util::path_is_mount_point;
 use sd_basic::stat_util::{fd_is_fs_type, fd_verify_block};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno};
 use sd_device::Device;
 use sd_device::device_open_from_devnum;
 use sd_dissect::blockdev_util::blockdev_get_device_size;
@@ -129,7 +129,7 @@ fn resolve_copy_blocks_auto_candidate(
             Ok(Some(u))
         }
         Err(Errno::ENXIO) => {
-            log_debug!("Partition {name} has no UUID.");
+            log_debug_errno_field!(Errno::ENXIO, "Partition {name} has no UUID.");
             Ok(None)
         }
         Err(e) => {
@@ -156,7 +156,10 @@ fn resolve_copy_blocks_auto_candidate_harder(
     let node = match d.property_value(property) {
         Ok(node) => node,
         Err(Errno::ENOENT) => {
-            log_debug!("Property {property} not set on {name}, skipping.");
+            log_debug_errno_field!(
+                Errno::ENOENT,
+                "Property {property} not set on {name}, skipping."
+            );
             return Ok(None);
         }
         Err(e) => {

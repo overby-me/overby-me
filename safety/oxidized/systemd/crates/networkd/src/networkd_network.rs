@@ -26,6 +26,7 @@ use sd_basic::socket_util::ifname_valid;
 use sd_basic::stat_util::null_or_empty_path;
 use sd_basic::string_table;
 use sd_basic::time::parse_sec;
+use sd_basic::{conf_log_errno_field, log_warning_errno_field};
 use sd_net_shared::net_condition::{NetMatch, net_match_is_empty};
 use sd_net_shared::netif_sriov::{SrIov, sr_iov_drop_invalid_sections};
 use sd_netlink::linux::{RT_TABLE_MAIN, RTN_UNREACHABLE};
@@ -875,7 +876,10 @@ fn network_resolve_netdev_one(
 
     let name = name?;
     let Some(netdev) = netdev_get(m, name) else {
-        log_warning!("{filename}: {name} NetDev could not be found, ignoring assignment.");
+        log_warning_errno_field!(
+            Errno::ENOENT,
+            "{filename}: {name} NetDev could not be found, ignoring assignment."
+        );
         return None;
     };
     let matches = match kind {
@@ -1396,9 +1400,10 @@ pub fn config_parse_required_for_online(
     } else if let Ok(b) = parse_boolean(c.rvalue) {
         (Some(b), Some(LinkOperationalStateRange::default()))
     } else {
-        conf_log!(
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            Errno::EINVAL,
             "Failed to parse {}= setting, ignoring assignment: {}",
             c.lvalue,
             c.rvalue
@@ -1416,16 +1421,21 @@ pub fn config_parse_link_group(c: &ParseContext<'_>, group: &mut Option<u32>) ->
     }
     match safe_atoi(rvalue).map(u32::try_from) {
         Ok(Ok(n)) => *group = Some(n),
-        Ok(Err(_)) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Value of Group= must be in the range 0…2147483647, ignoring assignment: {rvalue}"
-        ),
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse Group=, ignoring assignment: {rvalue}"
-        ),
+        Ok(Err(_)) => {
+            conf_log!(
+                c,
+                LOG_WARNING,
+                "Value of Group= must be in the range 0…2147483647, ignoring assignment: {rvalue}"
+            );
+        }
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse Group=, ignoring assignment: {rvalue}"
+            );
+        }
     }
     Ok(false)
 }
@@ -1447,13 +1457,16 @@ pub fn config_parse_ignore_carrier_loss(
             network.ignore_carrier_loss_set = true;
             network.ignore_carrier_loss_usec = usec;
         }
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse {}=, ignoring assignment: {}",
-            c.lvalue,
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse {}=, ignoring assignment: {}",
+                c.lvalue,
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }

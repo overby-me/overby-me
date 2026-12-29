@@ -6,11 +6,12 @@ use sd_basic::install::{
 use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_parse, proc_cmdline_value_missing};
 use sd_basic::unit_file::runlevel_to_target;
 use sd_basic::unit_name::{UnitNameFlags, unit_name_is_valid, unit_name_mangle_with_suffix};
-use sd_basic::{Errno, Result, log_debug_errno, log_error_errno, log_notice, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug_errno, log_error_errno, log_error_errno_field, log_notice, log_warning,
+};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_unit_util::bus_deserialize_and_dump_unit_file_changes;
 use sd_bus_shared::bus_util::bus_log_parse_error;
-use sd_shared::log_error_synthetic;
 
 use crate::daemon_reload::daemon_reload;
 use crate::systemctl::Context;
@@ -56,14 +57,14 @@ fn determine_default(c: &mut Context) -> Result<String> {
     if install_client_side(c) != InstallClientSide::No {
         return unit_file_get_default(c.runtime_scope, c.root.as_deref()).map_err(|e| match e {
             Errno::ERFKILL => {
-                log_error_synthetic!(e, "Failed to get default target: Unit file is masked.")
+                log_error_errno_field!(e, "Failed to get default target: Unit file is masked.")
             }
             _ => log_error_errno!(e, "Failed to get default target"),
         });
     }
     let bus = c.acquire_bus(BusFocus::Manager)?;
     let reply = bus_call_method(&bus, &BUS_SYSTEMD_MGR, "GetDefaultTarget", &())
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get default target: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get default target: {e}"))?;
     reply.read().map_err(bus_log_parse_error)
 }
 
@@ -92,7 +93,7 @@ pub fn verb_set_default(args: &[String], _data: usize, c: &mut Context) -> Resul
         c.polkit_agent_open_maybe();
         let bus = c.acquire_bus(BusFocus::Manager)?;
         let reply = bus_call_method(&bus, &BUS_SYSTEMD_MGR, "SetDefaultTarget", &(&unit, true))
-            .map_err(|e| log_error_synthetic!(e.errno(), "Failed to set default target: {e}"))?;
+            .map_err(|e| log_error_errno_field!(e.errno(), "Failed to set default target: {e}"))?;
         bus_deserialize_and_dump_unit_file_changes(&reply, c.quiet)?;
         if !c.no_reload {
             daemon_reload(c, "Reload", false)?;

@@ -5,7 +5,7 @@ use sd_basic::conf_parser::ParseContext;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::log::LOG_WARNING;
 use sd_basic::parse_util::{parse_boolean, safe_atoi};
-use sd_basic::{Result, log_syntax};
+use sd_basic::{Errno, Result, log_syntax_errno_field};
 use sd_compress::{Compression, DEFAULT_COMPRESSION, compression_from_string_harder};
 
 /// From algorithm to level, -1 for the default one. `None` stands for "none at all".
@@ -73,10 +73,11 @@ pub fn config_parse_compression(
             name = n;
             level = match safe_atoi(l) {
                 Ok(l) => l,
-                Err(_) => {
-                    log_syntax!(
+                Err(e) => {
+                    log_syntax_errno_field!(
                         c.at(),
                         LOG_WARNING,
+                        e,
                         "Compression level must be positive, ignoring: {l}"
                     );
                     continue;
@@ -87,9 +88,10 @@ pub fn config_parse_compression(
         match compression_from_string_harder(name).filter(|c| *c != Compression::None) {
             Some(algorithm) => compression_config_put(configs, algorithm, level),
             None => {
-                log_syntax!(
+                log_syntax_errno_field!(
                     c.at(),
                     LOG_WARNING,
+                    Errno::EINVAL,
                     "Compression algorithm '{name}' is not supported on the system, ignoring."
                 );
             }

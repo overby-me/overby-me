@@ -6,7 +6,9 @@ use sd_basic::hexdecoct::{hexmem, unhexmem};
 use sd_basic::log::{LOG_DEBUG, log_enabled};
 use sd_basic::memory_util::memeqbyte;
 use sd_basic::string_util::startswith_no_case;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_notice};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno, log_notice,
+};
 use sd_shared::log_error_synthetic;
 
 use super::*;
@@ -353,7 +355,7 @@ pub fn tpm2_pcr_value_from_string(arg: &str) -> Result<Tpm2PCRValue> {
         value.value = unhexmem(digits)
             .map_err(|e| log_debug_errno!(e, "Invalid pcr hash value '{digits}'"))?;
         tpm2b_check_size(value.value.len(), TPM2B_DIGEST_MAX, "TPM2B_DIGEST").map_err(|e| {
-            log_debug_synthetic!(e, "PCR hash value size {} too large.", value.value.len())
+            log_debug_errno_field!(e, "PCR hash value size {} too large.", value.value.len())
         })?;
     }
     Ok(value)
@@ -569,7 +571,7 @@ fn firmware_pcr_banks() -> Result<Option<u32>> {
 fn get_best_pcr_bank(c: &Tpm2Context, pcr_mask: u32, banks: &[TPM2_ALG_ID]) -> Result<TPM2_ALG_ID> {
     if let Some(efi_banks) = firmware_pcr_banks()? {
         let bank = names::pcr_bank_from_efi_active(banks, efi_banks).map_err(|e| {
-            log_debug_synthetic!(
+            log_debug_errno_field!(
                 e,
                 "Firmware reports none of the PCR banks we can use ({}), cannot operate.",
                 pcr_bank_preference_to_string(banks)

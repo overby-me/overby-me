@@ -16,7 +16,10 @@ use sd_basic::process_util::{ForkFlags, ForkResult, execvp_safe, must_be_root, p
 use sd_basic::reboot_util::{kexec_loaded, update_reboot_parameter_and_warn};
 use sd_basic::runtime_scope::runtime_scope_cmdline_option_to_string;
 use sd_basic::strv::{strv_split_full, strv_uniq};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full, log_notice};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_full,
+    log_notice,
+};
 use sd_boot_shared::bootspec::{
     BootConfig, boot_config_default_entry, boot_config_load_auto,
     boot_config_select_special_entries,
@@ -146,7 +149,7 @@ fn load_kexec_kernel(c: &Context) -> Result {
     let mut config = BootConfig::default();
     boot_config_load_auto(&mut config, None, None).map_err(|e| {
         if e == Errno::ENOKEY {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e,
                 "No kexec kernel loaded and autodetection failed.\n{}",
                 if is_efi_boot() {
@@ -239,7 +242,7 @@ fn set_exit_code(c: &mut Context, code: u8) -> Result {
     let bus = c.acquire_bus(BusFocus::Manager)?;
     bus_call_method(&bus, &BUS_SYSTEMD_MGR, "SetExitCode", &(code,))
         .map(drop)
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to set exit code: {e}"))
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to set exit code: {e}"))
 }
 
 pub fn verb_start_special(args: &[String], data: usize, c: &mut Context) -> Result<i32> {
@@ -276,7 +279,7 @@ pub fn verb_start_special(args: &[String], data: usize, c: &mut Context) -> Resu
         && let Some(code) = args.get(1)
     {
         // Without an argument it stays what it was set to before.
-        let code = safe_atou8(code).map_err(|e| log_error_synthetic!(e, "Invalid exit code."))?;
+        let code = safe_atou8(code).map_err(|e| log_error_errno_field!(e, "Invalid exit code."))?;
         set_exit_code(c, code)?;
     }
 

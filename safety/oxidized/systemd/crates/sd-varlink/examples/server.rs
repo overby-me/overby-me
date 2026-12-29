@@ -6,12 +6,12 @@ use sd_basic::time::now;
 use sd_basic::{Errno, Result};
 use sd_varlink::idl::{self, FieldType, Interface};
 use sd_varlink::json::{self, DispatchField, VariantType};
+use std::io::Write;
+
 use sd_varlink::{
     ERROR_EXPECTED_MORE, Link, LinkId, MODE_INVALID, MethodFlags, MethodFn, Server, ServerFlags,
     Source,
 };
-use std::io::Write;
-
 static INTERFACE: Interface = idl::interface(
     "com.example.Test",
     &[

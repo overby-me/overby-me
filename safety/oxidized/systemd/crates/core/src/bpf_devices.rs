@@ -9,7 +9,10 @@ use sd_basic::parse_util::safe_atou;
 use sd_basic::path_util::empty_to_root;
 use sd_basic::stat_util::stat_verify_device_node;
 use sd_basic::string_util::WHITESPACE;
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_warning, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno_field, log_error_errno, log_warning_errno,
+    log_warning_errno_field,
+};
 
 use crate::bpf_program::*;
 use crate::cgroup::{CGroupDevicePermissions, CGroupDevicePolicy};
@@ -174,13 +177,16 @@ pub fn bpf_devices_allow_list_device(
             let st = match nix::sys::stat::stat(node) {
                 Ok(st) => st,
                 Err(Errno::ENOENT) => {
-                    log_debug!("Device '{node}' does not exist, skipping.");
+                    log_debug_errno_field!(
+                        Errno::ENOENT,
+                        "Device '{node}' does not exist, skipping."
+                    );
                     return Ok(false);
                 }
                 Err(e) => return Err(log_warning_errno!(e, "Couldn't stat device {node}")),
             };
             if let Err(e) = stat_verify_device_node(&st) {
-                log_warning!("'{node}' is not a device node.");
+                log_warning_errno_field!(e, "'{node}' is not a device node.");
                 return Err(e);
             }
             (st.st_mode, st.st_rdev)

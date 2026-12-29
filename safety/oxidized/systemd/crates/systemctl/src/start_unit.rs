@@ -4,7 +4,8 @@ use sd_basic::ansi_color::{ansi_highlight_red, ansi_normal};
 use sd_basic::fork_notify::journal_fork;
 use sd_basic::special::*;
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_info, log_notice, log_warning,
+    Errno, Result, log_debug, log_debug_errno_field, log_error, log_error_errno,
+    log_error_errno_field, log_info, log_notice, log_warning,
 };
 use sd_bus::names::*;
 use sd_bus::{Bus, Error, Message, ObjectPath};
@@ -282,11 +283,11 @@ fn start_unit_failed(
 
     let job_type = job.job_type;
     if e.has_name(BUS_ERROR_UNIT_MASKED) && ignores_masked(job.method) {
-        log_debug!("Failed to {job_type} {name}, ignoring: {e}");
+        log_debug_errno_field!(e, "Failed to {job_type} {name}, ignoring: {e}");
         return Ok(());
     }
 
-    log_error!("Failed to {job_type} {name}: {e}");
+    log_error_errno_field!(e, "Failed to {job_type} {name}: {e}");
     if !e.has_names(&[
         BUS_ERROR_NO_SUCH_UNIT,
         BUS_ERROR_UNIT_MASKED,
@@ -354,7 +355,7 @@ fn enqueue_marked_jobs(c: &Context, bus: &Bus, w: &mut Waiters) -> Result {
         return Ok(());
     }
     let reply = bus_call_method(bus, &BUS_SYSTEMD_MGR, "EnqueueMarkedJobs", &())
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to start jobs: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to start jobs: {e}"))?;
     let paths = reply.read_strv().map_err(bus_log_parse_error)?;
     if let Some(w) = &mut w.jobs {
         for path in paths {
@@ -408,20 +409,22 @@ fn start_units(
             Err(StartError::Bus(e))
                 if e.has_names(&[SD_BUS_ERROR_UNKNOWN_METHOD, SD_BUS_ERROR_INVALID_ARGS]) =>
             {
-                log_debug!(
+                log_debug_errno_field!(
+                    e,
                     "EnqueueUnitJobMany() unavailable or unsupported ({e}), falling back to per-unit calls."
                 );
             }
             Err(StartError::Bus(e))
                 if e.has_name(BUS_ERROR_UNIT_MASKED) && ignores_masked(job.method) =>
             {
-                log_debug!(
+                log_debug_errno_field!(
+                    e,
                     "Batched {} aborted due to masked unit ({e}), falling back to per-unit calls.",
                     job.method
                 );
             }
             Err(StartError::Bus(e)) => {
-                log_error!("Failed to enqueue jobs: {e}");
+                log_error_errno_field!(e, "Failed to enqueue jobs: {e}");
                 return (translate_bus_error_to_exit_status(&e), vec![]);
             }
             Err(StartError::Other(e)) => {

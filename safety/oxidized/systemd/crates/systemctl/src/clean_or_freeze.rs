@@ -1,6 +1,6 @@
 //! `src/systemctl/systemctl-clean-or-freeze.c`
 
-use sd_basic::{Result, log_error, log_error_errno};
+use sd_basic::{Result, log_error_errno, log_error_errno_field};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_wait_for_units::*;
 
@@ -31,7 +31,7 @@ pub fn verb_clean_or_freeze(args: &[String], _data: usize, c: &mut Context) -> R
         if w.is_some() {
             // The unit must not go away while we wait.
             if let Err(e) = bus_call_method(&bus, &BUS_SYSTEMD_MGR, "RefUnit", &(name,)) {
-                log_error!("Failed to add reference to unit {name}: {e}");
+                log_error_errno_field!(e, "Failed to add reference to unit {name}: {e}");
                 ret_gather::<()>(&mut ret, Err(e.errno()));
                 continue;
             }
@@ -43,7 +43,7 @@ pub fn verb_clean_or_freeze(args: &[String], _data: usize, c: &mut Context) -> R
             bus_call_method(&bus, &BUS_SYSTEMD_MGR, method, &(name,))
         };
         if let Err(e) = r {
-            log_error!("Failed to {verb} unit {name}: {e}");
+            log_error_errno_field!(e, "Failed to {verb} unit {name}: {e}");
             ret_gather::<()>(&mut ret, Err(e.errno()));
             continue;
         }

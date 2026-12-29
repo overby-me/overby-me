@@ -1,5 +1,6 @@
 //! `netdev/bond.c`
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::config_parse_enum;
 use sd_basic::ether_addr_util::{
     ETHER_ADDR_NULL, ether_addr_is_multicast, ether_addr_is_null, parse_ether_addr,
@@ -217,23 +218,29 @@ pub fn config_parse_arp_ip_target_address(
         let n = match extract_first_word(&mut p, None, ExtractFlags::empty()) {
             Ok(Some(n)) => n,
             Ok(None) => return Ok(false),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse Bond ARP IP target address, ignoring assignment: {}",
                     c.rvalue
                 );
                 return Ok(false);
             }
         };
-        let Ok(IpAddr::V4(ip)) = in_addr_from_string(AF_INET, &n) else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Bond ARP IP target address is invalid, ignoring assignment: {n}"
-            );
-            continue;
+        let ip = match in_addr_from_string(AF_INET, &n) {
+            Ok(IpAddr::V4(ip)) => ip,
+            r => {
+                let e = r.err().unwrap_or(Errno::EINVAL);
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Bond ARP IP target address is invalid, ignoring assignment: {n}"
+                );
+                continue;
+            }
         };
         if targets.len() >= NETDEV_BOND_ARP_TARGETS_MAX {
             conf_log!(

@@ -7,8 +7,8 @@ use indexmap::IndexSet;
 use sd_basic::filesystems::fs_type_from_string;
 use sd_basic::lsm_util::lsm_supported;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno, log_info,
+    log_warning, log_warning_errno,
 };
 
 use crate::bpf_asm::Assembler;
@@ -152,7 +152,10 @@ pub fn bpf_restrict_fs_setup(m: &mut Manager) -> Result {
             return Err(Errno::EOPNOTSUPP);
         }
         Err(Errno::ENOPKG) => {
-            log_debug!("bpf-restrict-fs: securityfs not mounted, BPF LSM support not available.");
+            log_debug_errno_field!(
+                Errno::ENOPKG,
+                "bpf-restrict-fs: securityfs not mounted, BPF LSM support not available."
+            );
             return Err(Errno::ENOPKG);
         }
         Err(e) => {

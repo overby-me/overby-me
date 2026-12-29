@@ -45,8 +45,8 @@ use sd_basic::smbios11::read_smbios11_field;
 use sd_basic::stat_util::stat_verify_regular;
 use sd_basic::virt::in_container;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full, log_info,
-    log_notice, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error, log_error_errno,
+    log_full, log_info, log_notice, log_warning, log_warning_errno, log_warning_errno_field,
 };
 
 const INITRD_CREDENTIALS_DIRECTORY: &str = "/run/credentials/@initrd";
@@ -167,7 +167,7 @@ impl ImportCredentialsContext {
         let fd = match openat(dir_fd, name, flags, Mode::from_bits_truncate(0o400)) {
             Ok(fd) => fd,
             Err(Errno::EEXIST) => {
-                log_debug!("Credential '{name}' set twice, ignoring.");
+                log_debug_errno_field!(Errno::EEXIST, "Credential '{name}' set twice, ignoring.");
                 return Ok(false);
             }
             Err(e) => return Err(log_error_errno!(e, "Failed to create {dir}/{name}")),
@@ -446,9 +446,15 @@ fn import_credentials_qemu(c: &mut ImportCredentialsContext) -> Result {
                 continue;
             }
         };
-        let Ok(sz) = safe_atou64(&szs) else {
-            log_warning!("Failed to parse size of credential '{name}', ignoring: {szs}");
-            continue;
+        let sz = match safe_atou64(&szs) {
+            Ok(v) => v,
+            Err(e) => {
+                log_warning_errno_field!(
+                    e,
+                    "Failed to parse size of credential '{name}', ignoring: {szs}"
+                );
+                continue;
+            }
         };
         if !c.credential_size_ok(&name, sz) {
             continue;
@@ -560,7 +566,7 @@ fn import_credentials_initrd(c: &mut ImportCredentialsContext) -> Result {
     let source_dir_fd = match open_dir(INITRD_CREDENTIALS_DIRECTORY, OFlag::O_NOFOLLOW) {
         Ok(fd) => fd,
         Err(Errno::ENOENT) => {
-            log_debug!("No credentials passed from initrd.");
+            log_debug_errno_field!(Errno::ENOENT, "No credentials passed from initrd.");
             return Ok(());
         }
         Err(e) => {

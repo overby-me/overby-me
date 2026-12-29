@@ -18,7 +18,7 @@ use sd_basic::path_util::{filename_part_is_valid, path_extract_filename, path_ma
 use sd_basic::stat_util::{inode_type_from_string, inode_type_to_string};
 use sd_basic::string_util::{VersionFlags, version_is_valid};
 use sd_basic::vpick::{PickFilter, PickFlags, PickResult, path_pick};
-use sd_basic::{Errno, Result, log_error_errno, string_table};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, string_table};
 use sd_shared::format_table::{Cell, Table, TableErsatz};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
@@ -144,7 +144,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 "" => args.type_mask = 0,
                 s => {
                     let m = inode_type_from_string(s).ok_or_else(|| {
-                        log_error_synthetic!(Errno::EPERM, "Unknown inode type: {s}")
+                        log_error_errno_field!(Errno::EPERM, "Unknown inode type: {s}")
                     })?;
                     args.type_mask |= 1 << mode_to_dirent_type(m);
                 }
@@ -158,7 +158,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 args.print = match opts.arg() {
                     "arch" => Print::Architecture,
                     s => Print::from_string(s).ok_or_else(|| {
-                        log_error_synthetic!(Errno::EINVAL, "Unknown --print= argument: {s}")
+                        log_error_errno_field!(Errno::EINVAL, "Unknown --print= argument: {s}")
                     })?,
                 }
             }

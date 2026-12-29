@@ -41,8 +41,8 @@ use sd_basic::string_util::{
     VersionFlags, endswith_no_case, string_has_cc, strverscmp_improved, version_is_valid,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_syntax, log_syntax_errno,
-    log_warning_errno, string_table,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno, log_syntax,
+    log_syntax_errno, log_syntax_errno_field, log_warning_errno, string_table,
 };
 use sd_shared::log_error_synthetic;
 use sd_shared::pretty_print::terminal_urlify_path;
@@ -389,7 +389,7 @@ fn foreach_field(
         };
         let buf = match read_stripped_line(f, LONG_LINE_MAX) {
             Err(Errno::ENOBUFS) => {
-                log_syntax!(at, LOG_ERR, "Line too long.");
+                log_syntax_errno_field!(at, LOG_ERR, Errno::ENOBUFS, "Line too long.");
                 return Err(Errno::ENOBUFS);
             }
             r => r.map_err(|e| log_syntax_errno!(at, LOG_ERR, e, "Error while reading"))?,
@@ -952,8 +952,8 @@ fn boot_entries_find_unified_extras(
     for name in names {
         let kind = match boot_entry_extra_type_from_filename(&name) {
             Ok(kind) => kind,
-            Err(_) => {
-                log_debug!("Unrecognized extra file '{name}', skipping.");
+            Err(e) => {
+                log_debug_errno_field!(e, "Unrecognized extra file '{name}', skipping.");
                 continue;
             }
         };
@@ -971,8 +971,8 @@ fn boot_entries_find_unified_extras(
                 continue;
             }
         };
-        if fd_verify_regular(pin_fd.as_fd()).is_err() {
-            log_debug!("Unrecognized inode type of '{location}', skipping.");
+        if let Err(e) = fd_verify_regular(pin_fd.as_fd()) {
+            log_debug_errno_field!(e, "Unrecognized inode type of '{location}', skipping.");
             continue;
         }
         if suppress_seen

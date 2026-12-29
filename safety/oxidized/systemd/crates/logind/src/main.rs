@@ -328,7 +328,7 @@ fn deliver_session_leader_fd(m: &mut Manager, s: SessionId, fd: &mut Option<Owne
 
     let leader = pidref_set_pidfd_consume(pidfd.try_clone().map_err(|e| errno_of(&e))?).map_err(
         |e| match e {
-            Errno::ESRCH => sd_shared::log_full_synthetic!(
+            Errno::ESRCH => sd_basic::log_full_errno_field!(
                 sd_basic::log::LOG_WARNING,
                 e,
                 "Leader of session '{id}' is gone while deserializing."

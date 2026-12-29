@@ -1,7 +1,7 @@
 //! `src/cryptenroll/cryptenroll-list.c`
 
 use sd_basic::parse_util::safe_atoi;
-use sd_basic::{Errno, Result, log_info, log_warning, log_warning_errno};
+use sd_basic::{Errno, Result, log_info, log_warning, log_warning_errno, log_warning_errno_field};
 use sd_shared::cryptsetup_util::{CRYPT_LUKS2, CryptDevice, cryptsetup_get_token_as_json};
 use sd_shared::format_table::{Cell, Table};
 use sd_varlink::json::Value;
@@ -56,8 +56,8 @@ pub fn token_keyslots(v: &Value) -> Option<Vec<i32>> {
             return None;
         };
         safe_atoi(s)
-            .inspect_err(|_| {
-                log_warning!("Token JSON data's keyslot field is not an integer formatted as string, ignoring.");
+            .inspect_err(|e| {
+                log_warning_errno_field!(e, "Token JSON data's keyslot field is not an integer formatted as string, ignoring.");
             })
             .ok()
     };

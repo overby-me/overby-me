@@ -13,7 +13,9 @@ use sd_basic::hexdecoct::{hexmem, unhexmem};
 use sd_basic::memory_util::memeqbyte;
 use sd_basic::terminal_util::isatty_safe;
 use sd_basic::time::USEC_PER_SEC;
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_notice};
+use sd_basic::{
+    Errno, Result, log_debug_errno_field, log_error_errno, log_error_errno_field, log_notice,
+};
 use sd_shared::format_table::{Cell, CellData, Table, TableErsatz};
 use sd_shared::log_error_synthetic;
 use sd_shared::pager::PagerFlags;
@@ -44,9 +46,15 @@ fn specification_date(info: &Tpm2VendorInfo) -> Option<u64> {
     tm.tm_mday = i32::try_from(info.day_of_year).ok()?;
     // SAFETY: the pointer is valid.
     let t = unsafe { libc::timegm(&raw mut tm) };
-    let Ok(t) = u64::try_from(t) else {
-        log_debug!("Failed to convert the specification date, ignoring.");
-        return None;
+    let t = match u64::try_from(t) {
+        Ok(v) => v,
+        Err(_) => {
+            log_debug_errno_field!(
+                Errno::ERANGE,
+                "Failed to convert the specification date, ignoring."
+            );
+            return None;
+        }
     };
     Some(t * USEC_PER_SEC)
 }
@@ -156,8 +164,9 @@ pub fn verb_pcrs(pcrs: &[String], o: OutputOptions) -> Result<i32> {
         }
     } else {
         for arg in pcrs {
-            let pcr = tpm2_pcr_index_from_string(arg)
-                .inspect_err(|_| log_error!("PCR index \"{arg}\" not known."))?;
+            let pcr = tpm2_pcr_index_from_string(arg).inspect_err(|e| {
+                log_error_errno_field!(e, "PCR index \"{arg}\" not known.");
+            })?;
             add_pcr_to_table(&mut table, alg, pcr)?;
         }
         table.set_sort(&[0]);

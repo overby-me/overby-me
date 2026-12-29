@@ -35,7 +35,7 @@ use sd_basic::tmpfile_util::{
 use sd_basic::uid_classification::{
     FOREIGN_UID_BASE, FOREIGN_UID_MIN, gid_is_foreign, uid_is_foreign,
 };
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno};
 use sd_daemon_shared::bus_polkit::varlink_verify_polkit_async;
 use sd_daemon_shared::varlink_event::varlink_server_loop_auto;
 use sd_daemon_shared::{Daemon, VarlinkLink, VarlinkServer, application};
@@ -154,7 +154,9 @@ fn describe_volume(name: &str, pin_fd: BorrowedFd, st: &FileStat) -> Option<Volu
         }
         libc::S_IFDIR => match fd_is_read_only_fs(pin_fd) {
             Ok(b) => v.read_only = b,
-            Err(_) => log_debug!("Failed to determine if '{name}' is read-only, ignoring"),
+            Err(e) => {
+                log_debug_errno_field!(e, "Failed to determine if '{name}' is read-only, ignoring");
+            }
         },
         libc::S_IFBLK => match Device::new_from_stat_rdev(st) {
             Err(e) => {

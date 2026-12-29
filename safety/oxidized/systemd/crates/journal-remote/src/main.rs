@@ -52,7 +52,8 @@ use sd_basic::string_util::WHITESPACE;
 use sd_basic::strv::strv_split_full;
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_info, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_info, log_warning,
+    log_warning_errno, log_warning_errno_field,
 };
 use sd_compress::{Compression, compression_from_string_harder, decompress_blob};
 use sd_journal::journal_def::{DATA_SIZE_MAX, ENTRY_FIELD_COUNT_MAX, ENTRY_SIZE_MAX};
@@ -279,12 +280,18 @@ fn process_http_upload(s: &mut RemoteServer, data: &[u8], source: &mut RemoteSou
             Err(Errno::EAGAIN) => break,
             Err(e) => {
                 match e {
-                    Errno::ENOBUFS => log_warning!(
-                        "Entry is above the maximum of {DATA_SIZE_MAX}, aborting connection {fd}."
-                    ),
-                    Errno::E2BIG => log_warning!(
-                        "Entry with more fields than the maximum of {ENTRY_FIELD_COUNT_MAX}, aborting connection {fd}."
-                    ),
+                    Errno::ENOBUFS => {
+                        log_warning_errno_field!(
+                            e,
+                            "Entry is above the maximum of {DATA_SIZE_MAX}, aborting connection {fd}."
+                        );
+                    }
+                    Errno::E2BIG => {
+                        log_warning_errno_field!(
+                            e,
+                            "Entry with more fields than the maximum of {ENTRY_FIELD_COUNT_MAX}, aborting connection {fd}."
+                        );
+                    }
                     e => {
                         log_warning_errno!(e, "Failed to process data, aborting connection {fd}");
                     }
@@ -626,7 +633,8 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<bool> {
     let mut opts = CLI.option_parser(argv);
     while let Some(c) = opts.option_parse()? {
         let size = |s: &str| {
-            parse_size(s, 1024).inspect_err(|_| log_error!("Failed to parse --{c}= value: {s}"))
+            parse_size(s, 1024)
+                .map_err(|e| log_error_errno_field!(e, "Failed to parse --{c}= value: {s}"))
         };
         match c {
             "help" => return CLI.command_print_help(None).map(|_| false),
@@ -660,7 +668,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<bool> {
             "output" => args.output = parse_path_argument(opts.arg(), false)?,
             "split-mode" => {
                 let mode = JournalWriteSplitMode::from_string(opts.arg()).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Invalid split mode: {}", opts.arg())
+                    log_error_errno_field!(Errno::EINVAL, "Invalid split mode: {}", opts.arg())
                 })?;
                 args.split_mode = Some(mode);
             }
@@ -677,8 +685,8 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<bool> {
             "keep-free" => args.metrics.keep_free = size(opts.arg())?,
             "max-file-size" => args.metrics.max_size = size(opts.arg())?,
             "max-files" => {
-                args.metrics.n_max_files = safe_atou64(opts.arg()).inspect_err(|_| {
-                    log_error!("Failed to parse --max-files= value: {}", opts.arg())
+                args.metrics.n_max_files = safe_atou64(opts.arg()).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse --max-files= value: {}", opts.arg());
                 })?;
             }
             "introspect-cli" => return CLI.introspect_cli(FormatFlags::OFF).map(|_| false),

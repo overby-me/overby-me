@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::OnceLock;
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::in_addr_util::{in_addr_is_null, in_addr_prefix_covers, in6_addr_is_link_local};
 use sd_basic::parse_util::{safe_atou, safe_atou8};
@@ -395,10 +396,11 @@ pub fn config_parse_route_table_names(c: &ParseContext<'_>, m: &mut Manager) -> 
         let pair = match extract_first_word(&mut p, None, ExtractFlags::empty()) {
             Ok(Some(pair)) => pair,
             Ok(None) => return Ok(false),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Invalid RouteTable=, ignoring assignment: {rvalue}"
                 );
                 return Ok(false);

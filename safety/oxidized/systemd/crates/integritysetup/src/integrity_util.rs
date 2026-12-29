@@ -3,11 +3,10 @@
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::percent_util::parse_percent;
 use sd_basic::time::{Usec, parse_sec};
-use sd_basic::{Errno, Result, log_error_errno, log_warning};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_warning};
 use sd_shared::cryptsetup_util::{
     CRYPT_ACTIVATE_ALLOW_DISCARDS, CRYPT_ACTIVATE_NO_JOURNAL, CRYPT_ACTIVATE_NO_JOURNAL_BITMAP,
 };
-use sd_shared::log_error_synthetic;
 
 sd_basic::string_table! {
     /// As in `integrity-algorithm=`
@@ -61,7 +60,7 @@ pub fn parse_integrity_options(options: &str) -> Result<IntegrityOptions> {
             }
             "journal-watermark" => {
                 o.percent = parse_percent(val).map_err(|e| {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         e,
                         "Failed to parse journal-watermark value or value out of range ({val})"
                     )
@@ -69,13 +68,13 @@ pub fn parse_integrity_options(options: &str) -> Result<IntegrityOptions> {
             }
             "journal-commit-time" => {
                 o.commit_time = parse_sec(val).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse journal-commit-time value ({val})")
+                    log_error_errno_field!(e, "Failed to parse journal-commit-time value ({val})")
                 })?;
             }
             "data-device" => o.data_device = Some(val.to_owned()),
             "integrity-algorithm" => {
                 o.algorithm = Some(IntegrityAlgorithm::from_string(val).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Unsupported integrity algorithm ({val})")
+                    log_error_errno_field!(Errno::EINVAL, "Unsupported integrity algorithm ({val})")
                 })?);
             }
             _ => log_warning!("Encountered unknown option '{word}', ignoring."),

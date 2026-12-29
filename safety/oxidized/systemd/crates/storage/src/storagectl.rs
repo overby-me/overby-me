@@ -27,7 +27,7 @@ use sd_basic::socket_util::connect_unix_path;
 use sd_basic::stat_util::{stat_verify_directory, stat_verify_regular_or_block};
 use sd_basic::string_util::strextend_with_separator;
 use sd_basic::user_util::{USERNS_RANGE_SIZE, gid_is_valid, uid_is_valid};
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_warning};
+use sd_basic::{Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_warning};
 use sd_machine_shared::machine_util::{BindVolume, ReadOnlyMode};
 use sd_machine_shared::storage_util::{
     CreateMode, StorageAcquireReply, StorageError, VolumeType, storage_acquire_volume,
@@ -378,14 +378,14 @@ fn parse_mount_options(mut options: Option<&str>) -> Result<MountOptions> {
         };
         if let Some(v) = t.strip_prefix("create=") {
             m.create_mode = Some(CreateMode::from_string(v).ok_or_else(|| {
-                log_error_synthetic!(
+                log_error_errno_field!(
                     Errno::EINVAL,
                     "Failed to parse storage.create= parameter: {v}"
                 )
             })?);
         } else if let Some(v) = t.strip_prefix("create-size=") {
             m.create_size = Some(parse_size(v, 1024).map_err(|e| {
-                log_error_synthetic!(e, "Failed to parse storage.create-size= parameter: {v}")
+                log_error_errno_field!(e, "Failed to parse storage.create-size= parameter: {v}")
             })?);
         } else if let Some(v) = t.strip_prefix("template=") {
             if !storage_template_name_is_valid(v) {

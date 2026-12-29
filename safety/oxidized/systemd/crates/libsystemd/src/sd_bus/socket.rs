@@ -21,7 +21,7 @@ use sd_basic::socket_util::{
 use sd_basic::time::{now, usec_add};
 use sd_basic::user_util::{parse_uid, uid_is_valid};
 use sd_basic::utf8::utf8_is_valid;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field};
 
 use super::address::bus_next_address;
 use super::bus::*;
@@ -974,7 +974,8 @@ unsafe fn bus_socket_make_message(bus: *mut sd_bus, size: usize) -> c_int {
         t.out(),
     );
     if r == -EBADMSG {
-        log_debug!(
+        log_debug_errno_field!(
+            Errno::EBADMSG,
             "Received invalid message from connection {}, dropping.",
             Na((*bus).description)
         );

@@ -26,7 +26,7 @@ use sd_basic::vconsole_util::{
     VCContext, X11Context, vconsole_serialize, x11_context_empty_to_null, x11_context_is_safe,
     x11_context_isempty,
 };
-use sd_basic::{Errno, Result, log_full, log_full_errno};
+use sd_basic::{Errno, Result, log_full, log_full_errno, log_full_errno_field};
 use sd_bus::Error;
 use sd_bus::names::{SD_BUS_ERROR_FAILED, SD_BUS_ERROR_INVALID_ARGS};
 
@@ -54,8 +54,9 @@ pub fn x11_context_verify_and_warn(
     ) {
         Ok(()) => Ok(()),
         Err(Errno::EOPNOTSUPP) => {
-            log_full!(
+            log_full_errno_field!(
                 log_level.max(LOG_NOTICE),
+                Errno::EOPNOTSUPP,
                 "Cannot verify if new keymap is correct, libxkbcommon.so unavailable."
             );
             Ok(())

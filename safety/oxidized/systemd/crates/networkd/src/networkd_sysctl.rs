@@ -17,11 +17,10 @@ use sd_basic::sysctl_util::{
     sysctl_write_ip_property, sysctl_write_ip_property_boolean,
 };
 use sd_basic::time::USEC_PER_MSEC;
-use sd_basic::{log_full_errno, log_full_errno_field, log_struct, string_table};
+use sd_basic::{log_full_errno, log_struct, string_table};
 use sd_bpf::bpf_link::bpf_program_attach_cgroup;
 use sd_bpf::bpf_program::{
     BPF_MAP_TYPE_RINGBUF, ProgramSpec, bpf_map_new, bpf_map_update_element, bpf_prog_load,
-    bpf_program_supported,
 };
 use sd_bpf::bpf_ringbuf::RingBuffer;
 use sd_event::{Enabled, HasEventLoop, SourceId};
@@ -130,14 +129,6 @@ fn on_ringbuf_io(m: &mut Manager) -> Result {
 }
 
 pub fn manager_install_sysctl_monitor(m: &mut Manager) -> Result {
-    if let Err(e) = bpf_program_supported() {
-        log_full_errno_field!(
-            LOG_DEBUG,
-            e,
-            "sysctl monitor disabled, as BPF support is not available."
-        );
-        return Ok(());
-    }
     let cgroup = cg_pid_get_path(0)
         .map_err(|e| log_warning_errno!(e, "Failed to get cgroup path, ignoring"))?;
     let root =

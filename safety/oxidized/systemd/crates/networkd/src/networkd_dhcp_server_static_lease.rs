@@ -1,6 +1,7 @@
 //! [DHCPServerStaticLease] sections: the addresses that the DHCPv4 server reserves for known clients.
 
 use libsystemd_network::dns_domain::dns_name_is_valid_ldh;
+use sd_basic::conf_log_errno_field;
 use sd_basic::config_items;
 use sd_basic::ether_addr_util::{ether_addr_is_multicast, ether_addr_is_null, parse_ether_addr};
 use sd_basic::in_addr_util::in_addr_from_string;
@@ -81,12 +82,15 @@ pub fn config_parse_dhcp_static_lease_address(
             "IPv4 address for DHCPv4 static lease cannot be the ANY address, ignoring assignment: {}",
             c.rvalue
         ),
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse IPv4 address for DHCPv4 static lease, ignoring assignment: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse IPv4 address for DHCPv4 static lease, ignoring assignment: {}",
+                c.rvalue
+            );
+        }
     }
     lease.invalid = true;
     Ok(false)
@@ -112,12 +116,15 @@ pub fn config_parse_dhcp_static_lease_hwaddr(
             "MAC address for DHCPv4 static lease cannot be null or multicast, ignoring assignment: {}",
             c.rvalue
         ),
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse MAC address for DHCPv4 static lease, ignoring assignment: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse MAC address for DHCPv4 static lease, ignoring assignment: {}",
+                c.rvalue
+            );
+        }
     }
     lease.invalid = true;
     Ok(false)

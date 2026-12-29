@@ -1,5 +1,6 @@
 //! `netdev/tunnel.c`: tunnels over IP.
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::{config_parse_enum, config_parse_unsigned_bounded};
 use sd_basic::hexdecoct::urlsafe_base64char;
 use sd_basic::id128::Id128;
@@ -626,12 +627,15 @@ pub fn config_parse_tunnel_key(c: &ParseContext<'_>, key: &mut u32) -> Result<bo
     };
     match k {
         Ok(k) => *key = k,
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse tunnel key ignoring assignment: {}",
-            c.rvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse tunnel key ignoring assignment: {}",
+                c.rvalue
+            );
+        }
     }
     Ok(false)
 }

@@ -8,8 +8,8 @@ use sd_basic::strv::strv_extend_strv;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, Usec, parse_sec};
 use sd_basic::virt::running_in_chroot;
 use sd_basic::{
-    Errno, Result, log_debug_errno, log_error, log_error_errno, log_info, log_notice, log_struct,
-    log_warning_errno,
+    Errno, Result, log_debug_errno, log_error, log_error_errno, log_error_errno_field, log_info,
+    log_notice, log_struct, log_warning_errno,
 };
 use sd_bus::Bus;
 use sd_bus::bus_util::bus_connect_system_systemd;
@@ -218,7 +218,7 @@ pub fn verb_settle_main(argv: &[String], _: usize, _: &mut ()) -> Result<i32> {
     }
     event_loop_errno(&mut m).map_err(|e| match e {
         Errno::ETIMEDOUT => {
-            log_error_synthetic!(e, "Timed out while waiting for udev queue to empty.")
+            log_error_errno_field!(e, "Timed out while waiting for udev queue to empty.")
         }
         e => log_error_errno!(e, "Event loop failed"),
     })?;

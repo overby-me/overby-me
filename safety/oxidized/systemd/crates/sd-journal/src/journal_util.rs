@@ -6,7 +6,8 @@ use sd_basic::fs_util::access_nofollow;
 use sd_basic::strv::strv_sort_uniq;
 use sd_basic::user_util::in_group;
 use sd_basic::{
-    Errno, Result, log_error, log_error_errno, log_notice, log_warning, log_warning_errno,
+    Errno, Result, log_error, log_error_errno, log_error_errno_field, log_notice, log_warning,
+    log_warning_errno, log_warning_errno_field,
 };
 use sd_bus::Bus;
 
@@ -80,7 +81,10 @@ pub fn journal_access_check_and_warn(j: &Journal, quiet: bool, want_other_users:
             let _ = access_check_var_log_journal(want_other_users);
         }
         if j.files.is_empty() {
-            log_error!("No journal files were opened due to insufficient permissions.");
+            log_error_errno_field!(
+                Errno::EACCES,
+                "No journal files were opened due to insufficient permissions."
+            );
             r = Err(Errno::EACCES);
         }
     }
@@ -89,15 +93,28 @@ pub fn journal_access_check_and_warn(j: &Journal, quiet: bool, want_other_users:
         let path = path.as_deref().unwrap_or("(null)");
         match e {
             Errno::EACCES => {}
-            Errno::ENODATA => log_warning!("Journal file {path} is truncated, ignoring file."),
+            Errno::ENODATA => {
+                log_warning_errno_field!(
+                    Errno::ENODATA,
+                    "Journal file {path} is truncated, ignoring file."
+                );
+            }
             Errno::EPROTONOSUPPORT => log_warning!(
                 "Journal file {path} uses an unsupported feature, ignoring file.\n\
                  Use SYSTEMD_LOG_LEVEL=debug journalctl --file={path} to see the details."
             ),
-            Errno::EBADMSG => log_warning!("Journal file {path} corrupted, ignoring file."),
-            Errno::ETOOMANYREFS => log_warning!(
-                "Too many journal files (limit is at {JOURNAL_FILES_MAX}) in scope, ignoring file '{path}'."
-            ),
+            Errno::EBADMSG => {
+                log_warning_errno_field!(
+                    Errno::EBADMSG,
+                    "Journal file {path} corrupted, ignoring file."
+                );
+            }
+            Errno::ETOOMANYREFS => {
+                log_warning_errno_field!(
+                    Errno::ETOOMANYREFS,
+                    "Too many journal files (limit is at {JOURNAL_FILES_MAX}) in scope, ignoring file '{path}'."
+                );
+            }
             e => {
                 log_warning_errno!(
                     e,
@@ -127,7 +144,8 @@ pub fn journal_open_machine(machine: &str, flags: JournalFlags) -> Result<Journa
             &(machine,),
         )
         .map_err(|e| {
-            log_error!(
+            log_error_errno_field!(
+                e,
                 "Failed to open root directory of machine '{machine}': {}",
                 e.bus_error_message()
             );

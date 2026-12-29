@@ -50,8 +50,8 @@ use sd_basic::user_util::{GID_INVALID, UID_INVALID, uid_to_name};
 use sd_basic::virt::{Virtualization, detect_virtualization, in_container};
 use sd_basic::watchdog::watchdog_set_device;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full, log_full_errno, log_info,
-    log_notice, log_struct_errno, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno, log_full,
+    log_full_errno, log_info, log_notice, log_struct_errno, log_warning, log_warning_errno,
 };
 use sd_shared::build::{PROJECT_VERSION_FULL, SYSTEMD_FEATURES};
 use systemd_core::apparmor_setup::mac_apparmor_setup;
@@ -225,7 +225,7 @@ fn save_console_winsize_in_environment(tty: std::os::fd::BorrowedFd<'_>) {
     let r = match Errno::result(r) {
         Ok(_) => set(ws),
         Err(e) => {
-            log_debug!("Failed to acquire console window size, ignoring.");
+            log_debug_errno_field!(e, "Failed to acquire console window size, ignoring.");
             Err(e)
         }
     };

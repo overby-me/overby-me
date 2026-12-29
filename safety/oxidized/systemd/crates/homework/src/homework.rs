@@ -37,8 +37,8 @@ use sd_basic::tmpfile_util::tempfn_random;
 use sd_basic::user_util::{get_home_root, uid_is_valid};
 use sd_basic::virt::detect_container;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno,
-    log_full_errno_field, log_info, log_notice, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_full_errno, log_full_errno_field, log_info, log_notice, log_warning, log_warning_errno,
 };
 use sd_bus_shared::bus_unit_util::{
     UnitFreezer, unit_freezer_freeze, unit_freezer_new, unit_freezer_thaw,
@@ -288,7 +288,7 @@ pub fn user_record_authenticate(
     match user_record_test_password(h, secret) {
         Err(Errno::ENOKEY) => need_password = true,
         Err(e @ Errno::ENXIO) => {
-            log_debug_synthetic(
+            log_debug_errno_field!(
                 e,
                 "User record has no hashed passwords, plaintext passwords not tested.",
             );
@@ -302,7 +302,7 @@ pub fn user_record_authenticate(
     match user_record_test_recovery_key(h, secret) {
         Err(Errno::ENOKEY) => need_recovery_key = true,
         Err(e @ Errno::ENXIO) => {
-            log_debug_synthetic(
+            log_debug_errno_field!(
                 e,
                 "User record has no recovery keys, plaintext passwords not tested against it.",
             );
@@ -432,7 +432,7 @@ pub fn user_record_authenticate(
     }
 
     if strict_verify {
-        return Err(log_debug_synthetic(
+        return Err(sd_basic::log_debug_synthetic!(
             Errno::EKEYREVOKED,
             "No hashed passwords, no recovery keys and no PKCS#11/FIDO2 tokens defined, cannot authenticate user record, refusing.",
         ));
@@ -443,10 +443,6 @@ pub fn user_record_authenticate(
         "No hashed passwords, not recovery keys and no PKCS#11 tokens defined in record, cannot authenticate user record. Deferring to embedded user record."
     );
     Ok(false)
-}
-
-fn log_debug_synthetic(e: Errno, message: &str) -> Errno {
-    log_full_synthetic!(LOG_DEBUG, e, "{message}")
 }
 
 /// Passwords from tokens are Base64.

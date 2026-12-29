@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use sd_basic::socket_util::next_datagram_size_fd;
 use sd_basic::time::{TripleTimestamp, Usec, clock_supported};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno};
+use sd_basic::{Errno, Result, log_debug_errno, log_debug_errno_field};
 
 use crate::icmp6_util::icmp6_receive;
 
@@ -78,15 +78,22 @@ impl Icmp6Packet {
         let (sender, ifindex, timestamp) =
             icmp6_receive(fd, &mut raw_packet).inspect_err(|r| match r {
                 Errno::EADDRNOTAVAIL => {
-                    log_debug!(
+                    log_debug_errno_field!(
+                        r,
                         "ICMPv6: Received a packet from neither link-local nor null address."
                     );
                 }
                 Errno::EMULTIHOP => {
-                    log_debug!("ICMPv6: Received a packet with an invalid hop limit.")
+                    log_debug_errno_field!(
+                        r,
+                        "ICMPv6: Received a packet with an invalid hop limit."
+                    );
                 }
                 Errno::EPFNOSUPPORT => {
-                    log_debug!("ICMPv6: Received a packet with an invalid source address.")
+                    log_debug_errno_field!(
+                        r,
+                        "ICMPv6: Received a packet with an invalid source address."
+                    );
                 }
                 r => {
                     log_debug_errno!(r, "ICMPv6: Unexpected error while receiving a packet");

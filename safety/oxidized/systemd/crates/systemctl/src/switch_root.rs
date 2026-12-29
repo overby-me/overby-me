@@ -9,7 +9,10 @@ use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_get_key};
 use sd_basic::signal_util::{default_signals, ignore_signals};
 use sd_basic::stat_util::{path_is_root, stat_inode_same};
 use sd_basic::string_util::strna;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field,
+    log_warning_errno,
+};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_util::BusTransport;
 use sd_shared::log_error_synthetic;
@@ -101,7 +104,7 @@ pub fn verb_switch_root(args: &[String], _data: usize, c: &mut Context) -> Resul
     );
     bus_call_method(&bus, &BUS_SYSTEMD_MGR, "SwitchRoot", &(root, init)).map_err(|e| {
         let _ = default_signals(&[libc::SIGTERM]);
-        log_error_synthetic!(e.errno(), "Failed to switch root: {e}")
+        log_error_errno_field!(e.errno(), "Failed to switch root: {e}")
     })?;
     Ok(0)
 }

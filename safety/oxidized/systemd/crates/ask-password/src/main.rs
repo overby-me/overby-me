@@ -10,12 +10,12 @@ use std::process::ExitCode;
 use sd_basic::ask_password_api::{AskPasswordFlags, AskPasswordRequest, ask_password_auto};
 use sd_basic::constants::DEFAULT_TIMEOUT_USEC;
 use sd_basic::time::{Usec, now, parse_sec, usec_add};
-use sd_basic::{Errno, Result, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_bus::bus_polkit::PolkitFlags;
 use sd_daemon_shared::bus_polkit::varlink_verify_polkit_async_full;
 use sd_daemon_shared::varlink_event::varlink_server_loop_auto;
 use sd_daemon_shared::{Daemon, VarlinkLink, VarlinkServer, application};
-use sd_shared::log_error_synthetic;
+
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION, option_long, option_short};
 use sd_shared::parse_argument::parse_boolean_argument;
@@ -119,7 +119,11 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             "icon" => args.icon = Some(opts.arg().into()),
             "timeout" => {
                 args.timeout = parse_sec(opts.arg()).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --timeout= parameter: {}", opts.arg())
+                    log_error_errno_field!(
+                        e,
+                        "Failed to parse --timeout= parameter: {}",
+                        opts.arg()
+                    )
                 })?;
             }
             "echo" | "e" => {

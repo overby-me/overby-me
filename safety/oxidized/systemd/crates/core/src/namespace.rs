@@ -75,8 +75,8 @@ use sd_basic::vpick::{
     PICK_FILTER_IMAGE_DIR, PICK_FILTER_IMAGE_RAW, PickFilter, PickFlags, path_pick,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_warning,
-    log_warning_errno, string_table,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error, log_error_errno,
+    log_warning_errno, log_warning_errno_field, string_table,
 };
 use sd_dissect::dissect_image::{
     DissectImageFlags, DissectedImage, ExtensionReleaseData, VeritySettings, dissect_loop_device,
@@ -1295,7 +1295,10 @@ fn sort_and_drop_unused_mounts(ml: &mut MountList, root_directory: &str) {
 fn clone_device_node(node: &str, temporary_mount: &str, make_devnode: &mut bool) -> Result {
     let st = match stat(node) {
         Err(Errno::ENOENT) => {
-            log_debug!("Device node '{node}' to clone does not exist.");
+            log_debug_errno_field!(
+                Errno::ENOENT,
+                "Device node '{node}' to clone does not exist."
+            );
             return Err(Errno::ENXIO);
         }
         r => {
@@ -1998,7 +2001,7 @@ fn chase_bind_source(m: &mut MountEntry) -> Result<bool> {
         ChaseFlags::TRAIL_SLASH | ChaseFlags::TRIGGER_AUTOFS,
     ) {
         Err(Errno::ENOENT) if m.ignore => {
-            log_debug!("Path '{source}' does not exist, ignoring.");
+            log_debug_errno_field!(Errno::ENOENT, "Path '{source}' does not exist, ignoring.");
             Ok(false)
         }
         Err(e) if m.ignore && errno_is_privilege(e) => {
@@ -3263,7 +3266,10 @@ fn bpf_delegate_from_string(s: &str, table: &[&str]) -> Result<u64> {
         match table.iter().position(|n| *n == word) {
             Some(i) => mask |= 1 << i,
             None => {
-                log_warning!("Unknown BPF delegate option, ignoring: {word}");
+                log_warning_errno_field!(
+                    Errno::EINVAL,
+                    "Unknown BPF delegate option, ignoring: {word}"
+                );
             }
         }
     }

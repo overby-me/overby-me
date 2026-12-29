@@ -1,5 +1,6 @@
 //! `netdev/geneve.c`: generic network virtualization encapsulation.
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::config_parse_enum;
 use sd_basic::in_addr_util::{in_addr_from_string_auto, in_addr_is_multicast, in_addr_is_null};
 use sd_basic::parse_util::safe_atou;
@@ -109,11 +110,14 @@ pub fn config_parse_geneve_address(
 ) -> Result<bool> {
     let (lvalue, rvalue) = (c.lvalue, c.rvalue);
     match in_addr_from_string_auto(rvalue) {
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "geneve '{lvalue}' address is invalid, ignoring assignment: {rvalue}"
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "geneve '{lvalue}' address is invalid, ignoring assignment: {rvalue}"
+            );
+        }
         Ok(a) if in_addr_is_multicast(a) => {
             conf_log!(
                 c,
@@ -129,11 +133,14 @@ pub fn config_parse_geneve_address(
 pub fn config_parse_geneve_flow_label(c: &ParseContext<'_>, flow_label: &mut u32) -> Result<bool> {
     let rvalue = c.rvalue;
     match safe_atou(rvalue) {
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse Geneve flow label '{rvalue}'."
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse Geneve flow label '{rvalue}'."
+            );
+        }
         Ok(f) if f & !GENEVE_FLOW_LABEL_MAX_MASK != 0 => {
             conf_log!(
                 c,

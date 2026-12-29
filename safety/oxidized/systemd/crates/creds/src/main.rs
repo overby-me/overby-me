@@ -47,8 +47,8 @@ use sd_basic::user_util::{
     UID_INVALID, UserCredsFlags, get_user_creds_uid, strerror_user, uid_is_valid,
 };
 use sd_basic::{
-    Errno, Result, log_debug_errno, log_error_errno, log_info, log_notice, log_warning,
-    string_table,
+    Errno, Result, log_debug_errno, log_error_errno, log_error_errno_field, log_info, log_notice,
+    log_warning, string_table,
 };
 use sd_shared::format_table::{Cell, CellData, Table};
 use sd_shared::log_error_synthetic;
@@ -576,7 +576,7 @@ fn verb_encrypt(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
         ReadFullFileFlags::SECURE,
     )
     .map_err(|e| match e {
-        Errno::E2BIG => log_error_synthetic!(
+        Errno::E2BIG => log_error_errno_field!(
             e,
             "Plaintext too long for credential (allowed size: {CREDENTIAL_SIZE_MAX})."
         ),
@@ -643,7 +643,7 @@ fn verb_decrypt(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
     let input_path = path_or_stdio(argv.get(1));
     let input = read_input(input_path, CREDENTIAL_ENCRYPTED_SIZE_MAX, ReadFullFileFlags::UNBASE64)
         .map_err(|e| match e {
-            Errno::E2BIG => log_error_synthetic!(
+            Errno::E2BIG => log_error_errno_field!(
                 e,
                 "Data too long for encrypted credential (allowed size: {CREDENTIAL_ENCRYPTED_SIZE_MAX})."
             ),
@@ -810,12 +810,12 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             },
             "timestamp" => {
                 args.timestamp = parse_timestamp(opts.arg()).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse timestamp: {}", opts.arg())
+                    log_error_errno_field!(e, "Failed to parse timestamp: {}", opts.arg())
                 })?;
             }
             "not-after" => {
                 args.not_after = parse_timestamp(opts.arg()).map_err(|e| {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         e,
                         "Failed to parse --not-after= timestamp: {}",
                         opts.arg()
@@ -865,7 +865,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                     s => {
                         get_user_creds_uid(s, UserCredsFlags::empty())
                             .map_err(|e| {
-                                log_error_synthetic!(
+                                log_error_errno_field!(
                                     e,
                                     "Failed to resolve user '{s}': {}",
                                     strerror_user(e)

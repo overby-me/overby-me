@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::{
     config_parse_bool, config_parse_in_addr_data, config_parse_tristate, config_parse_uint32,
 };
@@ -426,8 +427,9 @@ fn nexthop_process_request(m: &mut Manager, req: &Rc<Request>, link: &Rc<Link>) 
     if !nexthop_is_ready_to_configure(m, link, nexthop) {
         return Ok(false);
     }
-    nexthop_configure(m, nexthop, link, req)
-        .inspect_err(|_| log_link_warning!(link, "Failed to configure nexthop"))?;
+    nexthop_configure(m, nexthop, link, req).inspect_err(|e| {
+        log_link_warning_errno_field!(link, e, "Failed to configure nexthop");
+    })?;
 
     nexthop.enter_configuring();
     if let Some(existing) = nexthop_get_by_id(m, nexthop.id) {
@@ -981,10 +983,11 @@ fn config_parse_nexthop_group(c: &ParseContext<'_>, group: &mut IndexMap<u32, u8
                     );
                     continue;
                 }
-                Err(_) => {
-                    conf_log!(
+                Err(e) => {
+                    conf_log_errno_field!(
                         c,
                         LOG_WARNING,
+                        e,
                         "Failed to parse weight for nexthop group, ignoring assignment: {word}"
                     );
                     continue;
@@ -993,10 +996,11 @@ fn config_parse_nexthop_group(c: &ParseContext<'_>, group: &mut IndexMap<u32, u8
         };
         let lvalue = c.lvalue;
         match safe_atou(id) {
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse nexthop ID in {lvalue}=, ignoring assignment: {word}"
                 );
             }

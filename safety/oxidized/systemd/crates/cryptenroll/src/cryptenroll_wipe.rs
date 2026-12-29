@@ -138,7 +138,10 @@ pub fn wipe_slots(c: &EnrollContext, cd: &CryptDevice) -> Result<Vec<i32>> {
             }
             Err(e) => {
                 if e == Errno::ENOENT {
-                    sd_basic::log_warning!("Failed to wipe non-existent slot {slot}, continuing.");
+                    sd_basic::log_warning_errno_field!(
+                        Errno::ENOENT,
+                        "Failed to wipe non-existent slot {slot}, continuing."
+                    );
                 } else {
                     log_warning_errno!(e, "Failed to wipe slot {slot}, continuing");
                 }

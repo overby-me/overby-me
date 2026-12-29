@@ -7,6 +7,7 @@ use sd_basic::escape::{UnescapeFlags, cescape, cunescape};
 use sd_basic::extract_word::{ExtractFlags, extract_first_word, extract_many_words};
 use sd_basic::fd_util::borrow_fd;
 use sd_basic::fdset::FdSet;
+use sd_basic::log::ToErrno;
 use sd_basic::parse_util::{parse_boolean, parse_pid, safe_atoi, safe_atou, safe_atou64};
 use sd_basic::pidref::pidref_is_set;
 use sd_basic::serialize::{
@@ -252,11 +253,12 @@ fn service_deserialize_fd_store_fd(m: &mut Manager, u: UnitIdx, value: &str, fds
     // Older versions did not write the last two.
     let do_poll = match fdp.as_deref().map_or(Ok(true), parse_boolean) {
         Ok(b) => b,
-        Err(_) => {
+        Err(e) => {
             let fdp = fdp.unwrap_or_default();
-            log_unit_debug!(
+            log_unit_debug_errno_field!(
                 m,
                 u,
+                e,
                 "Failed to deserialize fd-store-fd do_poll, ignoring: {fdp}"
             );
             return;
@@ -318,15 +320,15 @@ fn service_deserialize_accept_socket(m: &mut Manager, u: UnitIdx, value: &str) {
     }
 }
 
-/// The value, or `None` with a message if it cannot be parsed.
-fn parsed<T, E>(
+/// The value, or `None` with a message if it cannot be parsed. The error is `None::<Errno>` where C does not log one.
+fn parsed<T, E: ToErrno>(
     m: &Manager,
     u: UnitIdx,
     what: &str,
     value: &str,
     r: std::result::Result<T, E>,
 ) -> Option<T> {
-    r.inspect_err(|_| log_unit_debug!(m, u, "Failed to parse {what} value: {value}"))
+    r.map_err(|e| log_unit_debug_errno_field!(m, u, e, "Failed to parse {what} value: {value}"))
         .ok()
 }
 
@@ -348,7 +350,7 @@ pub(super) fn service_deserialize_item(
                 u,
                 "state",
                 value,
-                ServiceState::from_string(value).ok_or(()),
+                ServiceState::from_string(value).ok_or(Errno::EINVAL),
             ) {
                 m[u].service_mut().deserialized_state = state;
             }
@@ -360,7 +362,7 @@ pub(super) fn service_deserialize_item(
                 u,
                 &what,
                 value,
-                ServiceResult::from_string(value).ok_or(()),
+                ServiceResult::from_string(value).ok_or(Errno::EINVAL),
             );
             let s = m[u].service_mut();
             let field = match key {
@@ -405,12 +407,12 @@ pub(super) fn service_deserialize_item(
         "fd-store-fd" => service_deserialize_fd_store_fd(m, u, value, fds),
         "extra-fd" => service_deserialize_extra_fd(m, u, value, fds),
         "main-exec-status-pid" => {
-            if let Some(pid) = parsed(m, u, key, value, parse_pid(value)) {
+            if let Some(pid) = parsed(m, u, key, value, parse_pid(value).or(Err(None::<Errno>))) {
                 m[u].service_mut().main_exec_status.pid = pid;
             }
         }
         "main-exec-status-code" | "main-exec-status-status" | "status-errno" => {
-            if let Some(i) = parsed(m, u, key, value, safe_atoi(value)) {
+            if let Some(i) = parsed(m, u, key, value, safe_atoi(value).or(Err(None::<Errno>))) {
                 let s = m[u].service_mut();
                 match key {
                     "main-exec-status-code" => s.main_exec_status.code = i,
@@ -439,15 +441,24 @@ pub(super) fn service_deserialize_item(
             }
         }
         "notify-access-override" => {
-            if let Some(access) =
-                parsed(m, u, key, value, NotifyAccess::from_string(value).ok_or(()))
-            {
+            if let Some(access) = parsed(
+                m,
+                u,
+                key,
+                value,
+                NotifyAccess::from_string(value).ok_or(None::<Errno>),
+            ) {
                 m[u].service_mut().notify_access_override = Some(access);
             }
         }
         "notify-state" => {
-            if let Some(state) = parsed(m, u, key, value, NotifyState::from_string(value).ok_or(()))
-            {
+            if let Some(state) = parsed(
+                m,
+                u,
+                key,
+                value,
+                NotifyState::from_string(value).ok_or(None::<Errno>),
+            ) {
                 m[u].service_mut().notify_state = Some(state);
             }
         }

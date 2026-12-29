@@ -90,8 +90,11 @@ fn run_fsck(node_fd: BorrowedFd, fstype: &str) -> Result {
 
     let node = format_proc_fd_path(node_fd);
     match fsck_exists_for_fstype(fstype) {
-        Err(_) => {
-            log_debug!("Couldn't determine whether fsck for {fstype} exists, proceeding anyway.");
+        Err(e) => {
+            log_debug_errno_field!(
+                e,
+                "Couldn't determine whether fsck for {fstype} exists, proceeding anyway."
+            );
             return Ok(());
         }
         Ok(false) => {
@@ -577,7 +580,7 @@ pub fn dissected_image_mount_and_warn(
             Errno::EIDRM => "File system is too uncommon, refused.",
             _ => return log_error_errno!(e, "Failed to mount image"),
         };
-        log_error!("Failed to mount image: {reason}");
+        log_error_errno_field!(e, "Failed to mount image: {reason}");
         e
     })
 }

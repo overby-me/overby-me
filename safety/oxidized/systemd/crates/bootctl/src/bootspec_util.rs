@@ -6,7 +6,9 @@ use sd_basic::errno::errno_is_not_supported;
 use sd_basic::parse_util::safe_atou64_full;
 use sd_basic::path_util::{filename_is_valid, path_extract_filename};
 use sd_basic::string_util::{StringSafeFlags, endswith_no_case, string_is_safe, strrstr_no_case};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_warning_errno,
+};
 use sd_boot_shared::boot_entry::boot_entry_token_valid;
 use sd_boot_shared::bootspec::{
     BootConfig, BootEntry, BootEntryType, boot_config_augment_from_loader, boot_config_load,
@@ -36,7 +38,7 @@ pub fn boot_config_load_and_select(
         match efi_loader_get_entries() {
             Ok(efi_entries) => boot_config_augment_from_loader(&mut config, &efi_entries, false),
             Err(e) if e == Errno::ENOENT || errno_is_not_supported(e) => {
-                log_debug!("Boot loader reported no entries.");
+                log_debug_errno_field!(e, "Boot loader reported no entries.");
             }
             Err(e) => {
                 log_warning_errno!(

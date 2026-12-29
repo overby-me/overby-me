@@ -16,8 +16,9 @@ use sd_basic::log::{LOG_DEBUG, LOG_ERR, LOG_INFO};
 use sd_basic::strv::strv_split;
 use sd_basic::{Errno, Result, log_debug, log_error_errno, log_info};
 use sd_device::{
-    Device, log_device_debug, log_device_error, log_device_error_errno, log_device_full,
-    log_device_full_errno, log_device_info,
+    Device, log_device_debug, log_device_debug_errno_field, log_device_error,
+    log_device_error_errno, log_device_error_errno_field, log_device_full_errno,
+    log_device_full_errno_field, log_device_info,
 };
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION};
@@ -100,7 +101,12 @@ fn get_known_solutions(
 ) -> Result<(Vec<String>, String)> {
     let value = device.property_value("IOCOST_SOLUTIONS").map_err(|e| {
         if e == Errno::ENOENT {
-            log_device_full!(device, log_level, "No iocost solution found for device.");
+            log_device_full_errno_field!(
+                device,
+                log_level,
+                Errno::ENOENT,
+                "No iocost solution found for device."
+            );
             e
         } else {
             log_device_error_errno!(device, e, "Failed to query solutions from device")
@@ -132,8 +138,9 @@ fn query_named_solution(device: &Device, name: &str) -> Result<(String, String)>
     let query = |key: String, what: &str| {
         device.property_value(&key).map_err(|e| {
             if e == Errno::ENOENT {
-                log_device_debug!(
+                log_device_debug_errno_field!(
                     device,
+                    Errno::ENOENT,
                     "No value found for key {key}, skipping iocost logic."
                 );
                 e
@@ -203,7 +210,7 @@ fn query_solutions_for_path(path: &str, target_solution: &str) -> Result {
             return Ok(());
         }
         Err(e) => {
-            log_device_error!(&device, "Model name for device {path} is unknown");
+            log_device_error_errno_field!(&device, e, "Model name for device {path} is unknown");
             return Err(e);
         }
     };

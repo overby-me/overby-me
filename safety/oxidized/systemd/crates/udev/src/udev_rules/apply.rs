@@ -17,7 +17,7 @@ use sd_basic::errno::{errno_is_device_absent, errno_is_privilege};
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::fileio::{LONG_LINE_MAX, read_line};
 use sd_basic::glob_util::fnmatch;
-use sd_basic::log::{LOG_DEBUG, LOG_INFO, log_set_max_level};
+use sd_basic::log::{Cause, LOG_DEBUG, LOG_INFO, log_set_max_level};
 use sd_basic::parse_util::parse_mode;
 use sd_basic::path_util::{path_is_absolute, path_join};
 use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_get_key_optional};
@@ -93,7 +93,7 @@ fn log_event(
     token: Token,
     event: &UdevEvent,
     level: i32,
-    error: Option<Errno>,
+    error: impl Into<Cause>,
     message: fmt::Arguments<'_>,
 ) {
     log_device_internal(
@@ -828,7 +828,7 @@ fn assign_owner(event: &mut UdevEvent, token: Token) {
             token,
             event,
             ERROR,
-            None,
+            Cause::Field(e),
             format_args!(
                 "Failed to resolve user \"{owner}\", ignoring: {}",
                 strerror_user(e)
@@ -853,7 +853,7 @@ fn assign_group(event: &mut UdevEvent, token: Token) {
             token,
             event,
             ERROR,
-            None,
+            Cause::Field(e),
             format_args!(
                 "Failed to resolve group \"{group}\", ignoring: {}",
                 strerror_group(e)

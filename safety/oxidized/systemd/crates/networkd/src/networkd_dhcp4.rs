@@ -12,11 +12,11 @@ use sd_basic::conf_parser::*;
 use sd_basic::ether_addr_util::INFINIBAND_ALEN;
 use sd_basic::hostname_setup::{gethostname_strict, shorten_overlong};
 use sd_basic::in_addr_util::in_addr_prefix_covers_full;
-use sd_basic::log_struct;
 use sd_basic::parse_util::{safe_atoi, safe_atou64};
 use sd_basic::socket_util::address_label_valid;
 use sd_basic::string_table;
 use sd_basic::string_util::enable_disable;
+use sd_basic::{conf_log_errno_field, log_struct};
 use sd_netlink::firewall_util::{NFT_SET_PARSE_NETWORK, config_parse_nft_set};
 use sd_netlink::linux::{
     IFA_F_NOPREFIXROUTE, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE, RT_TABLE_MAIN,
@@ -1497,10 +1497,11 @@ fn config_parse_dhcp_max_attempts(c: &ParseContext<'_>, attempts: &mut u64) -> R
                 return Ok(false);
             }
             Ok(a) => a,
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse DHCP maximum attempts, ignoring: {s}"
                 );
                 return Ok(false);
@@ -1550,10 +1551,11 @@ fn config_parse_dhcp_socket_priority(
             );
             Ok(false)
         }
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to parse socket priority, ignoring: {}",
                 c.rvalue
             );

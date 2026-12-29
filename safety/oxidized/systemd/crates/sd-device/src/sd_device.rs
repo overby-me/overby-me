@@ -43,7 +43,7 @@ use sd_basic::string_util::{
     string_is_safe, strnull, strspn_from_end,
 };
 use sd_basic::time::{USEC_INFINITY, Usec, now};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_full_errno_field, string_table};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, string_table};
 
 use sd_netlink::netlink_util::{
     ResolveInterfaceNameFlags, rtnl_get_ifname, rtnl_resolve_ifname_full,
@@ -262,7 +262,7 @@ impl Device {
             verify_syspath(path)?
         } else {
             if path_startswith(path, "/sys/").is_none() {
-                return Err(log_full_errno_field!(
+                return Err(sd_basic::log_full_synthetic!(
                     LOG_DEBUG,
                     Errno::EINVAL,
                     "sd-device: Syspath '{path}' is not a subdirectory of /sys"
@@ -567,8 +567,11 @@ fn verify_syspath(path: &str) -> Result<String> {
         true
     });
     if verify {
-        let is_sysfs = fd_is_fs_type(fd.as_fd(), SYSFS_MAGIC).inspect_err(|_| {
-            log_debug!("sd-device: failed to check if syspath \"{syspath}\" is backed by sysfs.");
+        let is_sysfs = fd_is_fs_type(fd.as_fd(), SYSFS_MAGIC).inspect_err(|e| {
+            log_debug_errno_field!(
+                e,
+                "sd-device: failed to check if syspath \"{syspath}\" is backed by sysfs."
+            );
         })?;
         if !is_sysfs {
             log_debug!("sd-device: the syspath \"{syspath}\" is outside of sysfs, refusing.");

@@ -4,7 +4,7 @@
 
 use sd_basic::errno::errno_is_not_supported;
 use sd_basic::{Errno, Result};
-use sd_device::{log_device_debug, log_device_debug_errno, log_device_warning_errno};
+use sd_device::{log_device_debug_errno, log_device_debug_errno_field, log_device_warning_errno};
 use sd_net_shared::ethtool_util::ethtool_get_driver;
 
 use crate::udev_builtin::{UdevBuiltin, udev_builtin_add_property};
@@ -26,7 +26,11 @@ fn builtin_net_driver_set_driver(event: &mut UdevEvent, _argv: &[String]) -> Res
             return Ok(());
         }
         Err(Errno::ENODEV) => {
-            log_device_debug!(&dev, "Device already vanished, ignoring.");
+            log_device_debug_errno_field!(
+                &dev,
+                Errno::ENODEV,
+                "Device already vanished, ignoring."
+            );
             return Ok(());
         }
         r => r.map_err(|e| {

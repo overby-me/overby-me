@@ -46,7 +46,9 @@ use sd_basic::terminal_util::isatty_safe;
 use sd_basic::unit_name::{UnitNameMangle, unit_name_mangle_with_suffix};
 use sd_basic::user_util::{GID_INVALID, UID_INVALID, ValidUserFlags, valid_user_group_name};
 use sd_basic::volatile_util::VolatileMode;
-use sd_basic::{Errno, Result, log_debug_errno, log_error, log_error_errno, log_full, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug_errno, log_error_errno, log_error_errno_field, log_full, log_warning,
+};
 use sd_dissect::dissect_image::VeritySettings;
 use sd_shared::log_error_synthetic;
 use sd_shared::options::{
@@ -735,8 +737,10 @@ fn parse_private_users(s: Option<&str>) -> Result<(UserNamespaceMode, libc::uid_
 fn parse_capability_spec(spec: &str) -> Result<Option<u64>> {
     let mut mask = 0;
     let mut p = Some(spec);
-    while let Some(t) = extract_first_word(&mut p, Some(","), ExtractFlags::empty())
-        .inspect_err(|_| log_error!("Failed to parse capability {spec}."))?
+    while let Some(t) =
+        extract_first_word(&mut p, Some(","), ExtractFlags::empty()).inspect_err(|e| {
+            log_error_errno_field!(e, "Failed to parse capability {spec}.");
+        })?
     {
         match t.as_str() {
             "help" => {
@@ -746,8 +750,9 @@ fn parse_capability_spec(spec: &str) -> Result<Option<u64>> {
             "all" => mask = u64::MAX,
             _ => {
                 mask |= 1
-                    << capability_from_name(&t)
-                        .inspect_err(|_| log_error!("Failed to parse capability {t}."))?;
+                    << capability_from_name(&t).inspect_err(|e| {
+                        log_error_errno_field!(e, "Failed to parse capability {t}.");
+                    })?;
             }
         }
     }
@@ -793,7 +798,7 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                         (Err(_), "trusted") => (false, false, Some(true)),
                         (Err(_), "override") => (false, true, None),
                         (Err(e), _) => {
-                            return Err(log_error_synthetic!(
+                            return Err(log_error_errno_field!(
                                 e,
                                 "Failed to parse --settings= argument: {a}"
                             ));
@@ -846,8 +851,9 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 *mask |= SettingsMask::VOLATILE_MODE;
             }
             "root-hash" => {
-                let k =
-                    unhexmem(a).inspect_err(|_| log_error!("Failed to parse root hash: {a}"))?;
+                let k = unhexmem(a).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse root hash: {a}");
+                })?;
                 if k.len() < size_of::<Id128>() {
                     invalid!("Root hash must be at least 128-bit long: {a}");
                 }
@@ -914,8 +920,9 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                     puts((0..=libc::SIGRTMAX()).map(signal_to_string));
                     return Ok(None);
                 }
-                args.kill_signal = signal_from_string(a)
-                    .inspect_err(|_| log_error!("Cannot parse signal: {a}"))?;
+                args.kill_signal = signal_from_string(a).inspect_err(|e| {
+                    log_error_errno_field!(e, "Cannot parse signal: {a}");
+                })?;
                 *mask |= SettingsMask::KILL_SIGNAL;
             }
             "notify-ready" => {
@@ -945,7 +952,7 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                     Errno::ENXIO => {
                         log_error_synthetic!(Errno::EINVAL, "Machine UUID may not be all zeroes.")
                     }
-                    e => log_error_synthetic!(e, "Invalid UUID: {a}"),
+                    e => log_error_errno_field!(e, "Invalid UUID: {a}"),
                 })?;
                 *mask |= SettingsMask::MACHINE_ID;
             }
@@ -953,7 +960,7 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             "slice" => {
                 args.slice = Some(
                     unit_name_mangle_with_suffix(a, None, UnitNameMangle::WARN, ".slice")
-                        .map_err(|_e| log_error_synthetic!(Errno::ENOMEM, "Out of memory."))?,
+                        .map_err(|_e| sd_basic::log_oom!())?,
                 );
                 *mask |= SettingsMask::SLICE;
             }
@@ -973,7 +980,7 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 }
                 args.userns_ownership =
                     Some(user_namespace_ownership_from_string(a).ok_or_else(|| {
-                        log_error_synthetic!(
+                        log_error_errno_field!(
                             Errno::EINVAL,
                             "Cannot parse --private-users-ownership= value: {a}"
                         )
@@ -985,8 +992,11 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 *mask |= SettingsMask::USERNS;
             }
             "private-users-delegate" => {
-                args.delegate_container_ranges = safe_atou(a).inspect_err(|_| {
-                    log_error!("Failed to parse --private-users-delegate= parameter: {a}")
+                args.delegate_container_ranges = safe_atou(a).inspect_err(|e| {
+                    log_error_errno_field!(
+                        e,
+                        "Failed to parse --private-users-delegate= parameter: {a}"
+                    );
                 })?;
                 *mask |= SettingsMask::USERNS;
             }
@@ -1023,8 +1033,11 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 *mask |= SettingsMask::NETWORK;
             }
             "network-veth-extra" => {
-                veth_extra_parse(&mut args.network_veth_extra, a).inspect_err(|_| {
-                    log_error!("Failed to parse --network-veth-extra= parameter: {a}")
+                veth_extra_parse(&mut args.network_veth_extra, a).inspect_err(|e| {
+                    log_error_errno_field!(
+                        e,
+                        "Failed to parse --network-veth-extra= parameter: {a}"
+                    );
                 })?;
                 args.private_network = true;
                 *mask |= SettingsMask::NETWORK;
@@ -1054,7 +1067,7 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             }
             "port" => {
                 expose_port_parse(&mut args.expose_ports, a).map_err(|e| match e {
-                    Errno::EEXIST => log_error_synthetic!(e, "Duplicate port specification: {a}"),
+                    Errno::EEXIST => log_error_errno_field!(e, "Duplicate port specification: {a}"),
                     e => log_error_errno!(e, "Failed to parse host port {a}"),
                 })?;
                 *mask |= SettingsMask::EXPOSE_PORTS;
@@ -1094,8 +1107,11 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                     args.restrict_address_families.get_or_insert_default(),
                     &mut args.restrict_address_families_is_allowlist,
                 )
-                .inspect_err(|_| {
-                    log_error!("Failed to parse --restrict-address-families= argument: {a}")
+                .inspect_err(|e| {
+                    log_error_errno_field!(
+                        e,
+                        "Failed to parse --restrict-address-families= argument: {a}"
+                    );
                 })?;
                 *mask |= SettingsMask::RESTRICT_ADDRESS_FAMILIES;
             }
@@ -1111,17 +1127,16 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                     invalid!("--rlimit= expects an '=' assignment.");
                 };
                 let rl = rlimit_from_string_harder(name).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Unknown resource limit: {name}")
+                    log_error_errno_field!(Errno::EINVAL, "Unknown resource limit: {name}")
                 })?;
-                args.rlimit[rl as usize] = Some(
-                    rlimit_parse(rl, value)
-                        .inspect_err(|_| log_error!("Failed to parse resource limit: {value}"))?,
-                );
+                args.rlimit[rl as usize] = Some(rlimit_parse(rl, value).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse resource limit: {value}");
+                })?);
                 *mask |= SettingsMask::rlimit(rl as usize);
             }
             "oom-score-adjust" => {
-                args.oom_score_adjust = Some(parse_oom_score_adjust(a).inspect_err(|_| {
-                    log_error!("Failed to parse --oom-score-adjust= parameter: {a}")
+                args.oom_score_adjust = Some(parse_oom_score_adjust(a).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse --oom-score-adjust= parameter: {a}");
                 })?);
                 *mask |= SettingsMask::OOM_SCORE_ADJUST;
             }
@@ -1143,7 +1158,7 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                     return Ok(None);
                 }
                 args.resolv_conf = resolv_conf_mode_from_string(a).ok_or_else(|| {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         Errno::EINVAL,
                         "Failed to parse /etc/resolv.conf mode: {a}"
                     )
@@ -1156,13 +1171,18 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                     return Ok(None);
                 }
                 args.timezone = timezone_mode_from_string(a).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Failed to parse /etc/localtime mode: {a}")
+                    log_error_errno_field!(
+                        Errno::EINVAL,
+                        "Failed to parse /etc/localtime mode: {a}"
+                    )
                 })?;
                 *mask |= SettingsMask::TIMEZONE;
             }
             "link-journal" => {
-                (args.link_journal, args.link_journal_try) = parse_link_journal(a)
-                    .inspect_err(|_| log_error!("Failed to parse link journal mode {a}"))?;
+                (args.link_journal, args.link_journal_try) =
+                    parse_link_journal(a).inspect_err(|e| {
+                        log_error_errno_field!(e, "Failed to parse link journal mode {a}");
+                    })?;
                 *mask |= SettingsMask::LINK_JOURNAL;
             }
             "j" => {
@@ -1173,8 +1193,9 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             "forward-journal-max-use"
             | "forward-journal-keep-free"
             | "forward-journal-max-file-size" => {
-                let size = parse_size(a, 1024)
-                    .inspect_err(|_| log_error!("Failed to parse --{name}= value: {a}"))?;
+                let size = parse_size(a, 1024).map_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse --{name}= value: {a}")
+                })?;
                 *match name {
                     "forward-journal-max-use" => &mut args.forward_journal_max_use,
                     "forward-journal-keep-free" => &mut args.forward_journal_keep_free,
@@ -1182,8 +1203,11 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 } = Some(size);
             }
             "forward-journal-max-files" => {
-                args.forward_journal_max_files = Some(safe_atou64(a).inspect_err(|_| {
-                    log_error!("Failed to parse --forward-journal-max-files= value: {a}")
+                args.forward_journal_max_files = Some(safe_atou64(a).inspect_err(|e| {
+                    log_error_errno_field!(
+                        e,
+                        "Failed to parse --forward-journal-max-files= value: {a}"
+                    );
                 })?);
             }
 
@@ -1207,7 +1231,7 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             "overlay" | "overlay-ro" => {
                 overlay_mount_parse(&mut args.custom_mounts, a, name == "overlay-ro").map_err(
                     |e| match e {
-                        Errno::EADDRNOTAVAIL => log_error_synthetic!(
+                        Errno::EADDRNOTAVAIL => log_error_errno_field!(
                             e,
                             "--overlay(-ro)= needs at least two colon-separated directories specified."
                         ),
@@ -1225,8 +1249,9 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             }
             "bind-user-shell" => {
                 (args.bind_user_shell, args.bind_user_shell_copy) = match parse_user_shell(a)
-                    .inspect_err(|_| log_error!("Invalid user shell to bind: {a}"))?
-                {
+                    .inspect_err(|e| {
+                        log_error_errno_field!(e, "Invalid user shell to bind: {a}");
+                    })? {
                     UserShell::Path(sh) => (Some(sh), false),
                     UserShell::Copy(copy) => (None, copy),
                 };
@@ -1245,7 +1270,7 @@ pub fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                     return Ok(None);
                 }
                 args.console_mode = Some(ConsoleMode::from_string(a).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Unknown console mode: {a}")
+                    log_error_errno_field!(Errno::EINVAL, "Unknown console mode: {a}")
                 })?);
                 *mask |= SettingsMask::CONSOLE_MODE;
             }
@@ -1428,8 +1453,11 @@ fn parse_environment(args: &mut Args) -> Result {
     }
 
     if let Some(e) = getenv("SYSTEMD_NSPAWN_NETWORK_MAC") {
-        args.network_provided_mac = parse_ether_addr(&e).inspect_err(|_| {
-            log_error!("Failed to parse provided MAC address via environment variable")
+        args.network_provided_mac = parse_ether_addr(&e).inspect_err(|e| {
+            log_error_errno_field!(
+                e,
+                "Failed to parse provided MAC address via environment variable"
+            );
         })?;
     }
 

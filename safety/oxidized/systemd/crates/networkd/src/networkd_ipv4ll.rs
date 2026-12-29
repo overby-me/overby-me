@@ -1,6 +1,7 @@
 //! IPv4 link-local addresses.
 
 use libsystemd_network::sd_ipv4ll::Ipv4LLEvent;
+use sd_basic::conf_log_errno_field;
 use sd_basic::ether_addr_util::ether_addr_is_null;
 use sd_basic::in_addr_util::{in_addr_from_string, in4_addr_is_link_local_dynamic};
 use sd_basic::parse_util::parse_boolean;
@@ -236,10 +237,11 @@ pub fn config_parse_ipv4ll(
     let (lvalue, rvalue) = (c.lvalue, c.rvalue);
     let b = match parse_boolean(rvalue) {
         Ok(b) => b,
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to parse {lvalue}={rvalue}, ignoring assignment. Note that the setting {lvalue}= is deprecated, \
                  please use LinkLocalAddressing= instead."
             );
@@ -270,12 +272,15 @@ pub fn config_parse_ipv4ll_address(
         return Ok(false);
     }
     match in_addr_from_string(AF_INET, rvalue) {
-        Err(_) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse {}=, ignoring assignment: {rvalue}",
-            c.lvalue
-        ),
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse {}=, ignoring assignment: {rvalue}",
+                c.lvalue
+            );
+        }
         Ok(a) if !matches!(a, IpAddr::V4(v4) if in4_addr_is_link_local_dynamic(v4)) => conf_log!(
             c,
             LOG_WARNING,

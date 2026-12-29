@@ -43,7 +43,7 @@ use sd_basic::string_util::{StringSafeFlags, WHITESPACE, string_is_safe};
 use sd_basic::strv::{strv_extend_strv, strv_split_colon_pairs};
 use sd_basic::syslog_util::{journal_field_valid, log_namespace_name_valid};
 use sd_basic::user_util::{NOBODY_USER_NAME, ValidUserFlags, valid_user_group_name};
-use sd_basic::{Errno, Result, conf_log, conf_log_errno, log_struct};
+use sd_basic::{Errno, Result, conf_log, conf_log_errno, conf_log_errno_field, log_struct};
 
 use super::util::{
     Field, INVALID_SYNTAX, expanded, expanded_unquoted, next_assignment, next_word,
@@ -105,9 +105,10 @@ pub fn config_parse_exec_nice(c: &ParseContext<'_>, data: &mut ExecContext) -> R
             data.nice_set = true;
         }
         Err(Errno::ERANGE) => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::ERANGE,
                 "Nice priority out of range, ignoring: {}",
                 c.rvalue
             );
@@ -139,9 +140,10 @@ pub fn config_parse_exec_oom_score_adjust(
             data.oom_score_adjust_set = true;
         }
         Err(Errno::ERANGE) => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::ERANGE,
                 "OOM score adjust value out of range, ignoring: {}",
                 c.rvalue
             );
@@ -414,9 +416,10 @@ pub fn config_parse_exec_input(c: &ParseContext<'_>, m: &mut Manager, u: UnitIdx
         ExecInput::File
     } else {
         let Some(input) = ExecInput::from_string(c.rvalue) else {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::EINVAL,
                 "Failed to parse input specifier, ignoring: {}",
                 c.rvalue
             );
@@ -491,14 +494,18 @@ pub fn config_parse_exec_input_data(c: &ParseContext<'_>, data: &mut Vec<u8>) ->
         data.clear();
         return Ok(false);
     }
-    let Ok(mut decoded) = unbase64mem(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to decode base64 data, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let mut decoded = match unbase64mem(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to decode base64 data, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let size = data.len() + decoded.len();
     if size > EXEC_STDIN_DATA_MAX {
@@ -553,9 +560,10 @@ pub fn config_parse_exec_output(c: &ParseContext<'_>, m: &mut Manager, u: UnitId
             "syslog+console" => (ExecOutput::JournalAndConsole, true),
             s => {
                 let Some(output) = ExecOutput::from_string(s) else {
-                    conf_log!(
+                    conf_log_errno_field!(
                         c,
                         LOG_WARNING,
+                        Errno::EINVAL,
                         "Failed to parse output specifier, ignoring: {s}"
                     );
                     return Ok(false);
@@ -595,14 +603,18 @@ pub fn config_parse_exec_io_class(c: &ParseContext<'_>, data: &mut ExecContext) 
         data.ioprio = IOPRIO_DEFAULT_CLASS_AND_PRIO;
         return Ok(false);
     }
-    let Ok(class) = ioprio_class_from_string(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse IO scheduling class, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let class = match ioprio_class_from_string(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse IO scheduling class, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     data.ioprio = ioprio_normalize(ioprio_prio_value(class, ioprio_prio_data(data.ioprio)));
     data.ioprio_is_set = true;
@@ -615,14 +627,18 @@ pub fn config_parse_exec_io_priority(c: &ParseContext<'_>, data: &mut ExecContex
         data.ioprio = IOPRIO_DEFAULT_CLASS_AND_PRIO;
         return Ok(false);
     }
-    let Ok(priority) = ioprio_parse_priority(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse IO priority, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let priority = match ioprio_parse_priority(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse IO priority, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     data.ioprio = ioprio_normalize(ioprio_prio_value(ioprio_prio_class(data.ioprio), priority));
     data.ioprio_is_set = true;
@@ -639,14 +655,18 @@ pub fn config_parse_exec_cpu_sched_policy(
         data.cpu_sched_priority = 0;
         return Ok(false);
     }
-    let Ok(policy) = sched_policy_from_string(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse CPU scheduling policy, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let policy = match sched_policy_from_string(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse CPU scheduling policy, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     if !sched_policy_supported(policy) {
         conf_log!(
@@ -671,14 +691,18 @@ pub fn config_parse_exec_cpu_sched_prio(
     c: &ParseContext<'_>,
     data: &mut ExecContext,
 ) -> Result<bool> {
-    let Ok(priority) = safe_atoi(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse CPU scheduling priority, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let priority = match safe_atoi(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse CPU scheduling priority, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     // The policy may be set later, so this checks the outer bounds only.
     if !(0..=99).contains(&priority) {
@@ -773,15 +797,19 @@ pub fn config_parse_root_image_options(
         m[u].exec_mut().root_image_options = None;
         return Ok(false);
     }
-    let Ok(l) = strv_split_colon_pairs(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse {}, ignoring: {}",
-            c.lvalue,
-            c.rvalue
-        );
-        return Ok(false);
+    let l = match strv_split_colon_pairs(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse {}, ignoring: {}",
+                c.lvalue,
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     let mut options = None;
     for pair in l.chunks(2) {
@@ -792,9 +820,10 @@ pub fn config_parse_root_image_options(
             (&*pair[0], &pair[1])
         };
         let Some(designator) = PartitionDesignator::from_string(partition) else {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::EINVAL,
                 "Invalid partition name {partition}, ignoring"
             );
             continue;
@@ -817,14 +846,18 @@ pub fn config_parse_exec_root_hash(c: &ParseContext<'_>, data: &mut ExecContext)
         data.root_hash.clear();
         return Ok(false);
     }
-    let Ok(decoded) = unhexmem(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to decode RootHash=, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let decoded = match unhexmem(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to decode RootHash=, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     if decoded.len() < ROOT_HASH_MIN {
         conf_log!(
@@ -858,14 +891,18 @@ pub fn config_parse_exec_root_hash_sig(
         );
         return Ok(false);
     };
-    let Ok(decoded) = unbase64mem(value) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to decode RootHashSignature=, ignoring: {}",
-            c.rvalue
-        );
-        return Ok(false);
+    let decoded = match unbase64mem(value) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to decode RootHashSignature=, ignoring: {}",
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     data.root_hash_sig = decoded;
     data.root_hash_sig_path = None;
@@ -1037,8 +1074,8 @@ pub fn config_parse_user_group_strv_compat(
             match sd_basic::extract_word::extract_first_word(&mut p, None, ExtractFlags::empty()) {
                 Ok(Some(word)) => word,
                 Ok(None) => return Ok(false),
-                Err(_) => {
-                    conf_log!(c, LOG_ERR, "Invalid syntax: {}", c.rvalue);
+                Err(e) => {
+                    conf_log_errno_field!(c, LOG_ERR, e, "Invalid syntax: {}", c.rvalue);
                     return Err(Errno::ENOEXEC);
                 }
             };

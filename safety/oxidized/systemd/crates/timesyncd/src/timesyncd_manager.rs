@@ -24,7 +24,7 @@ use sd_basic::time::{
 use sd_basic::user_util::{GID_INVALID, UID_INVALID};
 use sd_basic::{
     Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full, log_info,
-    log_struct, log_warning, log_warning_errno,
+    log_struct, log_warning, log_warning_errno, log_warning_errno_field,
 };
 use sd_daemon_shared::bus_event::bus_emit_properties_changed;
 use sd_daemon_shared::daemon::set_signal_exit;
@@ -531,7 +531,7 @@ fn manager_receive_response(m: &mut Manager, fd: BorrowedFd<'_>, revents: u32) -
                 Errno::EXFULL => "got truncated payload data".into(),
                 e => strerror(e),
             };
-            log_warning!("Error receiving message, disconnecting: {what}");
+            log_warning_errno_field!(e, "Error receiving message, disconnecting: {what}");
             return manager_connect(m);
         }
     };

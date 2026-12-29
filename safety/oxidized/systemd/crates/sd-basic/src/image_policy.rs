@@ -376,7 +376,9 @@ pub fn image_policy_from_string(s: &str, graceful: bool) -> Result<ImagePolicy> 
         };
         let fs = strstrip(f);
         let flags = partition_policy_flags_from_string(fs, graceful).inspect_err(|e| match e {
-            Errno::EBADRQC => log_debug!("Unknown partition policy flag: {fs}"),
+            Errno::EBADRQC => {
+                log_debug_errno_field!(e, "Unknown partition policy flag: {fs}");
+            }
             e => {
                 log_debug_errno!(e, "Failed to parse partition policy flags '{fs}'");
             }
@@ -557,8 +559,13 @@ pub fn config_parse_image_policy(
         }
         Err(e) => (e, parse_error(e)),
     };
-    crate::conf_log!(at, LOG_ERR, "{}, refusing: {rvalue}", what.1);
-    Err(what.0)
+    Err(crate::conf_log_errno_field!(
+        at,
+        LOG_ERR,
+        what.0,
+        "{}, refusing: {rvalue}",
+        what.1
+    ))
 }
 
 fn parse_error(e: Errno) -> &'static str {
@@ -573,7 +580,7 @@ fn parse_error(e: Errno) -> &'static str {
 /// For the command line: complains.
 pub fn parse_image_policy_argument(s: &str) -> Result<ImagePolicy> {
     image_policy_from_string(s, false)
-        .inspect_err(|e| crate::log_error!("{}: {s}", parse_error(*e)))
+        .map_err(|e| crate::log_error_errno_field!(e, "{}: {s}", parse_error(e)))
 }
 
 #[cfg(test)]

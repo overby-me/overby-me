@@ -46,8 +46,8 @@ use sd_basic::xattr_util::{
     fgetxattr_malloc, listxattr_at_bytes, xattr_is_acl, xattr_is_selinux, xsetxattr, xsetxattr_full,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_error_errno_field,
+    log_warning, log_warning_errno,
 };
 
 use crate::libarchive_util::*;
@@ -81,8 +81,7 @@ fn maybe_squash_id(id: u32, flags: TarFlags) -> u32 {
 const DEPTH_MAX: usize = 128;
 
 fn log_oom() -> Errno {
-    log_error!("Out of memory.");
-    Errno::ENOMEM
+    sd_basic::log_oom!()
 }
 
 enum InodeFd<'a> {
@@ -691,8 +690,9 @@ pub fn tar_x(input_fd: BorrowedFd, tree_fd: BorrowedFd, flags: TarFlags) -> Resu
         let Some((entry, warn)) = next else {
             break;
         };
-        let p = archive_entry_pathname_safe(&entry)
-            .inspect_err(|_| log_error!("Invalid path name in entry, refusing."))?;
+        let p = archive_entry_pathname_safe(&entry).inspect_err(|r| {
+            log_error_errno_field!(r, "Invalid path name in entry, refusing.");
+        })?;
         if warn {
             log_warning!(
                 "Non-critical error found while parsing '{}' from the archive, ignoring: {}",

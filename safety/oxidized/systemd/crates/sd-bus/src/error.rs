@@ -22,6 +22,13 @@ impl PartialEq for Error {
 
 impl Eq for Error {}
 
+/// For messages, whose text the caller makes.
+impl sd_basic::log::ToErrno for Error {
+    fn to_errno(&self) -> Errno {
+        self.errno()
+    }
+}
+
 impl Error {
     /// `sd_bus_error_setf()`
     pub fn new(name: impl Into<String>, message: impl Into<String>) -> Self {

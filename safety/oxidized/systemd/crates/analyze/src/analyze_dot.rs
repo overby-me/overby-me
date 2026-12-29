@@ -4,12 +4,11 @@ use sd_basic::ansi_color::on_tty;
 use sd_basic::glob_util::string_is_glob;
 use sd_basic::strv::strv_fnmatch;
 use sd_basic::unit_def::unit_dbus_path_from_name;
-use sd_basic::{Result, log_info, log_notice};
+use sd_basic::{Result, log_error_errno_field, log_info, log_notice};
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_unit_util::{UnitInfo, bus_parse_unit_info};
 use sd_bus_shared::bus_util::bus_log_parse_error;
-use sd_shared::log_error_synthetic;
 
 use crate::analyze::{
     Args, DotMode, UNIT_INTERFACE, acquire_bus, bus_get_unit_property_strv, get_property,
@@ -69,7 +68,7 @@ fn expand_patterns(bus: &Bus, patterns: &[String]) -> Result<Vec<String>> {
         }
         let path = unit_dbus_path_from_name(pattern);
         let unit_id = get_property::<String>(bus, &path, UNIT_INTERFACE, "Id")
-            .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get ID: {e}"))?;
+            .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get ID: {e}"))?;
         if *pattern != unit_id {
             expanded_patterns.push(unit_id);
         }
@@ -86,7 +85,7 @@ pub fn verb_dot(argv: &[String], _data: usize, args: &mut Args) -> Result<i32> {
     };
 
     let reply = bus_call_method(&bus, &BUS_SYSTEMD_MGR, "ListUnits", &())
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to list units: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to list units: {e}"))?;
     reply
         .enter_container(b'a', Some("(ssssssouso)"))
         .map_err(bus_log_parse_error)?;

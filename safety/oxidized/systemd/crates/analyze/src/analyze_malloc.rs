@@ -1,6 +1,6 @@
 //! `src/analyze/analyze-malloc.c`
 
-use sd_basic::{Errno, Result, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_bus::Bus;
 use sd_bus::bus_internal::service_name_is_valid;
 use sd_bus_shared::bus_message_util::bus_message_dump_fd;
@@ -19,7 +19,7 @@ fn dump_malloc_info(bus: &Bus, service: &str) -> Result {
             &(),
         )
         .map_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e.errno(),
                 "Failed to call GetMallocInfo on '{service}': {e}"
             )

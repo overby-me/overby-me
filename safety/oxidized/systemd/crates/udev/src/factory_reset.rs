@@ -6,7 +6,7 @@ use sd_basic::env_util::secure_getenv_bool;
 use sd_basic::id128::{Id128, sd_id128_from_string, sd_id128_get_boot};
 use sd_basic::os_util::parse_os_release;
 use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_get_bool};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, string_table};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, string_table};
 use sd_varlink::json::{Kind, ParseFlags, Value};
 
 string_table! {
@@ -55,7 +55,10 @@ fn factory_reset_mode_efi_variable() -> Result<FactoryResetMode> {
     }
     let text = match efi_get_variable_string(&efi_systemd_variable("FactoryResetRequest")) {
         Err(Errno::ENOENT) => {
-            log_debug!("EFI variable FactoryResetRequest is not set, skipping.");
+            log_debug_errno_field!(
+                Errno::ENOENT,
+                "EFI variable FactoryResetRequest is not set, skipping."
+            );
             return Ok(FactoryResetMode::Unspecified);
         }
         r => {

@@ -1,6 +1,6 @@
 //! `src/systemctl/systemctl-reset-failed.c`
 
-use sd_basic::{Result, log_error, log_error_errno};
+use sd_basic::{Result, log_error_errno, log_error_errno_field};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 
 use crate::systemctl::Context;
@@ -20,7 +20,7 @@ pub fn verb_reset_failed(args: &[String], data: usize, c: &mut Context) -> Resul
     let mut r = Ok(());
     for name in &names {
         if let Err(e) = bus_call_method(&bus, &BUS_SYSTEMD_MGR, "ResetFailedUnit", &(name,)) {
-            log_error!("Failed to reset failed state of unit {name}: {e}");
+            log_error_errno_field!(e, "Failed to reset failed state of unit {name}: {e}");
             ret_gather::<()>(&mut r, Err(e.errno()));
         }
     }

@@ -14,7 +14,8 @@ use sd_basic::memory_util::Erased;
 use sd_basic::plymouth_util::plymouth_send_msg;
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::{
-    Errno, Result, dlsym_table, log_debug, log_error_errno, log_info, log_notice, log_warning,
+    Errno, Result, dlsym_table, log_debug, log_debug_errno_field, log_error_errno, log_info,
+    log_notice, log_warning,
 };
 use sd_shared::ansi_color::{ansi_grey, ansi_normal};
 use sd_shared::format_table::{Cell, CellData, Table};
@@ -199,7 +200,7 @@ impl LibFido2 {
 }
 
 fn oom() -> Errno {
-    log_error_synthetic!(Errno::ENOMEM, "Out of memory.")
+    sd_basic::log_oom!()
 }
 
 fn cstring(s: &str) -> Result<CString> {
@@ -486,7 +487,7 @@ fn fido2_is_cred_in_specific_token(
     let d = Dev::open(lib, path)?;
     let f = match verify_features(&d, path, LOG_ERR) {
         Err(e @ Errno::ENODEV) => {
-            log_debug_synthetic!(
+            log_debug_errno_field!(
                 e,
                 "{path} is not a FIDO2 device, or it lacks the hmac-secret extension"
             );

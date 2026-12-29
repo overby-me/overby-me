@@ -1,10 +1,10 @@
 //! `src/systemctl/systemctl-log-setting.c`
 
 use sd_basic::unit_name::unit_name_mangle_with_suffix;
-use sd_basic::{Errno, Result, log_error, log_error_errno, log_notice};
+use sd_basic::{Errno, Result, log_error, log_error_errno, log_error_errno_field, log_notice};
 use sd_bus::Bus;
 use sd_bus_shared::verb_log_control::verb_log_control_common;
-use sd_shared::log_error_synthetic;
+
 use sd_shared::pretty_print::terminal_urlify_man;
 
 use crate::systemctl::Context;
@@ -30,7 +30,7 @@ fn service_name_to_dbus(c: &Context, bus: &Bus, name: &str) -> Result<String> {
     let bus_name: String =
         get_unit_property(bus, name, "org.freedesktop.systemd1.Service", "BusName").map_err(
             |e| {
-                log_error_synthetic!(
+                log_error_errno_field!(
                     e.errno(),
                     "Failed to obtain BusName= property of {name}: {e}"
                 )

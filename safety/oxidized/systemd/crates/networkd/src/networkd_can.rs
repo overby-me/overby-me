@@ -1,5 +1,6 @@
 //! `networkd-can.c`: the settings of CAN interfaces.
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::{config_parse_permille, config_parse_uint32};
 use sd_basic::parse_util::{parse_boolean, parse_size, safe_atou16};
 use sd_basic::time::{Nsec, USEC_PER_MSEC, format_timespan, parse_nsec, parse_sec};
@@ -215,10 +216,11 @@ pub fn config_parse_can_control_mode(c: &ParseContext<'_>, network: &mut Network
         "" => None,
         rvalue => match parse_boolean(rvalue) {
             Ok(b) => Some(b),
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse CAN control mode '{}', ignoring: {rvalue}",
                     c.lvalue
                 );
@@ -255,10 +257,11 @@ pub fn config_parse_can_termination(c: &ParseContext<'_>, network: &mut Network)
             network.can_termination_set = true;
             Ok(true)
         }
-        Err(_) => {
-            conf_log!(
+        Err(e) => {
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                e,
                 "Failed to parse CAN termination value, ignoring: {}",
                 c.rvalue
             );

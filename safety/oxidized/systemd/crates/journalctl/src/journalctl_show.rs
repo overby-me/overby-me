@@ -15,8 +15,8 @@ use sd_basic::sd_daemon::sd_notify;
 use sd_basic::terminal_util::columns_lines_cache_reset;
 use sd_basic::time::{DualTimestamp, USEC_INFINITY};
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_notice, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug_errno_field, log_error_errno, log_error_errno_field, log_notice,
+    log_warning, log_warning_errno, log_warning_errno_field,
 };
 use sd_event::{EventLoop, Fired, HasEventLoop, PRIORITY_IDLE, SourceId};
 use sd_journal::logs_show::show_journal_entry;
@@ -475,7 +475,10 @@ fn setup_event(c: &mut Context, fd: i32) -> Result {
     ) {
         // Regular files cannot be watched, and don't hang up either.
         Err(Errno::EPERM) => {
-            log_debug!("Unable to install EPOLLHUP watch on stderr, not watching for hangups.");
+            log_debug_errno_field!(
+                Errno::EPERM,
+                "Unable to install EPOLLHUP watch on stderr, not watching for hangups."
+            );
         }
         r => {
             r.map_err(|e| log_error_errno!(e, "Failed to add io event source for stdout"))?;
@@ -565,11 +568,15 @@ pub fn action_show(mut args: Args, matches: &[String]) -> Result {
     if c.args.follow {
         match sd_journal_get_fd(&mut c.journal).map(|fd| fd.as_raw_fd()) {
             Err(Errno::EMFILE) => {
-                log_warning!("Insufficient watch descriptors available. Reverting to -n.");
+                log_warning_errno_field!(
+                    Errno::EMFILE,
+                    "Insufficient watch descriptors available. Reverting to -n."
+                );
                 c.args.follow = false;
             }
             Err(Errno::EMEDIUMTYPE) => {
-                log_error!(
+                log_error_errno_field!(
+                    Errno::EMEDIUMTYPE,
                     "The --follow switch is not supported in conjunction with reading from STDIN."
                 );
                 return Err(Errno::EMEDIUMTYPE);

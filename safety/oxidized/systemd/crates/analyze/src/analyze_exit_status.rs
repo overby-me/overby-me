@@ -3,7 +3,7 @@
 use sd_basic::exit_status::{
     ExitStatusClass, exit_status_class, exit_status_from_string, exit_status_to_string,
 };
-use sd_basic::{Result, log_error};
+use sd_basic::{Result, log_error_errno_field};
 use sd_shared::format_table::{Cell, Table};
 
 use crate::analyze::Args;
@@ -25,8 +25,9 @@ pub fn verb_exit_status(argv: &[String], _data: usize, args: &mut Args) -> Resul
     };
     if argv.len() > 1 {
         for arg in &argv[1..] {
-            let status = exit_status_from_string(arg)
-                .inspect_err(|_| log_error!("Invalid exit status \"{arg}\"."))?;
+            let status = exit_status_from_string(arg).inspect_err(|e| {
+                log_error_errno_field!(e, "Invalid exit status \"{arg}\".");
+            })?;
             add(status.into());
         }
     } else {

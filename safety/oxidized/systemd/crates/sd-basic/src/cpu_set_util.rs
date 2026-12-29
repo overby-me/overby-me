@@ -201,20 +201,22 @@ pub fn config_parse_cpu_set<'a>(
         let word = match extract_first_word(&mut p, Some(SEPARATORS), ExtractFlags::UNQUOTE) {
             Ok(Some(word)) => word,
             Ok(None) => break,
-            Err(_) => {
-                crate::conf_log!(
+            Err(e) => {
+                crate::conf_log_errno_field!(
                     at,
                     LOG_WARNING,
+                    e,
                     "Failed to parse {lvalue}= setting, ignoring assignment: {rvalue}"
                 );
                 return false;
             }
         };
         match parse_range(&word) {
-            Err(_) => {
-                crate::log_syntax!(
+            Err(e) => {
+                crate::log_syntax_errno_field!(
                     at,
                     LOG_WARNING,
+                    e,
                     "Failed to parse CPU range, ignoring assignment: {word}"
                 );
             }
@@ -224,10 +226,11 @@ pub fn config_parse_cpu_set<'a>(
                 "Invalid CPU range ({lower} > {upper}), ignoring assignment: {word}"
             ),
             Ok((lower, upper)) => {
-                if cpu_set_add_range(&mut set, lower as usize, upper as usize).is_err() {
-                    crate::log_syntax!(
+                if let Err(e) = cpu_set_add_range(&mut set, lower as usize, upper as usize) {
+                    crate::log_syntax_errno_field!(
                         at,
                         LOG_WARNING,
+                        e,
                         "Failed to set CPU(s), ignoring assignment: {word}"
                     );
                 }

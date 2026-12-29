@@ -12,7 +12,6 @@ use nix::sys::memfd::{MFdFlags, memfd_create};
 use nix::sys::socket::{Shutdown, shutdown};
 use sd_basic::json::{Value, json};
 use sd_basic::time::USEC_INFINITY;
-use sd_basic::{Errno, Result};
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -21,6 +20,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::thread;
 
+use sd_basic::{Errno, Result};
 const NONE: ServerFlags = ServerFlags::empty();
 
 /// Servers change the umask of the whole process while they create their sockets, so nothing else

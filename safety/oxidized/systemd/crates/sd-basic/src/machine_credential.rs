@@ -53,7 +53,9 @@ fn machine_credential_add_and_log(
     value: Vec<u8>,
 ) -> Result {
     machine_credential_add(ctx, id, value).inspect_err(|e| match e {
-        Errno::EEXIST => log_error!("Duplicated credential '{id}', refusing."),
+        Errno::EEXIST => {
+            log_error_errno_field!(e, "Duplicated credential '{id}', refusing.");
+        }
         Errno::EINVAL => log_error!("Credential name is not valid: {id}"),
         e => {
             log_error_errno!(*e, "Failed to add credential '{id}'");
@@ -75,8 +77,9 @@ fn split<'a>(s: &'a str, option: &str) -> Result<(String, &'a str)> {
 /// The argument of `--set-credential=`: a name and, after a colon, the value, with C escapes.
 pub fn machine_credential_set(ctx: &mut MachineCredentialContext, cred_str: &str) -> Result {
     let (id, p) = split(cred_str, "--set-credential=")?;
-    let data = cunescape_bytes(p, UnescapeFlags::ACCEPT_NUL)
-        .inspect_err(|_| log_error!("Failed to unescape credential data: {p}"))?;
+    let data = cunescape_bytes(p, UnescapeFlags::ACCEPT_NUL).inspect_err(|e| {
+        log_error_errno_field!(e, "Failed to unescape credential data: {p}");
+    })?;
     machine_credential_add_and_log(ctx, &id, data)
 }
 
@@ -90,8 +93,11 @@ pub fn machine_credential_load(ctx: &mut MachineCredentialContext, cred_path: &s
         flags |= ReadFullFileFlags::CONNECT_SOCKET;
         p.to_owned()
     } else if credential_name_valid(p) {
-        let e = get_credentials_dir().inspect_err(|_| {
-            log_error!("Credential not available (no credentials passed at all): {p}")
+        let e = get_credentials_dir().inspect_err(|r| {
+            log_error_errno_field!(
+                r,
+                "Credential not available (no credentials passed at all): {p}"
+            );
         })?;
         path_join(&[&e, p])
     } else {

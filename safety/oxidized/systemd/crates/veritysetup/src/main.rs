@@ -20,7 +20,7 @@ use sd_basic::log::LOG_ERR;
 use sd_basic::parse_util::{parse_boolean, parse_size, safe_atou64};
 use sd_basic::path_util::{filename_is_valid, path_is_absolute, path_is_normalized};
 use sd_basic::string_util::empty_or_dash;
-use sd_basic::{Errno, Result, log_error_errno, log_info, log_warning};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_info, log_warning};
 use sd_device::Device;
 use sd_dissect::dissect_image::pcrextend_verity_now;
 use sd_shared::cryptsetup_util::*;
@@ -275,7 +275,7 @@ fn verb_attach(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
     };
     let root_hash = if auto_hash {
         property("ID_DISSECT_PART_ROOTHASH").map_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e,
                 "No root hash specified, and device doesn't carry ID_DISSECT_PART_ROOTHASH property, cannot determine root hash."
             )
@@ -290,7 +290,7 @@ fn verb_attach(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
         RootHashSignature::This(s) => s.clone(),
         RootHashSignature::Auto => {
             let t = property("ID_DISSECT_PART_ROOTHASH_SIG").map_err(|e| {
-                log_error_synthetic!(
+                log_error_errno_field!(
                     e,
                     "Automatic root hash signature pick up requested, and device doesn't carry ID_DISSECT_PART_ROOTHASH_SIG property, cannot determine root hash signature."
                 )

@@ -3,12 +3,11 @@
 use sd_basic::ansi_color::{ansi_highlight, ansi_highlight_green, ansi_normal};
 use sd_basic::glyph_util::{Glyph, glyph};
 use sd_basic::strv::strv_fnmatch_or_empty;
-use sd_basic::{Result, log_debug};
+use sd_basic::{Result, log_debug, log_error_errno_field};
 use sd_bus::{Bus, Message, ObjectPath};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_util::bus_log_parse_error;
 use sd_shared::format_table::{Cell, Table, TableErsatz};
-use sd_shared::log_error_synthetic;
 
 use crate::systemctl::Context;
 use crate::util::BusFocus;
@@ -113,7 +112,7 @@ fn output_jobs_list(c: &Context, bus: &Bus, jobs: &[JobInfo], skipped: bool) -> 
 pub fn verb_list_jobs(args: &[String], _data: usize, c: &mut Context) -> Result<i32> {
     let bus = c.acquire_bus(BusFocus::Manager)?;
     let reply = bus_call_method(&bus, &BUS_SYSTEMD_MGR, "ListJobs", &())
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to list jobs: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to list jobs: {e}"))?;
 
     let mut jobs = read_jobs(&reply)?;
     let all = jobs.len();

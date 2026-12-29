@@ -26,7 +26,8 @@ use sd_basic::signal_util::ignore_signals;
 use sd_basic::string_util::empty_or_dash;
 use sd_basic::web_util::{file_url_is_valid, http_url_is_valid};
 use sd_basic::{
-    Errno, Result, log_debug, log_error_errno, log_full_errno_field, log_info, log_warning_errno,
+    Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_full_errno_field,
+    log_info, log_warning_errno,
 };
 use sd_daemon_shared::daemon::{Daemon, event_loop};
 use sd_machine_shared::discover_image::{image_find, image_root_pick};
@@ -342,7 +343,7 @@ fn verb_tar(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
     let local = find_local(argv, url, |name| {
         // Upstream takes every error for this one.
         tar_strip_suffixes(name).map_err(|e| {
-            sd_basic::log_error!("Out of memory.");
+            sd_basic::log_oom!();
             match e {
                 Errno::ENOMEM => e,
                 _ => Errno::ENOMEM,
@@ -598,7 +599,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
             "size-max" => args.size_max = check_size(c, opts.arg(), parse_size(opts.arg(), 1024))?,
             "class" => {
                 args.class = ImageClass::from_string(opts.arg()).ok_or_else(|| {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         Errno::EINVAL,
                         "Failed to parse --class= argument: {}",
                         opts.arg()

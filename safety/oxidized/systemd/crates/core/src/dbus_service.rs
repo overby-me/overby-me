@@ -93,9 +93,10 @@ fn bus_service_method_mount(
     }
 
     if let Err(e) = unit_can_live_mount(m, u) {
-        log_unit_debug!(
+        log_unit_debug_errno_field!(
             m,
             u,
+            e,
             "Cannot schedule live mount operation: {}",
             e.bus_error_message()
         );

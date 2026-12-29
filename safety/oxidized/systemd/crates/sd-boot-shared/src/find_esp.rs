@@ -21,10 +21,14 @@ use sd_basic::stat_util::{
     StatxRequest, fd_is_fs_type, stat_verify_directory, statx_verify_directory, xstatx_full,
 };
 use sd_basic::virt::{Virtualization, detect_container};
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_full_errno};
+use sd_basic::{
+    Errno, Result, log_debug_errno_field, log_error_errno, log_error_errno_field, log_full_errno,
+};
 use sd_device::Device;
 use sd_device::devname_from_devnum;
-use sd_device::{log_device_error, log_device_error_errno, log_device_full, log_device_full_errno};
+use sd_device::{
+    log_device_error_errno, log_device_error_errno_field, log_device_full, log_device_full_errno,
+};
 use sd_dissect::blkid_util::{PartitionType, Probe};
 use sd_shared::{log_error_synthetic, log_full_synthetic};
 
@@ -80,7 +84,8 @@ impl VerifyFlags {
     fn init(kind: Kind, unprivileged_mode: Option<bool>, env_name_for_relaxing: &str) -> Self {
         let relaxed = getenv_bool(env_name_for_relaxing).unwrap_or_else(|e| {
             if e != Errno::ENXIO {
-                log_debug!(
+                log_debug_errno_field!(
+                    e,
                     "Failed to parse ${env_name_for_relaxing} environment variable, assuming false."
                 );
             }
@@ -242,15 +247,20 @@ fn verify_esp_udev(devid: libc::dev_t, flags: VerifyFlags) -> Result<PartitionEn
     let uuid = property("ID_PART_ENTRY_UUID")?;
     let number = |name: &str| {
         safe_atou64(&property(&format!("ID_{name}"))?)
-            .inspect_err(|_| log_device_error!(&d, "Failed to parse {name} field."))
+            .map_err(|e| log_device_error_errno_field!(&d, e, "Failed to parse {name} field."))
     };
 
     Ok(PartitionEntry {
-        uuid: sd_id128_from_string(&uuid).inspect_err(|_| {
-            log_device_error!(&d, "Partition \"{node}\" has invalid UUID \"{uuid}\".");
+        uuid: sd_id128_from_string(&uuid).inspect_err(|e| {
+            log_device_error_errno_field!(
+                &d,
+                e,
+                "Partition \"{node}\" has invalid UUID \"{uuid}\"."
+            );
         })?,
-        part: safe_atou(&property("ID_PART_ENTRY_NUMBER")?)
-            .inspect_err(|_| log_device_error!(&d, "Failed to parse PART_ENTRY_NUMBER field."))?,
+        part: safe_atou(&property("ID_PART_ENTRY_NUMBER")?).inspect_err(|e| {
+            log_device_error_errno_field!(&d, e, "Failed to parse PART_ENTRY_NUMBER field.");
+        })?,
         pstart: number("PART_ENTRY_OFFSET")?,
         psize: number("PART_ENTRY_SIZE")?,
     })
@@ -372,8 +382,9 @@ fn verify_fsroot_dir(
             "Failed to determine block device node of \"{path}\""
         )
     })?;
-    statx_verify_directory(&sx)
-        .inspect_err(|_| log_error!("Path \"{path}\" is not a directory"))?;
+    statx_verify_directory(&sx).inspect_err(|e| {
+        log_error_errno_field!(e, "Path \"{path}\" is not a directory");
+    })?;
     if sx.stx_attributes & libc::STATX_ATTR_MOUNT_ROOT as u64 == 0 {
         return Err(log_full_synthetic!(
             flags.level(),
@@ -472,7 +483,7 @@ fn partition_from_environment(
     let (p, fd) = (chased.path, chased.fd.ok_or(Errno::EBADF)?);
     let st = fstat(&fd).map_err(|e| log_error_errno!(e, "Failed to stat '{p}'"))?;
     stat_verify_directory(&st)
-        .inspect_err(|_| log_error!("{what} path '{p}' is not a directory."))?;
+        .map_err(|e| log_error_errno_field!(e, "{what} path '{p}' is not a directory."))?;
     Ok(Some(BootPartition {
         path: p,
         fd,

@@ -3,7 +3,7 @@
 use sd_basic::sd_daemon::sd_booted;
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::virt::running_in_chroot;
-use sd_basic::{Result, log_warning, log_warning_errno};
+use sd_basic::{Result, log_warning_errno, log_warning_errno_field};
 use sd_bus::{Bus, MatchRule, Processed};
 use sd_bus_shared::bus_locator::{
     BUS_SYSTEMD_MGR, bus_call_method, bus_get_property_value, bus_match_signal_async,
@@ -25,7 +25,8 @@ fn subscribe_startup_finished(bus: &Bus) -> Option<MatchRule> {
         })
         .ok()?;
     if let Err(e) = bus_call_method(bus, &BUS_SYSTEMD_MGR, "Subscribe", &()) {
-        log_warning!(
+        log_warning_errno_field!(
+            e,
             "Failed to enable service manager subscription, will not wait for startup completion: {e}"
         );
         return None;
@@ -82,7 +83,7 @@ pub fn verb_is_system_running(_args: &[String], _data: usize, c: &mut Context) -
     let mut state: String = match bus_get_property_value(&bus, &BUS_SYSTEMD_MGR, "SystemState") {
         Ok(state) => state,
         Err(e) => {
-            log_warning!("Failed to query system state: {e}");
+            log_warning_errno_field!(e, "Failed to query system state: {e}");
             return unknown(c);
         }
     };

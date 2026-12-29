@@ -12,7 +12,7 @@ use sd_basic::fd_util::fd_reopen;
 use sd_basic::fileio::read_line;
 use sd_basic::fs_util::stat_warn_permissions;
 use sd_basic::glob_util::string_is_glob;
-use sd_basic::log::{LOG_DEBUG, LOG_NOTICE, log_level_from_string};
+use sd_basic::log::{Cause, LOG_DEBUG, LOG_NOTICE, log_level_from_string};
 use sd_basic::parse_util::{parse_mode, safe_atoi};
 use sd_basic::sd_messages::SD_MESSAGE_SYSTEM_ACCOUNT_REQUIRED;
 use sd_basic::string_util::{DIGITS, WHITESPACE, in_charset};
@@ -71,7 +71,7 @@ struct RawToken<'a> {
 }
 
 impl Parser<'_> {
-    fn log(&self, level: i32, error: Option<Errno>, message: fmt::Arguments<'_>) {
+    fn log(&self, level: i32, error: impl Into<Cause>, message: fmt::Arguments<'_>) {
         self.file.log(self.line.line_number, level, error, message);
     }
 
@@ -135,10 +135,14 @@ impl Parser<'_> {
             return Ok(*uid);
         }
         let uid = resolve_user(name).inspect_err(|e| {
-            self.invalid(format_args!(
-                "Failed to resolve user '{name}', ignoring: {}",
-                strerror_user(*e)
-            ));
+            self.log(
+                ERROR,
+                Cause::Field(*e),
+                format_args!(
+                    "Failed to resolve user '{name}', ignoring: {}",
+                    strerror_user(*e)
+                ),
+            );
         })?;
         if !uid_is_system(uid) {
             self.warn_not_system("user", name);
@@ -152,10 +156,14 @@ impl Parser<'_> {
             return Ok(*gid);
         }
         let gid = resolve_group(name).inspect_err(|e| {
-            self.invalid(format_args!(
-                "Failed to resolve group '{name}', ignoring: {}",
-                strerror_group(*e)
-            ));
+            self.log(
+                ERROR,
+                Cause::Field(*e),
+                format_args!(
+                    "Failed to resolve group '{name}', ignoring: {}",
+                    strerror_group(*e)
+                ),
+            );
         })?;
         if !gid_is_system(gid) {
             self.warn_not_system("group", name);
@@ -862,8 +870,12 @@ fn rule_add_line(
             check_token_delimiters(file, line_number, p, p.len() == line.len());
         }
         match parse_line(&mut p) {
-            Err(_) => {
-                parser.invalid(format_args!("Invalid key/value pair, ignoring."));
+            Err(e) => {
+                parser.log(
+                    ERROR,
+                    Cause::Field(e),
+                    format_args!("Invalid key/value pair, ignoring."),
+                );
                 return None;
             }
             Ok(None) => break,

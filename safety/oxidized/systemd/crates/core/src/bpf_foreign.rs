@@ -45,9 +45,10 @@ fn attach_programs(m: &mut Manager, u: UnitIdx, path: &str) -> Result {
 fn bpf_foreign_prepare(m: &mut Manager, u: UnitIdx, attach_type: u32, bpffs_path: &str) -> Result {
     match path_is_fs_type(bpffs_path, BPF_FS_MAGIC) {
         Err(Errno::ENOENT) => {
-            log_unit_warning!(
+            log_unit_warning_errno_field!(
                 m,
                 u,
+                Errno::ENOENT,
                 "bpf-foreign: foreign program {bpffs_path} does not exist, skipping."
             );
             return Ok(());

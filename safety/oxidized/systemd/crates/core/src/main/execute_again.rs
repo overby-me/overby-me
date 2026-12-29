@@ -27,8 +27,9 @@ use sd_basic::terminal_util::{VTNR_MAX, chvt, make_console_stdio, open_terminal}
 use sd_basic::time::{DualTimestamp, USEC_PER_MSEC, Usec, now, usec_sub_unsigned};
 use sd_basic::watchdog::watchdog_close;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full_errno_field,
-    log_info, log_info_errno, log_notice, log_struct_errno, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field,
+    log_full_errno_field, log_info, log_info_errno, log_notice, log_struct_errno,
+    log_warning_errno,
 };
 use systemd_core::bpf_restrict_fsaccess::bpf_restrict_fsaccess_close_initramfs_trust;
 use systemd_core::dbus_manager::bus_manager_send_reloading;
@@ -183,7 +184,7 @@ impl Systemd {
                 && let Err(e) = check("/sbin/init")
             {
                 self.error_message = Some("Switch root target contains no usable init");
-                log_error!("Failed to chase {dir}/sbin/init");
+                log_error_errno_field!(e, "Failed to chase {dir}/sbin/init");
                 return e;
             }
         }

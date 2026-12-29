@@ -5,7 +5,7 @@ sd_basic::link_shared_library!();
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use sd_basic::{Result, log_error, log_error_errno, log_info, log_notice};
+use sd_basic::{Result, log_error_errno, log_error_errno_field, log_info, log_notice};
 use sd_bus::{Bus, Variant};
 use sd_shared::main_func::{log_setup, main_function_with_positive_failure};
 use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION};
@@ -59,7 +59,7 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
         )
         .and_then(|m| Ok(m.read::<Variant<u32>>()?.0))
         .map_err(|e| {
-            log_error!("Failed to get failed units counter: {e}");
+            log_error_errno_field!(e, "Failed to get failed units counter: {e}");
             e.errno()
         })?;
     if n > 0 {

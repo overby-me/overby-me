@@ -26,7 +26,7 @@ use sd_basic::signal_util::BlockSignals;
 use sd_basic::string_util::empty_or_dash;
 use sd_basic::time::{RateLimit, USEC_PER_MSEC};
 use sd_basic::tmpfile_util::tempfn_random;
-use sd_basic::{Errno, Result, log_error_errno, log_info, log_notice};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_info, log_notice};
 use sd_machine_shared::discover_image::{image_exists, image_root_pick};
 use sd_shared::import_util::import_assign_pool_quota_and_warn;
 use sd_shared::install_file::{InstallFileFlags, install_file};
@@ -201,7 +201,7 @@ fn copy_tree(args: &Args, source: std::os::fd::BorrowedFd, dest: &str) -> Result
     };
     match r {
         Ok(_) => Ok(()),
-        Err(Errno::EINTR) => Err(log_error_synthetic!(Errno::EINTR, "Copy cancelled.")),
+        Err(Errno::EINTR) => Err(log_error_errno_field!(Errno::EINTR, "Copy cancelled.")),
         Err(e) => Err(log_error_errno!(e, "Failed to copy directory")),
     }
 }
@@ -380,7 +380,10 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
             "sync" => args.sync = parse_boolean_argument("--sync=", Some(arg))?,
             "class" => {
                 args.class = ImageClass::from_string(arg).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Failed to parse --class= argument: {arg}")
+                    log_error_errno_field!(
+                        Errno::EINVAL,
+                        "Failed to parse --class= argument: {arg}"
+                    )
                 })?;
             }
             "system" => args.runtime_scope = Some(RuntimeScope::System),

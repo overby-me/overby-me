@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use sd_basic::Errno;
+use sd_basic::log::Cause;
 
 pub trait HasIfname {
     fn log_ifname(&self) -> Option<Rc<str>>;
@@ -31,7 +31,7 @@ impl<T: HasIfname> HasIfname for Option<T> {
 pub fn log_internal(
     object: &dyn HasIfname,
     level: i32,
-    error: Option<Errno>,
+    cause: impl Into<Cause>,
     code: (&'static str, u32, &'static str),
     message: std::fmt::Arguments<'_>,
 ) {
@@ -39,8 +39,8 @@ pub fn log_internal(
         return;
     }
     match object.log_ifname() {
-        Some(ifname) => sd_net_shared::log_interface_internal(&ifname, level, error, code, message),
-        None => sd_basic::log::log_internal(level, error, code, &[], message),
+        Some(ifname) => sd_net_shared::log_interface_internal(&ifname, level, cause, code, message),
+        None => sd_basic::log::log_internal(level, cause, code, &[], message),
     }
 }
 

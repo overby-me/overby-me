@@ -88,6 +88,8 @@ fn read_one_line_file_ends_with_the_first_line() {
         read_one_line_file_at(XAT_FDROOT, "tmp/this/path/really/should/not/exist"),
         Err(Errno::ENOENT)
     );
+    // Not the current directory.
+    assert_eq!(read_one_line_file(""), Err(Errno::ENOENT));
     let _socket = std::os::unix::net::UnixListener::bind(t.path("socket")).unwrap();
     assert_eq!(
         read_one_line_file_at(XAT_FDROOT, without_slash(&t.path("socket"))),

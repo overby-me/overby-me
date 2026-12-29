@@ -33,8 +33,8 @@ use sd_basic::terminal_util::isatty_safe;
 use sd_basic::time::{RateLimit, USEC_PER_MSEC};
 use sd_basic::tmpfile_util::tempfn_random;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_notice,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error, log_error_errno,
+    log_info, log_notice, log_warning_errno,
 };
 use sd_compress::COMPRESS_PIPE_BUFFER_SIZE;
 use sd_daemon_shared::event_source::add_signal;
@@ -303,7 +303,7 @@ pub fn import_mangle_os_tree_fd(
     let open_flags = OFlag::O_CLOEXEC | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK;
     let child_fd = match openat(&d, child, open_flags, Mode::empty()) {
         Err(e @ (Errno::ENOTDIR | Errno::ELOOP)) => {
-            log_debug_errno!(
+            log_debug_errno_field!(
                 e,
                 "Child '{child_name}' of directory '{path}' is not a directory, leaving things as they are."
             );

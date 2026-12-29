@@ -16,7 +16,10 @@ use sd_basic::terminal_util::ask_char;
 use sd_basic::unit_name::{
     UnitNameFlags, unit_name_is_valid, unit_name_replace_instance, unit_name_to_instance,
 };
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_info, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug_errno_field, log_error_errno, log_error_errno_field, log_info,
+    log_warning,
+};
 use sd_bus::{Bus, RuntimeScope};
 use sd_bus_shared::bus_util::BusTransport;
 use sd_shared::log_error_synthetic;
@@ -190,7 +193,10 @@ fn find_paths_to_edit(
         let mut r = unit_find_paths(c, bus, name, &lp, &mut maps);
         if r.as_ref().err() == Some(&Errno::EKEYREJECTED) && bus.is_some() {
             // The manager does not tell the path of a unit it could not load, so find it ourselves.
-            log_debug!("Unit '{name}' was not loaded correctly, retrying client-side.");
+            log_debug_errno_field!(
+                Errno::EKEYREJECTED,
+                "Unit '{name}' was not loaded correctly, retrying client-side."
+            );
             r = unit_find_paths(c, None, name, &lp, &mut maps);
         }
         let UnitPaths {
@@ -198,7 +204,7 @@ fn find_paths_to_edit(
             mut dropin_paths,
         } = r.map_err(|e| {
             if e == Errno::ERFKILL {
-                log_error!("Unit '{name}' masked, cannot edit.");
+                log_error_errno_field!(Errno::ERFKILL, "Unit '{name}' masked, cannot edit.");
             }
             e
         })?;

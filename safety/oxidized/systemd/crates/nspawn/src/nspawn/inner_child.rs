@@ -31,7 +31,7 @@ use sd_basic::sysctl_util::sysctl_write;
 use sd_basic::terminal_util::openpt_allocate;
 use sd_basic::user_util::{DEFAULT_USER_SHELL, gid_is_valid, reset_uid_gid, uid_is_valid};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_notice,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_notice,
     log_warning_errno,
 };
 use sd_shared::log_error_synthetic;
@@ -215,8 +215,9 @@ fn build_environment(
     envp.push(format!("container_uuid={}", args.uuid.to_uuid_string()));
 
     if !fds.is_empty() {
-        fds.cloexec(false)
-            .inspect_err(|_| log_error!("Failed to unset O_CLOEXEC for file descriptors."))?;
+        fds.cloexec(false).inspect_err(|e| {
+            log_error_errno_field!(e, "Failed to unset O_CLOEXEC for file descriptors.");
+        })?;
         envp.push(format!("LISTEN_FDS={}", fds.len()));
         if !fdnames.is_empty() {
             envp.push(format!("LISTEN_FDNAMES={}", fdnames.join(":")));

@@ -6,7 +6,7 @@ use sd_basic::extract_word::{
 };
 use sd_basic::log::LOG_WARNING;
 use sd_basic::utf8::utf8_escape_invalid;
-use sd_basic::{Result, conf_log, conf_log_errno};
+use sd_basic::{Result, conf_log, conf_log_errno, conf_log_errno_field};
 
 use crate::unit::Unit;
 
@@ -51,8 +51,8 @@ pub(super) fn next_word(
     flags: ExtractFlags,
     complaint: &str,
 ) -> Option<String> {
-    extract_first_word(p, None, flags).unwrap_or_else(|_| {
-        conf_log!(c, LOG_WARNING, "{complaint}, ignoring: {}", c.rvalue);
+    extract_first_word(p, None, flags).unwrap_or_else(|e| {
+        conf_log_errno_field!(c, LOG_WARNING, e, "{complaint}, ignoring: {}", c.rvalue);
         None
     })
 }
@@ -66,10 +66,10 @@ pub(super) fn next_assignment(
     invalid: &str,
 ) -> Option<String> {
     loop {
-        let Ok(word) =
-            extract_first_word_bytes(p, None, ExtractFlags::CUNESCAPE | ExtractFlags::UNQUOTE)
-        else {
-            conf_log!(c, LOG_WARNING, "{complaint}, ignoring: {}", c.rvalue);
+        let flags = ExtractFlags::CUNESCAPE | ExtractFlags::UNQUOTE;
+        let r = extract_first_word_bytes(p, None, flags);
+        let Ok(word) = r else {
+            conf_log_errno_field!(c, LOG_WARNING, r, "{complaint}, ignoring: {}", c.rvalue);
             return None;
         };
         match String::from_utf8(word?) {

@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 use indexmap::IndexMap;
 use sd_basic::config::HAVE_SELINUX;
 use sd_basic::time::{USEC_INFINITY, Usec};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field};
 use sd_bus::bus_control::default_request_name_handler;
 use sd_bus::bus_internal::service_name_is_valid;
 use sd_bus::{
@@ -465,7 +465,12 @@ fn add_match(
                 return;
             };
             match reply.error() {
-                Some(e) => log_debug!("Unable to add match {rule}, failing connection: {e}"),
+                Some(e) => {
+                    log_debug_errno_field!(
+                        e,
+                        "Unable to add match {rule}, failing connection: {e}"
+                    );
+                }
                 None => log_debug!("Match {rule} successfully installed."),
             }
             match (&install_handler, reply.error()) {
@@ -748,7 +753,10 @@ pub fn bus_track_add_name(m: &mut Manager, owner: BusTrackOwner, name: &str) -> 
         }),
         Some(Rc::new(move |m, reply| {
             if let Some(e) = reply.error() {
-                log_debug!("Failed to install match for tracking name '{install_name}': {e}");
+                log_debug_errno_field!(
+                    e,
+                    "Failed to install match for tracking name '{install_name}': {e}"
+                );
                 bus_track_remove_name_fully(m, owner, id, &install_name);
             }
         })),

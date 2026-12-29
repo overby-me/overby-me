@@ -5,7 +5,9 @@ use sd_basic::fileio::{ReadFullFileFlags, read_full_file_full};
 use sd_basic::hexdecoct::unbase64mem;
 use sd_basic::memory_util::Erased;
 use sd_basic::random_util::random_u64;
-use sd_basic::{Errno, Result, log_error_errno, log_info, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_error_errno, log_error_errno_field, log_info, log_warning_errno,
+};
 use sd_cryptsetup::cryptsetup_util::{
     CRYPT_LUKS2, CryptDevice, cryptsetup_get_keyslot_from_token, cryptsetup_get_token_as_json,
     errno_is_cryptsetup_token_skip,
@@ -98,7 +100,7 @@ pub fn find_pkcs11_auto_data(cd: &CryptDevice) -> Result<Pkcs11AutoData> {
                 .as_str()
                 .ok_or_else(|| invalid("PKCS#11 token field 'pkcs11-padding' is not a string."))?;
             rsa_padding = Pkcs11RsaPadding::from_string(s).ok_or_else(|| {
-                log_error_synthetic!(
+                log_error_errno_field!(
                     Errno::EINVAL,
                     "PKCS#11 token field 'pkcs11-padding' has unsupported value '{s}'."
                 )

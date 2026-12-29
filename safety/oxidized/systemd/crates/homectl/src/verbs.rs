@@ -14,7 +14,9 @@ use sd_basic::time::{USEC_PER_SEC, now, usec_add, usleep_safe};
 use sd_basic::user_util::{
     ValidUserFlags, get_shell, getusername_malloc, parse_uid, valid_user_group_name,
 };
-use sd_basic::{Errno, Result, log_error_errno, log_info, log_notice, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_error_errno, log_error_errno_field, log_info, log_notice, log_warning_errno,
+};
 use sd_bus::names::{
     BUS_ERROR_BAD_PASSWORD_AND_NO_TOKEN, BUS_ERROR_HOME_BUSY, BUS_ERROR_LOW_PASSWORD_QUALITY,
     BUS_ERROR_REBALANCE_NOT_NEEDED,
@@ -210,7 +212,8 @@ pub fn create_home_common(
     if hr.enforce_password_policy == Some(false)
         && let Err(e) = user_record_check_password_quality(&hr, &hr)
     {
-        sd_basic::log_warning!(
+        sd_basic::log_warning_errno_field!(
+            e,
             "Specified password does not pass quality checks ({}), proceeding anyway.",
             e.bus_error_message()
         );
@@ -228,7 +231,7 @@ pub fn create_home_common(
         match call_with_record(c, &bus, "CreateHomeEx", &hr, &blobs, 0)? {
             Ok(_) => break,
             Err(e) if e.has_name(BUS_ERROR_LOW_PASSWORD_QUALITY) => {
-                sd_basic::log_error!("{}", e.bus_error_message());
+                log_error_errno_field!(e, "{}", e.bus_error_message());
                 if show_enforce_password_policy_hint {
                     log_info!(
                         "(Use --enforce-password-policy=no to turn off password quality checks for this account.)"
@@ -287,7 +290,7 @@ fn home_record_reset_human_interaction_permission(hr: &mut UserRecord) -> Result
 
 /// Without a token a password is not enough to change passwords, as all keys are needed for that.
 fn token_not_inserted(e: &Error) -> Errno {
-    log_error_synthetic!(e.errno(), "Security token not inserted, refusing.")
+    log_error_errno_field!(e.errno(), "Security token not inserted, refusing.")
 }
 
 pub fn verb_update_home(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
@@ -405,7 +408,7 @@ pub fn verb_passwd_home(args: &[String], _: usize, c: &mut Context) -> Result<i3
         match r {
             Ok(_) => return Ok(0),
             Err(e) if e.has_name(BUS_ERROR_LOW_PASSWORD_QUALITY) => {
-                sd_basic::log_error!("{}", e.bus_error_message());
+                log_error_errno_field!(e, "{}", e.bus_error_message());
                 acquire_new_password(&username, &mut new_secret, false)?;
             }
             Err(e) if e.has_name(BUS_ERROR_BAD_PASSWORD_AND_NO_TOKEN) => {

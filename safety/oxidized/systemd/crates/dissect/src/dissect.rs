@@ -11,7 +11,7 @@ use sd_basic::os_util::ImageClass;
 use sd_basic::path_util::path_extract_filename;
 use sd_basic::string_util::yes_no;
 use sd_basic::strv::{strv_env_pairs_get, strv_split};
-use sd_basic::{Errno, Result, log_error, log_error_errno, log_warning};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_warning_errno_field};
 use sd_dissect::dissect_image::{
     DissectImageFlags, DissectedImage, dissected_image_acquire_metadata,
     dissected_image_architecture, dissected_image_is_bootable_os, dissected_image_is_bootable_uefi,
@@ -259,22 +259,31 @@ pub fn dissect(args: &Args, o: Opened) -> Result<i32> {
         Ok(()) => show_metadata(&m),
         Err(e) => match e {
             Errno::ENXIO => {
-                log_error!("No root partition discovered.");
+                log_error_errno_field!(Errno::ENXIO, "No root partition discovered.");
                 return Err(e);
             }
             Errno::EUCLEAN => {
-                log_error!("File system check of image failed.");
+                log_error_errno_field!(Errno::EUCLEAN, "File system check of image failed.");
                 return Err(e);
             }
-            Errno::EMEDIUMTYPE => log_warning!(
-                "Not a valid OS image, no os-release file included. Proceeding anyway."
-            ),
-            Errno::EUNATCH => {
-                log_warning!("OS image is encrypted, proceeding without showing OS image metadata.")
+            Errno::EMEDIUMTYPE => {
+                log_warning_errno_field!(
+                    Errno::EMEDIUMTYPE,
+                    "Not a valid OS image, no os-release file included. Proceeding anyway."
+                );
             }
-            Errno::EBUSY => log_warning!(
-                "OS image is currently in use, proceeding without showing OS image metadata."
-            ),
+            Errno::EUNATCH => {
+                log_warning_errno_field!(
+                    Errno::EUNATCH,
+                    "OS image is encrypted, proceeding without showing OS image metadata."
+                );
+            }
+            Errno::EBUSY => {
+                log_warning_errno_field!(
+                    Errno::EBUSY,
+                    "OS image is currently in use, proceeding without showing OS image metadata."
+                );
+            }
             e => return Err(log_error_errno!(e, "Failed to acquire image metadata")),
         },
     }

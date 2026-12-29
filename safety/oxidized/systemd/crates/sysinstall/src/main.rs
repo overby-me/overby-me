@@ -39,8 +39,8 @@ use sd_basic::terminal_util::{
     TerminalResetFlags, any_key_to_proceed, terminal_reset_defensive_locked,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_full_errno, log_info, log_notice,
-    log_warning,
+    Errno, Result, log_debug, log_error, log_error_errno, log_error_errno_field, log_full_errno,
+    log_info, log_notice, log_warning,
 };
 use sd_shared::format_table::{Cell, Table};
 use sd_shared::log_error_synthetic;
@@ -422,8 +422,9 @@ fn prompt_touch_variables(args: &mut Args) -> Result<bool> {
         Some("yes"),
         &["yes", "no"],
     )?;
-    let touch_variables =
-        parse_boolean(&reply).inspect_err(|_| log_error!("Failed to parse reply: {reply}"))?;
+    let touch_variables = parse_boolean(&reply).inspect_err(|e| {
+        log_error_errno_field!(e, "Failed to parse reply: {reply}");
+    })?;
     args.touch_variables = Some(touch_variables);
     Ok(touch_variables)
 }
@@ -471,13 +472,16 @@ fn validate_run(args: &mut Args, repart_link: &mut Option<Varlink>, node: &str) 
                 try_erase = true;
             }
             Err(Errno::ENOSPC) => {
-                return Err(log_error_synthetic!(
+                return Err(log_error_errno_field!(
                     Errno::ENOSPC,
                     "The selected disk is big enough for the installation but does not have enough free space."
                 ));
             }
             Err(Errno::E2BIG) => {
-                log_error!("The selected disk is not large enough for an OS installation.");
+                log_error_errno_field!(
+                    Errno::E2BIG,
+                    "The selected disk is not large enough for an OS installation."
+                );
                 if metrics.current_size.is_some() {
                     log_info!(
                         "The size of the selected disk is {}, but a minimal size of {} is required.",
@@ -496,7 +500,7 @@ fn validate_run(args: &mut Args, repart_link: &mut Option<Varlink>, node: &str) 
                 continue;
             }
             Err(Errno::EHWPOISON) => {
-                return Err(log_error_synthetic!(
+                return Err(log_error_errno_field!(
                     Errno::EHWPOISON,
                     "The selected disk contains a conflicting disk label, refusing."
                 ));

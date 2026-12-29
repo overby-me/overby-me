@@ -30,8 +30,8 @@ use sd_basic::unit_def::UnitType;
 use sd_basic::unit_name::{unit_name_from_path, unit_name_from_path_instance};
 use sd_basic::user_util::{UserCredsFlags, get_user_creds_ids};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full, log_info,
-    log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_full,
+    log_info, log_warning_errno, log_warning_errno_field,
 };
 use sd_bus::bus_util::{BusTransport, bus_log_connect_error};
 use sd_bus::{Bus, BusResult, Encode, Message, ObjectPath, RuntimeScope, Variant};
@@ -355,8 +355,9 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 args.action = if b { Action::Automount } else { Action::Mount };
             }
             "timeout-idle-sec" => {
-                let t = parse_sec(&arg)
-                    .inspect_err(|_| log_error!("Failed to parse timeout: {arg}"))?;
+                let t = parse_sec(&arg).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse timeout: {arg}");
+                })?;
                 args.timeout_idle = Some(t);
             }
             "automount-property" => args.automount_property.push(arg),
@@ -456,7 +457,7 @@ fn parse_mount_arguments(args: &mut Args, local: bool) -> Result {
         })?;
     if let Some(value) = bound.values.first().filter(|v| !v.is_empty()) {
         let bound = parse_boolean(value).map_err(|e| {
-            log_error_synthetic!(e, "Invalid x-systemd.device-bound= option: {value}")
+            log_error_errno_field!(e, "Invalid x-systemd.device-bound= option: {value}")
         })?;
         // Then the automount unit shall not be bound to it either.
         if !bound {
@@ -618,7 +619,7 @@ fn start_transient(args: &Args, bus: &Bus, path: &str, automount: bool) -> Resul
 
     open_agent(args);
     let reply = bus.call(m, 0).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to start transient {kind} unit: {}",
             e.bus_error_message()
@@ -682,7 +683,7 @@ fn stop_mount(args: &Args, bus: &Bus, path: &str, suffix: &str) -> Result {
             return Ok(());
         }
         Err(e) => {
-            return Err(log_error_synthetic!(
+            return Err(log_error_errno_field!(
                 e.errno(),
                 "Failed to stop {kind} unit: {}",
                 e.bus_error_message()
@@ -961,7 +962,7 @@ fn discover_device(args: &mut Args) -> Result {
         return discover_loop_backing_file(args);
     }
     stat_verify_block(&st).map_err(|e| {
-        log_error_synthetic!(e, "Unsupported mount source type for --discover: {what}")
+        log_error_errno_field!(e, "Unsupported mount source type for --discover: {what}")
     })?;
     let d = Device::new_from_stat_rdev(&st)
         .map_err(|e| log_error_errno!(e, "Failed to get device from device number"))?;
@@ -1048,9 +1049,12 @@ fn action_mount(args: &mut Args, bus: &Bus) -> Result {
                     log_debug!("Disabling file system check as fsck for {t} doesn't exist.");
                     args.fsck = false;
                 }
-                Err(_) => log_warning!(
-                    "Couldn't determine whether fsck for {t} exists, proceeding anyway."
-                ),
+                Err(e) => {
+                    log_warning_errno_field!(
+                        e,
+                        "Couldn't determine whether fsck for {t} exists, proceeding anyway."
+                    );
+                }
             }
         }
         // Not every file system refuses options it does not know.

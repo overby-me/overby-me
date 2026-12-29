@@ -24,7 +24,8 @@ use sd_basic::specifier::{
 };
 use sd_basic::time::{USEC_INFINITY, now};
 use sd_basic::{
-    Errno, Result, log_debug, log_error_errno, log_info, log_notice, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_info, log_notice,
+    log_warning, log_warning_errno,
 };
 use sd_dissect::blockdev_util::blockdev_partscan_enabled_fd;
 use sd_dissect::fdisk_util::FdiskPartition;
@@ -38,7 +39,7 @@ fn split_node(node: &str) -> Result<(String, &'static str)> {
     let base = match path_extract_filename_full(node) {
         Ok((base, false)) => base,
         Ok((_, true)) | Err(Errno::EADDRNOTAVAIL) => {
-            return Err(log_error_synthetic!(
+            return Err(log_error_errno_field!(
                 Errno::EADDRNOTAVAIL,
                 "Device node {node} cannot be a directory"
             ));

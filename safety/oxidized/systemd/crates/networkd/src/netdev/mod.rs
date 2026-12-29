@@ -3,6 +3,7 @@
 use libsystemd_network::network_util::network_dirs;
 use sd_basic::condition::{Condition, condition_test_list_net, condition_type_to_string};
 use sd_basic::conf_files::{ConfFilesFlags, conf_files_list_strv};
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::{
     ConfigParseFlags, ParsedFiles, StatsByPath, config_item_perf_lookup, config_parse_hw_addr,
     config_parse_many, stats_by_path_equal,
@@ -477,8 +478,9 @@ fn netdev_attach_name_full(
 ) -> Result {
     if let Some(n) = netdevs.get(name) {
         if netdev.filename != n.filename {
-            log_link_warning!(
+            log_link_warning_errno_field!(
                 netdev,
+                Errno::EEXIST,
                 "Device \"{name}\" was already configured by \"{}\", ignoring {}.",
                 n.filename,
                 netdev.filename
@@ -1284,11 +1286,14 @@ pub fn netdev_detach_all(m: &mut Manager) {
 fn config_parse_netdev_kind(c: &ParseContext<'_>, kind: &mut Option<NetDevKind>) -> Result<bool> {
     let rvalue = c.rvalue;
     match (NetDevKind::from_string(rvalue), *kind) {
-        (None, _) => conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse netdev kind, ignoring assignment: {rvalue}"
-        ),
+        (None, _) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                Errno::EINVAL,
+                "Failed to parse netdev kind, ignoring assignment: {rvalue}"
+            );
+        }
         (Some(k), Some(previous)) if k != previous => conf_log!(
             c,
             LOG_WARNING,

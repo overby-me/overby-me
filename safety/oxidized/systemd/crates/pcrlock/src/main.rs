@@ -26,7 +26,7 @@ use sd_basic::log::LOG_ERR;
 use sd_basic::parse_util::safe_atou_full;
 use sd_basic::path_util::filename_is_valid;
 use sd_basic::string_util::empty_or_dash;
-use sd_basic::{Errno, Result, log_error, log_error_errno, string_table};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, string_table};
 use sd_boot_shared::boot_entry::{BootEntryToken, parse_boot_entry_token_type};
 use sd_shared::crypto_util::dlopen_libcrypto;
 use sd_shared::log_error_synthetic;
@@ -331,8 +331,9 @@ fn parse_nv_index(arg: &str) -> Result<TPM2_HANDLE> {
     if arg.is_empty() {
         return Ok(0);
     }
-    let u = safe_atou_full(arg, 16)
-        .inspect_err(|_| log_error!("Failed to parse --nv-index= argument: {arg}"))?;
+    let u = safe_atou_full(arg, 16).inspect_err(|e| {
+        log_error_errno_field!(e, "Failed to parse --nv-index= argument: {arg}");
+    })?;
     if !(TPM2_NV_INDEX_FIRST..=TPM2_NV_INDEX_LAST).contains(&u) {
         return Err(log_error_synthetic!(
             Errno::EINVAL,
@@ -406,8 +407,8 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             "raw-description" => args.raw_description = true,
             "pcr" => {
                 let mut mask = Some(args.pcr_mask);
-                tpm2_parse_pcr_argument_to_mask(opts.arg(), &mut mask).inspect_err(|_| {
-                    log_error!("Failed to parse PCR specification: {}", opts.arg())
+                tpm2_parse_pcr_argument_to_mask(opts.arg(), &mut mask).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse PCR specification: {}", opts.arg());
                 })?;
                 args.pcr_mask = mask.unwrap_or(0);
             }
@@ -420,7 +421,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 args.recovery_pin =
                     RecoveryPinMode::from_string_with_boolean(opts.arg(), RecoveryPinMode::Query)
                         .ok_or_else(|| {
-                        log_error_synthetic!(
+                        log_error_errno_field!(
                             Errno::EINVAL,
                             "Failed to parse --recovery-pin= mode: {}",
                             opts.arg()

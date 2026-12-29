@@ -7,7 +7,7 @@ use sd_basic::constants::conf_paths;
 use sd_basic::login_util::SD_LOGIND_ROOT_CHECK_INHIBITORS;
 use sd_basic::path_util::filename_is_valid;
 use sd_basic::string_util::{StringSafeFlags, string_is_safe};
-use sd_basic::{Result, log_error, log_error_errno};
+use sd_basic::{Result, log_error_errno, log_error_errno_field};
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::{BUS_LOGIN_MGR, bus_call_method};
 
@@ -25,7 +25,11 @@ pub fn reboot_now() -> Result {
         &(SD_LOGIND_ROOT_CHECK_INHIBITORS,),
     )
     .map_err(|e| {
-        log_error!("Failed to issue reboot request: {}", e.bus_error_message());
+        log_error_errno_field!(
+            e,
+            "Failed to issue reboot request: {}",
+            e.bus_error_message()
+        );
         e.errno()
     })?;
     Ok(())

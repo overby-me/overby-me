@@ -19,7 +19,8 @@ use sd_basic::unit_name::{
     UnitNameFlags, unit_name_is_valid, unit_name_to_path, unit_name_to_type,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno, log_warning,
+    Errno, Result, log_debug_errno, log_debug_errno_field, log_error_errno, log_error_errno_field,
+    log_full_errno, log_warning_errno_field,
 };
 use sd_bus::bus_util::bus_connect_system_systemd;
 use sd_bus::{Bus, BusResult, Decode, Variant};
@@ -72,7 +73,8 @@ fn find_device_from_unit(unit_name: &str) -> Result<Device> {
 
     let r = unit_get_property::<String>(&bus, unit_name, "Device", "SysFSPath")
         .map_err(|e| {
-            log_debug!(
+            log_debug_errno_field!(
+                e,
                 "Failed to get SysFSPath= dbus property for {unit_name}: {}",
                 e.bus_error_message()
             );
@@ -119,7 +121,10 @@ pub fn parse_device_action(s: &str) -> Result<Option<DeviceAction>> {
         return Ok(None);
     }
     match DeviceAction::from_string(s) {
-        None => Err(log_error_synthetic!(Errno::EINVAL, "Invalid action '{s}'.")),
+        None => Err(log_error_errno_field!(
+            Errno::EINVAL,
+            "Invalid action '{s}'."
+        )),
         action => Ok(action),
     }
 }
@@ -130,7 +135,7 @@ pub fn parse_resolve_name_timing(s: &str) -> Result<Option<ResolveNameTiming>> {
         return Ok(None);
     }
     match ResolveNameTiming::from_string(s) {
-        None => Err(log_error_synthetic!(
+        None => Err(log_error_errno_field!(
             Errno::EINVAL,
             "--resolve-names= must be 'early', 'late', or 'never'."
         )),
@@ -285,7 +290,8 @@ fn search_rules_file_in_conf_dirs(
 }
 
 fn log_mask(root: Option<&str>, path: &str) {
-    log_warning!(
+    log_warning_errno_field!(
+        Errno::ERFKILL,
         "File '{}{}' is a mask, ignoring.",
         empty_to_root(root),
         skip_leading_slash(path)

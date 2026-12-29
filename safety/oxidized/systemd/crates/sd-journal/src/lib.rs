@@ -57,7 +57,7 @@ impl AsRef<[u8]> for Data {
 #[macro_export]
 macro_rules! log_ratelimit_full {
     ($level:expr, $($arg:tt)+) => {
-        $crate::log_ratelimit_internal!($level, None::<sd_basic::Errno>, &[], $($arg)+)
+        $crate::log_ratelimit_internal!($level, sd_basic::log::Cause::None, $($arg)+)
     };
 }
 
@@ -66,8 +66,7 @@ macro_rules! log_ratelimit_full {
 macro_rules! log_ratelimit_full_errno_field {
     ($level:expr, $error:expr, $($arg:tt)+) => {{
         let error: sd_basic::Errno = $error;
-        $crate::log_ratelimit_internal!(
-            $level, None::<sd_basic::Errno>, &[("ERRNO", &(error as i32))], $($arg)+);
+        $crate::log_ratelimit_internal!($level, sd_basic::log::Cause::Field(error), $($arg)+);
         error
     }};
 }
@@ -77,7 +76,7 @@ macro_rules! log_ratelimit_full_errno_field {
 macro_rules! log_ratelimit_full_errno {
     ($level:expr, $error:expr, $($arg:tt)+) => {{
         let error: sd_basic::Errno = $error;
-        $crate::log_ratelimit_internal!($level, Some(error), &[], $($arg)+);
+        $crate::log_ratelimit_internal!($level, sd_basic::log::Cause::Described(error), $($arg)+);
         error
     }};
 }
@@ -85,27 +84,20 @@ macro_rules! log_ratelimit_full_errno {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! log_ratelimit_internal {
-    ($level:expr, $error:expr, $fields:expr, $($arg:tt)+) => {{
+    ($level:expr, $cause:expr, $($arg:tt)+) => {{
         static STATE: std::sync::Mutex<$crate::LogRateLimit> = std::sync::Mutex::new($crate::LogRateLimit::new());
-        let (level, error) = ($level, $error);
+        let (level, cause): (i32, sd_basic::log::Cause) = ($level, $cause);
         if sd_basic::log::log_enabled(level)
-            && let Some(dropped) = STATE.lock().unwrap_or_else(|e| e.into_inner()).check(level, error)
+            && let Some(dropped) = STATE.lock().unwrap_or_else(|e| e.into_inner()).check(level, cause.errno())
         {
             let suffix = $crate::DroppedSuffix(dropped);
-            sd_basic::log::log_internal(level, error, (file!(), line!(), module_path!()), $fields,
+            sd_basic::log::log_internal(level, cause, (file!(), line!(), module_path!()), &[],
                 format_args!("{}{suffix}", format_args!($($arg)+)));
         }
     }};
 }
 
-/// For errors that do not come from a call: logs without the text of the error, and evaluates to it.
-#[macro_export]
-macro_rules! log_debug_synthetic {
-    ($error:expr, $($arg:tt)+) => {{
-        sd_basic::log_debug!($($arg)+);
-        $error
-    }};
-}
+pub use sd_basic::log_debug_synthetic;
 
 #[doc(hidden)]
 #[derive(Debug)]

@@ -1,6 +1,6 @@
 //! `src/systemctl/systemctl-kill.c`
 
-use sd_basic::{Errno, Result, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_wait_for_units::*;
 use sd_shared::log_error_synthetic;
@@ -57,7 +57,7 @@ pub fn verb_kill(args: &[String], _data: usize, c: &mut Context) -> Result<i32> 
             )
         };
         if let Err(e) = q {
-            log_error!("Failed to kill unit {name}: {e}");
+            log_error_errno_field!(e, "Failed to kill unit {name}: {e}");
             ret_gather::<()>(&mut r, Err(e.errno()));
             continue;
         }

@@ -1,6 +1,6 @@
 //! `src/shared/tpm2-report.c`: attestations of the state of the machine, for others to verify.
 
-use sd_basic::{Errno, Result, log_debug, log_debug_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field};
 use sd_varlink::Varlink;
 use sd_varlink::json::{self, Builder, FormatFlags, Value};
 
@@ -71,20 +71,25 @@ fn make_nvpcr_report_request(c: &Tpm2Context, name: &str) -> Result<NvPCRReportR
             "Attempt to report NvPCR with invalid name '{name}', refusing"
         ));
     }
-    let (nv_index, priority) = tpm2_nvpcr_get_index(name)
-        .inspect_err(|_| log_debug!("Attempt to report invalid NvPCR '{name}'"))?;
+    let (nv_index, priority) = tpm2_nvpcr_get_index(name).inspect_err(|e| {
+        log_debug_errno_field!(e, "Attempt to report invalid NvPCR '{name}'");
+    })?;
     // Leaving it out would hide from the verifier that something is missing.
     let (public, _, handle) = tpm2_nv_index_to_handle(c, nv_index, None)
         .and_then(|h| h.ok_or(Errno::ENOENT))
-        .inspect_err(|_| {
-            log_debug!("Failed to obtain handle and public area for NvPCR '{name}'")
+        .inspect_err(|e| {
+            log_debug_errno_field!(
+                e,
+                "Failed to obtain handle and public area for NvPCR '{name}'"
+            );
         })?;
     let v = Builder::new()
         .string("name", name)
         .unsigned("priority", priority)
         .build();
-    let authenticated_data = json::format(&v, FormatFlags::empty())
-        .inspect_err(|_| log_debug!("Failed to make qualifying data for NvPCR '{name}'"))?;
+    let authenticated_data = json::format(&v, FormatFlags::empty()).inspect_err(|e| {
+        log_debug_errno_field!(e, "Failed to make qualifying data for NvPCR '{name}'");
+    })?;
     log_debug!("Created NvPCR report request for '{name}', index 0x{nv_index:x}.");
     Ok(NvPCRReportRequest {
         name: name.to_owned(),
@@ -105,7 +110,9 @@ fn certify_nvpcr(
     let qualifying_data = hash(alg, &[n.authenticated_data.as_bytes()])
         .ok_or(Errno::EINVAL)
         .and_then(|digest| tpm2_digest_buf_to_data(alg, &digest))
-        .inspect_err(|_| log_debug!("Failed to create qualifying data for NvPCR attestation"))?;
+        .inspect_err(|e| {
+            log_debug_errno_field!(e, "Failed to create qualifying data for NvPCR attestation");
+        })?;
     let (attestation, signature) = tpm2_nv_certify(
         c,
         None,
@@ -116,7 +123,9 @@ fn certify_nvpcr(
         &n.handle,
         Some(&qualifying_data),
     )
-    .inspect_err(|_| log_debug!("Failed to fetch TPM attestation for NvPCR '{}'", n.name))?;
+    .inspect_err(|e| {
+        log_debug_errno_field!(e, "Failed to fetch TPM attestation for NvPCR '{}'", n.name);
+    })?;
     let subject = Tpm2ReportSubject::NvPcr {
         name: n.name.clone(),
         public: n.public.clone(),
@@ -216,8 +225,9 @@ pub fn tpm2_generate_report(
     const RESTRICTED_SIGNING: TPMA_OBJECT = TPMA_OBJECT_RESTRICTED | TPMA_OBJECT_SIGN_ENCRYPT;
 
     log_debug!("Generating TPM report.");
-    let pcr_bank = tpm2_get_best_pcr_bank(c, options.pcr_mask)
-        .inspect_err(|_| log_debug!("Failed to select PCR bank"))?;
+    let pcr_bank = tpm2_get_best_pcr_bank(c, options.pcr_mask).inspect_err(|r| {
+        log_debug_errno_field!(r, "Failed to select PCR bank");
+    })?;
     let pcrs = tpm2_tpml_pcr_selection_from_mask(options.pcr_mask, pcr_bank);
     let nv_pcrs = options
         .nv_pcrs
@@ -228,8 +238,9 @@ pub fn tpm2_generate_report(
     let public_key = match key {
         None => None,
         Some(key) => {
-            let (public, _, _) = tpm2_read_public(c, None, key)
-                .inspect_err(|_| log_debug!("Failed to read public area of signing key"))?;
+            let (public, _, _) = tpm2_read_public(c, None, key).inspect_err(|e| {
+                log_debug_errno_field!(e, "Failed to read public area of signing key");
+            })?;
             // These always have a scheme, so we need not choose one.
             if public.object_attributes & RESTRICTED_SIGNING != RESTRICTED_SIGNING {
                 return Err(log_debug_synthetic!(
@@ -254,7 +265,7 @@ pub fn tpm2_generate_report(
                 log_debug!("Audit session lost exclusivity, retrying.");
                 retries -= 1;
             }
-            Err(e) => return Err(log_debug_synthetic!(e, "Failed to generate TPM report")),
+            Err(e) => return Err(log_debug_errno_field!(e, "Failed to generate TPM report")),
             Ok((event_log, components)) => {
                 return Ok(Tpm2Report {
                     event_log,

@@ -426,7 +426,9 @@ fn log_missing(root: Option<&str>) -> Result {
     let path = path_join(&[&etc.path, "machine-id"]);
     match readlinkat_malloc(etc.into_fd()?.as_fd(), "machine-id") {
         Ok(target) => crate::log_debug!("{path} is a dangling symlink to {target}. Nothing to do."),
-        Err(Errno::ENOENT) => crate::log_debug!("{path} does not exist. Nothing to do."),
+        Err(Errno::ENOENT) => {
+            crate::log_debug_errno_field!(Errno::ENOENT, "{path} does not exist. Nothing to do.");
+        }
         Err(e) => {
             return Err(crate::log_error_errno!(
                 e,

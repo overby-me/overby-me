@@ -3,10 +3,9 @@
 use sd_basic::install::{install_changes_dump, unit_file_add_dependency};
 use sd_basic::unit_def::UnitDependency;
 use sd_basic::unit_name::unit_name_mangle_with_suffix;
-use sd_basic::{Result, log_error_errno};
+use sd_basic::{Result, log_error_errno, log_error_errno_field};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_unit_util::bus_deserialize_and_dump_unit_file_changes;
-use sd_shared::log_error_synthetic;
 
 use crate::daemon_reload::daemon_reload;
 use crate::systemctl::Context;
@@ -45,7 +44,7 @@ pub fn verb_add_dependency(args: &[String], _data: usize, c: &mut Context) -> Re
 
     let args = (&names, &target, dep.as_str(), c.runtime, c.force > 0);
     let reply = bus_call_method(&bus, &BUS_SYSTEMD_MGR, "AddDependencyUnitFiles", &args)
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to add dependency: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to add dependency: {e}"))?;
     bus_deserialize_and_dump_unit_file_changes(&reply, c.quiet)?;
     if !c.no_reload {
         daemon_reload(c, "Reload", false)?;

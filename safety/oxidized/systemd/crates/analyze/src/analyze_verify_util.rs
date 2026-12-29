@@ -29,7 +29,9 @@ use systemd_core::manager::{
 use systemd_core::socket::socket_load_service_unit;
 use systemd_core::unit::{UnitIdx, setenv_unit_path};
 use systemd_core::unit_serialize::unit_dump;
-use systemd_core::{log_unit_debug, log_unit_error, log_unit_error_errno};
+use systemd_core::{
+    log_unit_debug, log_unit_error, log_unit_error_errno, log_unit_error_errno_field,
+};
 
 use crate::analyze::{Args, ret_gather};
 
@@ -188,7 +190,7 @@ fn verify_unit(m: &mut Manager, u: UnitIdx, check_man: bool, root: Option<&str>)
     let mut r = manager_add_job(m, JobType::Start, u, JobMode::Replace)
         .map(drop)
         .map_err(|e| {
-            log_unit_error!(m, u, "Failed to create {}/start: {e}", m[u].id);
+            log_unit_error_errno_field!(m, u, e, "Failed to create {}/start: {e}", m[u].id);
             e.errno()
         });
     ret_gather(&mut r, verify_socket(m, u));

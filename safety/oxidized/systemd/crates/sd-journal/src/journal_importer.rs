@@ -11,8 +11,8 @@ use sd_basic::parse_util::safe_atou64;
 use sd_basic::string_util::cellescape;
 use sd_basic::time::DualTimestamp;
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_full_errno_field, log_notice,
-    log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_error_errno, log_full_errno_field, log_notice, log_warning,
+    log_warning_errno,
 };
 
 use crate::journal_def::{DATA_SIZE_MAX, ENTRY_SIZE_MAX};
@@ -445,7 +445,7 @@ impl Drop for JournalImporter {
 }
 
 fn log_oom(e: Errno) -> Errno {
-    log_error!("Out of memory.");
+    sd_basic::log_oom!();
     e
 }
 

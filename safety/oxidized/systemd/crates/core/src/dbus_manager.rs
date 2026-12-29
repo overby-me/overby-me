@@ -847,7 +847,7 @@ fn method_enqueue_marked_jobs(m: &mut Manager, message: &Message) -> BusResult {
             if errno_is_resource(e.errno()) {
                 return Err(e);
             }
-            log_unit_warning!(m, u, "Failed to enqueue marked job: {e}");
+            log_unit_warning_errno_field!(m, u, e, "Failed to enqueue marked job: {e}");
             ret = ret.and(Err(e.errno()));
         }
     }

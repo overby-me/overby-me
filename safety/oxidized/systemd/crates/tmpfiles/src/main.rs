@@ -49,7 +49,7 @@ use sd_basic::stat_util::{FileStat, proc_mounted};
 use sd_basic::umask_util::UmaskGuard;
 use sd_basic::{
     Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno, log_notice,
-    log_notice_errno, log_warning_errno,
+    log_notice_errno_field, log_warning_errno,
 };
 use sd_dissect::dissect_image::{DissectImageFlags, mount_image_privately_interactively};
 use sd_shared::log_error_synthetic;
@@ -599,7 +599,7 @@ fn process_item(c: &Context, i: &Item, operation: OperationMask) -> Result {
     match chase(path, c.args.root.as_deref(), flags) {
         Ok(_) => {}
         Err(e @ Errno::EREMOTE) => {
-            log_notice_errno!(e, "Skipping {}", i.path);
+            log_notice_errno_field!(e, "Skipping {}", i.path);
             return Ok(());
         }
         Err(e) => {

@@ -41,7 +41,9 @@ use sd_basic::syslog_util::{
     log_level_from_string,
 };
 use sd_basic::time::{parse_sec, parse_timestamp};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_error_errno_field,
+};
 use sd_dissect::dissect_image::{DissectImageFlags, mount_image_privately_interactively};
 use sd_journal::sd_journal::JournalFlags;
 use sd_shared::main_func::{log_setup, main_function};
@@ -421,14 +423,14 @@ fn parse_priorities(args: &mut Args, arg: &str) -> Result {
         Some((from, to)) => {
             let (Some(from), Some(to)) = (log_level_from_string(from), log_level_from_string(to))
             else {
-                log_error!("Failed to parse log level range {arg}");
+                log_error_errno_field!(Errno::EINVAL, "Failed to parse log level range {arg}");
                 return Err(Errno::EINVAL);
             };
             bits(from.min(to), from.max(to))
         }
         None => {
             let Some(p) = log_level_from_string(arg) else {
-                log_error!("Unknown log level {arg}");
+                log_error_errno_field!(Errno::EINVAL, "Unknown log level {arg}");
                 return Err(Errno::EINVAL);
             };
             bits(0, p)
@@ -461,7 +463,10 @@ fn parse_argv_varlink(argv: Vec<OsString>, args: &mut Args) -> Result<bool> {
     }
 
     if args.varlink_runtime_scope.is_none() {
-        log_error!("Cannot run in Varlink mode with no runtime scope specified.");
+        log_error_errno_field!(
+            Errno::EINVAL,
+            "Cannot run in Varlink mode with no runtime scope specified."
+        );
         return Err(Errno::EINVAL);
     }
     if opts.n_args() > 0 {
@@ -559,8 +564,8 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args, matches: &mut Vec<String>) -
             "cursor-file" => args.cursor_file = arg(&opts),
             "this-boot" | "boot" => {
                 let descriptor = if let Some(arg) = opts.optional_arg() {
-                    parse_id_descriptor(arg).inspect_err(|_| {
-                        log_error!("Failed to parse boot descriptor '{arg}'");
+                    parse_id_descriptor(arg).inspect_err(|e| {
+                        log_error_errno_field!(e, "Failed to parse boot descriptor '{arg}'");
                     })?
                 } else {
                     // Maybe the next word is the argument, if it can be parsed as one.
@@ -580,8 +585,12 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args, matches: &mut Vec<String>) -
             "unit" => args.system_units.push(opts.arg().to_owned()),
             "user-unit" => args.user_units.push(opts.arg().to_owned()),
             "invocation" => {
-                let descriptor = parse_id_descriptor(opts.arg()).inspect_err(|_| {
-                    log_error!("Failed to parse invocation descriptor: {}", opts.arg());
+                let descriptor = parse_id_descriptor(opts.arg()).inspect_err(|e| {
+                    log_error_errno_field!(
+                        e,
+                        "Failed to parse invocation descriptor: {}",
+                        opts.arg()
+                    );
                 })?;
                 args.invocation = descriptor.is_some();
                 (args.invocation_id, args.invocation_offset) = descriptor.unwrap_or_default();
@@ -596,16 +605,19 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args, matches: &mut Vec<String>) -
             "priority" => parse_priorities(args, opts.arg())?,
             "facility" => {
                 let mut p = Some(opts.arg());
-                while let Some(fac) =
-                    extract_first_word(&mut p, Some(","), ExtractFlags::empty())
-                        .inspect_err(|_| log_error!("Failed to parse facilities: {}", opts.arg()))?
-                {
+                while let Some(fac) = extract_first_word(&mut p, Some(","), ExtractFlags::empty())
+                    .inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse facilities: {}", opts.arg());
+                })? {
                     if fac == "help" {
                         help_facilities(args)?;
                         return Ok(false);
                     }
                     let Some(num) = log_facility_unshifted_from_string(&fac) else {
-                        log_error!("Bad --facility= argument \"{fac}\".");
+                        log_error_errno_field!(
+                            Errno::EINVAL,
+                            "Bad --facility= argument \"{fac}\"."
+                        );
                         return Err(Errno::EINVAL);
                     };
                     args.facilities.insert(num);
@@ -632,7 +644,11 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args, matches: &mut Vec<String>) -
                     return Ok(false);
                 }
                 let Some(output) = OutputMode::from_string(opts.arg()) else {
-                    log_error!("Unknown output format '{}'.", opts.arg());
+                    log_error_errno_field!(
+                        Errno::EINVAL,
+                        "Unknown output format '{}'.",
+                        opts.arg()
+                    );
                     return Err(Errno::EINVAL);
                 };
                 args.output = output;
@@ -707,18 +723,21 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args, matches: &mut Vec<String>) -
             "list-namespaces" => args.action = Action::ListNamespaces,
             "disk-usage" => args.action = Action::DiskUsage,
             "vacuum-size" => {
-                args.vacuum_size = parse_size(opts.arg(), 1024)
-                    .inspect_err(|_| log_error!("Failed to parse vacuum size: {}", opts.arg()))?;
+                args.vacuum_size = parse_size(opts.arg(), 1024).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse vacuum size: {}", opts.arg());
+                })?;
                 args.action = vacuum(args.action);
             }
             "vacuum-files" => {
-                args.vacuum_n_files = safe_atou64(opts.arg())
-                    .inspect_err(|_| log_error!("Failed to parse vacuum files: {}", opts.arg()))?;
+                args.vacuum_n_files = safe_atou64(opts.arg()).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse vacuum files: {}", opts.arg());
+                })?;
                 args.action = vacuum(args.action);
             }
             "vacuum-time" => {
-                args.vacuum_time = parse_sec(opts.arg())
-                    .inspect_err(|_| log_error!("Failed to parse vacuum time: {}", opts.arg()))?;
+                args.vacuum_time = parse_sec(opts.arg()).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse vacuum time: {}", opts.arg());
+                })?;
                 args.action = vacuum(args.action);
             }
             "verify" => args.action = Action::Verify,

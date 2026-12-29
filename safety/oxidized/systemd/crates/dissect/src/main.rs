@@ -40,8 +40,8 @@ use sd_basic::vpick::{
     PICK_FILTER_IMAGE_DIR, PICK_FILTER_IMAGE_RAW, PickFilter, PickFlags, path_pick_update_warn,
 };
 use sd_basic::{
-    Errno, Result, gpt::PartitionDesignator, log_debug, log_debug_errno, log_error,
-    log_error_errno, log_warning_errno,
+    Errno, Result, gpt::PartitionDesignator, log_debug, log_debug_errno, log_error_errno,
+    log_error_errno_field, log_warning_errno,
 };
 use sd_device::Device;
 use sd_dissect::dissect_image::{
@@ -428,7 +428,7 @@ impl Args {
 
     fn set_boolean_flag(&mut self, flag: DissectImageFlags, name: &str, arg: &str) -> Result {
         let b = parse_boolean(arg)
-            .inspect_err(|_| log_error!("Failed to parse --{name}= parameter: {arg}"))?;
+            .map_err(|e| log_error_errno_field!(e, "Failed to parse --{name}= parameter: {arg}"))?;
         self.flags.set(flag, b);
         Ok(())
     }
@@ -570,7 +570,9 @@ fn parse_uid_base(arg: &str) -> Result<libc::uid_t> {
     if arg == "foreign" {
         return Ok(FOREIGN_UID_BASE);
     }
-    let base = parse_uid(arg).inspect_err(|_| log_error!("Failed to parse UID base: {arg}"))?;
+    let base = parse_uid(arg).inspect_err(|e| {
+        log_error_errno_field!(e, "Failed to parse UID base: {arg}");
+    })?;
     if base & 0xffff != 0 {
         return Err(log_error_synthetic!(
             Errno::EINVAL,
@@ -641,7 +643,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<bool> {
             "quiet" => args.quiet = true,
             "image-filter" => {
                 args.image_filter = image_filter_parse(arg).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse image filter expression: {arg}")
+                    log_error_errno_field!(e, "Failed to parse image filter expression: {arg}")
                 })?;
             }
             "copy-ownership" => {

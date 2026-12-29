@@ -1,7 +1,7 @@
 //! `src/systemctl/systemctl-trivial-method.c`: verbs that call a method of the manager without
 //! arguments, and nothing else.
 
-use sd_basic::{Result, log_error};
+use sd_basic::{Result, log_error_errno_field};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 
 use crate::systemctl::{Action, Context};
@@ -28,7 +28,7 @@ pub fn verb_trivial_method(args: &[String], _data: usize, c: &mut Context) -> Re
     bus_call_method(&bus, &BUS_SYSTEMD_MGR, method, &()).map_err(|e| {
         // The legacy commands have another way of doing it to fall back to.
         if c.action == Action::Systemctl {
-            log_error!("Failed to execute operation: {e}");
+            log_error_errno_field!(e, "Failed to execute operation: {e}");
         }
         e.errno()
     })?;

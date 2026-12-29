@@ -30,7 +30,7 @@ use sd_basic::sd_daemon::{SD_LISTEN_FDS_START, sd_listen_fds_with_names};
 use sd_basic::socket_address::{bind, sockaddr_un_set_path};
 use sd_basic::time::{USEC_INFINITY, Usec};
 use sd_basic::user_util::uid_is_valid;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_full_errno_field};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno};
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
@@ -1679,7 +1679,7 @@ impl<M: 'static, U: Default + 'static> Server<M, U> {
         take: impl FnOnce(&str) -> Result<OwnedFd>,
     ) -> Result {
         let Some(v) = value.strip_prefix("socket-address=") else {
-            return Err(log_full_errno_field!(
+            return Err(sd_basic::log_full_synthetic!(
                 LOG_DEBUG,
                 Errno::EINVAL,
                 "Invalid varlink server serialization entry: {value}"

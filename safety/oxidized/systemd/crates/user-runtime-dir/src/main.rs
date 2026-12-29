@@ -30,8 +30,8 @@ use sd_basic::user_util::{
     UserCredsFlags, get_user_creds_uid, gid_is_valid, parse_uid, strerror_user, uid_is_valid,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_error_errno_field,
+    log_info, log_warning_errno,
 };
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::{BUS_LOGIN_MGR, bus_get_property_value};
@@ -392,7 +392,9 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
         None,
         UserDBFlags::PARSE_NUMERIC | UserDBFlags::SUPPRESS_SHADOW,
     )
-    .inspect_err(|e| log_error!("Failed to resolve user '{user}': {}", strerror_user(*e)))?;
+    .inspect_err(|e| {
+        log_error_errno_field!(e, "Failed to resolve user '{user}': {}", strerror_user(*e));
+    })?;
     // The quota is set even if the directory could not be mounted. The first error counts.
     let mounted = do_mount(&ur);
     let quota = do_tmpfs_quota(&ur);

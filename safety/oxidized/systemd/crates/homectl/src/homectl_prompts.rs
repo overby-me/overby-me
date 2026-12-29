@@ -9,8 +9,8 @@ use sd_basic::strv::strv_sort_uniq;
 use sd_basic::terminal_util::{GetCompletionsFlags, ask_string_full, show_menu};
 use sd_basic::user_util::{ValidUserFlags, valid_shell, valid_user_group_name};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_notice,
-    log_warning_errno,
+    Errno, Result, log_debug_errno, log_debug_errno_field, log_error, log_error_errno,
+    log_error_errno_field, log_info, log_notice, log_warning_errno,
 };
 use sd_userdb::user_record::disposition_bit;
 use sd_userdb::userdb::{
@@ -33,11 +33,14 @@ fn acquire_group_list() -> Result<Vec<String>> {
     let mut iterator = match groupdb_all(Some(&m), UserDBFlags::SUPPRESS_SHADOW) {
         Ok(iterator) => iterator,
         Err(Errno::ENOLINK) => {
-            log_debug!("No groups found. (Didn't check via Varlink.)");
+            log_debug_errno_field!(
+                Errno::ENOLINK,
+                "No groups found. (Didn't check via Varlink.)"
+            );
             return Ok(Vec::new());
         }
         Err(Errno::ESRCH) => {
-            log_debug!("No groups found.");
+            log_debug_errno_field!(Errno::ESRCH, "No groups found.");
             return Ok(Vec::new());
         }
         Err(e) => return Err(log_debug_errno!(e, "Failed to enumerate groups, ignoring")),
@@ -170,11 +173,11 @@ fn shell_is_ok(path: &str) -> Result<bool> {
     match chase_and_access(path, None, ChaseFlags::MUST_BE_REGULAR, libc::X_OK) {
         Ok(()) => Ok(true),
         Err(Errno::ENOENT) => {
-            log_error!("Shell '{path}' does not exist, try again.");
+            log_error_errno_field!(Errno::ENOENT, "Shell '{path}' does not exist, try again.");
             Ok(false)
         }
         Err(e) if errno_is_privilege(e) => {
-            log_error!("File '{path}' is not executable, try again.");
+            log_error_errno_field!(e, "File '{path}' is not executable, try again.");
             Ok(false)
         }
         Err(e) => Err(log_error_errno!(

@@ -17,7 +17,10 @@ use sd_basic::format_util::format_bytes;
 use sd_basic::fs_util::{XOpenFlags, readlink_malloc, xopenat_full};
 use sd_basic::log::{LOG_DEBUG, LOG_ERR};
 use sd_basic::stat_util::stat_verify_regular;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full, log_info};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno, log_full,
+    log_info,
+};
 use sd_device::devname_from_devnum;
 use sd_dissect::blockdev_util::blockdev_get_device_size;
 use sd_dissect::fdisk_util::FdiskContext;
@@ -63,9 +66,12 @@ pub fn acquire_root_devno(
     // From dm-crypt to the partition below it
     match block_get_originating(devno, false) {
         Ok(d) => devno = d,
-        Err(Errno::ENOENT) => log_debug!(
-            "Device '{p}' has no dm-crypt/dm-verity device, no need to look for underlying block device."
-        ),
+        Err(Errno::ENOENT) => {
+            log_debug_errno_field!(
+                Errno::ENOENT,
+                "Device '{p}' has no dm-crypt/dm-verity device, no need to look for underlying block device."
+            );
+        }
         Err(e) => {
             log_debug_errno!(
                 e,

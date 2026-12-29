@@ -53,7 +53,6 @@ use std::process::ExitCode;
 
 use sd_basic::extract_word::ExtractFlags;
 use sd_basic::image_policy::parse_image_policy_argument;
-use sd_basic::log_error_errno;
 use sd_basic::parse_util::safe_atou;
 use sd_basic::path_util::is_path;
 use sd_basic::runtime_scope::RuntimeScope;
@@ -62,7 +61,7 @@ use sd_basic::strv::strv_split_full;
 use sd_basic::time::{parse_sec, parse_timestamp};
 use sd_basic::unit_def::UnitType;
 use sd_basic::unit_name::{UnitNameMangle, unit_name_mangle};
-use sd_basic::{Errno, Result};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_bus_shared::bus_unit_util::bus_dump_transient_settings;
 use sd_bus_shared::bus_util::BusTransport;
 use sd_bus_shared::parse_argument::parse_machine_argument;
@@ -122,7 +121,7 @@ fn verb_transient_settings(argv: &[String], _data: usize, args: &mut Args) -> Re
 
     for (i, arg) in argv.iter().skip(1).enumerate() {
         let t = UnitType::from_string(arg)
-            .ok_or_else(|| log_error_synthetic!(Errno::EINVAL, "Invalid unit type '{arg}'."))?;
+            .ok_or_else(|| log_error_errno_field!(Errno::EINVAL, "Invalid unit type '{arg}'."))?;
         if i > 0 {
             println!();
         }
@@ -617,7 +616,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<(Args, Vec<String>)>> {
                     return Ok(None);
                 }
                 let mode = RecursiveErrors::from_string(opts.arg()).ok_or_else(|| {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         Errno::EINVAL,
                         "Unknown mode passed to --recursive-errors='{}'.",
                         opts.arg()
@@ -652,11 +651,16 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<(Args, Vec<String>)>> {
             "instance" => args.instance = opts.arg().into(),
             "offline" => args.offline = parse_boolean_argument("--offline", Some(opts.arg()))?,
             "threshold" => {
-                args.threshold = safe_atou(opts.arg())
-                    .and_then(|t| if t > 100 { Err(Errno::EINVAL) } else { Ok(t) })
-                    .map_err(|e| {
-                        log_error_synthetic!(e, "Failed to parse threshold: {}", opts.arg())
-                    })?;
+                args.threshold = safe_atou(opts.arg()).map_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse threshold: {}", opts.arg())
+                })?;
+                if args.threshold > 100 {
+                    return Err(log_error_synthetic!(
+                        Errno::EINVAL,
+                        "Failed to parse threshold: {}",
+                        opts.arg()
+                    ));
+                }
             }
             "security-policy" => args.security_policy = parse_path_argument(opts.arg(), false)?,
             "json" => match parse_json_argument(opts.arg())? {
@@ -665,12 +669,12 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<(Args, Vec<String>)>> {
             },
             "iterations" => {
                 args.iterations = safe_atou(opts.arg()).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse iterations: {}", opts.arg())
+                    log_error_errno_field!(e, "Failed to parse iterations: {}", opts.arg())
                 })?;
             }
             "base-time" => {
                 args.base_time = parse_timestamp(opts.arg()).map_err(|e| {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         e,
                         "Failed to parse --base-time= parameter: {}",
                         opts.arg()

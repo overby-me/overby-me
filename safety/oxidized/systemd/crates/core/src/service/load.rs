@@ -241,9 +241,10 @@ fn service_setup_bus_name(m: &mut Manager, u: UnitIdx) -> Result {
 
     unit_watch_bus_name(m, u, &bus_name).map_err(|e| {
         if e == Errno::EEXIST {
-            log_unit_error!(
+            log_unit_error_errno_field!(
                 m,
                 u,
+                Errno::EEXIST,
                 "Two services allocated for the same bus name {bus_name}, refusing operation."
             );
             e

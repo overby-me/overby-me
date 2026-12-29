@@ -19,6 +19,7 @@ use sd_basic::special::{SPECIAL_SYSINIT_TARGET, SPECIAL_TPM2_TARGET};
 use sd_basic::tpm2_util::Tpm2Support;
 use sd_basic::{
     Errno, Result, log_debug, log_error_errno, log_full, log_warning, log_warning_errno,
+    log_warning_errno_field,
 };
 use sd_shared::generator::{SYSTEM_DATA_UNIT_DIR, generator_add_symlink, generator_setup};
 use sd_shared::log_full_synthetic;
@@ -106,7 +107,8 @@ fn generate_swtpm_symlink(args: &Args, dest: &str, support: Tpm2Support) -> Resu
     }
     match find_executable("swtpm") {
         Err(Errno::ENOENT) => {
-            log_warning!(
+            log_warning_errno_field!(
+                Errno::ENOENT,
                 "TPM software fallback requested but swtpm not available, not pulling in software TPM unit."
             );
             return Ok(false);

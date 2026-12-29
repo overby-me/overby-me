@@ -24,7 +24,9 @@ use sd_basic::path_util::{path_extract_filename, path_is_absolute, path_is_valid
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::signal_util::ignore_signals;
 use sd_basic::string_util::empty_or_dash;
-use sd_basic::{Errno, Result, log_error_errno, log_info, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_error_errno, log_error_errno_field, log_info, log_warning_errno,
+};
 use sd_daemon_shared::daemon::event_loop;
 use sd_daemon_shared::{Daemon, application};
 use sd_event::Handler;
@@ -188,7 +190,7 @@ fn parse_names(
             })?;
             Some(strip_suffixes(&l).map_err(|_e| {
                 // Whatever it was, for upstream there is only one way to fail here.
-                log_error_synthetic!(Errno::ENOMEM, "Out of memory.")
+                sd_basic::log_oom!()
             })?)
         }
         None => None,
@@ -357,7 +359,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
             "zero-fill" => set_flag(args, ImportFlags::ZERO_FILL, "--zero-fill=", arg)?,
             "offset" => {
                 let u = safe_atou64(arg).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --offset= argument: {arg}")
+                    log_error_errno_field!(e, "Failed to parse --offset= argument: {arg}")
                 })?;
                 if !file_size_valid(u) {
                     return Err(log_error_synthetic!(
@@ -369,7 +371,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
             }
             "size-max" => {
                 let u = parse_size(arg, 1024).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --size-max= argument: {arg}")
+                    log_error_errno_field!(e, "Failed to parse --size-max= argument: {arg}")
                 })?;
                 if !file_size_valid(u) {
                     return Err(log_error_synthetic!(
@@ -381,7 +383,10 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
             }
             "class" => {
                 args.class = ImageClass::from_string(arg).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Failed to parse --class= argument: {arg}")
+                    log_error_errno_field!(
+                        Errno::EINVAL,
+                        "Failed to parse --class= argument: {arg}"
+                    )
                 })?;
             }
             "system" => args.runtime_scope = Some(RuntimeScope::System),

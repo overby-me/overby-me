@@ -36,7 +36,9 @@ use sd_basic::time::{
 };
 use sd_basic::user_util::parse_uid;
 use sd_basic::xattr_util::fd_setcrtime;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error, log_info};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error, log_info,
+};
 
 use crate::journal_authenticate_internal::{
     JournalAuthContext, journal_file_auth_append_tag_first, journal_file_auth_append_tag_maybe,
@@ -426,7 +428,10 @@ fn getenv_compression() -> Compression {
         };
     }
     let Some(c) = compression_from_string_harder(&e) else {
-        log_debug!("Failed to parse SYSTEMD_JOURNAL_COMPRESS value, ignoring: {e}");
+        log_debug_errno_field!(
+            Errno::EINVAL,
+            "Failed to parse SYSTEMD_JOURNAL_COMPRESS value, ignoring: {e}"
+        );
         return DEFAULT_COMPRESSION;
     };
     if !compression_supported_journal(c) {
@@ -2286,7 +2291,10 @@ fn generic_array_bisect_step(
     let r = match r {
         Ok(r) => r,
         Err(e) if is_bad_object(e) => {
-            log_debug!("Encountered invalid entry while bisecting, cutting algorithm short.");
+            log_debug_errno_field!(
+                e,
+                "Encountered invalid entry while bisecting, cutting algorithm short."
+            );
 
             if i == range.left {
                 // Either the first entry of the array is corrupted, so the array before is the one to go

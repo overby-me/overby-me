@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use sd_basic::bus_label::bus_label_escape;
 use sd_basic::polkit_agent::polkit_agent_open_if_enabled;
 use sd_basic::terminal_util::columns_lines_cache_reset;
-use sd_basic::{Errno, Result, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_bus::bus_util::{BusTransport, bus_connect_transport, bus_log_connect_error};
 use sd_bus::names::SD_BUS_ERROR_UNKNOWN_OBJECT;
 use sd_bus::{Bus, BusResult, EncodeArgs, Error, Message, ObjectPath, RuntimeScope};
@@ -106,7 +106,7 @@ fn ensure_targets(bus: &Bus, arguments: &[String]) -> Result<Vec<String>> {
         return Ok(targets);
     }
     let reply = bus_call_method(bus, &BUS_SYSUPDATE_MGR, "ListTargets", &()).map_err(|e| {
-        log_error!("Failed to call ListTargets: {}", e.bus_error_message());
+        log_error_errno_field!(e, "Failed to call ListTargets: {}", e.bus_error_message());
         e.errno()
     })?;
     let targets: Vec<(&str, &str, ObjectPath)> = reply.read().map_err(bus_log_parse_error)?;
@@ -155,14 +155,21 @@ fn parse_targets(targets: &[String], versions_allowed: bool) -> Result<Vec<(Stri
 fn log_bus_error(e: &Error, target: Option<&str>, action: &str) -> Errno {
     match target {
         Some(target) if e.has_name(SD_BUS_ERROR_UNKNOWN_OBJECT) => {
-            log_error!("Invalid target: {target}");
+            log_error_errno_field!(e, "Invalid target: {target}");
         }
-        None if e.has_name(SD_BUS_ERROR_UNKNOWN_OBJECT) => log_error!("Invalid target"),
-        Some(target) => log_error!(
-            "Failed to {action} for '{target}': {}",
-            e.bus_error_message()
-        ),
-        None => log_error!("Failed to {action}: {}", e.bus_error_message()),
+        None if e.has_name(SD_BUS_ERROR_UNKNOWN_OBJECT) => {
+            log_error_errno_field!(e, "Invalid target");
+        }
+        Some(target) => {
+            log_error_errno_field!(
+                e,
+                "Failed to {action} for '{target}': {}",
+                e.bus_error_message()
+            );
+        }
+        None => {
+            log_error_errno_field!(e, "Failed to {action}: {}", e.bus_error_message());
+        }
     }
     e.errno()
 }

@@ -4,7 +4,7 @@ use sd_basic::capability_util::{
     cap_last_cap, capability_from_name, capability_list_length, capability_to_name,
 };
 use sd_basic::parse_util::safe_atoux64;
-use sd_basic::{Errno, Result, log_error};
+use sd_basic::{Errno, Result, log_error_errno_field};
 use sd_shared::format_table::{Cell, Table};
 use sd_shared::log_error_synthetic;
 
@@ -29,8 +29,9 @@ pub fn verb_capabilities(argv: &[String], _data: usize, args: &mut Args) -> Resu
                 "Exactly 1 positional argument expected."
             ));
         };
-        let cap_mask = safe_atoux64(mask)
-            .inspect_err(|_| log_error!("Capability mask \"{mask}\" is not valid."))?;
+        let cap_mask = safe_atoux64(mask).inspect_err(|e| {
+            log_error_errno_field!(e, "Capability mask \"{mask}\" is not valid.");
+        })?;
         for c in (0..u64::BITS).filter(|c| cap_mask & (1 << c) != 0) {
             if c > last_cap {
                 return Err(log_error_synthetic!(

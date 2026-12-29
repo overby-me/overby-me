@@ -56,7 +56,10 @@ use sd_basic::time::{Usec, timespec_load};
 use sd_basic::uid_classification::uid_is_foreign;
 use sd_basic::vpick::{PickFilter, PickFlags, PickResult, path_pick};
 use sd_basic::xattr_util::fd_getcrtime;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_warning_errno,
+};
 use sd_dissect::blockdev_util::blockdev_get_device_size;
 use sd_dissect::dissect_image::{
     DissectImageFlags, VeritySettings, copy_tree_at_foreign, dissect_loop_device,
@@ -858,7 +861,8 @@ pub fn image_discover(
         };
         for de in read_entries_all(&mut d)? {
             let Some(fname) = de.name() else {
-                log_debug!(
+                log_debug_errno_field!(
+                    Errno::EINVAL,
                     "Skipping directory entry '{}', which doesn't look like an image.",
                     de.name.to_string_lossy()
                 );
@@ -886,15 +890,19 @@ pub fn image_discover(
                 libc::S_IFREG => extract_image_basename(fname, class_suffix, Some(&[".raw"])),
                 libc::S_IFDIR => {
                     if let Some(nov) = fname.strip_suffix(".v") {
-                        let Ok((name, suffix)) = extract_image_basename(
+                        let (name, suffix) = match extract_image_basename(
                             nov,
                             class_suffix,
                             Some(&[".raw", ".mstack", ""]),
-                        ) else {
-                            log_debug!(
-                                "Skipping directory entry '{fname}', which doesn't look like a versioned image."
-                            );
-                            continue;
+                        ) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                log_debug_errno_field!(
+                                    e,
+                                    "Skipping directory entry '{fname}', which doesn't look like a versioned image."
+                                );
+                                continue;
+                            }
                         };
                         let Some(picked) = pick_version(root, rfd, &fname_path, &name, &suffix)
                         else {
@@ -916,9 +924,15 @@ pub fn image_discover(
                     continue;
                 }
             };
-            let Ok((pretty, _)) = basename else {
-                log_debug!("Skipping directory entry '{fname}', which doesn't look like an image.");
-                continue;
+            let (pretty, _) = match basename {
+                Ok(v) => v,
+                Err(e) => {
+                    log_debug_errno_field!(
+                        e,
+                        "Skipping directory entry '{fname}', which doesn't look like an image."
+                    );
+                    continue;
+                }
             };
             if images.contains_key(&pretty) {
                 continue;

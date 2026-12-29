@@ -4,7 +4,7 @@ use indexmap::IndexSet;
 use sd_basic::log::LogContext;
 use sd_basic::parse_util::safe_atou;
 use sd_basic::unit_def::JobMode;
-use sd_basic::{Errno, Result, log_debug, log_warning, log_warning_errno};
+use sd_basic::{Errno, Result, log_debug_errno_field, log_warning_errno, log_warning_errno_field};
 use sd_bus::Error;
 use sd_bus::names::{
     BUS_ERROR_NO_ISOLATION, SD_BUS_ERROR_INVALID_ARGS, SD_BUS_ERROR_NOT_SUPPORTED,
@@ -224,12 +224,15 @@ pub(super) fn manager_add_job_by_name_or_warn_with_fallback<'a>(
     if let (Err(e), Some(fallback)) = (&r, fallback)
         && e.errno() == Errno::ENOENT
     {
-        log_debug!("Failed to enqueue job {name}/{mode}, fallback to {fallback}: {e}");
+        log_debug_errno_field!(
+            Errno::ENOENT,
+            "Failed to enqueue job {name}/{mode}, fallback to {fallback}: {e}"
+        );
         name = fallback;
         r = manager_add_job_by_name(m, kind, name, mode);
     }
     r.map_err(|e| {
-        log_warning!("Failed to enqueue job {name}/{mode}: {e}");
+        log_warning_errno_field!(e, "Failed to enqueue job {name}/{mode}: {e}");
         e.errno()
     })
 }

@@ -18,7 +18,7 @@ use sd_basic::fd_util::{AT_FDCWD, fd_get_path};
 use sd_basic::image_policy::{ImagePolicy, parse_image_policy_argument};
 use sd_basic::mount_util::umount_recursive;
 use sd_basic::mountpoint_util::is_mount_point_at;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field};
 use sd_dissect::dissect_image::{ImageFilter, image_filter_parse};
 use sd_dissect::mstack::{MStackFlags, mstack_apply, mstack_load};
 use sd_shared::format_table::{Cell, Table, TableErsatz};
@@ -162,7 +162,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<bool> {
             }
             "image-filter" => {
                 args.image_filter = image_filter_parse(opts.arg()).map_err(|e| {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         e,
                         "Failed to parse image filter expression: {}",
                         opts.arg()

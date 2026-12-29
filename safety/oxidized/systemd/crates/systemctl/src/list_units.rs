@@ -12,11 +12,10 @@ use sd_basic::strv::strv_contains;
 use sd_basic::time::{DualTimestamp, Usec, timestamp_is_set};
 use sd_basic::unit_def::unit_dbus_path_from_name;
 use sd_basic::unit_name::unit_name_from_path;
-use sd_basic::{Result, log_error_errno, log_warning_errno};
+use sd_basic::{Result, log_error_errno, log_error_errno_field, log_warning_errno};
 use sd_bus::Bus;
 use sd_bus_shared::bus_unit_util::{UnitInfo, strcasecmp_ptr, unit_info_compare};
 use sd_shared::format_table::{Cell, CellData, Table, TableErsatz};
-use sd_shared::log_error_synthetic;
 
 use crate::systemctl::Context;
 use crate::util::*;
@@ -252,7 +251,7 @@ fn get_units_of_type(
 
 fn get_triggered_units(bus: &Bus, path: &str) -> Result<Vec<String>> {
     get_property(bus, path, UNIT_INTERFACE, "Triggers")
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to determine triggers: {e}"))
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to determine triggers: {e}"))
 }
 
 struct SocketInfo<'a> {
@@ -290,7 +289,7 @@ pub fn verb_list_sockets(args: &[String], _data: usize, c: &mut Context) -> Resu
             "Listen",
         )
         .map_err(|e| {
-            log_error_synthetic!(e.errno(), "Failed to get list of listening sockets: {e}")
+            log_error_errno_field!(e.errno(), "Failed to get list of listening sockets: {e}")
         })?;
         for (type_, path) in listen {
             sockets.push(SocketInfo {
@@ -338,7 +337,7 @@ fn get_timer_timestamps(
 ) -> Result<DualTimestamp> {
     let get = |member| {
         get_property(bus, path, "org.freedesktop.systemd1.Timer", member)
-            .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get {what} time: {e}"))
+            .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get {what} time: {e}"))
     };
     Ok(DualTimestamp {
         monotonic: get(monotonic)?,
@@ -432,17 +431,17 @@ struct AutomountInfo<'a> {
 fn automount_info_new<'a>(bus: &Bus, unit: &'a UnitInfo) -> Result<AutomountInfo<'a>> {
     const INTERFACE: &str = "org.freedesktop.systemd1.Automount";
     let where_: String = get_property(bus, &unit.unit_path, INTERFACE, "Where")
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get automount target: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get automount target: {e}"))?;
     let timeout_idle_usec = get_property(bus, &unit.unit_path, INTERFACE, "TimeoutIdleUSec")
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get idle timeout: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get idle timeout: {e}"))?;
 
     let mount = unit_name_from_path(&where_, ".mount")
         .map_err(|e| log_error_errno!(e, "Failed to generate unit name from path"))?;
     let mount_path = unit_dbus_path_from_name(&mount);
     let what = get_property(bus, &mount_path, "org.freedesktop.systemd1.Mount", "What")
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get mount source: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get mount source: {e}"))?;
     let state: String = get_property(bus, &mount_path, UNIT_INTERFACE, "ActiveState")
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get mount state: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get mount state: {e}"))?;
 
     Ok(AutomountInfo {
         unit,
@@ -513,7 +512,7 @@ pub fn verb_list_paths(args: &[String], _data: usize, c: &mut Context) -> Result
             "org.freedesktop.systemd1.Path",
             "Paths",
         )
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get paths: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get paths: {e}"))?;
         for (condition, path) in list {
             paths.push(PathInfo {
                 unit,

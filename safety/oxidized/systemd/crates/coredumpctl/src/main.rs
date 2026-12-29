@@ -28,7 +28,7 @@ use sd_basic::mount_util::umount_recursive;
 use sd_basic::parse_util::safe_atou;
 use sd_basic::strv::strv_split_full;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, Usec, parse_timestamp};
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_error_errno_field};
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_message_new_method_call};
 use sd_bus_shared::bus_util::{bus_log_create_error, bus_log_parse_error};
@@ -295,7 +295,7 @@ fn check_units_active(args: &Args) -> Result<usize> {
     m.append_args(&(no_states, patterns))
         .map_err(bus_log_create_error)?;
     let reply = bus.call(m, SHORT_BUS_CALL_TIMEOUT_USEC).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to check if any systemd-coredump@.service units are running: {}",
             e.bus_error_message()

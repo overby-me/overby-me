@@ -4,7 +4,7 @@
 use sd_basic::ansi_color::looks_like_ansi_color_code;
 use sd_basic::parse_util::{parse_boolean, parse_tristate_full};
 use sd_basic::path_util::{empty_or_root, path_make_absolute_cwd, path_simplify};
-use sd_basic::{Errno, Result, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_varlink::json::FormatFlags;
 
 use crate::log_error_synthetic;
@@ -14,14 +14,14 @@ use crate::log_error_synthetic;
 pub fn parse_boolean_argument(optname: &str, s: Option<&str>) -> Result<bool> {
     let Some(s) = s else { return Ok(true) };
     parse_boolean(s).map_err(|e| {
-        log_error_synthetic!(e, "Failed to parse boolean argument to '{optname}': {s}")
+        log_error_errno_field!(e, "Failed to parse boolean argument to '{optname}': {s}")
     })
 }
 
 /// None stands for "auto".
 pub fn parse_tristate_argument_with_auto(optname: &str, s: &str) -> Result<Option<bool>> {
     parse_tristate_full(s, Some("auto")).map_err(|e| {
-        log_error_synthetic!(e, "Failed to parse tristate argument to '{optname}': {s}")
+        log_error_errno_field!(e, "Failed to parse tristate argument to '{optname}': {s}")
     })
 }
 

@@ -566,10 +566,11 @@ pub fn emit_bpf_firewall_warning(m: &Manager, u: UnitIdx) {
     let quiet = errno_is_privilege(e) && in_container();
     // SAFETY: has no preconditions.
     let is_root = unsafe { libc::getuid() } == 0;
-    log_unit_full!(
+    log_unit_full_errno_field!(
         m,
         u,
         if quiet { LOG_DEBUG } else { LOG_WARNING },
+        e,
         "unit configures an IP firewall, but {}.\n\
          (This warning is only shown for the first unit using IP firewalling.)",
         if is_root {

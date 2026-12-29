@@ -3,7 +3,7 @@
 use sd_basic::pidref::PidRef;
 use sd_basic::special::SPECIAL_MACHINE_SLICE;
 use sd_basic::unit_def::UnitType;
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_debug, log_error_errno, log_error_errno_field};
 use sd_bus::names::{SD_BUS_ERROR_PROPERTY_READ_ONLY, SD_BUS_ERROR_UNKNOWN_PROPERTY};
 use sd_bus::{Bus, Error, Message, ObjectPath, Variant};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method, bus_message_new_method_call};
@@ -105,7 +105,8 @@ pub fn allocate_scope(bus: &Bus, p: &ScopeParameters<'_>) -> Result {
     let reply = reply.map_err(|e| match e {
         ScopeError::Logged(e) => e,
         ScopeError::Call(e) => {
-            log_error!(
+            log_error_errno_field!(
+                e,
                 "Failed to start transient scope unit: {}",
                 e.bus_error_message()
             );

@@ -251,9 +251,11 @@ says that. No em dashes.
 
 - `log_error_errno!(e, "Failed to open '{p}'")` appends ": " and the text of the error, sets `ERRNO=` and evaluates to the errno.
   It is for messages with `%m` in C.
-- `log_full_errno_field!(level, e, "...")` is for messages without `%m` that have an errno in C: only `ERRNO=`, no text.
-- `log_error_synthetic!(Errno::EINVAL, "...")` of sd-shared is for `SYNTHETIC_ERRNO()`: it returns the errno and logs neither text nor field.
-- PID 1 has `log_unit_*!(m, u, ...)`, sd-device `log_device_*!`, both in all of these forms.
+- `log_error_errno_field!(e, "...")` is for messages without `%m` that have an errno in C: only `ERRNO=`, no text. It also takes a
+  `Result` or an `Option<Errno>`, for calls that C logs the result of whether they failed or not.
+- `log_error_synthetic!(Errno::EINVAL, "...")` is for `SYNTHETIC_ERRNO()`: it returns the errno and logs neither text nor field.
+- PID 1 has `log_unit_*!(m, u, ...)`, sd-device `log_device_*!`, `conf_log*!` is for settings and `log_syntax*!` for lines of other files,
+  all in these forms.
 - `json_log!(v, flags, "...")` is for messages about a JSON value, and puts the place where the value came from in front.
 - Upstream's tests search the journal for texts, so a changed word can fail one.
 

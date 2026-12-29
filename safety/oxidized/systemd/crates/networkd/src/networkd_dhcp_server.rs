@@ -24,7 +24,7 @@ use sd_basic::in_addr_util::{
 use sd_basic::socket_netlink::in_addr_ifindex_name_from_string_auto;
 use sd_basic::string_util::first_word;
 use sd_basic::time::{get_timezone, parse_sec};
-use sd_basic::{config_items, string_table};
+use sd_basic::{conf_log_errno_field, config_items, log_warning_errno_field, string_table};
 use sd_shared::dns_domain::{DnsLabelFlags, dns_label_unescape};
 
 use crate::conf_parser::config_parse_dns_name;
@@ -214,7 +214,7 @@ pub fn address_acquire_from_dhcp_server_leases_file(
                 Errno::EINVAL => "invalid JSON".into(),
                 e => strerror(e),
             };
-            log_warning!("Failed to load lease file {lease_file}: {reason}");
+            log_warning_errno_field!(e, "Failed to load lease file {lease_file}: {reason}");
             Err(e)
         }
     }
@@ -366,8 +366,8 @@ fn dhcp4_server_set_dns_from_resolve_conf(server: &DhcpServer) -> Result {
         let Some(a) = first_word(&line, "nameserver") else {
             continue;
         };
-        if dhcp4_server_parse_dns_server_string_and_warn(a, &mut addresses).is_err() {
-            log_warning!("Failed to parse DNS server address '{a}', ignoring.");
+        if let Err(e) = dhcp4_server_parse_dns_server_string_and_warn(a, &mut addresses) {
+            log_warning_errno_field!(e, "Failed to parse DNS server address '{a}', ignoring.");
         }
     }
 
@@ -556,8 +556,9 @@ fn dhcp4_server_configure(m: &mut Manager, link: &Rc<Link>) -> Result {
     match dhcp_server_set_domain(&network, &server) {
         Ok(()) => {}
         Err(Errno::ENXIO) => {
-            log_link_warning!(
+            log_link_warning_errno_field!(
                 link,
+                Errno::ENXIO,
                 "Cannot get domain from the current hostname, DHCP server will not emit domain option."
             );
         }
@@ -640,8 +641,13 @@ fn config_parse_dhcp_server_emit(
         let w = match extract_first_word(&mut p, None, ExtractFlags::empty()) {
             Ok(Some(w)) => w,
             Ok(None) => return Ok(true),
-            Err(_) => {
-                conf_log!(c, LOG_WARNING, "Failed to extract word, ignoring: {rvalue}");
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to extract word, ignoring: {rvalue}"
+                );
                 return Ok(false);
             }
         };
@@ -678,13 +684,12 @@ fn config_parse_dhcp_server_address(c: &ParseContext<'_>, network: &mut Network)
         network.dhcp_server_address_prefixlen = 0;
         return Ok(true);
     }
-    let Some((IpAddr::V4(a), prefixlen)) = in_addr_prefix_from_string(rvalue, AF_INET)
-        .ok()
-        .map(|p| (p.address, p.prefixlen))
-    else {
-        conf_log!(
+    let r = in_addr_prefix_from_string(rvalue, AF_INET).map(|p| (p.address, p.prefixlen));
+    let Ok((IpAddr::V4(a), prefixlen)) = r else {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            r,
             "Failed to parse {lvalue}=, ignoring assignment: {rvalue}"
         );
         return Ok(false);
@@ -711,13 +716,17 @@ fn config_parse_dhcp_server_ipv6_only_preferred(
         *usec = 0;
         return Ok(true);
     }
-    let Ok(t) = parse_sec(rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse [{section}] {lvalue}=, ignoring assignment: {rvalue}"
-        );
-        return Ok(false);
+    let t = match parse_sec(rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse [{section}] {lvalue}=, ignoring assignment: {rvalue}"
+            );
+            return Ok(false);
+        }
     };
     if t < MIN_V6ONLY_WAIT_USEC && !network_test_mode_enabled() {
         conf_log!(

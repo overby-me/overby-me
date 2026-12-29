@@ -46,7 +46,7 @@ use sd_basic::time::{
     parse_sec, usec_add, usec_sub_unsigned, usleep_safe,
 };
 use sd_basic::virt::detect_container;
-use sd_basic::{Errno, Result, log_debug, log_error_errno, string_table};
+use sd_basic::{Errno, Result, log_debug, log_error_errno, log_error_errno_field, string_table};
 use sd_bus_shared::cgroup_show::show_cgroup_get_path_and_warn;
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
@@ -209,7 +209,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             }
             "order" => {
                 args.order = Order::from_string(opts.arg()).ok_or_else(|| {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         Errno::EINVAL,
                         "Invalid argument to --order=: {}",
                         opts.arg()
@@ -226,7 +226,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 args.cpu_type = match opts.optional_arg() {
                     None => CpuType::Time,
                     Some(s) => CpuType::from_string(s).ok_or_else(|| {
-                        log_error_synthetic!(Errno::EINVAL, "Unknown argument to --cpu=: {s}")
+                        log_error_errno_field!(Errno::EINVAL, "Unknown argument to --cpu=: {s}")
                     })?,
                 }
             }

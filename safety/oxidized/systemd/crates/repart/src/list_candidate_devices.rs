@@ -10,11 +10,11 @@ use sd_dissect::blockdev_list::{
 };
 use sd_event::HasEventLoop;
 use sd_varlink::json::{self, DispatchField, Value, VariantType};
-use sd_varlink::{MethodFlags, dispatch_table};
 use std::cell::RefCell;
 use std::os::fd::AsRawFd;
 use std::rc::Rc;
 
+use sd_varlink::{MethodFlags, dispatch_table};
 fn send_remove(link: &Link, dev: &Device) -> Result {
     let Ok(node) = dev.devname() else {
         return Ok(());

@@ -36,7 +36,8 @@ use sd_basic::strv::{strv_join, strv_split_full};
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::tmpfile_util::mkdtemp_malloc;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_warning_errno,
+    log_warning_errno_field,
 };
 use sd_boot_shared::boot_entry::{BootEntryToken, boot_entry_token_ensure_at};
 use sd_boot_shared::bootspec::BootEntryType;
@@ -260,8 +261,11 @@ impl<'a> Context<'a> {
             return;
         };
         match sd_id128_from_string(&s) {
-            Err(_) => {
-                log_warning!("Failed to parse machine ID specified via {source}, ignoring.");
+            Err(e) => {
+                log_warning_errno_field!(
+                    e,
+                    "Failed to parse machine ID specified via {source}, ignoring."
+                );
             }
             Ok(Id128::NULL) => {}
             Ok(id) => {

@@ -5,11 +5,11 @@ sd_basic::link_shared_library!();
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use sd_basic::{Result, log_error_errno};
+use sd_basic::{Result, log_error_errno, log_error_errno_field};
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::{BUS_OOM_MGR, bus_call_method};
 use sd_bus_shared::bus_message_util::bus_message_dump_fd;
-use sd_shared::log_error_synthetic;
+
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{HELP, INTROSPECT_CLI, NO_PAGER, Opt, VERSION};
 use sd_shared::pager::{PagerFlags, pager_open};
@@ -55,7 +55,7 @@ fn verb_dump_state(_: &[String], _: usize, pager_flags: &mut PagerFlags) -> Resu
         Bus::open_system().map_err(|e| log_error_errno!(e, "Failed to connect system bus"))?;
     pager_open(*pager_flags);
     let reply = bus_call_method(&bus, &BUS_OOM_MGR, "DumpByFileDescriptor", &()).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to dump context: {}",
             e.bus_error_message()

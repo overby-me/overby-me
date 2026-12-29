@@ -8,7 +8,7 @@ use sd_basic::hexdecoct::{base64mem, hexmem};
 use sd_basic::id128::Id128;
 use sd_basic::io_util::pwrite_full;
 use sd_basic::log::LOG_ERR;
-use sd_basic::{Errno, Result, log_error_errno, log_info};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_info};
 use sd_dissect::dissect_image::VeritySettings;
 use sd_shared::crypto_util::{pkcs7_sign_detached, x509_fingerprint};
 use sd_shared::cryptsetup_util::{CRYPT_ANY_SLOT, CryptDevice, dlopen_cryptsetup};
@@ -89,7 +89,7 @@ impl Context {
         ) {
             // Of every I/O failure libcryptsetup only says EIO, but it doesn't clobber errno.
             if e == Errno::EIO && Errno::last() == Errno::ENOSPC {
-                return Err(log_error_synthetic!(
+                return Err(log_error_errno_field!(
                     Errno::ENOSPC,
                     "Verity hash data does not fit in partition {hint} with size {}",
                     format_bytes(new_size)

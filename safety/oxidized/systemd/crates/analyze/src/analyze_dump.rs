@@ -1,18 +1,18 @@
 //! `src/analyze/analyze-dump.c`
 
 use sd_basic::unit_name::{UnitNameMangle, unit_name_mangle_with_suffix};
-use sd_basic::{Errno, Result, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_message_util::{bus_message_dump_fd, bus_message_dump_string};
-use sd_shared::log_error_synthetic;
+
 use sd_shared::pager::pager_open;
 
 use crate::analyze::{Args, acquire_bus};
 
 fn dump_string(bus: &Bus) -> Result {
     let reply = bus_call_method(bus, &BUS_SYSTEMD_MGR, "Dump", &())
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to call Dump: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to call Dump: {e}"))?;
     bus_message_dump_string(&reply)
 }
 
@@ -21,7 +21,7 @@ fn dump_fd(bus: &Bus) -> Result {
         Ok(reply) => bus_message_dump_fd(&reply),
         // Old managers do not have this, whatever the bus can do.
         Err(e) if matches!(e.errno(), Errno::EACCES | Errno::EBADR) => dump_string(bus),
-        Err(e) => Err(log_error_synthetic!(
+        Err(e) => Err(log_error_errno_field!(
             e.errno(),
             "Failed to call DumpByFileDescriptor: {e}"
         )),
@@ -35,7 +35,7 @@ fn dump_patterns(bus: &Bus, patterns: &[String], by_fd: bool) -> Result {
         "DumpUnitsMatchingPatterns"
     };
     let reply = bus_call_method(bus, &BUS_SYSTEMD_MGR, method, &(patterns,))
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to call {method}: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to call {method}: {e}"))?;
     if by_fd {
         bus_message_dump_fd(&reply)
     } else {

@@ -44,8 +44,8 @@ use sd_basic::time::*;
 use sd_basic::uid_classification::uid_for_system_journal;
 use sd_basic::user_util::{gid_is_valid, uid_is_valid};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full,
-    log_full_errno, log_full_errno_field, log_info, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error, log_error_errno,
+    log_full, log_full_errno, log_full_errno_field, log_info, log_warning, log_warning_errno,
 };
 use sd_event::pressure::PressureWatch;
 use sd_event::{
@@ -1213,8 +1213,9 @@ fn shall_try_append_again(path: &str, e: Errno) -> bool {
             "Journal file uses a different sequence number ID, rotating.",
         ),
         Errno::EAFNOSUPPORT => {
-            log_ratelimit_full!(
+            log_ratelimit_full_errno_field!(
                 LOG_ERR,
+                Errno::EAFNOSUPPORT,
                 "{path}: Underlying file system does not support memory mapping or another required file system feature."
             );
             return false;
@@ -1228,7 +1229,7 @@ fn shall_try_append_again(path: &str, e: Errno) -> bool {
             return false;
         }
     };
-    log_ratelimit_full!(level, "{path}: {what}");
+    log_ratelimit_full_errno_field!(level, e, "{path}: {what}");
     true
 }
 
@@ -1375,8 +1376,9 @@ fn manager_write_to_journal(
         return;
     }
     if vacuumed {
-        log_ratelimit_full!(
+        log_ratelimit_full_errno_field!(
             LOG_WARNING,
+            e,
             "Suppressing rotation, as we already rotated immediately before write attempt. Giving up."
         );
         return;
@@ -1389,7 +1391,7 @@ fn manager_write_to_journal(
         return;
     };
 
-    log_debug_errno!(e, "Retrying write.");
+    log_debug_errno_field!(e, "Retrying write.");
     match manager_append_entry(m, which, ts, iovec) {
         Err(e) => {
             let path = journal(m, which)

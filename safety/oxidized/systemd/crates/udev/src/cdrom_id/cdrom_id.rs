@@ -18,7 +18,9 @@ use sd_basic::log::{LOG_DEBUG, LogTarget, log_open, log_set_max_level, log_set_t
 use sd_basic::random_util::random_u64_range;
 use sd_basic::string_table;
 use sd_basic::time::{USEC_PER_MSEC, usleep_safe};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_warning_errno,
+};
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION, option};
 use sd_shared::verbs::{Cli, CommandDescription, Item, command};
@@ -283,8 +285,8 @@ impl Context {
     }
 
     fn cd_capability_compat(&mut self, fd: BorrowedFd) -> Result {
-        let capability = cdrom_ioctl(fd, CDROM_GET_CAPABILITY, 0).inspect_err(|_| {
-            log_debug!("CDROM_GET_CAPABILITY failed");
+        let capability = cdrom_ioctl(fd, CDROM_GET_CAPABILITY, 0).inspect_err(|e| {
+            log_debug_errno_field!(e, "CDROM_GET_CAPABILITY failed");
         })?;
         for (flag, feature) in [
             (CDC_CD_R, FEATURE_CD_R),

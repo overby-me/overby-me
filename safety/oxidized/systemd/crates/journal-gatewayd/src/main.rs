@@ -557,8 +557,7 @@ fn request_handler_entries(args: &Args, request: &Request) -> std::result::Resul
 
     let mode = request_parse_accept(request);
     let range = Range::parse(request.header("Range").as_deref())
-        .ok()
-        .ok_or(bad("Failed to parse Range header."))?;
+        .map_err(|_e| bad("Failed to parse Range header."))?;
     let mut m = RequestMeta {
         journal,
         mode,
@@ -570,9 +569,7 @@ fn request_handler_entries(args: &Args, request: &Request) -> std::result::Resul
         follow: false,
         discrete: false,
     };
-    request_parse_arguments(&mut m, request)
-        .ok()
-        .ok_or(bad("Failed to parse URL arguments."))?;
+    request_parse_arguments(&mut m, request).map_err(|_e| bad("Failed to parse URL arguments."))?;
 
     if m.discrete {
         if m.cursor.is_none() {
@@ -589,8 +586,7 @@ fn request_handler_entries(args: &Args, request: &Request) -> std::result::Resul
         (_, _, Some(until)) => sd_journal_seek_realtime_usec(j, until),
         _ => sd_journal_seek_tail(j),
     }
-    .ok()
-    .ok_or(bad("Failed to seek in journal."))?;
+    .map_err(|_e| bad("Failed to seek in journal."))?;
 
     Ok(respond(
         200,
@@ -607,8 +603,7 @@ fn request_handler_fields(
     let mut journal = open_journal_for_request(args)?;
     let mode = request_parse_accept(request);
     sd_journal_query_unique(&mut journal, field)
-        .ok()
-        .ok_or(mhd_respond(400, "Failed to query unique fields."))?;
+        .map_err(|_e| mhd_respond(400, "Failed to query unique fields."))?;
 
     let mime = mime_type(if mode == OutputMode::Json {
         OutputMode::Json
@@ -880,7 +875,7 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
         // SAFETY: passed to us, and taken over once.
         unsafe { OwnedFd::from_raw_fd(SD_LISTEN_FDS_START as RawFd) }
     } else {
-        listen_on_default_port().ok().ok_or(failed())?
+        listen_on_default_port().map_err(|_e| failed())?
     };
 
     let event =
@@ -898,7 +893,7 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
         strict: false,
         memory_limit: DEFAULT_MEMORY_LIMIT,
     };
-    start_daemon(&mut g, fd, options).ok().ok_or(failed())?;
+    start_daemon(&mut g, fd, options).map_err(|_e| failed())?;
 
     while !g.exit {
         sd_event::run(&mut g, USEC_INFINITY)

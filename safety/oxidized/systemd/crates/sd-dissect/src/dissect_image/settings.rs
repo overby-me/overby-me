@@ -59,7 +59,10 @@ pub fn image_filter_parse(s: &str) -> Result<Option<ImageFilter>> {
             return Err(Errno::EINVAL);
         };
         let Some(d) = P::from_string(&designator) else {
-            log_debug!("Failed to parse partition designator: {designator}");
+            log_debug_errno_field!(
+                Errno::EINVAL,
+                "Failed to parse partition designator: {designator}"
+            );
             return Err(Errno::EINVAL);
         };
         let slot = &mut f.get_or_insert_default().pattern[d as usize];

@@ -3,6 +3,7 @@
 use std::hash::{Hash, Hasher};
 use std::mem::discriminant;
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::log::log_enabled;
 use sd_basic::string_util::strna;
 use sd_netlink::linux::{TC_H_ROOT, TC_H_UNSPEC};
@@ -458,10 +459,11 @@ pub fn config_parse_tclass_parent<P: Parameters<TClassKind>>(
             "root" => tclass.parent = TC_H_ROOT,
             rvalue => match parse_handle(rvalue) {
                 Ok(parent) => tclass.parent = parent,
-                Err(_) => {
-                    conf_log!(
+                Err(e) => {
+                    conf_log_errno_field!(
                         c,
                         LOG_WARNING,
+                        e,
                         "Failed to parse 'Parent=', ignoring assignment: {rvalue}"
                     );
                     return false;

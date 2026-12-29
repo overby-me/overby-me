@@ -31,7 +31,8 @@ use sd_basic::terminal_util::isatty_safe;
 use sd_basic::time::{USEC_INFINITY, Usec, now, parse_sec};
 use sd_basic::user_util::uid_to_name;
 use sd_basic::{
-    Errno, Result, log_debug_errno, log_error, log_error_errno, log_full_errno, log_info,
+    Errno, Result, log_debug_errno, log_error_errno, log_error_errno_field, log_full_errno,
+    log_info,
 };
 use sd_bus::bus_creds::*;
 use sd_bus::bus_dump::{bus_creds_dump, bus_pcap_header, format_g};
@@ -652,7 +653,8 @@ fn verb_introspect(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
         .call_method(Some(service), object, INTROSPECTABLE, "Introspect", &())
         .map_err(|e| {
             notify_bus_error(&e);
-            log_error!(
+            log_error_errno_field!(
+                e,
                 "Failed to introspect object {object} of service {service}: {}",
                 e.bus_error_message()
             );
@@ -690,7 +692,8 @@ fn verb_introspect(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
             )
             .map_err(|e| {
                 notify_bus_error(&e);
-                log_error!(
+                log_error_errno_field!(
+                    e,
                     "Failed to get all properties on interface {interface}: {}",
                     e.bus_error_message()
                 );
@@ -780,7 +783,8 @@ fn become_monitor(args: &Args, bus: &Bus, services: &[String]) -> Result {
 
     bus.call(message, args.timeout).map_err(|e| {
         notify_bus_error(&e);
-        log_error!(
+        log_error_errno_field!(
+            e,
             "Call to org.freedesktop.DBus.Monitoring.BecomeMonitor failed: {}",
             e.bus_error_message()
         );
@@ -1198,7 +1202,7 @@ fn verb_call(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
 
     let reply = bus.call(m, args.timeout).map_err(|e| {
         notify_bus_error(&e);
-        log_error!("Call failed: {}", e.bus_error_message());
+        log_error_errno_field!(e, "Call failed: {}", e.bus_error_message());
         e.errno()
     })?;
     bus_message_dump(args, &reply, DumpFlags::empty())?;
@@ -1242,7 +1246,8 @@ fn verb_get_property(argv: &[String], _: usize, args: &mut Args) -> Result<i32> 
             )
             .map_err(|e| {
                 notify_bus_error(&e);
-                log_error!(
+                log_error_errno_field!(
+                    e,
                     "Failed to get property {property} on interface {interface}: {}",
                     e.bus_error_message()
                 );
@@ -1356,7 +1361,8 @@ fn verb_set_property(argv: &[String], _: usize, args: &mut Args) -> Result<i32> 
 
     bus.call(m, args.timeout).map_err(|e| {
         notify_bus_error(&e);
-        log_error!(
+        log_error_errno_field!(
+            e,
             "Failed to set property {property} on interface {interface}: {}",
             e.bus_error_message()
         );
@@ -1660,7 +1666,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<(Args, Vec<String>)>> {
                     "infinity" => (u64::MAX, u64::MAX),
                     _ => {
                         let n = safe_atou64(arg).map_err(|e| {
-                            log_error_synthetic!(
+                            log_error_errno_field!(
                                 e,
                                 "Failed to parse --limit-messages= parameter: {arg}"
                             )

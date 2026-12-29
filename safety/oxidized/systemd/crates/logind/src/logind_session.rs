@@ -623,7 +623,7 @@ fn session_load_leader(m: &mut Manager, s: SessionId, pidfdid: u64) -> Result {
 
     let id = &session.id;
     let pidref = pidref_set_pid(session.deserialized_pid).map_err(|e| match e {
-        Errno::ESRCH => sd_shared::log_full_synthetic!(
+        Errno::ESRCH => sd_basic::log_full_errno_field!(
             sd_basic::log::LOG_WARNING,
             e,
             "Leader of session '{id}' is gone while deserializing."

@@ -8,8 +8,8 @@ use sd_basic::reboot_util::kexec_loaded;
 use sd_basic::time::{
     USEC_INFINITY, USEC_PER_MINUTE, Usec, localtime_or_gmtime_usec, mktime_or_timegm_usec, now,
 };
-use sd_basic::{Errno, Result, log_warning};
-use sd_shared::log_error_synthetic;
+use sd_basic::{Errno, Result, log_error_errno_field, log_warning};
+
 use sd_varlink::json::FormatFlags;
 
 use crate::systemctl::{Action, CLI, Context};
@@ -125,7 +125,7 @@ pub fn shutdown_parse_argv(
     let cancel = c.action == Action::CancelShutdown;
     c.when = match args.first() {
         Some(time) if !cancel => parse_shutdown_time_spec(time)
-            .map_err(|e| log_error_synthetic!(e, "Failed to parse time specification: {time}"))?,
+            .map_err(|e| log_error_errno_field!(e, "Failed to parse time specification: {time}"))?,
         // logind chooses.
         _ => USEC_INFINITY,
     };

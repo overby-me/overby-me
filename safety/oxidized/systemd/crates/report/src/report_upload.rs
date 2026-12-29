@@ -125,7 +125,7 @@ fn execute_dir_reply(args: &Args, upload_result: &mut Result, reply: &Reply) -> 
         if upload_result.is_ok() {
             *upload_result = Err(e);
         }
-        sd_basic::log_error!("Upload via Varlink failed: {error_id}");
+        sd_basic::log_error_errno_field!(e, "Upload via Varlink failed: {error_id}");
         if !reply.parameters.is_null() {
             let _ = json::dump(
                 Some(&reply.parameters),

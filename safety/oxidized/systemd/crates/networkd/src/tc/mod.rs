@@ -1,5 +1,6 @@
 //! `tc.c`: queueing disciplines and classes, what the kinds of them have in common, and all of their settings.
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::parse_util::parse_size;
 
 use self::cake::*;
@@ -160,14 +161,14 @@ fn traffic_control_handler(
 
 /// Why a value is refused, which the message about it depends on.
 enum Refused {
-    Unparsable,
+    Unparsable(Errno),
     Invalid,
     TooLarge,
 }
 
 impl From<Errno> for Refused {
-    fn from(_: Errno) -> Self {
-        Self::Unparsable
+    fn from(e: Errno) -> Self {
+        Self::Unparsable(e)
     }
 }
 
@@ -183,18 +184,19 @@ fn parse_setting<T, E: Into<Refused>>(
     } else {
         parse(c.rvalue).map_err(Into::into)
     };
-    let (what, why) = match parsed {
+    let (what, why, error) = match parsed {
         Ok(value) => {
             *data = value;
             return true;
         }
-        Err(Refused::Unparsable) => ("Failed to parse", ""),
-        Err(Refused::Invalid) => ("Invalid", ""),
-        Err(Refused::TooLarge) => ("Specified", " is too large"),
+        Err(Refused::Unparsable(e)) => ("Failed to parse", "", Some(e)),
+        Err(Refused::Invalid) => ("Invalid", "", None),
+        Err(Refused::TooLarge) => ("Specified", " is too large", None),
     };
-    conf_log!(
+    conf_log_errno_field!(
         c,
         LOG_WARNING,
+        error,
         "{what} '{}='{why}, ignoring assignment: {}",
         c.lvalue,
         c.rvalue

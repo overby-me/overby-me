@@ -23,8 +23,8 @@ use sd_basic::uid_classification::uid_is_system;
 use sd_basic::unit_name::{slice_build_subslice, unit_name_build};
 use sd_basic::user_util::uid_is_valid;
 use sd_basic::{
-    Errno, Result, conf_log, conf_log_errno, log_debug, log_error_errno, log_info,
-    log_warning_errno, string_table,
+    Errno, Result, conf_log, conf_log_errno, log_debug, log_debug_errno_field, log_error_errno,
+    log_info, log_warning_errno, string_table,
 };
 use sd_bus::Variant;
 use sd_bus::bus_type::SD_BUS_TYPE_ARRAY;
@@ -282,7 +282,9 @@ pub fn user_load(m: &mut Manager, u: UserId) -> Result {
 
     if let Some(stopping) = stopping {
         match parse_boolean(&stopping) {
-            Err(_) => log_debug!("Failed to parse 'STOPPING' boolean: {stopping}"),
+            Err(e) => {
+                log_debug_errno_field!(e, "Failed to parse 'STOPPING' boolean: {stopping}");
+            }
             Ok(b) => {
                 user.stopping = b;
                 if b && user.runtime_dir_job.is_none() {

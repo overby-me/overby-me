@@ -11,7 +11,10 @@ use sd_basic::log::{LOG_DEBUG, LOG_WARNING};
 use sd_basic::numa_util::{apply_numa_policy, numa_policy_get_type};
 use sd_basic::rlimit_util::{getrlimit, rlimit_make_const, setrlimit, setrlimit_closest};
 use sd_basic::sysctl_util::{sysctl_read_uint64, sysctl_write};
-use sd_basic::{Errno, log_debug, log_full_errno, log_warning, log_warning_errno};
+use sd_basic::{
+    Errno, log_debug, log_debug_errno_field, log_full_errno, log_warning_errno,
+    log_warning_errno_field,
+};
 
 use crate::arguments::Arguments;
 use crate::{Systemd, is_pid1};
@@ -206,10 +209,10 @@ pub fn update_numa_policy(args: &Arguments, skip_setup: bool) {
     match apply_numa_policy(&args.numa_policy) {
         Ok(()) => {}
         Err(Errno::ENOSYS) => {
-            log_debug!("NUMA support not available, ignoring.");
+            log_debug_errno_field!(Errno::ENOSYS, "NUMA support not available, ignoring.");
         }
         Err(e) if errno_is_not_supported(e) => {
-            log_warning!("NUMA policy not supported by kernel, ignoring.");
+            log_warning_errno_field!(e, "NUMA policy not supported by kernel, ignoring.");
         }
         Err(e) => {
             log_warning_errno!(e, "Failed to set NUMA memory policy, ignoring");

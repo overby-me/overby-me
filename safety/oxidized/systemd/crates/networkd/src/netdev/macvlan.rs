@@ -1,5 +1,6 @@
 //! `netdev/macvlan.c`
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::config_parse_enum;
 use sd_basic::parse_util::safe_atoi;
 use sd_netlink::linux::{ARPHRD_ETHER, MACVLAN_FLAG_NOPROMISC, MACVLAN_MACADDR_SET};
@@ -87,10 +88,11 @@ pub fn config_parse_macvlan_broadcast_queue_threshold(
         "" => None,
         "no" => Some(BC_QUEUE_THRESHOLD_DISABLE),
         _ => match safe_atoi(rvalue) {
-            Err(_) => {
-                conf_log!(
+            Err(e) => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    e,
                     "Failed to parse {lvalue}=, ignoring assignment: {rvalue}"
                 );
                 return Ok(false);

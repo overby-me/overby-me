@@ -54,7 +54,10 @@ fn factory_reset_mode_efi_variable() -> Result<FactoryResetMode> {
     }
     let text = match efi_get_variable_string(&efi_systemd_variable("FactoryResetRequest")) {
         Err(Errno::ENOENT) => {
-            log_debug!("EFI variable FactoryResetRequest is not set, skipping.");
+            log_debug_errno_field!(
+                Errno::ENOENT,
+                "EFI variable FactoryResetRequest is not set, skipping."
+            );
             return Ok(FactoryResetMode::Unspecified);
         }
         r => {

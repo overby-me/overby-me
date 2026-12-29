@@ -9,7 +9,7 @@ use sd_basic::ether_addr_util::{
 };
 use sd_basic::log::LOG_WARNING;
 use sd_basic::parse_util::{parse_boolean, safe_atou};
-use sd_basic::{Errno, Result, conf_log, log_warning, string_table};
+use sd_basic::{Errno, Result, conf_log, conf_log_errno_field, log_warning, string_table};
 use sd_device::{Device, log_device_debug, log_device_debug_errno};
 use sd_netlink::Message;
 use sd_netlink::netlink_types_rtnl::*;
@@ -294,10 +294,11 @@ pub fn config_parse_sr_iov_uint32(c: &ParseContext<'_>, data: &mut SrIovBySectio
             "" => None,
             s => match safe_atou(s) {
                 Ok(k) => Some(k),
-                Err(_) => {
-                    conf_log!(
+                Err(e) => {
+                    conf_log_errno_field!(
                         c,
                         LOG_WARNING,
+                        e,
                         "Failed to parse SR-IOV '{}=', ignoring assignment: {}",
                         c.lvalue,
                         c.rvalue
@@ -357,9 +358,10 @@ pub fn config_parse_sr_iov_link_state(
             (_, Ok(true)) => Some(SrIovLinkState::Enable),
             (_, Ok(false)) => Some(SrIovLinkState::Disable),
             _ => {
-                conf_log!(
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    Errno::EINVAL,
                     "Failed to parse SR-IOV '{}=', ignoring assignment: {}",
                     c.lvalue,
                     c.rvalue
@@ -380,10 +382,11 @@ pub fn config_parse_sr_iov_boolean(
             "" => None,
             s => match parse_boolean(s) {
                 Ok(b) => Some(b),
-                Err(_) => {
-                    conf_log!(
+                Err(e) => {
+                    conf_log_errno_field!(
                         c,
                         LOG_WARNING,
+                        e,
                         "Failed to parse '{}=', ignoring: {}",
                         c.lvalue,
                         c.rvalue
@@ -410,13 +413,16 @@ pub fn config_parse_sr_iov_mac(c: &ParseContext<'_>, data: &mut SrIovBySection) 
         };
         match mac {
             Ok(mac) => sr_iov.mac = mac,
-            Err(_) => conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse SR-IOV '{}=', ignoring assignment: {}",
-                c.lvalue,
-                c.rvalue
-            ),
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse SR-IOV '{}=', ignoring assignment: {}",
+                    c.lvalue,
+                    c.rvalue
+                );
+            }
         }
         mac.is_ok()
     })
@@ -430,15 +436,19 @@ pub fn config_parse_sr_iov_num_vfs(
         *num_vfs = None;
         return Ok(true);
     }
-    let Ok(n) = safe_atou(c.rvalue) else {
-        conf_log!(
-            c,
-            LOG_WARNING,
-            "Failed to parse {}=, ignoring assignment: {}",
-            c.lvalue,
-            c.rvalue
-        );
-        return Ok(false);
+    let n = match safe_atou(c.rvalue) {
+        Ok(v) => v,
+        Err(e) => {
+            conf_log_errno_field!(
+                c,
+                LOG_WARNING,
+                e,
+                "Failed to parse {}=, ignoring assignment: {}",
+                c.lvalue,
+                c.rvalue
+            );
+            return Ok(false);
+        }
     };
     if n > i32::MAX as u32 {
         conf_log!(

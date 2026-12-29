@@ -14,8 +14,8 @@ use sd_basic::recurse_dir::{RecurseDirFlags, readdir_all};
 use sd_basic::time::now;
 use sd_basic::user_util::UID_INVALID;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_error_errno_field, log_info, log_warning_errno, log_warning_errno_field,
 };
 use sd_shared::log_error_synthetic;
 use sd_varlink::json::{self, Builder, DispatchFlags, Value, VariantType};
@@ -168,7 +168,9 @@ pub fn tpm2_pcr_prediction_from_json(
                 .as_str()
                 .ok_or(Errno::EINVAL)
                 .and_then(unhexmem)
-                .inspect_err(|_| log_error!("Failed to decode PCR policy array hash value"))?;
+                .inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to decode PCR policy array hash value");
+                })?;
             if hash.is_empty() {
                 return Err(log_error_synthetic!(
                     Errno::EINVAL,
@@ -286,7 +288,7 @@ pub fn tpm2_policy_super_pcr(
     if single_value_pcrs != 0 {
         let selection = tpm2_tpml_pcr_selection_from_mask(single_value_pcrs, algorithm);
         previous_policy_digest = tpm2_policy_pcr(c, session, &selection).map_err(|e| match e {
-            Errno::EUCLEAN => log_debug_synthetic!(
+            Errno::EUCLEAN => log_debug_errno_field!(
                 e,
                 "PCR state changed while submitting the combined PolicyPCR expression, session needs to be restarted."
             ),
@@ -420,7 +422,7 @@ fn pcrlock_policy_load_credential(name: &str, data: &[u8]) -> Result<Tpm2PCRLock
         CredentialFlags::ALLOW_NULL,
     )?;
     if decoded.contains(&0) {
-        return Err(log_error_synthetic!(
+        return Err(log_error_errno_field!(
             Errno::EBADMSG,
             "Credential '{name}' contains embedded NUL byte, refusing."
         ));
@@ -448,7 +450,9 @@ pub fn tpm2_pcrlock_policy_from_credentials(
             log_debug!("No encrypted system credentials passed.");
             return Ok(None);
         }
-        r => r.inspect_err(|_| log_error!("Failed to open system credentials directory."))?,
+        r => r.inspect_err(|e| {
+            log_error_errno_field!(e, "Failed to open system credentials directory.");
+        })?,
     };
     let entries = readdir_all(dfd.as_fd(), RecurseDirFlags::IGNORE_DOT)
         .map_err(|e| log_error_errno!(e, "Failed to enumerate system credentials"))?;
@@ -477,11 +481,15 @@ pub fn tpm2_pcrlock_policy_from_credentials(
                 continue;
             }
         };
-        let Ok(policy) = pcrlock_policy_load_credential(name, &data) else {
-            log_warning!(
-                "Loading of pcrlock policy from credential '{ENCRYPTED_SYSTEM_CREDENTIALS_DIRECTORY}/{name}' failed, skipping."
-            );
-            continue;
+        let policy = match pcrlock_policy_load_credential(name, &data) {
+            Ok(v) => v,
+            Err(e) => {
+                log_warning_errno_field!(
+                    e,
+                    "Loading of pcrlock policy from credential '{ENCRYPTED_SYSTEM_CREDENTIALS_DIRECTORY}/{name}' failed, skipping."
+                );
+                continue;
+            }
         };
         if srk == policy.srk_handle && nv == policy.nv_handle {
             return Ok(Some(policy));

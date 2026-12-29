@@ -3,7 +3,7 @@
 use std::net::Ipv4Addr;
 
 use sd_basic::log::LOG_DEBUG;
-use sd_basic::{Errno, Result, log_full_errno_field};
+use sd_basic::{Errno, Result};
 
 /// Every host has to be able to receive a datagram of this size, RFC 791.
 pub const IPV4_MIN_REASSEMBLY_SIZE: usize = 576;
@@ -130,7 +130,7 @@ pub fn udp_packet_verify(packet: &[u8], port: u16, checksum: bool) -> Result<&[u
     let be16 = |b: &[u8]| usize::from(u16::from_be_bytes([b[0], b[1]]));
 
     let Some(header) = packet.first_chunk::<IPHDR_SIZE>() else {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "IPv4: packet ({} bytes) smaller than minimum IP header ({IPHDR_SIZE} bytes), ignoring packet.",
@@ -138,7 +138,7 @@ pub fn udp_packet_verify(packet: &[u8], port: u16, checksum: bool) -> Result<&[u
         ));
     };
     if header[0] >> 4 != IPVERSION {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "IPv4: packet is not IPv4, ignoring packet."
@@ -146,14 +146,14 @@ pub fn udp_packet_verify(packet: &[u8], port: u16, checksum: bool) -> Result<&[u
     }
     let iphdrlen = usize::from(header[0] & 0xf) * 4;
     if iphdrlen < IPHDR_SIZE {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "IPv4: IP header size ({iphdrlen} bytes) smaller than minimum ({IPHDR_SIZE} bytes), ignoring packet."
         ));
     }
     if packet.len() < iphdrlen {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "IPv4: packet ({} bytes) smaller than IP header size ({iphdrlen} bytes), ignoring packet.",
@@ -162,14 +162,14 @@ pub fn udp_packet_verify(packet: &[u8], port: u16, checksum: bool) -> Result<&[u
     }
     let totlen = be16(&header[2..4]);
     if totlen < iphdrlen {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "IPv4: packet size ({totlen} bytes) by IP header is smaller than the IP header size ({iphdrlen}), ignoring packet."
         ));
     }
     if packet.len() < totlen {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "IPv4: packet ({} bytes) smaller than expected ({totlen}) by IP header, ignoring packet.",
@@ -177,7 +177,7 @@ pub fn udp_packet_verify(packet: &[u8], port: u16, checksum: bool) -> Result<&[u
         ));
     }
     if header[9] != IPPROTO_UDP {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "IPv4: not UDP, ignoring packet."
@@ -185,7 +185,7 @@ pub fn udp_packet_verify(packet: &[u8], port: u16, checksum: bool) -> Result<&[u
     }
     let (ip, datagram) = packet[..totlen].split_at(iphdrlen);
     if ip_checksum(ip) != 0 {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "IPv4: invalid IP checksum, ignoring packet."
@@ -193,7 +193,7 @@ pub fn udp_packet_verify(packet: &[u8], port: u16, checksum: bool) -> Result<&[u
     }
 
     let Some((udp, payload)) = datagram.split_first_chunk::<UDPHDR_SIZE>() else {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "UDP: packet ({totlen} bytes) smaller than IP header + UDP header, ignoring packet."
@@ -201,14 +201,14 @@ pub fn udp_packet_verify(packet: &[u8], port: u16, checksum: bool) -> Result<&[u
     };
     let udplen = be16(&udp[4..6]);
     if udplen < UDPHDR_SIZE {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "UDP: UDP datagram ({udplen} bytes) smaller than UDP header ({UDPHDR_SIZE} bytes), ignoring packet."
         ));
     }
     if totlen != iphdrlen + udplen {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "UDP: packet length by IP header ({totlen} bytes) does not match with the one by UDP header \
@@ -218,7 +218,7 @@ pub fn udp_packet_verify(packet: &[u8], port: u16, checksum: bool) -> Result<&[u
     }
     let destination = be16(&udp[2..4]);
     if destination != usize::from(port) {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "UDP: to port {destination}, which is not the expected port ({port}), ignoring packet."
@@ -229,7 +229,7 @@ pub fn udp_packet_verify(packet: &[u8], port: u16, checksum: bool) -> Result<&[u
         && udp[6..8] != [0, 0]
         && udphdr_checksum(&ip[12..16], &ip[16..20], udp, &[payload]) != 0
     {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EBADMSG,
             "UDP: invalid UDP checksum, ignoring packet."

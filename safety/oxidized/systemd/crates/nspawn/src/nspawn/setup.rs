@@ -41,8 +41,8 @@ use sd_basic::umask_util::UmaskGuard;
 use sd_basic::user_util::{GID_INVALID, UID_INVALID, uid_is_valid};
 use sd_basic::volatile_util::VolatileMode;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full,
-    log_full_errno, log_notice, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error, log_error_errno,
+    log_error_errno_field, log_full, log_full_errno, log_notice, log_warning, log_warning_errno,
 };
 use sd_bus::Bus;
 use sd_bus::bus_util::bus_name_has_owner;
@@ -379,7 +379,7 @@ fn resolved_listening() -> bool {
     match bus_get_property_value::<String>(&bus, &BUS_RESOLVE_MGR, "DNSStubListener") {
         Ok(mode) => matches!(mode.as_str(), "udp" | "yes"),
         Err(e) => {
-            log_debug!("Failed to query DNSStubListener property: {e}");
+            log_debug_errno_field!(e, "Failed to query DNSStubListener property: {e}");
             false
         }
     }
@@ -532,12 +532,17 @@ fn copy_devnode_one(args: &Args, dest: &str, node: &str, check: bool) -> Result 
     let st = match stat(from.as_str()) {
         Ok(st) => st,
         Err(Errno::ENOENT) => {
-            log_debug!("Device node {from} does not exist, ignoring.");
+            log_debug_errno_field!(
+                Errno::ENOENT,
+                "Device node {from} does not exist, ignoring."
+            );
             return Ok(());
         }
         Err(e) => return Err(log_error_errno!(e, "Failed to stat {from}")),
     };
-    stat_verify_device_node(&st).inspect_err(|_| log_error!("'{from}' is not a device node."))?;
+    stat_verify_device_node(&st).inspect_err(|r| {
+        log_error_errno_field!(r, "'{from}' is not a device node.");
+    })?;
 
     // There is at most one directory below /dev/, as in /dev/net/tun.
     let parent = path_extract_directory(&from)
@@ -710,11 +715,11 @@ pub fn setup_keyring() -> Result {
     }) {
         Ok(_) => Ok(()),
         Err(Errno::ENOSYS) => {
-            log_debug!("Kernel keyring not supported, ignoring.");
+            log_debug_errno_field!(Errno::ENOSYS, "Kernel keyring not supported, ignoring.");
             Ok(())
         }
         Err(e) if errno_is_privilege(e) => {
-            log_debug!("Kernel keyring access prohibited, ignoring.");
+            log_debug_errno_field!(e, "Kernel keyring access prohibited, ignoring.");
             Ok(())
         }
         Err(e) => Err(log_error_errno!(e, "Setting up kernel keyring failed")),
@@ -1113,13 +1118,13 @@ pub fn recursive_chown(args: &Args, directory: &str) -> Result {
         ),
         Err(e) => {
             return Err(match e {
-                Errno::EOPNOTSUPP => log_error_synthetic!(
+                Errno::EOPNOTSUPP => log_error_errno_field!(
                     e,
                     "Automatic UID/GID adjusting is only supported for UID/GID ranges starting at multiples of 2^16 \
                      with a range of 2^16."
                 ),
                 Errno::EBADE => {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         e,
                         "Upper 16 bits of root directory UID and GID do not match."
                     )

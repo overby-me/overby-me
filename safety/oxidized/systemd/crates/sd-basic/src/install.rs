@@ -46,7 +46,7 @@ use crate::unit_name::{
     UnitNameFlags, unit_instance_is_valid, unit_name_classify, unit_name_is_valid,
     unit_name_replace_instance, unit_name_template, unit_name_to_instance, unit_name_to_type,
 };
-use crate::{conf_log, conf_log_errno};
+use crate::{conf_log, conf_log_errno, conf_log_errno_field};
 use indexmap::IndexMap;
 use nix::dir::Dir;
 use nix::fcntl::OFlag;
@@ -2333,7 +2333,14 @@ fn read_presets(scope: RuntimeScope, root_dir: Option<&str>) -> Result<Vec<UnitF
                             instances,
                         });
                     }
-                    Err(_) => conf_log!(at, LOG_WARNING, "Couldn't parse line '{line}'. Ignoring."),
+                    Err(e) => {
+                        conf_log_errno_field!(
+                            at,
+                            LOG_WARNING,
+                            e,
+                            "Couldn't parse line '{line}'. Ignoring."
+                        );
+                    }
                 }
             } else if let Some((pattern, action)) = first_word(&line, "disable")
                 .map(|p| (p, PresetAction::Disable))

@@ -21,7 +21,7 @@ use sd_basic::polkit_agent::polkit_agent_open_if_enabled;
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::string_util::empty_or_dash;
 use sd_basic::web_util::{file_url_is_valid, http_url_is_valid};
-use sd_basic::{Errno, Result, log_error, log_error_errno, log_full, log_info};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_full, log_info};
 use sd_bus::bus_util::{
     BusTransport, bus_connect_transport, bus_log_connect_error, bus_log_parse_error,
 };
@@ -238,7 +238,7 @@ fn transfer_image_common(args: &Args, m: Message) -> Result<i32> {
     }
 
     let reply = bus.call(m, 0).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to transfer image: {}",
             e.bus_error_message()
@@ -286,7 +286,7 @@ fn not_a_suitable_name(local: &str) -> Errno {
 
 /// What upstream says if there is nothing left without the suffixes.
 fn out_of_memory() -> Errno {
-    log_error_synthetic!(Errno::ENOMEM, "Out of memory.")
+    sd_basic::log_oom!()
 }
 
 /// What to download, and the name to give it, if there is to be one.
@@ -566,7 +566,7 @@ fn verb_list_transfers(_: &[String], _: usize, args: &mut Args) -> Result<i32> {
             bus_call_method(bus, &BUS_IMPORT_MGR, "ListTransfers", &())
         })
         .map_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e.errno(),
                 "Could not get transfers: {}",
                 e.bus_error_message()
@@ -614,9 +614,11 @@ fn verb_list_transfers(_: &[String], _: usize, args: &mut Args) -> Result<i32> {
 fn verb_cancel_transfer(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
     args.open_polkit_agent();
     for id in &argv[1..] {
-        let id = safe_atou(id).inspect_err(|_| log_error!("Failed to parse transfer id: {id}"))?;
+        let id = safe_atou(id).inspect_err(|r| {
+            log_error_errno_field!(r, "Failed to parse transfer id: {id}");
+        })?;
         bus_call_method(args.bus()?, &BUS_IMPORT_MGR, "CancelTransfer", &(id,)).map_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e.errno(),
                 "Could not cancel transfer: {}",
                 e.bus_error_message()
@@ -646,7 +648,7 @@ fn verb_list_images(_: &[String], _: usize, args: &mut Args) -> Result<i32> {
     let class = args.image_class.map(ImageClass::as_str);
     let reply = bus_call_method(args.bus()?, &BUS_IMPORT_MGR, "ListImages", &(class, 0u64))
         .map_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e.errno(),
                 "Could not list images: {}",
                 e.bus_error_message()
@@ -901,7 +903,10 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
                     return Ok(None);
                 }
                 args.verify = ImportVerify::from_string(arg).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Failed to parse --verify= setting: {arg}")
+                    log_error_errno_field!(
+                        Errno::EINVAL,
+                        "Failed to parse --verify= setting: {arg}"
+                    )
                 })?;
             }
             "format" => {
@@ -916,7 +921,10 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
             }
             "class" => {
                 args.image_class = Some(ImageClass::from_string(arg).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Failed to parse --class= parameter: {arg}")
+                    log_error_errno_field!(
+                        Errno::EINVAL,
+                        "Failed to parse --class= parameter: {arg}"
+                    )
                 })?);
             }
             "m" => args.image_class = Some(ImageClass::Machine),
@@ -925,7 +933,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
             "C" => args.image_class = Some(ImageClass::Confext),
             "keep-download" => {
                 let keep = parse_boolean(arg).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --keep-download= value: {arg}")
+                    log_error_errno_field!(e, "Failed to parse --keep-download= value: {arg}")
                 })?;
                 args.import_flags.set(ImportFlags::PULL_KEEP_DOWNLOAD, keep);
                 args.import_flags_mask |= ImportFlags::PULL_KEEP_DOWNLOAD;

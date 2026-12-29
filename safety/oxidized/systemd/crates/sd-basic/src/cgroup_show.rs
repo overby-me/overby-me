@@ -271,8 +271,7 @@ pub fn show_cgroup_get_path_and_warn(
     } else {
         cg_get_root_path().map_err(|e| {
             if e == Errno::ENOMEDIUM {
-                log_error!(
-                    "Failed to get root control group path.\nNo cgroup filesystem mounted on /sys/fs/cgroup"
+                log_error_errno_field!( Errno::ENOMEDIUM, "Failed to get root control group path.\nNo cgroup filesystem mounted on /sys/fs/cgroup"
                 );
                 return e;
             }

@@ -19,7 +19,7 @@ use nix::sys::stat::Mode;
 use nix::unistd::read;
 use sd_basic::path_util::path_join;
 use sd_basic::{Errno, Result, log_error_errno};
-use sd_device::{Device, log_device_debug, log_device_error_errno};
+use sd_device::{Device, log_device_debug, log_device_debug_errno_field, log_device_error_errno};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION};
@@ -116,9 +116,10 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
         return Err(Errno::EINVAL);
     }
 
-    let is_fido = is_fido_security_token_desc(&desc[..desc_len]).inspect_err(|_| {
-        log_device_debug!(
+    let is_fido = is_fido_security_token_desc(&desc[..desc_len]).inspect_err(|e| {
+        log_device_debug_errno_field!(
             &hid_device,
+            e,
             "Failed to parse report descriptor at '{desc_path}'."
         );
     })?;

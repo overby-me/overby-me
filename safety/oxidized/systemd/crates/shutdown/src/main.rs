@@ -56,7 +56,7 @@ use sd_basic::virt::{Virtualization, detect_container, detect_virtualization};
 use sd_basic::watchdog::{watchdog_close, watchdog_ping, watchdog_set_device, watchdog_setup};
 use sd_basic::{
     Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_notice,
-    log_struct, log_struct_errno, log_warning, log_warning_errno,
+    log_struct, log_struct_errno, log_warning, log_warning_errno, log_warning_errno_field,
 };
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::main_function_with_positive_failure;
@@ -300,7 +300,9 @@ fn init_watchdog() {
     // binary. If it is set we'll insist on it being set to 1 however.
     if let Some(s) = secure_getenv("WATCHDOG_PID") {
         match parse_pid(&s) {
-            Err(_e) => log_warning!("Failed to parse $WATCHDOG_PID, ignoring: {s}"),
+            Err(e) => {
+                log_warning_errno_field!(e, "Failed to parse $WATCHDOG_PID, ignoring: {s}");
+            }
             Ok(pid) if pid != getpid_cached() => {
                 log_warning!(
                     "$WATCHDOG_PID set, but not to {}, skipping watchdog logic.",
@@ -354,7 +356,9 @@ fn sleep_until_minimum_uptime() {
     if let Some(e) = secure_getenv("MINIMUM_UPTIME_USEC") {
         match safe_atou64(&e) {
             Ok(usec) => minimum_uptime_usec = usec,
-            Err(_e) => log_warning!("Failed to parse $MINIMUM_UPTIME_USEC, ignoring: {e}"),
+            Err(r) => {
+                log_warning_errno_field!(r, "Failed to parse $MINIMUM_UPTIME_USEC, ignoring: {e}");
+            }
         }
     } else if detect_virtualization() != Ok(Virtualization::None) {
         // Unlike in containers and VMs, on bare metal the screen output isn't flushed out before we

@@ -17,7 +17,9 @@ use sd_basic::log::{LOG_DEBUG, LOG_WARNING};
 use sd_basic::os_util::use_fancy_name;
 use sd_basic::polkit_agent::polkit_agent_open_if_enabled;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_MONTH, USEC_PER_YEAR, Usec, now};
-use sd_basic::{Errno, Result, log_error_errno, log_info};
+use sd_basic::{
+    Errno, Result, log_error_errno, log_error_errno_field, log_full_errno_field, log_info,
+};
 use sd_bus::names::{
     BUS_ERROR_FILE_IS_PROTECTED, BUS_ERROR_NO_HARDWARE_SERIAL, BUS_ERROR_NO_PRODUCT_UUID,
     BUS_ERROR_READ_ONLY_FILESYSTEM, SD_BUS_ERROR_INTERACTIVE_AUTHORIZATION_REQUIRED,
@@ -33,6 +35,7 @@ use sd_bus_shared::bus_util::{
 };
 use sd_bus_shared::parse_argument::parse_machine_argument;
 use sd_shared::format_table::{Cell, CellData, Table, TableErsatz};
+use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{
     HELP, HOST, INTROSPECT_CLI, JSON, LOWERCASE_J, MACHINE, NO_ASK_PASSWORD, Opt, VERSION,
@@ -42,7 +45,6 @@ use sd_shared::parse_argument::parse_json_argument;
 use sd_shared::verbs::{
     Cli, CommandDescription, VERB_ANY, VerbFlags, command, verb, verb_default_noarg,
 };
-use sd_shared::{log_error_synthetic, log_full_synthetic};
 use sd_varlink::json::{self, FormatFlags, ParseFlags};
 
 struct Context {
@@ -410,7 +412,7 @@ fn print_status_info(i: &StatusInfo, product_uuid: Id128, hardware_serial: Optio
 
 fn get_one_name(bus: &Bus, attr: &str) -> Result<String> {
     bus_get_property_value(bus, &BUS_HOSTNAME, attr).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Could not get property: {}",
             e.bus_error_message()
@@ -424,7 +426,7 @@ fn print_one_name(bus: &Bus, attr: &str) -> Result<i32> {
 }
 
 fn query_failed(e: &Error) -> Errno {
-    log_error_synthetic!(
+    log_error_errno_field!(
         e.errno(),
         "Failed to query system properties: {}",
         e.bus_error_message()
@@ -481,7 +483,7 @@ fn show_all_names(c: &Context) -> Result<i32> {
                 SD_BUS_ERROR_UNKNOWN_METHOD,
             ]);
             let message = e.bus_error_message();
-            log_full_synthetic!(
+            log_full_errno_field!(
                 level(quiet),
                 e.errno(),
                 "Failed to query product UUID, ignoring: {message}"
@@ -498,7 +500,7 @@ fn show_all_names(c: &Context) -> Result<i32> {
                 SD_BUS_ERROR_UNKNOWN_METHOD,
             ]) || errno_is_device_absent(e.errno());
             let message = e.bus_error_message();
-            log_full_synthetic!(
+            log_full_errno_field!(
                 level(quiet),
                 e.errno(),
                 "Failed to query hardware serial, ignoring: {message}"
@@ -545,7 +547,7 @@ fn get_hostname_based_on_flag(c: &Context) -> Result<i32> {
 fn verb_show_status(_: &[String], _: usize, c: &mut Context) -> Result<i32> {
     if c.json_format_flags.enabled() {
         let reply = bus_call_method(c.bus(), &BUS_HOSTNAME, "Describe", &()).map_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e.errno(),
                 "Could not get description: {}",
                 e.bus_error_message()
@@ -577,7 +579,7 @@ fn set_simple_string_internal(c: &Context, target: &str, method: &str, value: &s
     bus_call_method(c.bus(), &BUS_HOSTNAME, method, &(value, c.ask_password))
         .map(drop)
         .inspect_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e.errno(),
                 "Could not set {target}: {}",
                 e.bus_error_message()
@@ -685,7 +687,7 @@ fn show_tags(c: &Context) -> Result<i32> {
         // Older versions of hostnamed have none.
         Err(e) if e.has_name(SD_BUS_ERROR_UNKNOWN_PROPERTY) => String::new(),
         Err(e) => {
-            return Err(log_error_synthetic!(
+            return Err(log_error_errno_field!(
                 e.errno(),
                 "Could not get property: {}",
                 e.bus_error_message()
@@ -741,7 +743,7 @@ fn verb_get_or_set_tags(args: &[String], _: usize, c: &mut Context) -> Result<i3
         bus_call_method(c.bus(), &BUS_HOSTNAME, "SetTags", &(plain,))
     };
     r.map_err(|e| {
-        log_error_synthetic!(e.errno(), "Could not set tags: {}", e.bus_error_message())
+        log_error_errno_field!(e.errno(), "Could not set tags: {}", e.bus_error_message())
     })?;
     Ok(0)
 }

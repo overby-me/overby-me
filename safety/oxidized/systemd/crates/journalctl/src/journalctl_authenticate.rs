@@ -18,7 +18,10 @@ use sd_basic::stat_util::is_dir;
 use sd_basic::string_util::string_erase;
 use sd_basic::time::{format_timespan, now};
 use sd_basic::tmpfile_util::{LinkTmpfileFlags, link_tmpfile, open_tmpfile_linkable};
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_full_errno, log_info};
+use sd_basic::{
+    Errno, Result, log_debug, log_error, log_error_errno, log_error_errno_field, log_full_errno,
+    log_info,
+};
 use sd_journal::fsprg::{
     FSPRG_RECOMMENDED_SECPAR, FSPRG_RECOMMENDED_SEEDLEN, fsprg_generate_state, fsprg_state_size,
 };
@@ -59,7 +62,8 @@ pub fn action_setup_keys(args: &Args) -> Result {
             return Err(Errno::ENOTDIR);
         }
         Err(Errno::ENOENT) => {
-            log_error!(
+            log_error_errno_field!(
+                Errno::ENOENT,
                 "Directory /var/log/journal/ does not exist, must be using persistent logging for FSS."
             );
             return Err(Errno::ENOENT);

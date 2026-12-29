@@ -1,5 +1,6 @@
 //! `netdev/vlan.c`
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::parse_util::parse_range;
 use sd_netlink::linux::{
@@ -80,13 +81,14 @@ pub fn config_parse_vlan_qos_maps(c: &ParseContext<'_>, maps: &mut VLanQosMaps) 
         maps.clear();
         return Ok(false);
     }
-    let failed = |s: &str| {
-        conf_log!(
+    let failed = |e: Errno, s: &str| {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Failed to parse {}, ignoring: {s}",
             c.lvalue
-        )
+        );
     };
     let mut p = Some(c.rvalue);
     loop {
@@ -99,11 +101,11 @@ pub fn config_parse_vlan_qos_maps(c: &ParseContext<'_>, maps: &mut VLanQosMaps) 
                 Ok(map) => {
                     maps.insert(map);
                 }
-                Err(_) => failed(&w),
+                Err(e) => failed(e, &w),
             },
             Ok(None) => return Ok(false),
-            Err(_) => {
-                failed(c.rvalue);
+            Err(e) => {
+                failed(e, c.rvalue);
                 return Ok(false);
             }
         }

@@ -7,7 +7,9 @@ use sd_basic::hexdecoct::unbase64mem;
 use sd_basic::parse_util::{parse_boolean, safe_atoi, safe_atou, safe_atou64};
 use sd_basic::path_util::path_is_absolute;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, Usec, parse_sec_fix_0};
-use sd_basic::{Errno, Result, log_error_errno, log_warning, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_error_errno, log_warning, log_warning_errno, log_warning_errno_field,
+};
 use sd_cryptsetup::cryptsetup_util::CRYPT_ANY_SLOT;
 use sd_cryptsetup::libfido2_util::Fido2EnrollFlags;
 use sd_cryptsetup::pkcs11_util::pkcs11_uri_valid;
@@ -350,8 +352,11 @@ fn parse_option_with_value(
                     args.ask_password_flags.set(A::ECHO, b);
                     args.ask_password_flags.set(A::SILENT, !b);
                 }
-                Err(_) => {
-                    log_warning!("Invalid password-echo= option \"{val}\", ignoring.");
+                Err(e) => {
+                    log_warning_errno_field!(
+                        e,
+                        "Invalid password-echo= option \"{val}\", ignoring."
+                    );
                 }
             }
         }
@@ -364,8 +369,11 @@ fn parse_option_with_value(
                     Ok(b) => args
                         .ask_password_flags
                         .set(A::ACCEPT_CACHED | A::PUSH_CACHE, b),
-                    Err(_) => {
-                        log_warning!("Invalid password-cache= option \"{val}\", ignoring.");
+                    Err(e) => {
+                        log_warning_errno_field!(
+                            e,
+                            "Invalid password-cache= option \"{val}\", ignoring."
+                        );
                         return Ok(());
                     }
                 }

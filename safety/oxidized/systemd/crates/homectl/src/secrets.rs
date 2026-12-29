@@ -8,7 +8,9 @@ use sd_basic::glyph_util::{Glyph, emoji_enabled, glyph};
 use sd_basic::password_quality_util::suggest_passwords;
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::user_util::is_this_me;
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_notice};
+use sd_basic::{
+    Errno, Result, log_debug, log_error, log_error_errno, log_error_errno_field, log_notice,
+};
 use sd_bus::Error;
 use sd_bus::names::*;
 use sd_home_shared::{
@@ -224,7 +226,7 @@ pub fn handle_generic_user_record_error(
             log_notice!("Security token PIN incorrect, please try again (only one try left!).");
             acquire_token_pin(user_name, hr, ask)
         }
-        _ => Err(log_error_synthetic!(
+        _ => Err(log_error_errno_field!(
             error.errno(),
             "Operation on home {user_name} failed: {}",
             error.bus_error_message()

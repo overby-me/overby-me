@@ -33,7 +33,9 @@ use sd_basic::sync_util::syncfs_path;
 use sd_basic::time::{USEC_INFINITY, Usec};
 use sd_basic::tmpfile_util::tempfn_random_child;
 use sd_basic::xattr_util::xsetxattr_strv;
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_info, log_notice_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_info, log_notice_errno,
+};
 use sd_shared::install_file::parse_source_date_epoch;
 use sd_shared::log_error_synthetic;
 use std::collections::HashMap;
@@ -624,11 +626,11 @@ fn do_make_symlinks(p: &Partition, root: &str) -> Result {
     for (path, target) in &p.make_symlinks {
         let flags = ChaseFlags::PREFIX_ROOT | ChaseFlags::PARENT | ChaseFlags::EXTRACT_FILENAME;
         let c = chase(path, Some(root), flags)
-            .map_err(|e| log_error_errno!(e, "Failed to resolve {path} in {root}"))?;
+            .map_err(|e| log_error_errno_field!(e, "Failed to resolve {path} in {root}"))?;
         let name = c.path;
         let parent_fd =
             c.fd.ok_or(Errno::ENOENT)
-                .map_err(|e| log_error_errno!(e, "Failed to resolve {path} in {root}"))?;
+                .map_err(|e| log_error_errno_field!(e, "Failed to resolve {path} in {root}"))?;
         symlinkat(target.as_str(), &parent_fd, name.as_str())
             .map_err(|e| log_error_errno!(e, "Failed to create symlink at {path} to {target}"))?;
         if ts != USEC_INFINITY {

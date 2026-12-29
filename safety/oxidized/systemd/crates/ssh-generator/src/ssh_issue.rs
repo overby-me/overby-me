@@ -23,7 +23,9 @@ use sd_basic::tmpfile_util::{
     LinkTmpfileFlags, TmpfileCleanup, flink_tmpfile_at, open_tmpfile_linkable,
 };
 use sd_basic::virt::detect_virtualization;
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_notice, log_warning};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno_field, log_error_errno, log_notice, log_warning,
+};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION, option_long};
@@ -128,7 +130,10 @@ fn verb_rm_vsock(_: &[String], _: usize, c: &mut Context) -> Result<i32> {
     match nix::unistd::unlink(path.as_str()) {
         Ok(()) => log_debug!("Successfully removed '{path}'."),
         Err(Errno::ENOENT) => {
-            log_debug!("File '{path}' does not exist, no operation executed.");
+            log_debug_errno_field!(
+                Errno::ENOENT,
+                "File '{path}' does not exist, no operation executed."
+            );
         }
         Err(e) => return Err(log_error_errno!(e, "Failed to remove '{path}'")),
     }

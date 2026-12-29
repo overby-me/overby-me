@@ -27,8 +27,8 @@ use sd_basic::process_util::{
 use sd_basic::terminal_util::{lock_dev_console, open_terminal, tcgetattr, tcsetattr};
 use sd_basic::vconsole_util::vconsole_keymap_from_efi;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_notice, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno, log_notice,
+    log_notice_errno_field, log_warning, log_warning_errno,
 };
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function_with_positive_failure};
@@ -358,7 +358,7 @@ fn font_load_and_wait(fd: BorrowedFd, vc: &str, c: &Context) -> Result<bool> {
         Ok(()) => {}
         // verify_source_vc() has told about it already.
         Err(e @ Errno::EBUSY) => {
-            log_debug_errno!(
+            log_debug_errno_field!(
                 e,
                 "Virtual console {vc} is not in KD_TEXT, skipping font setup."
             );
@@ -450,7 +450,7 @@ fn read_font(src_fd: BorrowedFd) -> Option<ConsoleFont> {
 
 fn copy_font(font: &mut ConsoleFont, fd: BorrowedFd, i: u32) {
     if let Err(e) = verify_vc_display_mode(fd) {
-        log_debug_errno!(e, "KD_FONT_OP_SET skipped: tty{i} is not in text mode");
+        log_debug_errno_field!(e, "KD_FONT_OP_SET skipped: tty{i} is not in text mode");
         return;
     }
     if let Err(e) = console_ioctl::set_font(fd, font) {
@@ -577,8 +577,9 @@ fn verify_source_vc(src_vc: &str) -> Result<SourceVc> {
         log_error_errno!(e, "Virtual console {src_vc} is not in K_XLATE or K_UNICODE")
     })?;
     // The rest can still be set up, but setfont(8) ignores this silently.
-    if verify_vc_display_mode(fd.as_fd()).is_err() {
-        log_notice!(
+    if let Err(e) = verify_vc_display_mode(fd.as_fd()) {
+        log_notice_errno_field!(
+            e,
             "Virtual console {src_vc} is not in KD_TEXT, font settings likely won't be applied."
         );
     }

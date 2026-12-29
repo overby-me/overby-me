@@ -66,7 +66,10 @@ pub fn ioprio_class_to_string_alloc(class: i32) -> Result<String> {
 pub fn ioprio_class_from_string(s: &str) -> Result<i32> {
     match CLASS_NAMES.iter().position(|name| *name == s) {
         Some(class) => Ok(class as i32),
-        None => safe_atou_bounded(s, 0, NR_CLASSES - 1).map(|class| class as i32),
+        // Whatever is wrong with the number, C says EINVAL.
+        None => safe_atou_bounded(s, 0, NR_CLASSES - 1)
+            .map(|class| class as i32)
+            .or(Err(Errno::EINVAL)),
     }
 }
 
@@ -78,7 +81,7 @@ mod tests {
     fn classes_have_names_or_numbers() {
         assert_eq!(ioprio_class_from_string("realtime"), Ok(IOPRIO_CLASS_RT));
         assert_eq!(ioprio_class_from_string("3"), Ok(IOPRIO_CLASS_IDLE));
-        assert_eq!(ioprio_class_from_string("8"), Err(Errno::ERANGE));
+        assert_eq!(ioprio_class_from_string("8"), Err(Errno::EINVAL));
         assert_eq!(
             ioprio_class_to_string_alloc(2).as_deref(),
             Ok("best-effort")

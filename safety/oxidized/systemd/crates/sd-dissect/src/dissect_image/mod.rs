@@ -200,15 +200,17 @@ pub fn dissect_log_error(
         Errno::ENOMSG => "No suitable partitions found.",
         Errno::EUCLEAN => "Partition with ambiguous file system superblock signature found.",
         Errno::EPROTONOSUPPORT => {
-            log_full!(
+            log_full_errno_field!(
                 log_level,
+                Errno::EPROTONOSUPPORT,
                 "Device '{name}' is a loopback block device with partition scanning turned off, please turn it on."
             );
             return r;
         }
         Errno::EBADR => {
-            log_full!(
+            log_full_errno_field!(
                 log_level,
+                Errno::EBADR,
                 "Combining partitioned images (such as '{name}') with external Verity data (such as '{}') not supported. (Consider setting $SYSTEMD_DISSECT_VERITY_SIDECAR=0 to disable automatic discovery of external Verity data.)",
                 verity.and_then(|v| v.data_path.as_deref()).unwrap_or("n/a")
             );

@@ -6,11 +6,12 @@ use std::collections::HashMap;
 use sd_basic::Result;
 use sd_basic::ansi_color::{ansi_highlight_red, ansi_normal};
 use sd_basic::glyph_util::{Glyph, glyph};
+use sd_basic::log_error_errno_field;
 use sd_basic::special::SPECIAL_DEFAULT_TARGET;
 use sd_basic::time::{USEC_PER_MSEC, Usec, format_timespan, timestamp_is_set};
 use sd_basic::unit_def::unit_dbus_path_from_name;
 use sd_bus::Bus;
-use sd_shared::log_error_synthetic;
+
 use sd_shared::pager::pager_open;
 
 use crate::analyze::{Args, UNIT_INTERFACE, acquire_bus, bus_get_unit_property_strv, get_property};
@@ -112,7 +113,7 @@ impl Chain<'_> {
     fn list_dependencies(&self, name: &str) -> Result {
         let path = unit_dbus_path_from_name(name);
         let id = get_property::<String>(self.bus, &path, UNIT_INTERFACE, "Id")
-            .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get ID: {e}"))?;
+            .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get ID: {e}"))?;
 
         let start = self.boot.userspace_time;
         match self.unit_times.get(id.as_str()) {

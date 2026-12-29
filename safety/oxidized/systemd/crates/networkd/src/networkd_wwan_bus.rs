@@ -10,7 +10,7 @@
 use sd_basic::af_list::af_to_ipv4_ipv6;
 use sd_basic::in_addr_util::in_addr_from_string;
 use sd_basic::socket_netlink::in_addr_port_ifindex_name_from_string_auto;
-use sd_basic::{log_full, log_full_errno_field};
+use sd_basic::{log_error_errno_field, log_full_errno_field, log_warning_errno_field};
 use sd_bus::bus_type::{SD_BUS_TYPE_ARRAY, SD_BUS_TYPE_DICT_ENTRY};
 use sd_bus::names::SD_BUS_ERROR_UNKNOWN_METHOD;
 use sd_bus::{Bus, DictEntry, Encode, Message as BusMessage, ObjectPath, Variant};
@@ -25,7 +25,6 @@ use sd_daemon_shared::bus_event::{
     bus_call_method_async, bus_match_signal_async_floating,
 };
 use sd_event::{Enabled, SourceId};
-use sd_shared::log_error_synthetic;
 
 use crate::forward::*;
 use crate::networkd_link::link_get_by_name;
@@ -195,8 +194,9 @@ fn bearer_get_all_handler(m: &mut Manager, message: &BusMessage, b: &Rc<Bearer>)
         } else {
             LOG_WARNING
         };
-        log_full!(
+        log_full_errno_field!(
             level,
+            e,
             "Could not get properties of bearer \"{}\": {}",
             b.path,
             e.bus_error_message()
@@ -652,13 +652,18 @@ fn modem_add(m: &mut Manager, path: &str, message: &BusMessage) -> Result {
     }
     log_info!("ModemManager: modem found at {path}");
 
-    let modem = modem_new(m, path)
-        .inspect_err(|_| log_warning!("Failed to initialize modem at {path}, ignoring"))?;
-    modem_match_properties_changed(m, &modem).inspect_err(|_| {
-        log_warning!("Failed to match on properties changed at {path}, ignoring")
+    let modem = modem_new(m, path).inspect_err(|e| {
+        log_warning_errno_field!(e, "Failed to initialize modem at {path}, ignoring");
     })?;
-    modem_map_all_properties(m, &modem, message)
-        .inspect_err(|_| log_warning!("Failed to map properties at {path}, ignoring"))
+    modem_match_properties_changed(m, &modem).inspect_err(|e| {
+        log_warning_errno_field!(
+            e,
+            "Failed to match on properties changed at {path}, ignoring"
+        );
+    })?;
+    modem_map_all_properties(m, &modem, message).inspect_err(|e| {
+        log_warning_errno_field!(e, "Failed to map properties at {path}, ignoring");
+    })
 }
 
 fn modem_remove(m: &mut Manager, path: &str) {
@@ -673,7 +678,11 @@ fn modem_remove(m: &mut Manager, path: &str) {
 
 fn enumerate_modems_handler(m: &mut Manager, message: &BusMessage) -> Result {
     if let Some(e) = message.error() {
-        log_warning!("Could not get managed objects: {}", e.bus_error_message());
+        log_warning_errno_field!(
+            e,
+            "Could not get managed objects: {}",
+            e.bus_error_message()
+        );
         return Ok(());
     }
 
@@ -758,7 +767,7 @@ fn name_owner_changed_signal(m: &mut Manager, message: &BusMessage) -> bool {
 
 pub fn manager_match_mm_signals(m: &mut Manager) -> Result {
     let bus = bus(m)?;
-    let failed = |e, what| log_error_synthetic!(e, "Failed to request signal for {what}");
+    let failed = |e, what| log_error_errno_field!(e, "Failed to request signal for {what}");
 
     let dbus = Some("org.freedesktop.DBus");
     let (path, member) = (Some("/org/freedesktop/DBus"), Some("NameOwnerChanged"));

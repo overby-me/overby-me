@@ -33,7 +33,8 @@ use sd_basic::vconsole_util::{
     x11_convert_to_vconsole,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_error_errno, log_info, log_notice, log_warning_errno,
+    Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_info, log_notice,
+    log_warning_errno,
 };
 use sd_bus::bus_objects::{
     SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE as EMITS_CHANGE, SD_BUS_VTABLE_UNPRIVILEGED as UNPRIVILEGED,
@@ -57,7 +58,7 @@ use sd_daemon_shared::service_util::{
     OPTION_GROUPS_BUS, service_cli, service_command, service_parse_argv,
 };
 use sd_daemon_shared::{Daemon, application};
-use sd_shared::log_error_synthetic;
+
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::verbs::{Cli, Item};
 
@@ -118,7 +119,7 @@ fn vconsole_reload(bus: &Bus) {
         "RestartUnit",
         &("systemd-vconsole-setup.service", "replace"),
     ) {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to issue method call: {}",
             e.bus_error_message()

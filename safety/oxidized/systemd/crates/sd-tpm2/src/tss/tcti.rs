@@ -13,7 +13,7 @@ use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use sd_basic::dlfcn_util::Library;
 use sd_basic::errno::strerror;
 use sd_basic::log::LOG_DEBUG;
-use sd_basic::{Errno, log_debug, log_debug_errno};
+use sd_basic::{Errno, log_debug, log_debug_errno, log_debug_errno_field};
 
 use super::constants::{TPM2_MAX_RESPONSE_SIZE, TPM2_RC_SUCCESS};
 use super::rc::Tss2Rc;
@@ -110,7 +110,7 @@ impl Module {
         const SYMBOL: &str = "Tss2_Tcti_Info";
         let library = Library::open(file).map_err(|(e, error)| {
             let error = error.unwrap_or_else(|| strerror(e));
-            log_debug!("Failed to load {file}: {error}");
+            log_debug_errno_field!(e, "Failed to load {file}: {error}");
             OpenError::NoModule
         })?;
         log_debug!("Loaded '{file}' via dlopen()");

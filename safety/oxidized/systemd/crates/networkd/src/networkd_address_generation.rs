@@ -1,5 +1,6 @@
 //! Makes IPv6 addresses from a prefix, as Token= says.
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::ether_addr_util::{HW_ADDR_MAX_SIZE, INFINIBAND_ALEN};
 use sd_basic::id128::{Id128, id128_from_string_nonzero, sd_id128_get_machine_app_specific};
 use sd_basic::in_addr_util::in_addr_prefix_covers;
@@ -313,9 +314,10 @@ pub fn config_parse_address_generation_type(
         None => Ipv6Addr::UNSPECIFIED,
         Some(Ok(address)) => address,
         Some(Err(_)) => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::EINVAL,
                 "Failed to parse IP address in {lvalue}=, ignoring assignment: {rvalue}"
             );
             return Ok(false);

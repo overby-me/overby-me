@@ -196,7 +196,10 @@ fn read_credential_with_decryption_full(name: &str, is_string: bool) -> Result<O
         Ok(data) => data,
         Err(Errno::ENOENT) => return Ok(None),
         Err(Errno::E2BIG) => {
-            crate::log_error!("Encrypted credential '{name}' exceeds the size limit.");
+            crate::log_error_errno_field!(
+                Errno::E2BIG,
+                "Encrypted credential '{name}' exceeds the size limit."
+            );
             return Err(Errno::E2BIG);
         }
         Err(e) => {
@@ -220,7 +223,7 @@ fn read_credential_with_decryption_full(name: &str, is_string: bool) -> Result<O
         CredentialFlags::ANY_SCOPE,
     )?;
     if refuse(&decrypted) {
-        return Err(crate::log_full_errno_field!(
+        return Err(crate::log_full_synthetic!(
             crate::log::LOG_ERR,
             Errno::EBADMSG,
             "Decrypted credential '{name}' contains embedded NUL bytes, refusing."
@@ -1128,7 +1131,7 @@ fn load_pcr_signature(path: Option<&str>) -> Result<Value> {
             crate::log_error_errno!(Errno::EHOSTDOWN, "Couldn't find PCR signature file")
         }
         Errno::EBADMSG => {
-            crate::log_error!("PCR signature file is malformed.");
+            crate::log_error_errno_field!(e, "PCR signature file is malformed.");
             e
         }
         _ => crate::log_error_errno!(e, "Failed to load PCR signature"),
@@ -1527,8 +1530,11 @@ fn ipc_call(method: &str, parameters: &Map, field: &str) -> Result<Vec<u8>> {
                 .as_i64()
                 .map_or(Errno::EBADR, |e| Errno::from_raw(e as i32)),
         };
-        crate::log_error!("Failed to {}: {id}", method.to_ascii_lowercase());
-        return Err(error);
+        return Err(crate::log_error_errno_field!(
+            error,
+            "Failed to {}: {id}",
+            method.to_ascii_lowercase()
+        ));
     }
     unbase64mem(reply["parameters"][field].as_str().ok_or(Errno::EPROTO)?)
 }

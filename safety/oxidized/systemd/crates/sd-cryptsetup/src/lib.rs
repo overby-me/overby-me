@@ -16,8 +16,4 @@ pub mod pkcs11_util;
 pub use sd_basic::{Errno, Result, dlopen_notes};
 pub use sd_shared::cryptsetup_util;
 
-/// As `log_error_synthetic!` of sd-shared, at debug level
-#[macro_export]
-macro_rules! log_debug_synthetic {
-    ($errno:expr, $($arg:tt)+) => { sd_shared::log_full_synthetic!(sd_basic::log::LOG_DEBUG, $errno, $($arg)+) };
-}
+pub use sd_basic::log_debug_synthetic;

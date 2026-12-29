@@ -7,7 +7,9 @@ use sd_basic::env_util::getenv_steal_erase;
 use sd_basic::hexdecoct::unbase64mem;
 use sd_basic::memory_util::Erased;
 use sd_basic::time::Usec;
-use sd_basic::{Errno, Result, log_debug, log_error_errno, log_info, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno_field, log_error_errno, log_info, log_warning_errno,
+};
 use sd_shared::cryptsetup_util::{
     CRYPT_LUKS2, CryptDevice, cryptsetup_get_keyslot_from_token, cryptsetup_get_token_as_json,
     errno_is_cryptsetup_token_skip,
@@ -17,7 +19,6 @@ use sd_varlink::json::{Kind, Value};
 
 use crate::fido2_util::fido2_read_salt_file;
 use crate::libfido2_util::{Fido2EnrollFlags, fido2_have_device, fido2_use_hmac_hash};
-use crate::log_debug_synthetic;
 
 /// Where the salt comes from.
 #[derive(Clone, Copy, Debug)]
@@ -210,7 +211,7 @@ pub fn acquire_fido2_key_auto(
             "No valid FIDO2 token data found."
         )),
         // The caller waits for a token.
-        Some(Err(e @ Errno::EAGAIN)) => Err(log_debug_synthetic!(
+        Some(Err(e @ Errno::EAGAIN)) => Err(log_debug_errno_field!(
             e,
             "FIDO2 token does not exist, or UV is blocked."
         )),

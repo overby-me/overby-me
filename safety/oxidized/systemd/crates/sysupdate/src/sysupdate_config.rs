@@ -3,6 +3,7 @@
 use sd_basic::Result;
 use sd_basic::condition::{Condition, ConditionType};
 use sd_basic::conf_log;
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::ParseContext;
 use sd_basic::log::LOG_WARNING;
 use sd_basic::specifier::{specifier_printf, system_and_tmp_specifier_table};
@@ -25,10 +26,11 @@ pub(crate) fn expand_specifiers(
 ) -> Option<String> {
     let table = system_and_tmp_specifier_table();
     let r = specifier_printf(text, max_length, &table, root, &());
-    if r.is_err() {
-        conf_log!(
+    if let Err(e) = r {
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            e,
             "Failed to expand specifiers in {}=, ignoring: {complaint}",
             c.lvalue
         );

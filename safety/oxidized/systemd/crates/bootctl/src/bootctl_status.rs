@@ -32,7 +32,8 @@ use sd_basic::path_util::{path_join, skip_leading_slash};
 use sd_basic::string_util::{enabled_disabled, endswith_no_case, yes_no};
 use sd_basic::tpm2_util::{Tpm2Support, tpm2_support_full};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_info,
+    log_warning_errno,
 };
 use sd_boot_shared::bootspec::{
     BootConfig, LoaderConfStatus, boot_config_default_entry, boot_entry_to_json, show_boot_entries,
@@ -179,7 +180,7 @@ fn print_efi_option(args: &Args, id: u16, n_printed: &mut u32, in_order: bool) {
 
 fn status_variables(args: &Args) -> Result {
     let options = efi_get_boot_options().map_err(|e| match e {
-        Errno::ENOENT => log_error_synthetic!(
+        Errno::ENOENT => log_error_errno_field!(
             e,
             "Failed to access EFI variables, efivarfs needs to be available at /sys/firmware/efi/efivars/."
         ),

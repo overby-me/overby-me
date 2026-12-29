@@ -1020,7 +1020,7 @@ fn exec_parameters_deserialize(f: &mut &[u8], fds: &mut FdSet) -> Result<ExecPar
             "fds" => {
                 let n = p.n_socket_fds + p.n_stashed_fds;
                 if n == 0 {
-                    return Err(log_full_errno_field!(
+                    return Err(sd_basic::log_full_synthetic!(
                         LOG_WARNING,
                         Errno::EINVAL,
                         "Got exec-parameters-fds= without \
@@ -1206,7 +1206,7 @@ fn exec_context_serialize(c: &ExecContext, out: &mut Vec<u8>) -> Result {
     serialize_item(f, "exec-context-private-tmp", c.private_tmp.as_str())?;
     // A unit that failed to load never goes through unit_patch_contexts(), but can be stopped.
     let Some(private_var_tmp) = c.private_var_tmp else {
-        return Err(log_full_errno_field!(
+        return Err(sd_basic::log_full_synthetic!(
             LOG_DEBUG,
             Errno::EINVAL,
             "PrivateVarTmp= is not set up, unit was not fully loaded, refusing."

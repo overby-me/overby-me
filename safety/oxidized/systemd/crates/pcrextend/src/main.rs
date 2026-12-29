@@ -20,7 +20,8 @@ use sd_basic::escape::cescape;
 use sd_basic::log::{LOG_ERR, LOG_INFO};
 use sd_basic::sd_messages::{SD_MESSAGE_TPM_NVPCR_EXTEND, SD_MESSAGE_TPM_PCR_EXTEND};
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_info, log_notice, log_struct,
+    Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_info, log_notice,
+    log_notice_errno_field, log_struct,
 };
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
@@ -128,8 +129,9 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             "pcr" => match opts.arg() {
                 "" => args.pcr_mask = 0,
                 arg => {
-                    let pcr = tpm2_pcr_index_from_string(arg)
-                        .inspect_err(|_| log_error!("Failed to parse PCR index: {arg}"))?;
+                    let pcr = tpm2_pcr_index_from_string(arg).inspect_err(|e| {
+                        log_error_errno_field!(e, "Failed to parse PCR index: {arg}");
+                    })?;
                     args.pcr_mask |= 1 << pcr;
                 }
             },
@@ -169,7 +171,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 arg => {
                     args.event_type =
                         Some(Tpm2UserspaceEventType::from_string(arg).ok_or_else(|| {
-                            log_error_synthetic!(
+                            log_error_errno_field!(
                                 Errno::EINVAL,
                                 "Failed to parse --event-type= argument: {arg}"
                             )
@@ -395,15 +397,20 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     match r {
         // Whatever is only missing must not stop the boot. What is broken does.
         Err(Errno::EOPNOTSUPP) if args.graceful => {
-            log_notice!(
+            log_notice_errno_field!(
+                Errno::EOPNOTSUPP,
                 "TPM2 cannot be used for measurement (no usable PCR bank, missing device, or missing crypto support), skipping gracefully."
             );
         }
         Err(Errno::ENETDOWN) if args.graceful => {
-            log_notice!("NvPCR '{name}' is not initialized, skipping gracefully.");
+            log_notice_errno_field!(
+                Errno::ENETDOWN,
+                "NvPCR '{name}' is not initialized, skipping gracefully."
+            );
         }
         Err(Errno::ENOBUFS) if args.graceful => {
-            log_notice!(
+            log_notice_errno_field!(
+                Errno::ENOBUFS,
                 "TPM NV index space is exhausted, NvPCR '{name}' could not be initialized, skipping gracefully."
             );
         }

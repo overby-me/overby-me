@@ -3,8 +3,9 @@
 
 use std::fmt::{self, Display};
 
-use sd_basic::Errno;
-use sd_basic::log::{LOG_DEBUG, LogContext, Record, log_dispatch, log_get_max_level, log_pri};
+use sd_basic::log::{
+    Cause, LOG_DEBUG, LogContext, Record, log_dispatch, log_get_max_level, log_pri,
+};
 
 use crate::manager::Manager;
 use crate::unit::{Unit, UnitIdx};
@@ -62,7 +63,7 @@ pub fn log_unit_internal(
     u: UnitIdx,
     prefix: bool,
     level: i32,
-    error: Option<Errno>,
+    cause: impl Into<Cause>,
     (file, line, func): (&'static str, u32, &'static str),
     fields: &[(&str, &dyn Display)],
     message: fmt::Arguments<'_>,
@@ -71,10 +72,8 @@ pub fn log_unit_internal(
     if !unit_log_level_test(unit, level) {
         return;
     }
-    let message = match error {
-        Some(e) => format!("{message}: {}", sd_basic::errno::strerror(e)),
-        None => message.to_string(),
-    };
+    let cause = cause.into();
+    let message = cause.describe(message);
     let invocation_id = unit.invocation_id.to_string();
     let mut all: Vec<(&str, &dyn Display)> = vec![(unit_log_field(m), &unit.id)];
     if !unit.invocation_id.is_null() {
@@ -83,7 +82,7 @@ pub fn log_unit_internal(
     all.extend_from_slice(fields);
     log_dispatch(&Record {
         level,
-        error: error.map_or(0, |e| e as i32),
+        error: cause.errno().map_or(0, |e| e as i32),
         file,
         line,
         func,
@@ -123,7 +122,7 @@ macro_rules! log_unit_full_errno_field {
     ($m:expr, $u:expr, $level:expr, $error:expr, $($arg:tt)+) => {{
         let error = sd_basic::log::ToErrno::to_errno(&$error);
         $crate::log_unit::log_unit_internal(
-            &*$m, $u, true, $level, None, (file!(), line!(), module_path!()), &[("ERRNO", &(error as i32))],
+            &*$m, $u, true, $level, sd_basic::log::Cause::Field(error), (file!(), line!(), module_path!()), &[],
             format_args!($($arg)+));
         error
     }};
@@ -188,5 +187,29 @@ macro_rules! log_unit_warning_errno {
 macro_rules! log_unit_error_errno {
     ($m:expr, $u:expr, $e:expr, $($arg:tt)+) => {
         $crate::log_unit_full_errno!($m, $u, sd_basic::log::LOG_ERR, $e, $($arg)+)
+    };
+}
+#[macro_export]
+macro_rules! log_unit_debug_errno_field {
+    ($m:expr, $u:expr, $e:expr, $($arg:tt)+) => {
+        $crate::log_unit_full_errno_field!($m, $u, sd_basic::log::LOG_DEBUG, $e, $($arg)+)
+    };
+}
+#[macro_export]
+macro_rules! log_unit_notice_errno_field {
+    ($m:expr, $u:expr, $e:expr, $($arg:tt)+) => {
+        $crate::log_unit_full_errno_field!($m, $u, sd_basic::log::LOG_NOTICE, $e, $($arg)+)
+    };
+}
+#[macro_export]
+macro_rules! log_unit_warning_errno_field {
+    ($m:expr, $u:expr, $e:expr, $($arg:tt)+) => {
+        $crate::log_unit_full_errno_field!($m, $u, sd_basic::log::LOG_WARNING, $e, $($arg)+)
+    };
+}
+#[macro_export]
+macro_rules! log_unit_error_errno_field {
+    ($m:expr, $u:expr, $e:expr, $($arg:tt)+) => {
+        $crate::log_unit_full_errno_field!($m, $u, sd_basic::log::LOG_ERR, $e, $($arg)+)
     };
 }

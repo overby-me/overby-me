@@ -4,7 +4,7 @@ use std::ffi::{CStr, c_char, c_int};
 use std::net::IpAddr;
 
 use sd_basic::env_util::{secure_getenv, secure_getenv_bool};
-use sd_basic::{Errno, log_debug_errno};
+use sd_basic::{Errno, log_debug_errno, log_debug_errno_field};
 use sd_dns::nss_util::{
     Buffer, Failure, GaihAddrtuple, NssStatus, align, check_family, family_of, fill_addrtuples,
     fill_hostent, nss_entrypoint, nss_json_dispatch_flags, octets, read_address, read_name,
@@ -58,7 +58,7 @@ fn query_flag(name: &str, value: bool, flag: u64) -> u64 {
         Ok(b) if b == value => flag,
         Ok(_) | Err(Errno::ENXIO) => 0,
         Err(e) => {
-            log_debug_errno!(e, "Failed to parse ${name}, ignoring.");
+            log_debug_errno_field!(e, "Failed to parse ${name}, ignoring.");
             0
         }
     }

@@ -228,9 +228,10 @@ pub(super) fn service_add_fd_store_set(
         match service_add_fd_store(m, u, fd, name, do_poll, propagate_upstream) {
             Ok(_) => {}
             Err(Errno::EXFULL) => {
-                log_unit_warning!(
+                log_unit_warning_errno_field!(
                     m,
                     u,
+                    Errno::EXFULL,
                     "Cannot store more fds than FileDescriptorStoreMax={}, closing remaining.",
                     m[u].service().n_fd_store_max
                 );

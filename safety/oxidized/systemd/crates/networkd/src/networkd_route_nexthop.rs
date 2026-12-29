@@ -2,6 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::in_addr_util::{
     in_addr_family, in_addr_from_string_auto, in_addr_is_null, in_addr_to_string,
@@ -698,10 +699,11 @@ pub fn config_parse_multipath_route(
         match safe_atou(p) {
             // The range of ip(8), while the kernel takes 0 to 255.
             Ok(weight @ 1..=256) => nh.weight.set(weight - 1),
-            _ => {
-                conf_log!(
+            r => {
+                conf_log_errno_field!(
                     c,
                     LOG_WARNING,
+                    r,
                     "Invalid multipath route weight, ignoring assignment: {p}"
                 );
                 return Ok(false);

@@ -509,8 +509,9 @@ fn link_process_set_link(m: &mut Manager, req: &Rc<Request>, link: &Rc<Link>) ->
         Err(Errno::EALREADY) => return Ok(true),
         r => return r,
     }
-    link_configure(m, link, &network, req)
-        .inspect_err(|_| log_link_warning!(link, "Failed to set {}", req.request_type))?;
+    link_configure(m, link, &network, req).inspect_err(|e| {
+        log_link_warning_errno_field!(link, e, "Failed to set {}", req.request_type);
+    })?;
     Ok(true)
 }
 

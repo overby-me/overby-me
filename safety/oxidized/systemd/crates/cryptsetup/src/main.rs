@@ -41,8 +41,9 @@ use sd_basic::random_util::random_u64;
 use sd_basic::string_util::string_has_cc;
 use sd_basic::time::{USEC_INFINITY, Usec, now, usec_add};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_notice,
-    log_notice_errno, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field,
+    log_full_errno_field, log_info, log_notice, log_notice_errno, log_warning, log_warning_errno,
+    log_warning_errno_field,
 };
 use sd_cryptsetup::cryptsetup_fido2::{Fido2Salt, acquire_fido2_key, acquire_fido2_key_auto};
 use sd_cryptsetup::cryptsetup_util::*;
@@ -221,11 +222,15 @@ fn check_registered_passwords(cd: &CryptDevice) -> PassphraseType {
                 );
                 continue;
             };
-            let Ok(u) = safe_atou(s) else {
-                log_warning!(
-                    "Token JSON data's keyslot field is not an integer formatted as string, ignoring."
-                );
-                continue;
+            let u = match safe_atou(s) {
+                Ok(v) => v,
+                Err(e) => {
+                    log_warning_errno_field!(
+                        e,
+                        "Token JSON data's keyslot field is not an integer formatted as string, ignoring."
+                    );
+                    continue;
+                }
             };
             match slots.get_mut(u as usize) {
                 Some(slot) => *slot = false,
@@ -352,7 +357,7 @@ fn measure_keyslot(
 }
 
 fn log_external_activation(e: Errno, volume: &str) {
-    log_full_synthetic!(
+    log_full_errno_field!(
         LOG_NOTICE,
         e,
         "Volume '{volume}' has been activated externally while we have been trying to activate it."
@@ -367,8 +372,10 @@ fn measured_crypt_activate_by_volume_key(
     volume_key: &[u8],
 ) -> Result {
     if let Some(expected) = &args.fixate_volume_key {
-        let key_id = cryptsetup_get_volume_key_id(v.cd, Some(v.name), volume_key)
-            .inspect_err(|_| log_error!("Failed to get volume key id."))?;
+        let key_id =
+            cryptsetup_get_volume_key_id(v.cd, Some(v.name), volume_key).inspect_err(|e| {
+                log_error_errno_field!(e, "Failed to get volume key id.");
+            })?;
         if *expected != key_id {
             return Err(log_error_synthetic!(
                 Errno::EINVAL,
@@ -491,16 +498,16 @@ fn attach_tcrypt(
             );
         }
         match (key_data, key_file) {
-            (Some(_), _) => log_error_synthetic!(
+            (Some(_), _) => log_error_errno_field!(
                 e,
                 "Failed to activate using discovered key. (Key not correct?)"
             ),
-            (None, Some(file)) => log_error_synthetic!(
+            (None, Some(file)) => log_error_errno_field!(
                 e,
                 "Failed to activate using password file '{file}'. (Key data not correct?)"
             ),
             (None, None) => {
-                log_error_synthetic!(e, "Failed to activate using supplied passwords.")
+                log_error_errno_field!(e, "Failed to activate using supplied passwords.")
             }
         }
     })?;
@@ -1108,7 +1115,7 @@ fn attach_luks_or_plain_or_bitlk_by_key_data(
 ) -> Result {
     activate_by_key(args, v, key_data, pass_volume_key).map_err(|e| match e {
         Errno::EPERM => {
-            log_error_synthetic!(e, "Failed to activate. (Key incorrect?)");
+            log_error_errno_field!(e, "Failed to activate. (Key incorrect?)");
             Errno::EAGAIN
         }
         e => log_error_errno!(e, "Failed to activate"),
@@ -1134,18 +1141,18 @@ fn attach_luks_or_plain_or_bitlk_by_key_file(
     .map(Erased::from)
     .map_err(|e| match e {
         Errno::E2BIG => {
-            log_error_synthetic!(e, "Failed to activate, key file '{path}' too large.");
+            log_error_errno_field!(e, "Failed to activate, key file '{path}' too large.");
             Errno::EAGAIN
         }
         Errno::ENOENT => {
-            log_error_synthetic!(e, "Failed to activate, key file '{path}' missing.");
+            log_error_errno_field!(e, "Failed to activate, key file '{path}' missing.");
             Errno::EAGAIN
         }
         e => log_error_errno!(e, "Failed to read key file '{path}'"),
     })?;
     activate_by_key(args, v, &key, pass_volume_key).map_err(|e| match e {
         Errno::EPERM => {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e,
                 "Failed to activate with key file '{path}'. (Key data incorrect?)"
             );
@@ -1178,7 +1185,7 @@ fn attach_luks_or_plain_or_bitlk_by_passphrase(
     }
     r.map_err(|e| match e {
         Errno::EPERM => {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e,
                 "Failed to activate with specified passphrase. (Passphrase incorrect?)"
             );

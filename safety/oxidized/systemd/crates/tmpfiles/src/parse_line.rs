@@ -7,7 +7,7 @@ use sd_basic::capability_util::{all_capabilities, capability_from_name};
 use sd_basic::chattr_util::*;
 use sd_basic::creds_util::{credential_name_valid, read_credential};
 use sd_basic::devnum_util::parse_devnum;
-use sd_basic::escape::{UnescapeFlags, cunescape};
+use sd_basic::escape::{UnescapeFlags, cunescape_bytes};
 use sd_basic::extract_word::{ExtractFlags, extract_first_word, extract_many_words};
 use sd_basic::fs_util::access_nofollow;
 use sd_basic::hexdecoct::unbase64mem;
@@ -30,8 +30,9 @@ use sd_basic::user_util::{
 };
 use sd_basic::virt::running_in_chroot;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full,
-    log_full_errno, log_syntax, log_syntax_errno, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_full,
+    log_full_errno, log_syntax, log_syntax_errno, log_syntax_errno_field, log_warning,
+    log_warning_errno, log_warning_errno_field,
 };
 use sd_shared::log_error_synthetic;
 
@@ -146,7 +147,12 @@ fn parse_xattrs_from_arg(i: &mut Item) {
             }
         };
         match split_pair(&xattr, "=") {
-            Err(_) => log_warning!("Failed to parse extended attribute, ignoring: {xattr}"),
+            Err(e) => {
+                log_warning_errno_field!(
+                    e,
+                    "Failed to parse extended attribute, ignoring: {xattr}"
+                );
+            }
             Ok(("", _) | (_, "")) => {
                 log_warning!("Malformed extended attribute found, ignoring: {xattr}")
             }
@@ -372,10 +378,24 @@ fn specifier_expansion_from_arg(
         |s: &str, max| specifier_printf(s, max, table, args.root.as_deref(), &args.runtime_scope);
     match i.type_ {
         CopyFiles | CreateSymlink | CreateFile | TruncateFile | WriteFile => {
-            let unescaped = cunescape(argument, UnescapeFlags::empty()).inspect_err(|_| {
-                log_error!("Failed to unescape parameter to write: {argument}");
+            let unescaped = cunescape_bytes(argument, UnescapeFlags::empty()).map_err(|e| {
+                log_error_errno_field!(e, "Failed to unescape parameter to write: {argument}")
             })?;
-            i.argument = Some(expand(&unescaped, PATH_MAX - 1)?);
+            let mut expanded = Vec::with_capacity(unescaped.len());
+            for chunk in unescaped.utf8_chunks() {
+                expanded.extend(expand(chunk.valid(), PATH_MAX - 1)?.into_bytes());
+                expanded.extend(chunk.invalid());
+            }
+            if expanded.len() >= PATH_MAX {
+                return Err(Errno::ENAMETOOLONG);
+            }
+            match String::from_utf8(expanded) {
+                Ok(argument) => i.argument = Some(argument),
+                Err(e) if matches!(i.type_, CreateFile | TruncateFile | WriteFile) => {
+                    i.binary_argument = Some(e.into_bytes());
+                }
+                Err(_) => return Err(Errno::EILSEQ),
+            }
         }
         SetXattr | RecursiveSetXattr => {
             for (name, value) in &mut i.xattrs {
@@ -593,11 +613,12 @@ pub fn parse_line(
 
     match type_ {
         CreateCharDevice | CreateBlockDevice => {
-            i.major_minor = parse_devnum(i.arg()).inspect_err(|_| {
+            i.major_minor = parse_devnum(i.arg()).inspect_err(|e| {
                 *invalid_config = true;
-                log_syntax!(
+                log_syntax_errno_field!(
                     at.location(),
                     LOG_ERR,
+                    e,
                     "Can't parse device file major/minor '{}'.",
                     i.arg()
                 );
@@ -751,13 +772,13 @@ pub fn parse_line(
             }
             Err(e) => {
                 *invalid_config = true;
-                log_syntax!(
+                Err(log_syntax_errno_field!(
                     at.location(),
                     LOG_ERR,
+                    e,
                     "Failed to resolve {what} '{name}': {}",
                     strerror(e)
-                );
-                Err(e)
+                ))
             }
         }
     };
@@ -770,9 +791,9 @@ pub fn parse_line(
         let prefix = &mode[..mode.len() - mm.len()];
         i.mask_perms = prefix.contains('~');
         i.mode_only_create = prefix.contains(':');
-        i.mode = parse_mode(mm).inspect_err(|_| {
+        i.mode = parse_mode(mm).inspect_err(|e| {
             *invalid_config = true;
-            log_syntax!(at.location(), LOG_ERR, "Invalid mode '{mode}'.");
+            log_syntax_errno_field!(at.location(), LOG_ERR, e, "Invalid mode '{mode}'.");
         })?;
         i.mode_set = true;
     } else {
@@ -814,15 +835,15 @@ pub fn parse_line(
             a = rest;
         }
         if let Ok((age_by, seconds)) = split_pair(a, ":") {
-            parse_age_by_from_arg(age_by, &mut i).inspect_err(|_| {
+            parse_age_by_from_arg(age_by, &mut i).inspect_err(|e| {
                 *invalid_config = true;
-                log_syntax!(at.location(), LOG_ERR, "Invalid age-by '{age_by}'.");
+                log_syntax_errno_field!(at.location(), LOG_ERR, e, "Invalid age-by '{age_by}'.");
             })?;
             a = seconds;
         }
-        let age = parse_sec(a).inspect_err(|_| {
+        let age = parse_sec(a).inspect_err(|e| {
             *invalid_config = true;
-            log_syntax!(at.location(), LOG_ERR, "Invalid age '{a}'.");
+            log_syntax_errno_field!(at.location(), LOG_ERR, e, "Invalid age '{a}'.");
         })?;
         i.age = Some(age);
     }
@@ -876,6 +897,16 @@ mod tests {
         let (mut c, invalid) = parse(&[line]);
         assert!(!invalid, "{line}");
         c.arrays.remove(0).items.remove(0)
+    }
+
+    #[test]
+    fn contents_can_be_any_bytes() {
+        let i = item(r"w /tmp/foo - - - - a\xff%%\x01b");
+        assert_eq!(i.data(), b"a\xff%\x01b");
+        assert_eq!(item(r"f /tmp/foo - - - - \xc3\xbc").data(), "ü".as_bytes());
+        // Those of a path have to be text.
+        let (c, _) = parse(&[r"L /tmp/foo - - - - /a\xff"]);
+        assert!(c.arrays.is_empty());
     }
 
     #[test]

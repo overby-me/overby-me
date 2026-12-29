@@ -5,6 +5,7 @@ use std::os::fd::AsRawFd;
 use nix::fcntl::OFlag;
 use sd_basic::battery_util::on_ac_power;
 use sd_basic::cgroup_util::{cg_pid_get_slice, cg_pidref_get_unit};
+use sd_basic::conf_log;
 use sd_basic::conf_parser::{
     ConfigParseFlags, ParseContext, config_item_perf_lookup, config_parse_bool,
     config_parse_calendar, config_parse_iec_uint64, config_parse_sec, config_parse_sec_fix_0,
@@ -23,8 +24,10 @@ use sd_basic::strv::strv_contains;
 use sd_basic::terminal_util::open_terminal;
 use sd_basic::time::{DualTimestamp, USEC_INFINITY, USEC_PER_MINUTE, USEC_PER_SEC};
 use sd_basic::user_util::{UID_INVALID, uid_is_valid};
-use sd_basic::{Errno, Result, config_items, log_debug, log_error_errno, log_warning_errno};
-use sd_basic::{conf_log, conf_log_errno};
+use sd_basic::{
+    Errno, Result, conf_log_errno_field, config_items, log_debug, log_debug_errno_field,
+    log_error_errno, log_warning_errno,
+};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_device::{Device as SdDevice, DeviceAction, DeviceEnumerator, log_device_warning};
 use sd_userdb::{UserDBFlags, UserRecord, userdb_by_name, userdb_by_uid};
@@ -388,7 +391,7 @@ fn config_parse_n_autovts(c: &ParseContext<'_>, n: &mut u32) -> Result<bool> {
     let o = match safe_atou(c.rvalue) {
         Ok(o) => o,
         Err(e) => {
-            conf_log_errno!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
                 e,
@@ -566,7 +569,7 @@ pub fn manager_read_efi_boot_loader_entries(m: &mut Manager) -> Result {
     match efi_loader_get_entries() {
         Ok(entries) => m.efi_boot_loader_entries = entries,
         Err(e) if e == Errno::ENOENT || errno_is_not_supported(e) => {
-            log_debug!("Boot loader reported no entries.");
+            log_debug_errno_field!(e, "Boot loader reported no entries.");
         }
         Err(e) => {
             return Err(log_error_errno!(

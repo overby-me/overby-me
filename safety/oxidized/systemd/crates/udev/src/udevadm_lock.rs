@@ -19,7 +19,7 @@ use sd_basic::time::{
     USEC_INFINITY, Usec, format_timespan, now, parse_sec, timestamp_is_set, usec_add,
     usec_sub_unsigned,
 };
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_info};
+use sd_basic::{Errno, Result, log_debug, log_error_errno, log_error_errno_field, log_info};
 use sd_device::devname_from_devnum;
 use sd_shared::log_error_synthetic;
 use sd_shared::options::{
@@ -91,8 +91,9 @@ fn parse_argv(argv: &[String]) -> Result<Option<Args>> {
             }
             "timeout" => {
                 let arg = opts.arg();
-                args.timeout_usec = parse_sec(arg)
-                    .inspect_err(|_| log_error!("Failed to parse --timeout= parameter: {arg}"))?;
+                args.timeout_usec = parse_sec(arg).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse --timeout= parameter: {arg}");
+                })?;
             }
             "print" => args.print = true,
             _ => return common_option(c, "lock"),
@@ -176,7 +177,7 @@ fn lock_device(path: &str, devno: libc::dev_t, deadline: Usec) -> Result<OwnedFd
             }
         };
         if r == Err(Errno::ETIMEDOUT) {
-            return Err(log_error_synthetic!(Errno::ETIMEDOUT, "Timeout reached."));
+            return Err(log_error_errno_field!(Errno::ETIMEDOUT, "Timeout reached."));
         }
     }
     r.map_err(|e| log_error_errno!(e, "Failed to lock device '{path}'"))?;

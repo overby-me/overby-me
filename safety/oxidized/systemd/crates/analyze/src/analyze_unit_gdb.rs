@@ -11,7 +11,7 @@ use sd_basic::process_util::{
 use sd_basic::signal_util::{ignore_signals, sigterm_process_group_handler};
 use sd_basic::unit_def::unit_dbus_path_from_name;
 use sd_basic::unit_name::{UnitNameMangle, unit_name_mangle_with_suffix};
-use sd_basic::{Errno, Result, log_error_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field};
 use sd_bus_shared::bus_util::BusTransport;
 use sd_shared::log_error_synthetic;
 
@@ -35,7 +35,7 @@ pub fn get_main_pid(args: &Args, name: &str, what: &str) -> Result<(String, u32)
         "org.freedesktop.systemd1.Service",
         "MainPID",
     )
-    .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get the main PID of {unit}: {e}"))?;
+    .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get the main PID of {unit}: {e}"))?;
     if pid == 0 {
         return Err(log_error_synthetic!(
             Errno::ESRCH,

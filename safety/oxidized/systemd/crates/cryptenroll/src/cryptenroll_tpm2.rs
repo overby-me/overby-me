@@ -8,8 +8,8 @@ use sd_basic::memory_util::Erased;
 use sd_basic::random_util::crypto_random_bytes_allocate_iovec;
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info, log_notice,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_error_errno_field, log_info, log_notice, log_warning_errno,
 };
 use sd_shared::cryptsetup_util::{
     CRYPT_ANY_SLOT, CRYPT_LUKS2, CryptDevice, cryptsetup_add_token_json,
@@ -398,7 +398,12 @@ pub fn enroll_tpm2(
 
     let slot_to_wipe = search_policy_hash(cd, &policy_hash)?;
     match slot_to_wipe {
-        None => log_debug!("PCR policy hash not yet enrolled, enrolling now."),
+        None => {
+            log_debug_errno_field!(
+                Errno::ENOENT,
+                "PCR policy hash not yet enrolled, enrolling now."
+            );
+        }
         Some(_) if pin.is_some() => {
             log_debug!("This PCR set is already enrolled, re-enrolling anyway to update PIN.");
         }
@@ -430,7 +435,7 @@ pub fn enroll_tpm2(
             srk: &srk,
         })
         .map_err(|e| match e {
-            Errno::EUCLEAN => log_error_synthetic!(
+            Errno::EUCLEAN => log_error_errno_field!(
                 e,
                 "PCR values kept changing while unsealing the TPM2 secret, giving up. Something on this system extends a PCR continuously."
             ),

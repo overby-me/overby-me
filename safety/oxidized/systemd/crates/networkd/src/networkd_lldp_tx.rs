@@ -5,6 +5,7 @@ use libsystemd_network::sd_lldp::{
     SD_LLDP_SYSTEM_CAPABILITIES_STATION,
 };
 use libsystemd_network::sd_lldp_tx::LldpMulticastMode;
+use sd_basic::conf_log_errno_field;
 use sd_basic::parse_util::parse_boolean;
 
 use crate::forward::*;
@@ -82,9 +83,10 @@ pub fn config_parse_lldp_multicast_mode(
     } else if let Some(m) = LldpMulticastMode::from_string(rvalue) {
         *mode = Some(m);
     } else {
-        conf_log!(
+        conf_log_errno_field!(
             c,
             LOG_WARNING,
+            Errno::EINVAL,
             "Failed to parse {}=, ignoring assignment: {rvalue}",
             c.lvalue
         );

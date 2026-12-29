@@ -1306,7 +1306,7 @@ pub fn show_journal(
         if need_seek {
             found = match sd_journal_next(j) {
                 Err(Errno::EBADMSG) => {
-                    crate::log_debug_synthetic!(
+                    sd_basic::log_debug_errno_field!(
                         Errno::EBADMSG,
                         "Bad or partially written entry, leaving."
                     );

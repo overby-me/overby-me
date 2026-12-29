@@ -34,8 +34,8 @@ use sd_basic::strv::strv_sort_uniq;
 use sd_basic::terminal_util::{columns, getenv_columns, isatty_safe};
 use sd_basic::time::{USEC_INFINITY, Usec, parse_sec};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full, log_notice,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_full,
+    log_notice, log_warning_errno,
 };
 use sd_shared::format_table::{Cell, Table};
 use sd_shared::log_error_synthetic;
@@ -241,8 +241,9 @@ fn parse_push_fd(arg: &str) -> Result<OwnedFd> {
         )
         .map_err(|e| log_error_errno!(e, "Failed to open '{arg}'"));
     }
-    let fd =
-        parse_fd(arg).inspect_err(|_| log_error!("Failed to parse --push-fd= parameter: {arg}"))?;
+    let fd = parse_fd(arg).inspect_err(|r| {
+        log_error_errno_field!(r, "Failed to parse --push-fd= parameter: {arg}");
+    })?;
     // A copy, so that the same one can be used several times. This also finds out if it is open.
     // SAFETY: fcntl() fails if it is not.
     let copy = fcntl(
@@ -968,9 +969,9 @@ fn verb_validate_idl(argv: &[String], _: usize, args: &mut Args) -> Result<i32> 
         }
     })?;
     idl::varlink_idl_consistent(vi, LOG_ERR).map_err(|e| match e {
-        Errno::EUCLEAN => log_error_synthetic!(e, "Interface is inconsistent."),
+        Errno::EUCLEAN => log_error_errno_field!(e, "Interface is inconsistent."),
         Errno::ENOTUNIQ => {
-            log_error_synthetic!(e, "Field or symbol not unique in interface.")
+            log_error_errno_field!(e, "Field or symbol not unique in interface.")
         }
         _ => log_error_errno!(e, "Failed to check interface for consistency"),
     })?;

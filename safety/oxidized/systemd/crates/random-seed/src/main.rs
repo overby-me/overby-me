@@ -22,8 +22,8 @@ use sd_basic::sha256::Sha256;
 use sd_basic::sync_util::fsync_full;
 use sd_basic::xattr_util::getxattr_at_bool;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno, log_notice,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_full_errno, log_notice, log_warning_errno,
 };
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
@@ -124,7 +124,7 @@ fn may_credit(seed_fd: BorrowedFd) -> CreditEntropy {
             return CreditEntropy::NoWay;
         }
         Err(e) if errno_is_xattr_absent(e) => {
-            log_debug!("Seed file is not marked as creditable, not crediting.");
+            log_debug_errno_field!(e, "Seed file is not marked as creditable, not crediting.");
             return CreditEntropy::NoWay;
         }
         Err(e) => {

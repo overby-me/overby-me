@@ -20,8 +20,8 @@ use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_get_key};
 use sd_basic::seccomp_util::seccomp_restrict_ptrace;
 use sd_basic::serialize::{serialize_bool_elide, serialize_fd};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_error_errno_field,
+    log_info, log_warning, log_warning_errno,
 };
 
 use crate::bpf::{RESTRICT_FSACCESS_LINK_NAMES, RestrictFileSystemAccess};
@@ -705,7 +705,10 @@ pub fn bpf_restrict_fsaccess_check_prerequisites() -> Result {
             return Err(Errno::EOPNOTSUPP);
         }
         Err(Errno::ENOPKG) => {
-            log_error!("bpf-restrict-fsaccess: securityfs not mounted, BPF LSM not available.");
+            log_error_errno_field!(
+                Errno::ENOPKG,
+                "bpf-restrict-fsaccess: securityfs not mounted, BPF LSM not available."
+            );
             return Err(Errno::ENOPKG);
         }
         Err(e) => {
@@ -735,7 +738,8 @@ fn restrict_fsaccess_install_ptrace_filter(m: &mut Manager) -> Result {
     match seccomp_restrict_ptrace() {
         Ok(()) => {}
         Err(Errno::EOPNOTSUPP) => {
-            log_error!(
+            log_error_errno_field!(
+                Errno::EOPNOTSUPP,
                 "bpf-restrict-fsaccess: seccomp support is not available, cannot block ptrace() code injection."
             );
             return Err(Errno::EOPNOTSUPP);

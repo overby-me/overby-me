@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use sd_basic::time::{USEC_INFINITY, Usec};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field};
 use sd_bus::bus_control::default_request_name_handler;
 use sd_bus::{
     Bus, BusState as ConnectionState, EncodeArgs, MatchRule, MatchScope, Message, MessageType,
@@ -500,7 +500,12 @@ pub(crate) fn add_match<M: HasBus>(
                 return;
             };
             match reply.error() {
-                Some(e) => log_debug!("Unable to add match {rule}, failing connection: {e}"),
+                Some(e) => {
+                    log_debug_errno_field!(
+                        e,
+                        "Unable to add match {rule}, failing connection: {e}"
+                    );
+                }
                 None => log_debug!("Match {rule} successfully installed."),
             }
             match (&install_handler, reply.error()) {

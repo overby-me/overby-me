@@ -144,9 +144,10 @@ pub(super) fn service_load_pid_file(m: &mut Manager, u: UnitIdx, may_warn: bool)
     let mut questionable_pid_file = false;
     let mut r = open(ChaseFlags::SAFE);
     if r.as_ref().is_err_and(|e| *e == Errno::ENOLINK) {
-        log_unit_debug!(
+        log_unit_debug_errno_field!(
             m,
             u,
+            Errno::ENOLINK,
             "Potentially unsafe symlink chain, will now retry with relaxed checks: {pid_file}"
         );
         questionable_pid_file = true;

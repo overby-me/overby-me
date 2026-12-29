@@ -61,8 +61,9 @@ use sd_basic::user_util::{
 };
 use sd_basic::virt::running_in_chroot;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full_errno_field,
-    log_info, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_error_errno_field, log_full_errno_field, log_info, log_warning, log_warning_errno,
+    log_warning_errno_field,
 };
 use sd_bus::bus_util::{
     BusTransport, bus_error_is_connection, bus_error_is_unknown_service, bus_log_connect_error,
@@ -622,7 +623,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                     return Ok(None);
                 }
                 args.output = Some(OutputMode::from_string(&arg).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Unknown output format '{arg}'.")
+                    log_error_errno_field!(Errno::EINVAL, "Unknown output format '{arg}'.")
                 })?);
             }
             "json" => match parse_json_argument(&arg)? {
@@ -637,7 +638,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                     return Ok(None);
                 }
                 args.job_mode = JobMode::from_string(&arg).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Invalid job mode: {arg}")
+                    log_error_errno_field!(Errno::EINVAL, "Invalid job mode: {arg}")
                 })?;
             }
             "ignore-failure" => args.ignore_failure = true,
@@ -816,7 +817,9 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
 }
 
 fn parse_nice_argument(s: &str) -> Result<i32> {
-    parse_nice(s).inspect_err(|_| log_error!("Failed to parse nice value: {s}"))
+    parse_nice(s).inspect_err(|e| {
+        log_error_errno_field!(e, "Failed to parse nice value: {s}");
+    })
 }
 
 fn set_environment(args: &mut Args, s: &str) -> Result {
@@ -1399,7 +1402,7 @@ impl HasPtyForward for RunContext {
     fn pty_forward_hangup(&mut self, r: Result) -> Result {
         match r {
             Err(Errno::ECANCELED) => {
-                log_debug!("PTY forwarder disconnected.");
+                log_debug_errno_field!(Errno::ECANCELED, "PTY forwarder disconnected.");
                 if !self.args.wait {
                     event_exit(self, 0);
                     return Ok(());
@@ -1462,9 +1465,12 @@ impl RunContext {
                 return self.retry_later(e.errno());
             }
             if e.has_name(SD_BUS_ERROR_UNKNOWN_OBJECT) {
-                log_warning!("Unit deactivated during reconnection to the bus, exiting.");
+                log_warning_errno_field!(
+                    e,
+                    "Unit deactivated during reconnection to the bus, exiting."
+                );
             } else {
-                log_error_synthetic!(
+                log_error_errno_field!(
                     e.errno(),
                     "Failed to re-add reference to unit: {}",
                     e.bus_error_message()
@@ -1535,7 +1541,7 @@ impl RunContext {
                 );
                 return self.reconnect();
             }
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e.errno(),
                 "Failed to query unit state: {}",
                 e.bus_error_message()
@@ -1730,7 +1736,7 @@ fn make_transient_unit(
 
 fn bus_call_with_hint(args: &Args, bus: &Bus, m: Message, name: &str) -> Result<String> {
     let reply = bus.call(m, 0).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to start transient {name} unit: {}",
             e.bus_error_message()
@@ -1771,14 +1777,15 @@ fn acquire_invocation_id(bus: &Bus, unit: Option<&str>) -> Result<Id128> {
     let reply = match reply {
         Ok(reply) => reply,
         Err(e) if bus_error_is_connection(&e) || bus_error_is_unknown_service(&e) => {
-            log_debug!(
+            log_debug_errno_field!(
+                e,
                 "Invocation ID request failed due to bus connection problems, ignoring: {}",
                 e.bus_error_message()
             );
             return Ok(Id128::NULL);
         }
         Err(e) => {
-            return Err(log_error_synthetic!(
+            return Err(log_error_errno_field!(
                 e.errno(),
                 "Failed to request invocation ID for unit: {}",
                 e.bus_error_message()
@@ -1839,7 +1846,7 @@ fn acquire_pty(args: &Args) -> Result<(OwnedFd, String, OwnedFd)> {
             &(h.unwrap_or(".host"),),
         )
         .map_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e.errno(),
                 "Failed to get machine PTY: {}",
                 e.bus_error_message()
@@ -2104,7 +2111,7 @@ fn start_transient_scope(mut args: Args, bus: &Bus) -> Result<i32> {
                 allow_pidfd = false;
             }
             Err(e) => {
-                return Err(log_error_synthetic!(
+                return Err(log_error_errno_field!(
                     e.errno(),
                     "Failed to start transient scope unit: {}",
                     e.bus_error_message()
@@ -2140,7 +2147,7 @@ fn start_transient_scope(mut args: Args, bus: &Bus) -> Result<i32> {
     let mut gid = None;
     if let Some(group) = &args.exec_group {
         let creds = get_group_creds(group, UserCredsFlags::empty()).map_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e,
                 "Failed to resolve group '{group}': {}",
                 strerror_group(e)
@@ -2155,7 +2162,7 @@ fn start_transient_scope(mut args: Args, bus: &Bus) -> Result<i32> {
             | UserCredsFlags::SUPPRESS_PLACEHOLDER
             | UserCredsFlags::PREFER_NSS;
         let creds = get_user_creds(name, flags).map_err(|e| {
-            log_error_synthetic!(e, "Failed to resolve user '{name}': {}", strerror_user(e))
+            log_error_errno_field!(e, "Failed to resolve user '{name}': {}", strerror_user(e))
         })?;
         let user = creds.username.unwrap_or_else(|| name.clone());
         user_env.extend(creds.home.map(|h| format!("HOME={h}")));

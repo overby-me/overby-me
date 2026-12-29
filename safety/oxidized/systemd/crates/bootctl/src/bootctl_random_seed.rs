@@ -16,8 +16,8 @@ use sd_basic::sha256::Sha256;
 use sd_basic::tmpfile_util::tempfn_random;
 use sd_basic::umask_util::UmaskGuard;
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_info, log_notice, log_notice_errno,
-    log_warning,
+    Errno, Result, log_debug, log_debug_errno_field, log_error, log_error_errno,
+    log_error_errno_field, log_info, log_notice, log_notice_errno, log_warning_errno_field,
 };
 use sd_boot_shared::find_esp::find_esp_and_warn;
 use sd_shared::log_error_synthetic;
@@ -73,8 +73,8 @@ fn set_system_token(args: &mut Args) -> Result {
             );
             return Ok(());
         }
-        Err(_) => {
-            log_warning!("Failed to parse $SYSTEMD_WRITE_SYSTEM_TOKEN, ignoring.");
+        Err(e) => {
+            log_warning_errno_field!(e, "Failed to parse $SYSTEMD_WRITE_SYSTEM_TOKEN, ignoring.");
         }
     }
 
@@ -89,8 +89,11 @@ fn set_system_token(args: &mut Args) -> Result {
             "Existing system token size ({token_size}) does not match our expectations \
              ({RANDOM_EFI_SEED_SIZE}), replacing."
         ),
-        Err(Errno::ENODATA) => {
-            log_debug!("LoaderSystemToken EFI variable is invalid (too short?), replacing.");
+        Err(e @ Errno::ENODATA) => {
+            log_debug_errno_field!(
+                e,
+                "LoaderSystemToken EFI variable is invalid (too short?), replacing."
+            );
         }
         Err(Errno::ENOENT) => {}
         Err(e) => return Err(log_error_errno!(e, "Failed to test system token validity")),
@@ -209,7 +212,7 @@ pub fn verb_random_seed(_: &[String], _: usize, args: &mut Args) -> Result<i32> 
     let esp = match find_esp_and_warn(args.root.as_deref(), args.esp_path.as_deref(), Some(false)) {
         Err(e @ Errno::ENOKEY) => {
             if arg_graceful(args) == GracefulMode::No {
-                return Err(log_error_synthetic!(e, "Unable to find ESP."));
+                return Err(log_error_errno_field!(e, "Unable to find ESP."));
             }
             log_notice!("No ESP found, not initializing random seed.");
             return Ok(0);

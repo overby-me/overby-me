@@ -21,13 +21,13 @@ use sd_basic::string_util::string_contains_word;
 use sd_basic::strv::strv_split;
 use sd_basic::terminal_util::columns;
 use sd_basic::user_util::uid_to_name;
-use sd_basic::{Result, log_error_errno};
+use sd_basic::{Result, log_error_errno, log_error_errno_field};
 use sd_bus::bus_util::{BusTransport, bus_log_connect_error};
 use sd_bus::{Bus, BusResult, RuntimeScope, UnixFd};
 use sd_bus_shared::bus_locator::{BUS_LOGIN_MGR, bus_call_method};
 use sd_bus_shared::bus_util::bus_log_parse_error;
 use sd_shared::format_table::{Cell, CellData, Table};
-use sd_shared::log_error_synthetic;
+
 use sd_shared::main_func::{log_setup, main_function_with_positive_failure};
 use sd_shared::options::{
     HELP, INTROSPECT_CLI, JSON, NO_ASK_PASSWORD, NO_LEGEND, NO_PAGER, Opt, OptionParserMode,
@@ -114,7 +114,7 @@ fn print_inhibitors(args: &Args, bus: &Bus) -> Result {
     pager_open(args.pager_flags);
 
     let reply = bus_call_method(bus, &BUS_LOGIN_MGR, "ListInhibitors", &()).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Could not get active inhibitors: {}",
             e.bus_error_message()
@@ -239,7 +239,7 @@ fn run_command(args: &Args, bus: &Bus) -> Result<i32> {
             .join(" ")
     });
     let _fd = inhibit(args, bus, &who).map_err(|e| {
-        log_error_synthetic!(e.errno(), "Failed to inhibit: {}", e.bus_error_message())
+        log_error_errno_field!(e.errno(), "Failed to inhibit: {}", e.bus_error_message())
     })?;
 
     let argv: Vec<CString> = args

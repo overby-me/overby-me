@@ -3,6 +3,7 @@
 use bitflags::bitflags;
 pub use libsystemd_network::network_util::AddressFamily;
 use libsystemd_network::network_util::FamilyNames;
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::config_parse_enum;
 use sd_basic::escape::{UnescapeFlags, cunescape};
 use sd_basic::parse_util::parse_boolean;
@@ -259,9 +260,10 @@ pub fn config_parse_ip_masquerade(c: &ParseContext<'_>, data: &mut AddressFamily
     match AddressFamily::find_in(rvalue, IP_MASQUERADE_NAMES) {
         Some(f) => *data = f,
         None => {
-            conf_log!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
+                Errno::EINVAL,
                 "Failed to parse IPMasquerade= setting, ignoring assignment: {rvalue}"
             );
         }
@@ -278,7 +280,7 @@ pub fn config_parse_mud_url(c: &ParseContext<'_>, data: &mut Option<String>) -> 
     let unescaped = match cunescape(rvalue, UnescapeFlags::empty()) {
         Ok(u) => u,
         Err(e) => {
-            conf_log_errno!(
+            conf_log_errno_field!(
                 c,
                 LOG_WARNING,
                 e,

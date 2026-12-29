@@ -17,7 +17,10 @@ use sd_basic::memory_util::Erased;
 use sd_basic::random_util::crypto_random_bytes;
 use sd_basic::sha256::{SHA256_DIGEST_SIZE, sha256_direct};
 use sd_basic::time::Usec;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno, log_full,
+    log_full_errno_field,
+};
 
 use crate::log_error_synthetic;
 
@@ -355,11 +358,11 @@ fn libcrypto(log_level: i32) -> Result<&'static LibCrypto> {
                     .ok()
             })
             .ok_or_else(|| {
-                log_full!(
+                log_full_errno_field!(
                     log_level,
+                    Errno::EOPNOTSUPP,
                     "Neither libcrypto.so.4 nor libcrypto.so.3 could be loaded"
-                );
-                Errno::EOPNOTSUPP
+                )
             })
     })
 }
@@ -1844,8 +1847,8 @@ fn ecc_pkey_generate_volume_keys(pkey: &Pkey) -> Result<(Erased, Vec<u8>)> {
 }
 
 fn rsa_pkey_generate_volume_keys(pkey: &Pkey, digest_alg: &str) -> Result<(Erased, Vec<u8>)> {
-    let size = rsa_pkey_to_suitable_key_size(pkey).inspect_err(|_| {
-        log_debug!("Failed to determine RSA public key size.");
+    let size = rsa_pkey_to_suitable_key_size(pkey).inspect_err(|r| {
+        log_debug_errno_field!(r, "Failed to determine RSA public key size.");
     })?;
     log_debug!("Generating {size} bytes random key.");
     let mut decrypted_key = Erased::from(vec![0; size]);

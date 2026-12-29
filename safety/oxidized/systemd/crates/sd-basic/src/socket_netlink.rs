@@ -194,6 +194,11 @@ pub fn in_addr_port_ifindex_name_from_string_auto(s: &str) -> Result<InAddrFull>
     parse_full(s, true, true, true)
 }
 
+/// Accepts neither interface nor name.
+pub fn in_addr_port_from_string_auto(s: &str) -> Result<(IpAddr, u16)> {
+    parse_full(s, true, false, false).map(|a| (a.address, a.port))
+}
+
 /// Does not accept a port.
 pub fn in_addr_ifindex_name_from_string_auto(s: &str) -> Result<InAddrFull> {
     parse_full(s, false, true, true)

@@ -45,8 +45,8 @@ use sd_basic::terminal_util::columns;
 use sd_basic::time::{USEC_INFINITY, Usec, format_timespan, now};
 use sd_basic::utf8::utf8_console_width;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_notice,
-    log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_error_errno_field,
+    log_info, log_notice, log_warning, log_warning_errno, log_warning_errno_field,
 };
 use sd_bus::names::{BUS_ERROR_LINK_BUSY, BUS_ERROR_NO_SUCH_LINK, SD_BUS_ERROR_UNKNOWN_METHOD};
 use sd_bus::{Bus, BusResult};
@@ -423,7 +423,7 @@ fn varlink_log_resolve_error(
         _ => "",
     };
     if !msg.is_empty() {
-        return log_error_synthetic!(ret, "{name}: resolve call failed: {msg}");
+        return log_error_errno_field!(ret, "{name}: resolve call failed: {msg}");
     }
 
     let msg_extended = match error.ede_rcode {
@@ -436,7 +436,7 @@ fn varlink_log_resolve_error(
     };
 
     if error_id == "io.systemd.Resolve.DNSSECValidationFailed" {
-        return log_error_synthetic!(
+        return log_error_errno_field!(
             ret,
             "{name}: resolve call failed: DNSSEC validation failed: {}{msg_extended}",
             error.result.as_deref().unwrap_or("(null)")
@@ -450,12 +450,12 @@ fn varlink_log_resolve_error(
             "{name}: resolve call failed: Name '{query_string}' not found{}{msg_extended}",
             if msg_extended.is_empty() { "" } else { ":" }
         ),
-        Some(rcode) => log_error_synthetic!(
+        Some(rcode) => log_error_errno_field!(
             ret,
             "{name}: resolve call failed: Could not resolve '{query_string}', server or network returned error: {}{msg_extended}",
             format_dns_rcode(rcode)
         ),
-        None => log_error_synthetic!(ret, "{name}: resolve call failed: {error_id}"),
+        None => log_error_errno_field!(ret, "{name}: resolve call failed: {error_id}"),
     }
 }
 
@@ -624,7 +624,7 @@ fn output_rr_packet(c: &Context, rr: &DnsResourceRecord, ifindex: i32) -> Result
         c.dump_json(Some(&j))?;
     } else if c.raw == RawType::Payload {
         let data = dns_resource_record_payload(rr).map_err(|e| match e {
-            Errno::EINVAL => log_error_synthetic!(
+            Errno::EINVAL => log_error_errno_field!(
                 e,
                 "Dumping of binary payload not available for RRs of this type: {type_name}"
             ),
@@ -809,7 +809,7 @@ fn resolve_rfc4501(c: &Context, name: &str) -> Result {
                 ));
             }
             class = dns_class_from_string(t)
-                .ok_or_else(|| log_error_synthetic!(Errno::EINVAL, "Unknown DNS class {t}."))?;
+                .ok_or_else(|| log_error_errno_field!(Errno::EINVAL, "Unknown DNS class {t}."))?;
         } else if let Some(t) = startswith_no_case(field, "type=") {
             if type_ != 0 {
                 return Err(log_error_synthetic!(
@@ -1039,7 +1039,9 @@ fn resolve_tlsa(c: &Context, family: &str, address: &str) -> Result {
     let mut port_num = 443;
     let mut address = address;
     if let Some((host, port)) = address.rsplit_once(':') {
-        port_num = parse_ip_port(port).inspect_err(|_| log_error!("Invalid port \"{port}\"."))?;
+        port_num = parse_ip_port(port).inspect_err(|e| {
+            log_error_errno_field!(e, "Invalid port \"{port}\".");
+        })?;
         address = host;
     }
     let full = format!("_{port_num}._{family}.{address}");
@@ -1665,9 +1667,15 @@ fn print_answer(answer: &Value) {
             log_warning!("Received monitor answer lacking valid raw data, ignoring.");
             continue;
         };
-        let Ok(d) = unbase64(jraw) else {
-            log_warning!("Failed to undo base64 encoding of monitor answer raw data, ignoring.");
-            continue;
+        let d = match unbase64(jraw) {
+            Ok(v) => v,
+            Err(e) => {
+                log_warning_errno_field!(
+                    e,
+                    "Failed to undo base64 encoding of monitor answer raw data, ignoring."
+                );
+                continue;
+            }
         };
         match dns_resource_record_new_from_raw(&d) {
             Ok(rr) => println!(
@@ -2117,7 +2125,7 @@ fn set_link(c: &Context, what: &str, call: impl Fn(&BusLocator) -> BusResult) ->
     }
     match r {
         Err(e) if !(c.ifindex_permissive && e.has_name(BUS_ERROR_NO_SUCH_LINK)) => {
-            Err(log_error_synthetic!(e.errno(), "Failed to {what}: {e}"))
+            Err(log_error_errno_field!(e.errno(), "Failed to {what}: {e}"))
         }
         _ => Ok(0),
     }
@@ -2153,8 +2161,9 @@ fn call_dns(c: &Context, bus: &Bus, dns: &[String], locator: &BusLocator) -> Bus
 
     let mut servers = Vec::new();
     for p in arguments_or_clear(dns) {
-        let a = in_addr_port_ifindex_name_from_string_auto(p)
-            .inspect_err(|_| log_error!("Failed to parse DNS server address: {p}"))?;
+        let a = in_addr_port_ifindex_name_from_string_auto(p).inspect_err(|e| {
+            log_error_errno_field!(e, "Failed to parse DNS server address: {p}");
+        })?;
         if a.ifindex != 0 && a.ifindex != c.ifindex {
             return Err(
                 log_error_synthetic!(Errno::EINVAL, "Invalid ifindex: {}", a.ifindex).into(),
@@ -2233,8 +2242,9 @@ fn verb_default_route(args: &[String], _: usize, c: &mut Context) -> Result<i32>
     let Some(args) = parse_link_args(c, args)? else {
         return show_link_or_all(c, StatusMode::DefaultRoute);
     };
-    let b = parse_boolean(&args[0])
-        .inspect_err(|_| log_error!("Failed to parse boolean argument: {}", args[0]))?;
+    let b = parse_boolean(&args[0]).inspect_err(|e| {
+        log_error_errno_field!(e, "Failed to parse boolean argument: {}", args[0]);
+    })?;
 
     c.polkit_agent_open();
     set_link(c, "set default route configuration", |locator| {
@@ -2256,7 +2266,7 @@ fn set_support(
 
     let global_str =
         bus_get_property_value::<String>(bus, &BUS_RESOLVE_MGR, property).map_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e.errno(),
                 "Failed to get the global {name} support state: {e}"
             )

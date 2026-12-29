@@ -14,7 +14,7 @@ use sd_basic::string_util::strna;
 use sd_basic::uid_range::{
     UidRange, UidRangeUsernsMode, uid_range_contains, uid_range_load_userns,
 };
-use sd_basic::{Errno, Result, log_debug, log_debug_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field};
 
 use crate::Device;
 use crate::device_filter::{MatchMap, update_match_strv};
@@ -481,7 +481,11 @@ impl DeviceMonitor {
                         Errno::EXFULL => "got truncated payload data".to_owned(),
                         e => sd_basic::errno::strerror(*e),
                     };
-                    log_monitor!(self, "Failed to receive message: {reason}");
+                    log_debug_errno_field!(
+                        *e,
+                        "sd-device-monitor({}): Failed to receive message: {reason}",
+                        strna(self.description.as_deref())
+                    );
                 }
             })?;
         let buf = &buf[..message.size];

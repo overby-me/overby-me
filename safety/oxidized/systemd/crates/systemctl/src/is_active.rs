@@ -1,10 +1,9 @@
 //! `src/systemctl/systemctl-is-active.c`
 
 use sd_basic::unit_def::UnitActiveState;
-use sd_basic::{Result, log_error_errno};
+use sd_basic::{Result, log_error_errno, log_error_errno_field};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_get_property_value};
 use sd_bus_shared::bus_unit_util::unit_load_state;
-use sd_shared::log_error_synthetic;
 
 use crate::systemctl::Context;
 use crate::util::*;
@@ -61,7 +60,7 @@ pub fn verb_is_failed(args: &[String], _data: usize, c: &mut Context) -> Result<
     // Without a unit the question is whether there are any failed ones.
     let bus = c.acquire_bus(BusFocus::Manager)?;
     let state: String = bus_get_property_value(&bus, &BUS_SYSTEMD_MGR, "SystemState")
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to query system state: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to query system state: {e}"))?;
     if !c.quiet {
         println!("{state}");
     }

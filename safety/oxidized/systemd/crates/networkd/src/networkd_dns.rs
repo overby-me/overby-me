@@ -7,6 +7,7 @@ use libsystemd_network::dns_domain::{
     DnsLabelFlags, dns_label_unescape, dns_name_equal, dns_name_is_root, dns_name_is_valid,
     dns_name_normalize,
 };
+use sd_basic::conf_log_errno_field;
 use sd_basic::conf_parser::config_parse_enum;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::hostname_util::is_localhost;
@@ -145,8 +146,8 @@ pub fn for_each_word(c: &ParseContext<'_>, message: &str, mut f: impl FnMut(&str
         match extract_first_word(&mut p, None, ExtractFlags::empty()) {
             Ok(Some(word)) => f(&word),
             Ok(None) => return Ok(false),
-            Err(_) => {
-                conf_log!(c, LOG_WARNING, "{message}, ignoring: {}", c.rvalue);
+            Err(e) => {
+                conf_log_errno_field!(c, LOG_WARNING, e, "{message}, ignoring: {}", c.rvalue);
                 return Ok(false);
             }
         }
@@ -170,13 +171,17 @@ pub fn config_parse_domains(
             settings.route_domains.insert(DnsName(".".into()));
             return;
         }
-        let Ok(domain) = dns_name_normalize(domain, DnsLabelFlags::empty()) else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "'{domain}' is not a valid domain name, ignoring."
-            );
-            return;
+        let domain = match dns_name_normalize(domain, DnsLabelFlags::empty()) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "'{domain}' is not a valid domain name, ignoring."
+                );
+                return;
+            }
         };
         if is_localhost(&domain) {
             conf_log!(
@@ -211,11 +216,14 @@ pub fn config_parse_dns(c: &ParseContext<'_>, servers: &mut Vec<InAddrFull>) -> 
                 }
                 servers.push(dns);
             }
-            Err(_) => conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse dns server address, ignoring: {w}"
-            ),
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse dns server address, ignoring: {w}"
+                );
+            }
         },
     )
 }

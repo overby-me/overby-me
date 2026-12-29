@@ -688,7 +688,7 @@ fn parse_argv(argv: &[String]) -> Result<Option<Args>> {
                 let properties = args.properties.get_or_insert_default();
                 strv_split_and_extend(properties, opts.arg(), Some(","), true)
                     .ok()
-                    .ok_or_else(|| log_error_synthetic!(Errno::ENOMEM, "Out of memory."))?;
+                    .ok_or_else(|| sd_basic::log_oom!())?;
                 // Only the empty string asks for nothing at all.
                 if is_new && properties.is_empty() && !opts.arg().is_empty() {
                     args.properties = None;

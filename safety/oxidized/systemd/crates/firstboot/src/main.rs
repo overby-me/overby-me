@@ -69,8 +69,8 @@ use sd_basic::vconsole_util::{
     VCContext, vconsole_convert_to_x11, vconsole_keymap_from_efi, vconsole_serialize,
 };
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno_field, log_info,
-    log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field,
+    log_full_errno_field, log_info, log_warning, log_warning_errno, log_warning_errno_field,
 };
 use sd_bus::Bus;
 use sd_bus::RuntimeScope;
@@ -271,7 +271,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             "setup-machine-id" => a.machine_id = Some(sd_id128_randomize()),
             "machine-id" => {
                 a.machine_id = Some(sd_id128_from_string(opts.arg()).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse machine id {}.", opts.arg())
+                    log_error_errno_field!(e, "Failed to parse machine id {}.", opts.arg())
                 })?)
                 .filter(|id| !id.is_null());
             }
@@ -965,8 +965,9 @@ impl FirstBoot {
             }
             Ok(reply) => match reply.error_id {
                 Some(id) => {
-                    let _ = error_to_errno(&id, &reply.parameters);
-                    log_warning!(
+                    let e = error_to_errno(&id, &reply.parameters);
+                    log_warning_errno_field!(
+                        e,
                         "Failed to set static hostname, writing /etc/hostname directly: {id}"
                     );
                     false
@@ -1129,7 +1130,7 @@ impl FirstBoot {
             bus_wait_for_jobs_new(bus).map_err(|e| log_error_errno!(e, "Could not watch jobs"))?;
         let args = ("systemd-vconsole-setup.service", "replace");
         let reply = bus_call_method(bus, &BUS_SYSTEMD_MGR, "RestartUnit", &args).map_err(|e| {
-            log_error_synthetic!(
+            log_error_errno_field!(
                 e.errno(),
                 "Failed to issue method call: {}",
                 e.bus_error_message()

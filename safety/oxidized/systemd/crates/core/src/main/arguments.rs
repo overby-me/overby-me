@@ -48,7 +48,7 @@ use sd_basic::unit_name::{UnitNameFlags, unit_name_is_valid};
 use sd_basic::virt::in_container;
 use sd_basic::{
     Errno, Result, conf_log_errno, config_items, log_debug, log_error, log_error_errno,
-    log_warning, log_warning_errno,
+    log_warning, log_warning_errno, log_warning_errno_field,
 };
 use sd_shared::options::{
     HELP, INTROSPECT_CLI, NO_PAGER, Opt, OptionParser, VERSION, option_long, option_namespace,
@@ -757,16 +757,22 @@ impl Arguments {
             let Some(value) = value else { return Ok(()) };
             match safe_atou64(value) {
                 Ok(usec) => self.clock_usec = usec,
-                Err(_) => {
-                    log_warning!("Failed to parse systemd.clock_usec= argument, ignoring: {value}")
+                Err(e) => {
+                    log_warning_errno_field!(
+                        e,
+                        "Failed to parse systemd.clock_usec= argument, ignoring: {value}"
+                    );
                 }
             }
         } else if let Some(value) = required("systemd.random_seed") {
             let Some(value) = value else { return Ok(()) };
             match unbase64mem(value) {
                 Ok(seed) => self.random_seed = seed,
-                Err(_) => {
-                    log_warning!("Failed to parse systemd.random_seed= argument, ignoring: {value}")
+                Err(e) => {
+                    log_warning_errno_field!(
+                        e,
+                        "Failed to parse systemd.random_seed= argument, ignoring: {value}"
+                    );
                 }
             }
         } else if let Some(value) = required("systemd.reload_limit_interval_sec") {

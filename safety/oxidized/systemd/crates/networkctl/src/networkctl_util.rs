@@ -6,7 +6,7 @@ use sd_basic::ansi_color::{
 };
 use sd_basic::errno::errno_of;
 use sd_basic::polkit_agent::polkit_agent_open_if_enabled;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field};
 use sd_shared::log_error_synthetic;
 use sd_varlink::json::{
     self, Builder, DispatchField, DispatchFlags, MANDATORY, Value, VariantType,
@@ -93,7 +93,7 @@ pub fn reload_networkd(c: &Context, reconfigure_links: bool) -> Result {
             "Failed to call {METHOD} varlink method"
         ));
     }
-    Err(log_error_synthetic!(
+    Err(log_error_errno_field!(
         e,
         "Failed to call {METHOD} varlink method: {error_id}"
     ))

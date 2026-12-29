@@ -4,13 +4,13 @@ use sd_basic::calendarspec::calendar_spec_from_string;
 use sd_basic::image_policy::ImagePolicy;
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, Usec, parse_time, parse_timestamp};
-use sd_basic::{Errno, Result, log_notice};
+use sd_basic::{Errno, Result, log_error_errno_field, log_notice};
 use sd_bus::{Bus, BusResult, Decode};
 use sd_bus_shared::bus_locator::{BusLocator, bus_get_property_value};
 use sd_bus_shared::bus_util::{
     BusTransport, bus_connect_transport, bus_connect_transport_systemd, bus_log_connect_error,
 };
-use sd_shared::log_error_synthetic;
+
 use sd_shared::pager::PagerFlags;
 use sd_shared::pretty_print::CatFlags;
 use sd_varlink::json::FormatFlags;
@@ -165,8 +165,9 @@ where
 }
 
 pub fn bus_get_unit_property_strv(bus: &Bus, path: &str, property: &str) -> Result<Vec<String>> {
-    get_property(bus, path, UNIT_INTERFACE, property)
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get unit property {property}: {e}"))
+    get_property(bus, path, UNIT_INTERFACE, property).map_err(|e| {
+        log_error_errno_field!(e.errno(), "Failed to get unit property {property}: {e}")
+    })
 }
 
 pub fn time_parsing_hint(p: &str, calendar: bool, timestamp: bool, timespan: bool) {

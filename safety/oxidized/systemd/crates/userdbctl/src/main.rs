@@ -42,7 +42,8 @@ use sd_basic::user_util::{
 };
 use sd_basic::virt::running_in_userns;
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info, log_syntax, log_warning,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_error_errno_field, log_info, log_syntax_errno_field, log_warning, log_warning_errno_field,
     string_table,
 };
 use sd_shared::format_table::{Cell, CellData, Table, TableErsatz};
@@ -649,11 +650,14 @@ fn check_enumeration(r: Result<UserDBIterator>, what: &str) -> Result<Option<Use
     match r {
         Ok(iterator) => Ok(Some(iterator)),
         Err(Errno::ENOLINK) => {
-            log_debug!("No entries found. (Didn't check via Varlink.)");
+            log_debug_errno_field!(
+                Errno::ENOLINK,
+                "No entries found. (Didn't check via Varlink.)"
+            );
             Ok(None)
         }
         Err(Errno::ESRCH) => {
-            log_debug!("No entries found.");
+            log_debug_errno_field!(Errno::ESRCH, "No entries found.");
             Ok(None)
         }
         Err(e) => Err(log_error_errno!(e, "Failed to enumerate {what}")),
@@ -925,7 +929,8 @@ fn chain_invoke(chain: &[String]) -> Result {
         .collect();
     match nix::unistd::execv(&argv[0], &argv) {
         Err(Errno::ENOENT) => {
-            log_warning!(
+            log_warning_errno_field!(
+                Errno::ENOENT,
                 "Chain executable '{}' does not exist, ignoring chain invocation.",
                 chain[0]
             );
@@ -978,7 +983,7 @@ fn verb_ssh_authorized_keys(argv: &[String], _: usize, args: &mut Args) -> Resul
             warn_if_incomplete(ur.incomplete, "user", ur.user_name.as_deref());
             Ok(())
         }
-        Err(e @ Errno::ESRCH) => Err(log_error_synthetic!(e, "User {username} does not exist.")),
+        Err(e @ Errno::ESRCH) => Err(log_error_errno_field!(e, "User {username} does not exist.")),
         Err(Errno::EHOSTDOWN) => Err(service_not_available("user")),
         Err(e @ Errno::EINVAL) => Err(log_error_synthetic!(
             e,
@@ -1032,8 +1037,7 @@ fn parse_from_file(arg: &str) -> Result<Option<Value>> {
             config_file: Some(name),
             config_line: e.line,
         };
-        log_syntax!(at, LOG_ERR, "JSON parse failure.");
-        e.errno
+        log_syntax_errno_field!(at, LOG_ERR, e.errno, "JSON parse failure.")
     })
 }
 
@@ -1076,7 +1080,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
             }
             "output" => {
                 let output = Output::from_string(arg()).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Invalid --output= mode: {}", arg())
+                    log_error_errno_field!(Errno::EINVAL, "Invalid --output= mode: {}", arg())
                 })?;
                 args.output = Some(output);
                 args.json_format_flags = if output == Output::Json {
@@ -1131,23 +1135,23 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
             POSITIONAL => verb_args.push(arg().to_owned()),
             "uid-min" => {
                 args.uid_min = parse_uid(arg()).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --uid-min= value: {}", arg())
+                    log_error_errno_field!(e, "Failed to parse --uid-min= value: {}", arg())
                 })?;
             }
             "uid-max" => {
                 args.uid_max = parse_uid(arg()).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --uid-max= value: {}", arg())
+                    log_error_errno_field!(e, "Failed to parse --uid-max= value: {}", arg())
                 })?;
             }
             "uuid" => {
                 args.uuid = sd_id128_from_string(arg()).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse --uuid= value: {}", arg())
+                    log_error_errno_field!(e, "Failed to parse --uuid= value: {}", arg())
                 })?;
             }
             "fuzzy" => args.fuzzy = true,
             "disposition" => {
                 let d = UserDisposition::from_string(arg()).ok_or_else(|| {
-                    log_error_synthetic!(Errno::EINVAL, "Unknown user disposition: {}", arg())
+                    log_error_errno_field!(Errno::EINVAL, "Unknown user disposition: {}", arg())
                 })?;
                 add_disposition(d);
             }

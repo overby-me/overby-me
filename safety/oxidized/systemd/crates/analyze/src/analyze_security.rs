@@ -33,7 +33,9 @@ use sd_basic::unit_name::{
     UnitNameFlags, UnitNameMangle, unit_name_is_valid, unit_name_mangle, unit_name_replace_instance,
 };
 use sd_basic::user_util::NOBODY_USER_NAME;
-use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_warning_errno};
+use sd_basic::{
+    Errno, Result, log_debug, log_error, log_error_errno, log_error_errno_field, log_warning_errno,
+};
 use sd_bus::{Bus, Message};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method};
 use sd_bus_shared::bus_map_properties::{BusPropertiesMap, bus_map_all_properties};
@@ -1919,7 +1921,7 @@ fn acquire_security_info(
     let mut info = SecurityInfo::new(scope);
     let path = unit_dbus_path_from_name(name);
     bus_map_all_properties(bus, SYSTEMD1, &path, SECURITY_MAP, &mut info)
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to get unit properties: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to get unit properties: {e}"))?;
 
     match info.load_state.as_deref() {
         Some("loaded") => {}
@@ -2201,7 +2203,7 @@ fn offline_security_checks(filenames: &[String], policy: Option<&Value>, args: &
 /// All services that are loaded.
 fn list_services(bus: &Bus) -> Result<Vec<String>> {
     let reply = bus_call_method(bus, &BUS_SYSTEMD_MGR, "ListUnits", &())
-        .map_err(|e| log_error_synthetic!(e.errno(), "Failed to list units: {e}"))?;
+        .map_err(|e| log_error_errno_field!(e.errno(), "Failed to list units: {e}"))?;
     reply
         .enter_container(b'a', Some("(ssssssouso)"))
         .map_err(bus_log_parse_error)?;
@@ -2229,8 +2231,7 @@ fn mangle_service_name(name: &str, instance: &str) -> Result<String> {
     }
 
     if unit_name_is_valid(&mangled, UnitNameFlags::TEMPLATE) {
-        return unit_name_replace_instance(&mangled, instance)
-            .map_err(|_e| log_error_synthetic!(Errno::ENOMEM, "Out of memory."));
+        return unit_name_replace_instance(&mangled, instance).map_err(|_e| sd_basic::log_oom!());
     }
     Ok(mangled)
 }

@@ -14,7 +14,7 @@ use sd_basic::parse_util::parse_boolean;
 use sd_basic::path_util::{path_join, path_simplify, path_startswith, safe_getcwd};
 use sd_basic::stdio::stdout;
 use sd_basic::unit_name::{UnitNameMangle, unit_name_mangle};
-use sd_basic::{Errno, Result, log_error, log_error_errno, log_warning};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_warning};
 use sd_bus::bus_util::{BusTransport, bus_connect_transport_systemd, bus_log_connect_error};
 use sd_bus::{Bus, RuntimeScope};
 use sd_bus_shared::cgroup_show::{
@@ -104,9 +104,8 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
     while let Some(c) = opts.option_parse()? {
         let flag = |name: &str| match opts.optional_arg() {
             None => Ok(true),
-            Some(s) => {
-                parse_boolean(s).inspect_err(|_| log_error!("Failed to parse --{name}= value: {s}"))
-            }
+            Some(s) => parse_boolean(s)
+                .map_err(|e| log_error_errno_field!(e, "Failed to parse --{name}= value: {s}")),
         };
         match c {
             "help" => return CLI.command_print_help(Some(args.pager_flags)).map(|_| None),

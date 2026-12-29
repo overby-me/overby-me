@@ -19,7 +19,8 @@ use sd_basic::proc_cmdline::{
 use sd_basic::specifier::specifier_escape;
 use sd_basic::unit_name::{unit_name_build, unit_name_escape, unit_name_from_path};
 use sd_basic::{
-    Errno, Result, log_debug, log_error, log_error_errno, log_info, log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_error, log_error_errno, log_error_errno_field, log_info,
+    log_warning, log_warning_errno,
 };
 use sd_shared::generator::{
     UnitFile, generator_add_symlink, generator_open_unit_file, generator_setup,
@@ -55,7 +56,9 @@ impl SpecialDevice {
         if self.data_what.is_some() && self.hash_what.is_some() {
             return Ok(());
         }
-        let m = unhexmem(hash).inspect_err(|_| log_error!("Failed to parse hash: {hash}"))?;
+        let m = unhexmem(hash).inspect_err(|e| {
+            log_error_errno_field!(e, "Failed to parse hash: {hash}");
+        })?;
         let (Some(first), Some(last)) = (m.first_chunk::<16>(), m.last_chunk::<16>()) else {
             log_debug!(
                 "Root hash for {name} is shorter than 128 bits (32 characters), ignoring for discovering verity partition."

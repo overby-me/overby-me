@@ -26,9 +26,10 @@ use sd_basic::pidref::{
 };
 use sd_basic::string_util::find_line_startswith;
 use sd_basic::time::now;
+use sd_basic::user_util::{UserCredsFlags, get_user_creds_ids, parse_uid};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno_field, log_warning,
-    log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field,
+    log_full_errno_field, log_warning, log_warning_errno, log_warning_errno_field,
 };
 use sd_shared::daemon_util::{sd_booted, sd_pid_notify_barrier, sd_pid_notify_with_fds};
 use sd_shared::log_error_synthetic;
@@ -138,13 +139,18 @@ static CLI: Cli<()> = Cli {
 fn get_manager_pid() -> Option<PidRef> {
     let e = getenv("MANAGERPID")?;
     let manager = pidref_set_pidstr(&e)
-        .inspect_err(|_| log_warning!("$MANAGERPID is set to an invalid PID, ignoring: {e}"))
+        .inspect_err(|r| {
+            log_warning_errno_field!(r, "$MANAGERPID is set to an invalid PID, ignoring: {e}");
+        })
         .ok()?;
 
     if let Some(e) = getenv("MANAGERPIDFDID") {
         let id = safe_atou64(&e)
-            .inspect_err(|_| {
-                log_warning!("$MANAGERPIDFDID is not set to a valid inode number, ignoring: {e}");
+            .inspect_err(|r| {
+                log_warning_errno_field!(
+                    r,
+                    "$MANAGERPIDFDID is not set to a valid inode number, ignoring: {e}"
+                );
             })
             .ok()?;
         pidref_acquire_pidfd_id(&manager)
@@ -173,16 +179,10 @@ fn pidref_parent_if_applicable() -> Result<PidRef> {
 
 /// A user by name or number, who does not have to exist in the latter case.
 fn get_user(name: &str) -> Result<(libc::uid_t, Option<libc::gid_t>)> {
-    let uid = name.parse::<u32>().ok();
-    let user = match uid {
-        Some(uid) => nix::unistd::User::from_uid(uid.into()),
-        None => nix::unistd::User::from_name(name),
-    };
-    match (user, uid) {
-        (Ok(Some(user)), _) => Ok((user.uid.as_raw(), Some(user.gid.as_raw()))),
-        (_, Some(uid)) if uid != u32::MAX && uid != 0xffff => Ok((uid, None)),
-        (Err(e), _) => Err(e),
-        _ => Err(Errno::EINVAL),
+    match get_user_creds_ids(name, UserCredsFlags::empty()) {
+        Ok((_, uid, gid)) => Ok((uid, Some(gid))),
+        Err(Errno::ESRCH) => parse_uid(name).map(|uid| (uid, None)),
+        Err(e) => Err(e),
     }
 }
 
@@ -243,7 +243,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             "exec" => do_exec = true,
             "fd" => {
                 let nr = parse_fd(opts.arg()).map_err(|e| {
-                    log_error_synthetic!(e, "Failed to parse file descriptor: {}", opts.arg())
+                    log_error_errno_field!(e, "Failed to parse file descriptor: {}", opts.arg())
                 })?;
                 if passed.is_none() {
                     passed = Some(FdSet::new_fill(Some(false)).map_err(|e| {
@@ -654,7 +654,7 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
 
     if !args.exec.is_empty() {
         let e = execvp(&args.exec);
-        return Err(log_error_synthetic!(
+        return Err(log_error_errno_field!(
             e,
             "Failed to execute command line: {}",
             join(&args.exec)

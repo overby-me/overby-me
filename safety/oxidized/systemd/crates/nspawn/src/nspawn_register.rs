@@ -6,7 +6,10 @@ use sd_basic::special::{SPECIAL_INIT_SCOPE, SPECIAL_MACHINE_SLICE};
 use sd_basic::stat_util::is_device_node;
 use sd_basic::unit_def::{UnitType, unit_dbus_path_from_name};
 use sd_basic::unit_name::{UnitNameMangle, unit_name_mangle_with_suffix};
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full};
+use sd_basic::{
+    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field,
+    log_full_errno_field,
+};
 use sd_bus::names::{SD_BUS_ERROR_PROPERTY_READ_ONLY, SD_BUS_ERROR_UNKNOWN_PROPERTY};
 use sd_bus::{Bus, Error, Message, ObjectPath, Variant};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_call_method, bus_message_new_method_call};
@@ -92,8 +95,9 @@ fn can_set_coredump_receive(bus: &Bus) -> bool {
         Ok(_) => true,
         Err(e) => {
             if !e.has_names(&UNSUPPORTED_PROPERTY) {
-                log_full!(
+                log_full_errno_field!(
                     LOG_WARNING,
+                    e,
                     "Failed to determine if CoredumpReceive= can be set, assuming it cannot be: {}",
                     e.bus_error_message()
                 );
@@ -203,7 +207,7 @@ pub fn allocate_scope(bus: &Bus, args: &Args, pid: &PidRef) -> Result {
     let reply = reply.map_err(|e| match e {
         ScopeError::Logged(e) => e,
         ScopeError::Call(e) => {
-            log_error!("Failed to allocate scope: {}", e.bus_error_message());
+            log_error_errno_field!(e, "Failed to allocate scope: {}", e.bus_error_message());
             e.errno()
         }
     })?;

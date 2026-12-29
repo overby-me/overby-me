@@ -37,8 +37,8 @@ use sd_basic::prompt_util::chrome_hide;
 use sd_basic::terminal_util::any_key_to_proceed;
 use sd_basic::time::{USEC_PER_MSEC, Usec, now, parse_sec};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_notice,
-    log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_error_errno_field,
+    log_info, log_notice, log_warning, log_warning_errno,
 };
 use sd_device::Device;
 use sd_dissect::blockdev_list::{BlockDevListFlags, blockdev_list_print};
@@ -341,7 +341,7 @@ fn split_list<'a>(arg: &'a str, what: &'a str) -> Result<Vec<String>> {
     let mut l = Vec::new();
     while let Some(word) =
         extract_first_word(&mut rest, Some(","), ExtractFlags::DONT_COALESCE_SEPARATORS)
-            .inspect_err(|_| log_error!("Failed to parse {what} list: {arg}"))?
+            .map_err(|e| log_error_errno_field!(e, "Failed to parse {what} list: {arg}"))?
     {
         l.push(word);
     }
@@ -364,8 +364,9 @@ fn parse_wipe_slot(arg: &str, c: &mut EnrollContext) -> Result {
                     c.wipe_slots_mask |= t.bit();
                     continue;
                 }
-                let n =
-                    safe_atou(s).inspect_err(|_| log_error!("Failed to parse slot index: {s}"))?;
+                let n = safe_atou(s).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse slot index: {s}");
+                })?;
                 let n = i32::try_from(n).map_err(|_e| {
                     log_error_synthetic!(Errno::ERANGE, "Slot index out of range: {n}")
                 })?;
@@ -379,7 +380,7 @@ fn parse_wipe_slot(arg: &str, c: &mut EnrollContext) -> Result {
 fn parse_prompt_suppress(arg: &str) -> Result<u32> {
     split_list(arg, "type")?.iter().try_fold(0, |mask, s| {
         let t = EnrollType::from_string(s)
-            .ok_or_else(|| log_error_synthetic!(Errno::EINVAL, "Unknown slot type: {s}"))?;
+            .ok_or_else(|| log_error_errno_field!(Errno::EINVAL, "Unknown slot type: {s}"))?;
         Ok(mask | t.bit())
     })
 }
@@ -519,8 +520,9 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                     parse_boolean_argument("--fido2-parameters-in-header=", Some(&arg()))?;
             }
             "fido2-credential-algorithm" => {
-                let alg = parse_fido2_algorithm(&arg())
-                    .inspect_err(|_| log_error!("Failed to parse COSE algorithm: {}", arg()))?;
+                let alg = parse_fido2_algorithm(&arg()).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse COSE algorithm: {}", arg());
+                })?;
                 c.fido2_cred_alg = Some(alg);
             }
             "fido2-with-client-pin" => {
@@ -569,7 +571,7 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
             }
             "tpm2-with-pin" => {
                 with_pin = Some(parse_with_pin(&arg()).ok_or_else(|| {
-                    log_error_synthetic!(
+                    log_error_errno_field!(
                         Errno::EINVAL,
                         "Failed to parse --tpm2-with-pin=: {}",
                         arg()
@@ -577,26 +579,38 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
                 })?);
             }
             "tpm2-argon2id-memory" => {
-                let mem = parse_size(&arg(), 1024).inspect_err(|_| {
-                    log_error!("Failed to parse --tpm2-argon2id-memory=: {}", arg())
+                let mem = parse_size(&arg(), 1024).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse --tpm2-argon2id-memory=: {}", arg());
                 })?;
                 c.tpm2_argon2id_params.memcost_bytes = non_zero(mem, "Argon2id memory")?;
             }
             "tpm2-argon2id-iterations" => {
-                let n = safe_atou(&arg()).inspect_err(|_| {
-                    log_error!("Failed to parse --tpm2-argon2id-iterations=: {}", arg())
+                let n = safe_atou(&arg()).inspect_err(|e| {
+                    log_error_errno_field!(
+                        e,
+                        "Failed to parse --tpm2-argon2id-iterations=: {}",
+                        arg()
+                    );
                 })?;
                 c.tpm2_argon2id_params.iterations = non_zero(n, "Argon2id iterations")?;
             }
             "tpm2-argon2id-parallelism" => {
-                let n = safe_atou(&arg()).inspect_err(|_| {
-                    log_error!("Failed to parse --tpm2-argon2id-parallelism=: {}", arg())
+                let n = safe_atou(&arg()).inspect_err(|e| {
+                    log_error_errno_field!(
+                        e,
+                        "Failed to parse --tpm2-argon2id-parallelism=: {}",
+                        arg()
+                    );
                 })?;
                 c.tpm2_argon2id_params.lanes = non_zero(n, "Argon2id parallelism")?;
             }
             "tpm2-argon2id-iter-time" => {
-                let t = parse_sec(&arg()).inspect_err(|_| {
-                    log_error!("Failed to parse --tpm2-argon2id-iter-time=: {}", arg())
+                let t = parse_sec(&arg()).inspect_err(|e| {
+                    log_error_errno_field!(
+                        e,
+                        "Failed to parse --tpm2-argon2id-iter-time=: {}",
+                        arg()
+                    );
                 })?;
                 c.tpm2_argon2id_iter_time = Some(non_zero(t, "Target time")?);
             }

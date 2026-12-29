@@ -107,7 +107,8 @@ fn gpt_probe_sector_size(fd: BorrowedFd) -> Result<Option<u32>> {
 pub fn probe_sector_size(fd: BorrowedFd) -> Result<(u32, bool)> {
     match gpt_probe_sector_size(fd) {
         Err(Errno::ENOTUNIQ) => {
-            log_debug!(
+            log_debug_errno_field!(
+                Errno::ENOTUNIQ,
                 "Detected valid partition table at offsets matching multiple sector sizes, refusing."
             );
             Err(Errno::ENOTUNIQ)
@@ -286,7 +287,7 @@ fn partition_is_luks2_integrity(part_fd: BorrowedFd, offset: u64, size: u64) -> 
     // Magic, version and the size of the whole header.
     let mut header = [0; 16];
     let n = pread(part_fd, &mut header, offset as libc::off_t)
-        .inspect_err(|_| log_error!("Failed to read LUKS header."))?;
+        .map_err(|e| log_error_errno_field!(e, "Failed to read LUKS header."))?;
     if n != header.len() {
         log_error!("Failed to read LUKS header.");
         return Err(Errno::EIO);
@@ -316,14 +317,14 @@ fn partition_is_luks2_integrity(part_fd: BorrowedFd, offset: u64, size: u64) -> 
 
     let mut text = vec![0; (hdr_len - FIXED_HDR_SIZE) as usize];
     let n = pread(part_fd, &mut text, (offset + FIXED_HDR_SIZE) as libc::off_t)
-        .inspect_err(|_| log_error!("Failed to read LUKS JSON header."))?;
+        .map_err(|e| log_error_errno_field!(e, "Failed to read LUKS JSON header."))?;
     if n != text.len() {
         log_error!("Failed to read LUKS JSON header.");
         return Err(Errno::EIO);
     }
     let text = text.split(|b| *b == 0).next().unwrap_or_default();
     let v = json::parse(text, json::ParseFlags::empty()).map_err(|e| {
-        log_error!("Failed to parse LUKS JSON header.");
+        log_error_errno_field!(e, "Failed to parse LUKS JSON header.");
         e.errno
     })?;
 
@@ -883,10 +884,13 @@ fn dissect_image(m: &mut DissectedImage, fd: BorrowedFd, devname: &str, rq: &Req
                     "We were quicker than kernel in adding partition {}.",
                     pp.partno
                 ),
-                Err(Errno::EBUSY) => log_debug!(
-                    "Kernel was quicker than us in adding partition {}.",
-                    pp.partno
-                ),
+                Err(Errno::EBUSY) => {
+                    log_debug_errno_field!(
+                        Errno::EBUSY,
+                        "Kernel was quicker than us in adding partition {}.",
+                        pp.partno
+                    );
+                }
                 Err(e) => return Err(log_debug_errno!(e, "BLKPG_ADD_PARTITION failed")),
             }
         }

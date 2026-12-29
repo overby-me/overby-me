@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use indexmap::IndexMap;
-use sd_basic::{Errno, Result, log_debug};
+use sd_basic::{Errno, Result, log_debug_errno_field};
 use sd_bus::bus_internal::service_name_is_valid;
 use sd_bus::{Bus, Message};
 
@@ -173,7 +173,10 @@ impl<M: HasBus> BusTrack<M> {
                 if let Some(e) = reply.error()
                     && let Some(track) = weak_install.upgrade()
                 {
-                    log_debug!("Failed to install match for tracking name '{install_name}': {e}");
+                    log_debug_errno_field!(
+                        e,
+                        "Failed to install match for tracking name '{install_name}': {e}"
+                    );
                     BusTrack(track).remove_name_fully(m, &install_name);
                 }
             })),

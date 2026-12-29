@@ -38,8 +38,8 @@ use sd_basic::time::{
 use sd_basic::unit_def::unit_dbus_path_from_name;
 use sd_basic::unit_name::{UnitNameFlags, unit_name_is_valid};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_struct,
-    log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_error_errno_field,
+    log_info, log_struct, log_warning, log_warning_errno,
 };
 use sd_bus::bus_objects::{
     SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE as EMITS_CHANGE, SD_BUS_VTABLE_UNPRIVILEGED as UNPRIVILEGED,
@@ -235,7 +235,7 @@ fn context_update_ntp_status(c: &mut Context, bus: &Bus) -> Result {
         let path = unit_dbus_path_from_name(&u.name);
         bus_map_all_properties(bus, "org.freedesktop.systemd1", &path, UNIT_MAP, u).map_err(
             |e| {
-                log_error_synthetic!(
+                log_error_errno_field!(
                     e.errno(),
                     "Failed to get properties: {}",
                     e.bus_error_message()

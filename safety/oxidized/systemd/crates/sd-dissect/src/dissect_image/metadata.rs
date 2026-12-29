@@ -165,8 +165,8 @@ fn parse_machine_id(data: &[u8]) -> Id128 {
         (_, 0) => log_debug!("/etc/machine-id file of image is empty."),
         (32, 33..) => match sd_id128_from_string(&line) {
             Ok(id) => return id,
-            Err(_) => {
-                log_debug!("Image contains invalid /etc/machine-id: {line}");
+            Err(e) => {
+                log_debug_errno_field!(e, "Image contains invalid /etc/machine-id: {line}");
             }
         },
         _ if line == "uninitialized" => {

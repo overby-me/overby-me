@@ -5,7 +5,7 @@ use sd_basic::ask_password_api::AskPasswordFlags;
 use sd_basic::glyph_util::{Glyph, emoji_enabled, glyph};
 use sd_basic::hexdecoct::base64mem;
 use sd_basic::memory_util::Erased;
-use sd_basic::{Errno, Result, log_error_errno, log_info};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_info};
 use sd_cryptsetup::cryptsetup_fido2::acquire_fido2_key_auto;
 use sd_cryptsetup::fido2_util::{fido2_generate_salt, fido2_read_salt_file};
 use sd_cryptsetup::libfido2_util::{
@@ -15,7 +15,7 @@ pub use sd_cryptsetup::libfido2_util::{
     fido2_find_device_auto, fido2_list_devices, parse_fido2_algorithm,
 };
 use sd_shared::cryptsetup_util::{CRYPT_ANY_SLOT, CryptDevice, cryptsetup_add_token_json};
-use sd_shared::log_error_synthetic;
+
 use sd_shared::pretty_print::terminal_urlify_man;
 use sd_varlink::json::Builder;
 
@@ -43,7 +43,7 @@ pub fn load_volume_key_fido2(c: &EnrollContext, cd: &CryptDevice) -> Result<(i32
     flags.set(AskPasswordFlags::HEADLESS, !c.interactive);
     let device = c.unlock_fido2_device.as_deref();
     let key = acquire_fido2_key_auto(cd, &c.node, device, 0, flags).map_err(|e| match e {
-        Errno::EAGAIN => log_error_synthetic!(
+        Errno::EAGAIN => log_error_errno_field!(
             e,
             "FIDO2 token does not exist, or UV is blocked. Please try again."
         ),

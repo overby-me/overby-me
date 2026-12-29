@@ -29,8 +29,8 @@ use sd_basic::special::{SPECIAL_BASIC_TARGET, SPECIAL_REBOOT_TARGET};
 use sd_basic::stat_util::stat_verify_block;
 use sd_basic::time::{USEC_PER_MSEC, Usec, now};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_full_errno,
-    log_full_errno_field, log_info, log_warning, log_warning_errno, string_table,
+    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_error_errno_field,
+    log_full_errno, log_full_errno_field, log_info, log_warning, log_warning_errno, string_table,
 };
 use sd_bus::bus_util::bus_connect_system_systemd;
 use sd_bus::names::BUS_ERROR_NO_SUCH_JOB;
@@ -160,7 +160,7 @@ fn start_target(target: &str, mode: &str) {
     if let Err(e) = r
         && !e.has_name(BUS_ERROR_NO_SUCH_JOB)
     {
-        log_error!("Failed to start unit: {}", e.bus_error_message());
+        log_error_errno_field!(e, "Failed to start unit: {}", e.bus_error_message());
     }
     bus.flush_close();
 }

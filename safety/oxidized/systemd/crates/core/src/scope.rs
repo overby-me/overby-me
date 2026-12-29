@@ -369,9 +369,10 @@ fn chown_cgroup_and_exit(m: &Manager, u: UnitIdx) -> ! {
         match get_user_creds_ids(user, UserCredsFlags::empty()) {
             Ok((_, user_uid, user_gid)) => (uid, gid) = (user_uid, user_gid),
             Err(e) => {
-                log_unit_error!(
+                log_unit_error_errno_field!(
                     m,
                     u,
+                    e,
                     "Failed to resolve user '{user}': {}",
                     strerror_user(e)
                 );
@@ -383,9 +384,10 @@ fn chown_cgroup_and_exit(m: &Manager, u: UnitIdx) -> ! {
         match get_group_creds(group, UserCredsFlags::empty()) {
             Ok((_, group_gid)) => gid = group_gid,
             Err(e) => {
-                log_unit_error!(
+                log_unit_error_errno_field!(
                     m,
                     u,
+                    e,
                     "Failed to resolve group '{group}': {}",
                     strerror_group(e)
                 );

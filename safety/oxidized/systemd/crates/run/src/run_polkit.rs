@@ -4,7 +4,7 @@ use std::os::fd::AsFd;
 
 use sd_basic::env_util::getenv;
 use sd_basic::pidref::pidref_set_self;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno_field};
 use sd_bus::{Bus, DictEntry, Message, Variant};
 use sd_bus_shared::bus_locator::BusLocator;
 use sd_bus_shared::bus_locator::bus_message_new_method_call;
@@ -60,7 +60,7 @@ pub fn polkit_check_authorization(bus: &Bus, flags: u32) -> Result<(bool, Option
     r.map_err(bus_log_create_error)?;
 
     let reply = bus.call(m, 0).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to check authorization: {}",
             e.bus_error_message()
@@ -83,7 +83,7 @@ pub fn polkit_revoke_temporary_authorization_by_id(bus: &Bus, id: &str) -> Resul
 
     log_debug!("Revoking temporary authorization {id}");
     bus.call(m, 0).map(drop).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to revoke temporary authorization {id}: {}",
             e.bus_error_message()
@@ -138,7 +138,7 @@ pub fn polkit_revoke_temporary_authorizations(bus: &Bus) -> Result {
     ))
     .map_err(bus_log_create_error)?;
     let reply = bus.call(m, 0).map_err(|e| {
-        log_error_synthetic!(
+        log_error_errno_field!(
             e.errno(),
             "Failed to enumerate temporary authorizations: {}",
             e.bus_error_message()

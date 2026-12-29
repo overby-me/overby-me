@@ -37,7 +37,8 @@ fn is_in_survivor_cgroup(pid: &PidRef) -> bool {
     let cgroup_path = match cg_pidref_get_path(pid) {
         Ok(path) => path,
         Err(Errno::EUNATCH) => {
-            crate::log_warning!(
+            crate::log_warning_errno_field!(
+                Errno::EUNATCH,
                 "Process {} appears to originate in foreign namespace, ignoring.",
                 pid.pid
             );

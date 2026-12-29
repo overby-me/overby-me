@@ -5,9 +5,9 @@ use std::os::fd::{AsFd, OwnedFd};
 use nix::fcntl::OFlag;
 use nix::sys::stat::fstat;
 use sd_basic::fd_util::fd_verify_safe_flags_full;
-use sd_basic::log_full_errno;
 use sd_basic::socket_netlink::netns_get_nsid;
 use sd_basic::stat_util::{fd_is_read_only_fs, stat_inode_same, stat_verify_directory};
+use sd_basic::{log_full_errno, log_warning_errno_field};
 use sd_daemon_shared::bus_polkit::varlink_dispatch_polkit_only;
 use sd_daemon_shared::{AttachedServer, LinkState};
 use sd_varlink::interfaces::varlink_io_systemd_network::VL_INTERFACE_IO_SYSTEMD_NETWORK;
@@ -133,7 +133,10 @@ fn check_persistent_storage(m: &Manager, vlink: &VLink) -> Result<bool> {
     })?;
     fd_verify_safe_flags_full(fd.as_fd(), OFlag::O_DIRECTORY).map_err(|e| {
         if e == Errno::EREMOTEIO {
-            log_warning!("Passed persistent storage fd has unexpected flags, refusing.");
+            log_warning_errno_field!(
+                Errno::EREMOTEIO,
+                "Passed persistent storage fd has unexpected flags, refusing."
+            );
             return e;
         }
         log_warning_errno!(e, "Failed to verify flags of passed persistent storage fd")

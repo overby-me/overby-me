@@ -1,10 +1,9 @@
 //! `src/systemctl/systemctl-daemon-reload.c`
 
 use sd_basic::constants::DAEMON_RELOAD_TIMEOUT_SEC;
-use sd_basic::{Errno, Result, log_debug};
+use sd_basic::{Errno, Result, log_debug_errno_field, log_error_errno_field};
 use sd_bus_shared::bus_locator::{BUS_SYSTEMD_MGR, bus_message_new_method_call};
 use sd_bus_shared::bus_util::bus_log_create_error;
-use sd_shared::log_error_synthetic;
 
 use crate::systemctl::Context;
 use crate::util::BusFocus;
@@ -27,10 +26,10 @@ pub fn daemon_reload(c: &mut Context, method: &str, graceful: bool) -> Result<bo
             Ok(true)
         }
         Err(e) if graceful => {
-            log_debug!("{method} daemon failed via the bus, ignoring: {e}");
+            log_debug_errno_field!(e, "{method} daemon failed via the bus, ignoring: {e}");
             Ok(false)
         }
-        Err(e) => Err(log_error_synthetic!(
+        Err(e) => Err(log_error_errno_field!(
             e.errno(),
             "{method} daemon failed: {e}"
         )),

@@ -6,7 +6,7 @@ use crate::bus_message::Message;
 use crate::error::BusResult;
 use crate::sd_bus::Bus;
 use indexmap::IndexMap;
-use sd_basic::{Errno, Result, log_debug};
+use sd_basic::{Errno, Result, log_debug_errno_field};
 
 struct Item {
     n_ref: u32,
@@ -174,7 +174,7 @@ impl Track {
             let Some(e) = m.error() else {
                 return false;
             };
-            log_debug!("Failed to install match for tracking name '{name}': {e}");
+            log_debug_errno_field!(e, "Failed to install match for tracking name '{name}': {e}");
             let name = name.clone();
             self.names.shift_remove(&name);
             return self.names.is_empty();

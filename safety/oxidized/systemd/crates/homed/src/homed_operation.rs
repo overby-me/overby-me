@@ -5,6 +5,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::rc::Rc;
 
 use sd_basic::errno::strerror;
+use sd_basic::log::ToErrno;
 use sd_basic::{Errno, log_warning_errno};
 use sd_bus::{Error, Message};
 use sd_home_shared::SecretRecord;
@@ -25,6 +26,12 @@ impl Failure {
         self.error
             .as_ref()
             .map_or_else(|| strerror(self.errno), Error::bus_error_message)
+    }
+}
+
+impl ToErrno for Failure {
+    fn to_errno(&self) -> Errno {
+        self.errno
     }
 }
 

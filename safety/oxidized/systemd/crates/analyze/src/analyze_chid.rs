@@ -18,10 +18,10 @@ use sd_basic::parse_util::{safe_atou, safe_atou8};
 use sd_basic::utf8::{utf8_console_width, utf8_to_utf16, utf16_to_utf8};
 use sd_basic::virt::{Virtualization, detect_container};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_notice,
+    Errno, Result, log_debug, log_debug_errno_field, log_error, log_error_errno,
+    log_error_errno_field, log_info, log_notice,
 };
-use sd_device::log_device_debug_errno;
-use sd_device::{Device, DeviceEnumerator};
+use sd_device::{Device, DeviceEnumerator, log_device_debug_errno};
 use sd_shared::format_table::{Cell, CellData, Table};
 use sd_shared::log_error_synthetic;
 
@@ -103,7 +103,7 @@ fn smbios_field_acquire(smbios_fd: BorrowedFd, f: F, file: &str) -> Result<Optio
     let mut buf = match read_virtual_file_at(smbios_fd, file, None) {
         Ok((buf, _)) => buf,
         Err(e @ Errno::ENOENT) => {
-            log_debug_errno!(e, "SMBIOS field '{file}' not set, skipping.");
+            log_debug_errno_field!(e, "SMBIOS field '{file}' not set, skipping.");
             return Ok(None);
         }
         Err(e) => return Err(log_error_errno!(e, "Failed to read SMBIOS field '{file}'")),
@@ -130,14 +130,15 @@ fn smbios_field_acquire(smbios_fd: BorrowedFd, f: F, file: &str) -> Result<Optio
                 )
             })?;
             let p = if f == F::BiosMajor { major } else { minor };
-            let u =
-                safe_atou8(p).inspect_err(|_| log_error!("Failed to parse BIOS release: {p}"))?;
+            let u = safe_atou8(p).inspect_err(|e| {
+                log_error_errno_field!(e, "Failed to parse BIOS release: {p}");
+            })?;
             format!("{u:02x}")
         }
         // Decimal as well, but without padding, and zero is an empty string.
-        F::EnclosureType => match safe_atou8(&s)
-            .inspect_err(|_| log_error!("Failed to parse enclosure type: {s}"))?
-        {
+        F::EnclosureType => match safe_atou8(&s).inspect_err(|e| {
+            log_error_errno_field!(e, "Failed to parse enclosure type: {s}");
+        })? {
             0 => String::new(),
             u => format!("{u:x}"),
         },
@@ -279,8 +280,9 @@ pub fn verb_chid(argv: &[String], _data: usize, args: &mut Args) -> Result<i32> 
         }
     } else {
         for s in &argv[1..] {
-            let t =
-                parse_chid_type(s).inspect_err(|_| log_error!("Failed to parse CHID type: {s}"))?;
+            let t = parse_chid_type(s).inspect_err(|e| {
+                log_error_errno_field!(e, "Failed to parse CHID type: {s}");
+            })?;
             add_chid(&mut table, &chids, t);
         }
         table.set_sort(&[0]);

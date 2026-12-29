@@ -4,7 +4,7 @@ use std::ffi::OsString;
 
 use sd_basic::image_policy::{ImagePolicy, parse_image_policy_argument};
 use sd_basic::parse_util::safe_atou64;
-use sd_basic::{Errno, Result, log_error, log_error_errno};
+use sd_basic::{Errno, Result, log_error, log_error_errno, log_error_errno_field};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::log_setup;
 use sd_shared::options::{
@@ -346,8 +346,8 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Arguments) -> Result<Option<Vec<St
             "image-policy" => args.image_policy = Some(parse_image_policy_argument(arg)?),
             "transfer-source" => args.transfer_source = parse_path_argument(arg, false)?,
             "instances-max" => {
-                args.instances_max = safe_atou64(arg).inspect_err(|_e| {
-                    log_error!("Failed to parse --instances-max= parameter: {arg}");
+                args.instances_max = safe_atou64(arg).inspect_err(|e| {
+                    log_error_errno_field!(e, "Failed to parse --instances-max= parameter: {arg}");
                 })?;
             }
             "sync" => args.sync = boolean()?,

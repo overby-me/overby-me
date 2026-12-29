@@ -44,8 +44,8 @@ use sd_basic::strv::strv_sort_uniq;
 use sd_basic::time::{USEC_INFINITY, Usec, mktime_or_timegm_usec};
 use sd_basic::virt::{Virtualization, detect_container, detect_virtualization};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full_errno, log_info,
-    log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    log_full_errno, log_info, log_warning, log_warning_errno,
 };
 use sd_bus::bus_objects::{
     Arg, SD_BUS_VTABLE_PROPERTY_CONST as CONST,
@@ -1209,7 +1209,10 @@ fn method_get_product_uuid(c: &mut Context, _: &(), m: &Message) -> BusResult {
     }
     let uuid = id128_get_product().map_err(|e| {
         if e == Errno::EADDRNOTAVAIL {
-            log_debug!("DMI product UUID is all 0x00 or all 0xFF, ignoring.");
+            log_debug_errno_field!(
+                Errno::EADDRNOTAVAIL,
+                "DMI product UUID is all 0x00 or all 0xFF, ignoring."
+            );
         } else {
             let level = if e == Errno::ENOENT {
                 LOG_DEBUG

@@ -1,5 +1,6 @@
 //! `netdev/macsec.c`
 
+use sd_basic::conf_log_errno_field;
 use sd_basic::ether_addr_util::{ether_addr_is_null, parse_ether_addr};
 use sd_basic::fileio::{ReadFullFileFlags, read_full_file_full, warn_file_is_world_accessible};
 use sd_basic::hexdecoct::unhexmem;
@@ -328,14 +329,18 @@ pub fn config_parse_macsec_port(c: &ParseContext<'_>, s: &mut Macsec) -> Result<
 
 pub fn config_parse_macsec_hw_address(c: &ParseContext<'_>, s: &mut Macsec) -> Result<bool> {
     parse_in_section(c, s, |c, section| {
-        let Ok(mac) = parse_ether_addr(c.rvalue) else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse MAC address for secure channel identifier. Ignoring assignment: {}",
-                c.rvalue
-            );
-            return false;
+        let mac = match parse_ether_addr(c.rvalue) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse MAC address for secure channel identifier. Ignoring assignment: {}",
+                    c.rvalue
+                );
+                return false;
+            }
         };
         section.sci.mac = mac;
         true
@@ -344,14 +349,18 @@ pub fn config_parse_macsec_hw_address(c: &ParseContext<'_>, s: &mut Macsec) -> R
 
 pub fn config_parse_macsec_packet_number(c: &ParseContext<'_>, s: &mut Macsec) -> Result<bool> {
     parse_in_section(c, s, |c, section| {
-        let Ok(val) = safe_atou(c.rvalue) else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse packet number. Ignoring assignment: {}",
-                c.rvalue
-            );
-            return false;
+        let val = match safe_atou(c.rvalue) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse packet number. Ignoring assignment: {}",
+                    c.rvalue
+                );
+                return false;
+            }
         };
         if c.section == Some("MACsecTransmitAssociation") && val == 0 {
             conf_log!(
@@ -445,19 +454,23 @@ pub fn config_parse_macsec_key_id(c: &ParseContext<'_>, s: &mut Macsec) -> Resul
 
 pub fn config_parse_macsec_sa_activate(c: &ParseContext<'_>, s: &mut Macsec) -> Result<bool> {
     parse_in_section(c, s, |c, section| {
-        let Ok(activate) = parse_tristate(c.rvalue) else {
-            let kind = if c.section == Some("MACsecTransmitAssociation") {
-                "transmit"
-            } else {
-                "receive"
-            };
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse activation mode of {kind} security association. Ignoring assignment: {}",
-                c.rvalue
-            );
-            return false;
+        let activate = match parse_tristate(c.rvalue) {
+            Ok(v) => v,
+            Err(e) => {
+                let kind = if c.section == Some("MACsecTransmitAssociation") {
+                    "transmit"
+                } else {
+                    "receive"
+                };
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse activation mode of {kind} security association. Ignoring assignment: {}",
+                    c.rvalue
+                );
+                return false;
+            }
         };
         section.sa.activate = activate;
         true
@@ -466,15 +479,19 @@ pub fn config_parse_macsec_sa_activate(c: &ParseContext<'_>, s: &mut Macsec) -> 
 
 pub fn config_parse_macsec_use_for_encoding(c: &ParseContext<'_>, s: &mut Macsec) -> Result<bool> {
     parse_in_section(c, s, |c, section| {
-        let Ok(use_for_encoding) = parse_tristate(c.rvalue) else {
-            conf_log!(
-                c,
-                LOG_WARNING,
-                "Failed to parse {}= setting. Ignoring assignment: {}",
-                c.lvalue,
-                c.rvalue
-            );
-            return false;
+        let use_for_encoding = match parse_tristate(c.rvalue) {
+            Ok(v) => v,
+            Err(e) => {
+                conf_log_errno_field!(
+                    c,
+                    LOG_WARNING,
+                    e,
+                    "Failed to parse {}= setting. Ignoring assignment: {}",
+                    c.lvalue,
+                    c.rvalue
+                );
+                return false;
+            }
         };
         section.sa.use_for_encoding = use_for_encoding;
         if use_for_encoding == Some(true) {

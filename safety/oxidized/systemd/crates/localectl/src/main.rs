@@ -22,7 +22,7 @@ use sd_basic::path_util::path_join;
 use sd_basic::polkit_agent::polkit_agent_open_if_enabled;
 use sd_basic::strv::strv_sort_uniq;
 use sd_basic::time::{USEC_PER_MINUTE, Usec};
-use sd_basic::{Errno, Result, log_error_errno, log_warning};
+use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_warning};
 use sd_bus::{Bus, Error, RuntimeScope};
 use sd_bus_shared::bus_locator::{BUS_LOCALE, bus_call_method, bus_message_new_method_call};
 use sd_bus_shared::bus_map_properties::{BusPropertiesMap, bus_map_all_properties};
@@ -250,7 +250,7 @@ fn print_status_info(c: &Context, i: &StatusInfo) -> Result {
 
 /// The error of a call: "Failed to do something: ...".
 fn failed(what: &str) -> impl Fn(Error) -> Errno {
-    move |e| log_error_synthetic!(e.errno(), "{what}: {}", e.bus_error_message())
+    move |e| log_error_errno_field!(e.errno(), "{what}: {}", e.bus_error_message())
 }
 
 fn verb_show_status(_: &[String], _: usize, c: &mut Context) -> Result<i32> {

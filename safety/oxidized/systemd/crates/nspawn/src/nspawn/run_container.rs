@@ -45,8 +45,8 @@ use sd_basic::strv::{strv_contains, strv_find_startswith};
 use sd_basic::uid_classification::{CONTAINER_UID_BASE_MAX, CONTAINER_UID_BASE_MIN};
 use sd_basic::user_util::{getgrgid_malloc, getpwuid_malloc, reset_uid_gid, take_etc_passwd_lock};
 use sd_basic::{
-    Errno, Result, log_debug, log_debug_errno, log_error_errno, log_full, log_info, log_notice,
-    log_warning, log_warning_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno, log_full,
+    log_info, log_notice, log_warning, log_warning_errno,
 };
 use sd_bus::Bus;
 use sd_daemon_shared::bus_event::{bus_attach_event, bus_match_signal_async_floating};
@@ -609,7 +609,12 @@ fn setup_forwarder(args: &Args, m: &mut Container, master: &OwnedFd) -> Result {
     match args.background.as_deref() {
         None => match terminal_tint_color(220.0) {
             Ok(bg) => forward.set_background_color(Some(&bg)),
-            Err(_) => log_debug!("Failed to determine terminal background color, not tinting."),
+            Err(e) => {
+                log_debug_errno_field!(
+                    e,
+                    "Failed to determine terminal background color, not tinting."
+                );
+            }
         },
         Some("") => {}
         Some(bg) => forward.set_background_color(Some(bg)),

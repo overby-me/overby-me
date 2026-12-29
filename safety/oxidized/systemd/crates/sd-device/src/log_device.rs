@@ -2,8 +2,7 @@
 
 use std::fmt::{self, Display};
 
-use sd_basic::Errno;
-use sd_basic::log::{Record, log_dispatch, log_enabled};
+use sd_basic::log::{Cause, Record, log_dispatch, log_enabled};
 
 use crate::Device;
 
@@ -14,43 +13,27 @@ const MESSAGE_MAX: usize = 2047;
 pub fn log_device_internal(
     device: Option<&Device>,
     level: i32,
-    error: Option<Errno>,
-    place: (&'static str, u32, &'static str),
-    message: fmt::Arguments<'_>,
-) {
-    log_device_fields_internal(device, level, error, place, &[], message);
-}
-
-/// The same with more fields besides `DEVICE=`.
-pub fn log_device_fields_internal(
-    device: Option<&Device>,
-    level: i32,
-    error: Option<Errno>,
+    cause: impl Into<Cause>,
     (file, line, func): (&'static str, u32, &'static str),
-    fields: &[(&str, &dyn Display)],
     message: fmt::Arguments<'_>,
 ) {
     if !log_enabled(level) {
         return;
     }
     let sysname = device.and_then(|d| d.sysname().ok());
-    let mut message = match error {
-        Some(e) => format!("{message}: {}", sd_basic::errno::strerror(e)),
-        None => message.to_string(),
-    };
+    let cause = cause.into();
+    let mut message = cause.describe(message);
     message.truncate(message.floor_char_boundary(MESSAGE_MAX));
-    let mut all: Vec<(&str, &dyn Display)> = Vec::new();
-    all.extend(sysname.as_ref().map(|s| ("DEVICE", s as &dyn Display)));
-    all.extend_from_slice(fields);
+    let device = sysname.as_ref().map(|s| ("DEVICE", s as &dyn Display));
     log_dispatch(&Record {
         level,
-        error: error.map_or(0, |e| e as i32),
+        error: cause.errno().map_or(0, |e| e as i32),
         file,
         line,
         func,
         prefix: sysname.as_deref(),
         message: &message,
-        fields: &all,
+        fields: device.as_slice(),
         extra: &[],
     });
 }
@@ -70,8 +53,8 @@ macro_rules! log_device_full {
 macro_rules! log_device_full_errno_field {
     ($device:expr, $level:expr, $error:expr, $($arg:tt)+) => {{
         let error = sd_basic::log::ToErrno::to_errno(&$error);
-        $crate::log_device_fields_internal(
-            $device.into(), $level, None, (file!(), line!(), module_path!()), &[("ERRNO", &(error as i32))],
+        $crate::log_device_internal(
+            $device.into(), $level, sd_basic::log::Cause::Field(error), (file!(), line!(), module_path!()),
             format_args!($($arg)+));
         error
     }};
@@ -107,6 +90,18 @@ macro_rules! log_device_warning {
 #[macro_export]
 macro_rules! log_device_error {
     ($device:expr, $($arg:tt)+) => { $crate::log_device_full!($device, sd_basic::log::LOG_ERR, $($arg)+) };
+}
+#[macro_export]
+macro_rules! log_device_debug_errno_field {
+    ($device:expr, $e:expr, $($arg:tt)+) => {
+        $crate::log_device_full_errno_field!($device, sd_basic::log::LOG_DEBUG, $e, $($arg)+)
+    };
+}
+#[macro_export]
+macro_rules! log_device_error_errno_field {
+    ($device:expr, $e:expr, $($arg:tt)+) => {
+        $crate::log_device_full_errno_field!($device, sd_basic::log::LOG_ERR, $e, $($arg)+)
+    };
 }
 #[macro_export]
 macro_rules! log_device_debug_errno {

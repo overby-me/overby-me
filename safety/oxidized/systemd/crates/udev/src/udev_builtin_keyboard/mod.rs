@@ -11,8 +11,9 @@ use sd_basic::log::{LOG_DEBUG, LOG_WARNING};
 use sd_basic::parse_util::{safe_atoi, safe_atou, safe_atou_full};
 use sd_basic::{Errno, Result};
 use sd_device::{
-    Device, log_device_debug, log_device_error, log_device_error_errno, log_device_full_errno,
-    log_device_warning, log_device_warning_errno,
+    Device, log_device_debug, log_device_error, log_device_error_errno,
+    log_device_error_errno_field, log_device_full_errno, log_device_warning,
+    log_device_warning_errno,
 };
 
 use crate::udev_builtin::UdevBuiltin;
@@ -139,8 +140,9 @@ fn parse_abs_override(value: &str, absinfo: &mut InputAbsinfo) -> bool {
 fn override_abs(dev: &Device, fd: BorrowedFd, evcode: u32, value: &str) -> Result {
     let mut absinfo = InputAbsinfo::default();
     // EVIOCGABS()
-    input_ioctl(fd, IOC_READ, 0x40u32.wrapping_add(evcode), &mut absinfo)
-        .inspect_err(|_| log_device_error!(dev, "Failed to call EVIOCGABS"))?;
+    input_ioctl(fd, IOC_READ, 0x40u32.wrapping_add(evcode), &mut absinfo).inspect_err(|e| {
+        log_device_error_errno_field!(dev, e, "Failed to call EVIOCGABS");
+    })?;
 
     if !parse_abs_override(value, &mut absinfo) {
         log_device_error!(dev, "Failed to parse EV_ABS override '{value}'");
@@ -160,8 +162,9 @@ fn override_abs(dev: &Device, fd: BorrowedFd, evcode: u32, value: &str) -> Resul
         "keyboard: {evcode:x} overridden with {minimum}/{maximum}/{resolution}/{fuzz}/{flat}"
     );
     // EVIOCSABS()
-    input_ioctl(fd, IOC_WRITE, 0xc0u32.wrapping_add(evcode), &mut absinfo)
-        .inspect_err(|_| log_device_error!(dev, "Failed to call EVIOCSABS"))
+    input_ioctl(fd, IOC_WRITE, 0xc0u32.wrapping_add(evcode), &mut absinfo).inspect_err(|e| {
+        log_device_error_errno_field!(dev, e, "Failed to call EVIOCSABS");
+    })
 }
 
 fn set_trackpoint_sensitivity(dev: &Device, value: &str) -> Result {
@@ -230,8 +233,9 @@ impl Node<'_> {
         };
         let mut bits: libc::c_ulong = 0;
         // EVIOCGBIT(0)
-        input_ioctl(fd, IOC_READ, 0x20, &mut bits)
-            .inspect_err(|_| log_device_error!(self.dev, "Failed to set EVIOCGBIT"))?;
+        input_ioctl(fd, IOC_READ, 0x20, &mut bits).inspect_err(|e| {
+            log_device_error_errno_field!(self.dev, e, "Failed to set EVIOCGBIT");
+        })?;
         let has_abs = bits >> EV_ABS & 1 == 1;
         if !has_abs {
             log_device_warning!(
