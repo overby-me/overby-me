@@ -149,7 +149,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   GCM or ChaCha20, and no key exchange with P-521, X448, finite fields or ML-KEM. Keys and signatures that it does not have are left to
   libcrypto, if there is one: P-521, Ed448, and RSA below 2048 bits, which only the servers accept, as in C. Messages about handshakes
   that fail are others. `--gnutls-log=` is checked and has no effect.
-- **Accepted**: journal-upload does not offer GSSAPI to a SOCKS5 proxy.
+- **Accepted**: journal-upload does not offer GSSAPI to a SOCKS5 proxy, and gives up on a server that has more than 300 KiB between two
+  chunks of its answer. libcurl waits for the end.
 - **Fixed**: an upload over HTTP/2 whose server wants HTTP/1.1 instead fails if some of the data was sent already. With C the server
   gets only the rest, and the upload counts as successful.
 - **Accepted**: journal-gatewayd serves all connections in one thread.

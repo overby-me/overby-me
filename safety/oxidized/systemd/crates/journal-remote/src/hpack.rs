@@ -205,17 +205,21 @@ impl Decoder {
         }
     }
 
-    /// A whole block. `None` if it makes no sense, or the headers have more than `max` bytes altogether.
-    pub fn decode(&mut self, mut data: &[u8], max: usize) -> Option<Vec<Header>> {
-        let mut headers = Vec::new();
-        let mut total = 0;
+    /// A whole block, whose headers go to `take`, since a few bytes can stand for many. `None` if it makes no sense. If `take`
+    /// refuses one the connection is of no use anymore.
+    pub fn decode<E>(
+        &mut self,
+        mut data: &[u8],
+        mut take: impl FnMut(Header) -> Result<(), E>,
+    ) -> Option<Result<(), E>> {
+        let mut is_first = true;
         while let Some(first) = data.first() {
             let h = match first {
                 0x80.. => self.get(integer(&mut data, 7)?)?,
                 0x20..0x40 => {
                     let limit = integer(&mut data, 5)?;
                     // Only at the beginning, and not more than we have said.
-                    if !headers.is_empty() || limit > TABLE_SIZE {
+                    if !is_first || limit > TABLE_SIZE {
                         return None;
                     }
                     self.limit = Some(limit);
@@ -235,13 +239,12 @@ impl Decoder {
                     h
                 }
             };
-            total += h.0.len() + h.1.len() + 32;
-            if total > max {
-                return None;
+            is_first = false;
+            if let Err(e) = take(h) {
+                return Some(Err(e));
             }
-            headers.push(h);
         }
-        Some(headers)
+        Some(Ok(()))
     }
 }
 

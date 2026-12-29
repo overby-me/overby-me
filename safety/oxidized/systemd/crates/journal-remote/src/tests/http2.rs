@@ -332,6 +332,11 @@ fn bad_frames() {
             "SETTINGS: invalid SETTINGS_MAX_FRAME_SIZE",
         ),
         (
+            frame(SETTINGS, 0, 0, &[0; 33 * 6]),
+            11,
+            "SETTINGS: too many setting entries",
+        ),
+        (
             frame(CONTINUATION, 0, 1, b""),
             1,
             "CONTINUATION: unexpected",
@@ -379,6 +384,26 @@ fn bad_frames() {
     assert_eq!(complaints, [reset, goodbye()]);
 }
 
+/// Neither are they endless if they come in many answers, or if a few bytes stand for many.
+#[test]
+fn headers_are_not_endless() {
+    let reset = (RST_STREAM, 1, STREAM_CLOSED.to_be_bytes().to_vec());
+    let early = frame(HEADERS, END_HEADERS, 1, &answer("103"));
+    let (message, complaints) = error(vec![early.repeat(3000)]);
+    assert_eq!(message, "Too many response headers, 5000 is max");
+    assert_eq!(complaints, [reset.clone(), goodbye()]);
+
+    // Once for the table of the decoder, and again by its number
+    let mut block = headers(&[(":status", "200")]);
+    block.extend(b"\x40\x01a\x7f\x81\x1e");
+    block.extend([b'v'; 3968]);
+    block.extend([0xbe; 8000]);
+    let (message, complaints) = error(vec![frame(HEADERS, END_HEADERS, 1, &block)]);
+    let expected = "Too large response headers: 309907 > 307200";
+    assert_eq!(message, expected);
+    assert_eq!(complaints, [reset, goodbye()]);
+}
+
 /// A server that asks and asks but does not read does not fill our memory.
 #[test]
 fn floods() {
@@ -401,4 +426,64 @@ fn floods() {
     assert!(matches!(r, Err(Failure::Error(e)) if e.contains("timed out")));
     assert!(session.output.len() < 2 * OUTPUT_MAX);
     flood.join().unwrap();
+}
+
+/// The time is up even if the server never stops to say something.
+#[test]
+fn chatter_does_not_stop_the_clock() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    ours.set_nonblocking(true).unwrap();
+    let chatter = std::thread::spawn(move || {
+        let frames = frame(PRIORITY, 0, 1, &[0; 5]).repeat(5000);
+        while (&theirs).write_all(&frames).is_ok() {}
+    });
+    let mut transport = Transport::new(ours.into());
+    let mut session = Session::new();
+    let start = now(libc::CLOCK_MONOTONIC);
+    let deadline = usec_add(start, USEC_PER_SEC / 3);
+    let mut write = |_: &[u8]| true;
+    let mut body = Body::Data(b"x", &mut write);
+    let r = session.exchange(&mut transport, &[], false, &mut body, start, deadline);
+    assert!(matches!(r, Err(Failure::Error(e)) if e.contains("timed out")));
+    drop(transport);
+    chatter.join().unwrap();
+}
+
+/// What a server sends before it hangs up.
+#[test]
+#[ignore = "takes long"]
+fn fuzz_http2_answer() {
+    let head = answer("202");
+    let seeds = [
+        [
+            frame(SETTINGS, 0, 0, b"\0\x04\0\0\xff\xff\0\x05\0\0\x40\0"),
+            frame(WINDOW_UPDATE, 0, 0, b"\0\0\x10\0"),
+            frame(HEADERS, END_HEADERS, 1, &answer("103")),
+            frame(HEADERS, END_HEADERS, 1, &head),
+            frame(DATA, PADDED, 1, b"\x02OK\0\0"),
+            frame(DATA, END_STREAM, 1, b"\n"),
+        ],
+        [
+            frame(PING, 0, 0, b"12345678"),
+            frame(HEADERS, 0, 1, &head[..3]),
+            frame(CONTINUATION, END_HEADERS, 1, &head[3..]),
+            frame(PRIORITY, 0, 1, &[0; 5]),
+            frame(RST_STREAM, 0, 1, &NO_ERROR.to_be_bytes()),
+            frame(GOAWAY, 0, 0, &[0; 8]),
+        ],
+    ];
+    fuzz_harness::Target::without_corpus("fuzz-http2-answer")
+        .seeds(seeds.map(|frames| frames.concat()))
+        .run(|data| {
+            let (ours, mut theirs) = UnixStream::pair().unwrap();
+            ours.set_nonblocking(true).unwrap();
+            theirs.write_all(data).unwrap();
+            theirs.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut transport = Transport::new(ours.into());
+            let start = now(libc::CLOCK_MONOTONIC);
+            let deadline = usec_add(start, 60 * USEC_PER_SEC);
+            let mut write = |_: &[u8]| true;
+            let mut body = Body::Data(b"x", &mut write);
+            let _ = Session::new().exchange(&mut transport, &[], false, &mut body, start, deadline);
+        });
 }

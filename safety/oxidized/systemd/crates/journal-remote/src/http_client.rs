@@ -30,7 +30,12 @@ const EXPECT_100_TIMEOUT_USEC: Usec = USEC_PER_SEC;
 const EXPECT_100_THRESHOLD: usize = 1024 * 1024;
 /// How much the body may write at once, `CURL_CHUNKED_MAXLEN` without the overhead.
 const CHUNK_SIZE: usize = 64 * 1024 - 12;
-pub(crate) const RESPONSE_HEAD_MAX: usize = 300 * 1024;
+const RESPONSE_HEAD_MAX: usize = 300 * 1024;
+const RESPONSE_HEADERS_MAX: usize = 5000;
+/// One line after a body in chunks, without its last byte. As much as fits into curl's buffer for it.
+const TRAILER_MAX: usize = 4094;
+/// How many digits the length of a chunk may have.
+const CHUNK_DIGITS_MAX: usize = 17;
 /// More of an answer than this nobody wants to see.
 const ANSWER_MAX: usize = 16 * 1024;
 /// When the other side does not say that it is done.
@@ -340,7 +345,7 @@ fn system_trust() -> TrustStore {
         None => FILES.iter().find_map(|f| std::fs::read(f).ok()),
     };
     pem.and_then(|pem| TrustStore::from_pem(&pem))
-        .unwrap_or_else(|| TrustStore::empty())
+        .unwrap_or_else(TrustStore::empty)
 }
 
 pub(crate) fn since_ms(start: Usec) -> Usec {
@@ -674,6 +679,7 @@ impl Client {
             self.options.user_agent
         );
         let (mut output, mut input) = (request.into_bytes(), Vec::new());
+        let mut headers = HeaderSize::default();
         loop {
             let failed = |e: TransportError| format!("Recv failure: {e}");
             let events = match t.write(&mut output).map_err(failed)? {
@@ -692,7 +698,7 @@ impl Client {
                     }
                 }
             }
-            match parse_head(&mut input)? {
+            match parse_head(&mut input, &mut headers)? {
                 None => {}
                 Some(r) if r.status < 200 => {}
                 Some(r) if r.status < 300 => return Ok(()),
@@ -848,28 +854,76 @@ fn io_error(e: &io::Error) -> String {
     sd_basic::errno::strerror(sd_basic::errno::errno_of(e))
 }
 
+/// How much there is of the headers of all answers to one request, the preliminary ones and the trailers among them. A server that
+/// never comes to an end would keep us busy otherwise.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct HeaderSize {
+    bytes: usize,
+    count: usize,
+    /// How much of an incomplete head was there last time.
+    seen: usize,
+}
+
+impl HeaderSize {
+    /// `n` bytes more, the end of the line included.
+    pub(crate) fn add_line(&mut self, n: usize) -> Result<(), String> {
+        self.bytes = self.bytes.saturating_add(n);
+        if self.bytes <= RESPONSE_HEAD_MAX {
+            return Ok(());
+        }
+        Err(format!(
+            "Too large response headers: {} > {RESPONSE_HEAD_MAX}",
+            self.bytes
+        ))
+    }
+
+    pub(crate) fn add_header(&mut self, n: usize) -> Result<(), String> {
+        self.count += 1;
+        if self.count > RESPONSE_HEADERS_MAX {
+            return Err(format!(
+                "Too many response headers, {RESPONSE_HEADERS_MAX} is max"
+            ));
+        }
+        self.add_line(n)
+    }
+}
+
 /// Takes one head of an answer off the input, `None` if it is not complete.
-fn parse_head(input: &mut Vec<u8>) -> Result<Option<Response>, String> {
+fn parse_head(input: &mut Vec<u8>, size: &mut HeaderSize) -> Result<Option<Response>, String> {
     let prefix = &input[..input.len().min(5)];
     if !b"HTTP/".starts_with(prefix) {
         return Err("Received HTTP/0.9 when not allowed".into());
     }
+    let new = &input[size.seen.min(input.len())..];
+    size.seen = input.len();
+    // Nothing to look at, which matters if it comes byte by byte.
+    if !new.contains(&b'\n') && size.bytes + input.len() <= RESPONSE_HEAD_MAX {
+        return Ok(None);
+    }
     let mut end = 0;
+    // Only counts once the head is complete.
+    let mut new_size = *size;
     let end = loop {
         let Some(lf) = input[end..].iter().position(|c| *c == b'\n') else {
-            if input.len() > RESPONSE_HEAD_MAX {
-                return Err(format!(
-                    "Too large response headers: {} > {RESPONSE_HEAD_MAX}",
-                    input.len()
-                ));
-            }
+            new_size.add_line(input.len() - end)?;
             return Ok(None);
         };
         let line = &input[end..end + lf];
+        let is_first = end == 0;
         end += lf + 1;
-        if matches!(line, b"" | b"\r") {
+        let is_last = matches!(line, b"" | b"\r");
+        if is_first || is_last {
+            new_size.add_line(lf + 1)?;
+        } else {
+            new_size.add_header(lf + 1)?;
+        }
+        if is_last {
             break end;
         }
+    };
+    *size = HeaderSize {
+        seen: 0,
+        ..new_size
     };
     let head: Vec<u8> = input.drain(..end).collect();
     let head = String::from_utf8_lossy(&head);
@@ -889,14 +943,28 @@ fn parse_head(input: &mut Vec<u8>) -> Result<Option<Response>, String> {
     }))
 }
 
+/// Where we are in a body that comes in chunks.
+#[derive(Debug)]
+enum Chunk {
+    /// In the number at the beginning
+    Length(String),
+    /// How long the rest of the line is until now, which nobody wants to know. Then comes a chunk of that length.
+    Extension(usize, u64),
+    /// Left of the chunk
+    Data(u64),
+    /// The end of the line after it
+    DataEnd,
+    /// In a line after the last chunk
+    Trailer(Vec<u8>),
+}
+
 /// The body of the answer.
 struct Answer {
     length: Length,
     received: u64,
-    /// Left of the current chunk
-    chunk: u64,
-    after_chunk: bool,
-    trailer: bool,
+    chunk: Chunk,
+    /// The trailers count as well.
+    headers: HeaderSize,
     complete: bool,
 }
 
@@ -914,9 +982,8 @@ impl Answer {
         Ok(Self {
             length,
             received: 0,
-            chunk: 0,
-            after_chunk: false,
-            trailer: false,
+            chunk: Chunk::Length(String::new()),
+            headers: HeaderSize::default(),
             complete: false,
         })
     }
@@ -938,72 +1005,98 @@ impl Answer {
         write: &mut Option<WriteFunction<'_>>,
         input: &mut Vec<u8>,
     ) -> Result<bool, String> {
-        if !self.complete {
-            self.complete = self.parse_more(r, write, input)?;
+        if self.complete {
+            return Ok(true);
         }
-        Ok(self.complete)
-    }
-
-    fn parse_more(
-        &mut self,
-        r: &mut Response,
-        write: &mut Option<WriteFunction<'_>>,
-        input: &mut Vec<u8>,
-    ) -> Result<bool, String> {
         match self.length {
             Length::UntilClose => {
-                let data = std::mem::take(input);
-                self.keep(r, write, &data)?;
-                Ok(false)
+                self.keep(r, write, &std::mem::take(input))?;
             }
             Length::Known(n) => {
                 let left = usize::try_from(n - self.received).unwrap_or(usize::MAX);
                 let data: Vec<u8> = input.drain(..left.min(input.len())).collect();
                 self.keep(r, write, &data)?;
-                Ok(self.received == n)
+                self.complete = self.received == n;
             }
-            Length::Chunked => loop {
-                if self.chunk > 0 {
-                    if input.is_empty() {
-                        return Ok(false);
+            Length::Chunked => {
+                let data = std::mem::take(input);
+                let used = self.parse_chunks(r, write, &data)?;
+                input.extend_from_slice(&data[used..]);
+            }
+        }
+        Ok(self.complete)
+    }
+
+    /// Returns how much of the data belongs to the body: everything unless it ends there.
+    fn parse_chunks(
+        &mut self,
+        r: &mut Response,
+        write: &mut Option<WriteFunction<'_>>,
+        data: &[u8],
+    ) -> Result<usize, String> {
+        let malformed = || Err("Malformed encoding found in chunked-encoding".to_owned());
+        let mut i = 0;
+        while let Some(c) = data.get(i) {
+            i += 1;
+            match &mut self.chunk {
+                Chunk::Length(digits) if c.is_ascii_hexdigit() => {
+                    if digits.len() == CHUNK_DIGITS_MAX {
+                        return Err(format!("chunk hex-length longer than {CHUNK_DIGITS_MAX}"));
                     }
-                    let left = usize::try_from(self.chunk).unwrap_or(usize::MAX);
-                    let data: Vec<u8> = input.drain(..left.min(input.len())).collect();
-                    self.chunk -= data.len() as u64;
-                    self.after_chunk = true;
-                    self.keep(r, write, &data)?;
-                    continue;
+                    digits.push(char::from(*c));
                 }
-                let Some(lf) = input.iter().position(|c| *c == b'\n') else {
-                    // Curl keeps none of an extension, and 4096 bytes of a trailer.
-                    if input.len() > RESPONSE_HEAD_MAX {
+                Chunk::Length(digits) if digits.is_empty() => {
+                    return Err(format!("chunk hex-length char not a hex digit: 0x{c:x}"));
+                }
+                Chunk::Length(digits) => {
+                    let n = i64::from_str_radix(digits, 16);
+                    let n = n.map_err(|_e| format!("invalid chunk size: '{digits}'"))?;
+                    self.chunk = Chunk::Extension(0, n.unsigned_abs());
+                    i -= 1;
+                }
+                Chunk::Extension(_, 0) if *c == b'\n' => self.chunk = Chunk::Trailer(Vec::new()),
+                Chunk::Extension(_, n) if *c == b'\n' => self.chunk = Chunk::Data(*n),
+                Chunk::Extension(skipped, _) => {
+                    *skipped += 1;
+                    if *skipped > RESPONSE_HEAD_MAX {
                         return Err("Too long line in chunked-encoding".into());
                     }
-                    return Ok(false);
-                };
-                let line: Vec<u8> = input.drain(..=lf).collect();
-                let line = line.trim_ascii();
-                if self.after_chunk {
-                    self.after_chunk = false;
-                } else if self.trailer {
-                    if line.is_empty() {
-                        return Ok(true);
-                    }
-                } else {
-                    let digits = line
-                        .split(|c| *c == b';')
-                        .next()
-                        .unwrap_or_default()
-                        .trim_ascii();
-                    let size = std::str::from_utf8(digits)
-                        .ok()
-                        .and_then(|d| u64::from_str_radix(d, 16).ok());
-                    self.chunk =
-                        size.ok_or("Illegal or missing hexadecimal sequence in chunked-encoding")?;
-                    self.trailer = self.chunk == 0;
                 }
-            },
+                Chunk::Data(left) => {
+                    let rest = &data[i - 1..];
+                    let n = usize::try_from(*left).map_or(rest.len(), |n| n.min(rest.len()));
+                    *left -= n as u64;
+                    if *left == 0 {
+                        self.chunk = Chunk::DataEnd;
+                    }
+                    self.keep(r, write, &rest[..n])?;
+                    i += n - 1;
+                }
+                Chunk::DataEnd => match c {
+                    b'\n' => self.chunk = Chunk::Length(String::new()),
+                    b'\r' => {}
+                    _ => return malformed(),
+                },
+                Chunk::Trailer(line) if *c == b'\n' => {
+                    let line = std::mem::take(line);
+                    if matches!(line[..], [] | [b'\r']) {
+                        self.complete = true;
+                        break;
+                    }
+                    self.headers.add_header(line.len() + 1)?;
+                }
+                Chunk::Trailer(line) => {
+                    if line.ends_with(b"\r") {
+                        return malformed();
+                    }
+                    line.push(*c);
+                    if line.len() > TRAILER_MAX {
+                        return Err("Out of memory in chunked-encoding".into());
+                    }
+                }
+            }
         }
+        Ok(i)
     }
 }
 
@@ -1042,6 +1135,7 @@ fn exchange(
         Sending::Body
     };
     let mut response: Option<(Response, Answer)> = None;
+    let mut headers = HeaderSize::default();
     let mut anything = false;
     let mut body_used = false;
     let mut send_error = None;
@@ -1119,6 +1213,19 @@ fn exchange(
             return Ok((r, keep));
         }
 
+        if now(libc::CLOCK_MONOTONIC) >= deadline {
+            let (received, length) = match &response {
+                Some((_, a)) => (a.received, a.length),
+                None => (0, Length::UntilClose),
+            };
+            let length = if let Length::Known(n) = length {
+                Some(n)
+            } else {
+                None
+            };
+            return Err(Failure::Error(timed_out(start, received, length)));
+        }
+
         let end = match t.read(&mut input) {
             Ok(Progress::Done) => false,
             Ok(Progress::End) => true,
@@ -1140,18 +1247,6 @@ fn exchange(
                     };
                     poll(t, t.events(wanted as u32) as i16, until);
                 }
-                if now(libc::CLOCK_MONOTONIC) >= deadline {
-                    let (received, length) = match &response {
-                        Some((_, a)) => (a.received, a.length),
-                        None => (0, Length::UntilClose),
-                    };
-                    let length = if let Length::Known(n) = length {
-                        Some(n)
-                    } else {
-                        None
-                    };
-                    return Err(Failure::Error(timed_out(start, received, length)));
-                }
                 continue;
             }
             Err(e) => {
@@ -1167,7 +1262,7 @@ fn exchange(
 
         if response.is_none() {
             while !input.is_empty() {
-                match parse_head(&mut input)? {
+                match parse_head(&mut input, &mut headers)? {
                     None => break,
                     Some(r) if r.status == 101 => {
                         return Err(Failure::Error(
@@ -1183,7 +1278,8 @@ fn exchange(
                         if r.status == 417 && matches!(sending, Sending::Waiting(_)) {
                             return Err(Failure::ExpectationFailed);
                         }
-                        let answer = Answer::new(&r)?;
+                        let mut answer = Answer::new(&r)?;
+                        answer.headers = headers;
                         if r.status >= 300 && sending != Sending::Done {
                             log_debug!("HTTP error before end of send, stop sending");
                         } else if matches!(sending, Sending::Waiting(_)) {

@@ -2,9 +2,18 @@ use sd_basic::hexdecoct::unhexmem;
 
 use super::*;
 
+fn decode_bytes(d: &mut Decoder, data: &[u8]) -> Option<Vec<Header>> {
+    let mut l = Vec::new();
+    let r = d.decode(data, |h| -> Result<(), ()> {
+        l.push(h);
+        Ok(())
+    });
+    r?.ok().map(|()| l)
+}
+
 fn decode(d: &mut Decoder, hex: &str) -> Option<Vec<(String, String)>> {
     let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
-    let l = d.decode(&unhexmem(hex).unwrap(), 100_000)?;
+    let l = decode_bytes(d, &unhexmem(hex).unwrap())?;
     Some(l.into_iter().map(|(n, v)| (text(n), text(v))).collect())
 }
 
@@ -98,8 +107,15 @@ fn nonsense() {
     );
     refused("8220");
     refused("3fe21f");
+
+    // A few bytes can become many, which can be refused at any time.
     let mut d = Decoder::default();
-    assert_eq!(d.decode(&[0x82; 100], 100), None);
+    let mut n = 0;
+    let r = d.decode(&[0x82; 100], |_| {
+        n += 1;
+        if n < 5 { Ok(()) } else { Err("enough") }
+    });
+    assert_eq!((r, n), (Some(Err("enough")), 5));
 }
 
 #[test]
@@ -120,8 +136,32 @@ fn there_and_back() {
     assert!(out.starts_with(b"\x83\x04\x07/upload"));
     let mut d = Decoder::default();
     let own = |b: &[u8]| String::from_utf8(b.to_vec()).unwrap();
-    let got: Vec<_> = d.decode(&out, 100_000).unwrap();
+    let got: Vec<_> = decode_bytes(&mut d, &out).unwrap();
     let got: Vec<_> = got.iter().map(|(n, v)| (own(n), own(v))).collect();
     assert_eq!(Some(got), headers(&l));
     assert_eq!(d.size, 0);
+}
+
+/// Two blocks of a connection. A few bytes can stand for many, so that somebody has to stop it.
+#[test]
+#[ignore = "takes long"]
+fn fuzz_hpack() {
+    let seeds = [
+        "828684418cf1e3c2e5f23a6ba0ab90f4ff828684be5886a8eb10649cbf",
+        "828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf3f11be",
+    ];
+    fuzz_harness::Target::without_corpus("fuzz-hpack")
+        .seeds(seeds.map(|hex| unhexmem(hex).unwrap()))
+        .run(|data| {
+            let mut d = Decoder::default();
+            let (first, second) = data.split_at(data.len() / 2);
+            for block in [first, second] {
+                let mut left = 1usize << 20;
+                let _ = d.decode(block, |(name, value)| {
+                    left = left.checked_sub(name.len() + value.len()).ok_or(())?;
+                    Ok::<(), ()>(())
+                });
+                assert!(d.size <= TABLE_SIZE);
+            }
+        });
 }

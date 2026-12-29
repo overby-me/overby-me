@@ -6,8 +6,8 @@ use sd_basic::time::{Usec, now};
 
 use crate::hpack::{self, Header};
 use crate::http_client::{
-    Body, Failure, RESPONSE_HEAD_MAX, Response, TRUNCATED, Upload, WriteFunction, poll,
-    receive_error, timed_out,
+    Body, Failure, HeaderSize, Response, TRUNCATED, Upload, WriteFunction, poll, receive_error,
+    timed_out,
 };
 use crate::http_transport::{Progress, Transport};
 
@@ -19,6 +19,8 @@ const WINDOW_DEFAULT: i64 = 65535;
 const WINDOW_MAX: i64 = 0x7fff_ffff;
 /// The upper bit of a stream's number has no meaning.
 const ID_MASK: u32 = 0x7fff_ffff;
+/// How many settings a frame may have.
+const SETTINGS_MAX: usize = 32;
 /// How many parts more than one headers may have.
 const CONTINUATIONS_MAX: usize = 8;
 /// Whoever makes us answer without listening is not listened to either.
@@ -53,6 +55,7 @@ const FRAME_SIZE_ERROR: u32 = 6;
 const STREAM_CLOSED: u32 = 5;
 const REFUSED_STREAM: u32 = 7;
 const COMPRESSION_ERROR: u32 = 9;
+const ENHANCE_YOUR_CALM: u32 = 11;
 const HTTP_1_1_REQUIRED: u32 = 13;
 
 fn error_name(code: u32) -> &'static str {
@@ -189,6 +192,7 @@ struct Stream {
     opened: bool,
     response: Option<Response>,
     received: u64,
+    header_size: HeaderSize,
     /// The peer has nothing more to say, or does not want to.
     ended: bool,
     reset: Option<u32>,
@@ -497,6 +501,10 @@ impl Session {
         if f.has(ACK) {
             return Ok(());
         }
+        if f.payload.len() / 6 > SETTINGS_MAX {
+            let debug = "SETTINGS: too many setting entries";
+            return Err(broken(ENHANCE_YOUR_CALM, debug));
+        }
         for [a, b, value @ ..] in f.payload.as_chunks::<6>().0 {
             let value = u32::from_be_bytes(*value);
             match u16::from_be_bytes([*a, *b]) {
@@ -576,8 +584,24 @@ impl Session {
         s: &mut Option<&mut Stream>,
     ) -> Result<(), ConnectionError> {
         // Also for a stream that nobody is interested in anymore, or the next ones would be wrong.
-        let headers = self.decoder.decode(&f.payload, RESPONSE_HEAD_MAX);
-        let headers = headers.ok_or(broken(COMPRESSION_ERROR, ""))?;
+        let mut size = HeaderSize::default();
+        if let Some(s) = s.as_ref().filter(|s| s.id == f.stream) {
+            size = s.header_size;
+        }
+        let mut headers = Vec::new();
+        let r = self.decoder.decode(&f.payload, |(name, value)| {
+            // As long as curl's version of it, which looks like HTTP/1.
+            let punctuation = if name == b":status" { 3 } else { 4 };
+            size.add_header(name.len() + value.len() + punctuation)?;
+            headers.push((name, value));
+            Ok(())
+        });
+        let r = r.ok_or(broken(COMPRESSION_ERROR, ""))?;
+        r.and_then(|()| size.add_line(2))
+            .map_err(|message| ConnectionError {
+                message: Some(message),
+                ..broken(NO_ERROR, "")
+            })?;
         let Some(s) = s
             .as_mut()
             .filter(|s| s.id == f.stream && !s.ended && s.failed.is_none())
@@ -585,6 +609,7 @@ impl Session {
             return Ok(());
         };
         s.opened = true;
+        s.header_size = size;
         let mut head = match parse_headers(headers, s.response.as_ref()) {
             Ok(head) => head,
             Err((name, value)) => {
@@ -733,6 +758,7 @@ impl Session {
             opened: false,
             response: None,
             received: 0,
+            header_size: HeaderSize::default(),
             ended: false,
             reset: None,
             failed: None,
@@ -807,8 +833,10 @@ impl Session {
                 }));
             }
 
-            let ready = if !blocked && !upload.done && !upload.waits {
-                now(libc::CLOCK_MONOTONIC) < deadline
+            let ready = if now(libc::CLOCK_MONOTONIC) >= deadline {
+                false
+            } else if !blocked && !upload.done && !upload.waits {
+                true
             } else {
                 let mut events = 0;
                 if self.output.len() < OUTPUT_MAX {
@@ -848,14 +876,15 @@ impl Session {
         body: &mut Body<'_>,
         upload: &mut UploadState,
     ) -> Result<(), Failure> {
-        if upload.data.is_empty() && !upload.last {
+        // As much as there is room for: only at the end do we know that it was that, and the server may be done before.
+        while upload.data.len() < UPLOAD_SIZE && !upload.last {
             match body {
                 Body::Data(data, _) => (upload.data, upload.last) = (data.to_vec(), true),
                 Body::Upload(body) => {
                     upload.started = true;
-                    match body(UPLOAD_SIZE) {
-                        Upload::Data(d) => upload.data = d,
-                        Upload::Chunks(c) => upload.data = c.concat(),
+                    match body(UPLOAD_SIZE - upload.data.len()) {
+                        Upload::Data(d) => upload.data.extend(d),
+                        Upload::Chunks(c) => upload.data.extend(c.concat()),
                         Upload::End => upload.last = true,
                         Upload::Abort => {
                             return Err(Failure::Error("operation aborted by callback".into()));
