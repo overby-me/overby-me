@@ -69,8 +69,6 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 ## Not there at all
 
-- **Gap**: the stubs (`linuxx64.efi.stub`, `addonx64.efi.stub`). `crates/sd-boot` and `crates/sd-stub` are from before the rewrite, do
-  not follow upstream's sources, and no test boots them. The boot loader is `crates/boot`.
 - **Accepted**: what is no C in upstream is used as it is: units, rules, configuration, hwdb, catalogs, `ukify` (Python), the
   plugins of kernel-install and `systemd-update-helper` (shell).
 
@@ -288,6 +286,23 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Accepted**: there is no stack protector, and nothing of what upstream has in debug builds only (`EFI_DEBUG`): waiting for a
   debugger, checking SHA-256 at each start, and the undefined behavior sanitizer.
 
+## systemd-stub
+
+- **Fixed**: options that the stub refuses do not reach the kernel. Those are options with control characters, and any in a
+  confidential virtual machine with Secure Boot. In C the kernel gets them nevertheless, without a measurement, if the image has no
+  `.cmdline` and there is no addon, SMBIOS string or console to add to the command line.
+- **Fixed**: a kernel that is started through the handover protocol gets as much memory as its header asks for, with zeros behind the
+  file. In C the size is lost on the way, so a computer with memory above 4 GiB can start such a kernel with a broken initrd.
+- **Fixed**: too little memory for the kernel is an error, and the firmware goes on with the next boot entry. In C it is a failed
+  assertion, which stops the computer.
+- **Fixed**: when the kernel returns, the device tree of the firmware is there again, also if an addon had one. In C that of the image
+  stays then.
+- **Fixed**: the entry point for the handover protocol has to be in the kernel. C jumps to wherever the header says.
+- **Fixed**: sections with code become read-only after all sections have been copied. In C it is one by one, which crashes with a
+  kernel whose sections overlap.
+- **Accepted**: sections are aligned to 8 KiB in the file and in memory, in C to 512 bytes and 4 KiB. The headers have room for 188
+  more sections, in C for 125. An addon with nothing but a command line has 48 KiB instead of 3.
+
 ## Mistakes of upstream that ours has as well
 
 They look wrong, but scripts and other programs may rely on them, or a client would see a difference. All but those marked
@@ -325,6 +340,8 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
   `http://host/dir//:foo.efi`. If the first header of a GPT is damaged the second one is not tried. A variable `BootOrder` with
   an odd size makes "Windows Boot Manager" with BitLocker do nothing, and it is not found
   if its number has a letter, since `Boot%04x` writes those in lower case (read).
+- systemd-stub: `StubPcrKernelParameters`, `StubPcrInitRDSysExts` and `StubPcrInitRDConfExts` are missing although something was
+  measured, unless there are files of every kind that goes into this PCR: credentials for the image and for all images, for example.
 - libsystemd: `sd_bus_open_with_description()` forgets the description if `$DBUS_STARTER_ADDRESS` is set. A D-Bus message with a header
   field that is not in the specification is dropped if the field has a struct in it, or an array of more than one element.
 - libsystemd: `sd_json_dispatch_strv()` takes its flags for the errno if the field is neither an array nor a string. So without flags it
