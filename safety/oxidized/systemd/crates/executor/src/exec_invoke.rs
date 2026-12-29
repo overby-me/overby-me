@@ -12,6 +12,7 @@ use nix::fcntl::OFlag;
 use nix::sys::stat::{Mode, fstat};
 use nix::unistd::{Gid, Uid, geteuid, getgid, getppid, getuid, setegid, seteuid};
 
+use sd_basic::apparmor_util::{dlopen_libapparmor, mac_apparmor_use};
 use sd_basic::argv_util::{rename_process, rename_process_full};
 use sd_basic::btrfs_util::{BtrfsSnapshotFlags, btrfs_subvol_snapshot_at};
 use sd_basic::capability_util::{
@@ -4479,6 +4480,7 @@ pub fn exec_invoke(invocation: ExecInvocation) -> Step<Outcome> {
     // While /sys/ is still that of the host.
     let use_selinux = needs_sandboxing && mac_selinux_use();
     let use_smack = needs_sandboxing && mac_smack_use();
+    let use_apparmor = needs_sandboxing && mac_apparmor_use();
 
     // The limits come before PAM, so that pam_limits has the last word.
     if needs_sandboxing && let Err((e, resource)) = setrlimit_closest_all(&context.rlimit) {
@@ -4893,6 +4895,16 @@ pub fn exec_invoke(invocation: ExecInvocation) -> Step<Outcome> {
             .filter(|_| use_selinux)
         {
             apply_selinux_context(&context, label)?;
+        }
+        if let Some(profile) = context.apparmor_profile.as_deref().filter(|_| use_apparmor) {
+            let r = dlopen_libapparmor(LOG_DEBUG).and_then(|lib| lib.change_onexec(profile));
+            if r.is_err() && !context.apparmor_profile_ignore {
+                step!(
+                    EXIT_APPARMOR_PROFILE,
+                    r,
+                    "Failed to prepare AppArmor profile change to {profile}"
+                );
+            }
         }
         apply_late_restrictions(&context, params, saved_bset)?;
     }

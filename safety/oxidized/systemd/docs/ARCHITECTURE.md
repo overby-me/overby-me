@@ -140,6 +140,7 @@ not there.
 | `libxkbcommon.so.0` | localed |
 | `libmount.so.1` | PID 1 (options of mounts that only user space knows, such as `_netdev`) |
 | `libselinux.so.1` | PID 1, systemd-executor and all that create files, if SELinux is compiled in |
+| `libapparmor.so.1` | PID 1 and systemd-executor, if AppArmor is compiled in |
 
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount's parsers (`libmount_util`), libqrencode
@@ -211,6 +212,9 @@ program looks for libselinux, and nothing gets a label. With it a system without
 `sd_basic::selinux_util` has the library, `label_util` and `mkdir` what labels files, `core/src/selinux_setup.rs` loads the policy and
 `core/src/selinux_access.rs` asks it whether a client may do what it wants. `mac_label_context_new()` is for programs with `--root=`,
 whose files get the labels of the policy in that directory.
+
+`$SYSTEMD_OPTION_APPARMOR=true` does the same for AppArmor, and is off by default too. nixpkgs has it on. `sd_basic::apparmor_util` has the
+library, and `core/src/apparmor_setup.rs` loads the profiles below `/etc/apparmor/earlypolicy` at boot.
 
 Some options are not upstream's. nixpkgs patches its systemd for them, and none of them is set in the programs that upstream's tests run:
 

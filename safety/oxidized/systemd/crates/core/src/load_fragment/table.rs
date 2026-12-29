@@ -15,7 +15,7 @@ use sd_basic::conf_parser::{
     config_parse_sec_def_infinity, config_parse_sec_fix_0, config_parse_signal,
     config_parse_string, config_parse_tristate, config_parse_unsigned, config_parse_warn_compat,
 };
-use sd_basic::config::HAVE_SELINUX;
+use sd_basic::config::{HAVE_APPARMOR, HAVE_SELINUX};
 use sd_basic::unit_def::{ExecDirectoryType, UnitDependency};
 
 use super::cgroup::*;
@@ -128,6 +128,7 @@ fn value_of(parser: &str) -> &'static str {
         {
             "NOTSUPPORTED"
         }
+        "config_parse_exec_apparmor_profile" if !HAVE_APPARMOR => "NOTSUPPORTED",
         "config_parse_exec_selinux_context" => "LABEL",
         "config_parse_socket_selinux_context_from_net" => "BOOLEAN",
         "config_parse_int" => "INTEGER",
@@ -729,7 +730,7 @@ const EXEC_CONTEXT: &[Setting] = settings! { u:
     "UtmpIdentifier": config_parse_unit_string_printf -> u.exec_mut().utmp_id;
     "UtmpMode": config_parse_exec_utmp_mode => u.exec_mut().utmp_mode;
     "SELinuxContext": config_parse_exec_selinux_context[Disabled::Configuration];
-    "AppArmorProfile": config_parse_warn_compat[Disabled::Configuration];
+    "AppArmorProfile": config_parse_exec_apparmor_profile[Disabled::Configuration];
     "SmackProcessLabel": config_parse_exec_smack_process_label;
     "ProtectHostname": config_parse_protect_hostname;
     "MemoryKSM": config_parse_tristate => u.exec_mut().memory_ksm;

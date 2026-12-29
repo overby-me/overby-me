@@ -67,7 +67,6 @@ It runs in virtual machines. Nobody has used it on a real machine for any length
 
 - The boot loader and the stubs for unified kernel images. `crates/sd-boot` and `crates/sd-stub` are older, incomplete and not
   tested.
-- AppArmor. The build of upstream that this was compared with does not have it either.
 
 Known differences are in [docs/DEVIATIONS.md](docs/DEVIATIONS.md), what was never tested is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -104,7 +103,7 @@ files, manual pages and what else is no program come from the build of upstream'
 systemd.package = inputs.overby-me.packages.x86_64-linux.oxidized-systemd;
 ```
 
-A NixOS container has a configuration of its own, which needs the line as well. Compared with nixpkgs' systemd, AppArmor is missing.
+A NixOS container has a configuration of its own, which needs the line as well.
 
 To replace single services only, and keep upstream's PID 1, see `rung1.nix` in
 [`safety/oxidized/nixos`](https://tangled.org/overby.me/overby.me/tree/main/safety/oxidized/nixos).

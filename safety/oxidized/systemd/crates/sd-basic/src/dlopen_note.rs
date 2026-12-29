@@ -41,6 +41,9 @@ macro_rules! __dlopen_library {
     ($kind:ident $p:ident "libbz2.so.1") => {
         $crate::__dlopen_emit! { $kind bzip2 $p "bzip2" "Support bzip2 compression and decompression" "libbz2.so.1" }
     };
+    ($kind:ident $p:ident "libapparmor.so.1") => {
+        $crate::__dlopen_emit! { $kind apparmor $p "apparmor" "Support for AppArmor policies" "libapparmor.so.1" }
+    };
     ($kind:ident $p:ident "libcrypt.so.2") => {
         $crate::__dlopen_emit! { $kind crypt $p "crypt" "Support for hashing passwords"
             "libcrypt.so.2", "libcrypt.so.1", "libcrypt.so.1.1" }
@@ -132,6 +135,9 @@ macro_rules! __dlopen_priority {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __dlopen_enabled {
+    (apparmor) => {
+        $crate::config::HAVE_APPARMOR as i32
+    };
     (selinux) => {
         $crate::config::HAVE_SELINUX as i32
     };

@@ -5,7 +5,7 @@ use sd_basic::conf_parser::{
     ParseContext, config_parse_enum, config_parse_enum_with_default, config_parse_value,
     config_parse_warn_compat,
 };
-use sd_basic::config::HAVE_SELINUX;
+use sd_basic::config::{HAVE_APPARMOR, HAVE_SELINUX};
 use sd_basic::coredump_util::coredump_filter_mask_from_string;
 use sd_basic::cpu_set_util::{CpuSet, config_parse_cpu_set};
 use sd_basic::env_util::{
@@ -954,6 +954,9 @@ pub fn config_parse_exec_apparmor_profile(
     m: &mut Manager,
     u: UnitIdx,
 ) -> Result<bool> {
+    if !HAVE_APPARMOR {
+        return config_parse_warn_compat(c, &mut ());
+    }
     config_parse_label(c, m, u, |c| {
         (&mut c.apparmor_profile, &mut c.apparmor_profile_ignore)
     })

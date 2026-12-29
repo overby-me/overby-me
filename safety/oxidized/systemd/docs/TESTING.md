@@ -290,6 +290,8 @@ nu safety/oxidized/systemd/nixos/run.nu                                      # a
 nu safety/oxidized/systemd/nixos/run.nu --upstream systemd-journal           # with the systemd of nixpkgs
 ```
 
+`oxidized-systemd-apparmor` has services with a profile and a policy that PID 1 loads. Upstream's systemd passes it as well.
+
 `oxidized-nixos-boot` boots the configuration in `safety/oxidized/nixos` with systemd in the initrd, logs in, starts a container, switches to
 another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.
 

@@ -171,6 +171,8 @@ pub const TTY_GID: libc::gid_t = parse_u32(TTY_GID_STR);
 
 /// Whether libselinux is used, where it is there. Off unless asked for, like in the build that ours is compared with.
 pub const HAVE_SELINUX: bool = parse_bool(option!("SELINUX", "false"));
+/// The same for libapparmor.
+pub const HAVE_APPARMOR: bool = parse_bool(option!("APPARMOR", "false"));
 
 // The rest are not options of upstream's build. nixpkgs sets them with patches and compiler flags, since NixOS has no /usr.
 

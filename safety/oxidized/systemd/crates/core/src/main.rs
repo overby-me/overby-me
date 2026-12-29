@@ -10,7 +10,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libcryptsetup.so.12", "libmount.so.1", "libselinux.so.1";
+    recommended: "libapparmor.so.1", "libcryptsetup.so.12", "libmount.so.1", "libselinux.so.1";
     suggested: "libcrypto.so.4", "libpcre2-8.so.0";
 }
 

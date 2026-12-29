@@ -55,8 +55,7 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   options of mounts that only user space knows, such as `_netdev`.
 - **Accepted**: `--version` prints the features of the reference build, with `+GNUTLS`, `+KMOD` and so on, since other programs
   read that line. For the same reason `has-tpm2` says that the TSS libraries are there.
-- **Gap**: AppArmor is not supported, as in the reference build. `AppArmorProfile=` does nothing, and no policy is loaded at boot.
-  SELinux is an option of the build as in upstream, and the reference build has it off: see
+- **Accepted**: SELinux and AppArmor are options of the build as in upstream, and off unless asked for, as in the reference build: see
   [ARCHITECTURE.md](ARCHITECTURE.md#build-options).
 - **Gap**: no trace points (`sys/sdt.h`) in udevd.
 - **Gap**: questions of FIDO2 tokens on the Plymouth screen are not translated.

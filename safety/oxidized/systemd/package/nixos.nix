@@ -51,6 +51,7 @@ in
       taken)
       // {
         PREFIX = out;
+        APPARMOR = lib.boolToString (mesonOptions.apparmor or "" == "enabled");
         SELINUX = lib.boolToString (mesonOptions.selinux or "" == "enabled");
         # 0004-path-util.h-add-placeholder-for-DEFAULT_PATH_NORMAL.patch
         DEFAULT_PATH = "${out}/bin/";

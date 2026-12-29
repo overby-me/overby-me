@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use sd_basic::config::HAVE_APPARMOR;
 use sd_basic::log::LOG_DEBUG;
 use sd_basic::pcre2_util::dlopen_pcre2;
 use sd_basic::runtime_scope::RuntimeScope;
@@ -524,7 +525,13 @@ fn the_context_of_a_unit_is_that_of_upstream() {
         vec![concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/varlink").to_owned()];
     let u = crate::manager::manager_load_unit(m, Some("full.service"), None).unwrap();
     assert_eq!(m[u].load_error, None);
-    let ours = comparable(crate::varlink_unit::unit_context_build_json(m, u).unwrap());
+    let mut ours = crate::varlink_unit::unit_context_build_json(m, u).unwrap();
+    if HAVE_APPARMOR {
+        // Upstream was built without it for this.
+        assert_eq!(ours["Exec"]["AppArmorProfile"]["profile"], "probe");
+        json::filter(&mut ours["Exec"], &["AppArmorProfile"]).unwrap();
+    }
+    let ours = comparable(ours);
     let mut theirs: Value = serde_json::from_str(include_str!("varlink/full.json")).unwrap();
     if dlopen_pcre2(LOG_DEBUG).is_err() {
         eprintln!("libpcre2 is not available, skipping LogFilterPatterns");
