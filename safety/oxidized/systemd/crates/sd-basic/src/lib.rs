@@ -230,6 +230,10 @@ pub mod watchdog;
 pub mod web_util;
 pub mod xattr_util;
 
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;
+
 pub use errno::{Errno, Result};
 
 /// In the root of every program: with `--cfg systemd_shared`, it takes the library crates from libsystemd-shared-262.so

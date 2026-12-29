@@ -4,6 +4,10 @@ sd_basic::link_shared_library!();
 
 mod xdg_autostart_service;
 
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::read_dir;

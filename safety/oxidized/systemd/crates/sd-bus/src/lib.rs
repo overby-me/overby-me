@@ -29,6 +29,10 @@ pub mod names;
 mod sd_bus;
 mod sys;
 
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;
+
 pub use bus_control::{
     SD_BUS_NAME_ALLOW_REPLACEMENT, SD_BUS_NAME_QUEUE, SD_BUS_NAME_REPLACE_EXISTING,
 };

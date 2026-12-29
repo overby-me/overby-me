@@ -1,3 +1,4 @@
+use fuzz_harness::Target;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::rc::Rc;
@@ -1130,12 +1131,13 @@ fn lease() {
 #[test]
 #[ignore = "needs $FUZZ_CORPUS"]
 fn fuzz_dhcp_client() {
+    sd_basic::log::fuzz_setup_logging();
     let mut n_leases = 0;
-    for data in super::fuzz::corpus("fuzz-dhcp-client") {
+    Target::new("fuzz-dhcp-client").run(|data| {
         let client = selecting();
-        let lease = match dhcp_client_parse_message(&client, &data) {
+        let lease = match dhcp_client_parse_message(&client, data) {
             Ok(DhcpReply::Offer(lease) | DhcpReply::Ack(lease)) => lease,
-            _ => continue,
+            _ => return,
         };
         n_leases += 1;
         // What is in the header behind the address of the client is not in JSON.
@@ -1146,7 +1148,7 @@ fn fuzz_dhcp_client() {
             Ok(built) => built,
             Err(e) => {
                 assert_eq!(e, Errno::E2BIG);
-                continue;
+                return;
             }
         };
         let again = match dhcp_client_parse_message(&client, &built).unwrap() {
@@ -1154,6 +1156,6 @@ fn fuzz_dhcp_client() {
             DhcpReply::Nak => unreachable!(),
         };
         assert_eq!(again.message.build().unwrap(), built);
-    }
+    });
     assert!(n_leases > 0);
 }

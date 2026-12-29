@@ -278,6 +278,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
+name = "fuzz-harness"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -474,6 +481,7 @@ checksum = "48f5d2a454e16a5ea0f4ced81bd44e4cfc7bd3a507b61887c99fd3538b28e4af"
 name = "libsystemd"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -491,6 +499,7 @@ name = "libsystemd-network"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -875,6 +884,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -885,6 +895,7 @@ dependencies = [
 name = "sd-boot-shared"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "libc",
  "nix",
  "sd-basic",
@@ -910,6 +921,7 @@ name = "sd-bus"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -964,6 +976,7 @@ dependencies = [
 name = "sd-device"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -990,6 +1003,7 @@ name = "sd-dns"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "libsystemd-network",
@@ -1027,6 +1041,7 @@ dependencies = [
 name = "sd-hwdb"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -1041,6 +1056,7 @@ dependencies = [
  "bitflags",
  "bzip2",
  "flate2",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "lz4_flex",
@@ -1134,6 +1150,7 @@ name = "sd-userdb"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -1147,6 +1164,7 @@ name = "sd-varlink"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "libc",
  "nix",
  "sd-basic",
@@ -1260,6 +1278,7 @@ name = "systemctl"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -1437,6 +1456,7 @@ name = "systemd-core"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -1794,6 +1814,7 @@ name = "systemd-import"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -1854,6 +1875,7 @@ dependencies = [
 name = "systemd-journal-remote"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -1884,6 +1906,7 @@ dependencies = [
 name = "systemd-journald"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -2088,6 +2111,7 @@ name = "systemd-networkd"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "libsystemd-network",
@@ -2142,6 +2166,7 @@ name = "systemd-nspawn"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -2396,6 +2421,7 @@ name = "systemd-resolved"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "libsystemd-network",
@@ -2822,6 +2848,7 @@ name = "systemd-udev"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -2984,6 +3011,7 @@ dependencies = [
 name = "systemd-xdg-autostart-generator"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "sd-basic",
  "sd-shared",
  "systemd-shared",

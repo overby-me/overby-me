@@ -299,3 +299,13 @@ fn mutated_records_like_upstream() {
     println!("{} valid, {} invalid", valid.len(), invalid.len());
     std::fs::remove_file(&file).unwrap();
 }
+
+#[test]
+#[ignore = "needs $FUZZ_CORPUS"]
+fn fuzz_dns_packet() {
+    sd_basic::log::fuzz_setup_logging();
+    fuzz_harness::Target::new("fuzz-dns-packet")
+        .max_len(DNS_PACKET_SIZE_MAX)
+        .seeds(seeds())
+        .run(dns_packet);
+}

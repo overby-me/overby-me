@@ -56,3 +56,7 @@ pub use process::*;
 pub use slot::*;
 pub use track::*;
 pub use types::*;
+
+#[cfg(test)]
+#[path = "../tests/fuzz.rs"]
+mod fuzz_tests;

@@ -987,6 +987,15 @@ mod tests {
         assert!(!settings_private_network(&load("[Network]\nPrivate=no\n")));
     }
 
+    #[test]
+    #[ignore = "needs $FUZZ_CORPUS"]
+    fn fuzz_nspawn_settings() {
+        sd_basic::log::fuzz_setup_logging();
+        fuzz_harness::Target::new("fuzz-nspawn-settings").run(|data| {
+            load(data);
+        });
+    }
+
     /// fuzz-nspawn-settings.c with upstream's files.
     #[test]
     fn fuzzer_input() {

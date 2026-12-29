@@ -5,6 +5,9 @@ authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 license = "LGPL-2.1-or-later"
 
+[package.metadata.fuzz]
+targets = ["lib"]
+
 [dependencies]
 bitflags = "2"
 indexmap = "2"
@@ -12,3 +15,6 @@ libc = "0.2"
 nix = { version = "0.31", features = ["dir", "event", "fs", "hostname", "inotify", "ioctl", "mount", "net", "poll", "process", "reboot", "resource", "sched", "signal", "socket", "term", "time", "uio", "user"] }
 sd-basic = { path = "../sd-basic" }
 serde_json = { version = "1.0", features = ["preserve_order"] }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }

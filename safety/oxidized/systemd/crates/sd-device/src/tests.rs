@@ -1,5 +1,6 @@
 mod device_monitor;
 mod device_util;
+mod fuzz;
 mod sd_device;
 
 /// Whether an operation that needs privileges, or a device that is not in use

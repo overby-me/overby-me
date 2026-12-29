@@ -201,7 +201,7 @@ fn parse_header(data: &[u8]) -> Option<(u64, u64, u64, &[u8])> {
     Some((seconds, msec, id, &p[n..]))
 }
 
-fn process_audit_string(m: &mut Manager, audit_type: u16, data: &[u8]) {
+pub fn process_audit_string(m: &mut Manager, audit_type: u16, data: &[u8]) {
     if data.contains(&0) {
         return;
     }

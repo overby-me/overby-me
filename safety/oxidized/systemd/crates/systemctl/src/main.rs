@@ -50,6 +50,10 @@ mod trivial_method;
 mod util;
 mod whoami;
 
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

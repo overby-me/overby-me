@@ -1,5 +1,6 @@
 //! After upstream's test-ndisc-rs.c.
 
+use fuzz_harness::Target;
 use std::net::Ipv6Addr;
 use std::rc::Rc;
 
@@ -8,7 +9,6 @@ use sd_basic::ether_addr_util::EtherAddr;
 use sd_basic::time::{TripleTimestamp, USEC_PER_SEC, Usec};
 use sd_event::Enabled;
 
-use super::fuzz::corpus;
 use super::icmp6_test_util::{DUMMY_LINK_LOCAL, State, TEST_IFINDEX, take_router_fd};
 use crate::icmp6_packet::Icmp6Packet;
 use crate::sd_ndisc::{
@@ -516,8 +516,9 @@ fn timeout() {
 /// The first part of upstream's fuzz-ndisc-rs.c.
 #[test]
 #[ignore = "needs $FUZZ_CORPUS"]
-fn fuzz() {
-    for data in corpus("fuzz-ndisc-rs") {
+fn fuzz_ndisc_rs() {
+    sd_basic::log::fuzz_setup_logging();
+    Target::new("fuzz-ndisc-rs").run(|data| {
         let mut m = State::new();
         let nd = new_ndisc();
         nd.set_callback(Some(Rc::new(|_, _, event| {
@@ -531,8 +532,8 @@ fn fuzz() {
         })));
         nd.start(&mut m).unwrap();
         m.router_fd = Some(take_router_fd());
-        m.write(&data);
+        m.write(data);
         sd_event::run(&mut m, 0).unwrap();
         assert!(nd.stop(&mut m));
-    }
+    });
 }

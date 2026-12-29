@@ -3,6 +3,7 @@ use std::os::fd::AsFd;
 use sd_basic::memfd_util::{memfd_new, memfd_new_and_seal};
 
 use super::*;
+use fuzz_harness::{MemFile, Target};
 
 const CLUSTER: usize = 512;
 
@@ -116,6 +117,21 @@ fn bad_headers() {
         b[7] = 2;
         assert!(convert(&b).is_ok(), "{offset}");
     }
+}
+
+/// Upstream's fuzz-qcow2.c.
+#[test]
+#[ignore = "needs $FUZZ_CORPUS"]
+fn fuzz_qcow2() {
+    sd_basic::log::fuzz_setup_logging();
+    Target::new("fuzz-qcow2")
+        .seeds([plain(), compressed()])
+        .run(|data| {
+            let qcow2 = MemFile::new(data);
+            if qcow2_detect(qcow2.as_fd()) == Ok(true) {
+                let _ = qcow2_convert(qcow2.as_fd(), MemFile::new(&[]).as_fd());
+            }
+        });
 }
 
 /// What fuzz-qcow2 looks for: whatever is in the file, it may only fail.

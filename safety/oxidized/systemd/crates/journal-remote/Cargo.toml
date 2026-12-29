@@ -6,6 +6,9 @@ edition = "2024"
 license = "LGPL-2.1-or-later"
 
 # What journal-upload and journal-gatewayd need as well.
+[package.metadata.fuzz]
+targets = ["systemd-journal-remote"]
+
 [lib]
 name = "journal_remote"
 path = "src/lib.rs"
@@ -24,6 +27,9 @@ sd-event = { path = "../sd-event" }
 sd-journal = { path = "../sd-journal" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }
 
 [target."cfg(systemd_shared)".dependencies]
 systemd-shared = { path = "../systemd-shared" }

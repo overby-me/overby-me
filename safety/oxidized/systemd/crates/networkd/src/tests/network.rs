@@ -1,3 +1,4 @@
+use fuzz_harness::{Target, corpus_files};
 use std::collections::HashSet;
 
 use sd_basic::conf_parser::{SyntaxMessage, set_log_syntax_callback};
@@ -366,43 +367,20 @@ fn gperf_tables_are_complete() {
     assert!(missing.is_empty(), "{missing:#?}");
 }
 
-/// `FUZZ_CORPUS=.../test/fuzz cargo test -- --ignored fuzz`: also with damaged copies of the files.
+/// Upstream's fuzz-network-parser.c. A manager is good for many files: what one leaves behind is overwritten.
 #[test]
-#[ignore]
+#[ignore = "needs $FUZZ_CORPUS"]
 fn fuzz_network_parser() {
-    let mut seed = 1u32;
-    let mut random = move |n: usize| {
-        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        (seed >> 8) as usize % n.max(1)
-    };
-    let dir = std::env::var("FUZZ_CORPUS").unwrap();
+    sd_basic::log::fuzz_setup_logging();
     let mut m = manager_new(true).unwrap();
-    let mut n = 0;
-    for entry in std::fs::read_dir(format!("{dir}/fuzz-network-parser")).unwrap() {
-        let path = entry.unwrap().path();
-        let text = std::fs::read(&path).unwrap();
-        println!("{}", path.display());
-        let _ = load_with(&mut m, &text);
-        let lines: Vec<&[u8]> = text.split(|b| *b == b'\n').collect();
-        for _ in 0..50 {
-            // What belongs to one section or setting ends up in another one.
-            let mut lines = lines.clone();
-            for _ in 0..=random(5) {
-                let (a, b) = (random(lines.len()), random(lines.len()));
-                lines.swap(a, b);
-            }
-            let mut text = lines.join(&b'\n');
-            for _ in 0..random(4) {
-                let i = random(text.len());
-                if let Some(b) = text.get_mut(i) {
-                    *b = [b'0', b'-', b'/', b'=', b' ', b':', 0xff, random(256) as u8][random(8)];
-                }
-            }
-            let _ = load_with(&mut m, &text);
-        }
-        n += 1;
-    }
-    assert!(n > 70);
+    let files = corpus_files("../test-network/conf")
+        .into_iter()
+        .filter(|(name, _)| name.ends_with(".network"));
+    Target::new("fuzz-network-parser")
+        .seeds(files.map(|(_, data)| data))
+        .run(|data| {
+            let _ = load_with(&mut m, data);
+        });
 }
 
 /// Logs what there is to say about the configuration of this machine, to compare it with what upstream logs. Another directory can be

@@ -1,5 +1,6 @@
 //! `test-varlink.c` and `test-varlink-idl.c`, less what they test about fibers and events.
 
+mod fuzz;
 mod idl;
 mod json_stream;
 mod varlink;

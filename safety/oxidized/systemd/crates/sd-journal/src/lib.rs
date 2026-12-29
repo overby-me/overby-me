@@ -159,3 +159,7 @@ impl std::fmt::Display for DroppedSuffix {
 pub(crate) fn percentage(n: u64, all: u64) -> f64 {
     100.0 * n as f64 / all as f64
 }
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;

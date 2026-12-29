@@ -1,5 +1,6 @@
 //! After upstream's test-lldp-rx.c.
 
+use fuzz_harness::Target;
 use std::cell::{Cell, RefCell};
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
@@ -9,7 +10,6 @@ use sd_basic::time::{TripleTimestamp, USEC_INFINITY, USEC_PER_SEC, now};
 use sd_basic::{Errno, Result};
 use sd_event::{EventLoop, HasEventLoop};
 
-use super::fuzz::corpus;
 use crate::lldp_neighbor::LldpNeighbor;
 use crate::sd_lldp::*;
 use crate::sd_lldp_rx::{LldpRx, LldpRxEvent};
@@ -456,10 +456,11 @@ fn ids_as_string() {
 
 #[test]
 #[ignore = "needs $FUZZ_CORPUS"]
-fn fuzz() {
-    for data in corpus("fuzz-lldp-rx") {
+fn fuzz_lldp_rx() {
+    sd_basic::log::fuzz_setup_logging();
+    Target::new("fuzz-lldp-rx").run(|data| {
         let (mut m, lldp_rx) = start_lldp_rx();
-        send(&mut m, &data);
+        send(&mut m, data);
         lldp_rx.build_neighbors_json();
         for n in lldp_rx.get_neighbors() {
             n.tlv_rewind();
@@ -469,5 +470,5 @@ fn fuzz() {
             }
         }
         lldp_rx.stop(&mut m);
-    }
+    });
 }

@@ -1,3 +1,4 @@
+use fuzz_harness::Target;
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, OwnedFd};
@@ -639,8 +640,9 @@ fn lease_file() {
 #[test]
 #[ignore = "needs $FUZZ_CORPUS"]
 fn fuzz_dhcp_server() {
+    sd_basic::log::fuzz_setup_logging();
     let (dir_fd, dir) = mkdtemp_open(None, nix::fcntl::OFlag::empty()).unwrap();
-    for data in super::fuzz::corpus("fuzz-dhcp-server") {
+    Target::new("fuzz-dhcp-server").run(|data| {
         let mut test = test();
         let m = &mut test;
         let server = DhcpServer::<Test>::new(1).unwrap();
@@ -661,11 +663,11 @@ fn fuzz_dhcp_server() {
                 .unwrap();
         }
         server.start(m).unwrap();
-        let _ = server.process_message(m, &data, None);
+        let _ = server.process_message(m, data, None);
         server.save_leases(&m.event).unwrap();
         server.bound_leases.take();
         server.load_leases(&m.event).unwrap();
         server.stop(m);
-    }
+    });
     rm_rf(&dir, RemoveFlags::ROOT | RemoveFlags::PHYSICAL).unwrap();
 }

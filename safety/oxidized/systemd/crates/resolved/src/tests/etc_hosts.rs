@@ -91,9 +91,18 @@ fn parse_etc_hosts() {
     assert!(!hosts.no_address.contains(&DnsName::from("foobar.foo.foo")));
 }
 
+#[test]
+#[ignore = "needs $FUZZ_CORPUS"]
+fn fuzz_etc_hosts() {
+    sd_basic::log::fuzz_setup_logging();
+    fuzz_harness::Target::new("fuzz-etc-hosts").run(|data| {
+        let _ = etc_hosts_parse(&mut EtcHosts::default(), &mut &data[..]);
+    });
+}
+
 /// `test/fuzz/fuzz-etc-hosts`, and what a comment in Latin-1 looks like.
 #[test]
-fn fuzz_etc_hosts() {
+fn files_of_the_fuzzer() {
     let timeout_strv: &[u8] = include_bytes!("fuzz-etc-hosts/timeout-strv");
     let oss_fuzz_47708: &[u8] = include_bytes!("fuzz-etc-hosts/oss-fuzz-47708");
     for data in [timeout_strv, oss_fuzz_47708] {

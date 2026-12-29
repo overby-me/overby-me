@@ -22,6 +22,10 @@ mod syslog;
 mod varlink;
 mod wall;
 
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 

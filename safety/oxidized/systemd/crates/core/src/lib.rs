@@ -135,3 +135,7 @@ pub mod varlink_timer;
     reason = "varlink_unit.rs stays next to the other files that are named after one of C"
 )]
 pub mod varlink_unit;
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;

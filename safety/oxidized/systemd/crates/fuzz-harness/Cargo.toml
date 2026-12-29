@@ -1,0 +1,10 @@
+[package]
+name = "fuzz-harness"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later"
+description = "Upstream's fuzz corpora and input made from them, for the unit tests of the other crates"
+
+[dependencies]
+libc = "0.2"

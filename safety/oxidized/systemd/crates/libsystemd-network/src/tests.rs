@@ -5,7 +5,6 @@ mod dhcp_duid;
 mod dhcp_message;
 mod dhcp_relay;
 mod dhcp_server;
-mod fuzz;
 pub(crate) mod icmp6_test_util;
 mod ip_util;
 mod ipv4ll;

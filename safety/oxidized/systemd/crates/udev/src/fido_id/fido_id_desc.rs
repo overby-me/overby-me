@@ -86,6 +86,18 @@ mod tests {
         .concat()
     }
 
+    /// Upstream's fuzz-fido-id-desc.c.
+    #[test]
+    #[ignore = "needs $FUZZ_CORPUS"]
+    fn fuzz_fido_id_desc() {
+        const HID_MAX_DESCRIPTOR_SIZE: usize = 4096;
+        fuzz_harness::Target::new("fuzz-fido-id-desc")
+            .max_len(HID_MAX_DESCRIPTOR_SIZE)
+            .run(|data| {
+                let _ = is_fido_security_token_desc(data);
+            });
+    }
+
     #[test]
     fn is_fido_security_token_desc_fido() {
         assert_eq!(is_fido_security_token_desc(&token(0xf1d0, 0x01)), Ok(true));

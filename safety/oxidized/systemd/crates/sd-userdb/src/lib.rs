@@ -26,3 +26,7 @@ pub use userdb::{
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;

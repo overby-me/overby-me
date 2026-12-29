@@ -5,9 +5,15 @@ authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 license = "LGPL-2.1-or-later"
 
+[package.metadata.fuzz]
+targets = ["lib"]
+
 [dependencies]
 indexmap = "2"
 libc = "0.2"
 nix = { version = "0.31", features = ["dir", "fs", "net", "process", "socket", "user"] }
 sd-basic = { path = "../sd-basic" }
 sd-netlink = { path = "../sd-netlink" }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }

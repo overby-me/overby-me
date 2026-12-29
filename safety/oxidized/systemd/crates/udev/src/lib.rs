@@ -36,3 +36,7 @@ pub mod udev_varlink;
 pub mod udev_watch;
 pub mod udev_worker;
 pub mod udevd;
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;

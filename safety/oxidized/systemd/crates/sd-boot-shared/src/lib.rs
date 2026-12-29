@@ -9,3 +9,7 @@ pub mod kernel_config;
 pub mod kernel_image;
 pub mod pe_binary;
 pub mod uki;
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;

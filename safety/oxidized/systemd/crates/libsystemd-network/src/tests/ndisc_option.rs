@@ -1,12 +1,12 @@
 //! Options that are sent and parsed again have to be the same. After upstream's test-ndisc-option.c.
 
+use fuzz_harness::Target;
 use std::net::{IpAddr, Ipv6Addr};
 use std::os::fd::AsFd;
 
 use sd_basic::Errno;
 use sd_basic::time::{TripleTimestamp, USEC_INFINITY, USEC_PER_HOUR, USEC_PER_SEC, Usec, now};
 
-use super::fuzz::corpus;
 use super::icmp6_test_util::{enable, pair};
 use crate::icmp6_packet::Icmp6Packet;
 use crate::icmp6_util::IN6_ADDR_ALL_ROUTERS_MULTICAST;
@@ -491,12 +491,18 @@ fn option_header() {
 /// The third part of upstream's fuzz-ndisc-rs.c: whatever is accepted can be sent and parsed again.
 #[test]
 #[ignore = "needs $FUZZ_CORPUS"]
-fn fuzz() {
+fn fuzz_ndisc_rs_options() {
+    sd_basic::log::fuzz_setup_logging();
     enable();
-    for data in corpus("fuzz-ndisc-rs") {
-        let packet = Icmp6Packet::new(0, Ipv6Addr::UNSPECIFIED, TripleTimestamp::NULL, data);
+    Target::new("fuzz-ndisc-rs").run(|data| {
+        let packet = Icmp6Packet::new(
+            0,
+            Ipv6Addr::UNSPECIFIED,
+            TripleTimestamp::NULL,
+            data.to_vec(),
+        );
         let Ok(options) = NDiscOptions::parse(&packet) else {
-            continue;
+            return;
         };
         let (ours, theirs) = pair(libc::SOCK_DGRAM);
         ndisc_send(
@@ -510,5 +516,5 @@ fn fuzz() {
         if let Ok(packet) = Icmp6Packet::receive(ours.as_fd()) {
             NDiscOptions::parse(&packet).unwrap();
         }
-    }
+    });
 }

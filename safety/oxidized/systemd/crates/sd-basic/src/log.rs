@@ -749,6 +749,13 @@ pub fn log_set_target_and_open(target: LogTarget) {
     let _ = s.open();
 }
 
+/// For tests with random input. Unlike upstream's, which logs nothing, all messages are put together and then go nowhere: that can fail
+/// as well.
+pub fn fuzz_setup_logging() {
+    log_set_target(LogTarget::Null);
+    log_set_max_level(LOG_DEBUG);
+}
+
 pub fn log_get_target() -> LogTarget {
     state().target
 }

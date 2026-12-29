@@ -1,3 +1,4 @@
+use fuzz_harness::Target;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::rc::Rc;
@@ -409,13 +410,14 @@ fn choice_of_interface() {
 #[test]
 #[ignore = "needs $FUZZ_CORPUS"]
 fn fuzz_dhcp_relay() {
-    for data in super::fuzz::corpus("fuzz-dhcp-relay") {
+    sd_basic::log::fuzz_setup_logging();
+    Target::new("fuzz-dhcp-relay").run(|data| {
         let mut test = test();
         let m = &mut test;
         let (_relay, upstream, _server, downstream, _client) = new_relay(m);
-        let _ = downstream.downstream_process_message(m, &data, None);
-        let _ = upstream.upstream_process_message(m, &data, None);
+        let _ = downstream.downstream_process_message(m, data, None);
+        let _ = upstream.upstream_process_message(m, data, None);
         upstream.stop(m);
         downstream.stop(m);
-    }
+    });
 }

@@ -1,5 +1,6 @@
 //! The files are only parsed, and the messages only built. Nothing here asks the kernel for anything.
 
+use fuzz_harness::{Target, corpus_files};
 use std::fmt::Debug;
 use std::fs;
 
@@ -1181,35 +1182,27 @@ fn attaching() {
     );
 }
 
-/// `FUZZ_CORPUS=.../test/fuzz`, see libsystemd-network/src/tests/fuzz.rs.
+/// Upstream's fuzz-netdev-parser.c, and the message to the kernel that becomes of it.
 #[test]
 #[ignore = "needs $FUZZ_CORPUS"]
 fn fuzz_netdev_parser() {
+    sd_basic::log::fuzz_setup_logging();
     let m = manager_with_netlink();
     let dir = mkdtemp_malloc(None).unwrap();
     let path = format!("{dir}/fuzz.netdev");
-    let corpus = std::env::var("FUZZ_CORPUS").expect("$FUZZ_CORPUS is not set");
-    let mut n = 0;
-    for entry in fs::read_dir(format!("{corpus}/fuzz-netdev-parser")).unwrap() {
-        let file = entry.unwrap().path();
-        let mut data = fs::read(&file).unwrap();
-        // As it is, and with a byte changed here and there.
-        for i in 0..200 {
-            fs::write(&path, &data).unwrap();
+    let files = corpus_files("../test-network/conf")
+        .into_iter()
+        .filter(|(name, _)| name.ends_with(".netdev"));
+    Target::new("fuzz-netdev-parser")
+        .seeds(files.map(|(_, data)| data))
+        .run(|data| {
+            fs::write(&path, data).unwrap();
             if let Ok(netdev) = netdev_load_one(&m, &path, &[]) {
                 let mut message = Message::new_link(&m.rtnl().unwrap(), RTM_NEWLINK, 0).unwrap();
                 let _ = netdev_create_message(&m, &netdev, Some(&link(2)), &mut message);
             }
-            let at = (i * 7919 + 13) % data.len().max(1);
-            if let Some(b) = data.get_mut(at) {
-                *b = b"\0=[]\n0:-9\xff"[i % 10];
-            }
-        }
-        n += 1;
-    }
+        });
     fs::remove_dir_all(dir).unwrap();
-    assert!(n > 0);
-    println!("{n} files");
 }
 
 /// `NETDEV_DIR=.../test/test-network/conf cargo test -- --ignored --nocapture load_directory`: prints what is logged about the files,

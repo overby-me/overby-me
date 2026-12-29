@@ -1,12 +1,12 @@
 //! After upstream's test-ndisc-ra.c.
 
+use fuzz_harness::Target;
 use std::net::Ipv6Addr;
 use std::rc::Rc;
 
 use sd_basic::Errno;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_MSEC, USEC_PER_SEC, USEC_PER_YEAR, Usec};
 
-use super::fuzz::corpus;
 use super::icmp6_test_util::{DUMMY_LINK_LOCAL, State, TEST_IFINDEX, pair, set_router_fd};
 use crate::ndisc_option::{NDiscPrefix, NDiscPrefix64, NDiscRoute};
 use crate::sd_ndisc_protocol::*;
@@ -321,16 +321,17 @@ fn header_and_other_options() {
 /// The second part of upstream's fuzz-ndisc-rs.c.
 #[test]
 #[ignore = "needs $FUZZ_CORPUS"]
-fn fuzz() {
-    for data in corpus("fuzz-ndisc-rs") {
+fn fuzz_ndisc_rs_router() {
+    sd_basic::log::fuzz_setup_logging();
+    Target::new("fuzz-ndisc-rs").run(|data| {
         let mut m = State::new();
         let ra = start(&mut m);
         ra.set_mac(Some(MAC_ADDR)).unwrap();
-        m.write(&data);
+        m.write(data);
         for _ in 0..3 {
             sd_event::run(&mut m, 0).unwrap();
         }
         ra.stop(&mut m);
         m.read().unwrap();
-    }
+    });
 }

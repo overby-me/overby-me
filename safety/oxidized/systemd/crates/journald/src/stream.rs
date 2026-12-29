@@ -133,7 +133,7 @@ pub fn stdout_stream_free(m: &mut Manager, id: StreamId) {
     m.event.drop_source(&mut s.event_source);
 }
 
-fn stdout_stream_terminate(m: &mut Manager, id: StreamId) {
+pub fn stdout_stream_terminate(m: &mut Manager, id: StreamId) {
     let Some(s) = m.stdout_streams.get_mut(&id) else {
         return;
     };
@@ -557,7 +557,7 @@ fn stdout_stream_process(m: &mut Manager, id: StreamId, revents: u32) {
     }
 }
 
-fn stdout_stream_install(m: &mut Manager, fd: OwnedFd) -> Result<StreamId> {
+pub fn stdout_stream_install(m: &mut Manager, fd: OwnedFd) -> Result<StreamId> {
     let ucred = getpeercred(fd.as_fd()).map_err(|e| {
         log_ratelimit_full_errno!(LOG_ERR, e, "Failed to determine peer credentials")
     })?;

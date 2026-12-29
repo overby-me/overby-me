@@ -5,6 +5,9 @@ authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 license = "LGPL-2.1-or-later AND BSD-3-Clause"
 
+[package.metadata.fuzz]
+targets = ["lib"]
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(systemd_shared)"] }
 
@@ -15,3 +18,6 @@ indexmap = "2"
 libc = "0.2"
 nix = { version = "0.31", features = ["dir", "event", "fs", "hostname", "inotify", "ioctl", "mount", "net", "poll", "process", "reboot", "resource", "sched", "signal", "socket", "term", "time", "uio", "user"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }

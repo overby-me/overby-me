@@ -1,5 +1,6 @@
 //! `fuzz-journal-remote.c` with its corpus, and the server itself.
 
+use fuzz_harness::Target;
 use std::io::Write;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
@@ -121,6 +122,29 @@ fn fuzz_corpus() {
         n += 1;
     }
     assert_eq!(n, 12);
+}
+
+#[test]
+#[ignore = "needs $FUZZ_CORPUS"]
+fn fuzz_journal_remote() {
+    sd_basic::log::fuzz_setup_logging();
+    let directory = TemporaryDirectory::new();
+    // For a field that claims to be 768M long the buffer is made twice as large at once, as in C. Nothing touches it.
+    let target = Target::new("fuzz-journal-remote").memory(4 << 30);
+    target.run(|data| {
+        if data.len() < 3 {
+            return;
+        }
+        let (_, output) = import(&directory.0, data);
+        match sd_journal_open_files(
+            std::slice::from_ref(&output),
+            JournalFlags::ASSUME_IMMUTABLE,
+        ) {
+            Ok(mut j) => show_in_all_modes(&mut j),
+            Err(e) => assert_eq!(e, Errno::ENODATA),
+        }
+        std::fs::remove_file(output).unwrap();
+    });
 }
 
 const BOOT: &str = "_BOOT_ID=1531fd22ec84429e85ae888b12fadb91";

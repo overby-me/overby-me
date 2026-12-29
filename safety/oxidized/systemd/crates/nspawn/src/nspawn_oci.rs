@@ -2078,6 +2078,15 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "needs $FUZZ_CORPUS"]
+    fn fuzz_nspawn_oci() {
+        sd_basic::log::fuzz_setup_logging();
+        fuzz_harness::Target::new("fuzz-nspawn-oci").run(|data| {
+            let _ = oci_load(Some(&fuzz_harness::text(data)), "/dev/null");
+        });
+    }
+
     /// fuzz-nspawn-oci.c with upstream's files. None is accepted, not by C either.
     #[test]
     fn fuzzer_input() {

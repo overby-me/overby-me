@@ -15,6 +15,10 @@ test:
 clippy:
     cargo clippy --workspace
 
+# Random input for the parsers, for a minute each: `just fuzz --corpus SYSTEMD/test/fuzz [NAME...]`
+fuzz *ARGS:
+    nu tools/fuzz.nu {{ARGS}}
+
 # Run the in-process differential oracles against the C systemd binaries
 # (task #22/#21): compare oxidized-systemd against the same input through real
 # systemd. Resolves the C binaries from nixpkgs and sets the env vars that gate

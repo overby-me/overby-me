@@ -8,3 +8,7 @@ pub mod vsock_util;
 
 pub use hwdb_internal::HWDB_BIN_PATHS;
 pub use sd_hwdb::Hwdb;
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;

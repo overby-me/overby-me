@@ -149,6 +149,9 @@ in
 
         BOOT_LOADER = "${bootLoader}/lib/boot-loader.so";
         FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
+        # A look at each target, always with the same input. `just fuzz` is for more.
+        FUZZ_ROUNDS = "1000";
+        FUZZ_SECONDS = "20";
         NETDEV_DIR = "${upstreamSource}/test/test-network/conf";
         NETWORK_GPERF_DIR = "${upstreamSource}/src/network";
         UNIT_TESTS = "${pristine}/usr/lib/systemd/tests/unit-tests";

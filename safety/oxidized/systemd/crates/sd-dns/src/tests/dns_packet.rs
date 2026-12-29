@@ -273,7 +273,7 @@ fn use_record(rr: &DnsResourceRecord) {
 /// The harness of upstream'"'"'s fuzz-resource-record.c. All of them are valid, and test-dns-packet prints texts of these lengths
 /// which begin like that.
 #[test]
-fn fuzz_resource_record() {
+fn resource_records_of_the_fuzzer() {
     const TEXTS: [(&str, usize, &str); 6] = [
         ("just-slash", 15, ". IN NSEC  (  )"),
         (
@@ -301,21 +301,45 @@ fn fuzz_resource_record() {
     }
 }
 
-/// The harness of upstream's fuzz-dns-packet.c, and more.
-#[test]
-fn fuzz_dns_packet() {
-    let files = data_files("fuzz-dns-packet");
-    for (_, data) in &files {
-        let mut data = data.clone();
-        data.resize(data.len().max(DNS_PACKET_HEADER_SIZE), 0);
-        let p = dns_packet_new_from_data(DnsProtocol::Dns, data).unwrap();
-        if dns_packet_extract(&p).is_ok() {
-            p.answer().iter().for_each(|i| use_record(&i.rr));
-            assert!(matches!(
-                dns_answer_to_json(&p.answer()),
-                Ok(Value::Array(_))
-            ));
-        }
+/// Upstream's fuzz-dns-packet.c, and more.
+pub(super) fn dns_packet(data: &[u8]) {
+    let mut data = data.to_vec();
+    data.resize(data.len().max(DNS_PACKET_HEADER_SIZE), 0);
+    let p = dns_packet_new_from_data(DnsProtocol::Dns, data).unwrap();
+    if dns_packet_extract(&p).is_ok() {
+        p.answer().iter().for_each(|i| use_record(&i.rr));
+        assert!(matches!(
+            dns_answer_to_json(&p.answer()),
+            Ok(Value::Array(_))
+        ));
     }
+}
+
+#[test]
+fn packets_of_the_fuzzer() {
+    let files = data_files("fuzz-dns-packet");
+    files.iter().for_each(|(_, data)| dns_packet(data));
     assert_eq!(files.len(), 5);
+}
+
+#[test]
+#[ignore = "needs $FUZZ_CORPUS"]
+fn fuzz_resource_record() {
+    sd_basic::log::fuzz_setup_logging();
+    let files = data_files("test-resolve")
+        .into_iter()
+        .filter(|(name, _)| name.ends_with(".pkts"));
+    fuzz_harness::Target::new("fuzz-resource-record")
+        .seeds(files.flat_map(|(_, data)| {
+            records_of_file(&data)
+                .into_iter()
+                .map(<[u8]>::to_vec)
+                .collect::<Vec<_>>()
+        }))
+        .run(|data| {
+            if let Ok(rr) = dns_resource_record_new_from_raw(data) {
+                use_record(&rr);
+                let _ = rr.to_string();
+            }
+        });
 }

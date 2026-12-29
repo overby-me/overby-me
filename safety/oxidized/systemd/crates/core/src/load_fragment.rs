@@ -12,6 +12,8 @@ mod table;
 mod util;
 
 #[cfg(test)]
+mod fuzz;
+#[cfg(test)]
 mod tests;
 
 pub use cgroup::*;

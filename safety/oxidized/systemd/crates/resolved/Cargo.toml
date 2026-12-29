@@ -5,6 +5,9 @@ authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 license = "LGPL-2.1-or-later"
 
+[package.metadata.fuzz]
+targets = ["lib"]
+
 [lib]
 name = "resolved"
 path = "src/lib.rs"
@@ -37,6 +40,9 @@ sd-net-shared = { path = "../sd-net-shared" }
 sd-netlink = { path = "../sd-netlink" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }
 
 [target."cfg(systemd_shared)".dependencies]
 systemd-shared = { path = "../systemd-shared" }

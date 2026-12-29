@@ -1,3 +1,4 @@
+use fuzz_harness::Target;
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::Write;
@@ -962,6 +963,7 @@ fn dhcp6_client() {
 #[test]
 #[ignore = "needs $FUZZ_CORPUS"]
 fn fuzz_dhcp6_client() {
+    sd_basic::log::fuzz_setup_logging();
     let server = Rc::new(RefCell::new(None::<File>));
     let server2 = server.clone();
     HOOK.set(Some(Hook {
@@ -978,7 +980,7 @@ fn fuzz_dhcp6_client() {
         send: Rc::new(|_, _| Ok(())),
     }));
 
-    for data in super::fuzz::corpus("fuzz-dhcp6-client") {
+    Target::new("fuzz-dhcp6-client").run(|data| {
         let mut m = Test::new();
         let client = Dhcp6Client::<Test>::new();
         client.attach_event(0).unwrap();
@@ -1016,7 +1018,7 @@ fn fuzz_dhcp6_client() {
             client.start(&mut m).unwrap();
             client.state.set(state);
             if data.len() >= DHCP6_MESSAGE_HEADER_SIZE {
-                client.set_transaction_id(&data);
+                client.set_transaction_id(data);
             }
             if state != Dhcp6State::Request {
                 client.send_message(&mut m).unwrap();
@@ -1025,7 +1027,7 @@ fn fuzz_dhcp6_client() {
                 .borrow_mut()
                 .as_mut()
                 .unwrap()
-                .write_all(&data)
+                .write_all(data)
                 .unwrap();
             sd_event::run(&mut m, USEC_INFINITY).unwrap();
             if state != Dhcp6State::InformationRequest && client.get_lease().is_ok() {
@@ -1034,6 +1036,6 @@ fn fuzz_dhcp6_client() {
             }
             client.stop(&mut m);
         }
-    }
+    });
     HOOK.set(None);
 }

@@ -6,6 +6,9 @@ edition = "2024"
 license = "LGPL-2.1-or-later"
 description = "libsystemd.so.0, the C interface for the programs of others"
 
+[package.metadata.fuzz]
+targets = ["lib"]
+
 [lib]
 # tools/build-c-libraries.nu links it: rustc has a version script of its own and accepts no other for a cdylib.
 crate-type = ["rlib", "staticlib"]
@@ -25,3 +28,6 @@ sd-event = { path = "../sd-event" }
 sd-hwdb = { path = "../sd-hwdb" }
 sd-journal = { path = "../sd-journal" }
 sd-varlink = { path = "../sd-varlink" }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }

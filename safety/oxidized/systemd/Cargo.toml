@@ -36,6 +36,7 @@ members = [
   "crates/firstboot",
   "crates/fsck",
   "crates/fstab-generator",
+  "crates/fuzz-harness",
   "crates/getty-generator",
   "crates/gpt-auto-generator",
   "crates/growfs",
@@ -185,6 +186,19 @@ members = [
 opt-level = 2
 panic = "abort"
 codegen-units = 1
+
+# For `just fuzz`: quick, and finds what a release build would let pass.
+[profile.fuzz]
+inherits = "release"
+opt-level = 1
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+panic = "unwind"
+codegen-units = 16
+
+[profile.fuzz.package.fuzz-harness]
+opt-level = 3
 
 # PAM and NSS modules and the plugins of cryptsetup, which must not abort the programs of others: they catch their panics.
 [profile.modules]
