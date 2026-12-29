@@ -85,7 +85,10 @@ in
     # They are loaded at run time only.
     buildInputs = lib.optionals (!foreign) upstream.buildInputs;
 
-    env = lib.mapAttrs' (name: lib.nameValuePair "SYSTEMD_OPTION_${name}") options;
+    env =
+      lib.mapAttrs' (name: lib.nameValuePair "SYSTEMD_OPTION_${name}") options
+      # By this cargo chooses the crates, see sd_basic::config.
+      // lib.optionalAttrs (options.CRYPTO or "library" == "rust") {RUSTFLAGS = "--cfg crypto_in_rust";};
 
     buildPhase = ''
       runHook preBuild

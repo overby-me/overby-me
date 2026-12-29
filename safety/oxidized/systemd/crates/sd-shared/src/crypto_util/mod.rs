@@ -10,6 +10,8 @@ use sd_basic::{Errno, Result};
 
 use crate::log_error_synthetic;
 
+#[cfg(test)]
+mod comparison;
 /// Also there if the crates are used, for what these cannot do.
 pub mod library;
 /// The tests compare both.

@@ -122,6 +122,12 @@ macro_rules! __dlopen_enabled {
     (selinux) => {
         $crate::config::HAVE_SELINUX as i32
     };
+    (libcrypto) => {
+        !$crate::config::CRYPTO_IN_RUST as i32
+    };
+    (libssl) => {
+        !$crate::config::CRYPTO_IN_RUST as i32
+    };
     ($tag:ident) => {
         1
     };
@@ -214,6 +220,7 @@ mod tests {
         };
         let elf = br#"[{"feature":"elf","description":"Support for backtraces and reading ELF package metadata from core files","priority":"suggested","soname":["libelf.so.1"]}]"#;
         let crypto = br#"[{"feature":"libcrypto","description":"Support for cryptographic operations","priority":"recommended","soname":["libcrypto.so.4","libcrypto.so.3"]}]"#;
-        assert_eq!((notes(elf), notes(crypto)), (1, 1));
+        assert_eq!(notes(elf), 1);
+        assert_eq!(notes(crypto), usize::from(!crate::config::CRYPTO_IN_RUST));
     }
 }

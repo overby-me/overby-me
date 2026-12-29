@@ -187,6 +187,18 @@ pub const HAVE_APPARMOR: bool = parse_bool(option!("APPARMOR", "false"));
 /// Whether libcryptsetup is used, where it is there. With "rust" for this option it is `sd-crypt` instead, see `sd_shared::cryptsetup_util`.
 pub const HAVE_LIBCRYPTSETUP: bool = parse_cryptsetup(option!("CRYPTSETUP", "library"));
 
+/// Whether crates in pure Rust do the cryptography, and not libcrypto and libssl: `$SYSTEMD_OPTION_CRYPTO` is `rust` or `library`.
+pub const CRYPTO_IN_RUST: bool = match option!("CRYPTO", "library").as_bytes() {
+    b"library" => false,
+    b"rust" => true,
+    _ => panic!("$SYSTEMD_OPTION_CRYPTO is neither library nor rust"),
+};
+// Only a cfg can keep cargo from compiling the crates of the other way.
+const _: () = assert!(
+    CRYPTO_IN_RUST == cfg!(crypto_in_rust),
+    "$SYSTEMD_OPTION_CRYPTO=rust and RUSTFLAGS='--cfg crypto_in_rust' go together"
+);
+
 // The rest are not options of upstream's build. nixpkgs sets them with patches and compiler flags, since NixOS has no /usr.
 
 /// The generation of the system that is active, which daemon-reexec and switch-root have to change to.

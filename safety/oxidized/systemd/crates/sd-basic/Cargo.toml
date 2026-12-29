@@ -9,7 +9,7 @@ license = "LGPL-2.1-or-later AND BSD-3-Clause"
 targets = ["lib"]
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(systemd_shared)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(crypto_in_rust)", "cfg(systemd_shared)"] }
 
 [dependencies]
 aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }

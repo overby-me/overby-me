@@ -1,0 +1,20 @@
+[package]
+name = "sd-crypto"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later"
+description = "What systemd uses of libcrypto, made of crates in pure Rust"
+
+# Pinned, since a review is one of a version: docs/ARCHITECTURE.md, "Cryptography". Whoever changes one changes the table there too.
+[dependencies]
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "parallel", "zeroize"] }
+hkdf = { version = "=0.13.0", default-features = false }
+hmac = { version = "=0.13.0", default-features = false, features = ["zeroize"] }
+md-5 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
+sd-basic = { path = "../sd-basic" }
+sha1 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+sha2 = { version = "=0.11.3", default-features = false, features = ["alloc", "zeroize"] }
+sha3 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+sm3 = { version = "=0.5.0", default-features = false, features = ["alloc", "zeroize"] }

@@ -5,7 +5,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use nix::fcntl::AT_FDCWD;
 use sd_basic::ask_password_api::{AskPasswordFlags, AskPasswordRequest, ask_password_auto};
@@ -1231,14 +1231,21 @@ pub fn kdf_kb_hmac_derive(
     kdf_derive(&ctx, &params, size, "OpenSSL KDF-KB derive failed")
 }
 
-/// Sets the size of the library's thread pool, and restores it when dropped.
-struct MaxThreads(&'static LibCrypto, u64);
+/// Sets the size of the library's thread pool, and restores it when dropped. The pool is that of the process: if another thread
+/// took it away meanwhile, the library would wait for a thread forever.
+struct MaxThreads(
+    &'static LibCrypto,
+    u64,
+    #[allow(dead_code)] MutexGuard<'static, ()>,
+);
 
 impl MaxThreads {
     fn set(lib: &'static LibCrypto, n: u32) -> Result<Option<Self>> {
         let Some(set) = lib.OSSL_set_max_threads.filter(|_| n > 1) else {
             return Ok(None);
         };
+        static LOCK: Mutex<()> = Mutex::new(());
+        let lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: NULL is the default context.
         let saved = lib
             .OSSL_get_max_threads
@@ -1246,7 +1253,7 @@ impl MaxThreads {
         // SAFETY: as above.
         let r = unsafe { set(null_mut(), n.into()) };
         lib.check(r != 0, "Failed to set Argon2id thread pool size")?;
-        Ok(Some(Self(lib, saved)))
+        Ok(Some(Self(lib, saved, lock)))
     }
 }
 

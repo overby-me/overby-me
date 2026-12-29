@@ -120,6 +120,7 @@ members = [
   "crates/sd-bus-shared",
   "crates/sd-compress",
   "crates/sd-crypt",
+  "crates/sd-crypto",
   "crates/sd-cryptsetup",
   "crates/sd-daemon-shared",
   "crates/sd-device",

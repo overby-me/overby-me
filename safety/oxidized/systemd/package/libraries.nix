@@ -39,7 +39,10 @@ rustPlatform.buildRustPackage {
   auditable = false;
 
   nativeBuildInputs = [nushell];
-  env = lib.mapAttrs' (name: lib.nameValuePair "SYSTEMD_OPTION_${name}") options;
+  env =
+    lib.mapAttrs' (name: lib.nameValuePair "SYSTEMD_OPTION_${name}") options
+    # By this cargo chooses the crates, see sd_basic::config.
+    // lib.optionalAttrs (options.CRYPTO or "library" == "rust") {RUSTFLAGS = "--cfg crypto_in_rust";};
 
   buildPhase = ''
     runHook preBuild

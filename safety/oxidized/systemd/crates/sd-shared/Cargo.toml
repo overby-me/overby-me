@@ -15,9 +15,16 @@ sd-device = { path = "../sd-device" }
 sd-event = { path = "../sd-event" }
 sd-varlink = { path = "../sd-varlink" }
 
+# The tests compare both ways.
+[dev-dependencies]
+sd-crypto = { path = "../sd-crypto" }
+
+[target."cfg(crypto_in_rust)".dependencies]
+sd-crypto = { path = "../sd-crypto" }
+
 # sd-crypt is only used with an option of the build.
 [lints.cargo]
 unused_dependencies = "allow"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(cryptsetup_in_rust)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(crypto_in_rust)", "cfg(cryptsetup_in_rust)"] }

@@ -171,6 +171,7 @@ in
         # A look at each target, always with the same input. `just fuzz` is for more.
         FUZZ_ROUNDS = "1000";
         FUZZ_SECONDS = "20";
+        WYCHEPROOF = "${pkgs.boringssl.src}/third_party/wycheproof_testvectors";
         NETDEV_DIR = "${upstreamSource}/test/test-network/conf";
         NETWORK_GPERF_DIR = "${upstreamSource}/src/network";
         UNIT_TESTS = "${pristine}/usr/lib/systemd/tests/unit-tests";
