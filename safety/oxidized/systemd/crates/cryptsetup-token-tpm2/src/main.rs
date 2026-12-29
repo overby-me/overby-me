@@ -4,7 +4,7 @@
 #![no_main]
 
 sd_basic::dlopen_notes! {
-    required: "libcryptsetup.so.12";
+    required: cryptsetup_of_plugin;
 }
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -16,7 +16,7 @@ use sd_basic::hexdecoct::{base64mem, unbase64mem, unhexmem};
 use sd_basic::log::LOG_DEBUG;
 use sd_basic::string_util::{MakeCStringMode, make_cstring};
 use sd_basic::{Errno, Result};
-use sd_shared::cryptsetup_util::{
+use sd_shared::cryptsetup_util::library::{
     CRYPT_LOG_DEBUG, CRYPT_LOG_NORMAL, LibCryptsetup, crypt_device, dlopen_cryptsetup,
 };
 use sd_tpm2::cryptsetup_tpm2::acquire_luks2_key;

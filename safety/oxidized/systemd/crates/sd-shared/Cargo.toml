@@ -10,6 +10,14 @@ bitflags = "2"
 libc = "0.2"
 nix = { version = "0.31", features = ["dir", "fs", "hostname", "ioctl", "mount", "poll", "process", "signal", "socket", "term", "time", "uio", "user", "zerocopy"] }
 sd-basic = { path = "../sd-basic" }
+sd-crypt = { path = "../sd-crypt" }
 sd-device = { path = "../sd-device" }
 sd-event = { path = "../sd-event" }
 sd-varlink = { path = "../sd-varlink" }
+
+# sd-crypt is only used with an option of the build.
+[lints.cargo]
+unused_dependencies = "allow"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(cryptsetup_in_rust)"] }

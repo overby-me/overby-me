@@ -12,7 +12,7 @@ use sd_basic::log::LOG_DEBUG;
 use sd_basic::memory_util::{Erased, explicit_bzero_safe};
 use sd_basic::string_util::{MakeCStringMode, make_cstring};
 use sd_basic::{Errno, Result};
-use sd_shared::cryptsetup_util::{
+use sd_shared::cryptsetup_util::library::{
     CRYPT_LOG_DEBUG, CRYPT_LOG_ERROR, CRYPT_LOG_NORMAL, CRYPT_LOG_VERBOSE, LibCryptsetup,
     crypt_device, dlopen_cryptsetup,
 };
@@ -223,13 +223,13 @@ pub unsafe fn validate<P: TokenPlugin>(cd: *mut crypt_device, json: *const c_cha
 #[macro_export]
 macro_rules! cryptsetup_token_plugin {
     ($plugin:ty) => {
-        $crate::dlopen_notes! { required: "libcryptsetup.so.12"; }
+        $crate::dlopen_notes! { required: cryptsetup_of_plugin; }
 
         mod exports {
             use super::*;
             use std::ffi::{c_char, c_int, c_void};
             use $crate::cryptsetup_token_util as util;
-            use $crate::cryptsetup_util::crypt_device;
+            use $crate::cryptsetup_util::library::crypt_device;
 
             // SAFETY: nothing else has these names, here and below, and libcryptsetup keeps to its own interface.
             #[unsafe(no_mangle)]

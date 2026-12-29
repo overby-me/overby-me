@@ -28,7 +28,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-bus-shared` | `src/shared/bus-*` | what clients on the bus share |
 | `sd-daemon-shared` | `src/shared` for daemons, `sd-resolve` | the bus and Varlink in an event loop, polkit, worker processes |
 | `sd-cryptsetup` | `src/cryptsetup/cryptsetup-tokens`, FIDO2 and PKCS#11 | security tokens |
-| `sd-crypt` | libcryptsetup's role, without LUKS | dm-verity, dm-integrity, dm-crypt, BitLocker, TrueCrypt. No program uses it yet |
+| `sd-crypt` | libcryptsetup's role, without LUKS | dm-verity, dm-integrity, dm-crypt, BitLocker, TrueCrypt. Only used with a [build option](#build-options) |
 | `sd-dissect` | `dissect-image`, `loop-util`, `mstack`, `fdisk-util` ... | disk images, partitions, block devices |
 | `sd-net-shared` | `src/shared/netif-*`, `ethtool-util` ... | what udevd and networkd share |
 | `sd-tpm2` | `tpm2-util`, `pcrextend-util`, `swtpm-util`, and the TSS libraries | TPM 2.0 from the commands up |
@@ -219,6 +219,11 @@ whose files get the labels of the policy in that directory.
 
 `$SYSTEMD_OPTION_APPARMOR=true` does the same for AppArmor, and is off by default too. nixpkgs has it on. `sd_basic::apparmor_util` has the
 library, and `core/src/apparmor_setup.rs` loads the profiles below `/etc/apparmor/earlypolicy` at boot.
+
+`$SYSTEMD_OPTION_CRYPTSETUP=rust` has `sd-crypt` do the work of libcryptsetup, which nothing but the token plugins loads then. The default is
+`library`. **It is an experiment**: `sd-crypt` has not been reviewed by anybody who knows this field, and it has no LUKS and no plain volumes, for
+which the programs print an error. Both have the same interface in `sd_shared::cryptsetup_util`. Without the option nothing refers to the
+crate, so that no program and no library has a copy of it.
 
 Some options are not upstream's. nixpkgs patches its systemd for them, and none of them is set in the programs that upstream's tests run:
 

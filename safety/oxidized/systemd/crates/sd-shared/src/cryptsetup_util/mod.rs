@@ -1,4 +1,5 @@
-//! `src/shared/cryptsetup-util.c`: libcryptsetup, loaded at run time.
+//! `src/shared/cryptsetup-util.c`: libcryptsetup, loaded at run time, or `sd-crypt` in its place if systemd is built with
+//! `$SYSTEMD_OPTION_CRYPTSETUP=rust`.
 
 use std::ffi::c_int;
 
@@ -9,8 +10,25 @@ use sd_basic::log::LOG_DEBUG;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_full_errno_field};
 use sd_varlink::json::{self, FormatFlags, ParseFlags, Value};
 
+#[cfg(cryptsetup_in_rust)]
+mod in_rust;
+#[cfg_attr(
+    cryptsetup_in_rust,
+    allow(dead_code, reason = "only plugins use the library then")
+)]
 mod libcryptsetup;
 
+/// For the token plugins, which are always loaded by libcryptsetup and get its contexts.
+pub mod library {
+    pub use super::libcryptsetup::{
+        CRYPT_LOG_DEBUG, CRYPT_LOG_ERROR, CRYPT_LOG_NORMAL, CRYPT_LOG_VERBOSE, LibCryptsetup,
+        crypt_device, dlopen_cryptsetup,
+    };
+}
+
+#[cfg(cryptsetup_in_rust)]
+pub use in_rust::*;
+#[cfg(not(cryptsetup_in_rust))]
 pub use libcryptsetup::*;
 pub use sd_basic::cryptsetup_params::*;
 
@@ -95,6 +113,6 @@ pub fn mangle_none(s: Option<&str>) -> Option<&str> {
     s.filter(|s| !matches!(*s, "" | "-" | "none"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(cryptsetup_in_rust)))]
 #[path = "../tests/cryptsetup_util.rs"]
 mod tests;

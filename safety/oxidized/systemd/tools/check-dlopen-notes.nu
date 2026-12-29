@@ -11,7 +11,8 @@ def main [dir: path, analyze?: path] {
     # Options of the build, without which nobody writes a note about them: see sd_basic::config.
     let version = (^$"($dir)/systemd-analyze" --version)
     let left_out = ([[feature soname]; ["SELINUX" "libselinux.so.1"] ["APPARMOR" "libapparmor.so.1"]]
-        | where {|o| $version !~ $"\\+($o.feature)" } | get soname)
+        | where {|o| $version !~ $"\\+($o.feature)" } | get soname
+        | append (if $env.SYSTEMD_OPTION_CRYPTSETUP? == "rust" { ["libcryptsetup.so.12"] } else { [] }))
     let here = ($env.CURRENT_FILE | path dirname | path dirname)
     let programs = (^cargo metadata --offline --no-deps --format-version 1 --manifest-path $"($here)/Cargo.toml" | from json
         | get packages.targets | flatten | where {|t| "bin" in $t.kind or "cdylib" in $t.kind }

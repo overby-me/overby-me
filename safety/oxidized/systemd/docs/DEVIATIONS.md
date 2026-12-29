@@ -242,7 +242,8 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 
 ### sd-crypt in place of libcryptsetup
 
-No program uses this crate yet. These are the differences between it and libcryptsetup 2.8.8.
+`$SYSTEMD_OPTION_CRYPTSETUP=rust` puts it there, see [ARCHITECTURE.md](ARCHITECTURE.md#build-options). These are the differences from
+libcryptsetup 2.8.8 then.
 
 - **Accepted**: messages can have other words, and there are fewer at debug level. They have the same words where the library was seen to
   print them, or where one of its files under the LGPL has them. What an error means for the caller is the same, apart from what follows.
@@ -258,7 +259,7 @@ No program uses this crate yet. These are the differences between it and libcryp
 - **Gap**: no plain volumes. One whose key is longer than the hash could not be opened anyway: how libcryptsetup makes such a key is in
   none of the documents that the crate was written from. With a passphrase and nothing else in `/etc/crypttab` this is so, since the hash
   is RIPEMD-160 then and the key has 256 bits.
-- **Gap**: no LUKS.
+- **Gap**: no LUKS. `systemd-cryptsetup`, `systemd-cryptenroll`, encryption by `systemd-repart` and homes with LUKS fail with a message.
 
 ## TPM2, signing, credentials
 

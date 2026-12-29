@@ -1315,6 +1315,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-crypt",
  "sd-device",
  "sd-event",
  "sd-varlink",

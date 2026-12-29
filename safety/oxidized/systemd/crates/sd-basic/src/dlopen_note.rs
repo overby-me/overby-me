@@ -53,6 +53,11 @@ macro_rules! __dlopen_library {
         $crate::__dlopen_emit! { $kind cryptsetup $p "cryptsetup"
             "Support for disk encryption, integrity, and authentication" "libcryptsetup.so.12" }
     };
+    // Its plugins need it whatever the programs use.
+    ($kind:ident $p:ident cryptsetup_of_plugin) => {
+        $crate::__dlopen_emit! { $kind cryptsetup_of_plugin $p "cryptsetup"
+            "Support for disk encryption, integrity, and authentication" "libcryptsetup.so.12" }
+    };
     ($kind:ident $p:ident "libcurl.so.4") => {
         $crate::__dlopen_emit! { $kind curl $p "curl" "Support for downloading and uploading files over HTTP" "libcurl.so.4" }
     };
@@ -116,6 +121,9 @@ macro_rules! __dlopen_priority {
 macro_rules! __dlopen_enabled {
     (apparmor) => {
         $crate::config::HAVE_APPARMOR as i32
+    };
+    (cryptsetup) => {
+        $crate::config::HAVE_LIBCRYPTSETUP as i32
     };
     (selinux) => {
         $crate::config::HAVE_SELINUX as i32

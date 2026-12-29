@@ -84,6 +84,15 @@ const fn parse_bool(s: &str) -> bool {
     }
 }
 
+#[expect(clippy::panic, reason = "it stops the compiler, never a program")]
+const fn parse_cryptsetup(s: &str) -> bool {
+    match s.as_bytes() {
+        b"library" => true,
+        b"rust" => false,
+        _ => panic!("$SYSTEMD_OPTION_CRYPTSETUP is neither library nor rust"),
+    }
+}
+
 /// Without a slash at the end.
 pub const PREFIX: &str = option!("PREFIX", "/usr");
 /// Upstream supports nothing else. With another one its directories are searched in addition to those below /usr.
@@ -175,6 +184,8 @@ pub const TTY_GID: libc::gid_t = parse_u32(TTY_GID_STR);
 pub const HAVE_SELINUX: bool = parse_bool(option!("SELINUX", "false"));
 /// The same for libapparmor.
 pub const HAVE_APPARMOR: bool = parse_bool(option!("APPARMOR", "false"));
+/// Whether libcryptsetup is used, where it is there. With "rust" for this option it is `sd-crypt` instead, see `sd_shared::cryptsetup_util`.
+pub const HAVE_LIBCRYPTSETUP: bool = parse_cryptsetup(option!("CRYPTSETUP", "library"));
 
 // The rest are not options of upstream's build. nixpkgs sets them with patches and compiler flags, since NixOS has no /usr.
 
