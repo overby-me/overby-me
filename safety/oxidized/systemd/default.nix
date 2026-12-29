@@ -61,6 +61,7 @@ in {
         "apparmor"
         "sleep"
         "graphics"
+        "radios"
       ]
       ++ [
         (check "unit-tests" (pkgs:
