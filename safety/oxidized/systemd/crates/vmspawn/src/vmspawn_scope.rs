@@ -14,11 +14,21 @@ use sd_bus_shared::bus_util::{bus_log_create_error, bus_log_parse_error};
 use sd_bus_shared::bus_wait_for_jobs::{
     WaitJobsFlags, bus_wait_for_jobs_new, bus_wait_for_jobs_one,
 };
+use sd_machine_shared::scope_util::start_scope;
 
 /// Where a call failed: before it was sent, which has been logged, or by the other side.
 enum ScopeError {
     Logged(Errno),
     Call(Error),
+}
+
+impl ScopeError {
+    fn reply(&self) -> Option<&Error> {
+        match self {
+            Self::Logged(_) => None,
+            Self::Call(e) => Some(e),
+        }
+    }
 }
 
 pub struct ScopeParameters<'a> {
@@ -79,7 +89,7 @@ pub fn allocate_scope(bus: &Bus, p: &ScopeParameters<'_>) -> Result {
     let mut w =
         bus_wait_for_jobs_new(bus).map_err(|e| log_error_errno!(e, "Could not watch job"))?;
 
-    let reply = match start_transient_scope(bus, p, true) {
+    let start = || match start_transient_scope(bus, p, true) {
         // It does not know pidfds yet.
         Err(ScopeError::Call(e))
             if e.has_names(&[
@@ -91,6 +101,7 @@ pub fn allocate_scope(bus: &Bus, p: &ScopeParameters<'_>) -> Result {
         }
         r => r,
     };
+    let reply = start_scope(bus, p.scope, start, ScopeError::reply);
     let reply = reply.map_err(|e| match e {
         ScopeError::Logged(e) => e,
         ScopeError::Call(e) => {

@@ -1037,11 +1037,10 @@ fn parse_boolean(v: &str) -> Option<bool> {
     }
 }
 
-/// The setup of a daemon or tool, without the kernel command line, for which
-/// see [`log_parse_proc_cmdline_item`].
+/// The setup of a daemon or tool.
 pub fn log_setup() {
     log_set_target(LogTarget::Auto);
-    log_parse_environment_variables();
+    log_parse_environment();
     let _ = log_open();
     if log_on_console() && state().show_color.is_none() {
         log_show_color(true);

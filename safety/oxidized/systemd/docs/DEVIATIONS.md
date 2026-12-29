@@ -46,8 +46,6 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   states of a Varlink connection, what a TSS library prints to standard error. The parameters of a Varlink service that is marked
   sensitive are left out of "Received message", C shows them.
 - **Gap**: "Successfully acquired requested service name." is logged twice at debug level.
-- **Gap**: `systemd.log_level=` and its siblings on the kernel command line are read by PID 1, journald, coredump, shutdown and the
-  generators. In C each program that the service manager starts reads them.
 
 ### Libraries and features
 
@@ -169,6 +167,8 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 
 - **Fixed**: `.v` as the name of an image is "not found", C fails an assertion.
 - **Fixed**: images that are read-only btrfs subvolumes are listed as read-only. C looks at the wrong bit of their description.
+- **Fixed**: a container or virtual machine starts although one of the same name ended only a moment ago. In C it fails with "Unit ...
+  was already loaded" if its scope is not gone yet, since the kernel reports an empty cgroup at most once in 10 ms.
 - **Accepted**: at the end of a container with a read-only console the terminal is reset once, in C twice. The same goes for
   `systemd-vmspawn --console=read-only` and `systemd-pty-forward --read-only`.
 - **Accepted**: an error while a netlink message is put together gives one message, not one per attribute.

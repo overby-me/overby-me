@@ -17,6 +17,7 @@ use sd_bus_shared::bus_util::{bus_log_create_error, bus_log_parse_error};
 use sd_bus_shared::bus_wait_for_jobs::{
     WaitJobsFlags, bus_wait_for_jobs_new, bus_wait_for_jobs_one,
 };
+use sd_machine_shared::scope_util::start_scope;
 
 use crate::nspawn::options::Args;
 use crate::nspawn_mount::{CustomMount, CustomMountType};
@@ -108,6 +109,15 @@ enum ScopeError {
     Call(Error),
 }
 
+impl ScopeError {
+    fn reply(&self) -> Option<&Error> {
+        match self {
+            Self::Logged(_) => None,
+            Self::Call(e) => Some(e),
+        }
+    }
+}
+
 fn start_transient_scope(
     bus: &Bus,
     args: &Args,
@@ -182,13 +192,14 @@ pub fn allocate_scope(bus: &Bus, args: &Args, pid: &PidRef) -> Result {
     )
     .map_err(|e| log_error_errno!(e, "Failed to mangle scope name"))?;
 
-    let reply = match start_transient_scope(bus, args, pid, &scope, true) {
+    let start = || match start_transient_scope(bus, args, pid, &scope, true) {
         // It does not know pidfds yet.
         Err(ScopeError::Call(e)) if e.has_names(&UNSUPPORTED_PROPERTY) => {
             start_transient_scope(bus, args, pid, &scope, false)
         }
         r => r,
     };
+    let reply = start_scope(bus, &scope, start, ScopeError::reply);
     let reply = reply.map_err(|e| match e {
         ScopeError::Logged(e) => e,
         ScopeError::Call(e) => {

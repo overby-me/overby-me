@@ -128,7 +128,7 @@ macro_rules! __dlopen_priority {
     };
 }
 
-/// Whether this build uses the library. This is for the notes of programs. The anchored ones go with the function that loads it.
+/// Whether this build uses the library. What loads it is compiled in any case.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __dlopen_enabled {
@@ -185,13 +185,16 @@ macro_rules! __dlopen_emit {
                 concat!(".set __sd_dlopen_anchor_", stringify!($tag), "_", stringify!($p), ", ."),
                 ".byte 0",
                 ".popsection",
+                ".if {enabled}",
                 concat!(".pushsection .note.dlopen, \"aGo\", %note, __sd_dlopen_anchor_", stringify!($tag), "_", stringify!($p),
                     ", sd_dlopen_group_", stringify!($tag), "_", stringify!($p), ", comdat"),
                 $crate::__dlopen_payload!($p $feature $description $($soname)+),
                 ".popsection",
                 ".endif",
+                ".endif",
                 "/* {0} */",
                 in(reg) &raw const ANCHOR,
+                enabled = const $crate::__dlopen_enabled!($tag),
                 options(readonly, nostack, preserves_flags),
             );
         }
