@@ -269,6 +269,10 @@ library, and `core/src/apparmor_setup.rs` loads the profiles below `/etc/apparmo
 which the programs print an error. Both have the same interface in `sd_shared::cryptsetup_util`. Without the option nothing refers to the
 crate, so that no program and no library has a copy of it.
 
+`$SYSTEMD_OPTION_CRYPTO=rust` uses crates in place of libcrypto and libssl, see [Cryptography](#cryptography). The default is `library`, and
+upstream has nothing like it. Experts have not looked at it yet, so do not turn it on for a system that matters. It is a cfg of the crates
+that need it (`crypto_in_rust`), not a constant, so that with `library` the crates are compiled but not linked.
+
 Some options are not upstream's. nixpkgs patches its systemd for them, and none of them is set in the programs that upstream's tests run:
 
 | nixpkgs | Option |

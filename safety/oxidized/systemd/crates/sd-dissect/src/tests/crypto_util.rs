@@ -1,6 +1,8 @@
 //! The signature is of the root hash 000102...1f, made like the man page of systemd-dissect says:
 //! `openssl smime -sign -nocerts -noattr -binary -in hash -inkey key -signer verity.crt -outform der`.
 
+use sd_basic::log::LOG_DEBUG;
+
 use super::*;
 
 const SIGNATURE: &[u8] = include_bytes!("data/verity.roothash.p7s");
