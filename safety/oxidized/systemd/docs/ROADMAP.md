@@ -26,8 +26,7 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
 - **Chassis types** from device trees, which x86-64 does not have.
 - **Security tokens**: a FIDO2 token that has to be touched or checks a fingerprint, a PKCS#11 token with a PIN pad. Tests use QEMU's
   CanoKey, which is always touched, and SoftHSM. The TPM was always `swtpm`.
-- **Network**: a real ModemManager, NetLabel, teql, SR-IOV on real cards. DNS over TLS was only tried against `openssl s_server`,
-  LLMNR over TCP only in unit tests.
+- **Network**: a real ModemManager. An answer over LLMNR that is cut short, which resolved itself never sends.
 - **Disks**: burning discs, the media of drives other than CD and DVD, tapes, DASD and what else QEMU does not have.
 - **Boot loader and stub**: real firmware, first of all, and that of Apple's computers. A real shim, whose protocols were only imitated.
   Confidential virtual machines and their measurements. A TPM that fails in the middle.

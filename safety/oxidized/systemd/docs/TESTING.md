@@ -304,6 +304,7 @@ example, and takes the systemd as an argument: upstream's of nixpkgs passes all 
 | `terminal` | questions to somebody at a keyboard: cryptenroll and cryptsetup with the PIN of a TPM, firstboot, polkit, and the password agents on two consoles, with Plymouth and with `--wall` |
 | `shutdown` | a disk that does not answer while the machine goes down, a swap in use, a hardware watchdog, a core dump of PID 1 |
 | `disks` | the names of ATA, SCSI, SAS, NVMe, USB and SD disks, a disc that is taken out, raw flash, BitLocker, btrfs behind `/dev/root`, and what pcrlock says of a disk the firmware has measured |
+| `network` | DNS over TLS with unbound and certificates that are good or bad, LLMNR over TCP, teql, NetLabel, SR-IOV with QEMU's igb |
 
 `oxidized-nixos-boot` boots the configuration in `safety/oxidized/nixos` with systemd in the initrd, logs in, starts a container, switches to
 another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.

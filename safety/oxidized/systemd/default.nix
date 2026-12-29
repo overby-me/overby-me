@@ -66,6 +66,7 @@ in {
         "terminal"
         "shutdown"
         "disks"
+        "network"
       ]
       ++ [
         (check "unit-tests" (pkgs:
