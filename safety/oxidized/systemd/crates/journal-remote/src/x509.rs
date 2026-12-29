@@ -1,6 +1,7 @@
 //! Certificates as GnuTLS and OpenSSL see them, which is more lenient than rustls-webpki: version 1, no
 //! alternative names, trusting a certificate that is not a CA. The signatures are up to rustls' provider.
 
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 use rustls::crypto::WebPkiSupportedAlgorithms;
@@ -11,6 +12,8 @@ use sd_basic::hexdecoct::hexmem;
 const MAX_DEPTH: usize = 16;
 /// How many signatures one chain may cost, since who sends it also chooses what to look at.
 const MAX_SIGNATURES: usize = 100;
+/// How often one chain may have a name compared with a constraint, for the same reason. OpenSSL's NAME_CHECK_MAX
+const MAX_NAME_CHECKS: usize = 1 << 20;
 
 const SEQUENCE: u8 = 0x30;
 const SET: u8 = 0x31;
@@ -343,15 +346,14 @@ impl Certificate {
             unknown_critical_extension: false,
         };
         if let Some(extensions) = t.optional(0xa3) {
-            let mut seen = Vec::new();
+            let mut seen = BTreeSet::new();
             for e in Der(Der(extensions.content).expect(SEQUENCE)?.content) {
                 let e = Der(e.filter(|v| v.tag == SEQUENCE)?.content);
                 // Of two with the same meaning one would be ignored.
                 let oid = Der(e.0).expect(OID)?.content;
-                if seen.contains(&oid) {
+                if !seen.insert(oid) {
                     return None;
                 }
-                seen.push(oid);
                 c.parse_extension(e)?;
             }
         }
@@ -800,6 +802,7 @@ impl TrustStore {
             now,
             algorithms,
             budget: MAX_SIGNATURES,
+            name_checks: MAX_NAME_CHECKS,
         };
         search.build(&mut vec![end])
     }
@@ -818,6 +821,7 @@ struct Search<'a> {
     now: i64,
     algorithms: &'a WebPkiSupportedAlgorithms,
     budget: usize,
+    name_checks: usize,
 }
 
 impl<'a> Search<'a> {
@@ -881,10 +885,16 @@ impl<'a> Search<'a> {
         if !issuer.allows_purpose(self.purpose) {
             return Err(VerifyError::Purpose);
         }
-        if let Some(constraints) = &issuer.name_constraints
-            && !path.iter().all(|p| p.satisfies(constraints))
-        {
-            return Err(VerifyError::NameConstraints);
+        if let Some(constraints) = &issuer.name_constraints {
+            let names: usize = path.iter().map(|p| p.alternative_names.len() + 2).sum();
+            let n = names * (constraints.permitted.len() + constraints.excluded.len());
+            self.name_checks = self
+                .name_checks
+                .checked_sub(n)
+                .ok_or(VerifyError::UnknownIssuer)?;
+            if !path.iter().all(|p| p.satisfies(constraints)) {
+                return Err(VerifyError::NameConstraints);
+            }
         }
         self.budget = self
             .budget

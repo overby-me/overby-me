@@ -303,3 +303,23 @@ fn purpose_of_a_ca() {
     );
     assert_eq!(verify(pem!("root"), &chain, None), Ok(()));
 }
+
+/// The certificates of a client have room for this in 64 KiB, and it does not take a good one to send them. With
+/// several CAs that have signed each other it would be a minute.
+#[test]
+fn work_is_bounded() {
+    let mut chain = certificates(pem!("eku-leaf"));
+    chain.extend(certificates(pem!("eku-ca")));
+    let name = |c: u8| GeneralName::Dns(vec![c]);
+    chain[0].alternative_names = vec![name(b'a'); 10_000];
+    #[allow(deprecated)]
+    let algorithms = ring::default_provider().signature_verification_algorithms;
+    let store = TrustStore::from_pem(pem!("root")).unwrap();
+    for (n, expected) in [(100, Ok(())), (6_000, Err(VerifyError::UnknownIssuer))] {
+        chain[1].name_constraints = Some(NameConstraints {
+            permitted: Vec::new(),
+            excluded: vec![name(b'b'); n],
+        });
+        assert_eq!(store.verify(&chain, None, NOW, &algorithms), expected);
+    }
+}
