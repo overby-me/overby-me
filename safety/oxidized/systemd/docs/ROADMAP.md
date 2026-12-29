@@ -28,11 +28,9 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
   CanoKey, which is always touched, and SoftHSM. The TPM was always `swtpm`.
 - **Network**: a real ModemManager, NetLabel, teql, SR-IOV on real cards. DNS over TLS was only tried against `openssl s_server`,
   LLMNR over TCP only in unit tests.
-- **Disks**: ATA, SCSI, optical, MTD. BitLocker volumes, lock-gpt and lock-file-system of pcrlock on real disks, btrfs behind
-  `/dev/root`.
+- **Disks**: burning discs, the media of drives other than CD and DVD, tapes, DASD and what else QEMU does not have.
 - **Boot loader and stub**: real firmware, first of all, and that of Apple's computers. A real shim, whose protocols were only imitated.
   Confidential virtual machines and their measurements. A TPM that fails in the middle.
-- **Shutdown**: a hanging unmount, remount or sync, a swap that is in use, a hardware watchdog.
 - **Homes** on CIFS.
 - **Machines**: `machinectl login`, `restart`, vsock names of machines that are VMs, `/run/host/unix-export` in a real container.
 - **vmspawn**: `--coco=` on a host with SEV-SNP or TDX (TEST-94-COCO wants one). QEMU's command line is the same as with C, but no
@@ -42,7 +40,6 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
 - **Remote hosts**: `--host=` over ssh, and `systemd-stdio-bridge --machine=` with a container.
 - **Services**: host names that need DNS, and the watchdog, in socket-proxyd. Upload targets of systemd-report.
 - **Desktop**: a session that starts the units of the autostart generator.
-- **PID 1**: a core dump of PID 1 itself.
 - **Old kernels**: nsresourced before Linux 6.2.
 - **The C libraries**: a desktop whose programs all use them, big-endian and 32-bit systems, and AArch64. sd-bus with a container or over `ssh`.
 - One comparison ran once and with mistakes in its script: systemd-import and importd as root and as a user with foreign UIDs. The

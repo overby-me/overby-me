@@ -64,6 +64,8 @@ in {
         "radios"
         "tokens"
         "terminal"
+        "shutdown"
+        "disks"
       ]
       ++ [
         (check "unit-tests" (pkgs:
