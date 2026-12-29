@@ -163,6 +163,11 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 Tests that need a C library, or root in a VM, and are not ignored print that they skip and count as passed. Plain `cargo test` therefore
 says less than its number: [TESTING.md](TESTING.md#unit-tests).
 
+### Unit tests that are gone
+
+- `big_numbers` of sd-journal tested arithmetic of ours for sealing the journal, which `crypto-bigint` does now. Upstream's vectors
+  (`test-fsprg.c`) and `seek_is_repeated_evolution` are still there. 12,150 states of 16 to 2048 bits were the same before and after.
+
 ## Unit tests of the old programs
 
 Before the rewrite the tree had 9,899 unit tests (commit `997be74b5`, counted by `#[test]`). **None was upstream's.** They tested

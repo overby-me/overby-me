@@ -10,6 +10,9 @@ targets = ["lib"]
 
 [dependencies]
 bitflags = "2"
+# Pinned as in sd-crypto, see there
+crypto-bigint = { version = "=0.7.12", default-features = false, features = ["alloc", "zeroize"] }
+crypto-primes = { version = "=0.7.2", default-features = false, features = ["alloc"] }
 indexmap = "2"
 libc = "0.2"
 nix = { version = "0.31", features = ["dir", "event", "fs", "hostname", "inotify", "ioctl", "mman", "net", "poll", "process", "signal", "socket", "time", "uio", "user"] }
@@ -18,6 +21,7 @@ sd-bus = { path = "../sd-bus" }
 sd-compress = { path = "../sd-compress" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
+zeroize = "1"
 
 [dev-dependencies]
 fuzz-harness = { path = "../fuzz-harness" }

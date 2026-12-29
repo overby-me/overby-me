@@ -1861,6 +1861,8 @@ name = "sd-journal"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "crypto-bigint",
+ "crypto-primes",
  "fuzz-harness",
  "indexmap",
  "libc",
@@ -1870,6 +1872,7 @@ dependencies = [
  "sd-compress",
  "sd-shared",
  "sd-varlink",
+ "zeroize",
 ]
 
 [[package]]

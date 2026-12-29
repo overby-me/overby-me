@@ -165,17 +165,21 @@ Nothing here is an algorithm of our own. What needs one loads libcrypto of OpenS
 are. With `rust` nothing needs OpenSSL, `ring` is not even compiled, and there is no C and no assembly from anybody else.
 `sd_shared::crypto_util` is the interface to both, and programs do not see which one they have.
 
+**Three things use crates by default**, whatever the option says: credentials (`aes-gcm`), sessions with a TPM and measurements (`aes`, `sha2`), and
+sealing the journal (`crypto-bigint`, `crypto-primes`). SHA-1, SHA-256, HMAC-SHA-256 and SipHash of `sd-basic` and `boot` are upstream's own,
+ported with the rest.
+
 **`rust` is not ready for a system that matters.** For some of this there is no crate that has been audited, or none that has been released. We
 take the best there is, so that everything can be tried and reviewed, and say here what is wrong with it. The versions are pinned exactly in
-`Cargo.toml` of `sd-crypto`, `sd-tls` and `sd-fido2`, since a review is one of a version.
+`Cargo.toml` of each crate, and there is one version of each, since a review is one of a version.
 
 | What systemd uses | Crate | What is wrong with it | What an attacker would need |
 |-|-|-|-|
 | SHA-1, SHA-2, SHA-3, MD5, SM3 | `sha1` 0.11.0, `sha2` 0.11.3, `sha3` 0.11.0, `md-5` 0.11.0, `sm3` 0.5.0 | no audit known to us. An old `sha2` miscomputed with AVX2, before 0.9.8 | a digest that comes out wrong, which the comparisons would have to miss. MD5 and SHA-1 are broken themselves, and only used where somebody asks for them |
 | HMAC, HKDF, PBKDF2 | `hmac` 0.13.0, `hkdf` 0.13.0, `pbkdf2` 0.13.0 | no audit known to us | as above |
 | Argon2id: the PIN of a TPM | `argon2` 0.6.0 | no audit known to us. The second half depends on the password in time, as the algorithm wants it | a program on the same machine that watches the cache while somebody enters the PIN |
-| AES in CBC, CTR, CFB and XTS: sessions with a TPM, the records of homed | `aes` 0.9.4, `cbc` 0.2.1, `ctr` 0.10.1, `cfb-mode` 0.9.1, `xts-mode` 0.6.0 | `aes`: audited by NCC Group in 2020, in another version. The modes: never | with AES-NI or the portable version, which has no tables: a mistake that the comparisons miss |
-| AES-GCM: homed with fscrypt | `aes-gcm` 0.11.1 | audited as above. An old version handed out the plaintext of damaged data, before 0.10.3 | a processor whose multiplication takes longer for some numbers, and a program that measures it |
+| AES in CBC, CTR, CFB and XTS: sessions with a TPM (**by default**), the records of homed | `aes` 0.9.4, `cbc` 0.2.1, `ctr` 0.10.1, `cfb-mode` 0.9.1, `xts-mode` 0.6.0 | `aes`: audited by NCC Group in 2020, in another version. The modes: never | with AES-NI or the portable version, which has no tables: a mistake that the comparisons miss |
+| AES-GCM: credentials (**by default**), homed with fscrypt | `aes-gcm` 0.11.1 | audited as above. An old version handed out the plaintext of damaged data, before 0.10.3 | a processor whose multiplication takes longer for some numbers, and a program that measures it |
 | Camellia, ARIA: a home directory with such a cipher | `camellia` 0.2.1, `aria` 0.2.0 | never audited. They have tables, so their time depends on the key | a program on the same machine that watches the cache while the home directory is opened |
 | ECDH and ECDSA with P-256, P-384, P-521 | `p256` 0.14.0, `p384` 0.14.0, `p521` 0.14.1, `ecdsa` 0.17.1 | never audited. Meant to take constant time, but nobody has checked what the compiler makes of it. Before 0.17.1 `ecdsa` repeated nonces for hashes longer than 65 bytes with P-521, which we never sign | many signatures with the same key, and their exact times. A server with a key on such a curve gives that to anybody, see below |
 | P-192, P-224, brainpool P256 and P384: the keys of rare TPMs and tokens | `p192` and `p224` 0.14.0-rc.15, `bp256` and `bp384` 0.14.0 | as above, with fewer users, and two are release candidates | control of the TPM or the token: we only use them for ECDH with a new key each time |
@@ -186,6 +190,7 @@ take the best there is, so that everything can be tried and reviewed, and say he
 | Private keys in files, also encrypted | `pkcs8` 0.11.0, `pkcs1` 0.8.0, `sec1` 0.8.1, `pkcs5` 0.8.1, `base64ct` 1.8.3 | no audit known to us | write access to the file |
 | Certificates and public keys | `der` 0.8.3, `spki` 0.8.1, and the structures of RFC 5280 in `sd_crypto::x509` | the structures are ours. `x509-cert` has them too, but needs `flagset`, whose license is Apache-2.0 only | a certificate that we understand in another way than whoever signed it |
 | PKCS#7 signatures: dm-verity, Secure Boot | the structures of RFC 2315 in `sd_crypto::pkcs7`, and the signatures of the rows above | ours as well, since `cms` needs `x509-cert` | a disk image whose signature we take for good |
+| Sealing the journal: powers modulo a product of two primes, and finding these (**by default**) | `crypto-bigint` 0.7.12, `crypto-primes` 0.7.2 | never audited. They erase what they return, but not what they had in between | to break in, and to find an old state of the seal in the memory of `journalctl` or systemd-journald. Then older entries can be forged |
 | FIDO2 tokens: what passes between us and one at the USB port | `p256` 0.14.0, `aes` 0.9.4, `cbc` 0.2.1, `hmac` 0.13.0, `hkdf` 0.13.0, `sha2` 0.11.3 | as above. The protocol is libfido2's, translated in `sd_fido2::rust` | to listen at the USB port while somebody enters a PIN. Our key is another one each time, so there is only one try to measure anything |
 | TLS: the journal's programs, DNS over TLS | `rustls` 0.23.49, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0. Four things that it leaves out are in `sd_tls`: a limit to what one key encrypts with AES-GCM, refusing an X25519 key that gives 0, refusing RSA keys below 2048 bits, and whether a certificate belongs to its key | to sit in the network, or just to connect |
 
@@ -198,7 +203,8 @@ What `rust` does not have, and says `EOPNOTSUPP` to:
 - The two key derivation functions that upstream only has tests for: `kdf_ss_derive()` and `kdf_kb_hmac_derive()`. They are not even there.
 - Ciphers that OpenSSL has beyond those above: other modes, SM4, DES.
 
-A review should go through this in the following order, the most dangerous first:
+A review should go through this in the following order, the most dangerous first. Until somebody turns the option on, only what is marked can do any
+harm: whoever cares for the default build begins with 5, 7 and 9.
 
 1. `rustls-rustcrypto`. Anybody in the network talks to it, and it is a pre-release.
 2. `sd_crypto::x509` and `sd_crypto::pkcs7`, and how `sd_crypto::key` reads keys. They are ours, nobody else has looked at them, and they decide
@@ -207,12 +213,15 @@ A review should go through this in the following order, the most dangerous first
    measure how long it takes. That is the situation of RUSTSEC-2023-0071. Use a key on P-256 or Ed25519 until this is done.
 4. `ecdsa`, `p256` and `p384` with `primeorder` and `elliptic-curve`, for the same reason: a nonce of which a few bits are known gives away the key.
    Then their ECDH.
-5. `aes-gcm`, `ghash`, `polyval`, `chacha20poly1305`: everything that TLS sends goes through them.
+5. `aes-gcm`, `ghash`, `polyval`: **by default** for credentials, and everything that TLS sends goes through them, or through `chacha20poly1305`.
 6. `ed25519-dalek`, `x25519-dalek`, `curve25519-dalek`.
-7. `aes`, `xts-mode`, `cbc`, `cfb-mode`, `ctr`, then `argon2`, `hmac`, `hkdf`, `pbkdf2` and the digests. A mistake in them would most likely
-   show in the comparisons, and what is left are side channels on the same machine.
-8. `p521`, `p192`, `p224`, `bp256`, `bp384`, `ed448-goldilocks`, `camellia`, `aria`. Hardly anybody uses them here. If nobody wants to look
-   at them, take them out.
+7. `crypto-bigint` and `crypto-primes` as `fsprg.rs` uses them, **by default**: whoever reads an old state of the seal can forge the journal.
+8. `sd_fido2::rust`: whether a token that lies can do more than give us a wrong secret.
+9. `aes` and `sha2`, **by default** for sessions with a TPM and measurements. Then `xts-mode`, `cbc`, `cfb-mode`, `ctr`, `argon2`, `hmac`, `hkdf`,
+   `pbkdf2` and the other digests. A mistake in them would most likely show in the comparisons, and what is left are side channels on the
+   same machine.
+10. `p521`, `p192`, `p224`, `bp256`, `bp384`, `ed448-goldilocks`, `camellia`, `aria`. Hardly anybody uses them here. If nobody wants to look
+    at them, take them out.
 
 The versions and their known problems are those of 2026-12-29, from the documentation and the changelogs of the crates. Nobody has asked the
 database of RustSec: run `cargo audit` first. All crates are Apache-2.0 OR MIT, MIT, ISC or BSD-3-Clause.
