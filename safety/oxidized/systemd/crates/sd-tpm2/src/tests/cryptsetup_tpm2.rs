@@ -1,10 +1,8 @@
 //! These need libcryptsetup and a TPM: tokens in the header of a volume in a file, which are sealed as
 //! systemd-cryptenroll does it.
 
-use std::ptr::null_mut;
-
 use sd_shared::crypto_util::Argon2IdParameters;
-use sd_shared::cryptsetup_util::cryptsetup_add_token_json;
+use sd_shared::cryptsetup_util::{Luks2NewKey, cryptsetup_add_token_json};
 
 use super::*;
 use crate::tss::*;
@@ -32,22 +30,15 @@ fn volume(name: &str) -> Volume {
         .unwrap();
     let path = path.into_os_string().into_string().unwrap();
     let cd = CryptDevice::init(&path).unwrap();
-    // SAFETY: the context and all strings are valid.
-    let r = unsafe {
-        let f = cd.library().crypt_format;
-        let (cipher, mode) = (c"aes".as_ptr(), c"xts-plain64".as_ptr());
-        f(
-            cd.as_ptr(),
-            CRYPT_LUKS2.as_ptr(),
-            cipher,
-            mode,
-            std::ptr::null(),
-            std::ptr::null(),
-            64,
-            null_mut(),
-        )
-    };
-    assert_eq!(r, 0);
+    cd.format_luks2_new_key(&Luks2NewKey {
+        uuid: "0d318174-56b0-4d6e-a324-ac1e7e7d235d",
+        volume_key_size: 64,
+        sector_size: 512,
+        label: "",
+        data_device: None,
+        integrity: None,
+    })
+    .unwrap();
     cd.set_minimal_pbkdf().unwrap();
     let (_, key) = cd.volume_key_get(-1, b"").unwrap();
     Volume { path, cd, key }

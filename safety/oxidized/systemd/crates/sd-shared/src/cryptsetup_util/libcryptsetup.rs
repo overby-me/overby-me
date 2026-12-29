@@ -1,26 +1,20 @@
-//! `src/shared/cryptsetup-util.c`: libcryptsetup, loaded at run time.
+//! The binding to libcryptsetup, which is loaded at run time.
 //!
-//! [`CryptDevice`] has the calls that programs need so far. For another one add a method here: the function is
+//! [`CryptDevice`] has the calls that programs need so far. For another one add a method here, and to `sd-crypt`: the function is
 //! probably in [`LibCryptsetup`] already.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::Once;
 
+use sd_basic::cryptsetup_params::*;
 use sd_basic::env_util::secure_getenv;
-use sd_basic::escape::xescape;
-use sd_basic::hexdecoct::hexmem;
-use sd_basic::hmac::hmac_sha256;
 use sd_basic::log::{
     LOG_DEBUG, LOG_ERR, LOG_INFO, LOG_NOTICE, LogTarget, log_get_max_level, log_get_target,
     log_set_max_level, log_set_target_and_open,
 };
 use sd_basic::memory_util::Erased;
-use sd_basic::{
-    Errno, Result, dlsym_table, log_debug, log_debug_errno, log_error, log_full,
-    log_full_errno_field,
-};
-use sd_varlink::json::{self, FormatFlags, ParseFlags, Value};
+use sd_basic::{Errno, Result, dlsym_table, log_debug, log_debug_errno, log_error, log_full};
 
 /// `struct crypt_device`
 #[allow(non_camel_case_types)]
@@ -32,41 +26,6 @@ pub const CRYPT_LOG_VERBOSE: c_int = 2;
 pub const CRYPT_LOG_DEBUG: c_int = -1;
 const CRYPT_DEBUG_ALL: c_int = -1;
 const CRYPT_DEBUG_NONE: c_int = 0;
-
-pub const CRYPT_PLAIN: &CStr = c"PLAIN";
-pub const CRYPT_LUKS1: &CStr = c"LUKS1";
-pub const CRYPT_LUKS2: &CStr = c"LUKS2";
-pub const CRYPT_VERITY: &CStr = c"VERITY";
-pub const CRYPT_TCRYPT: &CStr = c"TCRYPT";
-pub const CRYPT_INTEGRITY: &CStr = c"INTEGRITY";
-pub const CRYPT_BITLK: &CStr = c"BITLK";
-pub const CRYPT_FVAULT2: &CStr = c"FVAULT2";
-
-pub const CRYPT_ANY_SLOT: c_int = -1;
-pub const CRYPT_ANY_TOKEN: c_int = -1;
-
-pub const CRYPT_ACTIVATE_READONLY: u32 = 1 << 0;
-pub const CRYPT_ACTIVATE_ALLOW_DISCARDS: u32 = 1 << 3;
-/// Load the volume key into the keyring of the thread. Without a name, that is all.
-pub const CRYPT_ACTIVATE_KEYRING_KEY: u32 = 1 << 11;
-pub const CRYPT_DEACTIVATE_DEFERRED: u32 = 1 << 0;
-
-/// The results of `crypt_keyslot_status()`
-pub const CRYPT_SLOT_INVALID: c_int = 0;
-pub const CRYPT_SLOT_INACTIVE: c_int = 1;
-pub const CRYPT_SLOT_ACTIVE: c_int = 2;
-pub const CRYPT_SLOT_ACTIVE_LAST: c_int = 3;
-pub const CRYPT_SLOT_UNBOUND: c_int = 4;
-
-/// The results of `crypt_token_status()`
-pub const CRYPT_TOKEN_INVALID: c_int = 0;
-pub const CRYPT_TOKEN_INACTIVE: c_int = 1;
-pub const CRYPT_TOKEN_INTERNAL: c_int = 2;
-pub const CRYPT_TOKEN_INTERNAL_UNKNOWN: c_int = 3;
-pub const CRYPT_TOKEN_EXTERNAL: c_int = 4;
-pub const CRYPT_TOKEN_EXTERNAL_UNKNOWN: c_int = 5;
-
-pub const CRYPT_PBKDF_NO_BENCHMARK: u32 = 1 << 1;
 
 /// `struct crypt_pbkdf_type`
 #[repr(C)]
@@ -81,29 +40,15 @@ pub struct CryptPbkdfType {
     pub flags: u32,
 }
 
-/// A [`CryptPbkdfType`] that owns its strings.
-#[derive(Clone, Debug)]
-pub struct PbkdfType {
-    pub kind: CString,
-    pub hash: CString,
-    pub time_ms: u32,
-    pub iterations: u32,
-    pub max_memory_kb: u32,
-    pub parallel_threads: u32,
-    pub flags: u32,
-}
-
-impl PbkdfType {
-    fn as_c(&self) -> CryptPbkdfType {
-        CryptPbkdfType {
-            kind: self.kind.as_ptr(),
-            hash: self.hash.as_ptr(),
-            time_ms: self.time_ms,
-            iterations: self.iterations,
-            max_memory_kb: self.max_memory_kb,
-            parallel_threads: self.parallel_threads,
-            flags: self.flags,
-        }
+fn pbkdf_as_c(p: &PbkdfType) -> CryptPbkdfType {
+    CryptPbkdfType {
+        kind: p.kind.as_ptr(),
+        hash: p.hash.as_ptr(),
+        time_ms: p.time_ms,
+        iterations: p.iterations,
+        max_memory_kb: p.max_memory_kb,
+        parallel_threads: p.parallel_threads,
+        flags: p.flags,
     }
 }
 
@@ -118,20 +63,6 @@ struct CryptParamsLuks2 {
     sector_size: u32,
     label: *const c_char,
     subsystem: *const c_char,
-}
-
-/// What [`CryptDevice::format_luks2()`] makes.
-#[derive(Clone, Copy, Debug)]
-pub struct Luks2Format<'a> {
-    pub cipher: &'a str,
-    pub cipher_mode: &'a str,
-    pub uuid: Option<&'a str>,
-    pub volume_key: &'a [u8],
-    pub pbkdf: Option<&'a PbkdfType>,
-    /// 0 leaves it to the library.
-    pub sector_size: u32,
-    pub label: Option<&'a str>,
-    pub subsystem: Option<&'a str>,
 }
 
 type LogCallback = unsafe extern "C" fn(c_int, *const c_char, *mut c_void);
@@ -376,19 +307,19 @@ impl CryptDevice {
         (!s.is_null()).then(|| unsafe { CStr::from_ptr(s) })
     }
 
-    fn string(&self, f: unsafe extern "C" fn(Cd) -> Str) -> Option<&str> {
-        self.c_string(f)?.to_str().ok()
+    fn string(&self, f: unsafe extern "C" fn(Cd) -> Str) -> Option<String> {
+        self.c_string(f)?.to_str().ok().map(str::to_owned)
     }
 
-    pub fn uuid(&self) -> Option<&str> {
+    pub fn uuid(&self) -> Option<String> {
         self.string(self.lib.crypt_get_uuid)
     }
 
-    pub fn cipher(&self) -> Option<&str> {
+    pub fn cipher(&self) -> Option<String> {
         self.string(self.lib.crypt_get_cipher)
     }
 
-    pub fn cipher_mode(&self) -> Option<&str> {
+    pub fn cipher_mode(&self) -> Option<String> {
         self.string(self.lib.crypt_get_cipher_mode)
     }
 
@@ -403,7 +334,7 @@ impl CryptDevice {
         unsafe { (self.lib.crypt_get_data_offset)(self.cd.as_ptr()) }
     }
 
-    pub fn device_name(&self) -> Option<&str> {
+    pub fn device_name(&self) -> Option<String> {
         self.string(self.lib.crypt_get_device_name)
     }
 
@@ -621,7 +552,7 @@ impl CryptDevice {
 
     /// For the key slots that are added from now on.
     pub fn set_pbkdf_type(&self, pbkdf: &PbkdfType) -> Result {
-        let pbkdf = pbkdf.as_c();
+        let pbkdf = pbkdf_as_c(pbkdf);
         // SAFETY: the context is valid, and the library copies the parameters.
         check(unsafe { (self.lib.crypt_set_pbkdf_type)(self.cd.as_ptr(), &raw const pbkdf) })
             .map(drop)
@@ -633,7 +564,7 @@ impl CryptDevice {
         let uuid = f.uuid.map(cstring).transpose()?;
         let label = f.label.map(cstring).transpose()?;
         let subsystem = f.subsystem.map(cstring).transpose()?;
-        let pbkdf = f.pbkdf.map(PbkdfType::as_c);
+        let pbkdf = f.pbkdf.map(pbkdf_as_c);
         let mut params = CryptParamsLuks2 {
             pbkdf: pbkdf.as_ref().map_or(null(), |p| &raw const *p),
             integrity: null(),
@@ -686,87 +617,6 @@ pub fn crypt_deactivate_by_name(name: &str, flags: u32) -> Result {
     check(unsafe { (lib.crypt_deactivate_by_name)(null_mut(), name.as_ptr(), flags) }).map(drop)
 }
 
-/// Such a token is missing, of another type or not valid, and one goes on with the next.
-pub fn errno_is_cryptsetup_token_skip(e: Errno) -> bool {
-    matches!(
-        e,
-        Errno::ENOENT | Errno::EINVAL | Errno::EMEDIUMTYPE | Errno::EUCLEAN
-    )
-}
-
-/// - `EINVAL`, `ENOENT`: there is no such token, or it has no type
-/// - `EMEDIUMTYPE`: it has another type
-/// - `EUCLEAN`: it is not valid JSON
-pub fn cryptsetup_get_token_as_json(
-    cd: &CryptDevice,
-    idx: c_int,
-    verify_type: Option<&str>,
-) -> Result<Value> {
-    let v =
-        json::parse(cd.token_json_get(idx)?, ParseFlags::empty()).map_err(|_e| Errno::EUCLEAN)?;
-    if let Some(verify_type) = verify_type {
-        let t = v.get("type").ok_or(Errno::EINVAL)?;
-        if t.as_str() != Some(verify_type) {
-            return Err(Errno::EMEDIUMTYPE);
-        }
-    }
-    Ok(v)
-}
-
-pub fn cryptsetup_add_token_json(cd: &CryptDevice, v: &Value) -> Result {
-    let text = json::format(v, FormatFlags::empty())
-        .map_err(|e| log_debug_errno!(e, "Failed to format token data for LUKS"))?;
-    log_debug!("Adding token text <{text}>");
-    cd.token_json_set(CRYPT_ANY_TOKEN, Some(&text))
-        .map(drop)
-        .map_err(|e| log_debug_errno!(e, "Failed to write token data to LUKS"))
-}
-
-pub fn cryptsetup_get_volume_key_prefix(
-    cd: &CryptDevice,
-    volume_name: Option<&str>,
-) -> Result<String> {
-    let Some(uuid) = cd.uuid() else {
-        log_debug!("Failed to get LUKS UUID.");
-        return Err(Errno::EINVAL);
-    };
-    // The colon separates the parts.
-    let volume = volume_name.map_or_else(|| format!("luks-{uuid}"), |n| xescape(n, ":"));
-    Ok(format!("cryptsetup:{volume}:{uuid}"))
-}
-
-/// What is measured into the SHA256 bank when the volume is unlocked, in hexadecimal.
-pub fn cryptsetup_get_volume_key_id(
-    cd: &CryptDevice,
-    volume_name: Option<&str>,
-    volume_key: &[u8],
-) -> Result<String> {
-    let prefix = cryptsetup_get_volume_key_prefix(cd, volume_name).map_err(|e| {
-        log_full_errno_field!(LOG_DEBUG, e, "Failed to get LUKS volume key prefix.")
-    })?;
-    Ok(hexmem(hmac_sha256(volume_key, prefix)))
-}
-
-/// The slot that a token of ours is for: these have exactly one.
-pub fn cryptsetup_get_keyslot_from_token(v: &Value) -> Result<c_int> {
-    let w = v.get("keyslots").ok_or(Errno::ENOENT)?;
-    let Some([slot]) = w.as_array().map(Vec::as_slice) else {
-        return Err(Errno::EMEDIUMTYPE);
-    };
-    let slot = slot.as_str().ok_or(Errno::EMEDIUMTYPE)?;
-    let slot = sd_basic::parse_util::safe_atoi(slot)?;
-    if slot < 0 {
-        Err(Errno::EINVAL)
-    } else {
-        Ok(slot)
-    }
-}
-
-/// `None` for options that say that there are none.
-pub fn mangle_none(s: Option<&str>) -> Option<&str> {
-    s.filter(|s| !matches!(*s, "" | "-" | "none"))
-}
-
 const CRYPT_VERITY_CREATE_HASH: u32 = 1 << 2;
 const CRYPT_FLAGS_ACTIVATION: c_int = 0;
 const CRYPT_WIPE_ZERO: c_int = 0;
@@ -774,8 +624,6 @@ const CRYPT_REENCRYPT_ENCRYPT: c_int = 1;
 const CRYPT_REENCRYPT_BACKWARD: c_int = 1;
 const CRYPT_REENCRYPT_INITIALIZE_ONLY: u32 = 1 << 0;
 const CRYPT_REENCRYPT_MOVE_FIRST_SEGMENT: u32 = 1 << 1;
-pub const CRYPT_ACTIVATE_PRIVATE: u32 = 1 << 4;
-pub const CRYPT_DEACTIVATE_FORCE: u32 = 1 << 1;
 
 /// `struct crypt_params_verity`
 #[repr(C)]
@@ -810,35 +658,24 @@ struct CryptParamsReencrypt {
     flags: u32,
 }
 
-/// A LUKS2 volume whose key is generated by the library and stays in the context.
-#[derive(Clone, Copy, Debug)]
-pub struct Luks2NewKey<'a> {
-    pub uuid: &'a str,
-    pub volume_key_size: usize,
-    pub sector_size: u32,
-    pub label: &'a str,
-    /// If the header is in a file of its own.
-    pub data_device: Option<&'a str>,
-    pub integrity: Option<&'a str>,
-}
-
-impl Luks2NewKey<'_> {
-    /// Calls `f` with the parameters, whose strings are valid only during the call.
-    fn with_params<T>(&self, f: impl FnOnce(&mut CryptParamsLuks2) -> T) -> Result<T> {
-        let label = cstring(self.label)?;
-        let data_device = self.data_device.map(cstring).transpose()?;
-        let integrity = self.integrity.map(cstring).transpose()?;
-        Ok(f(&mut CryptParamsLuks2 {
-            pbkdf: null(),
-            integrity: or_null(integrity.as_ref()),
-            integrity_params: null(),
-            data_alignment: 0,
-            data_device: or_null(data_device.as_ref()),
-            sector_size: self.sector_size,
-            label: label.as_ptr(),
-            subsystem: null(),
-        }))
-    }
+/// Calls `f` with the parameters, whose strings are valid only during the call.
+fn with_luks2_params<T>(
+    p: &Luks2NewKey<'_>,
+    f: impl FnOnce(&mut CryptParamsLuks2) -> T,
+) -> Result<T> {
+    let label = cstring(p.label)?;
+    let data_device = p.data_device.map(cstring).transpose()?;
+    let integrity = p.integrity.map(cstring).transpose()?;
+    Ok(f(&mut CryptParamsLuks2 {
+        pbkdf: null(),
+        integrity: or_null(integrity.as_ref()),
+        integrity_params: null(),
+        data_alignment: 0,
+        data_device: or_null(data_device.as_ref()),
+        sector_size: p.sector_size,
+        label: label.as_ptr(),
+        subsystem: null(),
+    }))
 }
 
 /// What systemd-repart does with volumes that it creates.
@@ -866,7 +703,7 @@ impl CryptDevice {
     pub fn format_luks2_new_key(&self, f: &Luks2NewKey<'_>) -> Result {
         let uuid = cstring(f.uuid)?;
         // SAFETY: the context is valid, and what the parameters point to outlives the call.
-        check(f.with_params(|params| unsafe {
+        check(with_luks2_params(f, |params| unsafe {
             (self.lib.crypt_format)(
                 self.cd.as_ptr(),
                 CRYPT_LUKS2.as_ptr(),
@@ -1041,7 +878,7 @@ impl CryptDevice {
         initialize_only: bool,
     ) -> Result {
         let mut flags = CRYPT_REENCRYPT_MOVE_FIRST_SEGMENT;
-        check(f.with_params(|luks2| {
+        check(with_luks2_params(f, |luks2| {
             let (mut cipher, mut mode) = (null(), null());
             if initialize_only {
                 flags |= CRYPT_REENCRYPT_INITIALIZE_ONLY;
@@ -1087,29 +924,10 @@ impl CryptDevice {
     }
 }
 
-pub const CRYPT_ACTIVATE_SAME_CPU_CRYPT: u32 = 1 << 6;
-pub const CRYPT_ACTIVATE_SUBMIT_FROM_CRYPT_CPUS: u32 = 1 << 7;
-pub const CRYPT_ACTIVATE_IGNORE_CORRUPTION: u32 = 1 << 8;
-pub const CRYPT_ACTIVATE_RESTART_ON_CORRUPTION: u32 = 1 << 9;
-pub const CRYPT_ACTIVATE_IGNORE_ZERO_BLOCKS: u32 = 1 << 10;
-pub const CRYPT_ACTIVATE_NO_JOURNAL: u32 = 1 << 12;
-pub const CRYPT_ACTIVATE_CHECK_AT_MOST_ONCE: u32 = 1 << 15;
-pub const CRYPT_ACTIVATE_SERIALIZE_MEMORY_HARD_PBKDF: u32 = 1 << 19;
-pub const CRYPT_ACTIVATE_NO_JOURNAL_BITMAP: u32 = 1 << 20;
-pub const CRYPT_ACTIVATE_PANIC_ON_CORRUPTION: u32 = 1 << 23;
-pub const CRYPT_ACTIVATE_NO_READ_WORKQUEUE: u32 = 1 << 24;
-pub const CRYPT_ACTIVATE_NO_WRITE_WORKQUEUE: u32 = 1 << 25;
-
 const CRYPT_ACTIVE: c_int = 2;
 const CRYPT_BUSY: c_int = 3;
 const CRYPT_VERITY_NO_HEADER: u32 = 1 << 0;
 const CRYPT_VERITY_ROOT_HASH_SIGNATURE: u32 = 1 << 3;
-
-/// `CRYPT_TCRYPT_*`, what kinds of volumes to look for
-pub const CRYPT_TCRYPT_LEGACY_MODES: u32 = 1 << 0;
-pub const CRYPT_TCRYPT_HIDDEN_HEADER: u32 = 1 << 1;
-pub const CRYPT_TCRYPT_SYSTEM_HEADER: u32 = 1 << 3;
-pub const CRYPT_TCRYPT_VERA_MODES: u32 = 1 << 4;
 
 /// `struct crypt_params_plain`
 #[repr(C)]
@@ -1154,55 +972,6 @@ struct CryptParamsIntegrity {
     journal_crypt: *const c_char,
     journal_crypt_key: *const c_char,
     journal_crypt_key_size: u32,
-}
-
-/// A volume without a header, so that all of this has to be known.
-#[derive(Clone, Copy, Debug)]
-pub struct PlainParams<'a> {
-    pub cipher: &'a str,
-    pub cipher_mode: &'a str,
-    /// What the passphrase is hashed with to get the key, `None` if it is the key.
-    pub hash: Option<&'a str>,
-    pub volume_key_size: usize,
-    /// In sectors
-    pub offset: u64,
-    /// The number of the first sector, for the initialization vectors
-    pub skip: u64,
-    pub sector_size: u32,
-}
-
-/// A verity volume. The hashes are on the device of the context.
-#[derive(Clone, Copy, Debug)]
-pub struct VerityParams<'a> {
-    pub fec_device: Option<&'a str>,
-    pub hash_area_offset: u64,
-    pub fec_area_offset: u64,
-    pub fec_roots: u32,
-}
-
-/// What a header would say about a verity volume.
-#[derive(Clone, Copy, Debug)]
-pub struct VerityWithoutHeader<'a> {
-    pub hash_name: Option<&'a str>,
-    pub data_device: &'a str,
-    /// `None` has the library make up one of the given size.
-    pub salt: Option<&'a [u8]>,
-    pub salt_size: u32,
-    pub hash_type: u32,
-    pub data_block_size: u32,
-    pub hash_block_size: u32,
-    /// In blocks, 0 for the whole device
-    pub data_size: u64,
-    pub uuid: Option<&'a str>,
-}
-
-/// What is tried on a TrueCrypt or VeraCrypt header.
-#[derive(Clone, Copy, Debug)]
-pub struct TcryptParams<'a> {
-    pub passphrase: &'a [u8],
-    pub keyfiles: &'a [String],
-    pub flags: u32,
-    pub veracrypt_pim: u32,
 }
 
 /// What systemd-cryptsetup, systemd-veritysetup and systemd-integritysetup do.
@@ -1489,7 +1258,3 @@ pub fn crypt_token_has_external_path() -> bool {
         !unsafe { (lib.crypt_token_external_path)() }.is_null()
     })
 }
-
-#[cfg(test)]
-#[path = "tests/cryptsetup_util.rs"]
-mod tests;

@@ -358,7 +358,7 @@ fn luks_uuid(cd: &CryptDevice) -> Result<Id128> {
             "LUKS superblock has no UUID."
         ));
     };
-    sd_id128_from_string(s)
+    sd_id128_from_string(&s)
         .map_err(|_e| log_error_synthetic!(Errno::EMEDIUMTYPE, "LUKS superblock has invalid UUID."))
 }
 
@@ -388,10 +388,11 @@ fn luks_setup(
     if !h.luks_uuid.is_null() && h.luks_uuid != uuid {
         return Err(wrong("LUKS superblock has wrong UUID."));
     }
-    if h.luks_cipher.is_some() && h.luks_cipher.as_deref() != cd.cipher() {
+    if h.luks_cipher.is_some() && h.luks_cipher.as_deref() != cd.cipher().as_deref() {
         return Err(wrong("LUKS superblock declares wrong cipher."));
     }
-    if h.luks_cipher_mode.is_some() && h.luks_cipher_mode.as_deref() != cd.cipher_mode() {
+    if h.luks_cipher_mode.is_some() && h.luks_cipher_mode.as_deref() != cd.cipher_mode().as_deref()
+    {
         return Err(wrong("LUKS superblock declares wrong cipher mode."));
     }
     if h.luks_volume_key_size != u64::MAX && h.luks_volume_key_size != vks as u64 {
@@ -563,7 +564,7 @@ fn crypt_device_to_evp_cipher(cd: &CryptDevice) -> Result<(String, usize)> {
         .volume_key_size()
         .map_err(|_e| invalid("Cannot get volume key size from LUKS device."))?;
 
-    let name = evp_cipher_name(cipher, mode, key_size);
+    let name = evp_cipher_name(&cipher, &mode, key_size);
     let (key_length, iv_length) = openssl_cipher_lengths(&name).map_err(|_e| {
         log_error_synthetic!(
             Errno::EOPNOTSUPP,
@@ -978,7 +979,7 @@ fn open_activated_luks(
         None
     };
 
-    let Some(n) = setup.crypt_device().device_name().map(str::to_owned) else {
+    let Some(n) = setup.crypt_device().device_name() else {
         return Err(log_error_synthetic!(
             Errno::EINVAL,
             "Failed to determine backing device for DM {}.",
@@ -1957,14 +1958,15 @@ pub fn home_create_luks(
         .clone_with(L::LOAD_MASK_SECRET | L::LOG | L::PERMISSIVE)
         .map_err(|e| log_error_errno!(e, "Failed to clone record"))?;
     let cd = setup.crypt_device();
+    let (cipher, cipher_mode) = (cd.cipher(), cd.cipher_mode());
     let binding = UserBinding {
         storage: Some(UserStorage::Luks),
         image_path: Some(disk_uuid_path.as_deref().unwrap_or(ip)),
         partition_uuid,
         luks_uuid,
         fs_uuid,
-        luks_cipher: cd.cipher(),
-        luks_cipher_mode: cd.cipher_mode(),
+        luks_cipher: cipher.as_deref(),
+        luks_cipher_mode: cipher_mode.as_deref(),
         luks_volume_key_size: luks_volume_key_size_convert(cd),
         file_system_type: Some(fstype),
         home_directory: None,

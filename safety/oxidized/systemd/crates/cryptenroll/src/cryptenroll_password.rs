@@ -164,7 +164,7 @@ fn new_password(c: &EnrollContext, node: &str) -> Result<Erased> {
 
 pub fn enroll_password(c: &EnrollContext, cd: &CryptDevice, volume_key: &[u8]) -> Result<i32> {
     let node = cd.device_name().unwrap_or_default();
-    let password = new_password(c, node)?;
+    let password = new_password(c, &node)?;
 
     let text = std::str::from_utf8(&password).map_err(|_e| Errno::EINVAL);
     match text.and_then(|p| check_password_quality(p, None, None)) {

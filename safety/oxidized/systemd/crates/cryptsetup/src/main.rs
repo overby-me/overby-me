@@ -122,8 +122,8 @@ struct Volume<'a> {
 }
 
 impl Volume<'_> {
-    fn device_name(&self) -> &str {
-        self.cd.device_name().unwrap_or("(null)")
+    fn device_name(&self) -> String {
+        self.cd.device_name().unwrap_or_else(|| "(null)".to_owned())
     }
 }
 
@@ -180,7 +180,7 @@ fn check_registered_passwords(cd: &CryptDevice) -> PassphraseType {
     if cd.header_type() != Some(CRYPT_LUKS2) {
         log_debug!(
             "{}: not a LUKS2 device, only passphrases are supported",
-            cd.device_name().unwrap_or("(null)")
+            cd.device_name().as_deref().unwrap_or("(null)")
         );
         return PassphraseType::REGULAR;
     }
@@ -703,7 +703,7 @@ fn attach_luks_or_plain_or_bitlk_by_fido2(
             "FIDO2 mode with manual parameters selected, but no keyfile specified, refusing."
         ));
     }
-    let friendly = friendly_disk_name(v.device_name(), v.name);
+    let friendly = friendly_disk_name(&v.device_name(), v.name);
     let use_plugin = use_token_plugins(args);
     let device = args.fido2_device.as_deref();
     let mut monitor = None;
@@ -818,7 +818,7 @@ fn attach_luks_or_plain_or_bitlk_by_pkcs11(
         keyslot = found.keyslot;
     }
 
-    let friendly = friendly_disk_name(v.device_name(), v.name);
+    let friendly = friendly_disk_name(&v.device_name(), v.name);
     let mut monitor = None;
     let decrypted_key = loop {
         let r = match &uri {
@@ -1056,7 +1056,7 @@ fn attach_luks_or_plain_or_bitlk_by_tpm2(
     key_data: Option<&[u8]>,
     pass_volume_key: PassVolumeKey,
 ) -> Result {
-    let friendly = friendly_disk_name(v.device_name(), v.name);
+    let friendly = friendly_disk_name(&v.device_name(), v.name);
     let mut monitor = None;
     let (decrypted_key, keyslot) = loop {
         match try_tpm2(args, v, key_file, key_data) {
@@ -1236,8 +1236,8 @@ fn attach_luks_or_plain_or_bitlk(
 
     log_info!(
         "Set cipher {}, mode {}, key size {} bits for device {}.",
-        v.cd.cipher().unwrap_or("(null)"),
-        v.cd.cipher_mode().unwrap_or("(null)"),
+        v.cd.cipher().as_deref().unwrap_or("(null)"),
+        v.cd.cipher_mode().as_deref().unwrap_or("(null)"),
         v.cd.volume_key_size().unwrap_or(0) * 8,
         v.device_name()
     );

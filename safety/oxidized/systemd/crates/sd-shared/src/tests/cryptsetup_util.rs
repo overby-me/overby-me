@@ -16,20 +16,15 @@ fn luks2(name: &str) -> Option<(std::path::PathBuf, CryptDevice)> {
         .set_len(20 << 20)
         .unwrap();
     let cd = CryptDevice::init(path.to_str().unwrap()).unwrap();
-    // SAFETY: the context and all strings are valid.
-    let r = unsafe {
-        (cd.library().crypt_format)(
-            cd.as_ptr(),
-            CRYPT_LUKS2.as_ptr(),
-            c"aes".as_ptr(),
-            c"xts-plain64".as_ptr(),
-            null(),
-            null(),
-            64,
-            null_mut(),
-        )
-    };
-    check(r).unwrap();
+    cd.format_luks2_new_key(&Luks2NewKey {
+        uuid: "0d318174-56b0-4d6e-a324-ac1e7e7d235d",
+        volume_key_size: 64,
+        sector_size: 512,
+        label: "",
+        data_device: None,
+        integrity: None,
+    })
+    .unwrap();
     Some((path, cd))
 }
 

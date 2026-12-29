@@ -88,7 +88,7 @@ pub fn enroll_fido2(c: &EnrollContext, cd: &CryptDevice, volume_key: &[u8]) -> R
     let node = cd.device_name().unwrap_or_default();
     let un = cd.uuid().unwrap_or_default();
     let salt = match &c.fido2_salt_file {
-        Some(file) => fido2_read_salt_file(file, 0, "cryptenroll", un)?,
+        Some(file) => fido2_read_salt_file(file, 0, "cryptenroll", &un)?,
         None => fido2_generate_salt()?,
     };
     // From here on it waits for the user.
@@ -108,8 +108,8 @@ pub fn enroll_fido2(c: &EnrollContext, cd: &CryptDevice, volume_key: &[u8]) -> R
         rp_id: "io.systemd.cryptsetup",
         rp_name: "Encrypted Volume",
         user_id: un.as_bytes(),
-        user_name: un,
-        user_display_name: Some(node),
+        user_name: &un,
+        user_display_name: Some(&node),
         user_icon: None,
         askpw_icon: Some("drive-harddisk"),
         askpw_credential: Some("cryptenroll.fido2-pin"),

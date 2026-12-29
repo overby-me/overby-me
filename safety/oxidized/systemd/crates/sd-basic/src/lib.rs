@@ -61,6 +61,7 @@ pub mod copy;
 pub mod coredump_util;
 pub mod cpu_set_util;
 pub mod creds_util;
+pub mod cryptsetup_params;
 pub mod daemon_util;
 pub mod data_fd_util;
 pub mod dev_setup;

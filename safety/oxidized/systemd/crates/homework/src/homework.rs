@@ -860,14 +860,16 @@ pub fn home_extend_embedded_identity(
     setup: &HomeSetup,
 ) -> Result {
     let cd = setup.crypt_device.as_ref();
+    let cipher = cd.and_then(CryptDevice::cipher);
+    let cipher_mode = cd.and_then(CryptDevice::cipher_mode);
     let binding = UserBinding {
         storage: Some(used.storage()),
         image_path: used.image_path(),
         partition_uuid: setup.found_partition_uuid,
         luks_uuid: setup.found_luks_uuid,
         fs_uuid: setup.found_fs_uuid,
-        luks_cipher: cd.and_then(CryptDevice::cipher),
-        luks_cipher_mode: cd.and_then(CryptDevice::cipher_mode),
+        luks_cipher: cipher.as_deref(),
+        luks_cipher_mode: cipher_mode.as_deref(),
         luks_volume_key_size: cd.map_or(u64::MAX, luks_volume_key_size_convert),
         file_system_type: file_system_type_fd(setup.root_fd()),
         home_directory: Some(used.home_directory()),
