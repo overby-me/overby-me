@@ -184,6 +184,17 @@ impl Header {
         other
     }
 
+    /// `gpt_check_lba_sanity()`, and whether there is an array of a possible size.
+    fn is_sane(&self, m: &Metrics) -> bool {
+        let (first, last) = (self.u64(F64::FirstUsable), self.u64(F64::LastUsable));
+        let size = self.entries_size();
+        first <= last
+            && last < m.total_sectors
+            && (first >= PRIMARY_LBA || PRIMARY_LBA >= last)
+            && (1..=MAX_ENTRIES_SIZE).contains(&size)
+            && size / m.sector_size < first
+    }
+
     /// `gpt_read_header()`: nothing if anything is wrong with it, or with the array it points to.
     fn read(dev: &impl Device, m: &Metrics, lba: u64) -> Option<(Self, Vec<u8>)> {
         let mut sector = vec![0; usize::try_from(m.sector_size).ok()?];
@@ -200,15 +211,10 @@ impl Header {
         {
             return None;
         }
-        let (first, last) = (header.u64(F64::FirstUsable), header.u64(F64::LastUsable));
-        let is_sane = first <= last
-            && last < m.total_sectors
-            && (first >= PRIMARY_LBA || PRIMARY_LBA >= last);
-        let size = header.entries_size();
-        if !is_sane || size == 0 || size > MAX_ENTRIES_SIZE || size / m.sector_size >= first {
+        if !header.is_sane(m) {
             return None;
         }
-        let mut entries = vec![0; size as usize];
+        let mut entries = vec![0; header.entries_size() as usize];
         let offset = header.u64(F64::EntriesLba).checked_mul(m.sector_size)?;
         dev.read(offset, &mut entries).ok()?;
         (crc32(&entries) == header.u32(F32::EntriesCrc)).then_some((header, entries))
@@ -693,6 +699,10 @@ impl Gpt {
     pub fn writes(&mut self, m: &Metrics) -> Result<[Write<'_>; 4]> {
         let end = self.primary.u64(F64::AlternativeLba);
         if !(m.total_sectors - 1..=m.total_sectors).contains(&end) || self.has_overlap() {
+            return Err(Errno::EINVAL);
+        }
+        // Nobody could read it again. A disk can be too small for its table when the backup moves to the end.
+        if !self.primary.is_sane(m) || !self.backup.is_sane(m) {
             return Err(Errno::EINVAL);
         }
         // Of this there cannot be a valid copy at every moment.

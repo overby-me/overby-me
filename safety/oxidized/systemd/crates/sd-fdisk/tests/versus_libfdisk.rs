@@ -224,8 +224,8 @@ fn play<'a, S: Side<'a>>(lib: &'a S::Library, fd: BorrowedFd<'_>, steps: &[Step]
         let is_corrected =
             start.starts_with(b"\x0b\xe5\xa9\x41") || start[508..510] == *b"\xda\xbe";
         let state = s.state();
-        // On a disk that is tiny now, the two copies overlap. Ours refuses that.
-        let is_too_small = state.is_gpt && state.last_lba + 1 < state.first_lba;
+        // On a disk that is tiny now, nothing is left between the two copies, or they overlap. Ours refuses that.
+        let is_too_small = state.is_gpt && state.last_lba < state.first_lba;
         if matches!(step, Step::Write) && state.has_label && !is_corrected && !is_too_small {
             say(&s.write());
         }
