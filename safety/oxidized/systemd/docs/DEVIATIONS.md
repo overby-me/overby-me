@@ -64,7 +64,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   read that line. For the same reason `has-tpm2` says that the TSS libraries are there.
 - **Accepted**: SELinux and AppArmor are options of the build as in upstream, and off unless asked for, as in the reference build: see
   [ARCHITECTURE.md](ARCHITECTURE.md#build-options).
-- **Gap**: no trace points (`sys/sdt.h`) in udevd.
+- **Accepted**: the trace points in udevd (`sys/sdt.h`), which the reference build does not have, are always there on x86-64 and AArch64. They
+  have a semaphore, so a tracer has to know about these, as perf, bpftrace, SystemTap and gdb do.
 - **Accepted**: no workarounds for kernels that upstream supports only just: live mounts and bind mounts into containers need
   the mount API of Linux 5.12, and `$SYSTEMD_PIDFD=0` has no effect.
 - **Gap**: a TPM2 is reached through its device or through swtpm. Other values of `$SYSTEMD_TPM2_DEVICE`, which name a module

@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use nix::fcntl::OFlag;
 use sd_basic::errno::{errno_is_device_absent_or_empty, errno_to_name};
 use sd_basic::log::{LOG_DEBUG, LOG_WARNING, log_set_max_level};
-use sd_basic::process_util::set_oom_score_adjust;
+use sd_basic::process_util::{getpid_cached, set_oom_score_adjust};
 use sd_basic::sd_daemon::sd_notify;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_MINUTE, USEC_PER_MSEC, Usec};
 use sd_basic::{Errno, Result, log_debug_errno, log_error_errno};
@@ -28,6 +28,7 @@ use crate::udev_error::device_add_errno;
 use crate::udev_event::{UdevEvent, udev_event_execute_rules};
 use crate::udev_rules::UdevRules;
 use crate::udev_spawn::udev_event_execute_run;
+use crate::udev_trace::device_trace_point;
 use crate::udev_watch::{udev_watch_begin, udev_watch_end};
 
 pub const DEFAULT_WORKER_TIMEOUT_USEC: Usec = 3 * USEC_PER_MINUTE;
@@ -287,6 +288,8 @@ fn worker_device_monitor_handler(worker: &Rc<UdevWorker>, dev: &Device) {
 }
 
 pub fn udev_worker_main(worker: &Rc<UdevWorker>, dev: &Device) -> Result {
+    device_trace_point!(worker_spawned, dev, pid getpid_cached());
+
     // Only the manager is protected.
     if let Err(e) = set_oom_score_adjust(0) {
         log_debug_errno!(e, "Failed to reset OOM score, ignoring");

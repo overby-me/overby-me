@@ -21,6 +21,7 @@ use sd_netlink::netlink_util::{rtnl_append_link_alternative_names, rtnl_set_link
 use crate::udev_def::{EventMode, UdevBuiltinCommand, UdevRuleEscapeType};
 use crate::udev_node::{udev_node_apply_permissions, udev_node_remove, udev_node_update};
 use crate::udev_rules::{UdevRules, udev_rules_apply_to_event};
+use crate::udev_trace::device_trace_point;
 use crate::udev_worker::UdevWorker;
 
 /// What `RUN=` adds, by command line.
@@ -400,8 +401,12 @@ pub fn udev_event_execute_rules(event: &mut UdevEvent, rules: &UdevRules) -> Res
 
     update_clone(event)?;
 
+    device_trace_point!(rules_start, &dev);
+
     udev_rules_apply_to_event(rules, event)
         .map_err(|e| log_device_debug_errno!(&dev, e, "Failed to apply udev rules"))?;
+
+    device_trace_point!(rules_finished, &dev);
 
     if action == DeviceAction::Add && !rename_netif(event)? {
         let _ = assign_altnames(event);

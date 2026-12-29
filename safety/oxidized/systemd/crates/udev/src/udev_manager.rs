@@ -61,6 +61,7 @@ use crate::udev_rules::{
     UdevRules, udev_rules_apply_static_dev_perms, udev_rules_load, udev_rules_should_reload,
 };
 use crate::udev_spawn::udev_warn_timeout;
+use crate::udev_trace::device_trace_point;
 use crate::udev_varlink::manager_start_varlink_server;
 use crate::udev_watch::{
     manager_add_watch, manager_init_inotify, manager_remove_watch, manager_start_inotify,
@@ -1041,6 +1042,8 @@ fn manager_deserialize_events(manager: &mut Manager, fd: OwnedFd) -> Result {
 }
 
 fn on_uevent(manager: &mut Manager, dev: &Device) {
+    device_trace_point!(kernel_uevent_received, dev);
+
     let _ = manager_create_queue_file(manager);
     let _ = dev.ensure_usec_initialized(None);
     if let Err(e) = event_queue_insert(manager, dev) {

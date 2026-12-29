@@ -55,6 +55,7 @@ use crate::udev_format::{
 };
 use crate::udev_node::static_node_apply_permissions;
 use crate::udev_spawn::udev_event_spawn;
+use crate::udev_trace::device_trace_point;
 
 /// A token and where it comes from.
 #[derive(Clone, Copy)]
@@ -1610,6 +1611,8 @@ fn udev_rule_apply_line_to_event(
     }
 
     event.esc = UdevRuleEscapeType::Unset;
+
+    device_trace_point!(rules_apply_line, &dev, file.filename, line.line_number);
 
     let mut parents_done = false;
     for token in &line.tokens {

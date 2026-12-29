@@ -29,6 +29,7 @@ use sd_event::{Enabled, EventLoop, Fired, HasEventLoop, SourceId};
 use crate::udev_builtin::udev_builtin_run;
 use crate::udev_def::EventMode;
 use crate::udev_event::{RunCommand, UdevEvent};
+use crate::udev_trace::device_trace_point;
 use crate::udev_worker::DEFAULT_WORKER_TIMEOUT_USEC;
 
 /// The programs that `udevadm test` may run, as they only look at the device.
@@ -156,6 +157,8 @@ fn on_spawn_io(spawn: &mut Spawn, source: SourceId, is_stdout: bool) -> Result {
 }
 
 fn on_spawn_timeout(spawn: &mut Spawn) {
+    device_trace_point!(spawn_timeout, &spawn.device, spawn.cmd);
+
     log_device_error!(
         &spawn.device,
         "Spawned process '{}' [{}] timed out after {}, killing.",
@@ -210,6 +213,8 @@ fn on_spawn_exit(spawn: &mut Spawn, si: WaitStatus) {
             Err(Errno::EIO)
         }
     });
+
+    device_trace_point!(spawn_exit, &spawn.device, spawn.cmd);
 }
 
 fn spawn_wait(spawn: &mut Spawn, cmd_birth_usec: Usec) -> Result<i32> {
@@ -394,6 +399,7 @@ pub fn udev_event_spawn(
     .map_err(|e| log_device_error_errno!(dev, e, "Failed to fork() to execute command '{cmd}'"))?;
     let pidref = match r {
         ForkResult::Child(_) => {
+            device_trace_point!(spawn_exec, dev, cmd);
             // SAFETY: the descriptor is among those that stay open in the child.
             let executable = unsafe { BorrowedFd::borrow_raw(executable) };
             fexecve_or_execve(Some(executable), &argv[0], &argv, &envp);

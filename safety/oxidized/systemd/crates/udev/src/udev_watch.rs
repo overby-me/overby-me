@@ -37,6 +37,7 @@ use crate::udev_manager::{
     EVENT_PRIORITY_INOTIFY_WATCH, Manager, event_reset_time_relative, manager_create_queue_file,
     manager_requeue_locked_events_by_device,
 };
+use crate::udev_trace::device_trace_point;
 use crate::udev_worker::UdevWorker;
 
 const WATCH_DIR: &str = "/run/udev/watch/";
@@ -169,6 +170,8 @@ fn synthesize_change_one(manager: &mut Manager, dev: &Device) -> Result {
     let uuid = dev
         .trigger_with_uuid(DeviceAction::Change)
         .map_err(|e| log_device_debug_errno!(dev, e, "Failed to trigger 'change' uevent"))?;
+
+    device_trace_point!(synthetic_change_event, dev);
 
     // As long as we wait for one, /run/udev/queue stays. Usually events come in the order they were triggered, so it is
     // enough to know the latest ones.
