@@ -1,5 +1,5 @@
-use sd_basic::libcrypt_util::hash_password;
 use sd_basic::tmpfile_util::mkdtemp_malloc;
+use sd_crypt_hash::hash_password;
 use sd_varlink::json::Builder;
 
 use super::*;
@@ -23,10 +23,7 @@ fn authenticate() {
     assert_eq!(check(&nothing, &nothing, false), Ok(false));
     assert_eq!(check(&nothing, &nothing, true), Err(Errno::EKEYREVOKED));
 
-    let Ok(hashed) = hash_password("sesame") else {
-        eprintln!("libcrypt is not available, not testing passwords");
-        return;
-    };
+    let hashed = hash_password("sesame").unwrap();
     let privileged = |v: Builder| record(Builder::new().pair("privileged", v));
     let h = privileged(Builder::new().strv("hashedPassword", [&hashed]));
     assert_eq!(check(&h, &secret(&["mellon", "sesame"]), true), Ok(true));
@@ -66,9 +63,7 @@ fn effective_passwords() {
         Err(Errno::EINVAL)
     );
 
-    let (Ok(a), Ok(b)) = (hash_password("a"), hash_password("b")) else {
-        return;
-    };
+    let (a, b) = (hash_password("a").unwrap(), hash_password("b").unwrap());
     let privileged = Builder::new().strv("hashedPassword", [&a, &b]).build();
     let v = |l: &[&str]| {
         Builder::new()

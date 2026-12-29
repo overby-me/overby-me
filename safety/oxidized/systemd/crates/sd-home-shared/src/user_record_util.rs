@@ -8,7 +8,6 @@ use nix::unistd::{Whence, lseek};
 use sd_basic::errno::errno_is_xattr_absent;
 use sd_basic::hexdecoct::hexmem;
 use sd_basic::id128::{Id128, sd_id128_get_machine};
-use sd_basic::libcrypt_util::{hash_password, test_password_many, test_password_one};
 use sd_basic::mountpoint_util::path_is_mount_point;
 use sd_basic::path_util::{path_equal, path_join, path_startswith, path_startswith_set};
 use sd_basic::recovery_key::normalize_recovery_key;
@@ -21,7 +20,7 @@ use sd_basic::xattr_util::getxattr_malloc;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field};
 use sd_bus::error::{BusResult, Error};
 use sd_bus::names::SD_BUS_ERROR_INVALID_ARGS;
-
+use sd_crypt_hash::{hash_password, test_password_many, test_password_one};
 use sd_userdb::user_record::{
     BLOB_DIR_MAX_SIZE, REBALANCE_WEIGHT_OFF, REBALANCE_WEIGHT_UNSET, per_machine_id_match,
     user_record_build_image_path,

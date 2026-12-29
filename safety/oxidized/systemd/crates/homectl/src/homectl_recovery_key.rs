@@ -9,7 +9,6 @@ use sd_basic::ansi_color::{ansi_highlight, ansi_normal};
 use sd_basic::chase::{ChaseFlags, chase};
 use sd_basic::glyph_util::{Glyph, emoji_enabled, glyph};
 use sd_basic::io_util::loop_write;
-use sd_basic::libcrypt_util::hash_password;
 use sd_basic::path_util::filename_is_valid;
 use sd_basic::qrcode_util::print_qrcode;
 use sd_basic::recovery_key::make_recovery_key;
@@ -17,6 +16,7 @@ use sd_basic::tmpfile_util::{
     LinkTmpfileFlags, TmpfileCleanup, link_tmpfile_at, open_tmpfile_linkable_at,
 };
 use sd_basic::{Errno, Result, log_error_errno};
+use sd_crypt_hash::hash_password;
 use sd_varlink::json::{self, Builder, Value};
 
 fn add_privileged(v: &mut Value, hashed: &str) -> Result {

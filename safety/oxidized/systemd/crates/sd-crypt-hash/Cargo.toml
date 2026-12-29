@@ -1,0 +1,11 @@
+[package]
+name = "sd-crypt-hash"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later AND BSD-2-Clause AND 0BSD"
+
+[dependencies]
+libc = "0.2"
+sd-basic = { path = "../sd-basic" }
+sha2 = { version = "=0.11.3", default-features = false, features = ["zeroize"] }

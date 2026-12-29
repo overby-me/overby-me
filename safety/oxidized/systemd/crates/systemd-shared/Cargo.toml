@@ -24,6 +24,7 @@ sd-bpf = { path = "../sd-bpf" }
 sd-bus = { path = "../sd-bus" }
 sd-bus-shared = { path = "../sd-bus-shared" }
 sd-compress = { path = "../sd-compress" }
+sd-crypt-hash = { path = "../sd-crypt-hash" }
 sd-cryptsetup = { path = "../sd-cryptsetup" }
 sd-daemon-shared = { path = "../sd-daemon-shared" }
 sd-device = { path = "../sd-device" }

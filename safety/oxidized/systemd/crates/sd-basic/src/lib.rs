@@ -122,7 +122,6 @@ pub mod kbd_util;
 pub mod killall;
 pub mod label_util;
 pub mod libaudit_util;
-pub mod libcrypt_util;
 pub mod libmount_util;
 pub mod limits_util;
 pub mod locale_setup;

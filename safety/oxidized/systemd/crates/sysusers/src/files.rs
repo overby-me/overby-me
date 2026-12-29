@@ -12,7 +12,6 @@ use sd_basic::creds_util::{get_credential_user_password, read_credential};
 use sd_basic::fs_util::{fchmod_and_chown_with_fallback, futimens_opath};
 use sd_basic::glyph_util::{Glyph, glyph};
 use sd_basic::libaudit_util::{AUDIT_ADD_GROUP, AUDIT_ADD_USER, audit_log_acct_message};
-use sd_basic::libcrypt_util::hash_password;
 use sd_basic::log::program_name;
 use sd_basic::path_util::{path_join, path_simplify};
 use sd_basic::sync_util::fsync_full;
@@ -25,6 +24,7 @@ use sd_basic::user_util::{
     valid_shell,
 };
 use sd_basic::{Errno, Result, log_debug_errno, log_error_errno, log_info, log_warning_errno};
+use sd_crypt_hash::hash_password;
 use sd_shared::log_error_synthetic;
 
 use crate::{Context, Item, ItemType};

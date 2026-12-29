@@ -2,8 +2,8 @@
 
 use sd_basic::ask_password_api::AskPasswordFlags;
 use sd_basic::hexdecoct::base64mem;
-use sd_basic::libcrypt_util::hash_password;
 use sd_basic::{Errno, Result, log_error_errno};
+use sd_crypt_hash::hash_password;
 use sd_cryptsetup::fido2_util::fido2_generate_salt;
 use sd_cryptsetup::libfido2_util::{Fido2Enroll, Fido2EnrollFlags, fido2_generate_hmac_hash};
 use sd_shared::log_error_synthetic;

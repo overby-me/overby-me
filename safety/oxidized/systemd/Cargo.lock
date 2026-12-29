@@ -777,6 +777,7 @@ dependencies = [
  "sd-basic",
  "sd-bus",
  "sd-bus-shared",
+ "sd-crypt-hash",
  "sd-cryptsetup",
  "sd-home-shared",
  "sd-shared",
@@ -1674,6 +1675,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-crypt-hash"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sd-basic",
+ "sha2",
+]
+
+[[package]]
 name = "sd-crypto"
 version = "0.1.0"
 dependencies = [
@@ -1838,6 +1848,7 @@ dependencies = [
  "nix",
  "sd-basic",
  "sd-bus",
+ "sd-crypt-hash",
  "sd-shared",
  "sd-userdb",
  "sd-varlink",
@@ -2024,6 +2035,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-crypt-hash",
  "sd-shared",
  "sd-varlink",
 ]
@@ -2594,6 +2606,7 @@ dependencies = [
  "sd-basic",
  "sd-bus",
  "sd-bus-shared",
+ "sd-crypt-hash",
  "sd-dissect",
  "sd-shared",
  "sd-varlink",
@@ -2683,6 +2696,7 @@ dependencies = [
  "sd-basic",
  "sd-blkid",
  "sd-bus-shared",
+ "sd-crypt-hash",
  "sd-cryptsetup",
  "sd-device",
  "sd-dissect",
@@ -3468,6 +3482,7 @@ dependencies = [
  "sd-bus",
  "sd-bus-shared",
  "sd-compress",
+ "sd-crypt-hash",
  "sd-cryptsetup",
  "sd-daemon-shared",
  "sd-device",
@@ -3689,6 +3704,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-crypt-hash",
  "sd-dissect",
  "sd-shared",
  "sd-varlink",

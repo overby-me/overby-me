@@ -6,8 +6,6 @@ use std::os::unix::fs::PermissionsExt;
 
 use sd_basic::Errno;
 use sd_basic::id128::sd_id128_get_machine;
-use sd_basic::libcrypt_util::dlopen_libcrypt;
-use sd_basic::log::LOG_DEBUG;
 use sd_basic::tmpfile_util::mkdtemp_malloc;
 use sd_varlink::json::{Value, parse};
 
@@ -99,10 +97,6 @@ fn an_empty_value_drops_a_field() {
 
 #[test]
 fn recovery_key_is_in_all_sections() {
-    if dlopen_libcrypt(LOG_DEBUG).is_err() {
-        eprintln!("libcrypt is not installed, not testing recovery keys.");
-        return;
-    }
     let mut v = Value::NULL;
     let key = identity_add_recovery_key(&mut v).unwrap();
     identity_add_recovery_key(&mut v).unwrap();

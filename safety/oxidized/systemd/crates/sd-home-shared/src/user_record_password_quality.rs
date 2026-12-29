@@ -1,11 +1,11 @@
 //! `src/home/user-record-password-quality.c`
 
 use sd_basic::errno::errno_is_not_supported;
-use sd_basic::libcrypt_util::test_password_many;
 use sd_basic::log_debug_errno;
 use sd_basic::password_quality_util::check_password_quality;
 use sd_bus::error::{BusResult, Error};
 use sd_bus::names::BUS_ERROR_LOW_PASSWORD_QUALITY;
+use sd_crypt_hash::test_password_many;
 use sd_userdb::UserRecord;
 
 /// Checks every new password, i.e. those of `secret` that match a hash in `hr`, against every old one, i.e.

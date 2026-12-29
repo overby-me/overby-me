@@ -22,7 +22,6 @@ use sd_basic::fileio::{WriteStringFileFlags, write_string_file};
 use sd_basic::filesystems::{BTRFS_SUPER_MAGIC, fs_type_to_string};
 use sd_basic::fs_util::{XOpenFlags, xopenat_full};
 use sd_basic::id128::Id128;
-use sd_basic::libcrypt_util::test_password_one;
 use sd_basic::log::{LOG_DEBUG, LOG_ERR, log_enabled};
 use sd_basic::memory_util::Erased;
 use sd_basic::mount_util::{mount_nofollow_verbose, umount_recursive, umount_verbose};
@@ -43,6 +42,7 @@ use sd_basic::{
 use sd_bus_shared::bus_unit_util::{
     UnitFreezer, unit_freezer_freeze, unit_freezer_new, unit_freezer_thaw,
 };
+use sd_crypt_hash::test_password_one;
 use sd_dissect::loop_util::LoopDevice;
 use sd_home_shared::{
     BlobFds, HOMEWORK_BLOB_FDMAP_FIELD, SecretRecord, UserBinding, UserReconcile,

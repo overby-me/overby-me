@@ -4,7 +4,6 @@ sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
     required: "libcrypto.so.4";
-    recommended: "libcrypt.so.2";
     suggested: "libpwquality.so.1";
 }
 

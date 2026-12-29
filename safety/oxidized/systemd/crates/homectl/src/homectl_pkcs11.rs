@@ -2,8 +2,8 @@
 
 use sd_basic::ask_password_api::AskPasswordFlags;
 use sd_basic::hexdecoct::base64mem;
-use sd_basic::libcrypt_util::hash_password;
 use sd_basic::{Errno, Result, log_error_errno};
+use sd_crypt_hash::hash_password;
 use sd_cryptsetup::pkcs11_util::{
     Pkcs11RsaPadding, pkcs11_acquire_public_key, pkcs11_rsa_padding_to_oaep_hash,
 };

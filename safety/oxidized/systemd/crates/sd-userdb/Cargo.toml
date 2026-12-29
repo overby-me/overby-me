@@ -14,6 +14,7 @@ indexmap = "2"
 libc = "0.2"
 nix = { version = "0.31", features = ["dir", "fs"] }
 sd-basic = { path = "../sd-basic" }
+sd-crypt-hash = { path = "../sd-crypt-hash" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
 

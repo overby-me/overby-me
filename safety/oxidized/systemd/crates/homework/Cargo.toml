@@ -17,6 +17,7 @@ nix = { version = "0.31", features = ["dir", "fs", "mount", "sched", "user"] }
 sd-basic = { path = "../sd-basic" }
 sd-blkid = { path = "../sd-blkid" }
 sd-bus-shared = { path = "../sd-bus-shared" }
+sd-crypt-hash = { path = "../sd-crypt-hash" }
 sd-cryptsetup = { path = "../sd-cryptsetup" }
 sd-device = { path = "../sd-device" }
 sd-dissect = { path = "../sd-dissect" }

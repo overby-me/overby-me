@@ -209,6 +209,7 @@ in
         LIBFDISK = "${lib.getLib pkgs.util-linux}/lib/libfdisk.so.1";
         LIBARCHIVE = "${lib.getLib pkgs.libarchive}/lib/libarchive.so.13";
         LIBARCHIVE_TESTS = "${pkgs.libarchive.src}/libarchive/test";
+        LIBCRYPT = "${pkgs.libxcrypt-legacy}/lib/libcrypt.so.1";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
         LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";
         P11KIT_LIBRARY = "${lib.getLib pkgs.p11-kit}/lib/libp11-kit.so.0";

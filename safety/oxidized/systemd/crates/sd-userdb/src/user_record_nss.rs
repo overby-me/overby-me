@@ -4,13 +4,13 @@ use std::ffi::{CStr, CString};
 
 use libc::{gid_t, uid_t};
 use sd_basic::errno::errno_is_privilege;
-use sd_basic::libcrypt_util::looks_like_hashed_password;
 use sd_basic::time::{USEC_PER_DAY, Usec};
 use sd_basic::user_util::{
     Group, GroupShadow, Passwd, Shadow, ValidUserFlags, getgrgid_malloc, getgrnam_malloc,
     getpwnam_malloc, getpwuid_malloc, mangle_gecos, valid_gecos, valid_user_group_name,
 };
 use sd_basic::{Errno, Result, log_debug_errno};
+use sd_crypt_hash::looks_like_hashed_password;
 use sd_varlink::json::Builder;
 
 use crate::group_record::GroupRecord;

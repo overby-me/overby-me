@@ -14,7 +14,6 @@ use sd_basic::copy::copy_rights;
 use sd_basic::creds_util::get_credential_user_password;
 use sd_basic::errno::{errno_is_not_supported, errno_of};
 use sd_basic::glyph_util::Glyph;
-use sd_basic::libcrypt_util::hash_password;
 use sd_basic::lock_util::make_lock_file_at;
 use sd_basic::memory_util::explicit_bzero_safe;
 use sd_basic::password_quality_util::{check_password_quality, suggest_passwords};
@@ -30,6 +29,7 @@ use sd_basic::user_util::{
     putpwent_sane, putspent_sane, valid_shell,
 };
 use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_info, log_warning};
+use sd_crypt_hash::hash_password;
 use sd_shared::log_error_synthetic;
 
 use crate::{FirstBoot, read_credential_or_debug, should_configure};

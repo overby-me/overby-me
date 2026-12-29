@@ -121,6 +121,7 @@ members = [
   "crates/sd-bus-shared",
   "crates/sd-compress",
   "crates/sd-crypt",
+  "crates/sd-crypt-hash",
   "crates/sd-crypto",
   "crates/sd-cryptsetup",
   "crates/sd-daemon-shared",
@@ -206,6 +207,7 @@ keccak.opt-level = 3
 pbkdf2.opt-level = 3
 ripemd.opt-level = 3
 sd-crypt.opt-level = 2
+sd-crypt-hash.opt-level = 2
 sha1.opt-level = 3
 "sha2@0.11".opt-level = 3
 sha3.opt-level = 3

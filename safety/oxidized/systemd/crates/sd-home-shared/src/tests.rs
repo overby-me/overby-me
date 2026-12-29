@@ -396,10 +396,7 @@ fn recovery_keys() {
         Err(Errno::ENXIO)
     );
 
-    let Ok(hashed) = sd_basic::libcrypt_util::hash_password(key) else {
-        eprintln!("No libcrypt, nothing tested.");
-        return;
-    };
+    let hashed = sd_crypt_hash::hash_password(key).unwrap();
     h.recovery_key.push(sd_userdb::user_record::RecoveryKey {
         kind: Some("modhex64".into()),
         hashed_password: Some(hashed),

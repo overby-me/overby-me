@@ -224,6 +224,8 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Fixed**: `userdbctl` ends the line if the members of a group cannot be acquired, C does not.
 - **Fixed**: `homectl update --identity=FILE` without a name takes the name from the record, C fails an assertion.
 - **Accepted**: libpasswdqc is not supported, only libpwquality.
+- **Accepted**: of the methods for hashed passwords, DES, bigcrypt, BSDi, NT, SHA-1 and Sun's MD5 are missing. In C it depends on
+  the libxcrypt that is installed: a password with a hash of these never matches, and with SHA-256, MD5 and SM3 it always can.
 - **Accepted**: `ListInhibitors` and the lists of `io.systemd.Login` are in the order in which things were made.
 
 ## Containers, machines, portable services

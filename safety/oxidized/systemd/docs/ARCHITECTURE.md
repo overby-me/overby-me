@@ -18,6 +18,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-compress` | `src/basic/compress.c`, and the libraries it needs | xz, LZ4, Zstandard, gzip, bzip2 |
 | `sd-crypto` | libcrypto's role, with one of the [build options](#build-options) | digests, ciphers, keys, certificates and PKCS#7, from [crates](#cryptography) |
 | `sd-archive` | the part of libarchive that `tar-util.c` uses | reads tar and cpio, writes tar and zip |
+| `sd-crypt-hash` | libxcrypt, and `libcrypt-util.c` | hashes of passwords: yescrypt, scrypt, bcrypt, SHA-2, SM3, MD5 |
 | `sd-event` | `sd-event` | the event loop |
 | `sd-bus` | `sd-bus` | D-Bus: connections, messages, objects, introspection |
 | `sd-varlink` | `sd-varlink`, the dispatcher of `sd-json` | Varlink, its interface definitions, `sd_basic::json` with what takes objects apart |
@@ -152,7 +153,6 @@ not there.
 | `libcrypto.so.4` or `.3`, unless `CRYPTO=rust` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup, and imdsd and the journal's network programs for keys that ring does not know |
 | `libssl.so.4` or `.3`, unless `CRYPTO=rust` | resolved (DNS over TLS) |
 | `libcryptsetup.so.12` | cryptsetup, veritysetup, integritysetup, cryptenroll, growfs, homework, repart, and whatever opens an encrypted image |
-| `libcrypt.so.2` or `.1` | sysusers, firstboot, homectl, homed, homework |
 | `libpwquality.so.1` | firstboot, homectl, homed |
 | `libfido2.so.1`, unless `CRYPTO=rust` | cryptsetup, cryptenroll, homectl, homework, the token plugin |
 | `libidn2.so.0` | networkd, resolved, resolvectl |
@@ -165,13 +165,14 @@ These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID
 1), libqrencode (`qrencode`), PCRE2 (`pcre2_util`), libselinux (`selinux`), libapparmor (`apparmor_util`), the TSS (`sd_tpm2::tss`),
 libmicrohttpd (`journal-remote`), libcurl (`sd-http`), libpam (`sd-pam`), libp11-kit (`sd-pkcs11`), liblzma, liblz4 and libzstd
-(`sd-compress`, where crates stand in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`), libarchive (`sd-archive`).
-rustls stands in for GnuTLS and OpenSSL where there is HTTP, `sd-tls`. What is security relevant and new here is worth a second
-look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of `sd-tls`, `sd-http`, `sd-pam`, and `sd_tpm2::tss`.
+(`sd-compress`, where crates stand in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`), libarchive (`sd-archive`),
+libxcrypt (`sd-crypt-hash`). rustls stands in for GnuTLS and OpenSSL where there is HTTP, `sd-tls`. What is security relevant and
+new here is worth a second look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of `sd-tls`, `sd-http`, `sd-pam`,
+`sd-crypt-hash`, and `sd_tpm2::tss`.
 
 Some are translations, whose license has to stay with the source and to go along with the programs: the encoder for zstd and parts
 of the decoder of libzstd (`src/zstd/LICENSE` of `sd-compress`), `sd-fido2` of libfido2 (`LICENSE`), `sd-archive` of libarchive
-(`LICENSE-libarchive`).
+(`LICENSE-libarchive`), `sd-crypt-hash` of libxcrypt (`LICENSE-libxcrypt`).
 
 ### In use by default
 
@@ -183,6 +184,7 @@ Most counterparts are the only way. These have to do with who may do what, so he
 | libselinux: `sd_basic::selinux` | if SELinux is compiled in, `$SYSTEMD_OPTION_SELINUX=true` | It is in Fedora, and not in nixpkgs or upstream's reference build. The kernel enforces the policy, ours loads it and looks up labels |
 | libapparmor: `sd_basic::apparmor_util` | if AppArmor is compiled in, `$SYSTEMD_OPTION_APPARMOR=true` | It is in nixpkgs, and not in upstream's reference build. The kernel enforces the profiles |
 | libpam: `sd-pam` | always, with the modules in C that the system has | Modules get its handle, so there cannot be a second libpam in the process. 1,000,000 random stacks had the same result as with libpam |
+| libxcrypt: `sd-crypt-hash` | always | Whether a password is right, and what is stored of a new one. Compared with libxcrypt on its known answers and on random passwords, settings and salts. Methods that it does not have refuse every password |
 | modules of PAM: `sd_pam::modules`, `sd-pam-modules` | **no**, only with `$SYSTEMD_OPTION_PAM_MODULES=rust` | They decide, and a mistake lets somebody in. Nobody with experience has reviewed them yet |
 | libp11-kit: `sd-pkcs11` | always, with the modules in C that the system has | The token does what is secret. Ours finds the modules and passes on what they say, checked for sizes. Compared with libp11-kit on 23,000 random configurations, 5,000,000 URIs, and a token of SoftHSM |
 
@@ -190,14 +192,15 @@ For disk encryption the default is libcryptsetup, and for [cryptography](#crypto
 
 ## Cryptography
 
-Nothing here is an algorithm of our own. What needs one loads libcrypto of OpenSSL, as in upstream, or uses the crates below: that is the
-[build option](#build-options) `CRYPTO`. It is `library` by default, where OpenSSL, and `ring` for TLS over HTTP, stay as they
-are. With `rust` nothing needs OpenSSL, `ring` is not even compiled, and there is no C and no assembly from anybody else.
-`sd_shared::crypto_util` is the interface to both, and programs do not see which one they have.
+Nothing here is an algorithm of our own, but for the hashes of passwords in `sd-crypt-hash`, which are translated from libxcrypt.
+What needs one loads libcrypto of OpenSSL, as in upstream, or uses the crates below: that is the [build option](#build-options)
+`CRYPTO`. It is `library` by default, where OpenSSL, and `ring` for TLS over HTTP, stay as they are. With `rust` nothing needs
+OpenSSL, `ring` is not even compiled, and there is no C and no assembly from anybody else. `sd_shared::crypto_util` is the interface
+to both, and programs do not see which one they have.
 
-**Three things use crates by default**, whatever the option says: credentials (`aes-gcm`), sessions with a TPM and measurements (`aes`, `sha2`), and
-sealing the journal (`crypto-bigint`, `crypto-primes`). SHA-1, SHA-256, HMAC-SHA-256 and SipHash of `sd-basic` and `boot` are upstream's own,
-ported with the rest.
+**Four things use crates by default**, whatever the option says: credentials (`aes-gcm`), sessions with a TPM and measurements
+(`aes`, `sha2`), hashes of passwords (`sha2`), and sealing the journal (`crypto-bigint`, `crypto-primes`). SHA-1, SHA-256,
+HMAC-SHA-256 and SipHash of `sd-basic` and `boot` are upstream's own, ported with the rest.
 
 **`rust` is not ready for a system that matters.** For some of this there is no crate that has been audited, or none that has been released. We
 take the best there is, so that everything can be tried and reviewed, and say here what is wrong with it. The versions are pinned exactly in

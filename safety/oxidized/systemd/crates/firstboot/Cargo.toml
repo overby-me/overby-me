@@ -15,6 +15,7 @@ nix = { version = "0.31", features = ["fs"] }
 sd-basic = { path = "../sd-basic" }
 sd-bus = { path = "../sd-bus" }
 sd-bus-shared = { path = "../sd-bus-shared" }
+sd-crypt-hash = { path = "../sd-crypt-hash" }
 sd-dissect = { path = "../sd-dissect" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
