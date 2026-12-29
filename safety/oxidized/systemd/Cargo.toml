@@ -183,6 +183,22 @@ members = [
   "crates/xdg-autostart-generator",
 ]
 
+# Key derivation is slow on purpose. Without optimization the tests would take minutes.
+[profile.dev.package]
+blake2.opt-level = 3
+block-buffer.opt-level = 3
+digest.opt-level = 3
+hmac.opt-level = 3
+hybrid-array.opt-level = 3
+keccak.opt-level = 3
+pbkdf2.opt-level = 3
+ripemd.opt-level = 3
+sd-crypt.opt-level = 2
+sha1.opt-level = 3
+sha3.opt-level = 3
+streebog.opt-level = 3
+whirlpool.opt-level = 3
+
 # What gets installed. A panic ends a program like a failed assertion of upstream's: in abort(), with a core dump.
 [profile.release]
 opt-level = 2

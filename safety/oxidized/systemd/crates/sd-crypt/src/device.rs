@@ -360,7 +360,10 @@ impl Device {
 
         let real = size_of_fd(fd.as_fd())? / SECTOR_SIZE;
         if real <= offset {
-            log_error!("{} ends before the data would begin.", self.path());
+            log_error!(
+                "Requested offset is beyond real size of device {}.",
+                self.given_path()
+            );
             return Err(Errno::EINVAL);
         }
         match size {

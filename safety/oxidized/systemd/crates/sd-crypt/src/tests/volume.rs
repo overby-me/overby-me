@@ -10,9 +10,13 @@ fn file(name: &str, content: &[u8]) -> String {
 fn nothing_on_the_device() {
     let path = file("nothing", &[0; 8192]);
     let cd = CryptDevice::init(&path).unwrap();
+    assert_eq!(cd.load(CRYPT_BITLK), Err(Errno::EINVAL));
     assert_eq!(cd.load(None), Err(Errno::EINVAL));
     assert_eq!(cd.load_integrity(0, 0, "crc32c"), Err(Errno::EINVAL));
-    assert_eq!((cd.header_type(), cd.uuid()), (None, None));
+    assert_eq!(
+        (cd.header_type(), cd.uuid(), cd.cipher()),
+        (None, None, None)
+    );
     assert_eq!(cd.device_name().as_deref(), Some(&path[..]));
     assert_eq!(cd.volume_key_size(), Err(Errno::EINVAL));
     assert_eq!(

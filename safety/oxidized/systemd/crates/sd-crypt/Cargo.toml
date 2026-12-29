@@ -4,11 +4,13 @@ version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 license = "LGPL-2.1-or-later"
-description = "What systemd uses of libcryptsetup besides LUKS: dm-verity and dm-integrity"
+description = "What systemd uses of libcryptsetup besides LUKS: dm-crypt, dm-verity, dm-integrity, BitLocker and TrueCrypt"
 
 [dependencies]
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
 bitflags = "2"
 blake2 = { version = "0.11", default-features = false }
+ccm = { version = "=0.6.1", default-features = false, features = ["alloc"] }
 hmac = { version = "0.13", default-features = false }
 libc = "0.2"
 nix = { version = "0.31", features = ["dir", "fs", "ioctl", "time", "user"] }

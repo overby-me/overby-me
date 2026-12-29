@@ -240,6 +240,26 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Accepted**: `systemd-storagetm` has one descriptor more open, so the numbers in its device paths are others.
 - **Accepted**: "Decryption failed (incorrect key?)" does not add "No OpenSSL errors.", AES is not OpenSSL's here.
 
+### sd-crypt in place of libcryptsetup
+
+No program uses this crate yet. These are the differences between it and libcryptsetup 2.8.8.
+
+- **Accepted**: messages can have other words, and there are fewer at debug level. They have the same words where the library was seen to
+  print them, or where one of its files under the LGPL has them. What an error means for the caller is the same, apart from what follows.
+- **Accepted**: BitLocker keys that are not the right ones always give `EPERM`, so that `systemd-cryptsetup` asks again. libcryptsetup
+  returns `EINVAL` if the last way to open the volume is the one that was tried, and nobody is asked again.
+- **Accepted**: BitLocker metadata with an entry that is too short for its own header, or whose parts lie on each other, are refused when
+  they are read.
+- **Fixed**: a damaged BitLocker header without any key that could open it. `crypt_volume_key_get()` succeeds there, with a key of
+  zeros.
+- **Accepted**: VeraCrypt volumes with Streebog can be opened. libcryptsetup only can if its cryptographic library has that hash, which
+  OpenSSL has not.
+- **Fixed**: if one of the ciphers of a TrueCrypt volume cannot be set up, the devices of the others are removed again.
+- **Gap**: no plain volumes. One whose key is longer than the hash could not be opened anyway: how libcryptsetup makes such a key is in
+  none of the documents that the crate was written from. With a passphrase and nothing else in `/etc/crypttab` this is so, since the hash
+  is RIPEMD-160 then and the key has 256 bits.
+- **Gap**: no LUKS.
+
 ## TPM2, signing, credentials
 
 - **Fixed**: `systemd-pcrlock` gives an error for a policy that makes C crash. Its search for combinations skips states that it has

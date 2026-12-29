@@ -65,6 +65,18 @@ fn step(cd: &mut Option<CryptDevice>, f: &[&str]) {
             "BITLK" => CRYPT_BITLK,
             other => panic!("{other}"),
         }))),
+        // passphrase, key files, flags, PIM
+        "load_tcrypt" => {
+            let keyfiles: Vec<String> = some(f[2])
+                .map(|k| k.split(',').map(str::to_owned).collect())
+                .unwrap_or_default();
+            show(cd.load_tcrypt(&TcryptParams {
+                passphrase: &bytes(f[1]),
+                keyfiles: &keyfiles,
+                flags: n32(3),
+                veracrypt_pim: n32(4),
+            }));
+        }
         "load_verity" => show(cd.load_verity(
             &VerityParams {
                 fec_device: some(f[2]),
@@ -108,13 +120,22 @@ fn step(cd: &mut Option<CryptDevice>, f: &[&str]) {
         "deactivate" => show(cd.deactivate_by_name(f[1], n32(2))),
         "active" => println!("{}", cd.is_active(f[1])),
         "info" => println!(
-            "type {:?} uuid {:?} device {:?} key size {:?}",
+            "type {:?} uuid {:?} device {:?} key size {:?} cipher {:?} {:?} offset {}",
             cd.header_type(),
             cd.uuid(),
             cd.device_name(),
             cd.volume_key_size(),
+            cd.cipher(),
+            cd.cipher_mode(),
+            cd.data_offset(),
         ),
-        other => panic!("{other}"),
+        "keyring" => show(cd.volume_key_keyring(f[1] == "1")),
+        "activate_pass" => {
+            show(cd.activate_by_passphrase(some(f[1]), int(2), &bytes(f[3]), n32(4)))
+        }
+        "resize" => show(cd.resize(f[1], number(f[2]))),
+        "wipe" => show(cd.wipe_zero(f[1], number(f[2]) as usize)),
+        other => assert!(more_steps(cd, f), "{other}"),
     }
 }
 

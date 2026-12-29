@@ -9,13 +9,17 @@ use sd_basic::memory_util::Erased;
 use sd_basic::random_util::crypto_random_bytes_allocate_iovec;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error};
 
+use crate::bitlk::Bitlk;
+use crate::cipher::CipherSpec;
+use crate::crypt::{self, Mapping, check_free, create_device, dm, dm_uuid};
 use crate::device::{Device, SECTOR_SIZE};
-use crate::dm::{DM_DIR, Dm, Info, Remove, TableFlags, Target, check_name, node};
+use crate::dm::{Dm, Info, Remove, TableFlags, Target, node};
 use crate::hash::Hash;
 use crate::integrity::{Below, Integrity, Superblock};
-use crate::keyring::ThreadKey;
+use crate::keyring::{ThreadKey, ThreadKeyring};
 use crate::params::*;
-use crate::table::{IntegrityTable, VerityTable};
+use crate::table::{CryptKey, CryptTable, IntegrityTable, VerityTable, bad_table};
+use crate::tcrypt::Tcrypt;
 use crate::verity::{Fec, Verity, block_size_is_valid};
 
 /// The path of a device that a table has as `7:0`. It may have no node.
@@ -37,6 +41,13 @@ enum Volume {
         integrity: Integrity,
         superblock: Superblock,
     },
+    Bitlk(Box<Bitlk>),
+    Tcrypt(Box<Tcrypt>),
+    /// Active, but there is no header that would tell more than the table does.
+    Unknown {
+        cipher: Option<CipherSpec>,
+        key_size: usize,
+    },
 }
 
 struct State {
@@ -45,6 +56,12 @@ struct State {
     /// Where the data is, if that is somewhere else.
     data: Option<Rc<Device>>,
     volume: Volume,
+    /// Whether tables refer to the key instead of having it in them
+    key_in_keyring: bool,
+    /// Our keys for the kernel. They are gone when the context is.
+    keyring: Option<ThreadKeyring>,
+    /// The UUID that an active volume has for the device mapper
+    active_uuid: Option<String>,
 }
 
 /// `struct crypt_device`. All methods log what went wrong like libcryptsetup does.
@@ -52,70 +69,7 @@ pub struct CryptDevice {
     state: RefCell<State>,
 }
 
-fn dm() -> Result<Dm> {
-    Dm::open().map_err(|e| {
-        if e == Errno::EACCES || e == Errno::EPERM {
-            log_error!("Only root can use the device mapper.");
-        } else {
-            log_error!("There is no device mapper. The kernel has it in the module dm_mod.");
-        }
-        log_debug_errno!(e, "Failed to open {DM_DIR}/control");
-        Errno::ENOTSUP
-    })
-}
-
-/// What the kernel knows a volume by, besides its name. The type is in it, so that one can tell later what it is.
-fn dm_uuid(kind: &str, uuid: Option<&str>, name: &str) -> String {
-    let id = match uuid {
-        Some(uuid) => format!("{}-", uuid.replace('-', "")),
-        None => String::new(),
-    };
-    let mut s = format!("CRYPT-{kind}-{id}{name}");
-    if s.len() > 128 {
-        log_error!("DM-UUID for device {name} was truncated.");
-    }
-    let mut end = s.len().min(128);
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s.truncate(end);
-    s
-}
-
-/// Makes a device, unless there is one with this name.
-fn create_device(
-    dm: &Dm,
-    name: &str,
-    uuid: &str,
-    targets: &[Target],
-    below: &Device,
-    flags: TableFlags,
-) -> Result {
-    let read_ahead = below.read_ahead();
-    dm.create(name, uuid, targets, flags)?;
-    if let Some(read_ahead) = read_ahead
-        && let Ok(device) = Device::new(&node(name))
-    {
-        device.at_least_read_ahead(read_ahead);
-    }
-    Ok(())
-}
-
-fn check_free(dm: &Dm, name: &str) -> Result {
-    if let Err(e) = check_name(name) {
-        if !name.contains('/') {
-            log_error!("Cannot use device {name}, name is invalid or still in use.");
-        }
-        return Err(e);
-    }
-    if dm.status(name)?.is_some() {
-        log_error!("Device {name} already exists.");
-        return Err(Errno::EEXIST);
-    }
-    Ok(())
-}
-
-/// How much of the name a table still has: `V` that all is well, `C` that a block did not have its hash.
+/// The status is `V` if all is well, and `C` once a block did not have its hash.
 fn verity_is_intact(info: &Info) -> bool {
     info.targets
         .first()
@@ -126,6 +80,19 @@ fn verity_is_intact(info: &Info) -> bool {
 impl State {
     fn metadata(&self) -> Result<&Rc<Device>> {
         self.metadata.as_ref().ok_or(Errno::EINVAL)
+    }
+
+    /// `None` if it is one that has no name outside of the kernel.
+    fn cipher(&self) -> Option<&CipherSpec> {
+        self.any_cipher().filter(|c| c.has_name())
+    }
+
+    fn any_cipher(&self) -> Option<&CipherSpec> {
+        match &self.volume {
+            Volume::Bitlk(b) => Some(&b.cipher),
+            Volume::Unknown { cipher, .. } => cipher.as_ref(),
+            _ => None,
+        }
     }
 
     fn data(&self) -> Result<&Rc<Device>> {
@@ -140,6 +107,9 @@ impl CryptDevice {
                 metadata,
                 data,
                 volume,
+                key_in_keyring: true,
+                keyring: None,
+                active_uuid: None,
             }),
         }
     }
@@ -221,19 +191,76 @@ impl CryptDevice {
             };
             return Ok(Self::new(Some(device), None, volume));
         }
-        Err(Errno::ENOTSUP)
+        let table = bad_table(CryptTable::parse(target))?;
+        let below = device(&table.device)?;
+        let volume = Volume::Unknown {
+            cipher: CipherSpec::parse(&table.cipher),
+            key_size: table.key.size(),
+        };
+        if info.uuid.starts_with("CRYPT-BITLK-")
+            && let Ok(volume) = Bitlk::load(&below)
+        {
+            let volume = Volume::Bitlk(Box::new(volume));
+            return Ok(Self::new(Some(Rc::clone(&below)), Some(below), volume));
+        }
+        if info.uuid.starts_with("CRYPT-TCRYPT-") {
+            return Self::active_tcrypt(&dm, name, &table);
+        }
+        let mut cd = Self::new(None, Some(below), volume);
+        cd.state.get_mut().active_uuid = Some(info.uuid);
+        Ok(cd)
     }
 
-    /// `crypt_load()`: reads the header, which has to have this type. `None` is C's `CRYPT_LUKS`, either version of LUKS.
+    /// Its ciphers are those of all its tables, one on top of the other.
+    fn active_tcrypt(dm: &Dm, name: &str, table: &CryptTable) -> Result<Self> {
+        let mut tables = vec![table.clone()];
+        for below in crypt::chain_names(dm, name)? {
+            let info = dm.table(&below)?.ok_or(Errno::ENODEV)?;
+            let target = info.targets.first().ok_or(Errno::ENODEV)?;
+            tables.push(bad_table(CryptTable::parse(target))?);
+        }
+        let last = tables.last().ok_or(Errno::ENODEV)?;
+        let device = Device::new(&path_of_number(&last.device)?)?;
+        let split = tables
+            .iter()
+            .map(|t| t.cipher.split_once('-').ok_or(Errno::EINVAL));
+        let split = split.collect::<Result<Vec<_>>>()?;
+        let ciphers: Vec<&str> = split.iter().map(|s| s.0).collect();
+        let size = tables.iter().map(|t| t.key.size()).sum();
+        let volume = Tcrypt::active(&ciphers, split[0].1, size, last.offset, &device);
+        let volume = volume.ok_or(Errno::EINVAL)?;
+        Ok(Self::new(
+            None,
+            Some(device),
+            Volume::Tcrypt(Box::new(volume)),
+        ))
+    }
+
+    /// `crypt_load()`: reads the header, which has to have this type. Here that can only be [`CRYPT_BITLK`].
     pub fn load<'a>(&self, requested_type: impl Into<Option<&'a CStr>>) -> Result {
-        let _ = requested_type.into();
-        Err(Errno::EINVAL)
+        let mut state = self.state.borrow_mut();
+        let device = Rc::clone(state.metadata()?);
+        if requested_type.into() != Some(CRYPT_BITLK) {
+            return Err(Errno::EINVAL);
+        }
+        state.volume = Volume::Bitlk(Box::new(Bitlk::load(&device)?));
+        Ok(())
+    }
+
+    /// `crypt_load()` for `CRYPT_TCRYPT`: finds the volume key if the passphrase is right, `EPERM` if it is not.
+    pub fn load_tcrypt(&self, p: &TcryptParams<'_>) -> Result {
+        let mut state = self.state.borrow_mut();
+        let volume = Tcrypt::load(state.metadata()?, p)?;
+        state.volume = Volume::Tcrypt(Box::new(volume));
+        Ok(())
     }
 
     /// `crypt_get_type()`, one of the `CRYPT_*` strings.
     pub fn header_type(&self) -> Option<&'static CStr> {
-        match self.state.borrow().volume {
-            Volume::None => None,
+        match &self.state.borrow().volume {
+            Volume::None | Volume::Unknown { .. } => None,
+            Volume::Bitlk(_) => Some(CRYPT_BITLK),
+            Volume::Tcrypt(t) => Some(t.kind()),
             Volume::Verity { .. } => Some(CRYPT_VERITY),
             Volume::Integrity { .. } => Some(CRYPT_INTEGRITY),
         }
@@ -242,7 +269,35 @@ impl CryptDevice {
     pub fn uuid(&self) -> Option<String> {
         match &self.state.borrow().volume {
             Volume::Verity { verity, .. } => verity.uuid.clone(),
+            Volume::Bitlk(b) => Some(b.guid.clone()),
             _ => None,
+        }
+    }
+
+    /// Without the mode, `aes`, or several with `-` between them
+    pub fn cipher(&self) -> Option<String> {
+        let state = self.state.borrow();
+        match &state.volume {
+            Volume::Tcrypt(t) => Some(t.chain.name()),
+            _ => state.cipher().map(|c| c.name.clone()),
+        }
+    }
+
+    /// `xts-plain64`
+    pub fn cipher_mode(&self) -> Option<String> {
+        let state = self.state.borrow();
+        match &state.volume {
+            Volume::Tcrypt(t) => Some(t.chain.mode().to_owned()),
+            _ => state.cipher().map(|c| c.mode.clone()),
+        }
+    }
+
+    /// Where the data begins, in units of 512 bytes.
+    pub fn data_offset(&self) -> u64 {
+        match &self.state.borrow().volume {
+            Volume::Tcrypt(t) => t.data_offset(),
+            Volume::Bitlk(b) => b.data_offset(),
+            _ => 0,
         }
     }
 
@@ -254,16 +309,22 @@ impl CryptDevice {
 
     /// `EINVAL` if there is none.
     pub fn volume_key_size(&self) -> Result<usize> {
-        match &self.state.borrow().volume {
-            Volume::Verity { verity, .. } => verity.hash().map(Hash::size).ok_or(Errno::EINVAL),
-            _ => Err(Errno::EINVAL),
-        }
+        let state = self.state.borrow();
+        let size = match &state.volume {
+            Volume::Verity { verity, .. } => verity.hash().map(Hash::size),
+            Volume::Bitlk(b) => Some(b.key_size),
+            Volume::Tcrypt(t) => Some(t.chain.key_size),
+            Volume::Unknown { key_size, .. } => Some(*key_size),
+            _ => None,
+        };
+        size.ok_or(Errno::EINVAL)
     }
 
-    /// The volume key, and the slot that the passphrase is for. `EPERM` if it is for none (or not for `keyslot`, unless
-    /// that is [`CRYPT_ANY_SLOT`]). The key of a verity volume is its root hash, for which no passphrase is needed.
-    pub fn volume_key_get(&self, _keyslot: c_int, _passphrase: &[u8]) -> Result<(c_int, Erased)> {
-        match &self.state.borrow().volume {
+    /// The volume key, and the slot that the passphrase is for. None of these volumes has slots: it is 0, whatever
+    /// is asked for. The key of a verity volume is its root hash, for which no passphrase is needed.
+    pub fn volume_key_get(&self, _keyslot: c_int, passphrase: &[u8]) -> Result<(c_int, Erased)> {
+        let state = self.state.borrow();
+        match &state.volume {
             Volume::Verity { root_hash, .. } => root_hash
                 .clone()
                 .map(|h| (0, Erased::from(h)))
@@ -271,8 +332,114 @@ impl CryptDevice {
                     log_error!("Cannot retrieve root hash for verity device.");
                     Errno::EINVAL
                 }),
+            Volume::Bitlk(b) => {
+                let key = b.volume_key(passphrase).inspect_err(|_e| {
+                    log_error!("Cannot retrieve volume key for BITLK device.");
+                })?;
+                Ok((0, key))
+            }
+            Volume::Tcrypt(t) => Ok((0, t.volume_key()?)),
             _ => Err(Errno::EINVAL),
         }
+    }
+
+    /// Without a name the key is only checked. Returns the slot, see [`Self::volume_key_get()`].
+    pub fn activate_by_passphrase(
+        &self,
+        name: Option<&str>,
+        _keyslot: c_int,
+        passphrase: &[u8],
+        flags: u32,
+    ) -> Result<c_int> {
+        if let Some(name) = name {
+            check_free(&dm()?, name)?;
+        }
+        let state = self.state.borrow();
+        let Volume::Bitlk(b) = &state.volume else {
+            return Err(Errno::EINVAL);
+        };
+        let key = b.volume_key(passphrase)?;
+        state.activate_bitlk(name, &key, flags)?;
+        Ok(0)
+    }
+
+    /// Whether the volume key goes through the kernel's keyring, which containers have no access to.
+    pub fn volume_key_keyring(&self, enable: bool) -> Result {
+        self.state.borrow_mut().key_in_keyring = enable;
+        Ok(())
+    }
+
+    /// `crypt_wipe()` of a whole device with zeros, which initializes its integrity tags.
+    pub fn wipe_zero(&self, dev_path: &str, _wipe_block_size: usize) -> Result {
+        let device = Device::new(dev_path)?;
+        device.zero(0, device.size()?)
+    }
+
+    /// `crypt_resize()` of an active device to so many sectors, or to what the device below has if that is 0.
+    pub fn resize(&self, name: &str, new_size: u64) -> Result {
+        let state = self.state.borrow();
+        if let Volume::Tcrypt(_) | Volume::Bitlk(_) = state.volume {
+            log_error!("This operation is not supported for this device type.");
+            return Err(Errno::ENOTSUP);
+        }
+        let data = Rc::clone(state.data()?);
+        let size = (new_size != 0).then_some(new_size);
+        crypt::resize(name, size, &data)
+    }
+
+    /// Where the header is. This and what follows is for crates that know more types of volumes.
+    pub fn metadata_device(&self) -> Result<Rc<Device>> {
+        self.state.borrow().metadata().cloned()
+    }
+
+    pub fn data_device(&self) -> Result<Rc<Device>> {
+        self.state.borrow().data().cloned()
+    }
+
+    pub fn set_devices(&self, metadata: Option<Rc<Device>>, data: Option<Rc<Device>>) {
+        let mut state = self.state.borrow_mut();
+        state.metadata = metadata.or_else(|| state.metadata.take());
+        state.data = data.or_else(|| state.data.take());
+    }
+
+    pub fn key_in_keyring(&self) -> bool {
+        self.state.borrow().key_in_keyring
+    }
+
+    /// The UUID that the volume of [`Self::init_by_name()`] has for the device mapper.
+    pub fn active_uuid(&self) -> Option<String> {
+        self.state.borrow().active_uuid.clone()
+    }
+
+    /// Sets up a volume of dm-crypt. The key has been checked.
+    pub fn activate_mapping(
+        &self,
+        name: &str,
+        mapping: &Mapping<'_>,
+        key: &[u8],
+        flags: u32,
+    ) -> Result {
+        let mut state = self.state.borrow_mut();
+        let data = Rc::clone(state.data()?);
+        crypt::activate(name, mapping, &data, key, flags, &mut state.keyring)
+    }
+
+    /// Gives the kernel the key of a volume without setting it up.
+    pub fn load_key(&self, uuid: Option<&str>, description: Option<&str>, key: &[u8]) -> Result {
+        let mut state = self.state.borrow_mut();
+        crypt::table_key(&mut state.keyring, uuid, description, key).map(drop)
+    }
+
+    /// Goes on after [`crypt::suspend()`].
+    pub fn resume(
+        &self,
+        name: &str,
+        uuid: Option<&str>,
+        description: Option<&str>,
+        key: &[u8],
+    ) -> Result {
+        let mut state = self.state.borrow_mut();
+        crypt::resume(name, uuid, description, key, &mut state.keyring)
     }
 
     /// `crypt_status()`: whether there is a volume with this name.
@@ -290,7 +457,11 @@ impl CryptDevice {
     ) -> Result {
         let state = self.state.borrow();
         match &state.volume {
-            Volume::None => Err(Errno::EINVAL),
+            Volume::None | Volume::Unknown { .. } => Err(Errno::EINVAL),
+            // There is nothing that a key could be compared with.
+            Volume::Bitlk(_) if name.is_none() => Err(Errno::EINVAL),
+            Volume::Bitlk(_) => state.activate_bitlk(name, volume_key, flags),
+            Volume::Tcrypt(_) => state.activate_tcrypt(name, flags),
             Volume::Verity { .. } => state.activate_verity(name, volume_key, None, flags),
             Volume::Integrity { .. } => state.activate_integrity(name, volume_key, flags),
         }
@@ -316,6 +487,12 @@ impl CryptDevice {
     }
 
     pub fn deactivate_by_name(&self, name: &str, flags: u32) -> Result {
+        // One that has no UUID was not made by us or by libcryptsetup.
+        if let Volume::Tcrypt(_) = self.state.borrow().volume
+            && dm()?.status(name)?.is_some_and(|i| i.uuid.is_empty())
+        {
+            return Err(Errno::EINVAL);
+        }
         crypt_deactivate_by_name(name, flags)
     }
 
@@ -551,6 +728,114 @@ impl State {
         Ok(())
     }
 
+    /// Several pieces of dm-crypt, and zeros where BitLocker has its metadata
+    fn activate_bitlk(&self, name: Option<&str>, key: &[u8], flags: u32) -> Result {
+        let Volume::Bitlk(volume) = &self.volume else {
+            return Err(Errno::EINVAL);
+        };
+        let Some(name) = name else {
+            return Ok(());
+        };
+        if key.is_empty() {
+            return Err(Errno::ENOENT);
+        }
+        let dm = dm()?;
+        check_free(&dm, name)?;
+        volume.check_activation()?;
+        let data = self.data()?;
+        data.make_block()?;
+        let usable = data.usable(true, 0, None)?;
+        let number = data.number()?;
+        let targets = volume
+            .segments(usable.size)?
+            .into_iter()
+            .map(|s| match s.from {
+                None => Target::new(s.start, s.size, "zero", Erased::from(Vec::new())),
+                Some(from) => CryptTable {
+                    cipher: volume.cipher.to_string(),
+                    key: CryptKey::Inline(Erased::from(key.to_vec())),
+                    iv_offset: from,
+                    device: number.clone(),
+                    offset: from,
+                    flags,
+                    sector_size: volume.sector_size,
+                    large_iv: volume.sector_size != 512,
+                    integrity: None,
+                }
+                .target(s.start, s.size),
+            });
+        let targets: Vec<Target> = targets.collect();
+        let table_flags = TableFlags {
+            readonly: usable.readonly || flags & CRYPT_ACTIVATE_READONLY != 0,
+            private: flags & CRYPT_ACTIVATE_PRIVATE != 0,
+        };
+        let uuid = dm_uuid("BITLK", None, name);
+        create_device(&dm, name, &uuid, &targets, data, table_flags).map_err(|e| {
+            if dm.target_version("zero").is_some() {
+                return e;
+            }
+            log_error!("Cannot activate device, kernel dm-zero module is missing.");
+            Errno::ENOTSUP
+        })
+    }
+
+    /// One device of dm-crypt for each cipher, on top of each other
+    fn activate_tcrypt(&self, name: Option<&str>, flags: u32) -> Result {
+        let Volume::Tcrypt(volume) = &self.volume else {
+            return Err(Errno::EINVAL);
+        };
+        let Some(name) = name else {
+            return Ok(());
+        };
+        let dm = dm()?;
+        check_free(&dm, name)?;
+        let setup = volume.setup(self.data()?)?;
+        let exclusive = !setup.shared && flags & CRYPT_ACTIVATE_SHARED == 0;
+        setup.device.make_block()?;
+        let usable = setup.device.usable(exclusive, setup.offset, setup.size)?;
+        let mut below = Rc::clone(&setup.device);
+        let mut made: Vec<String> = Vec::new();
+        for (i, (cipher, key)) in setup.ciphers.iter().enumerate().rev() {
+            let table = CryptTable {
+                cipher: cipher.clone(),
+                key: CryptKey::Inline(key.clone()),
+                iv_offset: setup.iv_offset,
+                device: below.number()?,
+                offset: if made.is_empty() { setup.offset } else { 0 },
+                flags,
+                sector_size: 512,
+                large_iv: false,
+                integrity: None,
+            };
+            let (this, uuid) = if i == 0 {
+                (name.to_owned(), dm_uuid("TCRYPT", None, name))
+            } else {
+                let this = format!("{name}_{i}");
+                let uuid = dm_uuid("SUBDEV", None, &this);
+                (this, uuid)
+            };
+            let table_flags = TableFlags {
+                readonly: usable.readonly || flags & CRYPT_ACTIVATE_READONLY != 0,
+                private: i != 0 || flags & CRYPT_ACTIVATE_PRIVATE != 0,
+            };
+            let target = table.target(0, usable.size);
+            let r = create_device(&dm, &this, &uuid, &[target], &below, table_flags);
+            let r = r.and_then(|()| Device::new(&node(&this)));
+            match r {
+                Ok(device) => below = device,
+                Err(e) => {
+                    // Nobody would know what they are for.
+                    for name in made.iter().rev() {
+                        let _ = dm.remove(name, Remove::default());
+                    }
+                    return Err(e);
+                }
+            }
+            made.push(this);
+        }
+        Ok(())
+    }
+
     fn activate_integrity(&self, name: Option<&str>, key: &[u8], flags: u32) -> Result {
         let Volume::Integrity {
             integrity,
@@ -591,22 +876,7 @@ impl State {
 
 /// `crypt_deactivate_by_name()` without a context.
 pub fn crypt_deactivate_by_name(name: &str, flags: u32) -> Result {
-    log_debug!("Deactivating volume {name}.");
-    let dm = dm()?;
-    let Some(info) = dm.table(name)? else {
-        log_error!("Device {name} is not active.");
-        return Err(Errno::ENODEV);
-    };
-    let how = Remove {
-        deferred: flags & CRYPT_DEACTIVATE_DEFERRED != 0,
-        force: flags & CRYPT_DEACTIVATE_FORCE != 0,
-    };
-    drop(info);
-    dm.remove(name, how).inspect_err(|e| {
-        if *e == Errno::EBUSY {
-            log_error!("Device {name} is still in use.");
-        }
-    })
+    crypt::deactivate(name, flags)
 }
 
 #[cfg(test)]

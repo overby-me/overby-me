@@ -53,6 +53,10 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | `LIBPCRE2=.../lib/libpcre2-8.so.0` | the original of our matcher, for sd-basic: `-- --ignored pcre2` compares 200,000 random patterns, or as many as `$N` says |
 | `COMPRESSION_LIBRARIES=.../lib:.../lib` | the directories of liblzma, liblz4, libzstd, zlib and libbz2, for sd-compress: `cargo test --release -p sd-compress -- --ignored --nocapture` compresses and decompresses random data and the files in `$COMPRESSION_CORPUS` with them and with ours, and compares sizes and what becomes of damaged data |
 | `FUZZ_CORPUS=.../test/fuzz` | upstream's corpora, for the tests in [Random input](#random-input): `-- --ignored fuzz` |
+| `CAVP_CCM=.../AES/CCM` | NIST's vectors, for example those in Python's `cryptography_vectors`: `cargo test -p sd-crypt -- --ignored nist` |
+| `LIBCRYPTO=.../libcrypto.so.3` | OpenSSL, which our ciphers are compared with: `cargo test -p sd-crypt -- --ignored openssl` |
+| `SYSTEMD_CRYPTSETUP_TEST_VM=1` | in a virtual machine and as root, `crates/sd-crypt/tests/compare.rs` compares the crate with libcryptsetup: `--ignored --test-threads=1`. With `COMPARE_ONLY=REGEX` only the cases with such a name |
+| `CRYPTSETUP_IMAGES=DIRECTORY` | the same, with the directories `bitlk-images` and `tcrypt-images` from cryptsetup's `tests/*.tar.xz` |
 | `SYSTEMD_TPM2_DEVICE_TEST=swtpm:path=SOCKET` | a software TPM for sd-tpm2: `-- --ignored --test-threads=1`. Never the TPM of your machine |
 | `TEST_VARLINK_IDL`, `TEST_VARLINKCTL` | upstream's `test-varlink-idl` and `varlinkctl`, for sd-varlink |
 | `UNIT_TESTS` | the directory of upstream's compiled unit tests, for sd-dns: compares mutated records |

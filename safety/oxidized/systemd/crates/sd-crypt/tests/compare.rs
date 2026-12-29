@@ -7,37 +7,26 @@
 
 #![cfg(not(cryptsetup_in_rust))]
 
-use std::fmt::Write;
-use std::process::{Command, Stdio};
+#[path = "compare/harness.rs"]
+mod harness;
+
+use harness::*;
 
 mod with_library {
     use sd_shared::cryptsetup_util::*;
     include!("compare/steps.rs");
+    fn more_steps(_cd: &CryptDevice, _f: &[&str]) -> bool {
+        false
+    }
 }
 
 mod with_crate {
     use sd_crypt::*;
     include!("compare/steps.rs");
+    fn more_steps(_cd: &CryptDevice, _f: &[&str]) -> bool {
+        false
+    }
 }
-
-/// Output and messages of a command become part of what is compared.
-fn shell(command: &str) {
-    let out = Command::new("sh")
-        .args(["-c", command])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    print!("{}", String::from_utf8_lossy(&out.stdout));
-    print!("{}", String::from_utf8_lossy(&out.stderr));
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Side {
-    Library,
-    Crate,
-}
-
-const SIDES: [Side; 2] = [Side::Library, Side::Crate];
 
 /// Not a test: the process that [`run()`] starts.
 #[test]
@@ -51,134 +40,6 @@ fn child() {
         "Library" => with_library::run(&steps),
         _ => with_crate::run(&steps),
     }
-}
-
-/// What the steps print, and the messages that a program would show to its user.
-fn run(side: Side, steps: &str) -> String {
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "child", "--ignored", "--nocapture"])
-        .env("STEPS", steps)
-        .env("SIDE", format!("{side:?}"))
-        .env(
-            "SYSTEMD_LOG_LEVEL",
-            std::env::var("LOG_LEVEL").unwrap_or("info".to_owned()),
-        )
-        .env("SYSTEMD_LOG_TARGET", "console-prefixed")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    let mut text = String::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        if !line.is_empty() && !line.starts_with("running ") && !line.starts_with("test ") {
-            let _ = writeln!(text, "{line}");
-        }
-    }
-    // The order between the two streams is lost, and with it to which step a message belongs.
-    for line in String::from_utf8_lossy(&out.stderr).lines() {
-        let _ = writeln!(text, "message: {line}");
-    }
-    if !out.status.success() {
-        let _ = writeln!(text, "{}", out.status);
-    }
-    text
-}
-
-fn sh(command: &str) -> String {
-    let out = Command::new("sh")
-        .args(["-ec", command])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{command}: {}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-/// Counts what was compared, and collects what was different.
-#[derive(Default)]
-struct Tally {
-    same: usize,
-    different: Vec<String>,
-    succeeded: usize,
-}
-
-impl Tally {
-    fn compare(&mut self, what: &str, library: &str, ours: &str) {
-        if library.lines().any(|l| l.starts_with("ok")) {
-            self.succeeded += 1;
-        }
-        if library == ours {
-            self.same += 1;
-            return;
-        }
-        let mut text = format!("--- {what}\n");
-        let (a, b): (Vec<&str>, Vec<&str>) = (library.lines().collect(), ours.lines().collect());
-        for i in 0..a.len().max(b.len()) {
-            let (a, b) = (a.get(i), b.get(i));
-            if a == b {
-                let _ = writeln!(text, "  {}", a.unwrap_or(&""));
-            } else {
-                for (prefix, line) in [("C", a), ("R", b)] {
-                    if let Some(line) = line {
-                        let _ = writeln!(text, "{prefix} {line}");
-                    }
-                }
-            }
-        }
-        println!("{text}");
-        self.different.push(text);
-    }
-
-    /// The same steps for both, with `prepare` run before each of them.
-    fn steps(&mut self, what: &str, prepare: &str, steps: &str) {
-        let out = SIDES.map(|side| {
-            sh(prepare);
-            run(side, steps)
-        });
-        self.compare(what, &out[0], &out[1]);
-    }
-
-    fn finish(self, name: &str) {
-        println!(
-            "{name}: {} compared, {} the same, in {} of them libcryptsetup succeeded with something",
-            self.same + self.different.len(),
-            self.same,
-            self.succeeded
-        );
-        assert!(self.different.is_empty(), "{} differ", self.different.len());
-    }
-}
-
-/// Root, and not on somebody's computer
-fn in_vm() -> bool {
-    // SAFETY: only asks for the user.
-    let root = unsafe { libc::geteuid() } == 0;
-    if !root || std::env::var("SYSTEMD_CRYPTSETUP_TEST_VM").is_err() {
-        println!("not root in a virtual machine, nothing tested");
-        return false;
-    }
-    true
-}
-
-/// What the kernel has, and what is in it
-const STATE: &str = "sh udevadm settle; dmsetup table --showkeys v 2>&1; dmsetup info -c --noheadings -o uuid,readonly,suspended,open v 2>&1; \
-     dmsetup status v 2>&1; blockdev --getra --getsz /dev/mapper/v 2>&1; sha256sum </dev/mapper/v; udevadm info -q property /dev/mapper/v | \
-     grep -E '^DM_'";
-
-fn loops(names: &[&str]) -> Vec<String> {
-    names
-        .iter()
-        .map(|n| sh(&format!("losetup --show -f {n}")))
-        .collect()
-}
-
-fn directory() {
-    sh("mkdir -p /run/compare; dmsetup remove_all --force 2>/dev/null || true");
-    std::env::set_current_dir("/run/compare").unwrap();
 }
 
 #[test]
@@ -517,4 +378,515 @@ fn integrity() {
         }
     }
     t.finish("integrity");
+}
+
+/// Part of images.conf in cryptsetup's `bitlk-images.tar.xz`: what an image is called, and what it says about it
+fn bitlk_images(dir: &str) -> Vec<(String, std::collections::HashMap<String, String>)> {
+    let mut images: Vec<(String, std::collections::HashMap<String, String>)> = Vec::new();
+    for line in std::fs::read_to_string(format!("{dir}/images.conf"))
+        .unwrap()
+        .lines()
+    {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            images.push((name.to_owned(), std::collections::HashMap::new()));
+        } else if let (Some((_, image)), Some((name, value))) =
+            (images.last_mut(), line.split_once('='))
+            && !value.is_empty()
+        {
+            image.insert(name.to_owned(), value.to_owned());
+        }
+    }
+    images
+}
+
+/// Every image with every key that there is for it, and what does not fit.
+#[test]
+#[ignore = "wants root in a virtual machine, and cryptsetup's images in $CRYPTSETUP_IMAGES"]
+fn bitlk() {
+    let Ok(dir) = std::env::var("CRYPTSETUP_IMAGES") else {
+        return println!("no images, nothing tested");
+    };
+    if !in_vm() {
+        return;
+    }
+    let dir = format!("{dir}/bitlk-images");
+    directory();
+    let mut t = Tally::default();
+    let mut right = 0;
+    for (name, image) in bitlk_images(&dir) {
+        let get = |k: &str| image.get(k).map_or("-", String::as_str);
+        let mut keys = vec![
+            ("passphrase", get("PW").to_owned()),
+            ("recovery", get("RP").to_owned()),
+        ];
+        keys.push(("second recovery", get("RP2").to_owned()));
+        for guid in [get("SK_VMK_GUID").to_uppercase()] {
+            keys.push((
+                "startup key",
+                if guid == "-" {
+                    guid
+                } else {
+                    format!("@{dir}/{guid}.BEK")
+                },
+            ));
+        }
+        keys.retain(|k| k.1 != "-");
+        keys.extend([
+            ("nothing", "-".to_owned()),
+            ("a wrong passphrase", "wrong".to_owned()),
+            (
+                "a wrong recovery key",
+                "042647-302313-590458-071500-554323-116567-412181-516978".to_owned(),
+            ),
+            (
+                "another startup key",
+                format!("@{dir}/4381F759-C4F8-4DE0-BB61-FC33A831BDA5.BEK"),
+            ),
+        ]);
+        for (what, key) in keys {
+            let steps = format!(
+                "init {dir}/{name}.img\nload BITLK\ninfo\nkey -1 {key}\nactivate_pass v -1 {key} 1\n{STATE}\ndeactivate v 0\nactive v"
+            );
+            if !is_wanted(&name) {
+                continue;
+            }
+            // For libcryptsetup it is the last way to open the volume that decides about the error, and with a key that is not the right one it is
+            // EINVAL or EPERM. Ours is EPERM, so that somebody is asked again.
+            let [library, ours] = SIDES.map(|side| run(side, &steps));
+            let library = library.replace("\nEINVAL\n", "\nEPERM\n");
+            t.compare(
+                &format!("{name}, {what}"),
+                &library,
+                &ours.replace("\nEINVAL\n", "\nEPERM\n"),
+            );
+            let out = ours;
+            if let Some(sum) = image.get("SHA256SUM")
+                && out.contains(sum.as_str())
+            {
+                right += 1;
+            }
+        }
+    }
+    println!("{right} times the volume had the content that images.conf says");
+
+    // Options, and what an active volume says about itself
+    let good = format!("{dir}/bitlk-aes-xts-128.img");
+    let steps = |s: &str| format!("init test\nload BITLK\n{s}\ndeactivate_by_name v 0");
+    let prepare = format!("cp --sparse=always {good} test; chmod u+w test");
+    for (what, s) in [
+        (
+            "for writing",
+            "activate_pass v -1 anaconda 0\nsh echo x | dd of=/dev/mapper/v bs=1 seek=50000000 conv=fsync 2>/dev/null\n",
+        ),
+        (
+            "private, with discards",
+            "activate_pass v -1 anaconda 0x18\n",
+        ),
+        (
+            "with other flags",
+            "activate_pass v -1 anaconda 0x3000040\n",
+        ),
+        (
+            "a slot",
+            "activate_pass v 0 anaconda 0\nactivate_pass v 1 anaconda 0\n",
+        ),
+        (
+            "the key",
+            "key -1 anaconda\nactivate_key v hex:00 0\nactivate_key v - 0\nactivate_key - hex:00 0\n\
+             activate_key - hex:cc493ad40376cf719d3725073d5c1a6ca5759fc4ad179c95572f16c01a260d66 0\n\
+             activate_key v hex:cc493ad40376cf719d3725073d5c1a6ca5759fc4ad179c95572f16c01a260d66 0\n",
+        ),
+        (
+            "an old name",
+            "sh dmsetup create v --table '0 8 zero'\nactivate_pass v -1 anaconda 0\nsh dmsetup remove v\n",
+        ),
+        (
+            "by its name",
+            "activate_pass v -1 anaconda 0\ninit_by_name v\ninfo\nactive v\nkey -1 anaconda\nresize v 0\n",
+        ),
+        (
+            "nothing below",
+            "sh losetup -D\nset_data nosuch\nset_data test\ninfo\n",
+        ),
+    ] {
+        t.steps(what, &prepare, &steps(&format!("{s}{STATE}")));
+    }
+
+    // Loading something else
+    for (what, damage) in [
+        ("nothing", "truncate -s 0 test; truncate -s 1M test"),
+        ("empty", "truncate -s 0 test"),
+        ("cut off", "truncate -s 40M test"),
+        (
+            "no boot sector",
+            "dd if=/dev/zero of=test bs=512 count=1 conv=notrunc 2>/dev/null",
+        ),
+        (
+            "version 1",
+            "printf '\\353\\122\\220' | dd of=test bs=1 conv=notrunc 2>/dev/null",
+        ),
+        (
+            "another boot code",
+            "printf x | dd of=test bs=1 conv=notrunc 2>/dev/null",
+        ),
+        (
+            "sectors of 1024",
+            "printf '\\000\\004' | dd of=test bs=1 seek=11 conv=notrunc 2>/dev/null",
+        ),
+        (
+            "sectors of 0",
+            "printf '\\000\\000' | dd of=test bs=1 seek=11 conv=notrunc 2>/dev/null",
+        ),
+        (
+            "another type",
+            "printf x | dd of=test bs=1 seek=160 conv=notrunc 2>/dev/null",
+        ),
+    ] {
+        t.steps(
+            what,
+            &format!("{prepare}; {damage}"),
+            &steps("info\nactivate_pass v -1 anaconda 1"),
+        );
+    }
+    t.finish("bitlk");
+}
+
+/// Bytes of the metadata that are changed in all three copies, with a checksum that is right.
+#[test]
+#[ignore = "wants root in a virtual machine, and cryptsetup's images in $CRYPTSETUP_IMAGES"]
+fn bitlk_damaged() {
+    use std::os::unix::fs::FileExt;
+    let Ok(dir) = std::env::var("CRYPTSETUP_IMAGES") else {
+        return println!("no images, nothing tested");
+    };
+    if !in_vm() {
+        return;
+    }
+    directory();
+    let mut t = Tally::default();
+    let (mut opened, mut refused) = (0, 0);
+    // The protection of the first is suspended, so that all goes quickly.
+    let good = format!("{dir}/bitlk-images/bitlk-aes-xts-128-clearkey-only.img");
+    sh(&format!("cp --sparse=always {good} good; chmod u+w good"));
+    let file = std::fs::File::open("good").unwrap();
+    let mut boot = [0; 512];
+    file.read_exact_at(&mut boot, 0).unwrap();
+    let copies: Vec<u64> = (0..3)
+        .map(|i| u64::from_le_bytes(boot[176 + 8 * i..][..8].try_into().unwrap()))
+        .collect();
+    let mut head = [0; 16];
+    file.read_exact_at(&mut head, copies[0]).unwrap();
+    let size = usize::from(u16::from_le_bytes([head[8], head[9]])) * 16;
+    let crc32 = |data: &[u8]| {
+        !data.iter().fold(!0u32, |mut c, b| {
+            c ^= u32::from(*b);
+            (0..8).fold(c, |c, _| c >> 1 ^ 0xEDB8_8320 & (c & 1).wrapping_neg())
+        })
+    };
+    let used = 64 + {
+        let mut b = [0; 4];
+        file.read_exact_at(&mut b, copies[0] + 64).unwrap();
+        u32::from_le_bytes(b) as usize
+    };
+    // All of the headers, and some of the rest
+    let places = (0..used).filter(|i| *i < 180 || i % 7 == 0);
+    for at in places {
+        let mut metadata = vec![0; size];
+        file.read_exact_at(&mut metadata, copies[0]).unwrap();
+        let value = [0, 1, 0xff, metadata[at] ^ 0x10][at % 4];
+        if value == metadata[at] {
+            continue;
+        }
+        metadata[at] = value;
+        sh("cp --sparse=always good forged");
+        let forged = std::fs::OpenOptions::new()
+            .write(true)
+            .open("forged")
+            .unwrap();
+        for c in &copies {
+            forged.write_all_at(&metadata, *c).unwrap();
+            forged
+                .write_all_at(&crc32(&metadata).to_le_bytes(), c + size as u64 + 4)
+                .unwrap();
+        }
+        let out = SIDES.map(|side| {
+            let out = run(side, "init forged\nload BITLK\ninfo\nkey -1 -\nactivate_pass v -1 - 1\nsh dmsetup table v 2>/dev/null; dmsetup remove v 2>/dev/null");
+            let lines = out.lines().filter(|l| !l.starts_with("message"));
+            lines.map(|l| if l.starts_with('E') { "fails" } else { l }).collect::<Vec<_>>().join("\n")
+        });
+        let ours_opens = out[1].contains(" crypt ");
+        opened += usize::from(ours_opens);
+        // A size that is not true is refused by us at once, and by C later on.
+        if out[0] != out[1] && !ours_opens && !out[0].contains(" crypt ") {
+            refused += 1;
+            println!(
+                "{}",
+                out[1]
+                    .lines()
+                    .zip(out[0].lines())
+                    .find(|(a, b)| a != b)
+                    .map_or(String::new(), |(a, b)| format!("byte {at}: C {b}, R {a}"))
+            );
+            continue;
+        }
+        t.compare(&format!("byte {at} is {value:#x}"), &out[0], &out[1]);
+    }
+    println!("{opened} are opened by us, {refused} by neither side, but refused at another step");
+    t.finish("bitlk_damaged");
+}
+
+/// A VeraCrypt volume of 1 MiB with AES. Key files and passphrase are put together here once more, so that it is not the crate that says what is right.
+fn new_veracrypt(file: &str, passphrase: &[u8], keyfiles: &[Vec<u8>]) {
+    use sd_crypt::cipher::{Direction, KernelCipher};
+    let crc32 = |data: &[u8]| {
+        !data.iter().fold(!0u32, |mut c, b| {
+            c ^= u32::from(*b);
+            (0..8).fold(c, |c, _| c >> 1 ^ 0xEDB8_8320 & (c & 1).wrapping_neg())
+        })
+    };
+    let mut pool = vec![0u8; if passphrase.len() > 64 { 128 } else { 64 }];
+    for file in keyfiles {
+        let states = (1..=file.len()).flat_map(|n| (!crc32(&file[..n])).to_be_bytes());
+        for (i, b) in states.enumerate() {
+            let at = i % pool.len();
+            pool[at] = pool[at].wrapping_add(b);
+        }
+    }
+    for (b, p) in pool.iter_mut().zip(passphrase) {
+        *b = b.wrapping_add(*p);
+    }
+    let password = if keyfiles.is_empty() {
+        passphrase
+    } else {
+        &pool
+    };
+
+    let mut plain = [0u8; 448];
+    plain[..4].copy_from_slice(b"VERA");
+    plain[4..6].copy_from_slice(&5u16.to_be_bytes());
+    plain[36..44].copy_from_slice(&(1u64 << 19).to_be_bytes());
+    plain[44..52].copy_from_slice(&131_072u64.to_be_bytes());
+    plain[64..68].copy_from_slice(&512u32.to_be_bytes());
+    for (i, b) in plain[192..].iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    let sum = crc32(&plain[192..]).to_be_bytes();
+    plain[8..12].copy_from_slice(&sum);
+    let sum = crc32(&plain[..188]).to_be_bytes();
+    plain[188..192].copy_from_slice(&sum);
+    let mut volume = vec![9u8; 1 << 20];
+    let key = sd_crypt::hash::Hash::Sha512
+        .pbkdf2(password, &volume[..64], 500_000, 64)
+        .unwrap();
+    let cipher = KernelCipher::new("xts(aes)", &key).unwrap();
+    cipher
+        .crypt(Direction::Encrypt, &[0; 16], &plain, &mut volume[64..512])
+        .unwrap();
+    std::fs::write(file, volume).unwrap();
+}
+
+/// All of cryptsetup's images, each as what its name says that it is. Nobody has told us the passphrase of those with `pw72`.
+#[test]
+#[ignore = "wants root in a virtual machine, and cryptsetup's images in $CRYPTSETUP_IMAGES"]
+fn tcrypt() {
+    let Ok(dir) = std::env::var("CRYPTSETUP_IMAGES") else {
+        return println!("no images, nothing tested");
+    };
+    if !in_vm() {
+        return;
+    }
+    const LEGACY: u32 = 1;
+    const HIDDEN: u32 = 2;
+    const SYSTEM: u32 = 8;
+    const VERA: u32 = 16;
+    let dir = format!("{dir}/tcrypt-images");
+    directory();
+    let mut t = Tally::default();
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.contains('_'))
+        .collect();
+    names.sort();
+    let state = "sh udevadm settle; for i in v v_1 v_2; do dmsetup table --showkeys $i; dmsetup info -c --noheadings -o uuid,readonly,open $i; done 2>&1; \
+                 sha256sum </dev/mapper/v; udevadm info -q property /dev/mapper/v | grep -E '^DM_'";
+    let (passphrase, other) = ("a".repeat(12), "b".repeat(12));
+    let opens = |out: &str| out.contains(" crypt ");
+    let (mut opened, mut only_ours) = (0, 0);
+    for name in &names {
+        let is = |s: &str| name.contains(s);
+        if is("pw72") || !is_wanted(name) {
+            continue;
+        }
+        let mut flags = LEGACY;
+        if is("vc") {
+            flags |= VERA;
+        }
+        if is("sys_") {
+            flags |= SYSTEM;
+        }
+        let pim = if is("vcpim") { 1234 } else { 0 };
+        let one = format!("{dir}/keyfile1");
+        let both = format!("{one},{dir}/keyfile2");
+        // With a key file missing everything is tried in vain, which takes a minute.
+        let files = match name {
+            n if n.starts_with("tck") || n == "vck_1-sha512-xts-aes" => vec![one, both],
+            _ if is("ck_") => vec![both],
+            _ => vec!["-".to_owned()],
+        };
+        let passphrases = if is("nopw") {
+            vec!["-"]
+        } else {
+            vec![&passphrase[..]]
+        };
+        let mut cases = Vec::new();
+        for f in &files {
+            for p in &passphrases {
+                cases.push((format!("{p} {f} {flags} {pim}"), flags));
+            }
+        }
+        if is("hidden") {
+            cases.push((
+                format!("{other} - {} {pim}", flags | HIDDEN),
+                flags | HIDDEN,
+            ));
+        }
+        for (params, flags) in cases {
+            let steps = format!(
+                "init {dir}/{name}\nload_tcrypt {params}\ninfo\nkey -1 -\nactivate_key - - 0\nactivate_key v - 1\n{state}\ninit_by_name v\ninfo\nkey -1 -\n\
+                 deactivate v 0\nactive v\nactive v_1\nactive v_2"
+            );
+            // The library's crypto backend does not have every hash, and says so.
+            let has = |l: &&str| !l.ends_with("not available, skipping.");
+            let [library, out] = SIDES.map(|side| run(side, &steps));
+            if library.lines().any(|l| !has(&l)) && !opens(&library) && opens(&out) {
+                println!("only we have the hash for {name}");
+                only_ours += 1;
+                continue;
+            }
+            let library = library.lines().filter(has).collect::<Vec<_>>().join("\n");
+            t.compare(
+                &format!("{name}, flags {flags}, {params}"),
+                &library,
+                out.trim_end(),
+            );
+            opened += usize::from(opens(&out));
+        }
+    }
+    println!(
+        "{opened} of {} are opened by both, {only_ours} more only by us",
+        t.count()
+    );
+
+    // Passphrases that are longer than what TrueCrypt takes, and key files that go around the pool more than once
+    let keyfiles = [
+        vec![0x5a; 10],
+        (0..=255).cycle().take(3000).collect::<Vec<u8>>(),
+    ];
+    for (i, k) in keyfiles.iter().enumerate() {
+        std::fs::write(format!("key{i}"), k).unwrap();
+    }
+    for size in [0usize, 1, 63, 64, 65, 72, 127, 128] {
+        for n in 0..3 {
+            let p: String = ('a'..='z').cycle().take(size).collect();
+            let what = format!("{size} characters and {n} key files");
+            if !is_wanted(&what) {
+                continue;
+            }
+            new_veracrypt("test", p.as_bytes(), &keyfiles[..n]);
+            let k = ["-", "key0", "key0,key1"][n];
+            let p = if size == 0 { "-" } else { &p[..] };
+            let out = t.steps(&what, "true", &format!(
+                "init test\nload_tcrypt {p} {k} 16 0\ninfo\nkey -1 -\nactivate_key v - 0\n{state}\ndeactivate v 0"
+            ));
+            // With nothing at all C gives up before it tries.
+            assert!(opens(&out) || size == 0 && n == 0, "{size} {n} {out}");
+        }
+    }
+
+    // Only one that is quickly opened, with parameters that do not fit
+    let good = format!("{dir}/tc_5-sha512-xts-serpent-twofish-aes");
+    let p = &passphrase[..];
+    let prepare = format!("cp {good} test; chmod u+w test");
+    for (what, steps) in [
+        (
+            "a wrong passphrase",
+            "load_tcrypt wrong - 1 0\ninfo\nactivate_key v - 0".to_owned(),
+        ),
+        ("no passphrase", "load_tcrypt - - 1 0\ninfo".to_owned()),
+        (
+            "one that is too long",
+            format!("load_tcrypt {} - 1 0", "a".repeat(65)),
+        ),
+        (
+            "too long for VeraCrypt",
+            format!("load_tcrypt {} - 17 1", "a".repeat(129)),
+        ),
+        ("no key file", format!("load_tcrypt {p} nosuch 1 0")),
+        (
+            "without the modes of old volumes",
+            format!("load_tcrypt {p} - 0 0\ninfo"),
+        ),
+        (
+            "hidden, but it is not",
+            format!("load_tcrypt {p} - 3 0\ninfo"),
+        ),
+        (
+            "a system, but it is not",
+            format!("load_tcrypt {p} - 9 0\ninfo"),
+        ),
+        (
+            "a name that is in use",
+            format!(
+                "load_tcrypt {p} - 1 0\nsh dmsetup create v --table '0 8 zero'\nactivate_key v - 0\ndeactivate v 0\nsh dmsetup remove v 2>/dev/null; true"
+            ),
+        ),
+        (
+            "a name below that is in use",
+            format!(
+                "load_tcrypt {p} - 1 0\nsh dmsetup create v_1 --table '0 8 zero'\nactivate_key v - 0\ndeactivate v 0\nsh dmsetup remove v_1; dmsetup remove v_2 2>/dev/null; true"
+            ),
+        ),
+        (
+            "a name of a type",
+            "load BITLK\nload_tcrypt - - 0 0\nset_data test".to_owned(),
+        ),
+        (
+            "for writing",
+            format!(
+                "load_tcrypt {p} - 1 0\nactivate_key v - 0\nsh echo x | dd of=/dev/mapper/v bs=1 seek=5000 conv=fsync 2>/dev/null; sha256sum < test\ndeactivate_by_name v 0"
+            ),
+        ),
+        (
+            "with discards, private",
+            format!(
+                "load_tcrypt {p} - 1 0\nactivate_key v - 0x18\n{state}\ndeactivate_by_name v 0"
+            ),
+        ),
+        (
+            "in use",
+            format!(
+                "load_tcrypt {p} - 1 0\nactivate_key v - 0\nsh sleep 3 </dev/mapper/v >/dev/null & sleep .3\ndeactivate_by_name v 0\nsh sleep 3; true\ndeactivate_by_name v 0\nactive v_2"
+            ),
+        ),
+        (
+            "cut off",
+            format!("sh truncate -s 100000 test\nload_tcrypt {p} - 1 0\nactivate_key v - 0"),
+        ),
+        (
+            "resized",
+            format!(
+                "load_tcrypt {p} - 1 0\nactivate_key v - 0\nresize v 100\nresize v 0\nsh dmsetup table v; dmsetup table v_1\ndeactivate_by_name v 0"
+            ),
+        ),
+    ] {
+        t.steps(what, &prepare, &format!("init test\n{steps}"));
+    }
+    // libcryptsetup leaves what it has set up so far.
+    let steps = format!(
+        "init {good}\nload_tcrypt {p} - 1 0\nsh dmsetup create v_1 --table '0 8 zero'\nactivate_key v - 1\nsh dmsetup ls; dmsetup remove v_1"
+    );
+    let out = run(Side::Crate, &steps);
+    assert!(out.contains("v_1") && !out.contains("v_2\t"), "{out}");
+    t.finish("tcrypt");
 }

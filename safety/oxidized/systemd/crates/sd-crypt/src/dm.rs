@@ -383,7 +383,8 @@ impl Dm {
         Ok(reply.header.dev)
     }
 
-    /// Makes a new device. There are only four kinds of errors, as with libcryptsetup: `ENOKEY` if there is no usable key for
+    /// Makes a new device. There are only five kinds of errors, as with libcryptsetup: `EEXIST` if there is
+    /// one with this name, `ENOKEY` if there is no usable key for
     /// the table, `ENODEV` if a device below it is gone, `EINVAL` if the name is not valid, and `EBUSY` for whatever else the
     /// kernel has against it.
     pub fn create(&self, name: &str, uuid: &str, targets: &[Target], flags: TableFlags) -> Result {
@@ -392,6 +393,7 @@ impl Dm {
         }
         self.try_create(name, uuid, targets, flags)
             .map_err(|e| match e {
+                Errno::EBUSY if matches!(self.status(name), Ok(Some(_))) => Errno::EEXIST,
                 Errno::ENOKEY | Errno::EKEYEXPIRED | Errno::EKEYREVOKED => Errno::ENOKEY,
                 Errno::ENXIO => Errno::ENODEV,
                 _ => Errno::EBUSY,
@@ -403,10 +405,7 @@ impl Dm {
         header.uuid[..uuid.len()].copy_from_slice(uuid.as_bytes());
         log_debug!("Setting up {name} with the UUID {uuid}.");
         let created = self.run(DM_DEV_CREATE, header, &[], 0).map_err(|e| {
-            log_error_errno!(
-                e,
-                "The device mapper cannot make {name} with the UUID {uuid}"
-            )
+            log_error_errno!(e, "device-mapper: create ioctl on {name} {uuid} failed")
         })?;
         let dev = created.header.dev;
 

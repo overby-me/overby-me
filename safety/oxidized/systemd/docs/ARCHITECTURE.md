@@ -28,6 +28,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-bus-shared` | `src/shared/bus-*` | what clients on the bus share |
 | `sd-daemon-shared` | `src/shared` for daemons, `sd-resolve` | the bus and Varlink in an event loop, polkit, worker processes |
 | `sd-cryptsetup` | `src/cryptsetup/cryptsetup-tokens`, FIDO2 and PKCS#11 | security tokens |
+| `sd-crypt` | libcryptsetup's role, without LUKS | dm-verity, dm-integrity, dm-crypt, BitLocker, TrueCrypt. No program uses it yet |
 | `sd-dissect` | `dissect-image`, `loop-util`, `mstack`, `fdisk-util` ... | disk images, partitions, block devices |
 | `sd-net-shared` | `src/shared/netif-*`, `ethtool-util` ... | what udevd and networkd share |
 | `sd-tpm2` | `tpm2-util`, `pcrextend-util`, `swtpm-util`, and the TSS libraries | TPM 2.0 from the commands up |
