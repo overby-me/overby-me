@@ -31,7 +31,8 @@ which makes 334 units that boot on their own.
 ### Parts that skip inside passing tests
 
 The table is in [TESTING.md](TESTING.md#upstreams-integration-suite), since it holds for upstream's programs too. The parts that say
-something about this port, and are not covered by it: NetLabel and `locale-gen`. These ran by hand on 2026-12-29, with the same result as C:
+something about this port, and are not covered by it: `locale-gen`. NetLabel is in `nixos/network.nix`. These ran by hand on 2026-12-29,
+with the same result as C:
 
 - Signed PCR policies: `TEST-70-TPM2.measure` alone, with a TPM that has SHA-1.
 - `test_rps_cpu_multi`, on 4 CPUs.
@@ -243,9 +244,8 @@ Things that had a unit test, and now have none that would notice a fault:
 
 - ask-password: that a password is put into the kernel's keyring, and added to those that are there. TEST-74 ask-password only
   reads one. Needs a test in sd-basic's `ask_password_api.rs` with a session keyring of its own.
-- tty-ask-password-agent: the answers of Plymouth (ACK, NAK, a list of cached passwords). Needs the mock server back, in sd-basic.
-- battery-check: the warning, the wait and the second look. The same as C in a VM with the kernel's `test_power`, once, by hand.
-- rfkill: saving and restoring a state. The same as C in a VM with `mac80211_hwsim`, once, by hand.
+- tty-ask-password-agent: what Plymouth answers besides a password (NAK, a list of cached passwords). Needs the mock server back, in
+  sd-basic.
 - udevd: the table of keys (a sample of names is tested, not all), the event queue beyond conflicts of paths, settle's timeouts.
 - journalctl: parsing of options. journald: its event loop. Both are only seen in VMs and comparisons.
 - Robustness: the old tree fed random input to the parsers of unit files, calendar expressions and DNS and network messages. Now unit

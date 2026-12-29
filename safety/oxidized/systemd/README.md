@@ -45,6 +45,8 @@ On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daem
 - All 87 tests that nixpkgs has for its systemd (`systemd.nixosTests`), unmodified, and three more of nixpkgs. 21 of them are about
   the boot loader, which is ours as well.
 - A test of our own that boots, logs in, starts a container, switches to another configuration and executes PID 1 again.
+- Twelve more of our own for what the others do not reach, with hardware that QEMU and the kernel emulate: sleep, graphical sessions, wifi,
+  security tokens, questions at a terminal, disks and more: [docs/TESTING.md](docs/TESTING.md#on-nixos). Upstream's systemd passes the same.
 - One with upstream's PID 1 and five of our programs: networkd, resolved, timesyncd, sysusers and tmpfiles.
 
 `libsystemd.so.0` and `libudev.so.1`, for the programs of others, have all of upstream's 887 and 92 symbols:

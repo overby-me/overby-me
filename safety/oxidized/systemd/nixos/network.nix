@@ -1,6 +1,6 @@
 # What the network tests of upstream leave out: DNS over TLS with a real server (unbound), certificates that are good and bad, LLMNR
-# over TCP between two systems, and in networkd the queue of teql, labels for LSMs, and a card with SR-IOV whose driver is a real one. With another systemd in `package` it shows that
-# the test is right about what upstream does.
+# over TCP between two systems, and in networkd the queue of teql, labels for LSMs, and a card with SR-IOV that has a real driver.
+# With another systemd in `package` it shows that the test is right about what upstream does.
 {
   pkgs,
   package,
