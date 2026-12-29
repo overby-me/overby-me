@@ -22,7 +22,7 @@ others are C. Units, rules, configuration files and the like are upstream's, unc
 
 ## State
 
-On 2026-12-28, with all programs of the port and its shared library installed together:
+On 2026-12-29, with all programs of the port and its shared library installed together, as the package does it:
 
 | Upstream's integration suite, unmodified | C 262.2 | This port |
 |-|-|-|
@@ -31,16 +31,14 @@ On 2026-12-28, with all programs of the port and its shared library installed to
 | Pass | 105 | 105 |
 | Fail | 0 | 0 |
 
-TEST-06-SELINUX and TEST-88-UPGRADE ran in Fedora 45, with packages made of our programs. The other 103 ran in an image of our own, with
-our programs put into upstream's system. With the package as it is installed 102 of them passed at the first attempt. TEST-07-PID1
-failed because of a race that upstream's PID 1 has as well. Ours does not have it any more, and the test has passed since
-([docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md#flaky-with-c-as-well)).
+All passed at the first attempt. TEST-06-SELINUX and TEST-88-UPGRADE ran in Fedora 45, with packages made of our programs, the others in
+an image of our own. The one that skips itself is TEST-94-COCO, which wants a processor with SEV-SNP or TDX.
 
 17 of the 105 tests consist of 246 subtests. They passed in one piece, as upstream runs them, and with each subtest in a boot of its
-own, which makes 334 units. Passing means that upstream's own script says so in a virtual machine, with nothing in it patched, and that
-the machine has confirmed that the programs in it are ours. No test is overridden, and each leaves out what it leaves out with C. What a
-pass does not say is in [docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md): some tests leave parts out, and TEST-02-UNITTESTS mostly
-runs upstream's compiled unit tests, which test C code.
+own, which makes 334 units. Passing means that upstream's own script says so in a virtual machine, with nothing in it patched, whose
+systemd is our package. No test is overridden, and each leaves out what it leaves out with C. What a pass does not say is in
+[docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md): some tests leave parts out, and TEST-02-UNITTESTS mostly runs upstream's compiled unit
+tests, which test C code.
 
 On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daemons, these pass:
 
@@ -52,7 +50,7 @@ On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daem
 In numbers:
 
 - 176 crates with about 800,000 lines, unit tests and generated tables included
-- About 3,460 unit tests, and 94 more that need privileges, a TPM or upstream's programs and are ignored by `cargo test`. A Nix check
+- About 3,470 unit tests, and 94 more that need privileges, a TPM or upstream's programs and are ignored by `cargo test`. A Nix check
   runs all of them in a virtual machine
 - The programs were compared with C directly as well, over tens of thousands of command lines and calls. That is not part of the
   suite and does not run by itself, see [docs/TESTING.md](docs/TESTING.md#comparing-with-c)

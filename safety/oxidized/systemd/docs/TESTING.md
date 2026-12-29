@@ -193,12 +193,12 @@ Some tests pass but leave a part out, with upstream's systemd too:
 | | `test-tpm2`, `test-boot-timestamps` | Upstream registers the test without a TPM and UEFI. |
 | | `test-barrier`, `test-copy`, `test-pe-binary` | Some of their cases are only for `SYSTEMD_SLOW_TESTS=1`. |
 | TEST-13-NSPAWN, TEST-85-NETWORK | SELinux and NetLabel | Upstream boots all tests but TEST-06-SELINUX with `selinux=0`. |
-| TEST-17-UDEV | `irq-affinity` | Wants a network card. Upstream's VMs have none either. |
+| TEST-17-UDEV | `irq-affinity` | Wants a network card with interrupts of its own that is up already. Upstream's VMs have none either. |
 | TEST-58-REPART | copy-on-write, compression | Wants `/var/tmp` on btrfs, and `compsize`, whose check fails with a current `mkfs.btrfs`. |
-| TEST-70-TPM2 | signed PCR policies | Wants a TPM with SHA-1, which mkosi's does not have. |
-| | cryptsetup's token plugins | A stray `)` in the script makes it look for a file that cannot exist. |
+| TEST-70-TPM2 | signed PCR policies | Wants a TPM with SHA-1, which mkosi's does not have. With one the test fails in its `pcrlock` part, with C as well. |
+| | cryptsetup's token plugins | A stray `)` in the script makes it look for a file that cannot exist, and it wants a sentence that cryptsetup does not print any more. |
 | TEST-73-LOCALE | `locale-gen` | Only for distributions that have it, and set it at build time. |
-| TEST-85-NETWORK | `test_rps_cpu_multi` | Wants 4 CPUs. |
+| TEST-85-NETWORK | `test_rps_cpu_multi` | Wants 4 CPUs. With as many `test_rps_cpu` fails, with C as well: it expects that nothing is left of `0 3 8-invalid`. |
 
 To find such parts, search `console.txt` for "skip" after a new release. A program that
 nixpkgs has belongs in `image.nix`.
@@ -282,7 +282,7 @@ nu safety/oxidized/systemd/nixos/run.nu --upstream systemd-journal           # w
 `oxidized-nixos-boot` boots the configuration in `safety/oxidized/nixos` with systemd in the initrd, logs in, starts a container, switches to
 another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.
 
-nixpkgs has 87 tests for its systemd package. All of them passed with ours on 2026-12-28, in about an hour, one after the other. They
+nixpkgs has 87 tests for its systemd package. All of them passed with ours on 2026-12-29, in about an hour, one after the other. They
 are `nixosTests` of our package too. In the tests of the boot loader, `systemd-boot-*`, that loader is upstream's; bootctl, the units
 and everything after it are ours.
 
