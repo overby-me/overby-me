@@ -46,6 +46,7 @@ pub struct Target {
     memory: usize,
     seconds: u64,
     quiet: bool,
+    leaks: bool,
 }
 
 fn variable<T: FromStr<Err: Display>>(name: &str) -> Option<T> {
@@ -159,6 +160,7 @@ impl Target {
             memory: 256 << 20,
             seconds: 20,
             quiet: false,
+            leaks: false,
         }
     }
 
@@ -211,6 +213,13 @@ impl Target {
     #[must_use]
     pub const fn quiet(mut self) -> Self {
         self.quiet = true;
+        self
+    }
+
+    /// For functions that never free what they return. All others may keep a megabyte, for caches, in all rounds together.
+    #[must_use]
+    pub const fn leaks(mut self) -> Self {
+        self.leaks = true;
         self
     }
 
@@ -292,6 +301,11 @@ impl Target {
         );
         if let Some(failures) = report::take_failures() {
             fail(&failures);
+        }
+        if !self.leaks
+            && let Some(leak) = guard.leak()
+        {
+            fail(&leak);
         }
     }
 }

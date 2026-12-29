@@ -663,7 +663,16 @@ impl EventLog {
             log_warning!("Empty firmware event log file, not loading.");
             return Ok(());
         }
-        let source: Rc<str> = path.into();
+        self.add_firmware(args, &buf, &path.into(), keep_no_action)
+    }
+
+    fn add_firmware(
+        &mut self,
+        args: &Args,
+        buf: &[u8],
+        source: &Rc<str>,
+        keep_no_action: bool,
+    ) -> Result<()> {
         let new_record = |pcr, event_type, payload: &[u8]| {
             let mut record = EventLogRecord::new(MeasuredInto::Pcr(pcr));
             record.source = Some(source.clone());
@@ -674,7 +683,7 @@ impl EventLog {
             record
         };
 
-        let header = validate_firmware_header(&buf)?;
+        let header = validate_firmware_header(buf)?;
         if keep_no_action {
             // It says which version of the specification the log follows. This one is in the old format, which has a
             // SHA1 digest only.
@@ -1194,3 +1203,7 @@ pub fn event_log_load_and_process_components(args: &Args) -> Result<EventLog> {
     el.load_components(args)?;
     Ok(el)
 }
+
+#[cfg(test)]
+#[path = "tests/event_log.rs"]
+mod tests;

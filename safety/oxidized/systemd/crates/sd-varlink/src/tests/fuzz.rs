@@ -65,7 +65,7 @@ fn fuzz_json() {
 fn fuzz_varlink_idl() {
     fuzz_setup_logging();
     // What parse() returns is never freed.
-    Target::new("fuzz-varlink-idl").run(|data| {
+    Target::new("fuzz-varlink-idl").leaks().run(|data| {
         let Ok(interface) = parse(data) else {
             return;
         };

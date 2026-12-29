@@ -204,3 +204,29 @@ fn where_the_body_ends() {
         );
     }
 }
+
+#[test]
+#[ignore = "takes long"]
+fn fuzz_http_request() {
+    fuzz_harness::Target::without_corpus("fuzz-http-request")
+        .seeds([
+            "POST /upload HTTP/1.1\r\nHost: a\r\nContent-Type: application/vnd.fdo.journal\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "GET /entries?boot&follow=%31&x HTTP/1.0\r\nRange: entries=s=1;i=2:-3:4\r\nAccept: text/plain\r\n folded\r\n\r\n",
+            "PUT /a b\tc HTTP/1.1\nContent-Length: 18446744073709551616\nExpect: 100-continue\nConnection: close, x\n\n",
+        ])
+        .run(|data| {
+            let end = data.iter().position(|b| *b == b'\n').unwrap_or(data.len());
+            for strict in [false, true] {
+                let Ok(mut request) = parse_request_line(&data[..end], strict, 32 * 1024) else {
+                    continue;
+                };
+                let mut input = data[(end + 1).min(data.len())..].to_vec();
+                while let Ok(HeaderLine::Header(header)) = next_header(&mut input, strict, false) {
+                    request.add_header(header);
+                }
+                let _ = request.framing(strict);
+                let _ = request.expects_continue();
+                let _ = request.has_token("Connection", "close");
+            }
+        });
+}

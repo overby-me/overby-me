@@ -625,3 +625,7 @@ impl Unmarshal for TpmuCapabilities {
 }
 
 const TPM2_MAX_CAP_BUFFER: usize = 1024;
+
+#[cfg(test)]
+#[path = "../tests/mu.rs"]
+mod tests;

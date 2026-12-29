@@ -262,7 +262,11 @@ struct Worst {
     memory: i64,
     /// What the rounds did not give back, all together.
     kept: i64,
+    /// The input after which most was kept, and how much.
+    keeper: (i64, Vec<u8>),
 }
+
+const KEPT_MAX: i64 = 1 << 20;
 
 /// How many panics at different places there were.
 pub fn failures() -> usize {
@@ -309,7 +313,11 @@ impl Guard {
 
         let mut worst = self.worst.lock().unwrap_or_else(PoisonError::into_inner);
         worst.memory = worst.memory.max(PEAK.load(Relaxed));
-        worst.kept += LIVE.load(Relaxed);
+        let kept = LIVE.load(Relaxed);
+        worst.kept += kept;
+        if kept > worst.keeper.0 {
+            worst.keeper = (kept, data.to_vec());
+        }
         if time > worst.time {
             worst.time = time;
             worst.round = round;
@@ -336,6 +344,19 @@ impl Guard {
                 .map_or_else(|e| e.to_string(), |()| format!("FUZZ_INPUT={file}"));
             eprintln!("round {round} {message}. Again with {written}");
         }
+    }
+
+    /// What to say if the rounds kept too much.
+    pub fn leak(&self) -> Option<String> {
+        let worst = self.worst.lock().unwrap_or_else(PoisonError::into_inner);
+        (worst.kept > KEPT_MAX).then(|| {
+            let (kept, data) = &worst.keeper;
+            let file = self.file.replace(".failed", ".kept");
+            let written = std::fs::write(&file, data)
+                .map_or_else(|e| e.to_string(), |()| format!("FUZZ_INPUT={file}"));
+            let total = worst.kept / 1024;
+            format!("keeps memory: {total} KiB in all, {kept} bytes of it after {written}")
+        })
     }
 
     pub fn finish(&self) -> String {

@@ -134,3 +134,64 @@ fn same_results_as_blkid() {
         );
     }
 }
+
+/// Images come from anywhere. Upstream leaves them to libblkid.
+#[test]
+#[ignore = "takes long"]
+fn fuzz_superblocks() {
+    const LENGTH: usize = 0x12000;
+    sd_basic::log::fuzz_setup_logging();
+    let with = |pieces: &[(usize, &[u8])]| {
+        let mut data = vec![0; LENGTH];
+        for (at, piece) in pieces {
+            data[*at..at + piece.len()].copy_from_slice(piece);
+        }
+        data
+    };
+    let mut mbr = [0; 66];
+    mbr[4] = 0x83;
+    mbr[9] = 1;
+    mbr[13] = 8;
+    mbr[64..].copy_from_slice(b"\x55\xaa");
+    let mut gpt = b"EFI PART\0\0\x01\0\x5c\0\0\0".to_vec();
+    gpt.extend([0; 8]);
+    for lba in [1u64, 8191, 34, 8158, 0, 0, 2] {
+        gpt.extend(lba.to_le_bytes());
+    }
+    gpt.extend([128, 0, 0, 0, 128, 0, 0, 0]);
+    let seeds = [
+        with(&[(0, SQUASHFS)]),
+        with(&[(0x8001, b"CD001")]),
+        with(&[(0x438, b"\x53\xef"), (0x44c, b"\x01"), (0x458, b"\0\x01")]),
+        with(&[(0x10040, b"_BHRfS_M")]),
+        with(&[(0, b"XFSB\0\0\x10\0")]),
+        with(&[
+            (
+                0,
+                b"\xeb\x3c\x90MSDOS5.0\0\x02\x04\x04\0\x02\0\x02\0\x40\xf8\x40\0",
+            ),
+            (54, b"FAT16   "),
+            (510, b"\x55\xaa"),
+        ]),
+        with(&[(0, b"\xeb\x76\x90EXFAT   "), (510, b"\x55\xaa")]),
+        with(&[(0x400, b"\x10\x20\xf5\xf2")]),
+        with(&[(0x400, b"\xe2\xe1\xf5\xe0")]),
+        with(&[(4086, b"SWAPSPACE2"), (1024, b"\x01\0\0\0\xff\x01")]),
+        with(&[(0, b"LUKS\xba\xbe\0\x02")]),
+        with(&[(0, b"verity\0\0\x01\0\0\0\x01\0\0\0")]),
+        with(&[(446, &mbr)]),
+        with(&[(446, &mbr), (512, &gpt), (1024, &[7; 128])]),
+    ];
+    fuzz_harness::Target::without_corpus("fuzz-superblocks")
+        .seeds(seeds)
+        .max_len(LENGTH)
+        .run(|data| {
+            let f = image(4 * MIB, &[(0, data)]);
+            for sector_size in [512, 4096] {
+                let mut probe = Probe::new(f.as_fd(), 0, 0).unwrap();
+                probe.set_sector_size(sector_size);
+                let _ = probe.superblock(None);
+                let _ = probe.partition_table();
+            }
+        });
+}

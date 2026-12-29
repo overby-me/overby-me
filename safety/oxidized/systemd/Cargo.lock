@@ -989,6 +989,7 @@ name = "sd-dissect"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "fuzz-harness",
  "libc",
  "nix",
  "sd-basic",
@@ -1133,6 +1134,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "bitflags",
+ "fuzz-harness",
  "indexmap",
  "libc",
  "nix",
@@ -2264,6 +2266,7 @@ dependencies = [
 name = "systemd-pcrlock"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "libc",
  "nix",
  "sd-basic",

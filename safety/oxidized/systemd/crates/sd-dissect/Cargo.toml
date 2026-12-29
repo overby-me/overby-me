@@ -5,6 +5,9 @@ authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 license = "LGPL-2.1-or-later"
 
+[package.metadata.fuzz]
+targets = ["lib"]
+
 [dependencies]
 bitflags = "2"
 libc = "0.2"
@@ -14,3 +17,6 @@ sd-device = { path = "../sd-device" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
 serde_json = { version = "1.0", features = ["preserve_order"] }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }

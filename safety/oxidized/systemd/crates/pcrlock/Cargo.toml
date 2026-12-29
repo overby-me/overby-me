@@ -5,6 +5,9 @@ authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 license = "LGPL-2.1-or-later"
 
+[package.metadata.fuzz]
+targets = ["systemd-pcrlock"]
+
 [[bin]]
 name = "systemd-pcrlock"
 path = "src/main.rs"
@@ -20,6 +23,9 @@ sd-shared = { path = "../sd-shared" }
 sd-tpm2 = { path = "../sd-tpm2" }
 sd-varlink = { path = "../sd-varlink" }
 sha2 = "0.10"
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }
 
 [target."cfg(systemd_shared)".dependencies]
 systemd-shared = { path = "../systemd-shared" }

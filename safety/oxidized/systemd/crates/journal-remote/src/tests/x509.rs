@@ -323,3 +323,32 @@ fn work_is_bounded() {
         assert_eq!(store.verify(&chain, None, NOW, &algorithms), expected);
     }
 }
+
+/// A server can send what it wants, and so can a client.
+#[test]
+#[ignore = "takes long"]
+fn fuzz_x509() {
+    let seeds: Vec<_> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/pki"))
+        .unwrap()
+        .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+        .filter_map(|pem| Some(TrustStore::from_pem(&pem)?.0))
+        .flatten()
+        .map(|certificate| certificate.der)
+        .collect();
+    let trust = TrustStore::from_pem(pem!("ca")).unwrap();
+    let algorithms = ring::default_provider().signature_verification_algorithms;
+    fuzz_harness::Target::without_corpus("fuzz-x509")
+        .seeds(seeds)
+        .run(|data| {
+            let _ = TrustStore::from_pem(data);
+            let Some(certificate) = Certificate::from_der(data) else {
+                return;
+            };
+            let _ = certificate.distinguished_name();
+            let _ = certificate.common_name();
+            let _ = certificate.verify_host("example.com");
+            let _ = certificate.verify_host("192.0.2.1");
+            let _ = certificate.allows_digital_signature();
+            let _ = trust.verify(&[certificate], None, NOW, &algorithms);
+        });
+}
