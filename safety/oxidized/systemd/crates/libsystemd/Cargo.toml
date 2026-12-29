@@ -17,4 +17,5 @@ path = "src/lib.rs"
 libc = "0.2"
 nix = { version = "0.31", features = ["fs", "inotify"] }
 sd-basic = { path = "../sd-basic" }
+sd-event = { path = "../sd-event" }
 sd-hwdb = { path = "../sd-hwdb" }

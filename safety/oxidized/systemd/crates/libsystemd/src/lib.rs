@@ -11,12 +11,18 @@
     reason = "the contract of each function is its manual page"
 )]
 #![allow(
+    clippy::missing_panics_doc,
+    reason = "as in C, only a program that uses freed objects sees a failed assertion"
+)]
+#![allow(
     clippy::multiple_unsafe_ops_per_block,
     reason = "whatever a function does with its arguments is allowed by the same promise of its caller"
 )]
 
 mod ffi;
+mod origin_id;
 pub mod sd_daemon;
+pub mod sd_event;
 pub mod sd_hwdb;
 pub mod sd_id128;
 pub mod sd_login;

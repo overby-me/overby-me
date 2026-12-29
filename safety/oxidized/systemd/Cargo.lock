@@ -469,6 +469,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-event",
  "sd-hwdb",
 ]
 

@@ -71,7 +71,7 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 ## Not there at all
 
 - **Gap**: the C libraries `libsystemd.so.0` and `libudev.so.1`. Programs of others that link to them need upstream's, which
-  work with our daemons. `crates/libsystemd` is the beginning of ours: `sd-id128.h`, `sd-daemon.h`, `sd-login.h`, `sd-path.h` and
+  work with our daemons. `crates/libsystemd` is the beginning of ours: `sd-event.h`, `sd-id128.h`, `sd-daemon.h`, `sd-login.h`, `sd-path.h` and
   `sd-hwdb.h` are complete, the rest is missing, so the package does not install it. `tools/build-c-libraries.nu` builds it,
   `tools/check-symbols.nu` says what is missing, and `c-tests/compare.nu` compares it with upstream's.
 - **Gap**: the boot loader and the stubs (`systemd-bootx64.efi`, `linuxx64.efi.stub`, `addonx64.efi.stub`). `crates/sd-boot` and
