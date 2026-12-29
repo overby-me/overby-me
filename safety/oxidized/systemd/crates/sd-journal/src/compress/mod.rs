@@ -183,7 +183,7 @@ pub fn compress_blob_journal(
     level: i32,
 ) -> Result<Vec<u8>> {
     let v = match c {
-        Compression::Xz => xz::compress_blob(src, level)?,
+        Compression::Xz => xz::compress_blob(src, max_size, level)?,
         Compression::Lz4 => lz4::compress_blob(src)?,
         Compression::Zstd => zstd::compress_blob(src),
         _ => return Err(Errno::EOPNOTSUPP),

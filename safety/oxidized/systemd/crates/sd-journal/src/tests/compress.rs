@@ -3,8 +3,10 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::AsFd;
 use std::process::Command;
 
+use sd_basic::hexdecoct::unhexmem;
 use sd_basic::path_util::find_executable;
 use sd_basic::random_util::random_bytes;
+use sd_basic::sha256::sha256_direct_hex;
 
 use super::*;
 
@@ -514,11 +516,9 @@ fn zlib_raw() {
     assert_eq!(decompress_zlib_raw(&v, 5000, 12), Err(Errno::EBADMSG));
 }
 
-/// What a corrupted input gives does not matter, as long as it is an answer.
-#[test]
-fn corrupted_input() {
+fn lines(n: usize) -> Vec<u8> {
     let mut text = Vec::new();
-    for i in 0..400 {
+    for i in 0..n {
         writeln!(
             text,
             "line {i} of {}, {}",
@@ -527,6 +527,67 @@ fn corrupted_input() {
         )
         .unwrap();
     }
+    text
+}
+
+/// The test files of XZ Utils and some for the filters.
+#[test]
+fn xz_files() {
+    let c = Compression::Xz;
+    let files = include_str!("xz.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#'));
+    for line in files {
+        let [name, hash, file] = line.split(' ').collect::<Vec<_>>()[..] else {
+            panic!("{line}");
+        };
+        let file = unhexmem(file).unwrap();
+        for size in [1, 100, file.len()] {
+            let pieces: Vec<&[u8]> = file.chunks(size).chain([&b""[..]]).collect();
+            match push_all(&mut decompressor_new(c), &pieces) {
+                Ok(v) => assert_eq!(sha256_direct_hex(v), hash, "{name}"),
+                Err(e) => assert_eq!((e, "bad"), (Errno::EBADMSG, hash), "{name}"),
+            }
+        }
+        for i in 0..file.len() {
+            let mut damaged = file.clone();
+            damaged[i] ^= 1 << (i % 8);
+            let _ = push_all(&mut decompressor_new(c), &[&damaged, b""]);
+        }
+    }
+}
+
+/// The output is the same as that of liblzma: `xz -T1 --check=none --lzma2=preset=LEVEL,dict=256KiB`, and `xz -T1` for
+/// the stream. The first one has `mode=fast,mf=hc4,nice=128,depth=4` instead of a preset.
+#[test]
+fn xz_presets() {
+    let c = Compression::Xz;
+    let data = lines(6000);
+    let hashes = [
+        "e1535b9c8d226759792a3252759dc761989faa8068d6d5e5e2c31a2d9b2c7b52",
+        "209024aa37e5f043b90f9123456fa0703530dbdaad5f557899bb79ea7f1b07d2",
+        "13241e9212e41b3606d3c8c2205e0dce021f045e65df9294f81d2c8e8637235c",
+        "347089e163da8e2b6355c15d4c3abd32b572494cf6906de44ab96ded7014588e",
+        "569294a78f16cd9f25178ca370af6c7158ebf1b6705d5fa9d5037b53a14fa4d1",
+        "05132c52f9a3f440b57659aa04eec33b8f0cdc36106b2e6047759891fbdfb783",
+        "88543d3040349182af84bf6524609368f25a59eb5e573c525f9999761b5931cb",
+        "0e3afb2269f226156ce2e041a5b36a2c051738b353013f28d0d6fb333e84265e",
+    ];
+    for (level, hash) in (-1..).zip(hashes) {
+        let v = compress_blob(c, &data, data.len(), level).unwrap();
+        assert_eq!(sha256_direct_hex(&v), hash, "{level}");
+        assert!(decompress_blob(c, &v, 0).unwrap() == data, "{level}");
+    }
+    assert_eq!(
+        sha256_direct_hex(compress_push(c, &data)),
+        "d4faa0726123bf38251d33ffeaecd0223680fedd51408f478af97cc4e7d2a6e5"
+    );
+}
+
+/// What a corrupted input gives does not matter, as long as it is an answer.
+#[test]
+fn corrupted_input() {
+    let text = lines(400);
     let mut seed = 1u64;
     let mut random = |n: usize| {
         seed = seed

@@ -1,66 +1,85 @@
-use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::io::{Cursor, Read, Write};
-use std::rc::Rc;
+//! The .xz format, with LZMA2 and the filters of liblzma.
 
-use lzma_rust2::filter::bcj::BcjReader;
-use lzma_rust2::filter::delta::DeltaReader;
-use lzma_rust2::{CheckType, EncodeMode, Lzma2Reader, LzmaOptions, MfType, XzOptions, XzWriter};
 use sd_basic::sha256::Sha256;
 use sd_basic::{Errno, Result};
 
 use super::{Decoder, Encoder, Step, fill};
+use filters::Filter;
+use match_finder::{Finder, Options};
 
-const CRC32: [u32; 256] = {
-    let mut table = [0; 256];
+mod decoder;
+mod encoder;
+mod filters;
+mod lzma;
+mod match_finder;
+
+/// The first table is for one byte, each other for one that is followed by as many bytes as its index says.
+const CRC32: [[u32; 256]; 8] = {
+    let mut tables = [[0; 256]; 8];
     let mut i = 0;
-    while i < 256 {
-        let mut c = i as u32;
+    while i < 256 * 8 {
+        let mut c = if i < 256 {
+            i as u32
+        } else {
+            tables[i / 256 - 1][i % 256]
+        };
         let mut k = 0;
         while k < 8 {
-            c = if c & 1 != 0 {
-                (c >> 1) ^ 0xEDB8_8320
-            } else {
-                c >> 1
-            };
+            c = (c >> 1) ^ ((c & 1) * 0xEDB8_8320);
             k += 1;
         }
-        table[i] = c;
+        tables[i / 256][i % 256] = c;
         i += 1;
     }
-    table
+    tables
 };
 
-const CRC64: [u64; 256] = {
-    let mut table = [0; 256];
+const CRC64: [[u64; 256]; 8] = {
+    let mut tables = [[0; 256]; 8];
     let mut i = 0;
-    while i < 256 {
-        let mut c = i as u64;
+    while i < 256 * 8 {
+        let mut c = if i < 256 {
+            i as u64
+        } else {
+            tables[i / 256 - 1][i % 256]
+        };
         let mut k = 0;
         while k < 8 {
-            c = if c & 1 != 0 {
-                (c >> 1) ^ 0xC96C_5795_D787_0F42
-            } else {
-                c >> 1
-            };
+            c = (c >> 1) ^ ((c & 1) * 0xC96C_5795_D787_0F42);
             k += 1;
         }
-        table[i] = c;
+        tables[i / 256][i % 256] = c;
         i += 1;
     }
-    table
+    tables
 };
 
 fn crc32(crc: u32, data: &[u8]) -> u32 {
-    !data
+    let (words, rest) = data.as_chunks::<8>();
+    let mut crc = !crc;
+    for word in words {
+        let x = u64::from_le_bytes(*word) ^ u64::from(crc);
+        crc = (0..8).fold(0, |c, i| {
+            c ^ CRC32[7 - i][usize::from((x >> (8 * i)) as u8)]
+        });
+    }
+    !rest
         .iter()
-        .fold(!crc, |c, b| (c >> 8) ^ CRC32[usize::from(c as u8 ^ b)])
+        .fold(crc, |c, b| c >> 8 ^ CRC32[0][usize::from(c as u8 ^ b)])
 }
 
 fn crc64(crc: u64, data: &[u8]) -> u64 {
-    !data
+    let (words, rest) = data.as_chunks::<8>();
+    let mut crc = !crc;
+    for word in words {
+        let x = u64::from_le_bytes(*word) ^ crc;
+        crc = (0..8).fold(0, |c, i| {
+            c ^ CRC64[7 - i][usize::from((x >> (8 * i)) as u8)]
+        });
+    }
+    !rest
         .iter()
-        .fold(!crc, |c, b| (c >> 8) ^ CRC64[usize::from(c as u8 ^ b)])
+        .fold(crc, |c, b| c >> 8 ^ CRC64[0][usize::from(c as u8 ^ b)])
 }
 
 enum Check {
@@ -111,6 +130,7 @@ impl Check {
 }
 
 const MAGIC: [u8; 6] = [0xFD, b'7', b'z', b'X', b'Z', 0];
+const STREAM_HEADER_SIZE: usize = 12;
 
 fn stream_header(check: u8) -> Vec<u8> {
     let mut v = MAGIC.to_vec();
@@ -163,83 +183,10 @@ fn read_vli(b: &mut &[u8]) -> Option<u64> {
     None
 }
 
-/// What the filters read from. They take running dry for the end.
-struct Shared(Rc<RefCell<VecDeque<u8>>>);
-
-impl Read for Shared {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().read(buf)
-    }
-}
-
-/// The filters other than LZMA2.
-struct Filters {
-    input: Rc<RefCell<VecDeque<u8>>>,
-    reader: Box<dyn Read>,
-    /// What went in and did not come out yet.
-    pending: usize,
-    /// How much of that has to stay behind, for the filters look ahead.
-    margin: usize,
-}
-
-impl Filters {
-    fn new(filters: &[(u64, &[u8])]) -> Option<Self> {
-        let input = Rc::new(RefCell::new(VecDeque::new()));
-        let mut reader: Box<dyn Read> = Box::new(Shared(input.clone()));
-        let mut n_bcj = 0;
-        for (id, props) in filters.iter().rev() {
-            if *id == 3 {
-                let [distance] = props else { return None };
-                reader = Box::new(DeltaReader::new(reader, usize::from(*distance) + 1));
-                continue;
-            }
-            let start = match props {
-                [] => 0,
-                _ if props.len() == 4 => u32::from_le_bytes(*props.first_chunk()?) as usize,
-                _ => return None,
-            };
-            n_bcj += 1;
-            reader = match id {
-                4 => Box::new(BcjReader::new_x86(reader, start)),
-                5 => Box::new(BcjReader::new_ppc(reader, start)),
-                6 => Box::new(BcjReader::new_ia64(reader, start)),
-                7 => Box::new(BcjReader::new_arm(reader, start)),
-                8 => Box::new(BcjReader::new_arm_thumb(reader, start)),
-                9 => Box::new(BcjReader::new_sparc(reader, start)),
-                10 => Box::new(BcjReader::new_arm64(reader, start)),
-                11 => Box::new(BcjReader::new_riscv(reader, start)),
-                _ => return None,
-            };
-        }
-        // A branch filter fills its buffer of 4K, hence behind another one it reads more than it is
-        // asked for: in that case wait for the end of the block.
-        Some(Self {
-            input,
-            reader,
-            pending: 0,
-            margin: if n_bcj > 1 { usize::MAX } else { 64 },
-        })
-    }
-
-    fn run(&mut self, data: &mut Vec<u8>, end: bool) -> Option<()> {
-        self.pending += data.len();
-        self.input.borrow_mut().extend(data.iter());
-        let n = if end {
-            self.pending
-        } else {
-            self.pending.saturating_sub(self.margin)
-        };
-        data.clear();
-        data.resize(n, 0);
-        self.reader.read_exact(data).ok()?;
-        self.pending -= n;
-        Some(())
-    }
-}
-
 struct Block {
-    lzma2: Lzma2Reader<Cursor<Vec<u8>>>,
-    filters: Option<Filters>,
+    lzma2: decoder::Lzma2,
+    /// In the order of decoding.
+    filters: Vec<Filter>,
     check: Check,
     header_size: u64,
     /// Of the compressed and the uncompressed data, if in the header.
@@ -325,18 +272,13 @@ impl Xz {
             40 => u32::MAX,
             _ => return None,
         };
-        // The dictionary is allocated in one piece, without a chance to report failure.
-        Vec::<u8>::new()
-            .try_reserve_exact(dict_size as usize + 16)
-            .ok()?;
-
         Some(Block {
-            lzma2: Lzma2Reader::new(Cursor::new(Vec::new()), dict_size, None),
-            filters: if filters.is_empty() {
-                None
-            } else {
-                Some(Filters::new(&filters)?)
-            },
+            lzma2: decoder::Lzma2::new(dict_size)?,
+            filters: filters
+                .into_iter()
+                .rev()
+                .map(|(id, props)| Filter::new(id, props))
+                .collect::<Option<_>>()?,
             check: Check::new(self.check),
             header_size: self.buffer.len() as u64,
             sizes: (compressed, uncompressed),
@@ -428,16 +370,12 @@ impl Xz {
 
                     let end = uncompressed == 0;
                     self.out.clear();
-                    if end {
-                        self.buffer.clear();
-                    } else {
-                        // The reader stops at the end of a chunk if it is not asked for more.
-                        self.out.resize(uncompressed, 0);
-                        *block.lzma2.inner_mut() = Cursor::new(std::mem::take(&mut self.buffer));
-                        block.lzma2.read_exact(&mut self.out).ok()?;
+                    if !end {
+                        block.lzma2.decode_chunk(&self.buffer, &mut self.out)?;
                     }
-                    if let Some(f) = &mut block.filters {
-                        f.run(&mut self.out, end)?;
+                    self.buffer.clear();
+                    for f in &mut block.filters {
+                        f.decode(&mut self.out, end);
                     }
                     block.check.update(&self.out);
                     if end {
@@ -537,80 +475,119 @@ impl Decoder for Xz {
     }
 }
 
-/// `ENOBUFS` for what is too short to become shorter.
-pub fn compress_blob(src: &[u8], level: i32) -> Result<Vec<u8>> {
-    let lzma_options = match level {
-        ..0 => LzmaOptions::new(
-            // 1 MB upstream. It is allocated in full, by whoever reads this, too.
-            src.len().next_power_of_two().clamp(4096, 1 << 20) as u32,
-            LzmaOptions::LC_DEFAULT,
-            LzmaOptions::LP_DEFAULT,
-            LzmaOptions::PB_DEFAULT,
-            EncodeMode::Fast,
-            128,
-            MfType::Hc4,
-            4,
-        ),
-        0..=9 => LzmaOptions::with_preset(level as u32),
-        _ => return Err(Errno::EINVAL),
+/// With nothing about the sizes in it, as the filters are LZMA2 only.
+fn block_header(o: &Options) -> Vec<u8> {
+    // For a power of two, which all presets have. 40 would be the last one.
+    let dict = (o.dict_size.ilog2() as u8).saturating_sub(12) * 2;
+    let mut v = vec![2, 0, 0x21, 1, dict, 0, 0, 0];
+    let crc = crc32(0, &v);
+    v.extend_from_slice(&crc.to_le_bytes());
+    v
+}
+
+/// `ENOBUFS` for what does not get shorter, or not as short as `max_size`.
+pub fn compress_blob(src: &[u8], max_size: usize, level: i32) -> Result<Vec<u8>> {
+    let mut options = match level {
+        ..0 => Options {
+            dict_size: 1 << 20,
+            fast: true,
+            finder: Finder::Hc4,
+            nice_len: 128,
+            depth: 4,
+        },
+        _ => Options::preset(level as usize).ok_or(Errno::EINVAL)?,
     };
     if src.len() < 80 {
         return Err(Errno::ENOBUFS);
     }
-    let options = XzOptions {
-        lzma_options,
-        check_type: CheckType::None,
-        block_size: None,
-        filters: Vec::new(),
-    };
-    let compress = || {
-        let mut w = XzWriter::new(Vec::new(), options)?;
-        w.write_all(src)?;
-        w.finish()
-    };
-    // Nothing but running out of space can go wrong.
-    let r: std::io::Result<_> = compress();
-    r.ok().ok_or(Errno::ENOBUFS)
+    // Upstream leaves it as it is. But the tables are cleared for each blob, and readers have to allocate it.
+    let needed = src.len().next_power_of_two().max(1 << 12);
+    options.dict_size = options
+        .dict_size
+        .min(u32::try_from(needed).unwrap_or(u32::MAX));
+
+    let header = block_header(&options);
+    let mut out = [stream_header(0), header.clone()].concat();
+    encoder::Lzma2::new(&options, Some(src.len())).encode(src, true, &mut out, max_size);
+    if out.len() > max_size {
+        return Err(Errno::ENOBUFS);
+    }
+    let unpadded = (out.len() - STREAM_HEADER_SIZE) as u64;
+    out.resize(out.len().next_multiple_of(4), 0);
+    let index = stream_index(&[(unpadded, src.len() as u64)]);
+    out.extend_from_slice(&index);
+    out.extend(stream_footer(index.len(), 0));
+    Ok(out)
 }
 
+const CHECK_CRC64: u8 = 4;
+
+/// What `lzma_easy_encoder()` does with the default preset.
 pub struct XzEncoder {
-    writer: Option<XzWriter<Vec<u8>>>,
-    empty: bool,
+    lzma2: encoder::Lzma2,
+    /// Only written if there is data.
+    block_header: Vec<u8>,
+    /// Of the block, with its header.
+    compressed: u64,
+    uncompressed: u64,
+    crc: u64,
+    started: bool,
 }
 
 impl XzEncoder {
     pub fn new() -> Result<Self> {
-        let writer = XzWriter::new(Vec::new(), XzOptions::with_preset(6))
-            .ok()
-            .ok_or(Errno::EIO)?;
+        let options = Options::preset(6).ok_or(Errno::EINVAL)?;
         Ok(Self {
-            writer: Some(writer),
-            empty: true,
+            lzma2: encoder::Lzma2::new(&options, None),
+            block_header: block_header(&options),
+            compressed: 0,
+            uncompressed: 0,
+            crc: 0,
+            started: false,
         })
+    }
+
+    fn encode(&mut self, data: &[u8], finish: bool) -> Vec<u8> {
+        let mut out = std::mem::take(&mut self.block_header);
+        self.lzma2.encode(data, finish, &mut out, usize::MAX);
+        self.compressed += out.len() as u64;
+        self.uncompressed += data.len() as u64;
+        self.crc = crc64(self.crc, data);
+        out
+    }
+
+    /// The beginning of the stream, if it was not written yet.
+    fn start(&mut self) -> Vec<u8> {
+        if std::mem::replace(&mut self.started, true) {
+            Vec::new()
+        } else {
+            stream_header(CHECK_CRC64)
+        }
     }
 }
 
 impl Encoder for XzEncoder {
     fn write(&mut self, data: &[u8]) -> Result<Vec<u8>> {
-        let w = self.writer.as_mut().ok_or(Errno::EIO)?;
-        w.write_all(data).ok().ok_or(Errno::EIO)?;
-        self.empty = false;
-        Ok(std::mem::take(w.inner_mut()))
+        let mut out = self.start();
+        if !data.is_empty() {
+            out.extend(self.encode(data, false));
+        }
+        Ok(out)
     }
 
     fn finish(&mut self) -> Result<Vec<u8>> {
-        let w = self.writer.take().ok_or(Errno::EIO)?;
-        if self.empty {
-            // The writer would add a block to the index that is not there.
-            let check = CheckType::Crc64 as u8;
-            let index = stream_index(&[]);
-            return Ok([
-                stream_header(check),
-                index.clone(),
-                stream_footer(index.len(), check),
-            ]
-            .concat());
+        let mut out = self.start();
+        let mut blocks = Vec::new();
+        if self.uncompressed > 0 {
+            out.extend(self.encode(&[], true));
+            let padding = self.compressed.next_multiple_of(4) - self.compressed;
+            out.extend((0..padding).map(|_| 0));
+            out.extend_from_slice(&self.crc.to_le_bytes());
+            blocks.push((self.compressed + 8, self.uncompressed));
         }
-        w.finish().ok().ok_or(Errno::EIO)
+        let index = stream_index(&blocks);
+        out.extend_from_slice(&index);
+        out.extend(stream_footer(index.len(), CHECK_CRC64));
+        Ok(out)
     }
 }
