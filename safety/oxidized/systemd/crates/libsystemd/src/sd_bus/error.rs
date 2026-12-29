@@ -4,7 +4,7 @@ use std::ffi::{CStr, VaList, c_char, c_int};
 use std::sync::{Mutex, PoisonError};
 
 use ::sd_bus::error::bus_error_name_to_errno as builtin_name_to_errno;
-use sd_basic::errno::errno_to_name;
+use sd_basic::errno::{errno_from_name, errno_to_name};
 use sd_basic::utf8::utf8_escape_non_printable;
 
 use super::types::{ErrorMaps, sd_bus_error, sd_bus_error_map};
@@ -66,17 +66,20 @@ unsafe fn entries(map: *const sd_bus_error_map) -> impl Iterator<Item = *const s
 
 unsafe fn bus_error_name_to_errno(name: *const c_char) -> c_int {
     let s = cs(name);
-    if !s.starts_with(b"System.Error.") {
-        let maps = ADDITIONAL_ERROR_MAPS
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        for map in maps.iter() {
-            for m in entries(*map) {
-                if streq((*m).name, name) {
-                    assert!((*m).code > 0, "checked when the table was added");
-                    return (*m).code;
-                }
+    if let Some(errno) = s.strip_prefix(b"System.Error.") {
+        // Not as an `Errno`, which does not know the newest ones.
+        let errno = str::from_utf8(errno).ok().and_then(errno_from_name);
+        return errno.unwrap_or(EIO);
+    }
+    let maps = ADDITIONAL_ERROR_MAPS
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    for map in maps.iter() {
+        for m in entries(*map) {
+            if streq((*m).name, name) {
+                assert!((*m).code > 0, "checked when the table was added");
+                return (*m).code;
             }
         }
     }
