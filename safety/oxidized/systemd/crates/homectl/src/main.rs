@@ -8,7 +8,7 @@ sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
     recommended: "libcrypto.so.4";
-    suggested: "libfido2.so.1", "libpwquality.so.1";
+    suggested: "libfido2.so.1";
 }
 
 mod fallback_shell;

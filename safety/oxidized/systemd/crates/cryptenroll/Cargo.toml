@@ -19,6 +19,7 @@ sd-daemon-shared = { path = "../sd-daemon-shared" }
 sd-device = { path = "../sd-device" }
 sd-dissect = { path = "../sd-dissect" }
 sd-event = { path = "../sd-event" }
+sd-pwquality = { path = "../sd-pwquality" }
 sd-shared = { path = "../sd-shared" }
 sd-tpm2 = { path = "../sd-tpm2" }
 sd-userdb = { path = "../sd-userdb" }

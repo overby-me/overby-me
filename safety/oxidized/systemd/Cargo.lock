@@ -780,6 +780,7 @@ dependencies = [
  "sd-crypt-hash",
  "sd-cryptsetup",
  "sd-home-shared",
+ "sd-pwquality",
  "sd-shared",
  "sd-userdb",
  "sd-varlink",
@@ -1849,6 +1850,7 @@ dependencies = [
  "sd-basic",
  "sd-bus",
  "sd-crypt-hash",
+ "sd-pwquality",
  "sd-shared",
  "sd-userdb",
  "sd-varlink",
@@ -1974,6 +1976,15 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+]
+
+[[package]]
+name = "sd-pwquality"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "sd-basic",
+ "sd-compress",
 ]
 
 [[package]]
@@ -2486,6 +2497,7 @@ dependencies = [
  "sd-device",
  "sd-dissect",
  "sd-event",
+ "sd-pwquality",
  "sd-shared",
  "sd-tpm2",
  "sd-userdb",
@@ -2608,6 +2620,7 @@ dependencies = [
  "sd-bus-shared",
  "sd-crypt-hash",
  "sd-dissect",
+ "sd-pwquality",
  "sd-shared",
  "sd-varlink",
  "systemd-shared",
@@ -3497,6 +3510,7 @@ dependencies = [
  "sd-net-shared",
  "sd-netlink",
  "sd-pkcs11",
+ "sd-pwquality",
  "sd-shared",
  "sd-tpm2",
  "sd-userdb",

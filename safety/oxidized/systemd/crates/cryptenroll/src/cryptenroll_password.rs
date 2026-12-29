@@ -2,14 +2,13 @@
 
 use sd_basic::ask_password_api::{AskPasswordFlags, AskPasswordRequest, ask_password_auto};
 use sd_basic::env_util::getenv_steal_erase;
-use sd_basic::errno::errno_is_not_supported;
 use sd_basic::escape::cescape;
 use sd_basic::fd_util::AT_FDCWD;
 use sd_basic::fileio::{ReadFullFileFlags, read_full_file_full};
 use sd_basic::memory_util::Erased;
-use sd_basic::password_quality_util::{check_password_quality, suggest_passwords};
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::{Errno, Result, log_error, log_error_errno, log_info, log_warning};
+use sd_pwquality::{check_password_quality, suggest_passwords};
 use sd_shared::cryptsetup_util::{CRYPT_ANY_SLOT, CryptDevice};
 use sd_shared::log_error_synthetic;
 
@@ -166,16 +165,10 @@ pub fn enroll_password(c: &EnrollContext, cd: &CryptDevice, volume_key: &[u8]) -
     let node = cd.device_name().unwrap_or_default();
     let password = new_password(c, &node)?;
 
-    let text = std::str::from_utf8(&password).map_err(|_e| Errno::EINVAL);
-    match text.and_then(|p| check_password_quality(p, None, None)) {
-        Ok(None) => {}
-        Ok(Some(error)) => log_warning!(
+    if let Some(error) = check_password_quality(&password, None, None) {
+        log_warning!(
             "Specified password does not pass quality checks ({error}), proceeding anyway."
-        ),
-        Err(e) if errno_is_not_supported(e) => {
-            log_warning!("Password quality check is not supported, proceeding anyway.");
-        }
-        Err(e) => return Err(log_error_errno!(e, "Failed to check password quality")),
+        );
     }
 
     let keyslot = cd

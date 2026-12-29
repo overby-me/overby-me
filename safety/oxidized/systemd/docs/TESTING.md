@@ -37,7 +37,7 @@ To run such a test by hand:
 ```sh
 libs=$(nix build --no-link --print-out-paths \
   nixpkgs#{openssl,cryptsetup,elfutils,libidn2,libfido2}^out \
-  nixpkgs#{util-linux,libpwquality}^lib | sed 's,$,/lib,' | paste -sd:)
+  nixpkgs#{util-linux}^lib | sed 's,$,/lib,' | paste -sd:)
 LD_LIBRARY_PATH=$libs cargo test -p sd-shared -- --nocapture
 ```
 
@@ -53,6 +53,7 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | `BOOT_LOADER=.../lib/boot-loader.so` | upstream's boot loader as a library for Linux, for boot: compares random input. `nix build .#checks.x86_64-linux.oxidized-systemd-unit-tests.bootLoader` builds it |
 | `LIBARCHIVE=.../lib/libarchive.so.13`, `LIBARCHIVE_TESTS=.../libarchive/test` | the original of sd-archive, and the archives in the tests of its sources: `cargo test --release -p sd-archive -- --ignored --nocapture` reads them with both, damages them and makes `$N` random ones, and writes entries with both. `crates/sd-archive/tests/make-archives.nu` makes archives with other programs for `$ARCHIVE_CORPUS` |
 | `LIBCRYPT=.../lib/libcrypt.so`, `LIBXCRYPT_TESTS=.../test` | a libxcrypt with all methods, such as `libxcrypt-legacy` of nixpkgs, and the tests in its sources, for sd-crypt-hash: `cargo test --release -p sd-crypt-hash -- --ignored --nocapture` compares the known answers and `$N` random passwords, settings and salts |
+| `LIBPWQUALITY=.../lib/libpwquality.so.1`, `LIBCRACK=.../lib/libcrack.so.2`, `CRACKLIB_DICT=.../pw_dict` | the originals of sd-pwquality, and a dictionary with the list of its words, `cracklib-small`, next to it: `cargo test --release -p sd-pwquality -- --ignored --nocapture` compares `$N` random configurations with 20 passwords each, and `$N` passwords with the dictionary and the names of users |
 | `LIBMOUNT=.../lib/libmount.so.1` | the original of our parsers and of the monitor, for sd-basic and systemd-core: `-- --ignored libmount` compares random tables, and what is noticed of random changes |
 | `LIBPCRE2=.../lib/libpcre2-8.so.0` | the original of our matcher, for sd-basic: `-- --ignored pcre2` compares 200,000 random patterns, or as many as `$N` says |
 | `LIBSELINUX=.../lib/libselinux.so.1`, `SELINUX_POLICIES=/etc/selinux/targeted:...`, `SEFCONTEXT_COMPILE=.../bin/sefcontext_compile` | the original of `sd_basic::selinux`: `-- --ignored same_labels` looks up paths in these policies and in 20,000 random ones, or as many as `$N` says, and compiles some of them with that program |

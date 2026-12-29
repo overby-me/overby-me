@@ -17,6 +17,7 @@ sd-bus = { path = "../sd-bus" }
 sd-bus-shared = { path = "../sd-bus-shared" }
 sd-crypt-hash = { path = "../sd-crypt-hash" }
 sd-dissect = { path = "../sd-dissect" }
+sd-pwquality = { path = "../sd-pwquality" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
 

@@ -1,0 +1,11 @@
+[package]
+name = "sd-pwquality"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later AND BSD-3-Clause"
+
+[dependencies]
+nix = { version = "0.31", features = ["fs", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-compress = { path = "../sd-compress" }

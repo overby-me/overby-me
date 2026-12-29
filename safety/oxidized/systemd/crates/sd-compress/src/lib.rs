@@ -246,12 +246,15 @@ pub fn decompress_blob_journal(c: Compression, src: &[u8], dst_max: usize) -> Re
     }
 }
 
+/// [`decompress_blob()`] for a program that needs no other format, and would only get larger with all of them.
+pub fn decompress_blob_gzip(src: &[u8], dst_max: usize) -> Result<Vec<u8>> {
+    decompress_blob_with(&mut gzip_bzip2::GzipBzip2::gzip(), src, dst_max, false)
+}
+
 /// At most `dst_max` bytes, 0 means all of them.
 pub fn decompress_blob(c: Compression, src: &[u8], dst_max: usize) -> Result<Vec<u8>> {
     match c {
-        Compression::Gzip => {
-            decompress_blob_with(&mut gzip_bzip2::GzipBzip2::gzip(), src, dst_max, false)
-        }
+        Compression::Gzip => decompress_blob_gzip(src, dst_max),
         Compression::Bzip2 => {
             decompress_blob_with(&mut gzip_bzip2::GzipBzip2::bzip2(), src, dst_max, false)
         }

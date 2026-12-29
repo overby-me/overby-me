@@ -153,7 +153,6 @@ pub mod osc_context;
 pub mod pam_util;
 pub mod parse_helpers;
 pub mod parse_util;
-pub mod password_quality_util;
 pub mod path_lookup;
 pub mod path_util;
 pub mod pcre2_util;

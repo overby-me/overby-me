@@ -13,7 +13,7 @@ pub use {
     libsystemd_network, sd_archive, sd_basic, sd_blkid, sd_boot_shared, sd_bpf, sd_bus,
     sd_bus_shared, sd_compress, sd_crypt_hash, sd_cryptsetup, sd_daemon_shared, sd_device,
     sd_dissect, sd_dns, sd_event, sd_fdisk, sd_home_shared, sd_hwdb, sd_journal, sd_machine_shared,
-    sd_net_shared, sd_netlink, sd_pkcs11, sd_shared, sd_tpm2, sd_userdb, sd_varlink,
+    sd_net_shared, sd_netlink, sd_pkcs11, sd_pwquality, sd_shared, sd_tpm2, sd_userdb, sd_varlink,
 };
 
 #[cfg(systemd_shared)]

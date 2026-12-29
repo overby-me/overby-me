@@ -5,7 +5,6 @@ use sd_basic::ask_password_api::{
 };
 use sd_basic::env_util::getenv_steal_erase;
 use sd_basic::glyph_util::{Glyph, emoji_enabled, glyph};
-use sd_basic::password_quality_util::suggest_passwords;
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::user_util::is_this_me;
 use sd_basic::{
@@ -18,6 +17,7 @@ use sd_home_shared::{
     user_record_set_fido2_user_verification_permitted, user_record_set_password,
     user_record_set_pkcs11_protected_authentication_path_permitted, user_record_set_token_pin,
 };
+use sd_pwquality::suggest_passwords;
 use sd_shared::log_error_synthetic;
 use sd_userdb::UserRecord;
 

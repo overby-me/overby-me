@@ -27,6 +27,7 @@ sd-bus-shared = { path = "../sd-bus-shared" }
 sd-crypt-hash = { path = "../sd-crypt-hash" }
 sd-cryptsetup = { path = "../sd-cryptsetup" }
 sd-home-shared = { path = "../sd-home-shared" }
+sd-pwquality = { path = "../sd-pwquality" }
 sd-shared = { path = "../sd-shared" }
 sd-userdb = { path = "../sd-userdb" }
 sd-varlink = { path = "../sd-varlink" }

@@ -210,6 +210,8 @@ in
         LIBARCHIVE = "${lib.getLib pkgs.libarchive}/lib/libarchive.so.13";
         LIBARCHIVE_TESTS = "${pkgs.libarchive.src}/libarchive/test";
         LIBCRYPT = "${pkgs.libxcrypt-legacy}/lib/libcrypt.so.1";
+        LIBCRACK = "${pkgs.cracklib}/lib/libcrack.so.2";
+        CRACKLIB_DICT = "${pkgs.cracklib}/share/cracklib/pw_dict";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
         LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";
         P11KIT_LIBRARY = "${lib.getLib pkgs.p11-kit}/lib/libp11-kit.so.0";
@@ -223,6 +225,7 @@ in
         PAM_SYSTEMD = "${package.upstream}/lib/security/pam_systemd.so";
         SOFTHSM_MODULE = "${pkgs.softhsm}/lib/softhsm/libsofthsm2.so";
         SOFTHSM_TOKENS = "${fixtures}/tokens";
+        LIBPWQUALITY = "${lib.getLib pkgs.libpwquality}/lib/libpwquality.so.1";
         # A look at each target, always with the same input. `just fuzz` is for more.
         FUZZ_ROUNDS = "1000";
         FUZZ_SECONDS = "20";

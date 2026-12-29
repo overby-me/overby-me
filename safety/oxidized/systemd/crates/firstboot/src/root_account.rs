@@ -12,11 +12,10 @@ use sd_basic::ask_password_api::{
 use sd_basic::chase::{ChaseFlags, chaseat};
 use sd_basic::copy::copy_rights;
 use sd_basic::creds_util::get_credential_user_password;
-use sd_basic::errno::{errno_is_not_supported, errno_of};
+use sd_basic::errno::errno_of;
 use sd_basic::glyph_util::Glyph;
 use sd_basic::lock_util::make_lock_file_at;
 use sd_basic::memory_util::explicit_bzero_safe;
-use sd_basic::password_quality_util::{check_password_quality, suggest_passwords};
 use sd_basic::prompt_util::{Prompt, PromptFlags, prompt_loop};
 use sd_basic::selinux_util::LabelContext;
 use sd_basic::stat_util::verify_regular_at;
@@ -30,6 +29,7 @@ use sd_basic::user_util::{
 };
 use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_info, log_warning};
 use sd_crypt_hash::hash_password;
+use sd_pwquality::{check_password_quality, suggest_passwords};
 use sd_shared::log_error_synthetic;
 
 use crate::{FirstBoot, read_credential_or_debug, should_configure};
@@ -229,13 +229,8 @@ impl FirstBoot {
                 log_info!("No password entered, skipping.");
                 return Ok(());
             }
-            match check_password_quality(&a[0], None, Some("root")) {
-                Ok(None) => {}
-                Ok(Some(error)) => log_warning!("Password is weak, accepting anyway: {error}"),
-                Err(e) if errno_is_not_supported(e) => {
-                    log_warning!("Password quality check is not supported, proceeding anyway.");
-                }
-                Err(e) => return Err(log_error_errno!(e, "Failed to check password quality")),
+            if let Some(error) = check_password_quality(&a[0], None, Some("root")) {
+                log_warning!("Password is weak, accepting anyway: {error}");
             }
             let b = ask_root_password("Please enter the new root password again:")?;
             if a[0] == b[0] {

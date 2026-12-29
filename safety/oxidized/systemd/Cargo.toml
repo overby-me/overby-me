@@ -141,6 +141,7 @@ members = [
   "crates/sd-pam",
   "crates/sd-pam-modules",
   "crates/sd-pkcs11",
+  "crates/sd-pwquality",
   "crates/sd-shared",
   "crates/sd-tls",
   "crates/sd-tpm2",
