@@ -95,7 +95,7 @@ All programs have upstream's names, but PAM modules, NSS modules and token plugi
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#what-is-installed-where).
 
 That puts the common code into each program. `just build-shared` builds them as they are installed, with that code once in
-`libsystemd-shared-262.so`, which takes 54 MB instead of 374: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-shared-library).
+`libsystemd-shared-262.so`, which takes 53 MB instead of 374: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-shared-library).
 
 ### On NixOS
 

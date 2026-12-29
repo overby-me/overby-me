@@ -8,6 +8,10 @@
 # directory with links to the libraries of its own without that one. A program would need libstd.so as another library otherwise,
 # which costs each start 0.7 ms and names it after the build of the compiler.
 
+# Pointers that have to be relocated take a few bits instead of 24 bytes, and there is no table for dynamic linkers before 2006: 2 MB of
+# 55 less. Needs glibc 2.36.
+const SMALLER = "-C link-arg=-Wl,-z,pack-relative-relocs -C link-arg=-Wl,--hash-style=gnu"
+
 def main --wrapped [--rpath: string, ...args: string] {
     let here = ($env.CURRENT_FILE | path dirname | path dirname)
     let target = ($env.CARGO_TARGET_DIR? | default $"($here)/target/shared" | path expand)
@@ -22,7 +26,7 @@ def main --wrapped [--rpath: string, ...args: string] {
     # Programs find it next to themselves, or where the package has it.
     let rpath = ($rpath | default "$ORIGIN")
     $env.CARGO_TARGET_DIR = $target
-    $env.RUSTFLAGS = $"($env.RUSTFLAGS? | default '') --cfg systemd_shared --sysroot=($copy) -C link-arg=-Wl,-rpath,($rpath)"
+    $env.RUSTFLAGS = $"($env.RUSTFLAGS? | default '') --cfg systemd_shared --sysroot=($copy) -C link-arg=-Wl,-rpath,($rpath) ($SMALLER)"
     let args = (if ($args | is-empty) { ["--workspace" "--bins"] } else { $args })
     ^cargo build --manifest-path $"($here)/Cargo.toml" ...$args
     # What rustc calls it cannot have a hyphen.

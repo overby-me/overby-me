@@ -58,11 +58,12 @@ can show, with the hardware that QEMU and the kernel emulate, is in the tests in
 ## 4. Worse than C
 
 - `--grep=` and `LogFilterPatterns=` lack PCRE2's UTF mode.
-- Size: 54 MB for all programs and their shared library, C has 29.
+- Size: 53 MB for all programs and their shared library, C has 29. With `opt-level = "s"` it would be 48, and `journalctl --verify`
+  would take a third longer.
 - Memory: 2.0 MB for each process of a booted system (proportional set size), C has 1.7. Most of it is code that is mapped, of which there
   is twice as much. The heap of PID 1 has 3.2 MB, that of C's 2.0. In other daemons it is 0.1 to 0.4 MB more.
 
-All of these are entries in [DEVIATIONS.md](DEVIATIONS.md) with the mark "Gap".
+What is missing in a program is an entry in [DEVIATIONS.md](DEVIATIONS.md) with the mark "Gap" as well.
 
 ## 5. Keeping it right
 
