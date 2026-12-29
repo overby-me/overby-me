@@ -1,16 +1,47 @@
 //! The same functions made of crates in pure Rust, without anything of OpenSSL. docs/ARCHITECTURE.md has a table of these crates and of
 //! what is wrong with them.
 
+use std::fmt;
+
+use nix::fcntl::AT_FDCWD;
+use sd_basic::ask_password_api::{AskPasswordFlags, AskPasswordRequest, ask_password_tty};
+use sd_basic::fileio::{ReadFullFileFlags, read_full_file_full};
 use sd_basic::hexdecoct::hexmem;
 use sd_basic::memory_util::Erased;
-use sd_basic::{Errno, Result, log_debug};
+use sd_basic::random_util::crypto_random_bytes;
+use sd_basic::sha256::sha256_direct;
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_full};
 use sd_crypto::cipher::Cipher;
 use sd_crypto::digest::{Digest, Hasher};
-use sd_crypto::kdf;
+use sd_crypto::ec::{Curve, EcPrivateKey, EcPublicKey};
+use sd_crypto::eddsa::{EdCurve, EdPrivateKey};
+use sd_crypto::key::{PrivateKey as Private, PublicKey as Public, curve_from_parameters};
+use sd_crypto::rsa::RsaPublicKey;
+use sd_crypto::x509::Certificate;
+use sd_crypto::{kdf, pkcs7};
 
-// Until this module has all functions.
-use super::Argon2IdParameters;
-pub use super::library::*;
+use super::{
+    Argon2IdParameters, CertificateSource, CertificateSourceType, EVP_PKEY_EC, EVP_PKEY_RSA,
+    KeySource, KeySourceType, NID_SECP384R1, NID_SECP521R1, NID_X9_62_PRIME256V1,
+    X509_FINGERPRINT_SIZE,
+};
+use crate::log_error_synthetic;
+
+const EVP_PKEY_ED25519: i32 = 1087;
+const EVP_PKEY_ED448: i32 = 1088;
+
+/// The numbers that OpenSSL has for the curves
+const CURVES: [(i32, Curve); 9] = [
+    (409, Curve::P192),
+    (713, Curve::P224),
+    (NID_X9_62_PRIME256V1, Curve::P256),
+    (NID_SECP384R1, Curve::P384),
+    (NID_SECP521R1, Curve::P521),
+    (927, Curve::BrainpoolP256r1),
+    (928, Curve::BrainpoolP256t1),
+    (931, Curve::BrainpoolP384r1),
+    (932, Curve::BrainpoolP384t1),
+];
 
 /// There is always something to work with.
 pub fn dlopen_libcrypto(_log_level: i32) -> Result {
@@ -229,6 +260,457 @@ pub fn kdf_hkdf_sha256(key: &[u8], salt: &[u8], info: &[u8], size: usize) -> Res
     kdf_hkdf_derive("SHA256", key, salt, info, size)
 }
 
+/// A public key, or a private one, which includes the public one
+pub struct Pkey {
+    public: Public,
+    private: Option<Private>,
+}
+
+pub type PrivateKey = Pkey;
+
+impl From<Public> for Pkey {
+    fn from(public: Public) -> Self {
+        let private = None;
+        Self { public, private }
+    }
+}
+
+impl TryFrom<Private> for Pkey {
+    type Error = Errno;
+
+    fn try_from(private: Private) -> Result<Self> {
+        Ok(Self {
+            public: private.public_key()?,
+            private: Some(private),
+        })
+    }
+}
+
+impl fmt::Debug for Pkey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Pkey({})", self.type_name())
+    }
+}
+
+impl Pkey {
+    /// `EVP_PKEY_get_base_id()`: [`EVP_PKEY_RSA`], [`EVP_PKEY_EC`] or something else
+    pub fn base_id(&self) -> i32 {
+        match &self.public {
+            Public::Rsa(_) => EVP_PKEY_RSA,
+            Public::Ec(_) => EVP_PKEY_EC,
+            Public::Ed(k) if k.curve() == EdCurve::Ed448 => EVP_PKEY_ED448,
+            Public::Ed(_) => EVP_PKEY_ED25519,
+        }
+    }
+
+    fn type_name(&self) -> &'static str {
+        match self.base_id() {
+            EVP_PKEY_RSA => "rsaEncryption",
+            EVP_PKEY_EC => "id-ecPublicKey",
+            EVP_PKEY_ED448 => "ED448",
+            _ => "ED25519",
+        }
+    }
+
+    fn private(&self) -> Result<&Private> {
+        self.private.as_ref().ok_or_else(|| {
+            log_debug!("This is not a private key.");
+            Errno::ENOTRECOVERABLE
+        })
+    }
+
+    fn ec(&self) -> Result<&EcPublicKey> {
+        match &self.public {
+            Public::Ec(k) => Ok(k),
+            _ => Err(self.wrong_type()),
+        }
+    }
+
+    fn rsa(&self) -> Result<&RsaPublicKey> {
+        match &self.public {
+            Public::Rsa(k) => Ok(k),
+            _ => Err(self.wrong_type()),
+        }
+    }
+
+    fn wrong_type(&self) -> Errno {
+        log_debug!(
+            "This cannot be done with a key of the type {}.",
+            self.type_name()
+        );
+        Errno::ENOTRECOVERABLE
+    }
+
+    /// A new private key.
+    pub fn generate_ed25519() -> Result<Self> {
+        EdPrivateKey::generate(EdCurve::Ed25519)
+            .and_then(|k| Private::Ed(k).try_into())
+            .map_err(|_e| log_error_synthetic!(Errno::EIO, "Failed to generate Ed25519 key pair."))
+    }
+
+    /// The private key in a PEM file with these contents, `None` if there is none.
+    pub fn from_pem(pem: &[u8]) -> Result<Option<Self>> {
+        // The library does not say either why it finds nothing.
+        Ok(Private::from_pem(pem, ask_passphrase)
+            .unwrap_or(None)
+            .and_then(|k| k.try_into().ok()))
+    }
+
+    /// The private key, not encrypted.
+    pub fn to_pem(&self) -> Result<Vec<u8>> {
+        self.private()?.to_pem().map(|pem| pem.to_vec())
+    }
+}
+
+/// Upstream leaves this to libcrypto, which asks on the terminal, and only there.
+fn ask_passphrase() -> Result<Erased> {
+    let request = AskPasswordRequest {
+        message: Some("Enter PEM pass phrase:"),
+        until: sd_basic::time::USEC_INFINITY,
+        ..Default::default()
+    };
+    let l = ask_password_tty(&request, AskPasswordFlags::empty())?;
+    let first = l.first().ok_or(Errno::ENOANO)?;
+    Ok(Erased::from(first.as_bytes().to_vec()))
+}
+
+pub fn openssl_pubkey_from_pem(pem: &[u8]) -> Result<Pkey> {
+    // The library has the same error for everything that it cannot read.
+    match Public::from_pem(pem) {
+        Ok(Some(key)) => Ok(key.into()),
+        _ => {
+            log_debug!("Failed to parse PEM");
+            Err(Errno::EOPNOTSUPP)
+        }
+    }
+}
+
+pub fn openssl_pubkey_to_pem(pkey: &Pkey) -> Result<String> {
+    String::from_utf8(pkey.public.to_pem()?).map_err(|_e| Errno::EBADMSG)
+}
+
+/// A public key in DER, as in a certificate (SubjectPublicKeyInfo)
+pub fn openssl_pubkey_from_der(der: &[u8]) -> Result<Pkey> {
+    Public::from_der(der).map(Pkey::from)
+}
+
+/// The public part of a key.
+pub fn openssl_extract_public_key(private_key: &Pkey) -> Result<Pkey> {
+    Ok(private_key.public.clone().into())
+}
+
+/// Whether two keys have the same public part
+pub fn evp_pkey_eq(a: &Pkey, b: &Pkey) -> bool {
+    a.public == b.public
+}
+
+/// Encrypts with RSA-OAEP and this digest algorithm, for the mask as well, `EOPNOTSUPP` if it is not known.
+///
+/// The NUL at the end of the C string is part of the label, as the TPM 2.0 specification wants it: pass
+/// "DUPLICATE", and the label is these letters and a NUL. No label and an empty one, which is a NUL, are
+/// different things.
+///
+/// # Panics
+/// If there is nothing to encrypt.
+#[expect(clippy::panic_in_result_fn, reason = "an assertion in C, too")]
+pub fn rsa_oaep_encrypt_bytes(
+    pkey: &Pkey,
+    digest_alg: &str,
+    label: Option<&str>,
+    decrypted: &[u8],
+) -> Result<Vec<u8>> {
+    assert!(!decrypted.is_empty(), "there is something to encrypt");
+    let d = fetch_digest(digest_alg)?;
+    if label.is_some_and(|l| l.contains('\0')) {
+        return Err(Errno::EINVAL);
+    }
+    let label = label.map_or(Vec::new(), |l| [l.as_bytes(), b"\0"].concat());
+    pkey.rsa()?.encrypt_oaep(d, &label, decrypted)
+}
+
+/// The size of a disk encryption key to encrypt with this RSA key, as PKCS#11 tokens do. `EBADMSG` if it is
+/// not an RSA key.
+pub fn rsa_pkey_to_suitable_key_size(pkey: &Pkey) -> Result<usize> {
+    let Public::Rsa(key) = &pkey.public else {
+        log_debug!("X.509 certificate does not refer to RSA key.");
+        return Err(Errno::EBADMSG);
+    };
+    log_debug!("Bits in RSA key: {}", key.bits());
+    // OAEP needs twice the size of the digest and 2 bytes. Half the size of the modulus leaves room for it.
+    Ok(key.bits() / 8 / 2)
+}
+
+/// A public RSA key. Both numbers are big-endian.
+///
+/// # Panics
+/// If one of them is empty.
+#[expect(clippy::panic_in_result_fn, reason = "an assertion in C, too")]
+pub fn rsa_pkey_from_n_e(n: &[u8], e: &[u8]) -> Result<Pkey> {
+    assert!(!n.is_empty() && !e.is_empty(), "both numbers are there");
+    RsaPublicKey::from_n_e(n, e).map(|k| Public::Rsa(k).into())
+}
+
+/// "n" and "e" of an RSA key, big-endian and without leading zeros.
+pub fn rsa_pkey_to_n_e(pkey: &Pkey) -> Result<(Vec<u8>, Vec<u8>)> {
+    pkey.rsa().map(RsaPublicKey::n_e)
+}
+
+/// `ENOTRECOVERABLE` for another one, which includes SM2: with that it is the same in C, though upstream has it in its table.
+fn curve(curve_id: i32) -> Result<Curve> {
+    CURVES
+        .iter()
+        .find_map(|(id, curve)| (*id == curve_id).then_some(*curve))
+        .ok_or_else(|| {
+            log_debug!("ECC curve id {curve_id} not supported");
+            Errno::ENOTRECOVERABLE
+        })
+}
+
+/// A public key on the curve with this NID. Both coordinates are big-endian.
+pub fn ecc_pkey_from_curve_x_y(curve_id: i32, x: &[u8], y: &[u8]) -> Result<Pkey> {
+    EcPublicKey::from_x_y(curve(curve_id)?, x, y).map(|k| Public::Ec(k).into())
+}
+
+/// The NID of the curve, and the coordinates, big-endian and as wide as the field of the curve: TPMs refuse
+/// a key without its leading zeros, and the name of an object is a hash of them.
+pub fn ecc_pkey_to_curve_x_y(pkey: &Pkey) -> Result<(i32, Vec<u8>, Vec<u8>)> {
+    let key = pkey.ec()?;
+    let id = CURVES
+        .iter()
+        .find_map(|(id, curve)| (*curve == key.curve()).then_some(*id));
+    let (x, y) = key.x_y();
+    Ok((id.ok_or(Errno::EOPNOTSUPP)?, x.to_vec(), y.to_vec()))
+}
+
+/// Generates a private key on the curve with this NID.
+pub fn ecc_pkey_new(curve_id: i32) -> Result<Pkey> {
+    Private::Ec(EcPrivateKey::generate(curve(curve_id)?)?).try_into()
+}
+
+/// The secret that two keys share: it is the same with the private key of either and the public one of the
+/// other.
+pub fn ecc_ecdh(private_pkey: &Pkey, peer_pkey: &Pkey) -> Result<Erased> {
+    match private_pkey.private()? {
+        Private::Ec(k) => k.ecdh(peer_pkey.ec()?),
+        _ => Err(private_pkey.wrong_type()),
+    }
+}
+
+/// A digest of the public key: of `RSAPublicKey` in DER, or of the uncompressed point on a curve.
+pub fn pubkey_fingerprint(pkey: &Pkey, digest_alg: &str) -> Result<Vec<u8>> {
+    openssl_digest(digest_alg, &pkey.public.to_raw()?)
+}
+
+/// Signs the digest of `data`, or `data` itself without an algorithm, which only some types of keys can,
+/// such as Ed25519.
+pub fn digest_and_sign(
+    digest_alg: Option<&str>,
+    private_key: &Pkey,
+    data: &[u8],
+) -> Result<Vec<u8>> {
+    let d = digest_alg.map(fetch_digest).transpose()?;
+    private_key.private()?.sign(d, data)
+}
+
+/// Whether `signature` is one of `data` by this key, as [`digest_and_sign()`] makes them.
+pub fn digest_verify(
+    digest_alg: Option<&str>,
+    public_key: &Pkey,
+    signature: &[u8],
+    data: &[u8],
+) -> Result<bool> {
+    let d = digest_alg.map(fetch_digest).transpose()?;
+    public_key.public.verify(d, signature, data)
+}
+
+/// A new key for a volume, and what to save so that the holder of the private key can get at it again: the
+/// key encrypted with RSA-OAEP, or the public key of an ephemeral key pair, with which ECDH leads to it.
+/// The digest algorithm for OAEP is SHA-1 if there is none.
+pub fn pkey_generate_volume_keys(
+    pkey: &Pkey,
+    rsa_oaep_digest_alg: Option<&str>,
+) -> Result<(Erased, Vec<u8>)> {
+    match &pkey.public {
+        Public::Rsa(_) => {
+            let size = rsa_pkey_to_suitable_key_size(pkey)?;
+            log_debug!("Generating {size} bytes random key.");
+            let mut decrypted_key = Erased::from(vec![0; size]);
+            crypto_random_bytes(&mut decrypted_key)
+                .map_err(|e| log_debug_errno!(e, "Failed to generate random key"))?;
+            // No label is what CKZ_DATA_SPECIFIED with an empty source is for PKCS#11.
+            let digest_alg = rsa_oaep_digest_alg.unwrap_or("SHA-1");
+            let saved_key = rsa_oaep_encrypt_bytes(pkey, digest_alg, None, &decrypted_key)
+                .map_err(|e| log_debug_errno!(e, "Failed to RSA-OAEP encrypt random key"))?;
+            Ok((decrypted_key, saved_key))
+        }
+        Public::Ec(peer) => {
+            let ephemeral = EcPrivateKey::generate(peer.curve())
+                .map_err(|e| log_debug_errno!(e, "Failed to generate a new EC keypair"))?;
+            let decrypted_key = ephemeral
+                .ecdh(peer)
+                .map_err(|e| log_debug_errno!(e, "Failed to derive shared secret"))?;
+            Ok((decrypted_key, ephemeral.public_key().point().to_vec()))
+        }
+        _ => {
+            log_debug!("Unsupported public key type: {}", pkey.type_name());
+            Err(Errno::EOPNOTSUPP)
+        }
+    }
+}
+
+/// A public EC key as PKCS#11 has it: `CKA_EC_PARAMS` (ECParameters) and `CKA_EC_POINT` (an octet string), both in DER.
+/// The curve has to have a name.
+pub fn ecc_pkey_from_params_point(params: &[u8], mut point: &[u8]) -> Result<Pkey> {
+    use crate::pkcs7::der;
+
+    let curve = curve_from_parameters(params).map_err(|e| {
+        log_debug!("Unable to decode CKA_EC_PARAMS.");
+        if e == Errno::EBADMSG {
+            Errno::EINVAL
+        } else {
+            e
+        }
+    })?;
+    let Some((der::OCTET_STRING, point, _)) = der::read(&mut point) else {
+        log_debug!("Unable to decode CKA_EC_POINT.");
+        return Err(Errno::EINVAL);
+    };
+    EcPublicKey::from_point(curve, point).map(|k| Public::Ec(k).into())
+}
+
+/// The compressed form of a point on the curve that ECParameters in DER describe.
+pub fn ecc_point_compress(params: &[u8], uncompressed_point: &[u8]) -> Result<Vec<u8>> {
+    let curve = curve_from_parameters(params)
+        .map_err(|_e| log_error_synthetic!(Errno::EINVAL, "Unable to decode CKA_EC_PARAMS"))?;
+    EcPublicKey::from_point(curve, uncompressed_point)
+        .map(|k| k.compressed_point())
+        .map_err(|_e| {
+            log_error_synthetic!(Errno::EINVAL, "Unable to decode an uncompressed EC point")
+        })
+}
+
+pub struct X509(Certificate);
+
+impl fmt::Debug for X509 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("X509")
+    }
+}
+
+/// Engines and providers are libraries for OpenSSL.
+fn only_files(source: Option<&str>) -> Errno {
+    log_debug!(
+        "This systemd was built without OpenSSL, and cannot use its engine or provider '{}'.",
+        source.unwrap_or_default()
+    );
+    Errno::EOPNOTSUPP
+}
+
+/// Reads a certificate from a PEM file. `EOPNOTSUPP` for a provider.
+pub fn openssl_load_x509_certificate(
+    source: &CertificateSource,
+    certificate: &str,
+) -> Result<X509> {
+    let r = if source.kind == CertificateSourceType::File {
+        let flags = ReadFullFileFlags::CONNECT_SOCKET;
+        read_full_file_full(AT_FDCWD, certificate, None, None, flags, None)
+            .map_err(|e| log_debug_errno!(e, "Failed to read certificate file '{certificate}'"))
+            .and_then(|pem| Certificate::from_pem(&pem))
+    } else {
+        Err(only_files(source.source.as_deref()))
+    };
+    r.map(X509).map_err(|e| {
+        let source = source.source.as_deref().unwrap_or("(null)");
+        log_debug_errno!(
+            e,
+            "Failed to load certificate '{certificate}' from OpenSSL certificate source {source}"
+        )
+    })
+}
+
+/// Reads a private key from a PEM file. `EOPNOTSUPP` for an engine or provider, which is what the PIN would be for.
+pub fn openssl_load_private_key_with_request(
+    source: &KeySource,
+    private_key: &str,
+    _request: &AskPasswordRequest,
+) -> Result<Pkey> {
+    openssl_load_private_key(source, private_key)
+}
+
+pub fn openssl_load_private_key(source: &KeySource, private_key: &str) -> Result<Pkey> {
+    if source.kind != KeySourceType::File {
+        return Err(only_files(source.source.as_deref()));
+    }
+    let flags = ReadFullFileFlags::SECURE
+        | ReadFullFileFlags::WARN_WORLD_READABLE
+        | ReadFullFileFlags::CONNECT_SOCKET;
+    let rawkey = read_full_file_full(AT_FDCWD, private_key, None, None, flags, None)
+        .map(Erased::from)
+        .map_err(|e| log_debug_errno!(e, "Failed to read key file '{private_key}'"))?;
+    Private::from_pem(&rawkey, ask_passphrase)?
+        .ok_or_else(|| {
+            log_debug!("Failed to parse PEM private key");
+            Errno::EOPNOTSUPP
+        })?
+        .try_into()
+}
+
+pub fn x509_to_der(certificate: &X509, _log_level: i32) -> Result<Vec<u8>> {
+    Ok(certificate.0.der().to_vec())
+}
+
+pub fn x509_get_pubkey(certificate: &X509) -> Result<Pkey> {
+    certificate.0.public_key().map(Pkey::from)
+}
+
+/// Whom the certificate is for, as text.
+pub fn x509_get_subject_oneline(certificate: &X509) -> Result<String> {
+    certificate.0.subject_oneline()
+}
+
+/// The SHA-256 digest of the certificate in DER
+pub fn x509_fingerprint(certificate: &X509) -> Result<[u8; X509_FINGERPRINT_SIZE]> {
+    Ok(sha256_direct(certificate.0.der()))
+}
+
+/// A certificate in DER, `EBADMSG` if it is none. What comes after the certificate is ignored.
+pub fn x509_from_der(der: &[u8]) -> Result<X509> {
+    Certificate::from_der(der).map(X509)
+}
+
+/// A detached PKCS#7 signature of `data` without any attributes, in DER.
+pub fn pkcs7_sign_detached(
+    certificate: &X509,
+    private_key: &Pkey,
+    data: &[u8],
+    log_level: i32,
+) -> Result<Vec<u8>> {
+    pkcs7::sign_detached(&certificate.0, private_key.private()?, data)
+        .inspect_err(|_| log_full!(log_level, "Failed to calculate PKCS7 signature"))
+}
+
+/// Whether one of these certificates, given as (name, PEM), made the detached signature of the data. Neither the
+/// validity of the certificates is checked nor who issued them. `EINVAL` if the signature is not one in DER.
+pub fn pkcs7_verify_detached(
+    signature: &[u8],
+    data: &[u8],
+    certificates: &[(String, Vec<u8>)],
+) -> Result<bool> {
+    let certificates: Vec<_> = certificates
+        .iter()
+        .filter_map(|(name, pem)| {
+            Certificate::from_pem(pem)
+                .inspect_err(|_| log_debug!("Failed to load X509 certificate '{name}', ignoring."))
+                .ok()
+        })
+        .collect();
+    let good = pkcs7::verify_detached(signature, data, &certificates)?;
+    if good {
+        log_debug!("Userspace PKCS#7 validation succeeded.");
+    }
+    Ok(good)
+}
+
 #[cfg(test)]
 #[allow(
     clippy::duplicate_mod,
@@ -236,3 +718,23 @@ pub fn kdf_hkdf_sha256(key: &[u8], salt: &[u8], info: &[u8], size: usize) -> Res
 )]
 #[path = "../tests/crypto_util.rs"]
 mod interface_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto_util::{
+        parse_openssl_certificate_source_argument, parse_openssl_key_source_argument,
+    };
+
+    #[test]
+    fn neither_engines_nor_providers() {
+        for source in ["engine:pkcs11", "provider:default"] {
+            let source = parse_openssl_key_source_argument(source).unwrap();
+            let key = openssl_load_private_key(&source, "file:/dev/null");
+            assert_eq!(key.err(), Some(Errno::EOPNOTSUPP));
+        }
+        let source = parse_openssl_certificate_source_argument("provider:default").unwrap();
+        let certificate = openssl_load_x509_certificate(&source, "file:/dev/null");
+        assert_eq!(certificate.err(), Some(Errno::EOPNOTSUPP));
+    }
+}

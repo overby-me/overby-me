@@ -3,6 +3,7 @@
 
 use sd_basic::hexdecoct::unhexmem;
 use sd_crypto::digest::Digest;
+use sd_crypto::ec::{Curve, EcPrivateKey};
 use serde_json::Value;
 
 use super::*;
@@ -49,13 +50,14 @@ fn verdict(case: &Value) -> Verdict {
     }
 }
 
-/// Counts verdicts, and what became of the cases: `(library, rust)`.
+/// Counts the verdicts, and collects where one of the two comes to another one.
 #[derive(Default)]
 struct Verdicts {
     valid: usize,
     invalid: usize,
     acceptable: usize,
-    differences: Vec<String>,
+    wrong: Vec<String>,
+    wrong_in_library: Vec<String>,
 }
 
 impl Verdicts {
@@ -69,27 +71,31 @@ impl Verdicts {
         let wanted = match v {
             Verdict::Valid => true,
             Verdict::Invalid => false,
-            Verdict::Acceptable => library,
+            // Being stricter is fine.
+            Verdict::Acceptable => library && rust,
         };
-        if library != wanted || rust != wanted {
-            let (id, comment, flags) = (&case["tcId"], &case["comment"], &case["flags"]);
-            self.differences.push(format!(
-                "{name} {id} {comment} {flags}: {v:?}, library {library}, rust {rust}"
-            ));
+        let (id, comment, flags) = (&case["tcId"], &case["comment"], &case["flags"]);
+        let what = format!("{name} {id} {comment} {flags}: {v:?}");
+        if rust != wanted {
+            self.wrong.push(what);
+        } else if library != wanted && v != Verdict::Acceptable {
+            self.wrong_in_library.push(what);
         }
     }
 
-    /// `known` are the differences that we have an explanation for.
     #[track_caller]
-    fn check(&self, what: &str, known: usize) {
+    fn check(&self, what: &str) {
         println!(
-            "{what}: {} valid, {} invalid, {} acceptable",
-            self.valid, self.invalid, self.acceptable
+            "{what}: {} valid, {} invalid, {} acceptable, {} of them wrong in the library",
+            self.valid,
+            self.invalid,
+            self.acceptable,
+            self.wrong_in_library.len()
         );
-        for d in &self.differences {
-            println!("  {d}");
+        for w in &self.wrong_in_library {
+            println!("  wrong in the library: {w}");
         }
-        assert_eq!(self.differences.len(), known, "{what}");
+        assert!(self.wrong.is_empty(), "{what}: {:#?}", self.wrong);
     }
 }
 
@@ -138,7 +144,7 @@ fn macs_and_key_derivation() {
             );
         }
     }
-    v.check("HMAC", 0);
+    v.check("HMAC");
 
     let mut v = Verdicts::default();
     for (file, digest) in digests("hkdf_", "") {
@@ -158,7 +164,7 @@ fn macs_and_key_derivation() {
             );
         }
     }
-    v.check("HKDF", 0);
+    v.check("HKDF");
 
     let mut v = Verdicts::default();
     for (file, digest) in digests("pbkdf2_hmac", "").into_iter().take(5) {
@@ -179,7 +185,7 @@ fn macs_and_key_derivation() {
             );
         }
     }
-    v.check("PBKDF2", 0);
+    v.check("PBKDF2");
 }
 
 #[test]
@@ -208,7 +214,7 @@ fn ciphers() {
             }
         }
     }
-    v.check("CBC", 0);
+    v.check("CBC");
 
     // The initialization vector is the number of the sector in 8 bytes.
     let mut v = Verdicts::default();
@@ -233,7 +239,7 @@ fn ciphers() {
             rust::openssl_encrypt(&name, &key, &iv, &msg) == Ok(ct),
         );
     }
-    v.check("XTS", 0);
+    v.check("XTS");
 
     let mut v = Verdicts::default();
     for (group, case) in cases(&["aes_gcm".to_owned()]) {
@@ -255,5 +261,116 @@ fn ciphers() {
             right(rust::openssl_aead_decrypt(&name, &key, &iv, &ct, &tag)),
         );
     }
-    v.check("GCM", 0);
+    v.check("GCM");
+}
+
+/// "secp256r1" of a file, and the curve
+const CURVES: [(&str, Curve); 6] = [
+    ("secp224r1", Curve::P224),
+    ("secp256r1", Curve::P256),
+    ("secp384r1", Curve::P384),
+    ("secp521r1", Curve::P521),
+    ("brainpoolP256r1", Curve::BrainpoolP256r1),
+    ("brainpoolP384r1", Curve::BrainpoolP384r1),
+];
+
+fn exists(name: &str) -> bool {
+    let directory = std::env::var("WYCHEPROOF").expect("$WYCHEPROOF is not set");
+    std::path::Path::new(&format!("{directory}/{name}_test.json")).exists()
+}
+
+#[test]
+#[ignore = "needs $WYCHEPROOF and libcrypto"]
+fn signatures() {
+    need_library();
+    let verify = |v: &mut Verdicts, file: &str, digest: Option<&str>| {
+        for (group, case) in cases(&[file.to_owned()]) {
+            let der = hex(&group["publicKeyDer"]);
+            let (msg, sig) = (hex(&case["msg"]), hex(&case["sig"]));
+            let l = library::openssl_pubkey_from_der(&der)
+                .and_then(|k| library::digest_verify(digest, &k, &sig, &msg));
+            let r = rust::openssl_pubkey_from_der(&der)
+                .and_then(|k| rust::digest_verify(digest, &k, &sig, &msg));
+            v.add(file, &case, l == Ok(true), r == Ok(true));
+        }
+    };
+    let mut files = 0;
+    let mut v = Verdicts::default();
+    for (curve, _) in CURVES {
+        for (file, digest) in digests(&format!("ecdsa_{curve}_"), "") {
+            if exists(&file) {
+                files += 1;
+                verify(&mut v, &file, Some(digest));
+            }
+        }
+    }
+    println!("{files} files");
+    v.check("ECDSA");
+
+    let (mut files, mut v) = (0, Verdicts::default());
+    for bits in [2048, 3072, 4096, 8192] {
+        for (file, digest) in digests(&format!("rsa_signature_{bits}_"), "") {
+            if exists(&file) {
+                files += 1;
+                verify(&mut v, &file, Some(digest));
+            }
+        }
+    }
+    println!("{files} files");
+    v.check("RSA");
+
+    let mut v = Verdicts::default();
+    verify(&mut v, "ed25519", None);
+    v.check("Ed25519");
+    let mut v = Verdicts::default();
+    verify(&mut v, "ed448", None);
+    v.check("Ed448");
+
+    // Signatures to be made, which are always the same with PKCS#1 v1.5
+    let (mut n, mut unbalanced) = (0, 0);
+    for bits in [1024, 1536, 2048, 3072, 4096] {
+        for (group, case) in cases(&[format!("rsa_pkcs1_{bits}_sig_gen")]) {
+            let pem = group["privateKeyPem"].as_str().unwrap();
+            // The crate wants primes of the same size, which all keys have but these.
+            let Some(key) = rust::Pkey::from_pem(pem.as_bytes()).unwrap() else {
+                unbalanced += 1;
+                continue;
+            };
+            let digest = group["sha"].as_str().unwrap();
+            let sig = rust::digest_and_sign(Some(digest), &key, &hex(&case["msg"])).unwrap();
+            assert_eq!(sig, hex(&case["sig"]), "{bits} {digest} {}", case["tcId"]);
+            n += 1;
+        }
+    }
+    println!(
+        "{n} RSA signatures are the ones that they should be, {unbalanced} are with keys that we refuse"
+    );
+    assert!(n > 3 * unbalanced);
+}
+
+#[test]
+#[ignore = "needs $WYCHEPROOF and libcrypto"]
+fn ecdh() {
+    need_library();
+    let mut v = Verdicts::default();
+    for (name, curve) in CURVES {
+        let file = format!("ecdh_{name}");
+        for (_, case) in cases(&[file.clone()]) {
+            let (public, shared) = (hex(&case["public"]), hex(&case["shared"]));
+            // The number is signed.
+            let private = EcPrivateKey::from_secret(curve, &hex(&case["private"])).unwrap();
+            let pem = sd_crypto::key::PrivateKey::Ec(private).to_pem().unwrap();
+            let l = library::openssl_pubkey_from_der(&public)
+                .and_then(|p| library::ecc_ecdh(&library::Pkey::from_pem(&pem)?.unwrap(), &p));
+            let r = rust::openssl_pubkey_from_der(&public)
+                .and_then(|p| rust::ecc_ecdh(&rust::Pkey::from_pem(&pem)?.unwrap(), &p));
+            v.add(
+                &file,
+                &case,
+                l.is_ok_and(|s| s[..] == shared),
+                r.is_ok_and(|s| s[..] == shared),
+            );
+        }
+    }
+    v.check("ECDH");
 }

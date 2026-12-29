@@ -3,7 +3,10 @@
 use sd_basic::hexdecoct::unhexmem;
 
 use super::*;
-use crate::crypto_util::{NID_X9_62_PRIME256V1, parse_openssl_key_source_argument};
+use crate::crypto_util::{
+    NID_X9_62_PRIME256V1, parse_openssl_certificate_source_argument,
+    parse_openssl_key_source_argument,
+};
 
 pub fn hex(s: &str) -> Vec<u8> {
     unhexmem(s).unwrap()
@@ -159,6 +162,28 @@ fn kdf_ss_derive_test() {
         "ed25a0043d6c1eb28296da1f9ab138dafee18f4c937bfc43601d4ee6e7634199",
         "30EB1A1E9DEA7DE4DDB8F3FDF50A01E30581D606C1228D98AFF691DF743AC2EE9D99EFD2AE1946C079AA18C9524877FA65D5065F0DAED058AB3416AF80EB2B73",
     );
+}
+
+#[test]
+fn certificate_from_provider() {
+    if !available() {
+        return;
+    }
+    let path = std::env::temp_dir().join(format!(
+        "test-crypto-util-provider-{}.pem",
+        std::process::id()
+    ));
+    std::fs::write(&path, interface_tests::CERTIFICATE).unwrap();
+    let uri = format!("file:{}", path.display());
+    let source = parse_openssl_certificate_source_argument("provider:default").unwrap();
+    let provided = openssl_load_x509_certificate(&source, &uri).unwrap();
+    assert_eq!(
+        x509_fingerprint(&provided).unwrap()[..],
+        hex("350e9d1f0954f010f257cff3a673909c13b254a1a20f4ca045cfd5a24ffcb485")
+    );
+    let missing = openssl_load_x509_certificate(&source, &format!("{uri}.missing"));
+    assert_eq!(missing.err(), Some(Errno::ENOENT));
+    std::fs::remove_file(path).unwrap();
 }
 
 /// An encrypted key that a provider reads: the password comes from a credential through ask-password.

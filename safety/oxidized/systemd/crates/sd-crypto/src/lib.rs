@@ -15,4 +15,6 @@ pub mod eddsa;
 pub mod kdf;
 pub mod key;
 pub mod pem;
+pub mod pkcs7;
 pub mod rsa;
+pub mod x509;

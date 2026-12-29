@@ -24,10 +24,11 @@ use sd_basic::{
 
 use super::{
     Argon2IdParameters, CertificateSource, CertificateSourceType, EVP_PKEY_EC, EVP_PKEY_RSA,
-    KeySource, KeySourceType, NID_UNDEF, RsaPadding, X509_FINGERPRINT_SIZE,
+    KeySource, KeySourceType, RsaPadding, X509_FINGERPRINT_SIZE,
 };
 use crate::log_error_synthetic;
 
+const NID_UNDEF: c_int = 0;
 const EVP_PKEY_PUBLIC_KEY: c_int = 0x02 | 0x04 | 0x80;
 const RSA_PKCS1_OAEP_PADDING: c_int = 4;
 const RSA_PKCS1_PSS_PADDING: c_int = 6;

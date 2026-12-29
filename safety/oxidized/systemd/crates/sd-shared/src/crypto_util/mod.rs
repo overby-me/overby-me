@@ -12,7 +12,7 @@ use crate::log_error_synthetic;
 
 #[cfg(test)]
 mod comparison;
-/// Also there if the crates are used, for what these cannot do.
+#[cfg(any(test, not(crypto_in_rust)))]
 pub mod library;
 /// The tests compare both.
 #[cfg(any(test, crypto_in_rust))]
@@ -24,7 +24,6 @@ pub const X509_FINGERPRINT_SIZE: usize = SHA256_DIGEST_SIZE;
 pub const EVP_PKEY_RSA: i32 = 6;
 pub const EVP_PKEY_EC: i32 = 408;
 
-pub(crate) const NID_UNDEF: i32 = 0;
 pub const NID_X9_62_PRIME256V1: i32 = 415;
 pub const NID_SECP384R1: i32 = 715;
 pub const NID_SECP521R1: i32 = 716;

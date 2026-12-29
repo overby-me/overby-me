@@ -9,7 +9,7 @@ use super::*;
 use crate::crypto_util::library::tests::{self as library, hex, rsa_pkey_new};
 use crate::crypto_util::{
     Argon2IdParameters, CertificateSource, EVP_PKEY_EC, EVP_PKEY_RSA, NID_SECP384R1, NID_SECP521R1,
-    NID_X9_62_PRIME256V1, parse_openssl_certificate_source_argument,
+    NID_X9_62_PRIME256V1,
 };
 
 /// The library makes keys and signatures for the other way too, and takes its results.
@@ -851,7 +851,7 @@ fn sign_and_extract() {
     assert_eq!(rsa_pkey_to_suitable_key_size(&ed25519), Err(Errno::EBADMSG));
 }
 
-const CERTIFICATE: &str = "\
+pub const CERTIFICATE: &str = "\
 -----BEGIN CERTIFICATE-----\n\
 MIIBQTCB6aADAgECAhQyBYKcwyzeP5z9pX+cNaOZp7pUsDAKBggqhkjOPQQDAjAP\n\
 MQ0wCwYDVQQDDAR0ZXN0MCAXDTI2MTIyNjIxNTYxNloYDzIxMjYxMjAyMjE1NjE2\n\
@@ -877,12 +877,6 @@ fn certificate() {
     // What `openssl x509 -fingerprint -sha256` prints
     let fingerprint = hex("350e9d1f0954f010f257cff3a673909c13b254a1a20f4ca045cfd5a24ffcb485");
     assert_eq!(x509_fingerprint(&certificate).unwrap()[..], fingerprint);
-
-    let source = parse_openssl_certificate_source_argument("provider:default").unwrap();
-    let provided = openssl_load_x509_certificate(&source, &format!("file:{path}")).unwrap();
-    assert_eq!(x509_fingerprint(&provided).unwrap()[..], fingerprint);
-    let missing = openssl_load_x509_certificate(&source, &format!("file:{path}.missing"));
-    assert_eq!(missing.err(), Some(Errno::ENOENT));
 
     let mut der = x509_to_der(&certificate, LOG_DEBUG).unwrap();
     der.push(0);

@@ -7,8 +7,11 @@ use sd_basic::log::LOG_DEBUG;
 
 use super::{library, rust};
 
+mod certificates;
 mod ciphers;
 mod hashes;
+mod keys;
+mod signatures;
 mod wycheproof;
 
 const NO_LIBRARY: &str = "libcrypto.so.4 or .3 has to be in $LD_LIBRARY_PATH";
@@ -58,25 +61,89 @@ impl Random {
 
     /// Damages it in one place.
     fn damage(&mut self, data: &[u8]) -> Vec<u8> {
-        let mut data = data.to_vec();
         if data.is_empty() {
             return vec![0];
         }
-        let i = self.below(data.len());
-        match self.below(6) {
-            0 => data.truncate(i),
-            1 => drop(data.remove(i)),
-            2 => data.insert(i, self.next() as u8),
-            3 => data[i] = self.pick(&[0, 1, 0x7f, 0x80, 0xff]),
-            _ => data[i] ^= 1 << self.below(8),
+        loop {
+            let mut damaged = data.to_vec();
+            let i = self.below(damaged.len());
+            match self.below(6) {
+                0 => damaged.truncate(i),
+                1 => drop(damaged.remove(i)),
+                2 => damaged.insert(i, self.next() as u8),
+                3 => damaged[i] = self.pick(&[0, 1, 0x7f, 0x80, 0xff]),
+                _ => damaged[i] ^= 1 << self.below(8),
+            }
+            if damaged != data {
+                return damaged;
+            }
         }
-        data
     }
+}
+
+/// Where the damage is, with what is around it: "at 12 of 300: 30 0d [06 -> 07] 09"
+fn difference(whole: &[u8], damaged: &[u8]) -> String {
+    let at = whole
+        .iter()
+        .zip(damaged)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let around = |d: &[u8]| {
+        sd_basic::hexdecoct::hexmem(&d[at.saturating_sub(8).min(d.len())..(at + 6).min(d.len())])
+    };
+    format!(
+        "at {at} of {}, now {}: {} -> {}",
+        whole.len(),
+        damaged.len(),
+        around(whole),
+        around(damaged)
+    )
 }
 
 /// As many rounds as `$N` says.
 fn rounds(default: usize) -> usize {
     std::env::var("N").map_or(default, |n| n.parse().unwrap())
+}
+
+/// All files below the directories in `$CERTIFICATES`, separated by colons.
+fn corpus() -> Vec<(String, Vec<u8>)> {
+    fn walk(path: &std::path::Path, files: &mut Vec<(String, Vec<u8>)>) {
+        for e in std::fs::read_dir(path).into_iter().flatten().flatten() {
+            let (path, kind) = (e.path(), e.file_type().unwrap());
+            if kind.is_dir() {
+                walk(&path, files);
+            } else if kind.is_file() && e.metadata().is_ok_and(|m| m.len() < 1 << 20) {
+                files.push((path.display().to_string(), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    let directories = std::env::var("CERTIFICATES").expect("$CERTIFICATES is not set");
+    for d in directories.split(':') {
+        walk(d.as_ref(), &mut files);
+    }
+    files.sort();
+    files
+}
+
+/// The blocks in PEM format with a label that ends like this, whole and in DER.
+fn pem_blocks(files: &[(String, Vec<u8>)], label: &str) -> Vec<(String, Vec<u8>, Vec<u8>)> {
+    let mut found = Vec::new();
+    for (path, text) in files {
+        for block in sd_crypto::pem::blocks(text).filter(|b| b.label.ends_with(label) && !b.headers)
+        {
+            if let Some(data) = &block.data {
+                found.push((
+                    path.clone(),
+                    sd_crypto::pem::encode(block.label, data).to_vec(),
+                    data.to_vec(),
+                ));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.2.cmp(&b.2));
+    found.dedup_by(|a, b| a.2 == b.2);
+    found
 }
 
 /// How many cases there were, how many of them succeeded in both, and which errors were not the same. Two that both
