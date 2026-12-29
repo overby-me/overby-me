@@ -43,6 +43,24 @@
       ];
     })
     .config.system.build.toplevel;
+
+  # Asks each bus for the name of its host, with libsystemd as programs of others do.
+  askLibrary = pkgs.writers.writePython3 "ask-library" {flakeIgnore = ["E501"];} ''
+    import ctypes
+    import os
+    import sys
+
+    sd = ctypes.CDLL("${lib.getLib package}/lib/libsystemd.so.0")
+    HOSTNAMED = [b"org.freedesktop.hostname1", b"/org/freedesktop/hostname1",
+                 b"org.freedesktop.hostname1", b"Hostname"]
+    for kind, name in zip(sys.argv[1::2], sys.argv[2::2]):
+        bus, answer = ctypes.c_void_p(), ctypes.c_char_p()
+        r = sd[f"sd_bus_open_system_{kind}"](ctypes.byref(bus), name.encode())
+        if r >= 0:
+            r = sd.sd_bus_get_property_string(bus, *HOSTNAMED, None,
+                                              ctypes.byref(answer))
+        print(kind, name, os.strerror(-r) if r < 0 else answer.value.decode())
+  '';
 in
   pkgs.testers.nixosTest {
     name = "oxidized-systemd-machines";
@@ -221,6 +239,21 @@ in
           machine.fail("systemctl is-active inside")
           assert '"guest"' in remotely("hostnamectl -H localhost/guest --json=short")
           machine.fail("systemctl --host=root@localhost:1 is-system-running </dev/null 2>&1")
+
+      with subtest("Programs of others with the library, over ssh and into a container"):
+          answers = {
+              "remote localhost": "machine",
+              "remote root@localhost:22": "machine",
+              "remote localhost/guest": "guest",
+              "machine .host": "machine",
+              "machine guest": "guest",
+              "machine nobody": "Host is down",
+              "machine -": "Invalid argument",
+          }
+          said = remotely(f"${askLibrary} {' '.join(answers)}")
+          assert said.splitlines() == [f"{name} {answer}" for name, answer in answers.items()], said
+          said = remotely("${askLibrary} remote localhost:1")
+          assert "machine" not in said, said
 
       with subtest("systemd-stdio-bridge with a container"):
           bridge = "unixexec:path=/run/current-system/sw/bin/systemd-stdio-bridge,argv1=--machine=guest"
