@@ -70,6 +70,7 @@ in {
         "machines"
         "desktop"
         "homes"
+        "report"
       ]
       ++ [
         (check "unit-tests" (pkgs:

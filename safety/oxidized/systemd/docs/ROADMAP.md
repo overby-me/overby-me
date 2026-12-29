@@ -36,7 +36,6 @@ show with the hardware that QEMU and the kernel emulate is in the tests in `nixo
 - **vmspawn**: `--coco=` on a host with SEV-SNP or TDX (TEST-94-COCO wants one). QEMU's command line is the same as with C, but no
   confidential machine was ever started. Other architectures than x86-64.
 - **Clouds**: imds with a real provider, attestation reports from confidential virtual machines.
-- **Services**: upload targets of systemd-report.
 - **Old kernels**: nsresourced before Linux 6.2.
 - **The C libraries**: a desktop whose programs all use them, big-endian and 32-bit systems, and AArch64. sd-bus with a container or over `ssh`.
 - One comparison ran once and with mistakes in its script: systemd-import and importd as root and as a user with foreign UIDs. The
