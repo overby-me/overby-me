@@ -84,8 +84,6 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Fixed**: `sd_journal_open_files_fd()` with the same descriptor twice fails with `EEXIST`. C uses freed memory.
 - **Accepted**: `dlclose()` does not unload `libudev.so.1` while a thread exists that has logged a debug message in it. Nothing logs one
   unless a program calls `udev_set_log_priority()`.
-- **Gap**: `sd_journal_send()` with a `long double` that another field follows. Rust has no type for it, so the list of arguments is
-  taken apart by hand: on x86-64, on AArch64, where nobody has tested it, and nowhere else (`EOPNOTSUPP`).
 - **Accepted**: data of the journal that was compressed stays readable a little longer than in C, where the next look at any field
   overwrites it.
 - **Fixed**: `sd_json_variant_equal()` compares objects with an empty key. C crashes, unless they were parsed: it marks the key that it

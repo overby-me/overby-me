@@ -121,6 +121,7 @@ static void send_all(void) {
                             "CHAR=%c%lc", 'c', (wint_t) 0xe9, "STRING=%s %ls %.3s", "s", wide, "cut off", "POINTER=%p %p", (void *) 0x1234, NULL, "END=%d", 42, NULL));
         R((sd_journal_send)("FLOAT=%f %e %g %a %.2f %F %G", 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, "MORE=%.1f %.1f %.1f %.1f %.1f", 8.5, 9.5, 10.5, 11.5, 12.5, "LONG_DOUBLE=%Lf %.3Le", 1.25L, 2.5L, "END=%s %.1f %d", "s", 13.5, 42, NULL));
         R((sd_journal_send)("A=%d", 1, "LONG_DOUBLE=%Lf", 3.75L, "B=%d %d %d %d %d", 2, 3, 4, 5, 6, "LONG_DOUBLE=%.1Lf %d %.1Lf", 4.5L, 7, 5.5L, "C=%s", "end", NULL));
+        R((sd_journal_send)("LONG_DOUBLE=%Lf %*.*Lf", 1.25L, 9, 3, 1e30L, "POSITION=%2$s %1$d %3$.1Lf %2$s", 7, "seven", 0.5L, "WIDTH=%*d|%-*d|%.*f|%*.*f|%.*s", 5, 1, 6, 2, 3, 1.23456, 9, 2, 2.34567, 2, "abc", "LONG=%ld %lld %zu %hhd %p", 1L << 40, 1LL << 50, (size_t) 4, 5, NULL, "%s=%lc %ls", "WIDE", (wint_t) 0xe9, wide, "PERCENT=%% %m", "NAN=%Lf %Lg", __builtin_nanl(""), -__builtin_infl(), "EMPTY=%s", "", "NUL=%cx", 0, "COUNT=12%n", &n, "END=%d", 42, NULL)); printf("%d\n", n);
         R((sd_journal_send)("WIDTH=%*d|%-*d|%.*f|%*.*f|%.*s", 5, 1, 6, 2, 3, 1.23456, 9, 2, 2.34567, 2, "abc", "END=%d", 42, NULL)); R((sd_journal_send)("POSITION=%2$s %1$d %2$s", 7, "seven", "END=%s", "x", NULL));
         R((sd_journal_send)("COUNT=%s%n", "12345", &n, "END=%d", 42, NULL)); printf("%d\n", n);
         errno = EACCES; int r = (sd_journal_send)("ERROR=%m", "ERROR_%s=%m", "AGAIN", NULL); printf("%d, errno %d\n", r, errno); receive();

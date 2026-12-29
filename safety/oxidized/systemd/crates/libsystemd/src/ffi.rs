@@ -169,8 +169,8 @@ unsafe extern "C" {
     fn vasprintf(strp: *mut *mut c_char, format: *const c_char, ap: VaList<'_>) -> c_int;
 }
 
-/// The text that `printf()` would print, or NULL if there is no format.
-pub(crate) struct Formatted(*mut c_char);
+/// The text that `printf()` would print, or NULL if there is no format, and its length.
+pub(crate) struct Formatted(*mut c_char, usize);
 
 impl Formatted {
     /// # Safety
@@ -178,11 +178,20 @@ impl Formatted {
     /// `format` is NULL or a C string, and the arguments fit it.
     pub(crate) unsafe fn new(format: *const c_char, ap: VaList<'_>) -> Result<Self> {
         let mut s = ptr::null_mut();
-        // SAFETY: see above.
-        if !format.is_null() && unsafe { vasprintf(&raw mut s, format, ap) } < 0 {
-            return Err(Errno::ENOMEM);
+        if format.is_null() {
+            return Ok(Self(s, 0));
         }
-        Ok(Self(s))
+        // SAFETY: see above.
+        let n = unsafe { vasprintf(&raw mut s, format, ap) };
+        match usize::try_from(n) {
+            Ok(n) => Ok(Self(s, n)),
+            Err(_) => Err(Errno::ENOMEM),
+        }
+    }
+
+    /// Unlike `strlen()` with what comes after a NUL byte.
+    pub(crate) const fn len(&self) -> usize {
+        self.1
     }
 
     pub(crate) const fn as_ptr(&self) -> *const c_char {

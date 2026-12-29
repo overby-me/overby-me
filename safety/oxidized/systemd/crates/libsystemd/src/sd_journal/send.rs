@@ -177,86 +177,35 @@ unsafe extern "C" {
     fn parse_printf_format(fmt: *const c_char, n: usize, argtypes: *mut c_int) -> usize;
 }
 
-/// Takes a `long double` out of the list. Rust has no type for it, but how it is passed is fixed.
+const LONG_DOUBLE: c_int = PA_DOUBLE | PA_FLAG_LONG_DOUBLE;
+
+/// The types of the arguments of `format`.
 ///
 /// # Safety
 ///
-/// It is the next argument.
-#[cfg(target_arch = "x86_64")]
-unsafe fn skip_long_double(ap: &mut VaList<'_>) -> Result {
-    #[repr(C)]
-    struct Inner {
-        gp_offset: u32,
-        fp_offset: u32,
-        overflow_arg_area: *const c_void,
-        reg_save_area: *const c_void,
-    }
-    const { assert!(size_of::<Inner>() == size_of::<VaList<'_>>(), "va_list") };
-    let ap = (&raw mut *ap).cast::<Inner>();
-    // SAFETY: the layout of va_list is part of the ABI. There a long double is always on the stack, aligned to 16 bytes.
-    unsafe {
-        let p = (*ap).overflow_arg_area.cast::<u8>();
-        (*ap).overflow_arg_area = p.add(p.align_offset(16) + 16).cast();
-    }
-    Ok(())
+/// `format` is a C string.
+unsafe fn argument_types(format: *const c_char) -> Vec<c_int> {
+    let mut types = vec![0; 128];
+    // SAFETY: see above, and there is room for as many types as we say.
+    let n = unsafe { parse_printf_format(format, types.len(), types.as_mut_ptr()) };
+    assert!(n < types.len(), "a format with too many arguments");
+    types.truncate(n);
+    types
 }
 
-/// Likewise. It is as large as a vector register, and on the stack if there is none left.
+/// `VA_FORMAT_ADVANCE()`: takes arguments out of the list, none of which is a `long double`.
 ///
 /// # Safety
 ///
-/// It is the next argument.
-#[cfg(target_arch = "aarch64")]
-unsafe fn skip_long_double(ap: &mut VaList<'_>) -> Result {
-    #[repr(C)]
-    struct Inner {
-        stack: *const c_void,
-        gr_top: *const c_void,
-        vr_top: *const c_void,
-        gr_offs: c_int,
-        vr_offs: c_int,
-    }
-    const { assert!(size_of::<Inner>() == size_of::<VaList<'_>>(), "va_list") };
-    let ap = (&raw mut *ap).cast::<Inner>();
-    // SAFETY: the layout of va_list is part of the ABI.
-    unsafe {
-        if (*ap).vr_offs < 0 {
-            (*ap).vr_offs += 16;
-        } else {
-            let p = (*ap).stack.cast::<u8>();
-            (*ap).stack = p.add(p.align_offset(16) + 16).cast();
-        }
-    }
-    Ok(())
-}
-
-/// Nobody has looked up yet how it is passed on others.
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-unsafe fn skip_long_double(_ap: &mut VaList<'_>) -> Result {
-    Err(Errno::EOPNOTSUPP)
-}
-
-/// `VA_FORMAT_ADVANCE()`: takes the arguments of `format` out of the list.
-///
-/// # Safety
-///
-/// They are the next ones.
-#[expect(
-    clippy::panic_in_result_fn,
-    clippy::unreachable,
-    reason = "C asserts both as well"
-)]
-unsafe fn skip_arguments(format: *const c_char, ap: &mut VaList<'_>) -> Result {
-    let mut types = [0; 128];
-    // SAFETY: a C string, and room for as many types as we say. The arguments have those types.
-    unsafe {
-        let n = parse_printf_format(format, types.len(), types.as_mut_ptr());
-        assert!(n < types.len(), "a format with too many arguments");
-        for t in &types[..n] {
-            const SHORT: c_int = PA_INT | PA_FLAG_SHORT;
-            const LONG: c_int = PA_INT | PA_FLAG_LONG;
-            const LONG_LONG: c_int = PA_INT | PA_FLAG_LONG_LONG;
-            const LONG_DOUBLE: c_int = PA_DOUBLE | PA_FLAG_LONG_DOUBLE;
+/// The next ones have these types.
+#[expect(clippy::unreachable, reason = "C asserts it as well")]
+unsafe fn skip_arguments(types: &[c_int], ap: &mut VaList<'_>) {
+    const SHORT: c_int = PA_INT | PA_FLAG_SHORT;
+    const LONG: c_int = PA_INT | PA_FLAG_LONG;
+    const LONG_LONG: c_int = PA_INT | PA_FLAG_LONG_LONG;
+    for t in types {
+        // SAFETY: see above.
+        unsafe {
             match *t {
                 t if t & PA_FLAG_PTR != 0 => _ = ap.next_arg::<*const c_void>(),
                 PA_STRING | PA_WSTRING | PA_POINTER => _ = ap.next_arg::<*const c_void>(),
@@ -264,12 +213,112 @@ unsafe fn skip_arguments(format: *const c_char, ap: &mut VaList<'_>) -> Result {
                 LONG => _ = ap.next_arg::<c_long>(),
                 LONG_LONG => _ = ap.next_arg::<c_longlong>(),
                 PA_FLOAT | PA_DOUBLE => _ = ap.next_arg::<c_double>(),
-                LONG_DOUBLE => skip_long_double(ap)?,
                 t => unreachable!("an argument of the unknown type {t:#x}"),
             }
         }
     }
-    Ok(())
+}
+
+// Rust has no type for a `long double`, and each processor passes it in another way. But printf() can take one out of the
+// list: once there was one, we do not advance the list anymore, and have what precedes an argument printed as well.
+
+/// Conversions with a position, `%2$d`, for all of the types.
+fn conversions(types: &[c_int]) -> Vec<u8> {
+    let conversion = |(i, t): (usize, &c_int)| {
+        let what = match *t {
+            LONG_DOUBLE => ".0Le",
+            PA_FLOAT | PA_DOUBLE => ".0e",
+            t if t & PA_FLAG_PTR != 0 => "p",
+            PA_STRING | PA_WSTRING | PA_POINTER => "p",
+            t if t & PA_FLAG_LONG_LONG != 0 => "lld",
+            t if t & PA_FLAG_LONG != 0 => "ld",
+            _ => "d",
+        };
+        format!("%{}${what}", i + 1)
+    };
+    types
+        .iter()
+        .enumerate()
+        .map(conversion)
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// The same format for a list that has `n` more arguments in front.
+fn move_positions(format: &[u8], n: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(format.len());
+    let mut rest = format;
+    // Of the next argument, for conversions that name none.
+    let mut next = n + 1;
+    // "2$" at the start of `s` has two parts: the number, and what follows.
+    let position = |s: &[u8]| -> Option<(usize, usize)> {
+        let digits = s.iter().take_while(|b| b.is_ascii_digit()).count();
+        let number = str::from_utf8(&s[..digits]).ok()?.parse::<usize>().ok()?;
+        (s.get(digits) == Some(&b'$')).then_some((number, digits + 1))
+    };
+    while let Some(i) = rest.iter().position(|b| *b == b'%') {
+        out.extend_from_slice(&rest[..=i]);
+        rest = &rest[i + 1..];
+        match rest.first() {
+            // printf() fails then.
+            None => break,
+            Some(b @ (b'%' | b'm')) => {
+                out.push(*b);
+                rest = &rest[1..];
+                continue;
+            }
+            Some(_) => {}
+        }
+        let own = position(rest).map(|(number, length)| {
+            rest = &rest[length..];
+            number + n
+        });
+        // The arguments of width and precision come first.
+        let mut conversion = Vec::new();
+        while let Some((b, r)) = rest.split_first() {
+            rest = r;
+            conversion.push(*b);
+            if *b == b'*' {
+                let number = if let Some((number, length)) = position(rest) {
+                    rest = &rest[length..];
+                    number + n
+                } else {
+                    next += 1;
+                    next - 1
+                };
+                conversion.extend_from_slice(format!("{number}$").as_bytes());
+            } else if b.is_ascii_alphabetic() && !b"hlLqjztZI".contains(b) {
+                break;
+            }
+        }
+        let own = own.unwrap_or_else(|| {
+            next += 1;
+            next - 1
+        });
+        out.extend_from_slice(format!("{own}$").as_bytes());
+        out.extend_from_slice(&conversion);
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
+/// What `format` prints with the arguments that come after those of `types`.
+///
+/// # Safety
+///
+/// The arguments of the list have these types, and then fit `format`, which is a C string.
+unsafe fn format_after(types: &[c_int], format: &[u8], ap: &VaList<'_>) -> Result<Vec<u8>> {
+    let before = [&*conversions(types), b"\0"].concat();
+    // At the end, so that "%n" does not count them.
+    let all = [&*move_positions(format, types.len()), &before].concat();
+    // SAFETY: see above, and both are terminated.
+    unsafe {
+        let before = Formatted::new(before.as_ptr().cast(), ap.clone())?;
+        let all = Formatted::new(all.as_ptr().cast(), ap.clone())?;
+        // A NUL byte ends the field, as in C.
+        let text = bytes(all.as_ptr());
+        Ok(text[..text.len().min(all.len() - before.len())].to_vec())
+    }
 }
 
 /// The fields of a list that has a format, its arguments, the next format, and so on until a NULL.
@@ -279,16 +328,47 @@ unsafe fn skip_arguments(format: *const c_char, ap: &mut VaList<'_>) -> Result {
 /// It is like that.
 unsafe fn format_fields(mut format: *const c_char, mut ap: VaList<'_>) -> Result<Vec<Vec<u8>>> {
     let mut fields = Vec::new();
+    // Of all arguments from where the list is, once there is no way to advance it.
+    let mut passed = Vec::new();
     while !format.is_null() {
         // SAFETY: see above.
         unsafe {
-            let field = Formatted::new(format, ap.clone())?;
-            fields.push(trim_end(bytes(field.as_ptr())).to_vec());
-            skip_arguments(format, &mut ap)?;
-            format = ap.next_arg::<*const c_char>();
+            let types = argument_types(format);
+            if passed.is_empty() {
+                let field = Formatted::new(format, ap.clone())?;
+                fields.push(trim_end(bytes(field.as_ptr())).to_vec());
+            } else {
+                fields.push(trim_end(&format_after(&passed, bytes(format), &ap)?).to_vec());
+            }
+            if passed.is_empty() && !types.contains(&LONG_DOUBLE) {
+                skip_arguments(&types, &mut ap);
+                format = ap.next_arg::<*const c_char>();
+                continue;
+            }
+            passed.extend(types);
+            format = pointer_after(&passed, &ap)?;
+            passed.push(PA_POINTER);
         }
     }
     Ok(fields)
+}
+
+/// The pointer that comes after the arguments of `types`.
+///
+/// # Safety
+///
+/// There is one, which is valid for as long as the caller says.
+unsafe fn pointer_after(types: &[c_int], ap: &VaList<'_>) -> Result<*const c_char> {
+    // SAFETY: see above.
+    let text = unsafe { format_after(types, b"%p", ap) }?;
+    let digits = str::from_utf8(&text)
+        .ok()
+        .and_then(|s| s.strip_prefix("0x"));
+    // glibc prints "(nil)" for NULL.
+    let address = digits.map_or(Some(0), |d| usize::from_str_radix(d, 16).ok());
+    Ok(std::ptr::with_exposed_provenance(
+        address.ok_or(Errno::EINVAL)?,
+    ))
 }
 
 #[unsafe(no_mangle)]
@@ -436,5 +516,81 @@ pub unsafe extern "C" fn sd_journal_stream_fd_with_namespace(
         )
         .map(IntoRawFd::into_raw_fd)
         .into_c()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All fields as if there was a `long double` in the first one.
+    unsafe extern "C" fn text(first: *const c_char, args: ...) -> Vec<Vec<u8>> {
+        let mut fields = Vec::new();
+        let mut format = first;
+        let mut passed = Vec::new();
+        while !format.is_null() {
+            // SAFETY: the tests pass a list like that of sd_journal_send().
+            unsafe {
+                fields.push(format_after(&passed, bytes(format), &args).unwrap());
+                passed.extend(argument_types(format));
+                format = pointer_after(&passed, &args).unwrap();
+            }
+            passed.push(PA_POINTER);
+        }
+        fields
+    }
+
+    #[test]
+    fn positions() {
+        let one = |format: &str, want: &str| {
+            let got = move_positions(format.as_bytes(), 3);
+            assert_eq!(String::from_utf8(got).unwrap(), want);
+        };
+        one("X=%d", "X=%4$d");
+        one("%s=%5.3f%% %m %hhd", "%4$s=%5$5.3f%% %m %6$hhd");
+        one("%*d|%-*.*Lf", "%5$*4$d|%8$-*6$.*7$Lf");
+        one("%2$s %1$*3$ld %2$s", "%5$s %4$*6$ld %5$s");
+        one("100%", "100%");
+        one("%", "%");
+    }
+
+    #[test]
+    fn fields_without_advancing_the_list() {
+        // SAFETY: the arguments fit the formats, and NULL ends the list.
+        let fields = unsafe {
+            text(
+                c"A=%d %s".as_ptr(),
+                7,
+                c"seven".as_ptr(),
+                c"B=%.1f %c %lld %ld %hd".as_ptr(),
+                2.5,
+                c_int::from(b'x'),
+                1_i64 << 40,
+                -1_i64,
+                3,
+                c"C=%2$s %1$d %%".as_ptr(),
+                8,
+                c"eight".as_ptr(),
+                c"D%c.".as_ptr(),
+                0,
+                c"E=%*d|%.*s".as_ptr(),
+                4,
+                1,
+                2,
+                c"cut".as_ptr(),
+                std::ptr::null::<c_char>(),
+            )
+        };
+        let fields: Vec<_> = fields.iter().map(|f| str::from_utf8(f).unwrap()).collect();
+        assert_eq!(
+            fields,
+            [
+                "A=7 seven",
+                "B=2.5 x 1099511627776 -1 3",
+                "C=eight 8 %",
+                "D",
+                "E=   1|cu"
+            ]
+        );
     }
 }
