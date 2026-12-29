@@ -7,10 +7,9 @@ use std::rc::Rc;
 use sd_basic::capability_util::cap_test_all;
 use sd_basic::conf_parser::{ParseContext, set_log_syntax_callback};
 use sd_basic::fileio::LONG_LINE_MAX;
-use sd_basic::log::{LOG_DEBUG, LOG_WARNING};
+use sd_basic::log::LOG_WARNING;
 use sd_basic::nsflags::NAMESPACE_FLAGS_INITIAL;
 use sd_basic::open_file::{OpenFile, OpenFileFlags};
-use sd_basic::pcre2_util::dlopen_pcre2;
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::time::{USEC_PER_MSEC, USEC_PER_SEC};
 
@@ -595,10 +594,6 @@ fn recursive_template_dependency() {
 
 #[test]
 fn log_filter_patterns() {
-    if let Err(e) = dlopen_pcre2(LOG_DEBUG) {
-        eprintln!("skipped: libpcre2 is not available: {e}");
-        return;
-    }
     let mut c = ExecContext::default();
     for (regex, allowed, denied) in [
         ("", 0, 0),

@@ -3,11 +3,11 @@
 use sd_basic::cgroup_util::{cg_get_xattr, cg_path_get_unit_path};
 use sd_basic::errno::errno_is_xattr_absent;
 use sd_basic::nulstr_util::strv_parse_nulstr;
-use sd_basic::{Errno, Result, log_debug_errno};
-use sd_journal::log_debug_synthetic;
-use sd_journal::pcre2_util::{
+use sd_basic::pcre2_util::{
     Pattern, PatternCompileCase, pattern_compile_and_log, pattern_matches_and_log,
 };
+use sd_basic::{Errno, Result, log_debug_errno};
+use sd_journal::log_debug_synthetic;
 
 use crate::context::ClientContext;
 

@@ -20,7 +20,7 @@ macro_rules! dlopen_note {
 /// which only says `suggested`. The linker always keeps these.
 ///
 /// ```ignore
-/// dlopen_notes! { required: "libmount.so.1"; suggested: "libcrypto.so.4", "libpcre2-8.so.0"; }
+/// dlopen_notes! { required: "libmount.so.1"; suggested: "libcrypto.so.4"; }
 /// ```
 #[macro_export]
 macro_rules! dlopen_notes {
@@ -90,9 +90,6 @@ macro_rules! __dlopen_library {
     };
     ($kind:ident $p:ident "libpam.so.0") => {
         $crate::__dlopen_emit! { $kind pam $p "pam" "Support for LinuxPAM" "libpam.so.0" }
-    };
-    ($kind:ident $p:ident "libpcre2-8.so.0") => {
-        $crate::__dlopen_emit! { $kind pcre2 $p "pcre2" "Support for regular expressions" "libpcre2-8.so.0" }
     };
     ($kind:ident $p:ident "libpwquality.so.1") => {
         $crate::__dlopen_emit! { $kind pwquality $p "pwquality" "Support for password quality checks" "libpwquality.so.1" }

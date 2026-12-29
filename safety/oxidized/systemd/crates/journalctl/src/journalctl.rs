@@ -3,9 +3,9 @@
 use indexmap::IndexSet;
 use sd_basic::id128::Id128;
 use sd_basic::image_policy::ImagePolicy;
+use sd_basic::pcre2_util::{Pattern, PatternCompileCase};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::time::{USEC_PER_MINUTE, Usec};
-use sd_journal::pcre2_util::{Pattern, PatternCompileCase};
 use sd_journal::sd_journal::JournalFlags;
 use sd_shared::output_mode::OutputMode;
 use sd_shared::pager::PagerFlags;

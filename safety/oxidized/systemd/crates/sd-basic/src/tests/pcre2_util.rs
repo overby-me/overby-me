@@ -79,6 +79,11 @@ fn errors_have_the_words_of_pcre2() {
         ("\\", "\\ at end of pattern"),
         ("(?<=a*)b", "length of lookbehind assertion is not limited"),
         ("(a)\\2", "reference to non-existent subpattern"),
+        (
+            "(?<=(?(?<!a+)))",
+            "length of lookbehind assertion is not limited",
+        ),
+        ("(?(?=a)||(?(1)))", "reference to non-existent subpattern"),
         ("[[:foo:]]", "unknown POSIX class name"),
     ] {
         assert_eq!(

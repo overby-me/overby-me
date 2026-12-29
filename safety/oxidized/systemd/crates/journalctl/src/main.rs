@@ -33,6 +33,7 @@ use sd_basic::image_policy::parse_image_policy_argument;
 use sd_basic::mount_util::umount_recursive;
 use sd_basic::mountpoint_util::path_get_mnt_id;
 use sd_basic::parse_util::{parse_boolean, parse_size, safe_atoi, safe_atou64};
+use sd_basic::pcre2_util::{PatternCompileCase, pattern_compile_and_log};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::strv::strv_extend_strv;
 use sd_basic::syslog_util::{
@@ -42,7 +43,6 @@ use sd_basic::syslog_util::{
 use sd_basic::time::{parse_sec, parse_timestamp};
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno};
 use sd_dissect::dissect_image::{DissectImageFlags, mount_image_privately_interactively};
-use sd_journal::pcre2_util::{PatternCompileCase, pattern_compile_and_log};
 use sd_journal::sd_journal::JournalFlags;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{

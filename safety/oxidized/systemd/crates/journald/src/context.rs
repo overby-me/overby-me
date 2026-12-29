@@ -28,6 +28,7 @@ use sd_basic::id128::{Id128, sd_id128_from_string};
 use sd_basic::log::{LOG_DEBUG, LOG_WARNING, log_level_from_string, log_pri};
 use sd_basic::parse_util::{safe_atou, safe_atou64};
 use sd_basic::path_util::empty_or_root;
+use sd_basic::pcre2_util::Pattern;
 use sd_basic::pidref::PidRef;
 use sd_basic::process_util::*;
 use sd_basic::procfs_util::procfs_memory_get;
@@ -38,7 +39,6 @@ use sd_basic::user_util::{GID_INVALID, UID_INVALID, gid_is_valid, uid_is_valid};
 use sd_basic::{Errno, Result, log_warning_errno};
 use sd_journal::journal_file::journal_field_valid;
 use sd_journal::log_ratelimit_full_errno;
-use sd_journal::pcre2_util::Pattern;
 
 use crate::client::client_context_read_log_filter_patterns;
 use crate::manager::Manager;

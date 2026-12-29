@@ -4,8 +4,6 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use sd_basic::config::HAVE_APPARMOR;
-use sd_basic::log::LOG_DEBUG;
-use sd_basic::pcre2_util::dlopen_pcre2;
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::time::USEC_PER_MSEC;
 use sd_varlink::json::{self, merge_object};
@@ -532,11 +530,7 @@ fn the_context_of_a_unit_is_that_of_upstream() {
         json::filter(&mut ours["Exec"], &["AppArmorProfile"]).unwrap();
     }
     let ours = comparable(ours);
-    let mut theirs: Value = serde_json::from_str(include_str!("varlink/full.json")).unwrap();
-    if dlopen_pcre2(LOG_DEBUG).is_err() {
-        eprintln!("libpcre2 is not available, skipping LogFilterPatterns");
-        json::filter(&mut theirs["Exec"], &["LogFilterPatterns"]).unwrap();
-    }
+    let theirs: Value = serde_json::from_str(include_str!("varlink/full.json")).unwrap();
     let theirs = comparable(theirs);
     let differences: Vec<_> = ours
         .lines()

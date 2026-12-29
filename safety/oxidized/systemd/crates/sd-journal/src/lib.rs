@@ -20,7 +20,6 @@ pub mod journal_verify;
 pub mod logs_show;
 pub mod lookup3;
 pub mod mmap_cache;
-pub mod pcre2_util;
 pub mod sd_journal;
 pub mod sigbus;
 

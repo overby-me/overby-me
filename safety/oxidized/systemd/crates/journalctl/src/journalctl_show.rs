@@ -10,6 +10,7 @@ use sd_basic::ansi_color::{ansi_highlight, ansi_normal, colors_enabled};
 use sd_basic::fileio::{WriteStringFileFlags, read_one_line_file, write_string_file};
 use sd_basic::id128::Id128;
 use sd_basic::log::{LOG_DEBUG, log_enabled};
+use sd_basic::pcre2_util::pattern_matches_and_log;
 use sd_basic::sd_daemon::sd_notify;
 use sd_basic::terminal_util::columns_lines_cache_reset;
 use sd_basic::time::{DualTimestamp, USEC_INFINITY};
@@ -19,7 +20,6 @@ use sd_basic::{
 };
 use sd_event::{EventLoop, Fired, HasEventLoop, PRIORITY_IDLE, SourceId};
 use sd_journal::logs_show::show_journal_entry;
-use sd_journal::pcre2_util::pattern_matches_and_log;
 use sd_journal::sd_journal::*;
 use sd_shared::output_mode::OutputFlags;
 use sd_shared::pager::pager_open;

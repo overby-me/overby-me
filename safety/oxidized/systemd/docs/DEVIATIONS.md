@@ -53,7 +53,7 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 ### Libraries and features
 
 - **Accepted**: these libraries are not used, ours does the work: libacl, libaudit, libbpf, libkmod, libseccomp, the TSS
-  libraries, libqrencode, libmicrohttpd, GnuTLS, libdevmapper. libcurl, libblkid, libpcre2 and libmount are used by some programs
+  libraries, libqrencode, libpcre2, libmicrohttpd, GnuTLS, libdevmapper. libcurl, libblkid and libmount are used by some programs
   only: see [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time). PID 1 works without libmount, but then does not see
   options of mounts that only user space knows, such as `_netdev`.
 - **Accepted**: `--version` prints the features of the reference build, with `+GNUTLS`, `+KMOD` and so on, since other programs
@@ -150,6 +150,7 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Accepted**: a pattern that takes too much time or memory gives up at another point than PCRE2 does, often sooner. journald ignores
   the patterns of a unit if they need more than 64 MiB.
 - **Fixed**: `b*(?:a){0,2}+\w` matches `baa`. PCRE2 10.49 does not go back into a loop if what follows is atomic and can be empty.
+  `^\R?.$` matches `\r`, and `.(ab|\1?)` matches `x`: optimizations of PCRE2 take that for impossible.
 - **Accepted**: file names that are not UTF-8 are skipped, wall messages that are not are converted.
 - **Accepted**: `journalctl --header` always prints a decimal point, C follows the locale.
 - **Gap**: TLS is rustls instead of GnuTLS and OpenSSL. P-521, Ed448, SHA-1 and RSA below 2048 bits are refused, and so are

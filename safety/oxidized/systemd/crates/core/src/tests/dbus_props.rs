@@ -3,8 +3,7 @@
 
 use std::fmt::Write;
 
-use sd_basic::log::{LOG_DEBUG, LOG_EMERG, log_set_max_level};
-use sd_basic::pcre2_util::dlopen_pcre2;
+use sd_basic::log::{LOG_EMERG, log_set_max_level};
 use sd_basic::unit_def::UnitType;
 use sd_bus::bus_signature::signature_element_length;
 use sd_bus::names::BUS_ERROR_BAD_UNIT_SETTING;
@@ -186,10 +185,6 @@ fn as_upstream() {
         .unwrap();
     let pid = process.id().to_string();
 
-    let have_pcre2 = dlopen_pcre2(LOG_DEBUG).is_ok();
-    if !have_pcre2 {
-        eprintln!("libpcre2 is not available, skipping LogFilterPatterns");
-    }
     let mut m = test_manager();
     m.lookup_paths.transient = Some(dir.to_str().unwrap().into());
 
@@ -208,9 +203,6 @@ fn as_upstream() {
             .map(|a| a.as_str().unwrap())
             .collect();
         let last_property = args.rsplit(|a| *a == ";;").next().unwrap()[0];
-        if last_property == "LogFilterPatterns" && !have_pcre2 {
-            continue;
-        }
 
         let (properties, base_text) = base(kind);
         let properties = properties.iter().map(|p| {

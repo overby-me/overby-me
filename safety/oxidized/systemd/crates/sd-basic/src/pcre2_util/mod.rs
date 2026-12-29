@@ -1,11 +1,12 @@
-//! `src/shared/pcre2-util.c`, with a matcher of its own for the syntax of PCRE2.
+//! `src/shared/pcre2-util.c`, with a matcher of its own for the syntax of PCRE2: written from its manual, and its test suite
+//! is part of ours.
 //!
 //! Upstream uses PCRE2 without UTF mode, so everything here is about bytes and ASCII letters. `(*UTF)` and `(*UCP)` are
 //! refused, like by a PCRE2 without support for Unicode.
 
 use std::ops::Range;
 
-use sd_basic::{Errno, Result, log_debug, log_error};
+use crate::{Errno, Result};
 
 pub use matcher::Pattern;
 
@@ -66,3 +67,7 @@ const E_NO_UNICODE: Error = "this version of PCRE2 does not have Unicode support
 #[cfg(test)]
 #[path = "../tests/pcre2_util.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/pcre2_oracle.rs"]
+mod oracle;

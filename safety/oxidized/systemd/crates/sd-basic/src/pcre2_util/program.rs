@@ -492,7 +492,8 @@ impl<'a> Compiler<'a> {
         self.node(&branches[0])?;
         let jump = self.push(Inst::Fail)?;
         let second = self.here();
-        if let Some(b) = branches.get(1) {
+        // More than two are refused in the end, unless there is an error in one of them.
+        for b in &branches[1..] {
             self.node(b)?;
         }
         self.program.code[jump] = Inst::Jump(self.here());
@@ -734,8 +735,15 @@ impl<'a> Lengths<'a, '_> {
             }
             Node::Backreference(r, _) | Node::Call(r, _) => self.of_reference(node, r)?,
             Node::Condition(test, _) if matches!(**test, Test::Define) => (0, 0),
-            // Without a second branch it still counts as if the first one had to match.
-            Node::Condition(_, branches) => self.of_all(branches)?,
+            Node::Condition(test, branches) => {
+                match &**test {
+                    Test::Look(look, body) if look.behind => self.lookbehind(body)?,
+                    Test::Look(_, body) => self.lookbehinds(body)?,
+                    _ => {}
+                }
+                // Without a second branch it still counts as if the first one had to match.
+                self.of_all(branches)?
+            }
         })
     }
 

@@ -8,7 +8,7 @@ sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
     recommended: "libapparmor.so.1", "libcryptsetup.so.12", "libmount.so.1", "libselinux.so.1";
-    suggested: "libcrypto.so.4", "libdw.so.1", "libelf.so.1", "libpcre2-8.so.0";
+    suggested: "libcrypto.so.4", "libdw.so.1", "libelf.so.1";
 }
 
 mod analyze;
