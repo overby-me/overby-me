@@ -1,0 +1,46 @@
+#!/usr/bin/env nu
+# check-pure.nu PACKAGE [--analyze PROGRAM]: what in an installation of ours is not Rust. PACKAGE is the prefix, with bin/ and lib/. Exits with 1 as
+# long as there is something, so it says how far it is to a systemd that is Rust alone.
+#
+# It looks at what is installed: libraries that are linked, those that a program says it loads (.note.dlopen), scripts, and crates that compile C or
+# assembly. It does not see what a library of others loads by itself, such as the modules of PAM.
+const ROOT = (path self | path dirname | path dirname)
+# Ours, and what belongs to the dynamic linker of the C library.
+const OWN = '^(libsystemd-shared-|libsystemd\.so|libudev\.so)'
+const C_LIBRARY = '^(libc|libm|libgcc_s|ld-linux-.*)\.so'
+
+def main [package: path, --analyze: path] {
+    let analyze = ($analyze | default $"($package)/bin/systemd-analyze")
+    let files = (^find $package -type f | lines | where {|f| $f !~ '/lib/systemd/tests/' }
+        | par-each {|f|
+            let head = (open --raw $f | into binary | bytes at 0..<20)
+            {file: ($f | path relative-to $package), path: $f, kind: (
+                if ($head | bytes starts-with 0x[7f454c46]) { "elf" } else if ($head | bytes starts-with 0x[2321]) { "script" } else { "data" })}
+        } | where kind != "data" | sort-by file)
+
+    let elf = ($files | where kind == "elf" | par-each --keep-order {|f|
+        let needed = (^readelf --dynamic --wide $f.path | lines | parse --regex '\(NEEDED\).*\[(?<l>[^\]]+)\]' | get l)
+        let loaded = (^$analyze dlopen-metadata --json=short $f.path | complete)
+        let loaded = (if $loaded.exit_code != 0 { [] } else { $loaded.stdout | from json | get soname | each { str join " or " } })
+        {file: $f.file, needed: ($needed | where {|l| $l !~ $OWN }), loaded: $loaded}
+    })
+    let linked = ($elf | get needed | flatten | uniq --count | rename library programs)
+    let loads = ($elf | each {|e| $e.loaded | uniq | each {|l| {library: $l, file: $e.file} } } | flatten | group-by library --to-table
+        | each {|g| {library: $g.library, programs: ($g.items | length)} } | sort-by programs --reverse)
+    let scripts = ($files | where kind == "script" | each {|f| {file: $f.file, lines: (open --raw $f.path | lines | length)} })
+    let crates = (^cargo metadata --offline --format-version 1 --manifest-path $"($ROOT)/Cargo.toml" | from json | get packages
+        | where {|p| $p.source != null and (($p.links? != null and $p.name =~ '-sys$') or ($p.dependencies | any {|d| $d.kind == "build" and $d.name in [cc cmake bindgen nasm-rs] })) } | get name)
+
+    let left = [
+        [what list];
+        ["C libraries that are loaded at run time" ($loads | where library !~ $C_LIBRARY)]
+        ["C libraries that are linked, apart from the C library" ($linked | where library !~ $C_LIBRARY)]
+        ["Parts of the C library" ($linked | where library =~ $C_LIBRARY)]
+        ["Scripts" $scripts]
+        ["Crates that compile C or assembly" ($crates | wrap crate)]
+    ]
+    for l in $left { print $"($l.what): ($l.list | length)"; if ($l.list | is-not-empty) { print ($l.list | table --index false) } }
+    let n = ($left | get list | each { length } | math sum)
+    print $"($elf | length) programs and libraries. ($n) things are not Rust."
+    if $n > 0 { exit 1 }
+}
