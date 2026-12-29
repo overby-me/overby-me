@@ -66,9 +66,9 @@ in
           return out
 
 
-      def attach(options, *answers, env=""):
+      def attach(options, *answers, env="", programs="${package}"):
           """Unlocks the disk like a line in crypttab, looks at it, and locks it again."""
-          out = run(f"systemd-cryptsetup attach secret /dev/vdb - {options}", *answers, env=env)
+          out = run(f"{programs}/bin/systemd-cryptsetup attach secret /dev/vdb - {options}", *answers, env=env)
           machine.succeed("test $(blkid -s LABEL -o value /dev/mapper/secret) = plain; systemd-cryptsetup detach secret")
           return out
 
@@ -108,6 +108,16 @@ in
           run("systemd-cryptenroll --fido2-device=auto --fido2-with-client-pin=no --wipe-slot=fido2 /dev/vdb", env="-E PASSWORD=supersecret")
           machine.succeed("systemd-cryptenroll /dev/vdb | grep -c fido2 | grep -x 1")
           check(attach("fido2-device=auto,headless=yes"), "Please confirm presence on security token to unlock.")
+
+      with subtest("What one systemd has enrolled the other one unlocks"):
+          ours, upstream = "${package}", "${pkgs.systemd}"
+          for enroll, unlock in [(upstream, ours), (ours, upstream)]:
+              for with_pin, pin in [("yes", [("token PIN", "1234")]), ("no", [])]:
+                  command = f"systemd-cryptenroll --fido2-device=auto --fido2-with-client-pin={with_pin} --wipe-slot=fido2 /dev/vdb"
+                  check(run(f"{enroll}/bin/{command}", *pin, env="-E PASSWORD=supersecret"), "New FIDO2 token enrolled as key slot ")
+                  attach("fido2-device=auto", *pin, programs=unlock)
+                  out = attach("fido2-device=auto", *pin, programs=unlock, env="-E SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE=0")
+                  check(out, "Unlocked volume via automatically discovered security FIDO2 token.")
 
       with subtest("The token is plugged in later"):
           machine.send_monitor_command("device_del token")
