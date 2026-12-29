@@ -6,7 +6,7 @@ use sd_basic::id128::Id128;
 use sd_basic::log::LOG_DEBUG;
 use sd_basic::time::DualTimestamp;
 
-use crate::compress::Compression;
+use sd_compress::Compression;
 
 use crate::journal_file::*;
 use crate::journal_file_util::*;

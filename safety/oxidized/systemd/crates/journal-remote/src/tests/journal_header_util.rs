@@ -1,6 +1,6 @@
 //! `test-journal-header-util.c`
 
-use sd_journal::compress::{Compression, compression_supported, compression_to_string};
+use sd_compress::Compression;
 
 use super::*;
 use crate::journal_compression_util::{
@@ -39,7 +39,6 @@ fn header_put_checks_and_collects() {
 #[test]
 fn compression_none_then_algorithm() {
     let algorithm = Compression::Xz;
-    assert!(compression_supported(algorithm));
     let mut configs = CompressionConfigs::new();
 
     assert_eq!(
@@ -48,7 +47,7 @@ fn compression_none_then_algorithm() {
     );
     assert!(configs.contains_key(&Compression::None));
 
-    let name = compression_to_string(algorithm).unwrap();
+    let name = algorithm.as_str();
     assert_eq!(
         config_parse_compression(&context(name), &mut configs),
         Ok(true)
@@ -79,10 +78,7 @@ fn compression_levels_and_defaults() {
     config_parse_compression(&context(""), &mut configs).unwrap();
     assert!(configs.is_empty());
     compression_configs_mangle(&mut configs);
-    let names: Vec<_> = configs
-        .keys()
-        .filter_map(|c| compression_to_string(*c))
-        .collect();
+    let names: Vec<_> = configs.keys().map(|c| c.as_str()).collect();
     assert_eq!(names, ["zstd", "xz", "lz4", "gzip", "bzip2"]);
 
     config_parse_compression(&context("no"), &mut configs).unwrap();

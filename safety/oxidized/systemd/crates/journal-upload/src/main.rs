@@ -35,11 +35,8 @@ use sd_basic::{
     Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info, log_warning,
     log_warning_errno,
 };
+use sd_compress::{Compression, Compressor, compress_blob, compression_from_string_harder};
 use sd_event::{EventLoop, Fired, HasEventLoop, SourceId};
-use sd_journal::compress::{
-    Compression, compress_blob, compression_from_string_harder, compression_supported,
-    compression_to_string, compressor_finish, compressor_new, compressor_start,
-};
 use sd_journal::journal_util::journal_open_machine;
 use sd_journal::logs_show::journal_browse_prepare;
 use sd_journal::sd_journal::*;
@@ -189,10 +186,6 @@ impl HasEventLoop for Uploader {
     }
 }
 
-fn compression_name(c: Compression) -> &'static str {
-    compression_to_string(c).unwrap_or("n/a")
-}
-
 fn first(configs: &CompressionConfigs) -> Option<(Compression, i32)> {
     configs.first().map(|(c, level)| (*c, *level))
 }
@@ -211,9 +204,9 @@ fn compress_chunks(c: Compression, level: i32, data: &[u8], chunks: &mut Vec<Vec
         ]
         .concat(),
         Err(Errno::ENOBUFS) if c == Compression::Xz => {
-            let mut x = compressor_new(c)?;
-            let mut v = compressor_start(&mut x, data)?;
-            v.extend(compressor_finish(&mut x)?);
+            let (mut x, mut v) = (Compressor::new(c)?, Vec::new());
+            x.write(data, &mut v)?;
+            x.finish(&mut v)?;
             v
         }
         r => r?,
@@ -348,8 +341,7 @@ impl Uploader {
             .map(str::to_owned)
             .to_vec();
             if let Some((c, _)) = self.compression {
-                self.header
-                    .push(format!("Content-Encoding: {}", compression_name(c)));
+                self.header.push(format!("Content-Encoding: {c}"));
             }
             for (name, values) in &self.args.headers {
                 let joined = values.join(", ");
@@ -410,7 +402,7 @@ impl Uploader {
         match compress_chunks(c, level, &data, &mut chunks) {
             Ok(()) => Upload::Chunks(chunks),
             Err(e) => {
-                let name = compression_name(c);
+                let name = c;
                 log_error_errno!(
                     e,
                     "Failed to compress {} bytes by {name} with level {level}",
@@ -523,10 +515,8 @@ impl Uploader {
         }
         let position = self.header.iter().position(|h| h.starts_with(PREFIX));
         match (config, position) {
-            (Some((c, _)), Some(i)) => self.header[i] = format!("{PREFIX} {}", compression_name(c)),
-            (Some((c, _)), None) => self
-                .header
-                .push(format!("{PREFIX} {}", compression_name(c))),
+            (Some((c, _)), Some(i)) => self.header[i] = format!("{PREFIX} {c}"),
+            (Some((c, _)), None) => self.header.push(format!("{PREFIX} {c}")),
             (None, Some(i)) => drop(self.header.remove(i)),
             (None, None) => {}
         }
@@ -534,7 +524,7 @@ impl Uploader {
         match config {
             Some((c, level)) => log_debug!(
                 "Using compression algorithm {} with compression level {level}.",
-                compression_name(c)
+                c
             ),
             None => log_debug!("Disabled compression algorithm."),
         }
@@ -564,8 +554,7 @@ impl Uploader {
                     choice = first(configs);
                     break;
                 }
-                let c = compression_from_string_harder(word)
-                    .filter(|c| *c != Compression::None && compression_supported(*c));
+                let c = compression_from_string_harder(word).filter(|c| *c != Compression::None);
                 // The specified algorithm may not be enabled.
                 if let Some((c, level)) = c.and_then(|c| configs.get_key_value(&c)) {
                     choice = Some((*c, *level));

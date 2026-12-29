@@ -51,7 +51,6 @@ pub mod clock_util;
 pub mod color_util;
 pub mod common_signal;
 pub mod compare_operator;
-pub mod compress;
 pub mod condition;
 pub mod conf_files;
 pub mod conf_parser;

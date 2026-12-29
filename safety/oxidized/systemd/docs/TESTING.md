@@ -36,8 +36,8 @@ To run such a test by hand:
 
 ```sh
 libs=$(nix build --no-link --print-out-paths \
-  nixpkgs#{openssl,cryptsetup,elfutils,libxcrypt,libidn2,curl,libfido2,p11-kit,xz,zstd,zlib,bzip2}^out \
-  nixpkgs#{util-linux,libarchive,lz4,libpwquality}^lib | sed 's,$,/lib,' | paste -sd:)
+  nixpkgs#{openssl,cryptsetup,elfutils,libxcrypt,libidn2,curl,libfido2,p11-kit}^out \
+  nixpkgs#{util-linux,libarchive,libpwquality}^lib | sed 's,$,/lib,' | paste -sd:)
 LD_LIBRARY_PATH=$libs cargo test -p sd-shared -- --nocapture
 ```
 
@@ -51,6 +51,7 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | `BOOT_LOADER=.../lib/boot-loader.so` | upstream's boot loader as a library for Linux, for boot: compares random input. `nix build .#checks.x86_64-linux.oxidized-systemd-unit-tests.bootLoader` builds it |
 | `LIBMOUNT=.../lib/libmount.so.1` | the original of our parsers and of the monitor, for sd-basic and systemd-core: `-- --ignored libmount` compares random tables, and what is noticed of random changes |
 | `LIBPCRE2=.../lib/libpcre2-8.so.0` | the original of our matcher, for sd-basic: `-- --ignored pcre2` compares 200,000 random patterns, or as many as `$N` says |
+| `COMPRESSION_LIBRARIES=.../lib:.../lib` | the directories of liblzma, liblz4, libzstd, zlib and libbz2, for sd-compress: `cargo test --release -p sd-compress -- --ignored --nocapture` compresses and decompresses random data and the files in `$COMPRESSION_CORPUS` with them and with ours, and compares sizes and what becomes of damaged data |
 | `FUZZ_CORPUS=.../test/fuzz` | upstream's corpora, for the tests in [Random input](#random-input): `-- --ignored fuzz` |
 | `SYSTEMD_TPM2_DEVICE_TEST=swtpm:path=SOCKET` | a software TPM for sd-tpm2: `-- --ignored --test-threads=1`. Never the TPM of your machine |
 | `TEST_VARLINK_IDL`, `TEST_VARLINKCTL` | upstream's `test-varlink-idl` and `varlinkctl`, for sd-varlink |

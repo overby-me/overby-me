@@ -1,4 +1,11 @@
-//! `src/basic/compress.c`, on pure Rust implementations of the formats.
+//! `src/basic/compress.c`: xz, LZ4, Zstandard, gzip and bzip2, without the libraries of these names.
+//!
+//! What compresses knows the levels that systemd uses for streams: 6 of xz, 3 of zstd, 6 of gzip, 9 of bzip2 and the default of LZ4.
+//! Blobs can have other levels, except with zstd and LZ4. What decompresses takes all that the libraries do, but no dictionaries.
+//!
+//! - xz: ours, the encoder and its output are those of liblzma (0BSD).
+//! - zstd: the encoder is a translation of libzstd's (BSD-3-Clause, see `zstd/LICENSE`), with the same output.
+//! - gzip and bzip2: the crates `zlib-rs` and `libbz2-rs-sys`.
 
 use std::os::fd::BorrowedFd;
 
@@ -6,33 +13,26 @@ use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::sys::stat::{SFlag, fstat};
 use nix::unistd::{Whence, ftruncate, lseek, read};
 use sd_basic::io_util::{loop_write, sparse_write};
-use sd_basic::{Errno, Result, log_debug};
+use sd_basic::{Errno, Result, log_debug, string_table};
 
 mod gzip_bzip2;
 mod lz4;
+mod window;
 mod xz;
 mod zstd;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Compression {
-    #[default]
-    None,
-    Xz,
-    Lz4,
-    Zstd,
-    Gzip,
-    Bzip2,
-}
-
-impl Compression {
-    pub const ALL: [Self; 6] = [
-        Self::None,
-        Self::Xz,
-        Self::Lz4,
-        Self::Zstd,
-        Self::Gzip,
-        Self::Bzip2,
-    ];
+string_table! {
+    /// The names are those importd uses, the variants have the numbers that the journal stores.
+    #[derive(Default)]
+    pub enum Compression {
+        #[default]
+        None = "uncompressed",
+        Xz = "xz",
+        Lz4 = "lz4",
+        Zstd = "zstd",
+        Gzip = "gzip",
+        Bzip2 = "bzip2",
+    }
 }
 
 /// What the reference is built with.
@@ -42,68 +42,44 @@ pub const DEFAULT_COMPRESSION: Compression = Compression::Zstd;
 /// match the typical Linux pipe buffer so that pipeline stages don't lose throughput.
 pub const COMPRESS_PIPE_BUFFER_SIZE: usize = 128 * 1024;
 
+/// So much is needed to recognize a format.
 pub const COMPRESSION_MAGIC_BYTES_MAX: usize = 6;
 
-pub fn compression_to_string(c: Compression) -> Option<&'static str> {
-    Some(match c {
-        // Backwards compatibility with importd
-        Compression::None => "uncompressed",
-        Compression::Xz => "xz",
-        Compression::Lz4 => "lz4",
-        Compression::Zstd => "zstd",
-        Compression::Gzip => "gzip",
-        Compression::Bzip2 => "bzip2",
-    })
+const EXTENSIONS: [&str; Compression::COUNT] = ["", ".xz", ".lz4", ".zst", ".gz", ".bz2"];
+/// `NONE` is for `$SYSTEMD_JOURNAL_COMPRESS`.
+const UPPERCASE: [&str; Compression::COUNT] = ["NONE", "XZ", "LZ4", "ZSTD", "GZIP", "BZIP2"];
+
+fn from_table(table: &[&str], s: &str) -> Option<Compression> {
+    table
+        .iter()
+        .position(|e| *e == s)
+        .map(|i| Compression::ALL[i])
 }
 
-pub fn compression_from_string(s: &str) -> Option<Compression> {
-    Compression::ALL
-        .into_iter()
-        .find(|c| compression_to_string(*c) == Some(s))
-}
-
-pub fn compression_uppercase_to_string(c: Compression) -> Option<&'static str> {
-    Some(match c {
-        // Backwards compatibility with SYSTEMD_JOURNAL_COMPRESS=NONE
-        Compression::None => "NONE",
-        Compression::Xz => "XZ",
-        Compression::Lz4 => "LZ4",
-        Compression::Zstd => "ZSTD",
-        Compression::Gzip => "GZIP",
-        Compression::Bzip2 => "BZIP2",
-    })
+pub fn compression_uppercase_to_string(c: Compression) -> &'static str {
+    UPPERCASE[c as usize]
 }
 
 pub fn compression_uppercase_from_string(s: &str) -> Option<Compression> {
-    Compression::ALL
-        .into_iter()
-        .find(|c| compression_uppercase_to_string(*c) == Some(s))
+    from_table(&UPPERCASE, s)
 }
 
-pub fn compression_extension_to_string(c: Compression) -> Option<&'static str> {
-    Some(match c {
-        Compression::None => "",
-        Compression::Xz => ".xz",
-        Compression::Lz4 => ".lz4",
-        Compression::Zstd => ".zst",
-        Compression::Gzip => ".gz",
-        Compression::Bzip2 => ".bz2",
-    })
+/// With the dot.
+pub fn compression_extension_to_string(c: Compression) -> &'static str {
+    EXTENSIONS[c as usize]
 }
 
 pub fn compression_extension_from_string(s: &str) -> Option<Compression> {
-    Compression::ALL
-        .into_iter()
-        .find(|c| compression_extension_to_string(*c) == Some(s))
+    from_table(&EXTENSIONS, s)
 }
 
 pub fn default_compression_extension() -> &'static str {
-    compression_extension_to_string(DEFAULT_COMPRESSION).unwrap_or_default()
+    compression_extension_to_string(DEFAULT_COMPRESSION)
 }
 
 /// For user input, where both "xz" and "XZ" have historically been accepted.
 pub fn compression_from_string_harder(s: &str) -> Option<Compression> {
-    compression_from_string(s).or_else(|| compression_uppercase_from_string(s))
+    Compression::from_string(s).or_else(|| compression_uppercase_from_string(s))
 }
 
 /// By extension, `None` if that is not one of a compression.
@@ -121,16 +97,10 @@ pub fn compression_supported_journal(c: Compression) -> bool {
     )
 }
 
-pub fn compression_supported(_c: Compression) -> bool {
-    true
-}
-
-pub fn compression_detect_from_magic(
-    data: &[u8; COMPRESSION_MAGIC_BYTES_MAX],
-) -> Option<Compression> {
+pub fn compression_detect_from_magic(data: &[u8]) -> Option<Compression> {
     Some(match data {
         [0x1f, 0x8b, ..] => Compression::Gzip,
-        [0xfd, b'7', b'z', b'X', b'Z', 0x00] => Compression::Xz,
+        [0xfd, b'7', b'z', b'X', b'Z', 0x00, ..] => Compression::Xz,
         [0x28, 0xb5, 0x2f, 0xfd, ..] => Compression::Zstd,
         [0x04, 0x22, 0x4d, 0x18, ..] => Compression::Lz4,
         [b'B', b'Z', b'h', ..] => Compression::Bzip2,
@@ -360,39 +330,48 @@ pub fn compress_stream(
     fdt: BorrowedFd<'_>,
     mut max_bytes: u64,
 ) -> Result<u64> {
-    let mut compressor = compressor_new(c)?;
+    let mut compressor = Compressor::new(c)?;
     let mut input = vec![0; COMPRESS_PIPE_BUFFER_SIZE];
+    let mut output = Vec::new();
     let (mut total_in, mut total_out) = (0u64, 0u64);
 
     loop {
         let m = (COMPRESS_PIPE_BUFFER_SIZE as u64).min(max_bytes) as usize;
         let n = read(fdf, &mut input[..m])?;
-        let buf = if n == 0 {
-            compressor_finish(&mut compressor)?
+        output.clear();
+        if n == 0 {
+            compressor.finish(&mut output)?;
         } else {
             total_in += n as u64;
             if max_bytes != u64::MAX {
                 max_bytes -= n as u64;
             }
-            compressor_start(&mut compressor, &input[..n])?
-        };
-        loop_write(fdt, &buf)?;
-        total_out += buf.len() as u64;
+            compressor.write(&input[..n], &mut output)?;
+        }
+        loop_write(fdt, &output)?;
+        total_out += output.len() as u64;
         if n == 0 {
             break;
         }
     }
 
-    let name = compression_to_string(c).unwrap_or_default();
     if total_in == 0 {
-        log_debug!("{name} compression finished (no input data)");
+        log_debug!("{c} compression finished (no input data)");
     } else {
         log_debug!(
-            "{name} compression finished ({total_in} -> {total_out} bytes, {:.1}%)",
-            crate::percentage(total_out, total_in)
+            "{c} compression finished ({total_in} -> {total_out} bytes, {:.1}%)",
+            percentage(total_out, total_in)
         );
     }
     Ok(total_in)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "for people, who do not see the difference"
+)]
+fn percentage(n: u64, all: u64) -> f64 {
+    100.0 * n as f64 / all as f64
 }
 
 /// Sparse writes are only safe on regular files without O_APPEND, and only when starting at or beyond
@@ -424,7 +403,7 @@ pub fn decompress_stream(
     if c == Compression::None {
         return Err(Errno::EOPNOTSUPP);
     }
-    let mut decompressor = decompressor_new(c);
+    let mut decompressor = Decompressor::new(c);
     let sparse = should_sparse(fdt).unwrap_or(false);
     let (mut total_in, mut total_out) = (0u64, 0u64);
     let mut buf = vec![0; COMPRESS_PIPE_BUFFER_SIZE];
@@ -432,7 +411,7 @@ pub fn decompress_stream(
     loop {
         let n = read(fdf, &mut buf)?;
         total_in += n as u64;
-        decompressor_push(&mut decompressor, &buf[..n], &mut |data| {
+        decompressor.push(&buf[..n], &mut |data| {
             let size = data.len() as u64;
             if max_bytes != u64::MAX {
                 max_bytes = max_bytes.checked_sub(size).ok_or(Errno::EFBIG)?;
@@ -449,19 +428,16 @@ pub fn decompress_stream(
         }
     }
 
-    let name = compression_to_string(c).unwrap_or_default();
     if total_in == 0 {
-        return Err(crate::log_debug_synthetic!(
-            Errno::EBADMSG,
-            "{name} decompression failed: no data read"
-        ));
+        log_debug!("{c} decompression failed: no data read");
+        return Err(Errno::EBADMSG);
     }
     if sparse {
         finalize_sparse(fdt)?;
     }
     log_debug!(
-        "{name} decompression finished ({total_in} -> {total_out} bytes, {:.1}%)",
-        crate::percentage(total_out, total_in)
+        "{c} decompression finished ({total_in} -> {total_out} bytes, {:.1}%)",
+        percentage(total_out, total_in)
     );
     Ok(())
 }
@@ -485,96 +461,86 @@ pub struct Decompressor {
     finished: bool,
 }
 
-pub fn decompressor_new(type_: Compression) -> Decompressor {
-    let decoder: Option<Box<dyn Decoder>> = match type_ {
-        Compression::None => None,
-        Compression::Xz => Some(Box::new(xz::Xz::new(true))),
-        Compression::Lz4 => Some(Box::new(lz4::Lz4::new())),
-        Compression::Zstd => Some(Box::new(zstd::Zstd::new(false, 0))),
-        Compression::Gzip => Some(Box::new(gzip_bzip2::GzipBzip2::gzip())),
-        Compression::Bzip2 => Some(Box::new(gzip_bzip2::GzipBzip2::bzip2())),
-    };
-    Decompressor {
-        type_,
-        decoder,
-        finished: false,
-    }
-}
-
-pub fn decompressor_type(d: &Decompressor) -> Compression {
-    d.type_
-}
-
-/// Creates the decompressor for what starts with `data`, false if that is not enough to tell.
-pub fn decompressor_detect(decompressor: &mut Option<Decompressor>, data: &[u8]) -> bool {
-    if decompressor.is_some() {
-        return true;
-    }
-    let Some(magic) = data.first_chunk() else {
-        return false;
-    };
-    let type_ = compression_detect_from_magic(magic).unwrap_or_default();
-    log_debug!(
-        "Detected compression type: {}",
-        compression_to_string(type_).unwrap_or_default()
-    );
-    *decompressor = Some(decompressor_new(type_));
-    true
-}
-
-pub fn decompressor_force_off(decompressor: &mut Option<Decompressor>) {
-    *decompressor = Some(decompressor_new(Compression::None));
-}
-
-/// Passes what `data` decompresses to on to `callback`. Empty `data` signals that no further input will
-/// be provided, which fails with `EBADMSG` if the compressed data was truncated.
-pub fn decompressor_push(
-    d: &mut Decompressor,
-    data: &[u8],
-    callback: &mut dyn FnMut(&[u8]) -> Result,
-) -> Result {
-    if d.finished && data.is_empty() {
-        // The previous stream was correctly finished, and it was the last one.
-        return Ok(());
-    }
-
-    let Some(decoder) = &mut d.decoder else {
-        if d.finished {
-            return Err(Errno::EBADMSG);
+impl Decompressor {
+    /// With `Compression::None` the data is passed on as it is.
+    pub fn new(type_: Compression) -> Self {
+        let decoder: Option<Box<dyn Decoder>> = match type_ {
+            Compression::None => None,
+            Compression::Xz => Some(Box::new(xz::Xz::new(true))),
+            Compression::Lz4 => Some(Box::new(lz4::Lz4::new())),
+            Compression::Zstd => Some(Box::new(zstd::Zstd::new(false, 0))),
+            Compression::Gzip => Some(Box::new(gzip_bzip2::GzipBzip2::gzip())),
+            Compression::Bzip2 => Some(Box::new(gzip_bzip2::GzipBzip2::bzip2())),
+        };
+        Self {
+            type_,
+            decoder,
+            finished: false,
         }
-        if data.is_empty() {
-            d.finished = true;
+    }
+
+    /// `decompressor_detect()`: the one for what begins with `data`. `None` if that is too short to tell, call it again with more from
+    /// the start then.
+    pub fn detect(data: &[u8]) -> Option<Self> {
+        if data.len() < COMPRESSION_MAGIC_BYTES_MAX {
+            return None;
+        }
+        let type_ = compression_detect_from_magic(data).unwrap_or_default();
+        log_debug!("Detected compression type: {type_}");
+        Some(Self::new(type_))
+    }
+
+    /// `compressor_type()`
+    pub fn compression(&self) -> Compression {
+        self.type_
+    }
+
+    /// Decompresses a piece and hands the result to `callback`, in several calls or none. Empty `data` signals that no further
+    /// input will be provided, which fails with `EBADMSG` if the compressed data was truncated.
+    pub fn push(&mut self, data: &[u8], callback: &mut dyn FnMut(&[u8]) -> Result) -> Result {
+        if self.finished && data.is_empty() {
+            // The previous stream was correctly finished, and it was the last one.
             return Ok(());
         }
-        return callback(data);
-    };
 
-    if d.finished && d.type_ == Compression::Xz {
-        return Err(Errno::EBADMSG);
-    }
-    d.finished = false;
+        let Some(decoder) = &mut self.decoder else {
+            if self.finished {
+                return Err(Errno::EBADMSG);
+            }
+            if data.is_empty() {
+                self.finished = true;
+                return Ok(());
+            }
+            return callback(data);
+        };
 
-    let mut input = data;
-    loop {
-        // Out of memory is all that can go wrong apart from the data.
-        match decoder.step(&mut input).ok().ok_or(Errno::EBADMSG)? {
-            Step::Output => callback(decoder.output())?,
-            Step::StreamEnd => {
-                d.finished = input.is_empty();
-                if d.finished {
+        if self.finished && self.type_ == Compression::Xz {
+            return Err(Errno::EBADMSG);
+        }
+        self.finished = false;
+
+        let mut input = data;
+        loop {
+            // Out of memory is all that can go wrong apart from the data.
+            match decoder.step(&mut input).ok().ok_or(Errno::EBADMSG)? {
+                Step::Output => callback(decoder.output())?,
+                Step::StreamEnd => {
+                    self.finished = input.is_empty();
+                    if self.finished {
+                        return Ok(());
+                    }
+                }
+                Step::NeedInput => {
+                    if data.is_empty() {
+                        self.finished = decoder.can_end();
+                        return if self.finished {
+                            Ok(())
+                        } else {
+                            Err(Errno::EBADMSG)
+                        };
+                    }
                     return Ok(());
                 }
-            }
-            Step::NeedInput => {
-                if data.is_empty() {
-                    d.finished = decoder.can_end();
-                    return if d.finished {
-                        Ok(())
-                    } else {
-                        Err(Errno::EBADMSG)
-                    };
-                }
-                return Ok(());
             }
         }
     }
@@ -587,45 +553,60 @@ pub struct Compressor {
 }
 
 trait Encoder {
-    fn write(&mut self, data: &[u8]) -> Result<Vec<u8>>;
-    fn finish(&mut self) -> Result<Vec<u8>>;
+    /// Appends what is ready to `out`.
+    fn write(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result;
+    /// Appends the rest.
+    fn finish(&mut self, out: &mut Vec<u8>) -> Result;
 }
 
-pub fn compressor_new(type_: Compression) -> Result<Compressor> {
-    let encoder: Option<Box<dyn Encoder>> = match type_ {
-        Compression::None => None,
-        Compression::Xz => Some(Box::new(xz::XzEncoder::new()?)),
-        Compression::Lz4 => Some(Box::new(lz4::Lz4Encoder::new())),
-        Compression::Zstd => Some(Box::new(zstd::ZstdEncoder::new())),
-        Compression::Gzip => Some(Box::new(gzip_bzip2::GzipBzip2Encoder::gzip(None)?)),
-        Compression::Bzip2 => Some(Box::new(gzip_bzip2::GzipBzip2Encoder::bzip2(None)?)),
-    };
-    Ok(Compressor { type_, encoder })
-}
-
-pub fn compressor_type(c: &Compressor) -> Compression {
-    c.type_
-}
-
-/// Compresses more data. Returns the output that is ready, which may well be nothing.
-pub fn compressor_start(c: &mut Compressor, data: &[u8]) -> Result<Vec<u8>> {
-    if data.is_empty() {
-        return Ok(Vec::new());
+impl Compressor {
+    /// With `Compression::None` the data is passed on as it is.
+    pub fn new(type_: Compression) -> Result<Self> {
+        let encoder: Option<Box<dyn Encoder>> = match type_ {
+            Compression::None => None,
+            Compression::Xz => Some(Box::new(xz::XzEncoder::new()?)),
+            Compression::Lz4 => Some(Box::new(lz4::Lz4Encoder::new())),
+            Compression::Zstd => Some(Box::new(zstd::ZstdEncoder::new())),
+            Compression::Gzip => Some(Box::new(gzip_bzip2::GzipBzip2Encoder::gzip(None)?)),
+            Compression::Bzip2 => Some(Box::new(gzip_bzip2::GzipBzip2Encoder::bzip2(None)?)),
+        };
+        Ok(Self { type_, encoder })
     }
-    match &mut c.encoder {
-        Some(e) => e.write(data),
-        None => Ok(data.to_vec()),
-    }
-}
 
-/// Returns the rest of the output.
-pub fn compressor_finish(c: &mut Compressor) -> Result<Vec<u8>> {
-    match &mut c.encoder {
-        Some(e) => e.finish(),
-        None => Ok(Vec::new()),
+    /// `compressor_type()`
+    pub fn compression(&self) -> Compression {
+        self.type_
+    }
+
+    /// `compressor_start()`: compresses a piece, and appends the output that is ready to `out`, which may well be nothing.
+    pub fn write(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result {
+        if data.is_empty() {
+            return Ok(());
+        }
+        match &mut self.encoder {
+            Some(e) => e.write(data, out),
+            None => {
+                out.extend_from_slice(data);
+                Ok(())
+            }
+        }
+    }
+
+    /// Appends the rest of the output. Nothing can be written after that.
+    pub fn finish(&mut self, out: &mut Vec<u8>) -> Result {
+        match &mut self.encoder {
+            Some(e) => e.finish(out),
+            None => Ok(()),
+        }
     }
 }
 
 #[cfg(test)]
-#[path = "../tests/compress.rs"]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/oracle.rs"]
+mod oracle;

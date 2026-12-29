@@ -1,13 +1,14 @@
 //! The Zstandard format, RFC 8878.
 
 use std::hash::Hasher;
+use std::ops::Range;
 
-use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use sd_basic::{Errno, Result, log_debug};
 use twox_hash::XxHash64;
 
 use super::{Decoder, Encoder, Step, fill};
 
+mod decoder;
 mod encoder;
 mod fse;
 mod huffman;
@@ -19,11 +20,18 @@ const WINDOW_SIZE_MAX: u64 = 1 << 27;
 /// ZSTD_WINDOWLOG_MAX
 const WINDOW_LOG_MAX: u8 = 31;
 
+#[derive(Default)]
 struct FrameHeader {
-    size: usize,
     window_size: u64,
     content_size: Option<u64>,
     has_checksum: bool,
+}
+
+impl FrameHeader {
+    /// Of the data in a block, and of what it contains. libzstd takes more than it should if the window is tiny.
+    fn block_size_max(&self) -> usize {
+        self.window_size.clamp(1024, BLOCK_SIZE_MAX as u64) as usize
+    }
 }
 
 enum Parsed {
@@ -86,7 +94,6 @@ fn parse_frame_header(b: &[u8]) -> Result<Parsed> {
         base + base / 8 * u64::from(b[5] & 7)
     };
     Ok(Parsed::Frame(FrameHeader {
-        size,
         window_size,
         content_size,
         has_checksum: descriptor & 4 != 0,
@@ -116,10 +123,11 @@ pub struct Zstd {
     /// Frames of at most this size may have any window.
     max_size: u64,
     state: State,
-    decoder: FrameDecoder,
-    header: Option<FrameHeader>,
+    decoder: Box<decoder::Decoder>,
+    header: FrameHeader,
     buffer: Vec<u8>,
-    out: Vec<u8>,
+    /// Where the decoder has the last block.
+    out: Range<usize>,
     produced: u64,
     hash: XxHash64,
 }
@@ -130,10 +138,10 @@ impl Zstd {
             verbose,
             max_size,
             state: State::Header,
-            decoder: FrameDecoder::new(),
-            header: None,
+            decoder: decoder::Decoder::new(),
+            header: FrameHeader::default(),
             buffer: Vec::new(),
-            out: Vec::new(),
+            out: 0..0,
             produced: 0,
             hash: XxHash64::with_seed(0),
         }
@@ -161,9 +169,14 @@ impl Zstd {
                         {
                             return Err(bad);
                         }
-                        self.decoder = FrameDecoder::new();
-                        self.decoder.reset(&self.buffer[..h.size]).ok().ok_or(bad)?;
-                        self.header = Some(h);
+                        // A window that is larger than the contents is not needed.
+                        let window = h
+                            .content_size
+                            .map_or(h.window_size, |n| n.min(h.window_size));
+                        let window = usize::try_from(window).ok().ok_or(Errno::ENOMEM)?;
+                        self.decoder
+                            .reset(window, h.block_size_max(), h.content_size);
+                        self.header = h;
                         self.produced = 0;
                         self.hash = XxHash64::with_seed(0);
                         self.buffer.clear();
@@ -181,53 +194,78 @@ impl Zstd {
                     return Ok(Step::StreamEnd);
                 }
                 State::Blocks => {
-                    let h = self.header.as_ref().ok_or(bad)?;
-                    if !fill(&mut self.buffer, 3, input) {
+                    if self.block(input)?.is_none() {
                         return Ok(Step::NeedInput);
-                    }
-                    let b = &self.buffer;
-                    let header = u32::from_le_bytes([b[0], b[1], b[2], 0]);
-                    let (last, kind, size) =
-                        (header & 1 != 0, header >> 1 & 3, (header >> 3) as usize);
-                    if kind == 3 || size as u64 > h.window_size.max(1024).min(BLOCK_SIZE_MAX as u64)
-                    {
-                        return Err(bad);
-                    }
-                    let checksum = if last && h.has_checksum { 4 } else { 0 };
-                    let size = if kind == 1 { 1 } else { size };
-                    if !fill(&mut self.buffer, 3 + size + checksum, input) {
-                        return Ok(Step::NeedInput);
-                    }
-                    self.decoder
-                        .decode_blocks(self.buffer.as_slice(), BlockDecodingStrategy::UptoBlocks(1))
-                        .ok()
-                        .ok_or(bad)?;
-                    self.buffer.clear();
-                    self.out = self.decoder.collect().unwrap_or_default();
-                    self.produced += self.out.len() as u64;
-                    self.hash.write(&self.out);
-                    if last {
-                        self.state = State::End;
                     }
                     if !self.out.is_empty() {
                         return Ok(Step::Output);
                     }
                 }
                 State::End => {
-                    let h = self.header.take().ok_or(bad)?;
-                    if h.content_size.is_some_and(|n| n != self.produced)
-                        || self
-                            .decoder
-                            .get_checksum_from_data()
-                            .is_some_and(|c| c != self.hash.finish() as u32)
+                    if self.header.has_checksum && !fill(&mut self.buffer, 4, input) {
+                        return Ok(Step::NeedInput);
+                    }
+                    let checksum = self.buffer.first_chunk().map(|c| u32::from_le_bytes(*c));
+                    if self.header.content_size.is_some_and(|n| n != self.produced)
+                        || checksum.is_some_and(|c| c != self.hash.finish() as u32)
                     {
                         return Err(bad);
                     }
+                    self.buffer.clear();
                     self.state = State::Header;
                     return Ok(Step::StreamEnd);
                 }
             }
         }
+    }
+
+    /// Decodes one block. `None` if its end is not there yet.
+    fn block(&mut self, input: &mut &[u8]) -> Result<Option<()>> {
+        let bad = Errno::EBADMSG;
+        // Nothing has to be copied if all of it is there.
+        let is_direct = self.buffer.is_empty();
+        if (!is_direct || input.len() < 3) && !fill(&mut self.buffer, 3, input) {
+            return Ok(None);
+        }
+        let data = if is_direct && input.len() >= 3 {
+            *input
+        } else {
+            &self.buffer
+        };
+        let header = u32::from_le_bytes([data[0], data[1], data[2], 0]);
+        let (last, kind, n) = (header & 1 != 0, header >> 1 & 3, (header >> 3) as usize);
+        let max = self.header.block_size_max();
+        if n > max {
+            return Err(bad);
+        }
+        let end = 3 + if kind == 1 { 1 } else { n };
+        let data = if is_direct && input.len() >= end {
+            let (data, rest) = input.split_at(end);
+            *input = rest;
+            data
+        } else {
+            if !fill(&mut self.buffer, end, input) {
+                return Ok(None);
+            }
+            &self.buffer
+        };
+        let contents = &data[3..];
+        self.out = match kind {
+            0 => self.decoder.raw(contents),
+            1 => self.decoder.repeated(contents[0], n),
+            2 => self.decoder.compressed(contents, max),
+            _ => None,
+        }
+        .ok_or(bad)?;
+        self.buffer.clear();
+        self.produced += self.out.len() as u64;
+        if self.header.has_checksum {
+            self.hash.write(self.decoder.output(self.out.clone()));
+        }
+        if last {
+            self.state = State::End;
+        }
+        Ok(Some(()))
     }
 }
 
@@ -241,7 +279,7 @@ impl Decoder for Zstd {
     }
 
     fn output(&self) -> &[u8] {
-        &self.out
+        self.decoder.output(self.out.clone())
     }
 
     fn truncated(&self) -> Errno {
@@ -312,17 +350,16 @@ impl ZstdEncoder {
     }
 
     /// The header, if it was not written yet. Only that nothing follows is known at this point.
-    fn start(&mut self, is_empty: bool) -> Vec<u8> {
+    fn start(&mut self, is_empty: bool, out: &mut Vec<u8>) {
         if std::mem::replace(&mut self.started, true) {
-            return Vec::new();
+            return;
         }
-        let mut v = MAGIC.to_vec();
-        v.extend_from_slice(if is_empty {
+        out.extend_from_slice(&MAGIC);
+        out.extend_from_slice(if is_empty {
             &[0x24, 0]
         } else {
             &[0x04, WINDOW_BYTE]
         });
-        v
     }
 
     /// Encodes the next `n` bytes of the buffer.
@@ -336,10 +373,10 @@ impl ZstdEncoder {
 }
 
 impl Encoder for ZstdEncoder {
-    fn write(&mut self, mut data: &[u8]) -> Result<Vec<u8>> {
+    fn write(&mut self, mut data: &[u8], out: &mut Vec<u8>) -> Result {
         let window = self.encoder.window_size() as usize;
         self.hash.write(data);
-        let mut out = self.start(false);
+        self.start(false, out);
         while !data.is_empty() {
             // Moving the window only once it was filled again takes one copy of each byte.
             if self.done > 2 * window {
@@ -353,25 +390,25 @@ impl Encoder for ZstdEncoder {
             self.buffer.extend_from_slice(part);
             data = rest;
             if part.len() == missing {
-                self.encode(BLOCK_SIZE_MAX, false, &mut out);
+                self.encode(BLOCK_SIZE_MAX, false, out);
             }
         }
-        Ok(out)
+        Ok(())
     }
 
-    fn finish(&mut self) -> Result<Vec<u8>> {
-        let mut out = self.start(true);
+    fn finish(&mut self, out: &mut Vec<u8>) -> Result {
+        self.start(true, out);
         let n = self.buffer.len() - self.done;
         if n > 0 {
-            self.encode(n, true, &mut out);
+            self.encode(n, true, out);
         } else {
             out.extend_from_slice(&EMPTY_BLOCK);
         }
         out.extend_from_slice(&(self.hash.finish() as u32).to_le_bytes());
-        Ok(out)
+        Ok(())
     }
 }
 
 #[cfg(test)]
-#[path = "../../tests/zstd.rs"]
+#[path = "../tests/zstd.rs"]
 mod tests;

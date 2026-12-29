@@ -62,7 +62,7 @@ All of these are entries in [DEVIATIONS.md](DEVIATIONS.md) with the mark "Gap".
   accepted, for example, and conditions on socket calls were missing in filters for 32-bit programs. Left from it:
   - The order of overlapping seccomp rules with different actions is not libseccomp's. Only OCI bundles can have such rules.
   - Some functions should be `unsafe` as they rely on their caller: `bpf()` in `sd-bpf`, `own_fd()` in journald, `borrow()` in `sd-varlink`.
-  - Not looked at: the xz and zstd encoders, the patterns of `--grep=`, and most of `sd-tpm2` above the command layer.
+  - Not looked at: `sd-compress`, the patterns of `--grep=`, and most of `sd-tpm2` above the command layer.
 - **Fuzzing.** Each of upstream's targets is there and runs for a moment in the check of the unit tests. Somebody has to let `just fuzz` run for
   hours now and then. What has no target: the replies of netlink, QEMU's protocol, `/proc` and `/sys`.
 - **Comparisons with C** for the daemons and what talks to them, for homed, cryptsetup, repart and images: `comparisons/` only has what works

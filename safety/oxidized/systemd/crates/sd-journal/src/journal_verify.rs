@@ -13,11 +13,11 @@ use sd_basic::time::{USEC_INFINITY, USEC_PER_MSEC, Usec, format_timestamp, now};
 use sd_basic::tmpfile_util::open_tmpfile_unlinkable;
 use sd_basic::{Errno, Result, log_debug, log_error, log_error_errno, log_warning};
 
-use crate::compress::{Compression, compression_to_string, decompress_blob_journal};
 use crate::journal_authenticate_internal::*;
 use crate::journal_def::*;
 use crate::journal_file::*;
 use crate::mmap_cache::*;
+use sd_compress::{Compression, decompress_blob_journal};
 
 fn draw_progress(p: u64, last_usec: &mut Usec) {
     if !on_tty() {
@@ -108,12 +108,7 @@ fn hash_payload(f: &JournalFile, o: &Object, offset: u64, src: &[u8]) -> Result<
         Compression::None => Ok(journal_file_hash_data(f, src)),
         c => match decompress_blob_journal(c, src, DATA_SIZE_MAX as usize) {
             Ok(b) => Ok(journal_file_hash_data(f, &b)),
-            Err(e) => Err(error_errno!(
-                offset,
-                e,
-                "{} decompression failed",
-                compression_to_string(c).unwrap_or("(null)")
-            )),
+            Err(e) => Err(error_errno!(offset, e, "{c} decompression failed")),
         },
     }
 }

@@ -18,7 +18,7 @@ use sd_basic::sync_util::fsync_full;
 use sd_basic::time::{USEC_PER_SEC, Usec, format_timespan, now, timespec_store};
 use sd_basic::xattr_util::{fd_setcrtime, xsetxattr_full};
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info};
-use sd_shared::compressor::{Compressor, decompressor_detect, decompressor_force_off};
+use sd_compress::{Compression, Decompressor};
 use sd_shared::crypto_util::{DigestContext, dlopen_libcrypto};
 use sd_shared::curl_util::{
     CURLE_FILE_COULDNT_READ_FILE, CURLE_OK, CURLOPT_NOPROGRESS, CURLcode, CurlEasy, CurlSlot,
@@ -144,7 +144,7 @@ pub struct PullJob {
     mtime: Usec,
     pub content_type: Option<String>,
 
-    compress: Option<Compressor>,
+    compress: Option<Decompressor>,
 
     pub progress_percent: u32,
     start_usec: Usec,
@@ -606,7 +606,7 @@ fn transfer_finished(
 
     if m.jobs[j].state == PullJobState::Analyzing {
         // It was over before we knew the compression, so there is none.
-        decompressor_force_off(&mut m.jobs[j].compress);
+        m.jobs[j].compress = Some(Decompressor::new(Compression::None));
         pull_job_begin_running(m, j)?;
     }
 
@@ -666,18 +666,13 @@ fn pull_job_curl_on_finished(
 
 fn pull_job_detect_compression(m: &mut Manager, j: JobIdx) -> Result {
     let job = &mut m.jobs[j];
-    if !decompressor_detect(&mut job.compress, &job.payload)
-        .map_err(|e| log_error_errno!(e, "Failed to initialize compressor"))?
-    {
-        return Ok(());
+    if job.compress.is_none() {
+        job.compress = Decompressor::detect(&job.payload);
     }
-
-    log_debug!(
-        "Stream is compressed: {}",
-        job.compress
-            .as_ref()
-            .map_or("", |c| c.compression().as_str())
-    );
+    let Some(compress) = &job.compress else {
+        return Ok(());
+    };
+    log_debug!("Stream is compressed: {}", compress.compression());
 
     pull_job_begin_running(m, j)
 }

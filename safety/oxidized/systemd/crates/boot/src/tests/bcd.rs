@@ -8,12 +8,7 @@ pub fn load_bcd(name: &str) -> Vec<u8> {
         env!("CARGO_MANIFEST_DIR")
     );
     let compressed = std::fs::read(path).unwrap();
-    sd_journal::compress::decompress_blob(
-        sd_journal::compress::Compression::Zstd,
-        &compressed,
-        usize::MAX,
-    )
-    .unwrap()
+    sd_compress::decompress_blob(sd_compress::Compression::Zstd, &compressed, usize::MAX).unwrap()
 }
 
 #[test]

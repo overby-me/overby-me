@@ -8,7 +8,7 @@ it has the licenses of the sources that it comes from.
 | Everything that nothing else is said about, `libsystemd.so.0` and `libudev.so.1` included | [LGPL-2.1-or-later](../LICENSE) |
 | `crates/udev`: `systemd-udevd`, `udevadm` and the programs of udev | [GPL-2.0-or-later](GPL-2.0-or-later.txt) |
 | `chid.rs`, computer hardware IDs | [BSD-3-Clause](BSD-3-Clause.txt) |
-| `crates/sd-journal/src/compress/zstd`, from libzstd | [BSD-3-Clause](../crates/sd-journal/src/compress/zstd/LICENSE) |
+| `crates/sd-compress/src/zstd`, from libzstd | [BSD-3-Clause](../crates/sd-compress/src/zstd/LICENSE) |
 
 The field `license` in the `Cargo.toml` of a crate is what counts for its files, unless a file has a line `SPDX-License-Identifier` of its own.
 Some files in `crates/udev` do, since upstream has them under the LGPL as well. Their code may be used without the rest of the crate.

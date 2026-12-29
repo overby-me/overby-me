@@ -16,7 +16,7 @@ use sd_basic::fs_util::var_tmp_dir;
 use sd_basic::io_util::loop_write;
 use sd_basic::tmpfile_util::mkostemp_safe;
 use sd_basic::{Errno, Result, log_debug, log_error_errno, log_notice};
-use sd_journal::compress::{Compression, compression_from_filename, decompress_stream};
+use sd_compress::{Compression, compression_from_filename, decompress_stream};
 use sd_journal::sd_journal::{
     Journal, sd_journal_get_data, sd_journal_previous, sd_journal_set_data_threshold,
 };

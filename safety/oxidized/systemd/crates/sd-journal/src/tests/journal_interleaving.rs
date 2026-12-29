@@ -12,12 +12,12 @@ use sd_basic::time::{DualTimestamp, USEC_PER_MSEC};
 use sd_basic::tmpfile_util::mkdtemp_malloc;
 
 use super::*;
-use crate::compress::Compression;
 use crate::journal_file_util::*;
 use crate::journal_vacuum::journal_directory_vacuum;
 use crate::logs_show::{journal_find_boot, journal_get_boots};
 use crate::mmap_cache::mmap_cache_fd_got_sigbus;
 use crate::sigbus::{sigbus_install, sigbus_reset};
+use sd_compress::Compression;
 
 const FS_NOCOW_FL: u32 = 0x0080_0000;
 

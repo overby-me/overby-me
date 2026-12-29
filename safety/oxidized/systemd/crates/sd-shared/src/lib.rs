@@ -7,7 +7,6 @@ extern crate sd_basic;
 pub mod ansi_color;
 pub mod battery_util;
 pub mod build;
-pub mod compressor;
 pub mod crypto_util;
 pub mod cryptsetup_util;
 pub mod curl_util;

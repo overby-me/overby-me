@@ -34,8 +34,8 @@ use sd_basic::{
 };
 use sd_bus::Bus;
 use sd_bus_shared::bus_locator::{BusLocator, bus_get_property_value};
+use sd_compress::{DEFAULT_COMPRESSION, compress_stream, default_compression_extension};
 use sd_journal::code_location;
-use sd_journal::compress::{DEFAULT_COMPRESSION, compress_stream, default_compression_extension};
 use sd_journal::journal_send::{journal_fd_nonblock, sd_journal_sendv_with_location};
 use sd_shared::elf_util::{
     ElfObject, ElfObjectWants, dlopen_dw_has_dwfl_set_sysroot, parse_elf_object,

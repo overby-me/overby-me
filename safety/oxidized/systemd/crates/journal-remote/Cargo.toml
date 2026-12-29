@@ -23,6 +23,7 @@ libc = "0.2"
 nix = { version = "0.31", features = ["fs", "net", "poll", "process", "signal", "socket", "uio", "user"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sd-basic = { path = "../sd-basic" }
+sd-compress = { path = "../sd-compress" }
 sd-event = { path = "../sd-event" }
 sd-journal = { path = "../sd-journal" }
 sd-shared = { path = "../sd-shared" }

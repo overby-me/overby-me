@@ -18,7 +18,6 @@
     nativeBuildInputs = with pkgs; [
       cargo
       jq
-      pkg-config
       rustPlatform.cargoSetupHook
       rustc
     ];
@@ -148,7 +147,10 @@ in
         UNIT_TEST_LIBRARIES = libraries;
 
         BOOT_LOADER = "${bootLoader}/lib/boot-loader.so";
+        COMPRESSION_LIBRARIES = lib.makeLibraryPath (with pkgs; [bzip2 lz4 xz zlib zstd]);
         FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
+        LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
+        LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";
         # A look at each target, always with the same input. `just fuzz` is for more.
         FUZZ_ROUNDS = "1000";
         FUZZ_SECONDS = "20";

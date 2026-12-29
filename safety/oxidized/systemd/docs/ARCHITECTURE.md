@@ -15,6 +15,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | Crate | Upstream | Contents |
 |-|-|-|
 | `sd-basic` | `src/basic`, `src/fundamental`, the part of `src/shared` that needs no event loop, bus or Varlink | strings, files, processes, mounts, logging, unit files, parsers, namespaces, seccomp, credentials |
+| `sd-compress` | `src/basic/compress.c`, and the libraries it needs | xz, LZ4, Zstandard, gzip, bzip2 |
 | `sd-event` | `sd-event` | the event loop |
 | `sd-bus` | `sd-bus` | D-Bus: connections, messages, objects, introspection |
 | `sd-varlink` | `sd-varlink`, `sd-json` | Varlink, its interface definitions, JSON |
@@ -130,7 +131,6 @@ not there.
 | `libfdisk.so.1` | repart, homework, sysupdate |
 | `libcurl.so.4` | pull, imdsd |
 | `libarchive.so.13` | import, export, pull, `systemd-dissect --make-archive` |
-| `liblzma`, `liblz4`, `libzstd`, `libz`, `libbz2` | import, export, pull |
 | `libcrypt.so.2` or `.1` | sysusers, firstboot, homectl, homed, homework |
 | `libpwquality.so.1` | firstboot, homectl, homed |
 | `libpam.so.0` | systemd-executor (`PAMName=`) and the PAM modules |
@@ -142,13 +142,14 @@ not there.
 | `libapparmor.so.1` | PID 1 and systemd-executor, if AppArmor is compiled in |
 
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
-(`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID 1), libqrencode
-(`qrencode`), PCRE2 (`pcre2_util`), the TSS (`sd_tpm2::tss`), libmicrohttpd and libcurl for the journal (`journal-remote`), liblzma
-and the encoder of libzstd for the journal (`sd_journal::compress`), libblkid for dissection (`sd_dissect::blkid_util`). rustls stands in for GnuTLS and OpenSSL in the journal's network programs. What is security relevant
-and new here is worth a second look: the seccomp compiler, the X.509 code of `journal-remote`, and `sd_tpm2::tss`.
+(`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID 1),
+libqrencode (`qrencode`), PCRE2 (`pcre2_util`), the TSS (`sd_tpm2::tss`), libmicrohttpd and libcurl for the journal (`journal-remote`),
+liblzma, liblz4 and libzstd (`sd-compress`, where crates stand in for zlib and libbz2), libblkid for dissection
+(`sd_dissect::blkid_util`). rustls stands in for GnuTLS and OpenSSL in the journal's network programs. What is security relevant and new
+here is worth a second look: the seccomp compiler, the X.509 code of `journal-remote`, and `sd_tpm2::tss`.
 
-The encoder for zstd is a translation of libzstd's, so its license, BSD-3-Clause, has to stay with the source and to go along with the
-programs: `crates/sd-journal/src/compress/zstd/LICENSE`.
+The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
+source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`.
 
 ## The shared library
 

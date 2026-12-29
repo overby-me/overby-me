@@ -5,7 +5,6 @@ extern crate sd_basic;
 
 pub mod audit_type;
 pub mod catalog;
-pub mod compress;
 pub mod fsprg;
 pub mod journal_authenticate;
 pub mod journal_authenticate_internal;

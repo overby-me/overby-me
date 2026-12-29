@@ -1,10 +1,12 @@
 use std::hash::Hasher;
 use std::io::Write;
+use std::ops::Range;
 
 use lz4_flex::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
 use sd_basic::{Errno, Result};
 use twox_hash::XxHash32;
 
+use super::window::{Block, SLACK, Window};
 use super::{Decoder, Encoder, Step, fill};
 
 const MIN_MATCH: usize = 4;
@@ -12,65 +14,76 @@ const MIN_MATCH: usize = 4;
 const LAST_LITERALS: usize = 5;
 /// No match starts in the last bytes of a block.
 const MF_LIMIT: usize = 12;
+/// What 14 literals and a match take at most, and so much more that the end of the block does not matter.
+const SHORT_INPUT: usize = 24;
+const SHORT_OUTPUT: usize = 14 + 14 + MIN_MATCH + MF_LIMIT;
 /// How far back a match can be.
 const WINDOW: usize = 64 * 1024;
 
-/// Appends what the block `src` contains to `dst`, whose previous content is what matches may refer to:
-/// at most `capacity` bytes, which is an error if there are more, unless `partial`.
-fn decompress_block(src: &[u8], dst: &mut Vec<u8>, capacity: usize, partial: bool) -> Option<()> {
-    let end = dst.len() + capacity;
+/// Appends what the block `src` contains to `out`. It is an error if there is more than fits, unless `PARTIAL`.
+#[inline(never)]
+fn decompress_block<'a, const PARTIAL: bool>(src: &[u8], out: Block<'a>) -> Option<Block<'a>> {
+    let mut out = out.into_registers();
     let mut ip = 0;
-
-    let length = |ip: &mut usize, nibble: u8| {
-        let mut n = usize::from(nibble);
-        if nibble == 15 {
-            loop {
-                let b = *src.get(*ip)?;
-                *ip += 1;
-                n += usize::from(b);
-                if b != 255 {
-                    break;
-                }
-            }
-        }
-        Some(n)
-    };
-
     loop {
         let token = *src.get(ip)?;
         ip += 1;
 
-        let literals = length(&mut ip, token >> 4)?;
-        let possible = literals.min(src.len() - ip).min(end - dst.len());
-        if possible < literals && !partial {
+        // By far the most common case is a short one, not close to any end: then all that has to be checked is the offset.
+        if token < 0xf0
+            && token & 15 != 15
+            && out.room() >= SHORT_OUTPUT
+            && let Some(next) = src.get(ip..).and_then(|s| s.first_chunk::<SHORT_INPUT>())
+        {
+            let literals = usize::from(token >> 4);
+            out.append_short(next, literals);
+            let offset = u16::from_le_bytes([next[literals & 15], next[(literals & 15) + 1]]);
+            ip += literals + 2;
+            out.copy_short(offset.into(), usize::from(token & 15) + MIN_MATCH)?;
+            continue;
+        }
+
+        let mut literals = usize::from(token >> 4);
+        if literals == 15 {
+            literals = long_length(src, &mut ip)?;
+        }
+        let possible = literals.min(src.len() - ip).min(out.room());
+        if possible < literals && !PARTIAL {
             return None;
         }
-        dst.extend_from_slice(&src[ip..ip + possible]);
+        out.append_start(&src[ip..], possible)?;
         ip += possible;
-        if ip == src.len() || (partial && dst.len() == end) {
-            return Some(());
+        if ip == src.len() || (PARTIAL && out.room() == 0) {
+            return Some(out);
         }
-        if !partial && (dst.len() + MF_LIMIT > end || ip + 2 + 1 + LAST_LITERALS > src.len()) {
+        if !PARTIAL && (out.room() < MF_LIMIT || src.len() - ip < 2 + 1 + LAST_LITERALS) {
             return None;
         }
 
         let offset = usize::from(u16::from_le_bytes(*src.get(ip..)?.first_chunk()?));
         ip += 2;
-        let mut n = length(&mut ip, token & 15)? + MIN_MATCH;
-        if offset == 0 || offset > dst.len() {
+        let mut n = usize::from(token & 15) + MIN_MATCH;
+        if n == 15 + MIN_MATCH {
+            n = long_length(src, &mut ip)? + MIN_MATCH;
+        }
+        if PARTIAL {
+            n = n.min(out.room());
+        } else if n + LAST_LITERALS > out.room() {
             return None;
         }
-        if partial {
-            n = n.min(end - dst.len());
-        } else if n + LAST_LITERALS > end - dst.len() {
-            return None;
-        }
-        let from = dst.len() - offset;
-        // A match that overlaps with itself is a repetition.
-        while n > 0 {
-            let k = n.min(dst.len() - from);
-            dst.extend_from_within(from..from + k);
-            n -= k;
+        out.copy(offset, n)?;
+    }
+}
+
+/// 15, and all the bytes up to one that is not 255.
+fn long_length(src: &[u8], ip: &mut usize) -> Option<usize> {
+    let mut n = 15;
+    loop {
+        let b = *src.get(*ip)?;
+        *ip += 1;
+        n += usize::from(b);
+        if b != 255 {
+            return Some(n);
         }
     }
 }
@@ -109,23 +122,30 @@ pub fn decompress_blob(src: &[u8], dst_max: usize) -> Result<Vec<u8>> {
     if dst_max > 0 && size > dst_max {
         return Err(Errno::ENOBUFS);
     }
+    // No byte stands for more than 255.
+    if size / 255 > block.len() {
+        return Err(Errno::EBADMSG);
+    }
     let mut dst = Vec::new();
-    dst.try_reserve_exact(size).ok().ok_or(Errno::ENOMEM)?;
-    decompress_block(block, &mut dst, size, false)
-        .filter(|()| dst.len() == size)
+    dst.try_reserve_exact(size + SLACK)
+        .ok()
+        .ok_or(Errno::ENOMEM)?;
+    dst.resize(size + SLACK, 0);
+    decompress_block::<false>(block, Block::new(&mut dst))
+        .filter(|out| out.room() == 0)
         .ok_or(Errno::EBADMSG)?;
+    dst.truncate(size);
     Ok(dst)
 }
 
 pub fn decompress_startswith(src: &[u8], prefix: &[u8], extra: u8) -> Result<bool> {
     let (_, block) = split_blob(src)?;
-    let mut dst = Vec::new();
+    let mut dst = vec![0; prefix.len() + 1 + SLACK];
     // Too short and corrupted are the same here.
     Ok(
-        decompress_block(block, &mut dst, prefix.len() + 1, true).is_some()
-            && dst
-                .split_last()
-                .is_some_and(|(last, start)| start == prefix && *last == extra),
+        decompress_block::<true>(block, Block::new(&mut dst)).is_some_and(|out| out.room() == 0)
+            && dst.starts_with(prefix)
+            && dst[prefix.len()] == extra,
     )
 }
 
@@ -140,7 +160,6 @@ enum State {
 }
 
 struct Frame {
-    linked: bool,
     block_checksums: bool,
     content_size: Option<u64>,
     content_checksum: Option<XxHash32>,
@@ -152,9 +171,9 @@ pub struct Lz4 {
     state: State,
     frame: Frame,
     buffer: Vec<u8>,
-    /// What the last block contained, after the part of the content that it may refer to.
-    out: Vec<u8>,
-    out_start: usize,
+    window: Window,
+    /// Where the window has what the last block contained.
+    out: Range<usize>,
 }
 
 impl Lz4 {
@@ -162,15 +181,14 @@ impl Lz4 {
         Self {
             state: State::Header,
             frame: Frame {
-                linked: false,
                 block_checksums: false,
                 content_size: None,
                 content_checksum: None,
                 max_block_size: 0,
             },
             buffer: Vec::new(),
-            out: Vec::new(),
-            out_start: 0,
+            window: Window::new(),
+            out: 0..0,
         }
     }
 
@@ -208,7 +226,6 @@ impl Lz4 {
             return Err(bad);
         }
         self.frame = Frame {
-            linked: flg & 1 << 5 == 0,
             block_checksums: flg & 1 << 4 != 0,
             content_size: b[6..]
                 .first_chunk()
@@ -217,37 +234,39 @@ impl Lz4 {
             content_checksum: (flg & 1 << 2 != 0).then(|| XxHash32::with_seed(0)),
             max_block_size: 1 << (8 + 2 * (bd >> 4)),
         };
-        self.out.clear();
+        // Blocks may refer to those before them, or not.
+        let window = if flg & 1 << 5 == 0 { WINDOW } else { 0 };
+        self.window.reset(window, self.frame.max_block_size, None);
         self.state = State::Block;
         Ok(n)
     }
 
-    fn decode_block(&mut self, uncompressed: bool) -> Result {
-        let mut data = &self.buffer[4..];
+    /// Decodes one block with its size in front and the checksum behind it.
+    fn decode_block(&mut self, data: &[u8], uncompressed: bool) -> Option<()> {
+        let mut data = &data[4..];
         if self.frame.block_checksums {
-            let (d, checksum) = data.split_last_chunk().ok_or(Errno::EBADMSG)?;
+            let (d, checksum) = data.split_last_chunk()?;
             if XxHash32::oneshot(0, d) != u32::from_le_bytes(*checksum) {
-                return Err(Errno::EBADMSG);
+                return None;
             }
             data = d;
         }
-        let keep = if self.frame.linked { WINDOW } else { 0 };
-        self.out.drain(..self.out.len().saturating_sub(keep));
-        self.out_start = self.out.len();
+        let mut block = self.window.block(self.frame.max_block_size)?;
         if uncompressed {
-            self.out.extend_from_slice(data);
+            block.append(data)?;
         } else {
-            decompress_block(data, &mut self.out, self.frame.max_block_size, false)
-                .ok_or(Errno::EBADMSG)?;
+            block = decompress_block::<false>(data, block)?;
         }
-        let out = &self.out[self.out_start..];
+        self.out = block.written();
+        self.window.commit(self.out.clone());
+        let out = self.window.get(self.out.clone());
         if let Some(h) = &mut self.frame.content_checksum {
             h.write(out);
         }
         if let Some(n) = &mut self.frame.content_size {
-            *n = n.checked_sub(out.len() as u64).ok_or(Errno::EBADMSG)?;
+            *n = n.checked_sub(out.len() as u64)?;
         }
-        Ok(())
+        Some(())
     }
 }
 
@@ -276,14 +295,17 @@ impl Decoder for Lz4 {
                     return Ok(Step::StreamEnd);
                 }
                 State::Block => {
-                    if !fill(&mut self.buffer, 4, input) {
+                    // Nothing has to be copied if all of it is there.
+                    let is_direct = self.buffer.is_empty() && input.len() >= 4;
+                    if !is_direct && !fill(&mut self.buffer, 4, input) {
                         return Ok(Step::NeedInput);
                     }
-                    let header = self
-                        .buffer
-                        .first_chunk()
-                        .map_or(0, |b| u32::from_le_bytes(*b));
+                    let head = if is_direct { *input } else { &self.buffer };
+                    let header = head.first_chunk().map_or(0, |b| u32::from_le_bytes(*b));
                     if header == 0 {
+                        if is_direct {
+                            *input = &input[4..];
+                        }
                         self.buffer.clear();
                         if self.frame.content_size.is_some_and(|n| n != 0) {
                             return Err(Errno::EBADMSG);
@@ -295,13 +317,24 @@ impl Decoder for Lz4 {
                     if size > self.frame.max_block_size {
                         return Err(Errno::EBADMSG);
                     }
-                    let checksum = if self.frame.block_checksums { 4 } else { 0 };
-                    if !fill(&mut self.buffer, 4 + size + checksum, input) {
-                        return Ok(Step::NeedInput);
+                    let end = 4 + size + if self.frame.block_checksums { 4 } else { 0 };
+                    let uncompressed = header >> 31 != 0;
+                    if is_direct && input.len() >= end {
+                        let (data, rest) = input.split_at(end);
+                        *input = rest;
+                        self.decode_block(data, uncompressed)
+                    } else {
+                        if !fill(&mut self.buffer, end, input) {
+                            return Ok(Step::NeedInput);
+                        }
+                        let mut data = std::mem::take(&mut self.buffer);
+                        let r = self.decode_block(&data, uncompressed);
+                        data.clear();
+                        self.buffer = data;
+                        r
                     }
-                    self.decode_block(header >> 31 != 0)?;
-                    self.buffer.clear();
-                    if self.out.len() > self.out_start {
+                    .ok_or(Errno::EBADMSG)?;
+                    if !self.out.is_empty() {
                         return Ok(Step::Output);
                     }
                 }
@@ -323,7 +356,7 @@ impl Decoder for Lz4 {
     }
 
     fn output(&self) -> &[u8] {
-        &self.out[self.out_start..]
+        self.window.get(self.out.clone())
     }
 }
 
@@ -339,13 +372,15 @@ impl Lz4Encoder {
 }
 
 impl Encoder for Lz4Encoder {
-    fn write(&mut self, data: &[u8]) -> Result<Vec<u8>> {
+    fn write(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result {
         self.0.write_all(data).ok().ok_or(Errno::EIO)?;
-        Ok(std::mem::take(self.0.get_mut()))
+        out.append(self.0.get_mut());
+        Ok(())
     }
 
-    fn finish(&mut self) -> Result<Vec<u8>> {
+    fn finish(&mut self, out: &mut Vec<u8>) -> Result {
         self.0.try_finish().ok().ok_or(Errno::EIO)?;
-        Ok(std::mem::take(self.0.get_mut()))
+        out.append(self.0.get_mut());
+        Ok(())
     }
 }

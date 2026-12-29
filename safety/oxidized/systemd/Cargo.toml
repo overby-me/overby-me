@@ -117,6 +117,7 @@ members = [
   "crates/sd-bpf",
   "crates/sd-bus",
   "crates/sd-bus-shared",
+  "crates/sd-compress",
   "crates/sd-cryptsetup",
   "crates/sd-daemon-shared",
   "crates/sd-device",

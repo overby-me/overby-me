@@ -21,6 +21,7 @@ sd-basic = { path = "../sd-basic" }
 sd-boot-shared = { path = "../sd-boot-shared" }
 sd-bus = { path = "../sd-bus" }
 sd-bus-shared = { path = "../sd-bus-shared" }
+sd-compress = { path = "../sd-compress" }
 sd-dissect = { path = "../sd-dissect" }
 sd-journal = { path = "../sd-journal" }
 sd-shared = { path = "../sd-shared" }

@@ -19,7 +19,7 @@ fn urls_are_completed() {
 
 #[test]
 fn compressed_chunks_are_small() {
-    use sd_journal::compress::decompress_blob;
+    use sd_compress::decompress_blob;
 
     // The worst case: nothing repeats itself.
     let mut x = 1u64;

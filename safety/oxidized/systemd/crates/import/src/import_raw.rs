@@ -14,10 +14,8 @@ use sd_basic::stat_util::stat_verify_regular_or_block;
 use sd_basic::terminal_util::isatty_safe;
 use sd_basic::tmpfile_util::tempfn_random;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno, log_info};
+use sd_compress::{COMPRESS_PIPE_BUFFER_SIZE, Compression, Decompressor};
 use sd_event::{EventLoop, Handler};
-use sd_shared::compressor::{
-    COMPRESS_PIPE_BUFFER_SIZE, Compression, Compressor, decompressor_detect, decompressor_force_off,
-};
 use sd_shared::import_util::import_set_nocow_and_log;
 use sd_shared::install_file::{InstallFileFlags, install_file};
 use sd_shared::log_error_synthetic;
@@ -49,7 +47,7 @@ pub struct RawImport {
     input: Option<Input>,
     output: Option<Output>,
 
-    compress: Option<Compressor>,
+    compress: Option<Decompressor>,
 
     buffer: Vec<u8>,
     buffer_size: usize,
@@ -346,11 +344,12 @@ impl RawImport {
                 log_debug!(
                     "File too short to be compressed, as no compression signature fits in, thus assuming uncompressed."
                 );
-                decompressor_force_off(&mut self.compress);
-            } else if !decompressor_detect(&mut self.compress, &self.buffer[..self.buffer_size])
-                .map_err(|e| log_error_errno!(e, "Failed to detect file compression"))?
-            {
-                return Ok(false);
+                self.compress = Some(Decompressor::new(Compression::None));
+            } else {
+                self.compress = Decompressor::detect(&self.buffer[..self.buffer_size]);
+                if self.compress.is_none() {
+                    return Ok(false);
+                }
             }
             self.open_disk()?;
             if self.try_reflink()? {

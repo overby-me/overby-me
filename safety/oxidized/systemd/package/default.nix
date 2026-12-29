@@ -6,8 +6,6 @@
   rustPlatform,
   autoPatchelfHook,
   nushell,
-  pkg-config,
-  zstd,
   # Upstream's build of the version we follow.
   upstream,
   # Where its prefix is in the output: "" if the output itself is, "/usr" if the output is a root directory.
@@ -83,10 +81,9 @@ in
     nativeBuildInputs = [
       autoPatchelfHook
       nushell
-      pkg-config
     ];
-    # Most of them are loaded at run time only.
-    buildInputs = [zstd] ++ lib.optionals (!foreign) upstream.buildInputs;
+    # They are loaded at run time only.
+    buildInputs = lib.optionals (!foreign) upstream.buildInputs;
 
     env = lib.mapAttrs' (name: lib.nameValuePair "SYSTEMD_OPTION_${name}") options;
 

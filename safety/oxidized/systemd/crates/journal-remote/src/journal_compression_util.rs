@@ -6,17 +6,12 @@ use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::log::LOG_WARNING;
 use sd_basic::parse_util::{parse_boolean, safe_atoi};
 use sd_basic::{Result, log_syntax};
-use sd_journal::compress::{
-    Compression, DEFAULT_COMPRESSION, compression_from_string_harder, compression_supported,
-};
+use sd_compress::{Compression, DEFAULT_COMPRESSION, compression_from_string_harder};
 
 /// From algorithm to level, -1 for the default one. `None` stands for "none at all".
 pub type CompressionConfigs = IndexMap<Compression, i32>;
 
 fn compression_config_put(configs: &mut CompressionConfigs, c: Compression, level: i32) {
-    if !compression_supported(c) {
-        return;
-    }
     // If the compression algorithm is already specified, this updates the compression level.
     configs.insert(c, level);
     // 'none' disables all others, and any of these brings compression back.
@@ -89,9 +84,7 @@ pub fn config_parse_compression(
             };
         }
 
-        match compression_from_string_harder(name)
-            .filter(|c| *c != Compression::None && compression_supported(*c))
-        {
+        match compression_from_string_harder(name).filter(|c| *c != Compression::None) {
             Some(algorithm) => compression_config_put(configs, algorithm, level),
             None => {
                 log_syntax!(

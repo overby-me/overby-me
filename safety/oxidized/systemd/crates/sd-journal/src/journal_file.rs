@@ -37,11 +37,6 @@ use sd_basic::user_util::parse_uid;
 use sd_basic::xattr_util::fd_setcrtime;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error, log_info};
 
-use crate::compress::{
-    Compression, DEFAULT_COMPRESSION, compress_blob_journal, compression_from_string_harder,
-    compression_supported_journal, compression_to_string, decompress_blob_journal,
-    decompress_startswith_journal,
-};
 use crate::journal_authenticate_internal::{
     JournalAuthContext, journal_file_auth_append_tag_first, journal_file_auth_append_tag_maybe,
     journal_file_auth_load, journal_file_auth_put_object,
@@ -54,6 +49,10 @@ use crate::mmap_cache::{
 };
 use crate::sigbus::page_size;
 use crate::{Data, log_debug_synthetic, log_ratelimit_full, log_ratelimit_full_errno, percentage};
+use sd_compress::{
+    Compression, DEFAULT_COMPRESSION, compress_blob_journal, compression_from_string_harder,
+    compression_supported_journal, decompress_blob_journal, decompress_startswith_journal,
+};
 
 const DEFAULT_DATA_HASH_TABLE_SIZE: u64 = 2047;
 const DEFAULT_FIELD_HASH_TABLE_SIZE: u64 = 1023;
@@ -1549,7 +1548,7 @@ fn maybe_compress_payload(f: &JournalFile, src: &[u8]) -> Option<(Vec<u8>, Compr
         return None;
     }
 
-    let name = compression_to_string(c).unwrap_or_default();
+    let name = c.as_str();
     match compress_blob_journal(c, src, src.len() - 1, -1) {
         Ok(compressed) => {
             log_debug!(
@@ -1645,7 +1644,7 @@ fn payload_has_field(payload: &Mapped, c: Compression, field: &[u8]) -> Result<b
         log_debug_errno!(
             e,
             "Cannot decompress {} object of length {}",
-            compression_to_string(c).unwrap_or_default(),
+            c.as_str(),
             payload.len()
         )
     })
@@ -2895,7 +2894,7 @@ pub fn journal_file_dump(f: &mut JournalFile) {
         if let Some(c) = compression_from_object(&o)
             && c != Compression::None
         {
-            log_info!("Flags: {}\n", compression_to_string(c).unwrap_or_default());
+            log_info!("Flags: {c}\n");
         }
 
         p = if p == f.header.tail_object_offset() {
@@ -3366,7 +3365,7 @@ fn log_effective_settings(f: &JournalFile) {
         "Journal effective settings seal={} keyed_hash={} compress={} compress_threshold_bytes={}",
         yes_no(seal),
         yes_no(keyed_hash),
-        compression_to_string(compression).unwrap_or_default(),
+        compression.as_str(),
         format_bytes(threshold)
     );
 }

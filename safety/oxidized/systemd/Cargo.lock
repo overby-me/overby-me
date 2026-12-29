@@ -69,6 +69,7 @@ name = "boot"
 version = "0.1.0"
 dependencies = [
  "sd-basic",
+ "sd-compress",
  "sd-journal",
 ]
 
@@ -150,6 +151,7 @@ dependencies = [
  "sd-basic",
  "sd-bus",
  "sd-bus-shared",
+ "sd-compress",
  "sd-dissect",
  "sd-journal",
  "sd-shared",
@@ -870,15 +872,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ruzstd"
-version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8"
-dependencies = [
- "twox-hash",
-]
-
-[[package]]
 name = "sd-basic"
 version = "0.1.0"
 dependencies = [
@@ -944,6 +937,20 @@ dependencies = [
  "sd-shared",
  "sd-varlink",
  "serde_json",
+]
+
+[[package]]
+name = "sd-compress"
+version = "0.1.0"
+dependencies = [
+ "bzip2",
+ "flate2",
+ "fuzz-harness",
+ "libc",
+ "lz4_flex",
+ "nix",
+ "sd-basic",
+ "twox-hash",
 ]
 
 [[package]]
@@ -1055,20 +1062,16 @@ name = "sd-journal"
 version = "0.1.0"
 dependencies = [
  "bitflags",
- "bzip2",
- "flate2",
  "fuzz-harness",
  "indexmap",
  "libc",
- "lz4_flex",
  "nix",
- "ruzstd",
  "sd-basic",
  "sd-bus",
+ "sd-compress",
  "sd-shared",
  "sd-varlink",
  "serde_json",
- "twox-hash",
 ]
 
 [[package]]
@@ -1288,6 +1291,7 @@ dependencies = [
  "sd-boot-shared",
  "sd-bus",
  "sd-bus-shared",
+ "sd-compress",
  "sd-dissect",
  "sd-journal",
  "sd-shared",
@@ -1485,6 +1489,7 @@ dependencies = [
  "sd-basic",
  "sd-bus",
  "sd-bus-shared",
+ "sd-compress",
  "sd-daemon-shared",
  "sd-event",
  "sd-journal",
@@ -1823,6 +1828,7 @@ dependencies = [
  "sd-basic",
  "sd-bus",
  "sd-bus-shared",
+ "sd-compress",
  "sd-daemon-shared",
  "sd-dissect",
  "sd-event",
@@ -1883,6 +1889,7 @@ dependencies = [
  "nix",
  "rustls",
  "sd-basic",
+ "sd-compress",
  "sd-event",
  "sd-journal",
  "sd-shared",
@@ -1896,6 +1903,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "sd-basic",
+ "sd-compress",
  "sd-event",
  "sd-journal",
  "sd-shared",
@@ -2334,6 +2342,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-compress",
  "sd-daemon-shared",
  "sd-dissect",
  "sd-event",
@@ -2504,6 +2513,7 @@ dependencies = [
  "sd-bpf",
  "sd-bus",
  "sd-bus-shared",
+ "sd-compress",
  "sd-cryptsetup",
  "sd-daemon-shared",
  "sd-device",

@@ -53,8 +53,14 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 ### Libraries and features
 
 - **Accepted**: these libraries are not used, ours does the work: libacl, libaudit, libbpf, libkmod, libseccomp, the TSS
-  libraries, libqrencode, libpcre2, libmount, libmicrohttpd, GnuTLS, libdevmapper. libcurl and libblkid are used by some programs
-  only: see [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time).
+  libraries, libqrencode, libpcre2, libmount, liblzma, liblz4, libzstd, zlib, libbz2, libmicrohttpd, GnuTLS, libdevmapper. libcurl and
+  libblkid are used by some programs only: see [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time).
+- **Accepted**: what is compressed with gzip and LZ4 is not the same as with zlib and liblz4: for a system image it is 3% longer with gzip,
+  which takes half the time, and 0.2% longer with LZ4. With gzip some tables of numbers can be 30% longer. xz and bzip2 give the same
+  bytes, zstd as well up to some megabytes, and after that a little less.
+- **Accepted**: damaged LZ4 and zstd data is refused in some cases in which the libraries make something of it: a distance of 0, and
+  literals that do not end where their data does.
+- **Fixed**: exporting an empty file to `.lz4` gives a valid file. C leaves out its header.
 - **Accepted**: `--version` prints the features of the reference build, with `+GNUTLS`, `+KMOD` and so on, since other programs
   read that line. For the same reason `has-tpm2` says that the TSS libraries are there.
 - **Accepted**: SELinux and AppArmor are options of the build as in upstream, and off unless asked for, as in the reference build: see
@@ -139,8 +145,6 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   does not end. journal-remote still reads a pipe whose writer is gone.
 - **Fixed**: `journalctl --follow | grep -m1 ...` ends with status 0. C is often killed by `SIGPIPE` if entries keep coming.
 - **Gap**: the level in `Compression=` of journal-upload has no effect for zstd, where it is always 3, the default, and for LZ4.
-- **Accepted**: damaged zstd data is refused more often than by libzstd, which makes something of it, and now and then the other
-  way around.
 - **Gap**: `--grep=` and `LogFilterPatterns=` have a matcher of their own, which knows PCRE2's syntax but only bytes, as if PCRE2
   was built without Unicode: `(*UTF)` and `(*UCP)` at the start of a pattern are refused. Of the properties in `\p{...}` there are
   the general categories, `Latin`, `Common` and those that PCRE2 adds, but no other scripts and no binary properties.

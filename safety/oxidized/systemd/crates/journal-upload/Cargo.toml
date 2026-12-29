@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 libc = "0.2"
 sd-basic = { path = "../sd-basic" }
+sd-compress = { path = "../sd-compress" }
 sd-event = { path = "../sd-event" }
 sd-journal = { path = "../sd-journal" }
 sd-shared = { path = "../sd-shared" }

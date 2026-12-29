@@ -5,8 +5,8 @@ use std::os::fd::RawFd;
 use std::rc::Rc;
 
 use sd_basic::{Errno, Result, log_debug, log_error_errno, log_warning};
+use sd_compress::Compression;
 use sd_event::SourceId;
-use sd_journal::compress::Compression;
 use sd_journal::journal_file::JournalFileFlags;
 use sd_journal::journal_importer::{ImporterFd, JournalImporter};
 

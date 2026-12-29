@@ -1,0 +1,21 @@
+[package]
+name = "sd-compress"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later AND BSD-3-Clause"
+
+[package.metadata.fuzz]
+targets = ["lib"]
+
+[dependencies]
+bzip2 = "0.6"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+lz4_flex = { version = "0.11", default-features = false, features = ["frame", "safe-decode", "safe-encode", "std"] }
+nix = { version = "0.31", features = ["fs"] }
+sd-basic = { path = "../sd-basic" }
+twox-hash = { version = "2", default-features = false, features = ["xxhash32", "xxhash64"] }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }
+libc = "0.2"

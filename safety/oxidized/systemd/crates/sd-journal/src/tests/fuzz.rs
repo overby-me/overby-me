@@ -1,7 +1,6 @@
-//! Upstream's `fuzz-catalog.c`, `fuzz-compress.c` and `fuzz-decompress.c`, see `fuzz-harness`.
+//! Upstream's `fuzz-catalog.c` and journals, see `fuzz-harness`.
 
 use crate::catalog::{Catalog, catalog_import_file};
-use crate::compress::*;
 use crate::journal_file::*;
 use crate::journal_file_util::journal_file_offline_close;
 use crate::journal_verify::journal_file_verify;
@@ -9,7 +8,6 @@ use crate::logs_show::show_journal;
 use crate::mmap_cache::mmap_cache_new;
 use crate::sd_journal::*;
 use fuzz_harness::{MemFile, Target};
-use sd_basic::Errno;
 use sd_basic::id128::Id128;
 use sd_basic::log::fuzz_setup_logging;
 use sd_basic::time::DualTimestamp;
@@ -26,102 +24,6 @@ fn fuzz_catalog() {
     Target::new("fuzz-catalog").run(|data| {
         let mut h = Catalog::new();
         let _ = catalog_import_file(&mut h, MemFile::new(data).as_fd(), "fuzz.de.catalog");
-    });
-}
-
-fn u32_at(data: &[u8], at: usize) -> usize {
-    u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize
-}
-
-#[test]
-#[ignore = "needs $FUZZ_CORPUS"]
-fn fuzz_compress() {
-    // The algorithm, a length, one that Rust has no use for, and 12 bytes for later.
-    const HEADER: usize = 24;
-    fuzz_setup_logging();
-    Target::new("fuzz-compress").run(|data| {
-        let Some((header, data)) = data.split_at_checked(HEADER).filter(|(_, d)| !d.is_empty())
-        else {
-            return;
-        };
-        let algorithm = Compression::ALL[header[0] as usize % Compression::ALL.len()];
-        let Ok(compressed) = compress_blob(algorithm, data, HEADER + data.len(), -1) else {
-            return;
-        };
-        let n = (data.len() - 1).min(u32_at(header, 4));
-        assert_eq!(
-            decompress_startswith(algorithm, &compressed, &data[..n], data[n]),
-            Ok(true)
-        );
-        assert_eq!(
-            decompress_blob(algorithm, &compressed, 0).as_deref(),
-            Ok(data)
-        );
-    });
-}
-
-fn decompress(entrypoint: u8, header: &[u8], blob: &[u8]) {
-    let magic = std::array::from_fn(|i| blob.get(i).copied().unwrap_or(0));
-    let Some(algorithm) = compression_detect_from_magic(&magic) else {
-        return;
-    };
-    let extra = header[1];
-    let prefix = usize::from(u16::from_le_bytes([header[2], header[3]]));
-    let dst_max = u32_at(header, 12) % (2 << 20) + 1;
-    match entrypoint {
-        0 => {
-            if let Ok(data) = decompress_blob(algorithm, blob, dst_max) {
-                assert!(data.len() <= dst_max);
-            }
-        }
-        1 => {
-            let _ = decompress_startswith(algorithm, blob, &blob[..prefix.min(blob.len())], extra);
-        }
-        2 => {
-            let null = File::options().write(true).open("/dev/null").unwrap();
-            let _ = decompress_stream(
-                algorithm,
-                MemFile::new(blob).as_fd(),
-                null.as_fd(),
-                dst_max as u64,
-            );
-        }
-        _ => {
-            let mut d = None;
-            if !decompressor_detect(&mut d, blob) {
-                return;
-            }
-            let mut d = d.unwrap();
-            let mut written = 0;
-            let mut callback = |data: &[u8]| {
-                written += data.len();
-                if written > dst_max {
-                    Err(Errno::EFBIG)
-                } else {
-                    Ok(())
-                }
-            };
-            if blob
-                .chunks(prefix % 4096 + 1)
-                .try_for_each(|chunk| decompressor_push(&mut d, chunk, &mut callback))
-                .is_ok()
-            {
-                let _ = decompressor_push(&mut d, &[], &mut callback);
-            }
-        }
-    }
-}
-
-#[test]
-#[ignore = "needs $FUZZ_CORPUS"]
-fn fuzz_decompress() {
-    // The function, `extra`, the length of the prefix as 16 bit, 8 bytes for later, and the limit.
-    const HEADER: usize = 16;
-    fuzz_setup_logging();
-    Target::new("fuzz-decompress").run(|data| {
-        if let Some((header, blob)) = data.split_at_checked(HEADER).filter(|(_, d)| !d.is_empty()) {
-            decompress(header[0], header, blob);
-        }
     });
 }
 

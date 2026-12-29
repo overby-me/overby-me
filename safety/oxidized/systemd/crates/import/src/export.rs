@@ -3,7 +3,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libarchive.so.13", "libbz2.so.1", "liblz4.so.1", "liblzma.so.5", "libselinux.so.1", "libz.so.1", "libzstd.so.1";
+    recommended: "libarchive.so.13", "libselinux.so.1";
 }
 
 mod export_raw;
@@ -16,7 +16,6 @@ use std::rc::Rc;
 
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
-use sd_basic::compress::{Compression, compression_from_filename, compression_from_string_harder};
 use sd_basic::fd_util::fd_get_path;
 use sd_basic::os_util::{ImageClass, image_name_is_valid};
 use sd_basic::runtime_scope::RuntimeScope;
@@ -24,6 +23,7 @@ use sd_basic::signal_util::ignore_signals;
 use sd_basic::string_util::{empty_or_dash, strna};
 use sd_basic::terminal_util::isatty_safe;
 use sd_basic::{Errno, Result, log_error_errno, log_info};
+use sd_compress::{Compression, compression_from_filename, compression_from_string_harder};
 use sd_daemon_shared::daemon::event_loop;
 use sd_daemon_shared::{Daemon, application};
 use sd_event::Handler;

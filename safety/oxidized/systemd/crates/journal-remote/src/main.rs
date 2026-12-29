@@ -53,10 +53,7 @@ use sd_basic::time::USEC_INFINITY;
 use sd_basic::{
     Errno, Result, log_debug, log_error, log_error_errno, log_info, log_warning, log_warning_errno,
 };
-use sd_journal::compress::{
-    Compression, compression_from_string_harder, compression_supported, compression_to_string,
-    decompress_blob,
-};
+use sd_compress::{Compression, compression_from_string_harder, decompress_blob};
 use sd_journal::journal_def::{DATA_SIZE_MAX, ENTRY_FIELD_COUNT_MAX, ENTRY_SIZE_MAX};
 use sd_journal::journal_file::{JournalFileFlags, JournalMetrics};
 use sd_journal::journal_importer::ImporterFd;
@@ -251,7 +248,7 @@ fn build_accept_encoding(compression: &CompressionConfigs) -> Option<String> {
     let encodings: Vec<String> = compression
         .keys()
         .map(|c| {
-            let s = format!("{};q={q:.1}", compression_to_string(*c).unwrap_or_default());
+            let s = format!("{c};q={q:.1}");
             q -= step;
             s
         })
@@ -330,7 +327,7 @@ impl HttpHandler for RemoteServer {
             source.compression = match request.header("Content-Encoding") {
                 None => Compression::None,
                 Some(header) => match compression_from_string_harder(&header) {
-                    Some(c) if c != Compression::None && compression_supported(c) => c,
+                    Some(c) if c != Compression::None => c,
                     _ => {
                         return mhd_respond(
                             415,

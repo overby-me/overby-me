@@ -9,7 +9,7 @@ use nix::unistd::ftruncate;
 use sd_basic::copy::reflink_range;
 use sd_basic::io_util::pwrite_full;
 use sd_basic::{Errno, Result};
-use sd_shared::compressor::decompress_zlib_raw;
+use sd_compress::decompress_zlib_raw;
 
 const QCOW2_MAGIC: u32 = 0x5146_49fb;
 

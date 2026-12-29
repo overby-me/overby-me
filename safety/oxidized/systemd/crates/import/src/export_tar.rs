@@ -14,9 +14,9 @@ use sd_basic::process_util::{WaitFlags, pidref_wait_for_terminate_and_check};
 use sd_basic::terminal_util::isatty_safe;
 use sd_basic::tmpfile_util::tempfn_random;
 use sd_basic::{Errno, Result, log_debug_errno, log_error_errno};
+use sd_compress::{COMPRESS_PIPE_BUFFER_SIZE, Compression, Compressor};
 use sd_dissect::dissect_image::{DissectImageFlags, mountfsd_mount_directory_fd};
 use sd_event::{EventLoop, Handler};
-use sd_shared::compressor::{COMPRESS_PIPE_BUFFER_SIZE, Compression, Compressor, compressor_new};
 use sd_shared::pretty_print::clear_progress_bar;
 use systemd_import::import_common::{
     ImportFlags, Progress, event_add_io_or_defer, import_fork_tar_c, import_make_foreign_userns,
@@ -118,7 +118,7 @@ impl TarExport {
                 compress.finish(&mut self.buffer)
             } else {
                 self.written_uncompressed += l as u64;
-                compress.start(&input[..l], &mut self.buffer)
+                compress.write(&input[..l], &mut self.buffer)
             }
             .map_err(|e| log_error_errno!(e, "Failed to encode"))?;
         }
@@ -209,7 +209,7 @@ impl TarExport {
             }
         }
 
-        self.compress = Some(compressor_new(compress)?);
+        self.compress = Some(Compressor::new(compress)?);
 
         let source = event_add_io_or_defer(event, fd.as_raw_fd(), libc::EPOLLOUT, handler)?;
 

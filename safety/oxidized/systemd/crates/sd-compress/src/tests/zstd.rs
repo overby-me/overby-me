@@ -1,7 +1,8 @@
 use sd_basic::sha256::sha256_direct_hex;
 
-use super::super::{Compression, decompress_blob, tests::lines};
 use super::*;
+use crate::tests::lines;
+use crate::{Compression, decompress_blob};
 
 /// The same every time.
 fn random(n: usize) -> Vec<u8> {
@@ -31,9 +32,9 @@ fn mixed() -> Vec<u8> {
 fn stream(mut encoder: ZstdEncoder, data: &[u8], piece: usize) -> Vec<u8> {
     let mut v = Vec::new();
     for p in data.chunks(piece) {
-        v.extend(encoder.write(p).unwrap());
+        encoder.write(p, &mut v).unwrap();
     }
-    v.extend(encoder.finish().unwrap());
+    encoder.finish(&mut v).unwrap();
     v
 }
 
@@ -136,4 +137,13 @@ fn large_window() {
     assert_eq!(decompress_blob(c, &frame, 999), Err(Errno::EBADMSG));
     let mut decoder = Zstd::new(false, 0);
     assert_eq!(decoder.step(&mut &frame[..]), Err(Errno::EBADMSG));
+
+    // One that promises more than there is in the world costs nothing.
+    let mut frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0xE0];
+    frame.extend([0xFF; 8]);
+    frame.extend([0x42, 0x1F, 0x00, b'a']);
+    assert_eq!(decompress_blob(c, &frame, 0), Err(Errno::EBADMSG));
+    let mut decoder = Zstd::new(false, u64::MAX);
+    assert_eq!(decoder.step(&mut &frame[..]), Ok(Step::Output));
+    assert_eq!(decoder.output(), [b'a'; 1000]);
 }

@@ -6,8 +6,8 @@ use sd_basic::time::DualTimestamp;
 
 use super::test_journal_interleaving::{TestDirectory, append, in_child, setup_interleaved};
 use super::*;
-use crate::compress::Compression;
 use crate::journal_file_util::*;
+use sd_compress::Compression;
 
 fn text(d: &Data) -> &str {
     std::str::from_utf8(d).unwrap()

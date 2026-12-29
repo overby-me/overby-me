@@ -8,13 +8,15 @@ use std::ops::Range;
 use super::BLOCK_SIZE_MAX;
 use super::fse::{BitWriter, SYMBOLS, Table, normalize, optimal_table_log, write_norm};
 use super::huffman::Codes;
-use crate::compress::match_len;
+use crate::match_len;
 
 /// Positions before this one are never used, so 0 in the tables is none.
 pub const FIRST: u32 = 2;
 const MIN_MATCH: usize = 3;
 /// A distance in a sequence is this much larger, smaller values stand for one of the last distances.
 const N_REPS: u32 = 3;
+/// So many literals are copied at once.
+const LITERALS_PIECE: usize = 16;
 const LAST_DISTANCE: u32 = 1;
 
 const RAW: u8 = 0;
@@ -132,49 +134,60 @@ fn min_gain(size: usize) -> usize {
     (size >> 6) + 2
 }
 
-/// The last positions with a hash, by their upper bits.
-struct HashTable {
-    positions: Vec<u32>,
+/// The last positions with a hash, by its upper `LOG` bits, or `64 - shift` if that is 0: the compiler makes better code if it knows
+/// the number.
+struct HashTable<'a, const LOG: u32> {
+    positions: &'a mut [u32],
     shift: u32,
 }
 
-impl HashTable {
-    fn new(log: u32) -> Self {
+impl<'a, const LOG: u32> HashTable<'a, LOG> {
+    #[inline(always)]
+    fn new(positions: &'a mut [u32]) -> Self {
         Self {
-            positions: vec![0; 1 << log],
-            shift: 64 - log,
+            shift: 64 - positions.len().ilog2(),
+            positions: if LOG == 0 {
+                positions
+            } else {
+                &mut positions[..1 << LOG]
+            },
         }
+    }
+
+    #[inline(always)]
+    fn at(&mut self, hash: u64) -> &mut u32 {
+        let shift = if LOG == 0 { self.shift } else { 64 - LOG };
+        &mut self.positions[(hash >> shift) as usize]
     }
 
     #[inline(always)]
     fn replace(&mut self, hash: u64, position: u32) -> u32 {
-        let i = (hash >> self.shift) as usize;
-        std::mem::replace(&mut self.positions[i], position)
+        std::mem::replace(self.at(hash), position)
     }
 
     #[inline(always)]
-    fn get(&self, hash: u64) -> u32 {
-        self.positions[(hash >> self.shift) as usize]
-    }
-
-    fn rebase(&mut self, n: u32) {
-        for p in &mut self.positions {
-            *p = p.saturating_sub(n);
-        }
+    fn get(&mut self, hash: u64) -> u32 {
+        *self.at(hash)
     }
 }
 
+/// The logarithms of the sizes of the tables for data of which there is a lot.
+const LONG_LOG: u32 = 17;
+const SHORT_LOG: u32 = 16;
+
+/// Of eight bytes
 #[inline(always)]
-fn hash_long(buf: &[u8], at: usize) -> u64 {
-    read_64(buf, at).wrapping_mul(0xCF1B_BCDC_B7A5_6463)
+fn hash_long(word: u64) -> u64 {
+    word.wrapping_mul(0xCF1B_BCDC_B7A5_6463)
 }
 
+/// Of the first `MIN` of eight bytes
 #[inline(always)]
-fn hash_short<const MIN: usize>(buf: &[u8], at: usize) -> u64 {
+fn hash_short<const MIN: usize>(word: u64) -> u64 {
     if MIN == 4 {
-        u64::from(read_32(buf, at).wrapping_mul(2_654_435_761)) << 32
+        u64::from((word as u32).wrapping_mul(2_654_435_761)) << 32
     } else {
-        (read_64(buf, at) << 24).wrapping_mul(889_523_592_379)
+        (word << 24).wrapping_mul(889_523_592_379)
     }
 }
 
@@ -197,8 +210,8 @@ pub struct Encoder {
     window_size: u32,
     /// Whether short matches are of 4 bytes, else of 5.
     min_4: bool,
-    long: HashTable,
-    short: HashTable,
+    long: Vec<u32>,
+    short: Vec<u32>,
     /// The first position that may be used.
     low: u32,
     reps: [u32; 2],
@@ -216,7 +229,7 @@ impl Encoder {
             Some(..=0x4000) => (14, 14, 15, true),
             Some(..=0x2_0000) => (17, 15, 16, false),
             Some(..=0x4_0000) => (18, 16, 16, true),
-            _ => (WINDOW_LOG, 16, 17, false),
+            _ => (WINDOW_LOG, SHORT_LOG, LONG_LOG, false),
         };
         // Small tables for little data
         let window = total.map_or(window, |n| {
@@ -225,8 +238,8 @@ impl Encoder {
         Self {
             window_size: 1 << window.max(10),
             min_4,
-            long: HashTable::new(hash.min(window + 1)),
-            short: HashTable::new(chain.min(window)),
+            long: vec![0; 1 << hash.min(window + 1)],
+            short: vec![0; 1 << chain.min(window)],
             low: FIRST,
             reps: [1, 4],
             codes: None,
@@ -262,8 +275,9 @@ impl Encoder {
             let w = Window { buf, base };
             if w.position(at) > 3 << 30 {
                 let n = w.position(at) - self.window_size - FIRST;
-                self.long.rebase(n);
-                self.short.rebase(n);
+                for p in self.long.iter_mut().chain(&mut self.short) {
+                    *p = p.saturating_sub(n);
+                }
                 self.low = self.low.saturating_sub(n).max(FIRST);
                 base = base.wrapping_sub(n);
             }
@@ -305,9 +319,11 @@ impl Encoder {
             self.literals.clear();
             let old_reps = self.reps;
             let last_literals = if self.min_4 {
-                self.find_sequences::<4>(w, range)
+                self.find_sequences::<4, 0, 0>(w, range)
+            } else if self.long.len() == 1 << LONG_LOG && self.short.len() == 1 << SHORT_LOG {
+                self.find_sequences::<5, LONG_LOG, SHORT_LOG>(w, range)
             } else {
-                self.find_sequences::<5>(w, range)
+                self.find_sequences::<5, 0, 0>(w, range)
             };
             self.literals
                 .extend_from_slice(&data[data.len() - last_literals..]);
@@ -340,18 +356,13 @@ impl Encoder {
         out.extend_from_slice(data);
     }
 
-    #[inline(always)]
-    fn store(&mut self, literals: &[u8], distance: u32, len: usize) {
-        self.sequences.push(Sequence {
-            literals: literals.len() as u32,
-            distance,
-            match_len: (len - MIN_MATCH) as u32,
-        });
-        self.literals.extend_from_slice(literals);
-    }
-
     /// Returns the number of literals after the last sequence.
-    fn find_sequences<const MIN: usize>(&mut self, w: Window<'_>, range: Range<usize>) -> usize {
+    #[inline(never)]
+    fn find_sequences<const MIN: usize, const LONG: u32, const SHORT: u32>(
+        &mut self,
+        w: Window<'_>,
+        range: Range<usize>,
+    ) -> usize {
         let buf = w.buf;
         let Range { start, end } = range;
         let limit = end.saturating_sub(8);
@@ -363,6 +374,29 @@ impl Encoder {
         let max_rep = w.position(at) - self.lowest(w.position(at));
         let saved = self.reps.map(|r| if r > max_rep { r } else { 0 });
         let [mut rep, mut rep2] = self.reps.map(|r| if r > max_rep { 0 } else { r });
+        let mut long_table = HashTable::<LONG>::new(&mut self.long);
+        let mut short_table = HashTable::<SHORT>::new(&mut self.short);
+        // Nothing in the loop has to look whether there is room.
+        self.sequences.reserve((end - start) / MIN_MATCH + 1);
+        self.literals.reserve(end - start + LITERALS_PIECE);
+        let (sequences, all_literals) = (&mut self.sequences, &mut self.literals);
+        let mut store = |literals: Range<usize>, distance: u32, len: usize| {
+            sequences.push(Sequence {
+                literals: literals.len() as u32,
+                distance,
+                match_len: (len - MIN_MATCH) as u32,
+            });
+            // Mostly there are few, and a fixed number is faster.
+            match buf.get(literals.start..).and_then(|b| b.first_chunk()) {
+                Some(piece) if literals.len() <= LITERALS_PIECE => {
+                    let end = all_literals.len() + literals.len();
+                    let piece: &[u8; LITERALS_PIECE] = piece;
+                    all_literals.extend_from_slice(piece);
+                    all_literals.truncate(end);
+                }
+                _ => all_literals.extend_from_slice(&buf[literals]),
+            }
+        };
 
         let mut anchor = start;
         'all: loop {
@@ -372,32 +406,34 @@ impl Encoder {
             if next > limit {
                 break;
             }
-            let mut hash = hash_long(buf, at);
-            let mut long = self.long.get(hash);
+            let mut word = read_64(buf, at);
+            let mut hash = hash_long(word);
+            let mut long = long_table.get(hash);
             let searched = loop {
                 let position = w.position(at);
-                self.long.replace(hash, position);
-                let short = self.short.replace(hash_short::<MIN>(buf, at), position);
-                if rep > 0 && read_32(buf, at + 1 - rep as usize) == read_32(buf, at + 1) {
+                long_table.replace(hash, position);
+                let short = short_table.replace(hash_short::<MIN>(word), position);
+                if rep > 0 && read_32(buf, at + 1 - rep as usize) == (word >> 8) as u32 {
                     let to = at + 1;
                     let len = match_len(buf, to, to - rep as usize, 4, end - to);
-                    self.store(&buf[anchor..to], LAST_DISTANCE, len);
+                    store(anchor..to, LAST_DISTANCE, len);
                     break std::mem::replace(&mut at, to + len);
                 }
-                let next_hash = hash_long(buf, next);
+                let next_word = read_64(buf, next);
+                let next_hash = hash_long(next_word);
                 let mut found = None;
                 let mut next_long = 0;
                 if long >= lowest {
                     let from = at - (position - long) as usize;
-                    if read_64(buf, from) == read_64(buf, at) {
+                    if read_64(buf, from) == word {
                         found = Some((at, from, match_len(buf, at, from, 8, end - at)));
                     }
                 }
                 if found.is_none() {
-                    next_long = self.long.get(next_hash);
+                    next_long = long_table.get(next_hash);
                     if short >= lowest {
                         let from = at - (position - short) as usize;
-                        if read_32(buf, from) == read_32(buf, at) {
+                        if read_32(buf, from) == word as u32 {
                             found = Some((at, from, match_len(buf, at, from, 4, end - at)));
                         }
                     }
@@ -406,7 +442,7 @@ impl Encoder {
                         && next_long > lowest
                     {
                         let from = next - (w.position(next) - next_long) as usize;
-                        if read_64(buf, from) == read_64(buf, next) {
+                        if read_64(buf, from) == next_word {
                             let next_len = match_len(buf, next, from, 8, end - next);
                             if next_len > len {
                                 found = Some((next, from, next_len));
@@ -423,9 +459,9 @@ impl Encoder {
                     (rep, rep2) = ((to - from) as u32, rep);
                     // Else the position could be within the match, where it does not belong.
                     if step < 4 {
-                        self.long.replace(next_hash, w.position(next));
+                        long_table.replace(next_hash, w.position(next));
                     }
-                    self.store(&buf[anchor..to], rep + N_REPS, len);
+                    store(anchor..to, rep + N_REPS, len);
                     break std::mem::replace(&mut at, to + len);
                 }
                 if next >= next_step {
@@ -434,6 +470,7 @@ impl Encoder {
                 }
                 at = next;
                 next += step;
+                word = next_word;
                 hash = next_hash;
                 long = next_long;
                 if next > limit {
@@ -445,18 +482,18 @@ impl Encoder {
                 continue;
             }
             for i in [searched + 2, at - 2] {
-                self.long.replace(hash_long(buf, i), w.position(i));
+                long_table.replace(hash_long(read_64(buf, i)), w.position(i));
             }
             for i in [searched + 2, at - 1] {
-                self.short.replace(hash_short::<MIN>(buf, i), w.position(i));
+                short_table.replace(hash_short::<MIN>(read_64(buf, i)), w.position(i));
             }
             while at <= limit && rep2 > 0 && read_32(buf, at) == read_32(buf, at - rep2 as usize) {
                 let len = match_len(buf, at, at - rep2 as usize, 4, end - at);
                 (rep, rep2) = (rep2, rep);
-                self.short
-                    .replace(hash_short::<MIN>(buf, at), w.position(at));
-                self.long.replace(hash_long(buf, at), w.position(at));
-                self.store(&[], LAST_DISTANCE, len);
+                let word = read_64(buf, at);
+                short_table.replace(hash_short::<MIN>(word), w.position(at));
+                long_table.replace(hash_long(word), w.position(at));
+                store(at..at, LAST_DISTANCE, len);
                 at += len;
                 anchor = at;
             }

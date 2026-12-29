@@ -1,0 +1,325 @@
+//! Our compression and that of the C libraries, on the same data.
+
+use std::fmt::Write;
+
+use super::*;
+use crate::tests::lines;
+
+#[path = "libraries.rs"]
+mod libraries;
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 >> 11
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.next() as usize % n
+    }
+
+    fn bytes(&mut self, n: usize) -> Vec<u8> {
+        (0..n).map(|_| self.next() as u8).collect()
+    }
+
+    /// Of all kinds one after the other: random bytes, text, numbers of a few bits, repetitions of what was there, and zeros.
+    fn data(&mut self, max: usize) -> Vec<u8> {
+        let text = lines(3000);
+        let mut data = Vec::new();
+        let n = self.below(max);
+        while data.len() < n {
+            let magnitude = self.below(17);
+            let k = 1 + self.below(1 << magnitude);
+            match self.below(6) {
+                0 => data.extend(self.bytes(k)),
+                1 => {
+                    let start = self.below(text.len());
+                    data.extend(text[start..].iter().take(k));
+                }
+                2 => {
+                    let mask = 1u8 << self.below(5);
+                    data.extend(self.bytes(k).iter().map(|b| b & mask.wrapping_sub(1)));
+                }
+                3 if !data.is_empty() => {
+                    let distance = 1 + self.below(data.len()).min(self.below(1 << 21));
+                    for _ in 0..k {
+                        data.push(data[data.len() - distance]);
+                    }
+                }
+                4 => data.extend(vec![self.next() as u8; k]),
+                _ => {
+                    // As in programs and tables
+                    let mut base = self.next() as u32;
+                    for _ in 0..k / 4 {
+                        base = base.wrapping_add(self.below(300) as u32);
+                        data.extend(base.to_le_bytes());
+                    }
+                }
+            }
+        }
+        data.truncate(n);
+        data
+    }
+
+    fn pieces<'a>(&mut self, mut data: &'a [u8]) -> Vec<&'a [u8]> {
+        let mut pieces = Vec::new();
+        while !data.is_empty() {
+            let (piece, rest) = data.split_at((1 + self.below(200_000)).min(data.len()));
+            pieces.push(piece);
+            data = rest;
+        }
+        pieces
+    }
+}
+
+fn compressions() -> impl Iterator<Item = Compression> {
+    Compression::ALL
+        .iter()
+        .copied()
+        .filter(|c| *c != Compression::None)
+}
+
+fn compress_ours(c: Compression, pieces: &[&[u8]]) -> Vec<u8> {
+    let mut compressor = Compressor::new(c).unwrap();
+    let mut out = Vec::new();
+    for piece in pieces {
+        compressor.write(piece, &mut out).unwrap();
+    }
+    compressor.finish(&mut out).unwrap();
+    out
+}
+
+fn compress_theirs(c: Compression, pieces: &[&[u8]]) -> Vec<u8> {
+    let mut compressor = libraries::compressor_new(c).unwrap();
+    let (mut out, mut buffer) = (Vec::new(), Vec::new());
+    for piece in pieces {
+        compressor.start(piece, &mut buffer).unwrap();
+        out.append(&mut buffer);
+    }
+    compressor.finish(&mut buffer).unwrap();
+    out.append(&mut buffer);
+    out
+}
+
+/// Also returns what came before an error.
+fn decompress(
+    mut push: impl FnMut(&[u8], &mut dyn FnMut(&[u8]) -> Result) -> Result,
+    pieces: &[&[u8]],
+    max: usize,
+) -> (Vec<u8>, Result) {
+    let mut out = Vec::new();
+    for piece in pieces.iter().copied().chain([&b""[..]]) {
+        let r = push(piece, &mut |data| {
+            out.extend_from_slice(data);
+            if out.len() > max {
+                Err(Errno::EFBIG)
+            } else {
+                Ok(())
+            }
+        });
+        if r.is_err() {
+            return (out, r);
+        }
+    }
+    (out, Ok(()))
+}
+
+fn decompress_ours(c: Compression, pieces: &[&[u8]], max: usize) -> (Vec<u8>, Result) {
+    let mut d = Decompressor::new(c);
+    decompress(|data, callback| d.push(data, callback), pieces, max)
+}
+
+fn decompress_theirs(c: Compression, pieces: &[&[u8]], max: usize) -> (Vec<u8>, Result) {
+    let mut d = libraries::decompressor_new(c).unwrap();
+    decompress(|data, callback| d.push(data, callback), pieces, max)
+}
+
+/// Each understands what the other one wrote, and ours is not much longer. `$COMPRESSION_CORPUS` can name more files, with colons in
+/// between.
+#[test]
+#[ignore = "needs $COMPRESSION_LIBRARIES"]
+fn streams_like_those_of_the_libraries() {
+    libraries::load();
+    let n: usize = std::env::var("N").map_or(if cfg!(debug_assertions) { 5 } else { 60 }, |n| {
+        n.parse().unwrap()
+    });
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let mut all = vec![
+        Vec::new(),
+        b"a".to_vec(),
+        vec![0; 5_000_000],
+        lines(100_000),
+    ];
+    all.push(random.bytes(1_000_000));
+    // More than twice the window of any of them.
+    all.push(
+        [random.bytes(300_000), random.data(9_000_000)]
+            .concat()
+            .repeat(3),
+    );
+    all.extend((0..n).map(|_| random.data(3_000_000)));
+    let corpus = std::env::var("COMPRESSION_CORPUS").unwrap_or_default();
+    let corpus = corpus.split(':').filter(|f| !f.is_empty());
+    all.extend(corpus.map(|f| std::fs::read(f).unwrap()));
+
+    let mut report = String::new();
+    for c in compressions() {
+        let (mut size, mut size_theirs, mut n_same) = (0, 0, 0);
+        let mut worst = 0f64;
+        for data in &all {
+            let pieces = random.pieces(data);
+            let ours = compress_ours(c, &pieces);
+            let theirs = compress_theirs(c, &pieces);
+            size += ours.len();
+            size_theirs += theirs.len();
+            n_same += usize::from(ours == theirs);
+            if data.len() > 100_000 {
+                worst = worst.max(ours.len() as f64 / theirs.len() as f64);
+            }
+            for (from, compressed) in [("ours", &ours), ("theirs", &theirs)] {
+                // Upstream forgets the header if there is no data.
+                if c == Compression::Lz4 && data.is_empty() && from == "theirs" {
+                    continue;
+                }
+                let pieces = random.pieces(compressed);
+                for (by, (out, r)) in [
+                    ("us", decompress_ours(c, &pieces, usize::MAX)),
+                    ("them", decompress_theirs(c, &pieces, usize::MAX)),
+                ] {
+                    let same = out.iter().zip(data).take_while(|(a, b)| a == b).count();
+                    assert!(
+                        r == Ok(()) && out == *data,
+                        "{c}, {} bytes, {from} read by {by}: {r:?} after {}, {same} the same",
+                        data.len(),
+                        out.len()
+                    );
+                }
+            }
+        }
+        writeln!(
+            report,
+            "{c}: {} streams, {n_same} the same, {size} bytes, theirs {size_theirs}, {:+.2}%, at worst {:+.2}%",
+            all.len(),
+            100.0 * (size as f64 / size_theirs as f64 - 1.0),
+            100.0 * (worst - 1.0)
+        )
+        .unwrap();
+        // Ours does not look for matches of three bytes, which some kinds of numbers are full of, and takes half the time.
+        let (all_max, worst_max) = if c == Compression::Gzip {
+            (1.1, 1.4)
+        } else {
+            (1.01, 1.05)
+        };
+        assert!(size as f64 <= all_max * size_theirs as f64, "{report}");
+        assert!(worst <= worst_max, "{report}");
+        let is_translation = matches!(c, Compression::Xz | Compression::Bzip2);
+        assert!(!is_translation || n_same == all.len(), "{report}");
+    }
+    println!("{report}");
+}
+
+/// What is wrong with damaged data is found by both.
+#[test]
+#[ignore = "needs $COMPRESSION_LIBRARIES"]
+fn damaged_streams() {
+    const MAX: usize = 4_000_000;
+    libraries::load();
+    let n: usize = std::env::var("N")
+        .map_or(if cfg!(debug_assertions) { 500 } else { 3000 }, |n| {
+            n.parse().unwrap()
+        });
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let mut report = String::new();
+    for c in compressions() {
+        // Refused by both, by one of them, accepted by both
+        let mut count = [[0; 2]; 2];
+        let mut n_other = 0;
+        for i in 0..n {
+            let data = random.data(if i % 10 == 0 { 400_000 } else { 5000 });
+            let mut v = if random.below(2) == 0 {
+                compress_theirs(c, &[&data])
+            } else {
+                compress_ours(c, &[&data])
+            };
+            if c == Compression::Zstd && random.below(4) > 0 {
+                // Without the checksum, which would find everything.
+                v[4] &= !4;
+                v.truncate(v.len() - 4);
+            }
+            for _ in 0..=random.below(3) {
+                // The beginning has the interesting parts.
+                let at = random.below(v.len()).min(random.below(v.len()));
+                match random.below(4) {
+                    0 => v[at] = random.next() as u8,
+                    1 => drop(v.remove(at)),
+                    2 => v.insert(at, random.next() as u8),
+                    _ => v[at] ^= 1 << random.below(8),
+                }
+                if v.is_empty() {
+                    v.push(0);
+                }
+            }
+            if random.below(8) == 0 {
+                v.truncate(1 + random.below(v.len()));
+            }
+            let pieces = random.pieces(&v);
+            let (ours, r) = decompress_ours(c, &pieces, MAX);
+            let (theirs, r_theirs) = decompress_theirs(c, &pieces, MAX);
+            count[usize::from(r.is_ok())][usize::from(r_theirs.is_ok())] += 1;
+            if r.is_ok() && r_theirs.is_ok() {
+                n_other += usize::from(ours != theirs);
+            }
+        }
+        writeln!(
+            report,
+            "{c}: {n} damaged streams, refused by both {}, only by us {}, only by them {}, accepted {}, {n_other} differ",
+            count[0][0], count[0][1], count[1][0], count[1][1]
+        )
+        .unwrap();
+        assert_eq!(n_other, 0, "{report}");
+        assert_eq!(count[1][0], 0, "{report}");
+        // liblz4 takes the distance 0, which the format does not allow, for that many zeros. libzstd does not look whether the
+        // literals end where their streams do.
+        let is_lax = matches!(c, Compression::Lz4 | Compression::Zstd);
+        assert!(count[0][1] == 0 || is_lax, "{report}");
+    }
+    println!("{report}");
+}
+
+#[test]
+#[ignore = "needs $COMPRESSION_LIBRARIES"]
+fn raw_deflate() {
+    libraries::load();
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let mut n_accepted = 0;
+    for _ in 0..1000 {
+        let data = random.data(65536);
+        // Header and end of gzip
+        let gzip = compress_theirs(Compression::Gzip, &[&data]);
+        let mut raw = gzip[10..gzip.len() - 8].to_vec();
+        if random.below(3) == 0 {
+            let at = random.below(raw.len());
+            raw[at] ^= 1 << random.below(8);
+        }
+        for size in [data.len(), data.len() + 1, data.len().saturating_sub(1)] {
+            for wbits in [-15, -12, -8, 15, 31, -16] {
+                let (mut ours, mut theirs) = (vec![0; size], vec![0; size]);
+                let r = decompress_zlib_raw(&raw, &mut ours, wbits);
+                assert_eq!(
+                    r,
+                    libraries::decompress_zlib_raw(&raw, &mut theirs, wbits),
+                    "{wbits}"
+                );
+                if r.is_ok() {
+                    n_accepted += 1;
+                    assert!(ours == theirs);
+                }
+            }
+        }
+    }
+    println!("18000 calls, {n_accepted} accepted");
+}

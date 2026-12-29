@@ -38,9 +38,6 @@ macro_rules! __dlopen_library {
     ($kind:ident $p:ident "libblkid.so.1") => {
         $crate::__dlopen_emit! { $kind blkid $p "blkid" "Support for block device identification" "libblkid.so.1" }
     };
-    ($kind:ident $p:ident "libbz2.so.1") => {
-        $crate::__dlopen_emit! { $kind bzip2 $p "bzip2" "Support bzip2 compression and decompression" "libbz2.so.1" }
-    };
     ($kind:ident $p:ident "libapparmor.so.1") => {
         $crate::__dlopen_emit! { $kind apparmor $p "apparmor" "Support for AppArmor policies" "libapparmor.so.1" }
     };
@@ -76,12 +73,6 @@ macro_rules! __dlopen_library {
     ($kind:ident $p:ident "libidn2.so.0") => {
         $crate::__dlopen_emit! { $kind idn $p "idn" "Support for internationalized domain names" "libidn2.so.0" }
     };
-    ($kind:ident $p:ident "liblz4.so.1") => {
-        $crate::__dlopen_emit! { $kind lz4 $p "lz4" "Support lz4 compression in journal and coredump files" "liblz4.so.1" }
-    };
-    ($kind:ident $p:ident "liblzma.so.5") => {
-        $crate::__dlopen_emit! { $kind lzma $p "lzma" "Support lzma compression in journal and coredump files" "liblzma.so.5" }
-    };
     ($kind:ident $p:ident "libp11-kit.so.0") => {
         $crate::__dlopen_emit! { $kind p11kit $p "p11-kit" "Support for PKCS11 hardware tokens" "libp11-kit.so.0" }
     };
@@ -99,12 +90,6 @@ macro_rules! __dlopen_library {
     };
     ($kind:ident $p:ident "libxkbcommon.so.0") => {
         $crate::__dlopen_emit! { $kind xkbcommon $p "xkbcommon" "Support for keyboard locale descriptions" "libxkbcommon.so.0" }
-    };
-    ($kind:ident $p:ident "libz.so.1") => {
-        $crate::__dlopen_emit! { $kind zlib $p "zlib" "Support gzip compression and decompression" "libz.so.1" }
-    };
-    ($kind:ident $p:ident "libzstd.so.1") => {
-        $crate::__dlopen_emit! { $kind zstd $p "zstd" "Support zstd compression in journal and coredump files" "libzstd.so.1" }
     };
     ($kind:ident $p:ident $soname:tt) => {
         compile_error!(concat!("describe ", stringify!($soname), " in sd_basic::dlopen_note, for its ELF note"))

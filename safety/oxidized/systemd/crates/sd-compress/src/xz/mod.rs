@@ -547,39 +547,35 @@ impl XzEncoder {
         })
     }
 
-    fn encode(&mut self, data: &[u8], finish: bool) -> Vec<u8> {
-        let mut out = std::mem::take(&mut self.block_header);
-        self.lzma2.encode(data, finish, &mut out, usize::MAX);
-        self.compressed += out.len() as u64;
+    fn encode(&mut self, data: &[u8], finish: bool, out: &mut Vec<u8>) {
+        let start = out.len();
+        out.append(&mut self.block_header);
+        self.lzma2.encode(data, finish, out, usize::MAX);
+        self.compressed += (out.len() - start) as u64;
         self.uncompressed += data.len() as u64;
         self.crc = crc64(self.crc, data);
-        out
     }
 
     /// The beginning of the stream, if it was not written yet.
-    fn start(&mut self) -> Vec<u8> {
-        if std::mem::replace(&mut self.started, true) {
-            Vec::new()
-        } else {
-            stream_header(CHECK_CRC64)
+    fn start(&mut self, out: &mut Vec<u8>) {
+        if !std::mem::replace(&mut self.started, true) {
+            out.extend(stream_header(CHECK_CRC64));
         }
     }
 }
 
 impl Encoder for XzEncoder {
-    fn write(&mut self, data: &[u8]) -> Result<Vec<u8>> {
-        let mut out = self.start();
-        if !data.is_empty() {
-            out.extend(self.encode(data, false));
-        }
-        Ok(out)
+    fn write(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result {
+        self.start(out);
+        self.encode(data, false, out);
+        Ok(())
     }
 
-    fn finish(&mut self) -> Result<Vec<u8>> {
-        let mut out = self.start();
+    fn finish(&mut self, out: &mut Vec<u8>) -> Result {
+        self.start(out);
         let mut blocks = Vec::new();
         if self.uncompressed > 0 {
-            out.extend(self.encode(&[], true));
+            self.encode(&[], true, out);
             let padding = self.compressed.next_multiple_of(4) - self.compressed;
             out.extend((0..padding).map(|_| 0));
             out.extend_from_slice(&self.crc.to_le_bytes());
@@ -588,6 +584,6 @@ impl Encoder for XzEncoder {
         let index = stream_index(&blocks);
         out.extend_from_slice(&index);
         out.extend(stream_footer(index.len(), CHECK_CRC64));
-        Ok(out)
+        Ok(())
     }
 }

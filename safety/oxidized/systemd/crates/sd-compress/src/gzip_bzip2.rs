@@ -116,8 +116,8 @@ impl Decoder for GzipBzip2 {
 }
 
 /// `wbits` as in zlib's inflateInit2(): negative for a raw stream, 8..15 for one with a zlib header, 16
-/// more for one with a gzip header. `EBADMSG` unless there are exactly `dst_size` bytes in it.
-pub fn decompress_zlib_raw(src: &[u8], dst_size: usize, wbits: i32) -> Result<Vec<u8>> {
+/// more for one with a gzip header. `EBADMSG` unless the result fills `dst`.
+pub fn decompress_zlib_raw(src: &[u8], dst: &mut [u8], wbits: i32) -> Result {
     let mut stream = match wbits {
         -15..=-9 => flate2::Decompress::new_with_window_bits(false, -wbits as u8),
         // As zlib does it: 8 is not possible for a raw stream
@@ -126,11 +126,8 @@ pub fn decompress_zlib_raw(src: &[u8], dst_size: usize, wbits: i32) -> Result<Ve
         25..=31 => flate2::Decompress::new_gzip((wbits - 16) as u8),
         _ => return Err(Errno::EIO),
     };
-    let mut dst = Vec::new();
-    dst.try_reserve_exact(dst_size).ok().ok_or(Errno::ENOMEM)?;
-    dst.resize(dst_size, 0);
-    match stream.decompress(src, &mut dst, FlushDecompress::Finish) {
-        Ok(Status::StreamEnd) if stream.total_out() == dst_size as u64 => Ok(dst),
+    match stream.decompress(src, dst, FlushDecompress::Finish) {
+        Ok(Status::StreamEnd) if stream.total_out() == dst.len() as u64 => Ok(()),
         _ => Err(Errno::EBADMSG),
     }
 }
@@ -164,8 +161,7 @@ impl GzipBzip2Encoder {
         }
     }
 
-    fn run(&mut self, mut input: &[u8], finish: bool) -> Result<Vec<u8>> {
-        let mut out = Vec::new();
+    fn run(&mut self, mut input: &[u8], finish: bool, out: &mut Vec<u8>) -> Result {
         while finish || !input.is_empty() {
             out.reserve(COMPRESS_PIPE_BUFFER_SIZE);
             let (read, end) = match &mut self.0 {
@@ -176,19 +172,13 @@ impl GzipBzip2Encoder {
                     } else {
                         FlushCompress::None
                     };
-                    let status = s
-                        .compress_vec(input, &mut out, flush)
-                        .ok()
-                        .ok_or(Errno::EIO)?;
+                    let status = s.compress_vec(input, out, flush).ok().ok_or(Errno::EIO)?;
                     (s.total_in() - before, status == Status::StreamEnd)
                 }
                 Compress::Bzip2(s) => {
                     let before = s.total_in();
                     let action = if finish { Action::Finish } else { Action::Run };
-                    let status = s
-                        .compress_vec(input, &mut out, action)
-                        .ok()
-                        .ok_or(Errno::EIO)?;
+                    let status = s.compress_vec(input, out, action).ok().ok_or(Errno::EIO)?;
                     (s.total_in() - before, status == bzip2::Status::StreamEnd)
                 }
             };
@@ -197,24 +187,28 @@ impl GzipBzip2Encoder {
                 break;
             }
         }
-        Ok(out)
+        Ok(())
     }
 }
 
 impl Encoder for GzipBzip2Encoder {
-    fn write(&mut self, data: &[u8]) -> Result<Vec<u8>> {
-        self.run(data, false)
+    fn write(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result {
+        self.run(data, false, out)
     }
 
-    fn finish(&mut self) -> Result<Vec<u8>> {
-        self.run(&[], true)
+    fn finish(&mut self, out: &mut Vec<u8>) -> Result {
+        self.run(&[], true, out)
     }
 }
 
 pub fn compress_blob_gzip(src: &[u8], level: i32) -> Result<Vec<u8>> {
-    GzipBzip2Encoder::gzip(u32::try_from(level).ok())?.run(src, true)
+    let mut out = Vec::new();
+    GzipBzip2Encoder::gzip(u32::try_from(level).ok())?.run(src, true, &mut out)?;
+    Ok(out)
 }
 
 pub fn compress_blob_bzip2(src: &[u8], level: i32) -> Result<Vec<u8>> {
-    GzipBzip2Encoder::bzip2(u32::try_from(level).ok())?.run(src, true)
+    let mut out = Vec::new();
+    GzipBzip2Encoder::bzip2(u32::try_from(level).ok())?.run(src, true, &mut out)?;
+    Ok(out)
 }

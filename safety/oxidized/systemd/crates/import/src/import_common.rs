@@ -36,13 +36,13 @@ use sd_basic::{
     Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info, log_notice,
     log_warning_errno,
 };
+use sd_compress::COMPRESS_PIPE_BUFFER_SIZE;
 use sd_daemon_shared::event_source::add_signal;
 use sd_daemon_shared::{Application, Daemon};
 use sd_dissect::blockdev_util::blockdev_zero_out;
 use sd_dissect::dissect_image::remove_tree_foreign;
 use sd_dissect::nsresource::{NSRESOURCE_UIDS_64K, nsresource_allocate_userns};
 use sd_event::{Enabled, EventLoop, Handler, SourceId};
-use sd_shared::compressor::COMPRESS_PIPE_BUFFER_SIZE;
 use sd_shared::libarchive_util::dlopen_libarchive;
 use sd_shared::pretty_print::draw_progress_bar;
 use sd_shared::tar_util::{TarFlags, tar_c, tar_hardlink_db_new, tar_x};

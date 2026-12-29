@@ -44,6 +44,7 @@ nix = { version = "0.31", features = ["dir", "fs", "process", "sched", "signal",
 sd-basic = { path = "../sd-basic" }
 sd-bus = { path = "../sd-bus" }
 sd-bus-shared = { path = "../sd-bus-shared" }
+sd-compress = { path = "../sd-compress" }
 sd-daemon-shared = { path = "../sd-daemon-shared" }
 sd-dissect = { path = "../sd-dissect" }
 sd-event = { path = "../sd-event" }

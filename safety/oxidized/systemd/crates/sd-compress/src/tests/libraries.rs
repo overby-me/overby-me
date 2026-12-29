@@ -1,20 +1,16 @@
-//! The push interface of `src/basic/compress.c`, on the libraries that upstream loads at run time.
-//!
-//! `sd_journal::compress` has implementations of its own, whose output differs from that of these libraries. Images that
-//! are exported have to be the same as upstream's.
+//! Upstream's `src/basic/compress.c` on the C libraries that it loads, for comparisons. `$COMPRESSION_LIBRARIES` has their
+//! directories, with colons in between.
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_ulong, c_void};
 use std::marker::PhantomPinned;
 use std::pin::Pin;
 use std::ptr::{NonNull, null, null_mut};
 
-use sd_basic::compress::compression_detect_from_magic;
-pub use sd_basic::compress::{COMPRESS_PIPE_BUFFER_SIZE, Compression};
-use sd_basic::log::LOG_DEBUG;
-use sd_basic::{Errno, Result, dlsym_table, log_debug};
+use sd_basic::dlfcn_util::Library;
+use sd_basic::log::LOG_ERR;
+use sd_basic::{Errno, Result, dlsym_table};
 
-/// So much is needed to recognize a format.
-pub const COMPRESSION_MAGIC_BYTES_MAX: usize = 6;
+use crate::{COMPRESS_PIPE_BUFFER_SIZE, Compression};
 
 /// `lzma_stream`
 #[repr(C)]
@@ -43,7 +39,7 @@ const LZMA_TELL_UNSUPPORTED_CHECK: u32 = 0x02;
 const LZMA_CONCATENATED: u32 = 0x08;
 
 dlsym_table! {
-    struct Lzma("liblzma.so.5") {
+    struct Lzma("liblzma.so.5", without note) {
         lzma_code: fn(*mut LzmaStream, c_int) -> c_int,
         lzma_easy_encoder: fn(*mut LzmaStream, u32, c_int) -> c_int,
         lzma_end: fn(*mut LzmaStream),
@@ -73,7 +69,7 @@ const LZ4F_MAX256KB: c_uint = 5;
 
 dlsym_table! {
     #[allow(non_snake_case, reason = "the names of the library")]
-    struct Lz4("liblz4.so.1") {
+    struct Lz4("liblz4.so.1", without note) {
         LZ4F_compressBegin: fn(*mut c_void, *mut u8, usize, *const Lz4Preferences) -> usize,
         LZ4F_compressBound: fn(usize, *const Lz4Preferences) -> usize,
         LZ4F_compressEnd: fn(*mut c_void, *mut u8, usize, *const c_void) -> usize,
@@ -111,7 +107,7 @@ const ZSTD_E_END: c_int = 2;
 
 dlsym_table! {
     #[allow(non_snake_case, reason = "the names of the library")]
-    struct Zstd("libzstd.so.1") {
+    struct Zstd("libzstd.so.1", without note) {
         ZSTD_CCtx_setParameter: fn(*mut c_void, c_int, c_int) -> usize,
         ZSTD_compressStream2: fn(*mut c_void, *mut ZstdOut, *mut ZstdIn, c_int) -> usize,
         ZSTD_createCCtx: fn() -> *mut c_void,
@@ -119,7 +115,6 @@ dlsym_table! {
         ZSTD_decompressStream: fn(*mut c_void, *mut ZstdOut, *mut ZstdIn) -> usize,
         ZSTD_freeCCtx: fn(*mut c_void) -> usize,
         ZSTD_freeDCtx: fn(*mut c_void) -> usize,
-        ZSTD_getErrorName: fn(usize) -> *const c_char,
         ZSTD_isError: fn(usize) -> c_uint,
     }
 }
@@ -159,7 +154,7 @@ const ZLIB_WBITS_GZIP: c_int = 15 + 16;
 
 dlsym_table! {
     #[allow(non_snake_case, reason = "the names of the library")]
-    struct Zlib("libz.so.1") {
+    struct Zlib("libz.so.1", without note) {
         deflateInit2_: fn(*mut ZStream, c_int, c_int, c_int, c_int, c_int, *const c_char, c_int) -> c_int,
         deflate: fn(*mut ZStream, c_int) -> c_int,
         deflateEnd: fn(*mut ZStream) -> c_int,
@@ -194,7 +189,7 @@ const BZ_STREAM_END: c_int = 4;
 
 dlsym_table! {
     #[allow(non_snake_case, reason = "the names of the library")]
-    struct Bzip2("libbz2.so.1") {
+    struct Bzip2("libbz2.so.1", without note) {
         BZ2_bzCompressInit: fn(*mut BzStream, c_int, c_int, c_int) -> c_int,
         BZ2_bzCompress: fn(*mut BzStream, c_int) -> c_int,
         BZ2_bzCompressEnd: fn(*mut BzStream) -> c_int,
@@ -204,21 +199,21 @@ dlsym_table! {
     }
 }
 
-/// Loads the library of a format, to find out early whether it is there.
-pub fn dlopen_compress(c: Compression, log_level: i32) -> Result {
-    match c {
-        Compression::None => Ok(()),
-        Compression::Xz => Lzma::get(log_level).map(drop),
-        Compression::Lz4 => Lz4::get(log_level).map(drop),
-        Compression::Zstd => Zstd::get(log_level).map(drop),
-        Compression::Gzip => Zlib::get(log_level).map(drop),
-        Compression::Bzip2 => Bzip2::get(log_level).map(drop),
+/// The tables find what is loaded already by its soname.
+pub fn load() {
+    let path = std::env::var("COMPRESSION_LIBRARIES").expect("COMPRESSION_LIBRARIES is not set");
+    for library in [
+        "liblzma.so.5",
+        "liblz4.so.1",
+        "libzstd.so.1",
+        "libz.so.1",
+        "libbz2.so.1",
+    ] {
+        let found = path
+            .split(':')
+            .any(|dir| Library::open(&format!("{dir}/{library}")).is_ok());
+        assert!(found, "{library} is not in $COMPRESSION_LIBRARIES");
     }
-}
-
-/// All that upstream can be built with, whether or not the library is installed.
-pub fn compression_supported(_c: Compression) -> bool {
-    true
 }
 
 /// A structure of a library that may point back to it, and so must not move.
@@ -340,11 +335,11 @@ fn zstd_check(lib: &Zstd, r: usize, e: Errno) -> Result<usize> {
     Ok(r)
 }
 
-fn decompressor_new(type_: Compression) -> Result<Decompressor> {
+pub fn decompressor_new(type_: Compression) -> Result<Decompressor> {
     let codec = match type_ {
         Compression::None => Codec::None,
         Compression::Xz => {
-            let lib = Lzma::get(LOG_DEBUG)?;
+            let lib = Lzma::get(LOG_ERR)?;
             // SAFETY: LZMA_STREAM_INIT is zero.
             let mut s = unsafe { zeroed::<LzmaStream>() };
             let flags = LZMA_TELL_UNSUPPORTED_CHECK | LZMA_CONCATENATED;
@@ -355,7 +350,7 @@ fn decompressor_new(type_: Compression) -> Result<Decompressor> {
             Codec::Xz(lib, s)
         }
         Compression::Lz4 => {
-            let lib = Lz4::get(LOG_DEBUG)?;
+            let lib = Lz4::get(LOG_ERR)?;
             let mut ctx = null_mut();
             // SAFETY: fills in the pointer.
             let r = unsafe { (lib.LZ4F_createDecompressionContext)(&mut ctx, LZ4F_VERSION) };
@@ -363,13 +358,13 @@ fn decompressor_new(type_: Compression) -> Result<Decompressor> {
             Codec::Lz4Decoder(lib, NonNull::new(ctx).ok_or(Errno::ENOMEM)?)
         }
         Compression::Zstd => {
-            let lib = Zstd::get(LOG_DEBUG)?;
+            let lib = Zstd::get(LOG_ERR)?;
             // SAFETY: takes no arguments.
             let ctx = unsafe { (lib.ZSTD_createDCtx)() };
             Codec::ZstdDecoder(lib, NonNull::new(ctx).ok_or(Errno::ENOMEM)?)
         }
         Compression::Gzip => {
-            let lib = Zlib::get(LOG_DEBUG)?;
+            let lib = Zlib::get(LOG_ERR)?;
             // SAFETY: zero is documented for all fields that have to be set before.
             let mut s = unsafe { zeroed::<ZStream>() };
             let version = ZLIB_VERSION.as_ptr();
@@ -383,7 +378,7 @@ fn decompressor_new(type_: Compression) -> Result<Decompressor> {
             Codec::Gzip(lib, s)
         }
         Compression::Bzip2 => {
-            let lib = Bzip2::get(LOG_DEBUG)?;
+            let lib = Bzip2::get(LOG_ERR)?;
             // SAFETY: zero is documented for all fields that have to be set before.
             let mut s = unsafe { zeroed::<BzStream>() };
             // SAFETY: the structure is initialized.
@@ -400,34 +395,11 @@ fn decompressor_new(type_: Compression) -> Result<Decompressor> {
     })
 }
 
-/// False if `data` is too short to tell the format, then call it again with more from the start.
-pub fn decompressor_detect(decompressor: &mut Option<Decompressor>, data: &[u8]) -> Result<bool> {
-    if decompressor.is_some() {
-        return Ok(true);
-    }
-    if data.len() < COMPRESSION_MAGIC_BYTES_MAX {
-        return Ok(false);
-    }
-    let type_ = compression_detect_from_magic(data).unwrap_or(Compression::None);
-    log_debug!("Detected compression type: {type_}");
-    *decompressor = Some(decompressor_new(type_)?);
-    Ok(true)
-}
-
-/// Passes on what follows as it is.
-pub fn decompressor_force_off(decompressor: &mut Option<Decompressor>) {
-    *decompressor = Some(Compressor {
-        codec: Codec::None,
-        encoding: false,
-        finished: false,
-    });
-}
-
 pub fn compressor_new(type_: Compression) -> Result<Compressor> {
     let codec = match type_ {
         Compression::None => Codec::None,
         Compression::Xz => {
-            let lib = Lzma::get(LOG_DEBUG)?;
+            let lib = Lzma::get(LOG_ERR)?;
             // SAFETY: LZMA_STREAM_INIT is zero.
             let mut s = unsafe { zeroed::<LzmaStream>() };
             // SAFETY: the structure is initialized as documented.
@@ -440,7 +412,7 @@ pub fn compressor_new(type_: Compression) -> Result<Compressor> {
             Codec::Xz(lib, s)
         }
         Compression::Lz4 => {
-            let lib = Lz4::get(LOG_DEBUG)?;
+            let lib = Lz4::get(LOG_ERR)?;
             let mut ctx = null_mut();
             // SAFETY: fills in the pointer.
             let r = unsafe { (lib.LZ4F_createCompressionContext)(&mut ctx, LZ4F_VERSION) };
@@ -471,7 +443,7 @@ pub fn compressor_new(type_: Compression) -> Result<Compressor> {
             codec
         }
         Compression::Zstd => {
-            let lib = Zstd::get(LOG_DEBUG)?;
+            let lib = Zstd::get(LOG_ERR)?;
             // SAFETY: takes no arguments.
             let ctx = NonNull::new(unsafe { (lib.ZSTD_createCCtx)() }).ok_or(Errno::ENOMEM)?;
             let c = Compressor {
@@ -489,20 +461,11 @@ pub fn compressor_new(type_: Compression) -> Result<Compressor> {
                 Errno::EIO,
             )?;
             let r = set(ZSTD_C_CHECKSUM_FLAG, 1);
-            if zstd_check(lib, r, Errno::EIO).is_err() {
-                // SAFETY: a pure function.
-                let name = unsafe { (lib.ZSTD_getErrorName)(r) };
-                // SAFETY: always a constant string.
-                let name = unsafe { CStr::from_ptr(name) };
-                log_debug!(
-                    "Failed to enable ZSTD checksum, ignoring: {}",
-                    name.to_string_lossy()
-                );
-            }
+            zstd_check(lib, r, Errno::EIO)?;
             return Ok(c);
         }
         Compression::Gzip => {
-            let lib = Zlib::get(LOG_DEBUG)?;
+            let lib = Zlib::get(LOG_ERR)?;
             // SAFETY: zero is documented for all fields that have to be set before.
             let mut s = unsafe { zeroed::<ZStream>() };
             let version = ZLIB_VERSION.as_ptr();
@@ -525,7 +488,7 @@ pub fn compressor_new(type_: Compression) -> Result<Compressor> {
             Codec::Gzip(lib, s)
         }
         Compression::Bzip2 => {
-            let lib = Bzip2::get(LOG_DEBUG)?;
+            let lib = Bzip2::get(LOG_ERR)?;
             // SAFETY: zero is documented for all fields that have to be set before.
             let mut s = unsafe { zeroed::<BzStream>() };
             // SAFETY: the structure is initialized.
@@ -566,18 +529,6 @@ fn uint(n: usize) -> Result<c_uint> {
 }
 
 impl Compressor {
-    /// `compressor_type()`
-    pub fn compression(&self) -> Compression {
-        match self.codec {
-            Codec::None => Compression::None,
-            Codec::Xz(..) => Compression::Xz,
-            Codec::Lz4Encoder(..) | Codec::Lz4Decoder(..) => Compression::Lz4,
-            Codec::ZstdEncoder(..) | Codec::ZstdDecoder(..) => Compression::Zstd,
-            Codec::Gzip(..) => Compression::Gzip,
-            Codec::Bzip2(..) => Compression::Bzip2,
-        }
-    }
-
     /// `compressor_start()`: compresses a piece. What comes out replaces the contents of `buffer`, unless `data` is empty,
     /// and it may be nothing.
     pub fn start(&mut self, data: &[u8], buffer: &mut Vec<u8>) -> Result {
@@ -988,9 +939,8 @@ fn bz_compress(lib: &Bzip2, s: &mut BzStream, buffer: &mut Vec<u8>, action: c_in
     r
 }
 
-/// Without a header, in one piece, and `EBADMSG` unless the result fills `dst`.
 pub fn decompress_zlib_raw(src: &[u8], dst: &mut [u8], wbits: i32) -> Result {
-    let lib = Zlib::get(LOG_DEBUG)?;
+    let lib = Zlib::get(LOG_ERR)?;
     let avail_in = uint(src.len())?;
     let avail_out = uint(dst.len())?;
     // SAFETY: zero is documented for all fields that have to be set before.
@@ -1013,128 +963,4 @@ pub fn decompress_zlib_raw(src: &[u8], dst: &mut [u8], wbits: i32) -> Result {
         return Err(Errno::EBADMSG);
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn compress(c: Compression, pieces: &[&[u8]]) -> Vec<u8> {
-        let mut compressor = compressor_new(c).unwrap();
-        assert_eq!(compressor.compression(), c);
-        let (mut all, mut buffer) = (Vec::new(), Vec::new());
-        for piece in pieces {
-            compressor.start(piece, &mut buffer).unwrap();
-            all.append(&mut buffer);
-        }
-        compressor.finish(&mut buffer).unwrap();
-        all.append(&mut buffer);
-        all
-    }
-
-    fn decompress(pieces: &[&[u8]]) -> Result<Vec<u8>> {
-        let mut d = None;
-        assert_eq!(decompressor_detect(&mut d, pieces[0]), Ok(true));
-        let mut d = d.unwrap();
-        let mut out = Vec::new();
-        let mut callback = |p: &[u8]| {
-            out.extend_from_slice(p);
-            Ok(())
-        };
-        for piece in pieces {
-            d.push(piece, &mut callback)?;
-        }
-        d.push(&[], &mut callback)?;
-        Ok(out)
-    }
-
-    /// Those whose library is found, which is not the case on every machine that runs the tests.
-    fn available() -> impl Iterator<Item = Compression> {
-        Compression::ALL
-            .iter()
-            .copied()
-            .filter(|c| match dlopen_compress(*c, LOG_DEBUG) {
-                Ok(()) => true,
-                Err(_) => {
-                    eprintln!("no library for {c}, skipping");
-                    false
-                }
-            })
-    }
-
-    #[test]
-    fn push_api() {
-        let text = b"foofoofoofoo AAAA aaaaaaaaa ghost busters barbarbar FFF\0";
-        for c in available() {
-            let compressed = compress(c, &[text]);
-            assert_eq!(decompress(&[&compressed]).unwrap(), text, "{c}");
-            // Byte by byte, after the magic.
-            let mut pieces = vec![&compressed[..8]];
-            pieces.extend(compressed[8..].chunks(1));
-            assert_eq!(decompress(&pieces).unwrap(), text, "{c}");
-        }
-    }
-
-    #[test]
-    fn detect() {
-        let mut d = None;
-        assert_eq!(decompressor_detect(&mut d, b"x"), Ok(false));
-        assert!(d.is_none(), "too short to tell");
-        assert_eq!(decompressor_detect(&mut d, b"xxxxxx"), Ok(true));
-        assert_eq!(d.as_ref().unwrap().compression(), Compression::None);
-        decompressor_force_off(&mut d);
-        assert_eq!(d.as_ref().unwrap().compression(), Compression::None);
-        assert_eq!(d.unwrap().start(b"x", &mut Vec::new()), Err(Errno::EINVAL));
-    }
-
-    /// Upstream's decompressor_push_output_buffer_boundary: the end of the input and a full output buffer coincide.
-    #[test]
-    fn output_buffer_boundary() {
-        let src: Vec<u8> = (0..4 * COMPRESS_PIPE_BUFFER_SIZE)
-            .map(|i| (i / 64) as u8)
-            .collect();
-        for c in available() {
-            let full = compress(c, &src.chunks(100_000).collect::<Vec<_>>());
-            for split in [6, full.len() / 3, full.len() / 2, full.len() - 1] {
-                let split = split.max(6);
-                let (a, b) = full.split_at(split);
-                assert_eq!(decompress(&[a, b]).unwrap(), src, "{c} {split}");
-            }
-        }
-    }
-
-    #[test]
-    fn concatenated_and_broken() {
-        for c in available().filter(|c| *c != Compression::None) {
-            let one = compress(c, &[b"hello ".repeat(1000).as_slice()]);
-            let two = [one.as_slice(), &one].concat();
-            assert_eq!(decompress(&[&two]).unwrap().len(), 12000, "{c}");
-            let short = &one[..one.len() - 1];
-            assert_eq!(decompress(&[short]), Err(Errno::EBADMSG), "{c}");
-            let garbage = [one.as_slice(), b"garbage"].concat();
-            assert_eq!(decompress(&[&garbage]), Err(Errno::EBADMSG), "{c}");
-        }
-    }
-
-    #[test]
-    fn zlib_raw() {
-        if dlopen_compress(Compression::Gzip, LOG_DEBUG).is_err() {
-            eprintln!("no zlib, skipping");
-            return;
-        }
-        // The deflate stream within gzip: 10 bytes of header and 8 at the end.
-        let gz = compress(Compression::Gzip, &[b"hello hello hello"]);
-        let raw = &gz[10..gz.len() - 8];
-        let mut out = [0; 17];
-        assert_eq!(decompress_zlib_raw(raw, &mut out, -15), Ok(()));
-        assert_eq!(&out, b"hello hello hello");
-        assert_eq!(
-            decompress_zlib_raw(raw, &mut [0; 18], -15),
-            Err(Errno::EBADMSG)
-        );
-        assert_eq!(
-            decompress_zlib_raw(raw, &mut [0; 16], -15),
-            Err(Errno::EBADMSG)
-        );
-    }
 }

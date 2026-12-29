@@ -8,9 +8,9 @@ use sd_basic::time::DualTimestamp;
 
 use super::test_journal_interleaving::{TestDirectory, in_child};
 use super::*;
-use crate::compress::Compression;
 use crate::journal_authenticate_internal::journal_file_auth_append_tag;
 use crate::journal_file_util::*;
+use sd_compress::Compression;
 
 const RDWR: i32 = libc::O_RDWR | libc::O_CREAT;
 

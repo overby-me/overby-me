@@ -14,10 +14,7 @@ use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno};
 use sd_boot_shared::pe_binary::{
     SectionHeader, pe_is_uki, pe_load_headers_and_sections, pe_section_table_find,
 };
-use sd_journal::compress::{
-    Compression, compression_detect_from_magic, compression_from_string, compression_to_string,
-    decompress_blob, decompress_stream,
-};
+use sd_compress::{Compression, compression_detect_from_magic, decompress_blob, decompress_stream};
 use sd_shared::log_error_synthetic;
 
 // More than any real kernel has, so that a malicious image cannot take all memory.
@@ -58,7 +55,7 @@ fn decompress_zboot_to_memfd(
     size: u32,
     comp_type: &str,
 ) -> Result<OwnedFd> {
-    let c = compression_from_string(comp_type).ok_or_else(|| {
+    let c = Compression::from_string(comp_type).ok_or_else(|| {
         log_error_synthetic!(
             Errno::EOPNOTSUPP,
             "Unsupported ZBOOT compression type '{comp_type}'."
@@ -179,13 +176,10 @@ pub fn kexec_maybe_decompress_kernel(
         );
         decompress_zboot_to_memfd(fd, offset, size, &comp_type)?
     } else {
-        let Some(c) = magic.first_chunk().and_then(compression_detect_from_magic) else {
+        let Some(c) = compression_detect_from_magic(&magic) else {
             return Ok(None);
         };
-        log_debug!(
-            "Detected {}-compressed kernel '{path}', decompressing.",
-            compression_to_string(c).unwrap_or_default()
-        );
+        log_debug!("Detected {c}-compressed kernel '{path}', decompressing.");
         lseek(fd, 0, Whence::SeekSet)
             .map_err(|e| log_error_errno!(e, "Failed to seek kernel fd"))?;
         decompress_to_memfd(c, fd)?

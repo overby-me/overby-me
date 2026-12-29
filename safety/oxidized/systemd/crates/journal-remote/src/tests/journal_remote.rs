@@ -9,7 +9,7 @@ use journal_remote::http_client::{Client, ClientOptions, TlsFiles, Upload};
 use journal_remote::tls::ServerTls;
 use sd_basic::hexdecoct::base64mem_full;
 use sd_basic::time::USEC_PER_SEC;
-use sd_journal::compress::{Compression, compress_blob, compression_to_string};
+use sd_compress::{Compression, compress_blob};
 use sd_journal::logs_show::show_journal;
 use sd_journal::sd_journal::{
     Journal, JournalFlags, sd_journal_enumerate_data, sd_journal_next, sd_journal_open_files,
@@ -185,10 +185,7 @@ fn upload_step_by_step(url: &str, output: &str, compression: Compression) {
         "Transfer-Encoding: chunked".to_owned(),
     ];
     if compression != Compression::None {
-        headers.push(format!(
-            "Content-Encoding: {}",
-            compression_to_string(compression).unwrap()
-        ));
+        headers.push(format!("Content-Encoding: {}", compression.as_str()));
     }
     let readable = || {
         let j = sd_journal_open_files(&[output.to_owned()], JournalFlags::empty());
