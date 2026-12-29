@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 169 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 191 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -136,7 +136,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
 | Number | Where | Needs |
 |-|-|-|
-| 67 | 25 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
+| 69 | 26 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
 | 8 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2` |
 | 24 | sd-tpm2 | a software TPM |
@@ -155,6 +155,8 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 1 | nss-resolve | a sandbox with a fake resolved |
 | 8 | sd-blkid, compared with libblkid | `$LIBBLKID`, `$BLKID_IMAGES`, and one `$STEP` |
 | 4 | sd-fdisk, compared with libfdisk | `$LIBFDISK`, and one `$FDISK_DEVICES` |
+| 6 | sd-crypt, compared with libcryptsetup | root in a VM, `$CRYPTSETUP_IMAGES` for 3 of them, and one is started by the others |
+| 3 | sd-crypt: NIST's vectors, and the comparison with OpenSSL | `$CAVP_CCM`, `$LIBCRYPTO` |
 | 1 | nspawn | `/run/systemd` |
 
 Tests that need a C library, or root in a VM, and are not ignored print that they skip and count as passed. Plain `cargo test` therefore

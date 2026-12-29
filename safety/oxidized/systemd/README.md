@@ -57,7 +57,7 @@ On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daem
 
 In numbers:
 
-- 180 crates with about 850,000 lines, unit tests and generated tables included
+- 183 crates with about 850,000 lines, unit tests and generated tables included
 - About 3,590 unit tests, and 169 more that need privileges, a TPM, upstream's programs or time and are ignored by `cargo test`. A Nix check
   runs all of them in a virtual machine
 - All 43 of upstream's fuzz corpora are among them, each with input that is made from it

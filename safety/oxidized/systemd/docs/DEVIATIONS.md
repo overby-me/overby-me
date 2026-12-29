@@ -357,6 +357,12 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
 - logind: on a seat without terminals the session that goes to the background gets `force`, not the `pause` that it could answer, since logind
   asks the session that is to come. Nobody is told that a hidraw device was unplugged. If logind crashes, PID 1 does not have the input
   devices that were opened anew after a change of sessions, and their session gets `ResumeDevice` once more.
+- udevd: a new partition can become known up to two seconds late. When the program that has the lock of a disk closes it, udevd has a child
+  read the partition table again. That takes the same lock, so events that waited for it are refused once more, and tried again with the
+  next event of the disk or after 0.2 seconds, for which the timer may take a second more. Who needs the partition at once fails: after
+  a factory reset by `systemd-repart` in the initrd, `systemd-cryptsetup@.service` says that the device "isn't active", and does not
+  start. nixpkgs' test `systemd-repart.factory-reset` failed with that in 1 of 19 runs with C, and in 3 of 56 with ours, compiled without
+  most optimizations. If the child has the lock 5 to 150 milliseconds longer it failed in 8 of 16 runs with C, and in 4 of 16 with ours.
 - systemd-sleep: suspend-then-hibernate can take its own alarm for a key that somebody pressed, and then stays awake. The clock that wakes
   the machine knows whole seconds only, so it can be early, and a machine that resumes in less than a second notices (seen with C only).
 - With SELinux: `SELinuxContextFromNet=` together with `SELinuxContext=` fails with "Invalid argument" (read). A context that cannot be
