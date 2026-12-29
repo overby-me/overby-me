@@ -3,7 +3,7 @@ name = "sd-journal"
 version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
-license = "LGPL-2.1-or-later"
+license = "LGPL-2.1-or-later AND BSD-3-Clause"
 
 [dependencies]
 bitflags = "2"
