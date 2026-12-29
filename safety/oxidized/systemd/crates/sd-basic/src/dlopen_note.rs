@@ -62,9 +62,6 @@ macro_rules! __dlopen_library {
     ($kind:ident $p:ident "libssl.so.4") => {
         $crate::__dlopen_emit! { $kind libssl $p "libssl" "Support for TLS" "libssl.so.4", "libssl.so.3" }
     };
-    ($kind:ident $p:ident "libxkbcommon.so.0") => {
-        $crate::__dlopen_emit! { $kind xkbcommon $p "xkbcommon" "Support for keyboard locale descriptions" "libxkbcommon.so.0" }
-    };
     ($kind:ident $p:ident $soname:tt) => {
         compile_error!(concat!("describe ", stringify!($soname), " in sd_basic::dlopen_note, for its ELF note"))
     };

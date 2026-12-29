@@ -44,6 +44,7 @@ sd-shared = { path = "../sd-shared" }
 sd-tpm2 = { path = "../sd-tpm2" }
 sd-userdb = { path = "../sd-userdb" }
 sd-varlink = { path = "../sd-varlink" }
+sd-xkb = { path = "../sd-xkb" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(systemd_shared)"] }

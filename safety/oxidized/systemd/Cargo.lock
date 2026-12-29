@@ -2063,6 +2063,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-xkb"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+]
+
+[[package]]
 name = "sec1"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2945,6 +2954,7 @@ dependencies = [
  "sd-daemon-shared",
  "sd-event",
  "sd-shared",
+ "sd-xkb",
  "systemd-shared",
 ]
 
@@ -3515,6 +3525,7 @@ dependencies = [
  "sd-tpm2",
  "sd-userdb",
  "sd-varlink",
+ "sd-xkb",
 ]
 
 [[package]]

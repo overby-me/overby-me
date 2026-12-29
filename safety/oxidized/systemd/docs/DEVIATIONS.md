@@ -376,6 +376,9 @@ libcryptsetup 2.8.8 then.
 - **Accepted**: `systemd-analyze unit-files` is sorted. `srk` and `identify-tpm2` lack the line that the TSS library prints if there
   is no device.
 - **Accepted**: `systemd-timedated` and `systemd-localed` are those of the reference build: nobody runs `locale-gen`.
+- **Accepted**: `systemd-localed` compiles keymaps by itself. Without xkeyboard-config it accepts every keyboard layout, as C does without
+  libxkbcommon, and says so with other words. With the library and without the files C refuses all of them. Errors of syntax do not say
+  what was expected.
 
 ## Boot loader
 

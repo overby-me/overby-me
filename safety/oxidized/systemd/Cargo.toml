@@ -147,6 +147,7 @@ members = [
   "crates/sd-tpm2",
   "crates/sd-userdb",
   "crates/sd-varlink",
+  "crates/sd-xkb",
   "crates/shutdown",
   "crates/sleep",
   "crates/socket-activate",

@@ -26,11 +26,10 @@ use sd_basic::vconsole_util::{
     VCContext, X11Context, vconsole_serialize, x11_context_empty_to_null, x11_context_is_safe,
     x11_context_isempty,
 };
-use sd_basic::{Errno, Result, log_full, log_full_errno, log_full_errno_field};
+use sd_basic::{Errno, Result, log_debug, log_full, log_full_errno, log_full_errno_field};
 use sd_bus::Error;
 use sd_bus::names::{SD_BUS_ERROR_FAILED, SD_BUS_ERROR_INVALID_ARGS};
-
-use crate::xkbcommon_util::verify_xkb_rmlvo;
+use sd_xkb::{Names, Paths, check_names};
 
 const X11_KEYBOARD_CONF: &str = "/etc/X11/xorg.conf.d/00-keyboard.conf";
 
@@ -46,18 +45,22 @@ pub fn x11_context_verify_and_warn(
             "Invalid X11 keyboard layout.",
         ));
     }
-    match verify_xkb_rmlvo(
-        xc.model.as_deref(),
-        xc.layout.as_deref(),
-        xc.variant.as_deref(),
-        xc.options.as_deref(),
-    ) {
+    let names = Names {
+        rules: "",
+        model: xc.model.as_deref().unwrap_or_default(),
+        layout: xc.layout.as_deref().unwrap_or_default(),
+        variant: xc.variant.as_deref().unwrap_or_default(),
+        options: xc.options.as_deref().unwrap_or_default(),
+    };
+    match check_names(&names, Paths::default(), &|message| {
+        log_debug!("libxkbcommon: {message}");
+    }) {
         Ok(()) => Ok(()),
         Err(Errno::EOPNOTSUPP) => {
             log_full_errno_field!(
                 log_level.max(LOG_NOTICE),
                 Errno::EOPNOTSUPP,
-                "Cannot verify if new keymap is correct, libxkbcommon.so unavailable."
+                "Cannot verify if new keymap is correct, xkeyboard-config unavailable."
             );
             Ok(())
         }

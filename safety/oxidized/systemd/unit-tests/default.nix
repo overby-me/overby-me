@@ -226,6 +226,8 @@ in
         SOFTHSM_MODULE = "${pkgs.softhsm}/lib/softhsm/libsofthsm2.so";
         SOFTHSM_TOKENS = "${fixtures}/tokens";
         LIBPWQUALITY = "${lib.getLib pkgs.libpwquality}/lib/libpwquality.so.1";
+        LIBXKBCOMMON = "${lib.getLib pkgs.libxkbcommon}/lib/libxkbcommon.so.0";
+        XKB_CONFIG_ROOT = "${pkgs.xkeyboard_config}/share/X11/xkb";
         # A look at each target, always with the same input. `just fuzz` is for more.
         FUZZ_ROUNDS = "1000";
         FUZZ_SECONDS = "20";

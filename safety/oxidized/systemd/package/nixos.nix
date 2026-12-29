@@ -83,9 +83,6 @@ in
   .overrideAttrs (finalAttrs: old: {
     nativeBuildInputs = old.nativeBuildInputs ++ [makeBinaryWrapper];
 
-    # nixpkgs leaves it out. Without it localed accepts keyboard layouts unchecked, and logs that it could not check them.
-    autoPatchelfIgnoreMissingDeps = ["libxkbcommon.so.0"];
-
     postFixup =
       old.postFixup
       + ''
