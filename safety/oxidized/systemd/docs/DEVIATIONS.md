@@ -48,7 +48,6 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Accepted**: debug messages differ where they are about the inside of a library: which ones were loaded, the names of the
   states of a Varlink connection, what a TSS library prints to standard error. The parameters of a Varlink service that is marked
   sensitive are left out of "Received message", C shows them.
-- **Gap**: "Successfully acquired requested service name." is logged twice at debug level.
 
 ### Libraries and features
 
@@ -70,7 +69,6 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   the mount API of Linux 5.12, and `$SYSTEMD_PIDFD=0` has no effect.
 - **Gap**: a TPM2 is reached through its device or through swtpm. Other values of `$SYSTEMD_TPM2_DEVICE`, which name a module
   of the TSS (`mssim`, `tabrmd`, `cmd`), are refused with `ENOPKG`, as if the module were not installed.
-- **Gap**: a "post" event source that a handler adds runs in the next iteration of the event loop, in C in the same one.
 
 ## Not there at all
 
@@ -223,8 +221,6 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Accepted**: commands to QEMU that are left without a reply when it ends fail in the order in which they were sent. In C
   the order is that of a hash table, and with it that of the messages. The same goes for the clients that get an event. The
   message about `--extra-drive=` without a path names `''` instead of `(null)`.
-- **Gap**: machined does not give `.host` a CID, and hostnamed reports none, on machines whose own CID is a special value: a host
-  with vhost-vsock (machined), a guest of Hyper-V (both).
 
 ## Disk images, partitions, encryption
 

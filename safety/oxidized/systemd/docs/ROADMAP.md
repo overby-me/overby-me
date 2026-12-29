@@ -61,8 +61,6 @@ can show, with the hardware that QEMU and the kernel emulate, is in the tests in
 - The journal's network programs: P-521, Ed448, HTTPS and SOCKS proxies, HTTP/2.
 - Messages about JSON do not say where the mistake is. `sd_varlink::json::Value` would have to carry positions.
 - `ERRNO=` is missing in some messages.
-- machined and hostnamed on machines with a special vsock CID: `machined.rs` has to call `vsock_check_available()`, hostnamed the
-  function of the same name in sd-hwdb.
 - Size: 54 MB for all programs and their shared library, C has 29.
 - Memory: 2.0 MB for each process of a booted system (proportional set size), C has 1.7. Most of it is code that is mapped, of which there
   is twice as much. The heap of PID 1 has 3.2 MB, that of C's 2.0. In other daemons it is 0.1 to 0.4 MB more.
