@@ -8,6 +8,7 @@ use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error_errno};
 
 use crate::log_debug_synthetic;
 use crate::tss::esys::{Esys, Tr};
+use crate::tss::tcti::{self, OpenError, Tcti};
 use crate::tss::*;
 
 /// The minimum of the PC Client PTP specification, for TPMs that report nothing plausible.
@@ -438,15 +439,7 @@ pub(super) fn tpm2_supports_tpmt_sym_def(c: &Tpm2Context, sym: &TpmtSymDef) -> b
     tpm2_test_parms(c, &TpmuPublicParms::SymCipher { sym: *sym })
 }
 
-/// Connects to a TPM: "DRIVER:PARAMETER", or the path of a device node. Without one $SYSTEMD_TPM2_DEVICE counts, and
-/// then /dev/tpmrm0.
-pub fn tpm2_context_new(device: Option<&str>) -> Result<Tpm2Context> {
-    // An empty string in the environment leaves the choice to the TSS, whose first choice is the same as our default.
-    let from_env = secure_getenv("SYSTEMD_TPM2_DEVICE").filter(|d| !d.is_empty());
-    let device = device
-        .or(from_env.as_deref())
-        .unwrap_or("device:/dev/tpmrm0");
-
+fn open_tcti(device: &str) -> Result<(Box<dyn Tcti>, &str, &str)> {
     let (driver, param) = if let Some((driver, param)) = device.split_once(':') {
         if driver.is_empty() {
             return Err(log_debug_synthetic!(
@@ -471,14 +464,36 @@ pub fn tpm2_context_new(device: Option<&str>) -> Result<Tpm2Context> {
         ));
     }
 
-    let tcti = crate::tss::tcti::open(driver, param).map_err(|e| match e {
-        Errno::EOPNOTSUPP => Errno::ENOPKG,
-        _ => log_debug_synthetic!(
+    let tcti = tcti::open(driver, param).map_err(|e| match e {
+        OpenError::NoModule => Errno::ENOPKG,
+        OpenError::BadModule => Errno::ENOTRECOVERABLE,
+        OpenError::Failed(rc) => log_debug_synthetic!(
             Errno::ENOTRECOVERABLE,
-            "Failed to initialize TCTI context: {}",
-            Tss2Rc::TCTI_IO_ERROR
+            "Failed to initialize TCTI context: {rc}"
         ),
     })?;
+    Ok((tcti, driver, param))
+}
+
+/// Connects to a TPM: "DRIVER:PARAMETER", or the path of a device node. Without one $SYSTEMD_TPM2_DEVICE counts, and
+/// then /dev/tpmrm0.
+pub fn tpm2_context_new(device: Option<&str>) -> Result<Tpm2Context> {
+    let from_env = secure_getenv("SYSTEMD_TPM2_DEVICE").filter(|_| device.is_none());
+    // An empty string in the environment leaves the choice to the TSS.
+    let (tcti, driver, param) = if from_env.as_deref() == Some("") {
+        let tcti = tcti::open_any().map_err(|rc| {
+            log_debug_synthetic!(
+                Errno::ENOTRECOVERABLE,
+                "Failed to initialize TPM context: {rc}"
+            )
+        })?;
+        (tcti, "", "")
+    } else {
+        // Not tpm2-abrmd: it is a service, and early at boot that ends in a deadlock.
+        let device = device.or(from_env.as_deref());
+        open_tcti(device.unwrap_or("device:/dev/tpmrm0"))?
+    };
+
     let esys = Esys::new(tcti);
     match esys.startup(TPM2_SU_CLEAR) {
         Err(Tss2Rc(TPM2_RC_INITIALIZE)) => log_debug!("TPM already started up."),

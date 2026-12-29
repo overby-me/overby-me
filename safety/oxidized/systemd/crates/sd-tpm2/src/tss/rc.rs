@@ -25,6 +25,7 @@ impl Tss2Rc {
     pub const MU_INSUFFICIENT_BUFFER: Self = Self(LAYER_MU + 6);
     pub const MU_BAD_VALUE: Self = Self(LAYER_MU + 11);
     pub const MU_BAD_SIZE: Self = Self(LAYER_MU + 16);
+    pub const TCTI_NOT_IMPLEMENTED: Self = Self(LAYER_TCTI + 2);
     pub const TCTI_NO_CONNECTION: Self = Self(LAYER_TCTI + 8);
     pub const TCTI_IO_ERROR: Self = Self(LAYER_TCTI + 10);
     pub const TCTI_MALFORMED_RESPONSE: Self = Self(LAYER_TCTI + 17);

@@ -140,6 +140,7 @@ not there.
 | `libxkbcommon.so.0` | localed |
 | `libselinux.so.1` | PID 1, systemd-executor and all that create files, if SELinux is compiled in |
 | `libapparmor.so.1` | PID 1 and systemd-executor, if AppArmor is compiled in |
+| `libtss2-tcti-NAME.so.0` | whatever uses a TPM, if `$SYSTEMD_TPM2_DEVICE` says `NAME:...` for a transport other than `device` and `swtpm` |
 
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID 1),

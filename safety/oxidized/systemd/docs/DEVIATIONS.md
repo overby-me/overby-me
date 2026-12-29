@@ -68,8 +68,6 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   have a semaphore, so a tracer has to know about these, as perf, bpftrace, SystemTap and gdb do.
 - **Accepted**: no workarounds for kernels that upstream supports only just: live mounts and bind mounts into containers need
   the mount API of Linux 5.12, and `$SYSTEMD_PIDFD=0` has no effect.
-- **Gap**: a TPM2 is reached through its device or through swtpm. Other values of `$SYSTEMD_TPM2_DEVICE`, which name a module
-  of the TSS (`mssim`, `tabrmd`, `cmd`), are refused with `ENOPKG`, as if the module were not installed.
 
 ## Not there at all
 
