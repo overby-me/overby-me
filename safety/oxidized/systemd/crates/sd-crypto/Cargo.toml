@@ -12,18 +12,32 @@ aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "zeroize"] }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "parallel", "zeroize"] }
 aria = { version = "=0.2.0", default-features = false, features = ["zeroize"] }
+bp256 = { version = "=0.14.0", default-features = false, features = ["arithmetic", "ecdsa", "sha256"] }
+bp384 = { version = "=0.14.0", default-features = false, features = ["arithmetic", "ecdsa", "sha384"] }
 camellia = { version = "=0.2.1", default-features = false, features = ["zeroize"] }
 cbc = { version = "=0.2.1", default-features = false, features = ["alloc", "block-padding", "zeroize"] }
 cfb-mode = { version = "=0.9.1", default-features = false, features = ["zeroize"] }
 ctr = { version = "=0.10.1", default-features = false, features = ["zeroize"] }
+curve25519-dalek = { version = "=5.1.1", default-features = false }
+der = { version = "=0.8.3", default-features = false, features = ["alloc", "derive", "oid", "std"] }
+ecdsa = { version = "=0.17.1", default-features = false, features = ["algorithm", "alloc", "der"] }
+ed448-goldilocks = { version = "=0.14.0-pre.15", default-features = false, features = ["alloc", "signing"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "fast", "zeroize"] }
+elliptic-curve = { version = "=0.14.3", default-features = false, features = ["alloc", "arithmetic", "ecdh", "sec1"] }
+getrandom = { version = "=0.4.4", default-features = false, features = ["sys_rng"] }
 hkdf = { version = "=0.13.0", default-features = false }
 hmac = { version = "=0.13.0", default-features = false, features = ["zeroize"] }
-md-5 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+md-5 = { version = "=0.11.0", default-features = false, features = ["alloc", "oid", "zeroize"] }
+p192 = { version = "=0.14.0-rc.15", default-features = false, features = ["ecdsa"] }
+p224 = { version = "=0.14.0-rc.15", default-features = false, features = ["ecdsa"] }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
+p384 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
+p521 = { version = "=0.14.1", default-features = false, features = ["ecdsa"] }
 pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
 sd-basic = { path = "../sd-basic" }
-sha1 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
-sha2 = { version = "=0.11.3", default-features = false, features = ["alloc", "zeroize"] }
-sha3 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
-sm3 = { version = "=0.5.0", default-features = false, features = ["alloc", "zeroize"] }
+sha1 = { version = "=0.11.0", default-features = false, features = ["alloc", "oid", "zeroize"] }
+sha2 = { version = "=0.11.3", default-features = false, features = ["alloc", "oid", "zeroize"] }
+sha3 = { version = "=0.11.0", default-features = false, features = ["alloc", "oid", "zeroize"] }
+sm3 = { version = "=0.5.0", default-features = false, features = ["alloc", "oid", "zeroize"] }
 subtle = { version = "=2.6.1", default-features = false }
 xts-mode = { version = "=0.6.0", default-features = false }

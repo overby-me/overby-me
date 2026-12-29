@@ -10,4 +10,6 @@ extern crate sd_basic;
 
 pub mod cipher;
 pub mod digest;
+pub mod ec;
+pub mod eddsa;
 pub mod kdf;
