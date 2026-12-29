@@ -448,7 +448,7 @@ def journalctl [corpus: path, reference: path, work: path, random: int, seed: in
         ["--since=2023-11-14 22:13:30" "--until=2023-11-14 22:14"] [--since=nosuch] [--since=@1700000060 --until=@1700000020] [PRIORITY=3] [PRIORITY=3 FILE=system] [PRIORITY=3 PRIORITY=4]
         [PRIORITY=3 "+" FILE=user-1000] ["+"] [nonsense] [=x] [/usr/bin/true] [--priority=err] [--priority=2..4] [--priority=4..2] [--priority=nosuch] [--facility=help] [--facility=daemon,9]
         [--unit=a.service] [--unit=a*] [--user-unit=a.service] [--identifier=x] [--exclude-identifier=x] [--grep=says] ["--grep=SAYS 1" ] [--grep=says --case-sensitive=yes] [--grep=S..S]
-        ["--grep=(" ] ["--grep=[13]$" --reverse] [--field=PRIORITY] [--field=NOSUCH] [--field=LARGE] [--fields] [--fields=x] [--output-fields=MESSAGE,PRIORITY] [--output-fields=]
+        ["--grep=(" ] ["--grep=[13]$" --reverse] [--field=PRIORITY] [--field=NOSUCH] [--field=LARGE] [--fields] [--fields=x] [--output-fields=MESSAGE,PRIORITY] [--output=export --output-fields=,MESSAGE,,PRIORITY] [--output=export --output-fields=] [--output=verbose --output-fields=,]
         [--no-hostname] [--utc] [--catalog] [--no-full] [--full] [--all] [--quiet] [--no-tail] [--truncate-newline] [--show-cursor -n 1] [--cursor=nonsense] [--after-cursor=s=0]
         ["--cursor=s=0;i=1;b=0;m=1;t=1;x=1"] [--header] [--verify] [--disk-usage] [--dmesg] [--transport=x] [--merge] [--machine=nosuch] [--invocation=0] [--list-invocations] [--list-invocations --unit=a.service]
         [--list-namespaces] [--catalog --lines=12 ] [--follow --lines=1 --no-tail --until=now] [--nosuch] [--interval=1] [--setup-keys] [--rotate] [--sync] [--flush]

@@ -645,12 +645,12 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args, matches: &mut Vec<String>) -
                 };
             }
             "output-fields" => {
-                let fields = opts
-                    .arg()
-                    .split(',')
-                    .filter(|f| !f.is_empty())
-                    .map(str::to_owned);
-                args.output_fields.get_or_insert_default().extend(fields);
+                // No name at all does not mean no field, but all of them.
+                for field in opts.arg().split(',').filter(|f| !f.is_empty()) {
+                    args.output_fields
+                        .get_or_insert_default()
+                        .insert(field.to_owned());
+                }
             }
             "lines" => parse_lines_option(args, &mut opts)?,
             "reverse" => args.reverse = true,
