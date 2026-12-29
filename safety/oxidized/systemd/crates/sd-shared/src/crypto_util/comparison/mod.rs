@@ -7,6 +7,7 @@ use sd_basic::log::LOG_DEBUG;
 
 use super::{library, rust};
 
+mod ciphers;
 mod hashes;
 mod wycheproof;
 
@@ -42,6 +43,12 @@ impl Random {
 
     fn up_to(&mut self, n: usize) -> Vec<u8> {
         let n = self.below(n + 1);
+        self.bytes(n)
+    }
+
+    /// As many as one of these says
+    fn any_of(&mut self, sizes: &[usize]) -> Vec<u8> {
+        let n = self.pick(sizes);
         self.bytes(n)
     }
 

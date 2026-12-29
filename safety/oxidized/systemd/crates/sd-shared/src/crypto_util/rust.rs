@@ -4,6 +4,7 @@
 use sd_basic::hexdecoct::hexmem;
 use sd_basic::memory_util::Erased;
 use sd_basic::{Errno, Result, log_debug};
+use sd_crypto::cipher::Cipher;
 use sd_crypto::digest::{Digest, Hasher};
 use sd_crypto::kdf;
 
@@ -81,6 +82,91 @@ pub fn openssl_hmac_many(digest_alg: &str, key: &[u8], data: &[&[u8]]) -> Result
 
 pub fn openssl_hmac(digest_alg: &str, key: &[u8], data: &[u8]) -> Result<Erased> {
     openssl_hmac_many(digest_alg, key, &[data])
+}
+
+fn fetch_cipher(cipher: &str) -> Result<Cipher> {
+    Cipher::from_name(cipher).ok_or_else(|| {
+        log_debug!("Cipher algorithm '{cipher}' not supported.");
+        Errno::EOPNOTSUPP
+    })
+}
+
+/// Encrypts with the cipher `<alg>-<bits>-<mode>`, for example AES-128-CFB, `EOPNOTSUPP` if there is no
+/// such cipher. Key and IV must not be shorter than it wants them, and an empty IV stands for zeros.
+pub fn openssl_cipher_many(
+    alg: &str,
+    bits: usize,
+    mode: &str,
+    key: &[u8],
+    iv: &[u8],
+    data: &[&[u8]],
+) -> Result<Vec<u8>> {
+    let cipher = fetch_cipher(&format!("{alg}-{bits}-{mode}"))?;
+    let (key_length, iv_length) = (cipher.key_length(), cipher.iv_length());
+    if key_length > key.len() {
+        log_debug!("Not enough key bytes provided, require {key_length}");
+        return Err(Errno::EINVAL);
+    }
+    let zero_iv = vec![0; iv_length];
+    let iv = if iv.is_empty() { &zero_iv } else { iv };
+    let Some(iv) = iv.get(..iv_length) else {
+        log_debug!("Not enough IV bytes provided, require {iv_length}");
+        return Err(Errno::EINVAL);
+    };
+    cipher.encrypt(key, iv, &Erased::from(data.concat()))
+}
+
+pub fn openssl_cipher(
+    alg: &str,
+    bits: usize,
+    mode: &str,
+    key: &[u8],
+    iv: &[u8],
+    data: &[u8],
+) -> Result<Vec<u8>> {
+    openssl_cipher_many(alg, bits, mode, key, iv, &[data])
+}
+
+/// How long key and IV of a cipher are. The name is one like aes-256-xts, `EOPNOTSUPP` if there is no such cipher.
+pub fn openssl_cipher_lengths(cipher: &str) -> Result<(usize, usize)> {
+    fetch_cipher(cipher).map(|c| (c.key_length(), c.iv_length()))
+}
+
+/// Encrypts with a cipher of this name, see [`openssl_cipher_lengths()`]. A longer key is cut off.
+pub fn openssl_encrypt(cipher: &str, key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    fetch_cipher(cipher)?.encrypt(key, iv, data)
+}
+
+/// The counterpart. `EBADMSG` if there is padding, and it is wrong.
+pub fn openssl_decrypt(cipher: &str, key: &[u8], iv: &[u8], data: &[u8]) -> Result<Erased> {
+    fetch_cipher(cipher)?.decrypt(key, iv, data)
+}
+
+/// Encrypts with authentication, for example with aes-256-gcm, and fills in the tag, which has 16 bytes.
+pub fn openssl_aead_encrypt(
+    cipher: &str,
+    key: &[u8],
+    iv: &[u8],
+    data: &[u8],
+    tag: &mut [u8],
+) -> Result<Vec<u8>> {
+    let (encrypted, t) = fetch_cipher(cipher)?.seal(key, iv, data)?;
+    if tag.len() != t.len() {
+        return Err(Errno::EINVAL);
+    }
+    tag.copy_from_slice(&t);
+    Ok(encrypted)
+}
+
+/// The counterpart. `None` if key, data or tag are wrong.
+pub fn openssl_aead_decrypt(
+    cipher: &str,
+    key: &[u8],
+    iv: &[u8],
+    data: &[u8],
+    tag: &[u8],
+) -> Result<Option<Erased>> {
+    fetch_cipher(cipher)?.open(key, iv, data, tag)
 }
 
 pub fn openssl_pbkdf2_hmac(

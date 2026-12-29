@@ -181,3 +181,79 @@ fn macs_and_key_derivation() {
     }
     v.check("PBKDF2", 0);
 }
+
+#[test]
+#[ignore = "needs $WYCHEPROOF and libcrypto"]
+fn ciphers() {
+    need_library();
+    let mut v = Verdicts::default();
+    for (file, algorithm, mode) in [
+        ("aes_cbc_pkcs5", "aes", "cbc"),
+        ("aria_cbc_pkcs5", "aria", "cbc"),
+        ("camellia_cbc_pkcs5", "camellia", "cbc"),
+    ] {
+        for (group, case) in cases(&[file.to_owned()]) {
+            let name = format!("{algorithm}-{}-{mode}", group["keySize"]);
+            let (key, iv, msg, ct) = (
+                hex(&case["key"]),
+                hex(&case["iv"]),
+                hex(&case["msg"]),
+                hex(&case["ct"]),
+            );
+            let l = library::openssl_decrypt(&name, &key, &iv, &ct).is_ok_and(|p| p[..] == msg);
+            let r = rust::openssl_decrypt(&name, &key, &iv, &ct).is_ok_and(|p| p[..] == msg);
+            v.add(file, &case, l, r);
+            if verdict(&case) == Verdict::Valid {
+                assert_eq!(rust::openssl_encrypt(&name, &key, &iv, &msg), Ok(ct));
+            }
+        }
+    }
+    v.check("CBC", 0);
+
+    // The initialization vector is the number of the sector in 8 bytes.
+    let mut v = Verdicts::default();
+    for (group, case) in cases(&["aes_xts".to_owned()]) {
+        let name = format!("aes-{}-xts", number(&group["keySize"]) / 2);
+        let (key, mut iv, msg, ct) = (
+            hex(&case["key"]),
+            hex(&case["iv"]),
+            hex(&case["msg"]),
+            hex(&case["ct"]),
+        );
+        iv.resize(16, 0);
+        if rust::openssl_cipher_lengths(&name).is_err() {
+            assert!(library::openssl_cipher_lengths(&name).is_err(), "{name}");
+            continue;
+        }
+        let l = library::openssl_encrypt(&name, &key, &iv, &msg) == Ok(ct.clone());
+        v.add(
+            "aes_xts",
+            &case,
+            l,
+            rust::openssl_encrypt(&name, &key, &iv, &msg) == Ok(ct),
+        );
+    }
+    v.check("XTS", 0);
+
+    let mut v = Verdicts::default();
+    for (group, case) in cases(&["aes_gcm".to_owned()]) {
+        // systemd only has nonces of 12 bytes and nothing in addition.
+        if number(&group["ivSize"]) != 96 || case["aad"] != "" {
+            continue;
+        }
+        let name = format!("aes-{}-gcm", group["keySize"]);
+        let (key, iv, msg) = (hex(&case["key"]), hex(&case["iv"]), hex(&case["msg"]));
+        let (ct, tag) = (hex(&case["ct"]), hex(&case["tag"]));
+        let right = |o: Result<Option<sd_basic::memory_util::Erased>>| {
+            o.is_ok_and(|o| o.is_some_and(|p| p[..] == msg))
+        };
+        let l = right(library::openssl_aead_decrypt(&name, &key, &iv, &ct, &tag));
+        v.add(
+            "aes_gcm",
+            &case,
+            l,
+            right(rust::openssl_aead_decrypt(&name, &key, &iv, &ct, &tag)),
+        );
+    }
+    v.check("GCM", 0);
+}

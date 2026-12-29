@@ -8,5 +8,6 @@
 #[macro_use]
 extern crate sd_basic;
 
+pub mod cipher;
 pub mod digest;
 pub mod kdf;
