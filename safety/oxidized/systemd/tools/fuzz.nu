@@ -14,6 +14,7 @@ const FLAGS = [
 ]
 # With --target the flags are not for build scripts and procedural macros, which could not be linked with them.
 const TARGET = "x86_64-unknown-linux-gnu"
+const WORKSPACE = (path self | path dirname | path dirname)
 
 def main [
     --corpus: path # upstream's test/fuzz
@@ -22,9 +23,8 @@ def main [
     --output: path = "target/fuzz-output"
     ...names: string # parts of the names of targets
 ] {
-    let workspace = (path self | path dirname | path dirname)
     mkdir $output $"($output)/queue"
-    let manifest = $"($workspace)/Cargo.toml"
+    let manifest = $"($WORKSPACE)/Cargo.toml"
     let places = (
         ^cargo metadata --offline --no-deps --format-version 1 --manifest-path $manifest | from json | get packages
         | each {|p| $p.metadata?.fuzz?.targets? | default [] | each {|t| {package: $p.name, target: $t} } }
