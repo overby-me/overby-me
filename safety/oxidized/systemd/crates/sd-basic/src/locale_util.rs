@@ -4,7 +4,7 @@ use crate::path_util::{filename_is_valid, hidden_or_backup_file, path_join};
 use crate::string_util::{ALPHANUMERICAL, in_charset};
 use crate::{Errno, Result};
 use std::collections::BTreeSet;
-use std::ffi::CStr;
+use std::ffi::{CStr, c_char};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::sync::OnceLock;
 
@@ -246,6 +246,18 @@ fn is_locale_utf8_impl() -> bool {
 pub fn is_locale_utf8() -> bool {
     static CACHED: OnceLock<bool> = OnceLock::new();
     *CACHED.get_or_init(is_locale_utf8_impl)
+}
+
+/// The message in the language of the locale. Without `setlocale()`, which [`is_locale_utf8()`] calls, that is English.
+pub fn gettext(message: &CStr) -> String {
+    unsafe extern "C" {
+        fn dgettext(domainname: *const c_char, msgid: *const c_char) -> *mut c_char;
+    }
+    // SAFETY: both arguments are terminated strings.
+    let text = unsafe { dgettext(c"systemd".as_ptr(), message.as_ptr()) };
+    // SAFETY: a string that is never freed, or the message itself if there is no translation.
+    let text = unsafe { CStr::from_ptr(text) };
+    text.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]

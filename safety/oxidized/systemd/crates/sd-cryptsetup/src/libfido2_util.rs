@@ -8,6 +8,7 @@ use sd_basic::ask_password_api::{
     AskPasswordFlags, AskPasswordRequest, Passwords, ask_password_auto,
 };
 use sd_basic::glyph_util::{Glyph, emoji_enabled, glyph};
+use sd_basic::locale_util::gettext;
 use sd_basic::log::{LOG_DEBUG, LOG_ERR};
 use sd_basic::memory_util::Erased;
 use sd_basic::plymouth_util::plymouth_send_msg;
@@ -523,8 +524,8 @@ struct PlymouthInteraction {
 }
 
 impl PlymouthInteraction {
-    fn start(&mut self, text: &str) {
-        self.displayed |= plymouth_send_msg(text, true).is_ok();
+    fn start(&mut self, text: &CStr) {
+        self.displayed |= plymouth_send_msg(&gettext(text), true).is_ok();
     }
 }
 
@@ -579,7 +580,7 @@ fn fido2_use_hmac_hash_specific_token(
     mut required: Fido2EnrollFlags,
 ) -> Result<Erased> {
     type F = Fido2EnrollFlags;
-    const CONFIRM: &str = "Please confirm presence on security token to unlock.";
+    const CONFIRM: &CStr = c"Please confirm presence on security token to unlock.";
 
     let mut plymouth = PlymouthInteraction::default();
     let d = Dev::open(lib, path)?;
@@ -610,7 +611,7 @@ fn fido2_use_hmac_hash_specific_token(
             format_args!("{} FIDO2 user presence test", enable_disable(up)),
         )?;
         if up {
-            log_notice!("{}{CONFIRM}", touch());
+            log_notice!("{}{}", touch(), CONFIRM.to_string_lossy());
             plymouth.start(CONFIRM);
         }
     }
@@ -621,8 +622,8 @@ fn fido2_use_hmac_hash_specific_token(
             format_args!("{} FIDO2 user verification", enable_disable(uv)),
         )?;
         if uv {
-            const VERIFY: &str = "Please verify user on security token to unlock.";
-            log_notice!("{}{VERIFY}", touch());
+            const VERIFY: &CStr = c"Please verify user on security token to unlock.";
+            log_notice!("{}{}", touch(), VERIFY.to_string_lossy());
             plymouth.start(VERIFY);
         }
     }

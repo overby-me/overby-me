@@ -15,6 +15,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use libc::{c_char, c_int};
 use sd_basic::Errno;
+use sd_basic::locale_util::gettext;
 use sd_basic::log::{LOG_DEBUG, LOG_ERR, LOG_NOTICE, LOG_WARNING};
 use sd_basic::pam_util::*;
 use sd_basic::parse_util::parse_boolean;
@@ -45,14 +46,7 @@ type PamResult<T = ()> = Result<T, c_int>;
 
 /// A message in the language of the user, "%s" standing for `arg`.
 fn translate(message: &'static CStr, arg: &str) -> String {
-    unsafe extern "C" {
-        fn dgettext(domainname: *const c_char, msgid: *const c_char) -> *mut c_char;
-    }
-    // SAFETY: both arguments are strings that live for good.
-    let text = unsafe { dgettext(c"systemd".as_ptr(), message.as_ptr()) };
-    // SAFETY: this is a string that is never freed, the message itself if there is no translation.
-    let text = unsafe { CStr::from_ptr(text) };
-    text.to_string_lossy().replacen("%s", arg, 1)
+    gettext(message).replacen("%s", arg, 1)
 }
 
 /// The connection that the hooks share. The names say which module it belongs to, and which process.

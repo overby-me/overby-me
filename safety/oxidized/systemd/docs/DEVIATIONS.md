@@ -66,7 +66,6 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Accepted**: SELinux and AppArmor are options of the build as in upstream, and off unless asked for, as in the reference build: see
   [ARCHITECTURE.md](ARCHITECTURE.md#build-options).
 - **Gap**: no trace points (`sys/sdt.h`) in udevd.
-- **Gap**: questions of FIDO2 tokens on the Plymouth screen are not translated.
 - **Accepted**: no workarounds for kernels that upstream supports only just: live mounts and bind mounts into containers need
   the mount API of Linux 5.12, and `$SYSTEMD_PIDFD=0` has no effect.
 - **Gap**: a TPM2 is reached through its device or through swtpm. Other values of `$SYSTEMD_TPM2_DEVICE`, which name a module
