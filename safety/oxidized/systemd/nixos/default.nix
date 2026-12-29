@@ -16,5 +16,5 @@ in {
   # switchTest, whenever somebody checks this repository.
   selection =
     lib.genAttrs (lib.filter (t: t != "") (lib.splitString "\n" (lib.readFile ./tests.txt)))
-    (name: withPackage pkgs.nixosTests.${name});
+    (name: withPackage (pkgs.systemd.nixosTests.${name} or pkgs.nixosTests.${name}));
 }

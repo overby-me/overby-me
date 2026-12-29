@@ -179,7 +179,6 @@ members = [
   "crates/vpick",
   "crates/xdg-autostart-generator",
 ]
-exclude = ["crates/sd-boot", "crates/sd-stub"]
 
 # What gets installed. A panic ends a program like a failed assertion of upstream's: in abort(), with a core dump.
 [profile.release]

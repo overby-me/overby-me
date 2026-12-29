@@ -1,7 +1,6 @@
 # Programs and libraries that stay upstream's, and why. install.nu fails if it finds one that is neither here nor replaced by ours,
 # and with --complete if a pattern matches nothing any more.
 [
-  {files: "lib/systemd/boot/efi/*", why: "EFI programs. crates/sd-boot and crates/sd-stub are early drafts that no test covers."}
   {files: "bin/ukify", why: "Upstream's program is in Python. It runs our systemd-measure and systemd-sbsign."}
   {files: "lib/kernel/install.d/*.install", why: "Scripts, which our kernel-install runs like those of others."}
   {files: "lib/systemd/systemd-update-helper", why: "A shell script for the scriptlets of rpm."}

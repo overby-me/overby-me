@@ -17,9 +17,7 @@ under C's PID 1 and leave it at that. Decide it then, by the list of faults, and
 
 ## 2. Missing parts
 
-| What                              | Who misses it                                                                                 | Remarks                                                                                                     |
-| --------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Boot loader and stubs             | nobody who keeps upstream's                                                                   | `crates/sd-boot` and `crates/sd-stub` are from before the rewrite. Either port `src/boot` or remove them    |
+No program is missing. The boot loader and the stubs were only built for x86-64.
 
 ## 3. Never seen to work
 
@@ -36,6 +34,8 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
 - **polkit** that asks a user who answers. Only refusals and rules that say yes were tried.
 - **Disks**: ATA, SCSI, optical, MTD. BitLocker volumes, lock-gpt and lock-file-system of pcrlock on real disks, btrfs behind
   `/dev/root`.
+- **Boot loader and stub**: real firmware, first of all, and that of Apple's computers. A real shim, whose protocols were only imitated.
+  Confidential virtual machines and their measurements. A TPM that fails in the middle.
 - **Shutdown**: a hanging unmount, remount or sync, a swap that is in use, a hardware watchdog.
 - **Homes** on CIFS.
 - **Machines**: `machinectl login`, `restart`, vsock names of machines that are VMs, `/run/host/unix-export` in a real container.

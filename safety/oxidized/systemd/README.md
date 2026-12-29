@@ -42,8 +42,8 @@ tests, which test C code.
 
 On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daemons, these pass:
 
-- All 87 tests that nixpkgs has for its systemd (`systemd.nixosTests`), unmodified, and three more of nixpkgs. The boot loader in them is
-  upstream's.
+- All 87 tests that nixpkgs has for its systemd (`systemd.nixosTests`), unmodified, and three more of nixpkgs. 21 of them are about
+  the boot loader, which is ours as well.
 - A test of our own that boots, logs in, starts a container, switches to another configuration and executes PID 1 again.
 - One with upstream's PID 1 and five of our programs: networkd, resolved, timesyncd, sysusers and tmpfiles.
 
@@ -65,8 +65,7 @@ It runs in virtual machines. Nobody has used it on a real machine for any length
 
 ## What is not there
 
-- The boot loader and the stubs for unified kernel images. `crates/sd-boot` and `crates/sd-stub` are older, incomplete and not
-  tested.
+No program of upstream's build for x86-64 is missing. The boot loader has not been built for other processors.
 
 Known differences are in [docs/DEVIATIONS.md](docs/DEVIATIONS.md), what was never tested is in [docs/ROADMAP.md](docs/ROADMAP.md).
 

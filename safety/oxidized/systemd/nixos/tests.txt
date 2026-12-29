@@ -3,6 +3,8 @@ login
 switchTest-basics
 switchTest-user
 systemd
+systemd-boot-basic
+systemd-boot-secureBoot
 systemd-cryptenroll
 systemd-homed
 systemd-initrd-simple

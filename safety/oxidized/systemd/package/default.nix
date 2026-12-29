@@ -2,6 +2,7 @@
 # configuration, completions and manual pages are data, and stay as they are.
 {
   lib,
+  callPackage,
   rustPlatform,
   autoPatchelfHook,
   nushell,
@@ -13,6 +14,12 @@
   prefixInOutput ? "",
   # What upstream has as options of meson, by the names in crates/sd-basic/src/config.rs.
   options ? {},
+  # The same for the boot loader. The options about SBAT are in upstream's flags.
+  bootOptions ? let
+    flags = map (lib.match "-D(sbat-[a-z-]+)=(.*)") (upstream.mesonFlags or []);
+    name = lib.replaceStrings ["-"] ["_"];
+  in
+    lib.listToAttrs (map (m: lib.nameValuePair (lib.toUpper (name (lib.elemAt m 0))) (lib.elemAt m 1)) (lib.filter (m: m != null) flags)),
   # The clock is never set to an earlier time than this, in seconds since 1970.
   timeEpoch ? 315532800,
   # All of upstream is here, so nothing of ours may be left over.
@@ -36,6 +43,8 @@
     root = ./.;
     fileset = lib.fileset.unions [./install.nu ./upstream.nuon ./verify.nu];
   };
+
+  boot = callPackage ./boot.nix {options = bootOptions;};
 
   # For PAM and libc, and for libcryptsetup. install.nu fails if one is missing here.
   modules = [
@@ -112,6 +121,7 @@ in
       find target/release target/modules -maxdepth 1 -type f \( -perm -u+x -o -name '*.so' \) -exec cp -t programs {} +
       # The links to them are upstream's.
       find c-libraries -type f -exec cp -t programs {} +
+      cp ${boot}/* programs/
       nu --no-config-file ${scripts}/install.nu programs $out${prefixInOutput} ${lib.optionalString complete "--complete"} ${lib.optionalString (kept != null) "--also ${kept}"}
 
       # Our programs know their path, the files of upstream have to be told.
@@ -154,7 +164,8 @@ in
     dontPatchELF = true;
     dontAutoPatchelf = true;
     postFixup = ''
-      mapfile -t installed <installed.txt
+      # Without the EFI programs, which none of these tools is for.
+      mapfile -t installed < <(grep -v /boot/efi/ installed.txt)
       # In .rustc is what the compiler wants to know about a library, for programs that are built later.
       strip --strip-all --remove-section=.rustc "''${installed[@]}"
       ${

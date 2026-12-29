@@ -145,6 +145,12 @@
     interpreter = "/lib64/ld-linux-x86-64.so.2";
     kept = ./upstream.nuon;
     timeEpoch = 1744207869;
+    # What meson finds out about the distribution, in the section .sbat of upstream's EFI programs.
+    bootOptions = {
+      SBAT_DISTRO = "fedora";
+      SBAT_DISTRO_SUMMARY = "Fedora Linux";
+      SBAT_DISTRO_URL = "https://bugzilla.redhat.com/";
+    };
     options = {
       COMPAT_MUTABLE_UID_BOUNDARIES = "true";
       DEFAULT_DNSSEC = "no";

@@ -298,10 +298,9 @@ another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps ups
 `oxidized-nixos-rung2` starts ours from the boot menu, and changes from upstream's PID 1 to ours and back while a service runs on.
 
 nixpkgs has 87 tests for its systemd package. All of them passed with ours on 2026-12-29, in about an hour, one after the other. They
-are `nixosTests` of our package too. In the tests of the boot loader, `systemd-boot-*`, that loader is upstream's; bootctl, the units
-and everything after it are ours.
+are `nixosTests` of our package too. In those of the boot loader, `systemd-boot-*`, that one is ours too.
 
-Checks of the flake are only those in `nixos/tests.txt`: 10 of the 87, `login`, `containers-imperative`, whose containers run
+Checks of the flake are only those in `nixos/tests.txt`: 12 of the 87, `login`, `containers-imperative`, whose containers run
 upstream's systemd under our nspawn, and `systemd-machinectl`, where vmspawn boots two NixOS systems and nspawn others. Each one more
 costs everybody who checks the flake the evaluation of a whole NixOS. All 87 in one process take 15 GB, which is why `run.nu` starts a
 process for each.
