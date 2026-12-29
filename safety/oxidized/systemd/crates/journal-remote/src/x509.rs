@@ -36,7 +36,11 @@ const BMP_STRING: u8 = 0x1e;
 
 const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
 pub const OID_SERVER_AUTH: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 3, 1];
-const OID_ANY_PURPOSE: &[u8] = &[0x55, 0x1d, 0x25, 0];
+/// What it was called when servers needed a permission for strong ciphers, by Microsoft and Netscape.
+const OIDS_SERVER_GATED: [&[u8]; 2] = [
+    &[0x2b, 6, 1, 4, 1, 0x82, 0x37, 10, 3, 3],
+    &[0x60, 0x86, 0x48, 1, 0x86, 0xf8, 0x42, 4, 1],
+];
 
 const KEY_USAGE_DIGITAL_SIGNATURE: u8 = 0x80;
 const KEY_USAGE_CERT_SIGN: u8 = 0x04;
@@ -74,7 +78,10 @@ pub enum VerifyError {
     NotACa,
     PathLength,
     KeyUsage,
+    /// Not among the permitted names.
     NameConstraints,
+    ExcludedName,
+    MalformedConstraint,
     Purpose,
     UnknownCriticalExtension,
     UnsupportedAlgorithm,
@@ -95,7 +102,11 @@ impl VerifyError {
                 "The certificate issuer is unknown. "
             }
             Self::NotACa => "The certificate issuer is not a CA. ",
-            Self::PathLength | Self::KeyUsage | Self::NameConstraints => {
+            Self::PathLength
+            | Self::KeyUsage
+            | Self::NameConstraints
+            | Self::ExcludedName
+            | Self::MalformedConstraint => {
                 "The certificate chain violates the signer's constraints. "
             }
             Self::Purpose => "The certificate chain does not match the intended purpose. ",
@@ -122,6 +133,8 @@ impl VerifyError {
             Self::PathLength => ("path length constraint exceeded", 25),
             Self::KeyUsage => ("key usage does not include certificate signing", 32),
             Self::NameConstraints => ("permitted subtree violation", 47),
+            Self::ExcludedName => ("excluded subtree violation", 48),
+            Self::MalformedConstraint => ("unsupported or invalid name syntax", 53),
             Self::Purpose => ("unsuitable certificate purpose", 26),
             Self::UnknownCriticalExtension => ("unhandled critical extension", 34),
             Self::UnsupportedAlgorithm => ("CA signature digest algorithm too weak", 68),
@@ -689,9 +702,10 @@ impl Certificate {
         let (Some(purpose), Some(purposes)) = (purpose, &self.purposes) else {
             return true;
         };
-        purposes
-            .iter()
-            .any(|p| p == purpose || p == OID_ANY_PURPOSE)
+        // Any purpose at all is none in particular for OpenSSL.
+        purposes.iter().any(|p| {
+            p == purpose || purpose == OID_SERVER_AUTH && OIDS_SERVER_GATED.contains(&&p[..])
+        })
     }
 
     /// As the issuer of a certificate with `below` CAs between the two and the end. In GnuTLS' view a
@@ -718,7 +732,16 @@ impl Certificate {
         Ok(())
     }
 
-    fn satisfies(&self, constraints: &NameConstraints) -> bool {
+    fn satisfies(
+        &self,
+        constraints: &NameConstraints,
+        library: Library,
+    ) -> Result<(), VerifyError> {
+        // GnuTLS does not even read them.
+        let all = constraints.permitted.iter().chain(&constraints.excluded);
+        if library == Library::GnuTls && !all.into_iter().all(is_subtree) {
+            return Err(VerifyError::MalformedConstraint);
+        }
         let mut names = self.alternative_names.clone();
         if !names.iter().any(|n| matches!(n, GeneralName::Dns(_)))
             && let Some(cn) = self
@@ -730,20 +753,31 @@ impl Certificate {
         if !self.subject_name.is_empty() {
             names.push(GeneralName::Directory(self.subject_name.clone()));
         }
-        names.iter().all(|n| {
-            let mut permitted = constraints
-                .permitted
-                .iter()
-                .filter(|c| same_kind(c, n))
-                .peekable();
-            (permitted.peek().is_none() || permitted.any(|c| within(n, c) == Some(true)))
-                && constraints
-                    .excluded
-                    .iter()
-                    .filter(|c| same_kind(c, n))
-                    .all(|c| within(n, c) == Some(false))
-        })
+        for n in &names {
+            let within = |c| within(n, c).ok_or(VerifyError::MalformedConstraint);
+            let mut permitted = true;
+            for c in constraints.permitted.iter().filter(|c| same_kind(c, n)) {
+                permitted = within(c)?;
+                if permitted {
+                    break;
+                }
+            }
+            if !permitted {
+                return Err(VerifyError::NameConstraints);
+            }
+            for c in constraints.excluded.iter().filter(|c| same_kind(c, n)) {
+                if within(c)? {
+                    return Err(VerifyError::ExcludedName);
+                }
+            }
+        }
+        Ok(())
     }
+}
+
+/// Whether a constraint makes sense. Of an address it has two, the second one being a mask.
+fn is_subtree(c: &GeneralName) -> bool {
+    !matches!(c, GeneralName::Ip(ip) if !matches!(ip.len(), 8 | 32))
 }
 
 fn same_kind(a: &GeneralName, b: &GeneralName) -> bool {
@@ -753,7 +787,7 @@ fn same_kind(a: &GeneralName, b: &GeneralName) -> bool {
     }
 }
 
-/// Whether a name is in the subtree, `None` if we do not know.
+/// Whether a name is in the subtree, `None` if we do not know. Then the constraint counts as not kept.
 fn within(name: &GeneralName, subtree: &GeneralName) -> Option<bool> {
     match (name, subtree) {
         (GeneralName::Dns(n), GeneralName::Dns(s)) => {
@@ -765,7 +799,9 @@ fn within(name: &GeneralName, subtree: &GeneralName) -> Option<bool> {
                         .is_some_and(|rest| rest.is_empty() || rest.ends_with(b".")),
             )
         }
-        (GeneralName::Ip(n), GeneralName::Ip(s)) => {
+        (GeneralName::Ip(n), GeneralName::Ip(s))
+            if matches!(n.len(), 4 | 16) && is_subtree(subtree) =>
+        {
             let (address, mask) = s.split_at(s.len() / 2);
             Some(
                 n.len() == address.len()
@@ -1068,8 +1104,8 @@ impl<'a> Search<'a> {
                 .name_checks
                 .checked_sub(n)
                 .ok_or(VerifyError::UnknownIssuer)?;
-            if !path.iter().all(|p| p.satisfies(constraints)) {
-                return Err(VerifyError::NameConstraints);
+            for p in path {
+                p.satisfies(constraints, self.library)?;
             }
         }
         self.budget = self

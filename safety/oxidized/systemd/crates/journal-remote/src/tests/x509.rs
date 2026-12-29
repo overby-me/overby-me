@@ -66,7 +66,7 @@ fn chains() {
     );
     bad(&[pem!("below-not-a-ca"), pem!("not-a-ca")], E::NotACa);
     bad(&[pem!("names-bad"), pem!("names")], E::NameConstraints);
-    bad(&[pem!("names-bad-ip"), pem!("names")], E::NameConstraints);
+    bad(&[pem!("names-bad-ip"), pem!("names")], E::ExcludedName);
 }
 
 #[test]
@@ -356,4 +356,77 @@ fn fuzz_x509() {
                 let _ = trust.verify(&[certificate], None, NOW, &algorithms);
             }
         });
+}
+
+/// The verdicts of `openssl verify -purpose sslserver` and `certtool --verify`.
+#[test]
+fn other_purposes() {
+    let any: &[u8] = &[0x55, 0x1d, 0x25, 0];
+    let client: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 3, 2];
+    let [microsoft, netscape] = OIDS_SERVER_GATED;
+    #[allow(deprecated)]
+    let algorithms = ring::default_provider().signature_verification_algorithms;
+    let store = TrustStore::from_pem(pem!("root")).unwrap();
+    let mut chain = certificates(pem!("eku-leaf"));
+    chain.extend(certificates(pem!("eku-ca")));
+    let bad = Err(VerifyError::Purpose);
+    for (ca, end, expected) in [
+        (None, vec![client, OID_SERVER_AUTH], Ok(())),
+        (None, vec![any], bad),
+        (None, vec![client, any], bad),
+        (None, vec![microsoft], Ok(())),
+        (None, vec![netscape], Ok(())),
+        (Some(any), vec![OID_SERVER_AUTH], bad),
+        (Some(microsoft), vec![OID_SERVER_AUTH], Ok(())),
+    ] {
+        chain[0].purposes = Some(end.iter().map(|p| p.to_vec()).collect());
+        chain[1].purposes = ca.map(|p| vec![p.to_vec()]);
+        let verify = |purpose| store.verify(&chain, purpose, NOW, &algorithms);
+        assert_eq!(verify(Some(OID_SERVER_AUTH)), expected, "{ca:?} {end:?}");
+        assert_eq!(verify(None), Ok(()));
+    }
+}
+
+/// Likewise
+#[test]
+fn constraints_of_addresses() {
+    #[allow(deprecated)]
+    let algorithms = ring::default_provider().signature_verification_algorithms;
+    let store = TrustStore::from_pem(pem!("root")).unwrap();
+    let mut chain = certificates(pem!("eku-leaf"));
+    chain.extend(certificates(pem!("eku-ca")));
+    chain[1].purposes = None;
+    let dns = chain[0].alternative_names.clone();
+    let address = GeneralName::Ip(vec![127, 0, 0, 1]);
+    let local: &[u8] = &[127, 0, 0, 0, 255, 0, 0, 0];
+    let other: &[u8] = &[10, 0, 0, 0, 255, 0, 0, 0];
+    let (short, v6): (&[u8], &[u8]) = (&local[..5], &[0; 32]);
+
+    // Permitted, excluded, and whether an address and a name are fine: with OpenSSL, and with GnuTLS
+    for (permitted, excluded, openssl, gnutls) in [
+        (vec![], vec![other], [true, true], [true, true]),
+        (vec![], vec![local], [false, true], [false, true]),
+        (vec![], vec![short], [false, true], [false, false]),
+        (vec![], vec![&[]], [false, true], [false, false]),
+        (vec![], vec![v6], [true, true], [true, true]),
+        (vec![local], vec![], [true, true], [true, true]),
+        (vec![other, local], vec![], [true, true], [true, true]),
+        (vec![v6], vec![], [false, true], [false, true]),
+        (vec![short], vec![], [false, true], [false, false]),
+        (vec![short, local], vec![], [false, true], [false, false]),
+        (vec![local, short], vec![], [true, true], [false, false]),
+    ] {
+        let names = |l: &[&[u8]]| l.iter().map(|c| GeneralName::Ip(c.to_vec())).collect();
+        chain[1].name_constraints = Some(NameConstraints {
+            permitted: names(&permitted),
+            excluded: names(&excluded),
+        });
+        for (purpose, expected) in [(Some(OID_SERVER_AUTH), openssl), (None, gnutls)] {
+            let verdicts = [[&dns[..], &[address.clone()]].concat(), dns.clone()].map(|names| {
+                chain[0].alternative_names = names;
+                store.verify(&chain, purpose, NOW, &algorithms).is_ok()
+            });
+            assert_eq!(verdicts, expected, "{permitted:?} {excluded:?} {purpose:?}");
+        }
+    }
 }
