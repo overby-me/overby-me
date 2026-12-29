@@ -456,17 +456,17 @@ fn replaces_variables() {
     let lookup = |v: &str| format!("<<<{v}>>>").into_bytes();
     assert_eq!(
         replace_var(
-            "@@@foobar@xyz@HALLO@foobar@test@@testtest@TEST@...@@@",
+            b"@@@foobar@xyz@HALLO@foobar@test@@testtest@TEST@...@@@",
             lookup
         ),
         b"@@@foobar@xyz<<<HALLO>>>foobar@test@@testtest<<<TEST>>>...@@@"
     );
     assert_eq!(
-        replace_var("\u{fc}@A@\u{df}", lookup),
+        replace_var("\u{fc}@A@\u{df}".as_bytes(), lookup),
         "\u{fc}<<<A>>>\u{df}".as_bytes()
     );
-    // The value of a field need not be text.
-    assert_eq!(replace_var("@A@.", |_| vec![0xff]), b"\xff.");
+    // Neither the value of a field nor the catalog has to be text.
+    assert_eq!(replace_var(b"\xfe@A@.", |_| vec![0xff]), b"\xfe\xff.");
 }
 
 /// With "+" for a disjunction, as on the command line of journalctl

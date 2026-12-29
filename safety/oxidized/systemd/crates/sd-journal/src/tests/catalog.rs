@@ -169,7 +169,7 @@ fn update_and_get() {
 
     assert_eq!(
         catalog_get(&db, ID).unwrap(),
-        "Subject: one\nDefined-By: us\n\nThe text.\n"
+        b"Subject: one\nDefined-By: us\n\nThe text.\n"
     );
     assert_eq!(catalog_get(&db, Id128::ALLF), Err(Errno::ENOENT));
 

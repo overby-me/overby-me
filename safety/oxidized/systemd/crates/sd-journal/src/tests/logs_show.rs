@@ -52,6 +52,23 @@ fn printf_stops_at_nul() {
     );
 }
 
+/// The values of fields are a part of it.
+#[test]
+fn catalog_texts_are_bytes() {
+    let mut out = Vec::new();
+    print_catalog_text(&mut out, b"\n Subject: \xff\n\nText \n\n");
+    let shade = if is_locale_utf8() {
+        "\u{2591}\u{2591}"
+    } else {
+        "--"
+    }
+    .as_bytes();
+    assert_eq!(
+        out,
+        [shade, b" Subject: \xff\n", shade, b" \n", shade, b" Text\n"].concat()
+    );
+}
+
 fn realtime(mode: OutputMode, usec: Usec) -> Result<String> {
     let mut out = Vec::new();
     let n = output_timestamp_realtime(&mut out, mode, OutputFlags::UTC, usec)?;

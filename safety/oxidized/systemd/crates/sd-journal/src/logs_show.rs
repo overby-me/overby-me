@@ -23,7 +23,7 @@ use sd_basic::rlimit_util::rlimit_nofile_bump;
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::sd_messages::SD_MESSAGE_COREDUMP;
 use sd_basic::string_util::{
-    WHITESPACE, ellipsize, find_line_startswith, strcspn, strip_tab_ansi_bytes, strstrip,
+    WHITESPACE, ellipsize, find_line_startswith, strcspn, strip_tab_ansi_bytes,
 };
 use sd_basic::terminal_util::{LogColors, columns, get_log_colors};
 use sd_basic::time::{
@@ -82,6 +82,14 @@ fn print_catalog(out: &mut Vec<u8>, j: &mut Journal) -> Result<bool> {
         Err(Errno::ENOENT) => return Ok(false),
         r => r.map_err(|e| log_error_errno!(e, "Failed to find catalog entry"))?,
     };
+    print_catalog_text(out, &t);
+    Ok(true)
+}
+
+fn print_catalog_text(out: &mut Vec<u8>, t: &[u8]) {
+    let is_text = |c: &u8| !WHITESPACE.as_bytes().contains(c);
+    let start = t.iter().position(is_text).unwrap_or(t.len());
+    let end = t.iter().rposition(is_text).map_or(start, |i| i + 1);
 
     let shade = glyph(Glyph::LightShade);
     let prefix = if is_locale_utf8() {
@@ -89,24 +97,15 @@ fn print_catalog(out: &mut Vec<u8>, j: &mut Journal) -> Result<bool> {
     } else {
         "--".to_owned()
     };
-    let newline = format!(
-        "{}\n{}{prefix}{} {}",
-        ansi_normal(),
-        ansi_grey(),
-        ansi_normal(),
-        ansi_green()
-    );
-
-    let z = strstrip(&t).replace('\n', &newline);
-    put!(
-        out,
-        "{}{prefix} {}{}{z}{}\n",
-        ansi_grey(),
-        ansi_normal(),
-        ansi_green(),
-        ansi_normal()
-    );
-    Ok(true)
+    let (grey, normal, green) = (ansi_grey(), ansi_normal(), ansi_green());
+    put!(out, "{grey}{prefix} {normal}{green}");
+    for (i, line) in t[start..end].split(|c| *c == b'\n').enumerate() {
+        if i > 0 {
+            put!(out, "{normal}\n{grey}{prefix}{normal} {green}");
+        }
+        out.extend(line);
+    }
+    put!(out, "{normal}\n");
 }
 
 fn url_from_catalog(j: &mut Journal) -> Result<Option<String>> {
@@ -114,6 +113,8 @@ fn url_from_catalog(j: &mut Journal) -> Result<Option<String>> {
         Err(Errno::ENOENT) => return Ok(None),
         r => r.map_err(|e| log_error_errno!(e, "Failed to find catalog entry"))?,
     };
+    // An address is ASCII only.
+    let t = String::from_utf8_lossy(&t);
     let Some(weblink) = find_line_startswith(&t, "Documentation:") else {
         return Ok(None);
     };

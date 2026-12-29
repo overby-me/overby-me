@@ -529,10 +529,9 @@ fn until_nul(s: &[u8]) -> &[u8] {
 
 /// The text for a message, in the language of `LC_MESSAGES` if it is there, for which the program has to have called
 /// setlocale(). `ENOENT` if there is none.
-pub fn catalog_get(database: &str, id: Id128) -> Result<String> {
+pub fn catalog_get(database: &str, id: Id128) -> Result<Vec<u8>> {
     let db = Database::open(database)?;
-    let s = db.find_id(id).ok_or(Errno::ENOENT)?;
-    Ok(String::from_utf8_lossy(s).into_owned())
+    db.find_id(id).map(<[u8]>::to_vec).ok_or(Errno::ENOENT)
 }
 
 fn find_header<'a>(mut s: &'a [u8], header: &str) -> Option<&'a [u8]> {

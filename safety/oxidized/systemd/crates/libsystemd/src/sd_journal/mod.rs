@@ -713,7 +713,7 @@ pub unsafe extern "C" fn sd_journal_get_catalog(
     let j = journal!(j);
     assert_return!(!ret.is_null(), neg(Errno::EINVAL));
     // SAFETY: a place for the result.
-    unsafe { put_text(ret, journal::journal_get_catalog_bytes(&mut j.journal)) }
+    unsafe { put_text(ret, journal::sd_journal_get_catalog(&mut j.journal)) }
 }
 
 #[unsafe(no_mangle)]

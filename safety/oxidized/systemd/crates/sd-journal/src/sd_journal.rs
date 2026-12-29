@@ -2850,29 +2850,28 @@ pub fn sd_journal_reliable_fd(j: &mut Journal) -> Result<bool> {
 }
 
 /// `replace_var()` of upstream: replaces every `@FOO@` with what `lookup` returns for `FOO`.
-fn replace_var(text: &str, mut lookup: impl FnMut(&str) -> Vec<u8>) -> Vec<u8> {
-    fn variable(b: &str) -> Option<&str> {
-        let b = b.strip_prefix('@')?;
+fn replace_var(text: &[u8], mut lookup: impl FnMut(&str) -> Vec<u8>) -> Vec<u8> {
+    fn variable(b: &[u8]) -> Option<&str> {
+        let b = b.strip_prefix(b"@")?;
         let k = b
-            .bytes()
+            .iter()
             .take_while(|c| matches!(c, b'A'..=b'Z' | b'_'))
             .count();
-        (k > 0 && b.as_bytes().get(k) == Some(&b'@')).then(|| &b[..k])
+        if k == 0 || b.get(k) != Some(&b'@') {
+            return None;
+        }
+        std::str::from_utf8(&b[..k]).ok()
     }
 
     let mut out = Vec::with_capacity(text.len());
-    let mut i = 0;
-    while i < text.len() {
-        if let Some(v) = text
-            .is_char_boundary(i)
-            .then(|| variable(&text[i..]))
-            .flatten()
-        {
+    let mut rest = text;
+    while let Some((first, next)) = rest.split_first() {
+        if let Some(v) = variable(rest) {
             out.extend(lookup(v));
-            i += v.len() + 2;
+            rest = &rest[v.len() + 2..];
         } else {
-            out.push(text.as_bytes()[i]);
-            i += 1;
+            out.push(*first);
+            rest = next;
         }
     }
     out
@@ -2889,15 +2888,8 @@ fn lookup_field(j: &mut Journal, field: &str) -> Vec<u8> {
     }
 }
 
-/// The catalog entry for the current entry, with the values of its fields filled in
-pub fn sd_journal_get_catalog(j: &mut Journal) -> Result<String> {
-    let text = journal_get_catalog_bytes(j)?;
-    Ok(String::from_utf8(text)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
-}
-
-/// Likewise, with values that may not be UTF-8
-pub fn journal_get_catalog_bytes(j: &mut Journal) -> Result<Vec<u8>> {
+/// The catalog entry for the current entry, with the values of its fields filled in, none of which has to be UTF-8
+pub fn sd_journal_get_catalog(j: &mut Journal) -> Result<Vec<u8>> {
     let data = sd_journal_get_data(j, "MESSAGE_ID")?;
     let id = std::str::from_utf8(&data["MESSAGE_ID=".len()..])
         .ok()
@@ -2909,7 +2901,7 @@ pub fn journal_get_catalog_bytes(j: &mut Journal) -> Result<Vec<u8>> {
     Ok(replace_var(&text, |field| lookup_field(j, field)))
 }
 
-pub fn sd_journal_get_catalog_for_message_id(id: Id128) -> Result<String> {
+pub fn sd_journal_get_catalog_for_message_id(id: Id128) -> Result<Vec<u8>> {
     catalog_get(CATALOG_DATABASE, id)
 }
 
