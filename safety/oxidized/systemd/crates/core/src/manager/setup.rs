@@ -9,7 +9,9 @@ use nix::fcntl::OFlag;
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 use sd_basic::boot_timestamps::boot_timestamps;
 use sd_basic::build_path::pin_callout_binary;
-use sd_basic::config::SYSTEMD_EXECUTOR_BINARY_PATH;
+use sd_basic::config::{
+    FIRST_BOOT_FULL_PRESET, STATUS_UNIT_FORMAT_DEFAULT, SYSTEMD_EXECUTOR_BINARY_PATH,
+};
 use sd_basic::creds_util::{get_credentials_dir, get_encrypted_credentials_dir};
 use sd_basic::errno::{errno_is_not_supported, errno_is_privilege};
 use sd_basic::fd_util::fd_nonblock;
@@ -35,8 +37,9 @@ use sd_basic::rm_rf::{RemoveFlags, rm_rf};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::sd_daemon::sd_notify;
 use sd_basic::sd_path::{SdPath, sd_path_lookup};
+use sd_basic::selinux_util::mac_selinux_bind;
 use sd_basic::signal_util::signalfd_new;
-use sd_basic::socket_address::{bind, setsockopt_int, sockaddr_un_set_path, sockaddr_un_unlink};
+use sd_basic::socket_address::{setsockopt_int, sockaddr_un_set_path, sockaddr_un_unlink};
 use sd_basic::socket_util::{fd_increase_rxbuf, socket, socketpair};
 use sd_basic::special::{
     SPECIAL_DBUS_SERVICE, SPECIAL_DBUS_SOCKET, SPECIAL_JOURNALD_SERVICE, SPECIAL_JOURNALD_SOCKET,
@@ -509,7 +512,8 @@ fn manager_alloc(scope: RuntimeScope, flags: ManagerTestRunFlags) -> Result<Box<
         return_value: 0,
         show_status: ShowStatus::No,
         show_status_overridden: None,
-        status_unit_format: StatusUnitFormat::Description,
+        status_unit_format: StatusUnitFormat::from_string(STATUS_UNIT_FORMAT_DEFAULT)
+            .unwrap_or(StatusUnitFormat::Description),
         confirm_spawn: None,
         no_console_output: false,
         service_watchdogs: false,
@@ -676,7 +680,7 @@ fn open_notify_socket(path: &str) -> Result<OwnedFd> {
         )
     })?;
     let _ = sockaddr_un_unlink(&sa);
-    bind(fd.as_fd(), &sa)
+    mac_selinux_bind(fd.as_fd(), &sa)
         .map_err(|e| log_error_errno!(e, "Failed to bind notify fd to '{path}'"))?;
 
     setsockopt_int(fd.as_fd(), libc::SOL_SOCKET, libc::SO_PASSCRED, 1)
@@ -1072,7 +1076,11 @@ fn manager_preset_all(m: &Manager) {
         RuntimeScope::System,
         UnitFileFlags::empty(),
         None,
-        UnitFilePresetMode::EnableOnly,
+        if FIRST_BOOT_FULL_PRESET {
+            UnitFilePresetMode::Full
+        } else {
+            UnitFilePresetMode::EnableOnly
+        },
         &mut changes,
     );
     if install_changes_dump(r.map(drop), "preset all", &changes, false).is_ok() {

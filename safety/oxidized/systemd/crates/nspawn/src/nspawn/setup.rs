@@ -10,6 +10,7 @@ use sd_basic::capability_util::{
     CAP_MASK_UNSET, CapabilityQuintet, capability_quintet_enforce, capability_quintet_mangle,
 };
 use sd_basic::chase::{ChaseFlags, chase};
+use sd_basic::config::HAVE_SELINUX;
 use sd_basic::config::{LIBEXECDIR, TTY_GID, ZONEINFO_DIR};
 use sd_basic::const_concat;
 use sd_basic::copy::{CopyFlags, copy_file, copy_file_atomic};
@@ -643,10 +644,17 @@ pub fn make_extra_nodes(args: &Args, dest: &str) -> Result {
 }
 
 pub fn setup_pts(args: &Args, dest: &str, chown_uid: libc::uid_t) -> Result {
-    let options = format!(
+    let mut options = format!(
         "newinstance,ptmxmode=0666,mode={TTY_MODE:04o},gid={}",
         chown_uid.wrapping_add(TTY_GID)
     );
+    if let Some(context) = args
+        .selinux_apifs_context
+        .as_deref()
+        .filter(|_| HAVE_SELINUX)
+    {
+        options.push_str(&format!(",context=\"{context}\""));
+    }
 
     let p = path_join(&[dest, "/dev/pts"]);
     mkdir(p.as_str(), Mode::from_bits_retain(0o755))
@@ -939,6 +947,7 @@ pub fn setup_journal(
         &[mount],
         uid_shift,
         uid_range,
+        None,
         MountSettingsMask::NON_ROOT_ONLY,
     )
 }

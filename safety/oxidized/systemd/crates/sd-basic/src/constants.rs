@@ -1,15 +1,15 @@
 //! `src/basic/constants.h`
 
-use crate::config::{LIBDIR, PREFIX_IS_USR};
+use crate::config::{DEFAULT_TIMEOUT_SEC, DEFAULT_USER_TIMEOUT_SEC, LIBDIR, PREFIX_IS_USR};
 use crate::path_util::path_join;
 use crate::time::{USEC_PER_MSEC, USEC_PER_SEC, Usec};
 
 pub const DEFAULT_RESTART_USEC: Usec = 100 * USEC_PER_MSEC;
 
 /// Many different things, but also starting and stopping units.
-pub const DEFAULT_TIMEOUT_USEC: Usec = 90 * USEC_PER_SEC;
+pub const DEFAULT_TIMEOUT_USEC: Usec = DEFAULT_TIMEOUT_SEC as Usec * USEC_PER_SEC;
 /// Starting and stopping units of users.
-pub const DEFAULT_USER_TIMEOUT_USEC: Usec = 90 * USEC_PER_SEC;
+pub const DEFAULT_USER_TIMEOUT_USEC: Usec = DEFAULT_USER_TIMEOUT_SEC as Usec * USEC_PER_SEC;
 /// For the user to confirm on the console.
 pub const DEFAULT_CONFIRM_USEC: Usec = 30 * USEC_PER_SEC;
 /// Generators run again, which have `DEFAULT_TIMEOUT_USEC`, and everything else needs time, too.

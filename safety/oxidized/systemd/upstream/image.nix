@@ -156,7 +156,15 @@ in
     nativeBuildInputs = with pkgs; [e2fsprogs dosfstools mtools fakeroot patchelf qemu-utils util-linux];
     __structuredAttrs = true;
     unsafeDiscardReferences.out = true;
-    passthru = {inherit esp fixtures initrd kernel;};
+    # For ./run.nix.
+    passthru = {
+      inherit fixtures initrd;
+      inherit (esp) buildUki;
+      firmwareVariables = "${esp}/OVMF_VARS.fd";
+      kernel = "${kernel}/bzImage";
+      root = "5f1a6ea1-4ba8-4c1b-9b4d-0f5b6e0b0a11";
+      needsInitrd = false;
+    };
   } ''
     cat >build.sh <<'BUILD'
     set -eu

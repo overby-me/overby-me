@@ -25,6 +25,7 @@ use sd_basic::pidref::{
 };
 use sd_basic::process_util::{ForkFlags, ForkResult, getpid_cached, pidref_safe_fork};
 use sd_basic::sd_daemon::{sd_is_socket, sd_listen_fds_with_names, sd_notify};
+use sd_basic::selinux_util::mac_selinux_maybe_reload;
 use sd_basic::signal_util::signal_to_string;
 use sd_basic::strv::{strv_contains, strv_find_startswith};
 use sd_basic::time::{USEC_PER_MINUTE, USEC_PER_SEC, Usec, format_timespan, now, usec_add};
@@ -391,6 +392,9 @@ pub(crate) fn manager_reload(manager: &mut Manager, force: bool) {
         return;
     }
     manager.last_usec = now_usec;
+
+    // Here, so that the workers inherit it.
+    mac_selinux_maybe_reload();
 
     let mut flags = udev_builtin_should_reload();
     if udev_rules_should_reload(manager.rules.as_deref()) {

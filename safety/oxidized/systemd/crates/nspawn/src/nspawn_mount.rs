@@ -8,6 +8,7 @@ use nix::sched::{CloneFlags, setns};
 use nix::sys::stat::{Mode, fstat, lstat, stat};
 use nix::unistd::{Gid, Uid, chown, mkdir};
 use sd_basic::chase::{ChaseFlags, chase, chase_and_stat_full};
+use sd_basic::config::HAVE_SELINUX;
 use sd_basic::escape::shell_escape;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word, extract_many_words};
 use sd_basic::filesystems::SYSFS_MAGIC;
@@ -316,14 +317,23 @@ pub fn inaccessible_mount_parse(l: &mut Vec<CustomMount>, s: &str) -> Result {
 }
 
 /// `None` if there are no options at all.
-pub fn tmpfs_patch_options(options: Option<&str>, uid_shift: libc::uid_t) -> Option<String> {
+pub fn tmpfs_patch_options(
+    options: Option<&str>,
+    uid_shift: libc::uid_t,
+    selinux_apifs_context: Option<&str>,
+) -> Option<String> {
     let mut buf = options.map(str::to_string);
-    if uid_shift != UID_INVALID {
-        let owner = format!("uid={uid_shift},gid={uid_shift}");
-        buf = Some(match buf {
-            Some(b) if !b.is_empty() => format!("{b},{owner}"),
-            _ => owner,
+    let mut append = |option: String| {
+        buf = Some(match buf.take() {
+            Some(b) if !b.is_empty() => format!("{b},{option}"),
+            _ => option,
         });
+    };
+    if uid_shift != UID_INVALID {
+        append(format!("uid={uid_shift},gid={uid_shift}"));
+    }
+    if let Some(context) = selinux_apifs_context.filter(|_| HAVE_SELINUX) {
+        append(format!("context=\"{context}\""));
     }
     buf
 }
@@ -633,6 +643,31 @@ fn mount_table() -> Vec<MountPoint> {
         M::FATAL | M::IN_USERNS,
     );
 
+    if HAVE_SELINUX {
+        // Only the first one makes the mount point, in case /sys/ is just the skeleton on a tmpfs.
+        const SELINUXFS: &str = "/sys/fs/selinux";
+        let unmanaged = M::UNMANAGED | M::PRIVILEGED;
+        add(
+            Some(SELINUXFS),
+            SELINUXFS,
+            None,
+            None,
+            "",
+            BIND,
+            M::MKDIR | M::PRIVILEGED,
+        );
+        add(None, SELINUXFS, None, None, "", BIND_RO, unmanaged);
+        add(
+            None,
+            SELINUXFS,
+            None,
+            None,
+            "",
+            MsFlags::MS_PRIVATE,
+            unmanaged,
+        );
+    }
+
     table
 }
 
@@ -640,6 +675,7 @@ pub fn mount_all(
     dest: Option<&str>,
     mount_settings: MountSettingsMask,
     uid_shift: libc::uid_t,
+    selinux_apifs_context: Option<&str>,
 ) -> Result {
     type M = MountSettingsMask;
     let in_userns = mount_settings.contains(M::IN_USERNS);
@@ -730,7 +766,8 @@ pub fn mount_all(
 
         let mut o = m.options.clone();
         if m.type_ == Some("tmpfs") {
-            o = tmpfs_patch_options(o.as_deref(), if in_userns { 0 } else { uid_shift });
+            let owner = if in_userns { 0 } else { uid_shift };
+            o = tmpfs_patch_options(o.as_deref(), owner, selinux_apifs_context);
         }
 
         if has(M::USRQUOTA_GRACEFUL) {
@@ -970,7 +1007,12 @@ fn chase_mount_point(
     Ok(chased.path)
 }
 
-fn mount_tmpfs(dest: &str, m: &CustomMount, uid_shift: libc::uid_t) -> Result {
+fn mount_tmpfs(
+    dest: &str,
+    m: &CustomMount,
+    uid_shift: libc::uid_t,
+    selinux_apifs_context: Option<&str>,
+) -> Result {
     let where_ = chase_mount_point(dest, m, "tmpfs", mkdir_p_label)?;
     let options = tmpfs_patch_options(
         m.options.as_deref(),
@@ -979,6 +1021,7 @@ fn mount_tmpfs(dest: &str, m: &CustomMount, uid_shift: libc::uid_t) -> Result {
         } else {
             uid_shift
         },
+        selinux_apifs_context,
     );
     mount_nofollow_verbose(
         LOG_ERR,
@@ -1079,6 +1122,7 @@ pub fn mount_custom(
     mounts: &[CustomMount],
     uid_shift: libc::uid_t,
     uid_range: libc::uid_t,
+    selinux_apifs_context: Option<&str>,
     mount_settings: MountSettingsMask,
 ) -> Result {
     for m in mounts {
@@ -1095,7 +1139,7 @@ pub fn mount_custom(
 
         match m.type_ {
             CustomMountType::Bind => mount_bind(dest, m, uid_shift, uid_range)?,
-            CustomMountType::Tmpfs => mount_tmpfs(dest, m, uid_shift)?,
+            CustomMountType::Tmpfs => mount_tmpfs(dest, m, uid_shift, selinux_apifs_context)?,
             CustomMountType::Overlay => mount_overlay(dest, m)?,
             CustomMountType::Inaccessible => mount_inaccessible(dest, m)?,
             CustomMountType::Arbitrary => mount_arbitrary(dest, m)?,
@@ -1108,7 +1152,11 @@ pub fn has_custom_root_mount(mounts: &[CustomMount]) -> bool {
     mounts.iter().any(|m| path_equal(&m.destination, "/"))
 }
 
-fn volatile_tmpfs_options(limits: &str, uid_shift: libc::uid_t) -> Option<String> {
+fn volatile_tmpfs_options(
+    limits: &str,
+    uid_shift: libc::uid_t,
+    selinux_apifs_context: Option<&str>,
+) -> Option<String> {
     let options = format!("mode=0755{limits}");
     tmpfs_patch_options(
         Some(&options),
@@ -1117,6 +1165,7 @@ fn volatile_tmpfs_options(limits: &str, uid_shift: libc::uid_t) -> Option<String
         } else {
             uid_shift
         },
+        selinux_apifs_context,
     )
 }
 
@@ -1126,13 +1175,21 @@ fn setup_volatile_state(directory: &str) -> Result {
         .map_err(|e| log_error_errno!(e, "Failed to remount {directory} read-only"))
 }
 
-fn setup_volatile_state_after_remount_idmap(directory: &str, uid_shift: libc::uid_t) -> Result {
+fn setup_volatile_state_after_remount_idmap(
+    directory: &str,
+    uid_shift: libc::uid_t,
+    selinux_apifs_context: Option<&str>,
+) -> Result {
     let p = path_join(&[directory, "/var"]);
     match mkdir(p.as_str(), Mode::from_bits_retain(0o755)) {
         Ok(()) | Err(Errno::EEXIST) => {}
         Err(e) => return Err(log_error_errno!(e, "Failed to create {directory}")),
     }
-    let options = volatile_tmpfs_options(TMPFS_LIMITS_VOLATILE_STATE, uid_shift);
+    let options = volatile_tmpfs_options(
+        TMPFS_LIMITS_VOLATILE_STATE,
+        uid_shift,
+        selinux_apifs_context,
+    );
     mount_nofollow_verbose(
         LOG_ERR,
         Some("tmpfs"),
@@ -1144,7 +1201,11 @@ fn setup_volatile_state_after_remount_idmap(directory: &str, uid_shift: libc::ui
 }
 
 /// `--volatile=yes`: the root directory is a tmpfs, with the original /usr read-only in it.
-fn setup_volatile_yes(directory: &str, uid_shift: libc::uid_t) -> Result {
+fn setup_volatile_yes(
+    directory: &str,
+    uid_shift: libc::uid_t,
+    selinux_apifs_context: Option<&str>,
+) -> Result {
     let bindir = path_join(&[directory, "/bin"]);
     match lstat(bindir.as_str()) {
         // Without /bin the image is probably just a naked /usr, and we can create the rest.
@@ -1179,7 +1240,7 @@ fn setup_volatile_yes(directory: &str, uid_shift: libc::uid_t) -> Result {
     let mut tmpfs_mounted = false;
     let mut bind_mounted = false;
     let mut setup = || -> Result {
-        let options = volatile_tmpfs_options(TMPFS_LIMITS_ROOTFS, uid_shift);
+        let options = volatile_tmpfs_options(TMPFS_LIMITS_ROOTFS, uid_shift, selinux_apifs_context);
         mount_nofollow_verbose(
             LOG_ERR,
             Some("tmpfs"),
@@ -1231,12 +1292,16 @@ fn setup_volatile_yes(directory: &str, uid_shift: libc::uid_t) -> Result {
 }
 
 /// `--volatile=overlay`: an overlayfs on top of the root directory, with that as lower directory.
-fn setup_volatile_overlay(directory: &str, uid_shift: libc::uid_t) -> Result {
+fn setup_volatile_overlay(
+    directory: &str,
+    uid_shift: libc::uid_t,
+    selinux_apifs_context: Option<&str>,
+) -> Result {
     let template = mkdtemp_malloc(Some("/tmp/nspawn-volatile-XXXXXX"))
         .map_err(|e| log_error_errno!(e, "Failed to create temporary directory"))?;
     let mut tmpfs_mounted = false;
     let mut setup = || -> Result {
-        let options = volatile_tmpfs_options(TMPFS_LIMITS_ROOTFS, uid_shift);
+        let options = volatile_tmpfs_options(TMPFS_LIMITS_ROOTFS, uid_shift, selinux_apifs_context);
         mount_nofollow_verbose(
             LOG_ERR,
             Some("tmpfs"),
@@ -1277,11 +1342,18 @@ fn setup_volatile_overlay(directory: &str, uid_shift: libc::uid_t) -> Result {
     r
 }
 
-pub fn setup_volatile_mode(directory: &str, mode: VolatileMode, uid_shift: libc::uid_t) -> Result {
+pub fn setup_volatile_mode(
+    directory: &str,
+    mode: VolatileMode,
+    uid_shift: libc::uid_t,
+    selinux_apifs_context: Option<&str>,
+) -> Result {
     match mode {
-        VolatileMode::Yes => setup_volatile_yes(directory, uid_shift),
+        VolatileMode::Yes => setup_volatile_yes(directory, uid_shift, selinux_apifs_context),
         VolatileMode::State => setup_volatile_state(directory),
-        VolatileMode::Overlay => setup_volatile_overlay(directory, uid_shift),
+        VolatileMode::Overlay => {
+            setup_volatile_overlay(directory, uid_shift, selinux_apifs_context)
+        }
         VolatileMode::No => Ok(()),
     }
 }
@@ -1290,9 +1362,12 @@ pub fn setup_volatile_mode_after_remount_idmap(
     directory: &str,
     mode: VolatileMode,
     uid_shift: libc::uid_t,
+    selinux_apifs_context: Option<&str>,
 ) -> Result {
     match mode {
-        VolatileMode::State => setup_volatile_state_after_remount_idmap(directory, uid_shift),
+        VolatileMode::State => {
+            setup_volatile_state_after_remount_idmap(directory, uid_shift, selinux_apifs_context)
+        }
         _ => Ok(()),
     }
 }

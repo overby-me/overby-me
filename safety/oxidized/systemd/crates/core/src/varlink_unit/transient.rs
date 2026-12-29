@@ -770,7 +770,7 @@ pub fn vl_method_start_transient_unit(
         "notifyUnitChanges", VariantType::Boolean, json::dispatch_tristate,    notify_unit_changes, 0;
     };
 
-    mac_selinux_access_check_varlink(m, link, "start")?;
+    mac_selinux_access_check_varlink!(m, link, "start")?;
 
     let mut p = StartTransientParameters::default();
     if let Err(e) = json::dispatch(parameters, DISPATCH_TABLE, DispatchFlags::empty(), &mut p) {

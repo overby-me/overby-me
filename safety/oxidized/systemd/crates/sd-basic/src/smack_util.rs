@@ -155,7 +155,7 @@ pub fn mac_smack_init() -> Result {
     }
     label_ops_set(LabelOps {
         pre: None,
-        post: Some(|dir_fd, path, created| {
+        post: Some(|dir_fd, path, created, _| {
             if !created {
                 return Ok(());
             }

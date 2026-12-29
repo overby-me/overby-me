@@ -53,7 +53,7 @@ fn varlink_error_no_such_job<T>(link: &VarlinkLink, name: Option<&str>) -> Resul
 }
 
 fn list_job_one_with_selinux_access_check(m: &Manager, link: &VarlinkLink, j: JobIdx) -> Result {
-    if mac_selinux_unit_access_check_varlink(m, m[j].unit, link, "status").is_err() {
+    if mac_selinux_unit_access_check_varlink!(m, m[j].unit, link, "status").is_err() {
         return link.error(ERROR_PERMISSION_DENIED, Value::Null);
     }
     link.reply(job_build_json(m, j))
@@ -116,7 +116,7 @@ pub fn vl_method_list_jobs(
     }
     link.set_sentinel(Some(VARLINK_ERROR_JOB_NO_SUCH_JOB))?;
     for &j in m.jobs.values() {
-        if mac_selinux_unit_access_check_varlink(m, m[j].unit, link, "status").is_ok() {
+        if mac_selinux_unit_access_check_varlink!(m, m[j].unit, link, "status").is_ok() {
             link.reply(job_build_json(m, j))?;
         }
     }
@@ -139,7 +139,7 @@ pub fn vl_method_cancel_job(
         return varlink_error_no_such_job(link, Some("id"));
     };
     let u = m[j].unit;
-    if mac_selinux_unit_access_check_varlink(m, u, link, "stop").is_err() {
+    if mac_selinux_unit_access_check_varlink!(m, u, link, "stop").is_err() {
         return link.error(ERROR_PERMISSION_DENIED, Value::Null);
     }
     let id = m[u].id.clone();
@@ -167,7 +167,7 @@ pub fn vl_method_clear_all_jobs(
     _: MethodFlags,
 ) -> Result {
     link.dispatch_empty(parameters)?;
-    if mac_selinux_access_check_varlink(m, link, "reload").is_err() {
+    if mac_selinux_access_check_varlink!(m, link, "reload").is_err() {
         return link.error(ERROR_PERMISSION_DENIED, Value::Null);
     }
     let details = [

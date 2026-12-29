@@ -138,6 +138,7 @@ not there.
 | `libpcre2-8.so.0` | PID 1 (`LogFilterPatterns=`) |
 | `libxkbcommon.so.0` | localed |
 | `libmount.so.1` | PID 1 (options of mounts that only user space knows, such as `_netdev`) |
+| `libselinux.so.1` | PID 1, systemd-executor and all that create files, if SELinux is compiled in |
 
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount's parsers (`libmount_util`), libqrencode
@@ -185,7 +186,14 @@ upstream's: only store paths in texts and the RUNPATH of upstream's tests may di
 ## Build options
 
 What upstream's build puts into `config.h` is in `sd_basic::config`: the option `-Dmount-path=` of meson is `$SYSTEMD_OPTION_MOUNT_PATH` while
-cargo builds. Without it a program has upstream's default. `package/nixos.nix` takes the values from the options of nixpkgs' systemd.
+cargo builds. Without it a program has upstream's default. `package/nixos.nix` takes the values from the options of nixpkgs' systemd,
+`upstream/fedora/default.nix` has those of Fedora's package.
+
+`$SYSTEMD_OPTION_SELINUX=true` compiles SELinux in. It is off by default as in the reference build: then `--version` says `-SELINUX`, no
+program looks for libselinux, and nothing gets a label. With it a system without a policy behaves as without the option.
+`sd_basic::selinux_util` has the library, `label_util` and `mkdir` what labels files, `core/src/selinux_setup.rs` loads the policy and
+`core/src/selinux_access.rs` asks it whether a client may do what it wants. `mac_label_context_new()` is for programs with `--root=`,
+whose files get the labels of the policy in that directory.
 
 Some options are not upstream's. nixpkgs patches its systemd for them, and none of them is set in the programs that upstream's tests run:
 

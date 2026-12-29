@@ -9,5 +9,6 @@ fn main() {
     );
     println!("cargo:rerun-if-changed={script}");
     println!("cargo:rustc-link-arg-bins=-shared");
+    println!("cargo:rustc-link-arg-bins=-Wl,-soname,libcryptsetup-token-systemd-fido2.so");
     println!("cargo:rustc-link-arg-bins=-Wl,--version-script={script}");
 }

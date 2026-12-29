@@ -13,13 +13,12 @@ use crate::env_util::getenv;
 use crate::errno::errno_of;
 use crate::fd_util::AT_FDCWD;
 use crate::fileio::{WriteStringFileFlags, read_full_file_string, write_string_file};
-use crate::label_util::{label_ops_post, label_ops_pre};
 use crate::mkdir::mkdir_parents_label;
 use crate::path_util::{path_equal, path_extract_directory, path_in_set};
 use crate::process_util::{ForkFlags, ForkResult, execvp_safe, pidref_safe_fork};
 use crate::string_util::{WHITESPACE, skip_leading_chars, strstrip};
 use crate::strv::strv_split;
-use crate::tmpfile_util::fopen_temporary;
+use crate::tmpfile_util::fopen_temporary_label;
 use crate::{Errno, Result};
 
 pub const DROPIN_MARKER_START: &str =
@@ -181,16 +180,7 @@ impl EditFile {
         mkdir_parents_label(path, 0o755)
             .map_err(|e| log_error_errno!(e, "Failed to create parent directories for '{path}'"))?;
 
-        let created = label_ops_pre(AT_FDCWD, path, libc::S_IFREG).and_then(|()| {
-            let r = fopen_temporary(path);
-            label_ops_post(
-                AT_FDCWD,
-                r.as_ref().map_or(path, |(_, temp)| temp),
-                r.is_ok(),
-            )
-            .and(r)
-        });
-        let (mut f, temp) = created
+        let (mut f, temp) = fopen_temporary_label(path, path, None)
             .map_err(|e| log_error_errno!(e, "Failed to create temporary file for '{path}'"))?;
         self.temp = Some(temp.clone());
 

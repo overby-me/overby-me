@@ -1,5 +1,6 @@
 //! `src/libsystemd/sd-path/sd-path.c`: directories of the system and the user, file-hierarchy(7).
 
+use crate::config::SPLIT_BIN;
 use crate::config::{
     LIBDIR, LIBEXECDIR, SYSTEM_DATA_UNIT_DIR, SYSTEM_ENV_GENERATOR_DIR, SYSTEM_GENERATOR_DIR,
     USER_DATA_UNIT_DIR, USER_ENV_GENERATOR_DIR, USER_GENERATOR_DIR,
@@ -277,7 +278,11 @@ fn get_search(path: SdPath) -> Result<Option<Vec<String>>> {
             Some(".local/bin"),
             Some("PATH"),
             true,
-            &["/usr/local/bin", "/usr/bin"],
+            if SPLIT_BIN {
+                &["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin"]
+            } else {
+                &["/usr/local/bin", "/usr/bin"]
+            },
         ),
         P::SearchLibraryPrivate => search_from_environment(
             None,

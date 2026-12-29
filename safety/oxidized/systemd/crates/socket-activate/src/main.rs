@@ -2,6 +2,10 @@
 
 sd_basic::link_shared_library!();
 
+sd_basic::dlopen_notes! {
+    recommended: "libselinux.so.1";
+}
+
 use std::ffi::{CString, OsString};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};

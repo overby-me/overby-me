@@ -27,16 +27,17 @@ On 2026-12-28, with all programs of the port and its shared library installed to
 | Upstream's integration suite, unmodified | C 262.2 | This port |
 |-|-|-|
 | Tests registered by upstream | 106 | 106 |
-| Skip themselves, with C as well | 3 | 3 |
-| Pass | 103 | 103 |
+| Skip themselves, with C as well | 1 | 1 |
+| Pass | 105 | 105 |
 | Fail | 0 | 0 |
 
-That was with our programs put into upstream's system. With the package as it is installed 102 tests passed at the first attempt.
-TEST-07-PID1 failed because of a race that upstream's PID 1 has as well. Ours does not have it any more, and the test has passed since
+TEST-06-SELINUX and TEST-88-UPGRADE ran in Fedora 45, with packages made of our programs. The other 103 ran in an image of our own, with
+our programs put into upstream's system. With the package as it is installed 102 of them passed at the first attempt. TEST-07-PID1
+failed because of a race that upstream's PID 1 has as well. Ours does not have it any more, and the test has passed since
 ([docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md#flaky-with-c-as-well)).
 
-17 of the 103 tests consist of 246 subtests. They passed in one piece, as upstream runs them, and with each subtest in a boot of its
-own, which makes 332 units. Passing means that upstream's own script says so in a virtual machine, with nothing in it patched, and that
+17 of the 105 tests consist of 246 subtests. They passed in one piece, as upstream runs them, and with each subtest in a boot of its
+own, which makes 334 units. Passing means that upstream's own script says so in a virtual machine, with nothing in it patched, and that
 the machine has confirmed that the programs in it are ours. No test is overridden, and each leaves out what it leaves out with C. What a
 pass does not say is in [docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md): some tests leave parts out, and TEST-02-UNITTESTS mostly
 runs upstream's compiled unit tests, which test C code.
@@ -63,7 +64,7 @@ It runs in virtual machines. Nobody has used it on a real machine for any length
 - `libsystemd.so` and `libudev.so`, the C libraries for programs of others. Upstream's work together with these daemons.
 - The boot loader and the stubs for unified kernel images. `crates/sd-boot` and `crates/sd-stub` are older, incomplete and not
   tested.
-- SELinux and AppArmor. The build of upstream that this was compared with does not have them either.
+- AppArmor. The build of upstream that this was compared with does not have it either.
 
 Known differences are in [docs/DEVIATIONS.md](docs/DEVIATIONS.md), what was never tested is in [docs/ROADMAP.md](docs/ROADMAP.md).
 

@@ -533,7 +533,12 @@ pub fn outer_child(
         args.pivot_root_new.as_deref(),
         args.pivot_root_old.as_deref(),
     )?;
-    setup_volatile_mode(directory, args.volatile_mode, chown_uid)?;
+    setup_volatile_mode(
+        directory,
+        args.volatile_mode,
+        chown_uid,
+        args.selinux_apifs_context.as_deref(),
+    )?;
 
     let bind_user_context = machine_bind_user_prepare(
         Some(directory),
@@ -560,11 +565,17 @@ pub fn outer_child(
         &args.custom_mounts,
         chown_uid,
         chown_range,
+        args.selinux_apifs_context.as_deref(),
         MountSettingsMask::ROOT_ONLY,
     )?;
 
     let idmap = map_ownership(args, root, directory, chown_uid, chown_range)?;
-    setup_volatile_mode_after_remount_idmap(directory, args.volatile_mode, chown_uid)?;
+    setup_volatile_mode_after_remount_idmap(
+        directory,
+        args.volatile_mode,
+        chown_uid,
+        args.selinux_apifs_context.as_deref(),
+    )?;
 
     if let Some(dissected_image) = &mut root.dissected_image {
         let mut flags =
@@ -593,7 +604,12 @@ pub fn outer_child(
             .map_err(|e| log_error_errno!(e, "Failed to make tree read-only"))?;
     }
 
-    mount_all(Some(directory), args.mount_settings, chown_uid)?;
+    mount_all(
+        Some(directory),
+        args.mount_settings,
+        chown_uid,
+        args.selinux_apifs_context.as_deref(),
+    )?;
     copy_devnodes(args, directory)?;
     make_extra_nodes(args, directory)?;
     dev_setup(Some(directory), chown_uid, chown_uid);
@@ -617,6 +633,7 @@ pub fn outer_child(
         &args.custom_mounts,
         chown_uid,
         chown_range,
+        args.selinux_apifs_context.as_deref(),
         MountSettingsMask::NON_ROOT_ONLY,
     )?;
 

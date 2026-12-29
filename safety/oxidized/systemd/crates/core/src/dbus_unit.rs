@@ -189,7 +189,7 @@ pub fn bus_unit_method_start_generic(
     job_type: JobType,
     reload_if_possible: bool,
 ) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, job_type_to_access_method(job_type))?;
+    mac_selinux_unit_access_check!(m, u, message, job_type_to_access_method(job_type))?;
 
     let mode = parse_job_mode(message.read()?)?;
     let verb = format!(
@@ -241,7 +241,7 @@ pub fn bus_unit_method_enqueue_job(m: &mut Manager, u: UnitIdx, message: &Messag
     }
     let mode = parse_job_mode(smode)?;
 
-    mac_selinux_unit_access_check(m, u, message, job_type_to_access_method(t))?;
+    mac_selinux_unit_access_check!(m, u, message, job_type_to_access_method(t))?;
     if !bus_verify_manage_units_async_full(m, u, jtype, polkit_message_for_job(t), message)? {
         return Ok(());
     }
@@ -256,7 +256,7 @@ fn parse_kill_whom(s: &str, default: KillWhom) -> BusResult<KillWhom> {
 }
 
 pub fn bus_unit_method_kill(m: &mut Manager, u: UnitIdx, message: &Message) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, "stop")?;
+    mac_selinux_unit_access_check!(m, u, message, "stop")?;
 
     let (swhom, signo): (&str, i32) = message.read_args()?;
     let (code, value) = if message
@@ -294,7 +294,7 @@ pub fn bus_unit_method_kill(m: &mut Manager, u: UnitIdx, message: &Message) -> B
 }
 
 pub fn bus_unit_method_kill_subgroup(m: &mut Manager, u: UnitIdx, message: &Message) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, "stop")?;
+    mac_selinux_unit_access_check!(m, u, message, "stop")?;
 
     let (swhom, subgroup, signo): (&str, &str, i32) = message.read_args()?;
     let whom = parse_kill_whom(swhom, KillWhom::Cgroup)?;
@@ -330,7 +330,7 @@ pub fn bus_unit_method_kill_subgroup(m: &mut Manager, u: UnitIdx, message: &Mess
 }
 
 pub fn bus_unit_method_reset_failed(m: &mut Manager, u: UnitIdx, message: &Message) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, "reload")?;
+    mac_selinux_unit_access_check!(m, u, message, "reload")?;
     if !bus_verify_manage_units_async_full(
         m,
         u,
@@ -346,7 +346,7 @@ pub fn bus_unit_method_reset_failed(m: &mut Manager, u: UnitIdx, message: &Messa
 }
 
 pub fn bus_unit_method_set_properties(m: &mut Manager, u: UnitIdx, message: &Message) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, "start")?;
+    mac_selinux_unit_access_check!(m, u, message, "start")?;
 
     let runtime: bool = message.read()?;
     if !bus_verify_manage_units_async_full(
@@ -369,7 +369,7 @@ pub fn bus_unit_method_set_properties(m: &mut Manager, u: UnitIdx, message: &Mes
 }
 
 pub fn bus_unit_method_ref(m: &mut Manager, u: UnitIdx, message: &Message) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, "start")?;
+    mac_selinux_unit_access_check!(m, u, message, "start")?;
     if !bus_verify_manage_units_async_full(m, u, "ref", NO_POLKIT_MESSAGE, message)? {
         return Ok(());
     }
@@ -392,7 +392,7 @@ pub fn bus_unit_method_unref(m: &mut Manager, u: UnitIdx, message: &Message) -> 
 }
 
 pub fn bus_unit_method_clean(m: &mut Manager, u: UnitIdx, message: &Message) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, "stop")?;
+    mac_selinux_unit_access_check!(m, u, message, "stop")?;
 
     let mut mask = ExecCleanMask::empty();
     for i in message.read::<Vec<&str>>()? {
@@ -436,7 +436,7 @@ fn bus_unit_method_freezer_generic(
     } else {
         "start"
     };
-    mac_selinux_unit_access_check(m, u, message, perm)?;
+    mac_selinux_unit_access_check!(m, u, message, perm)?;
     if !bus_verify_manage_units_async_full(
         m,
         u,
@@ -1062,7 +1062,7 @@ fn append_cgroup(reply: &mut Message, p: &str, pids: &mut HashSet<i32>) -> BusRe
 }
 
 pub fn bus_unit_method_get_processes(m: &mut Manager, u: UnitIdx, message: &Message) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, "status")?;
+    mac_selinux_unit_access_check!(m, u, message, "status")?;
 
     let mut pids = HashSet::new();
     let mut reply = message.new_method_return()?;
@@ -1130,7 +1130,7 @@ pub fn bus_unit_method_attach_processes(
     u: UnitIdx,
     message: &Message,
 ) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, "start")?;
+    mac_selinux_unit_access_check!(m, u, message, "start")?;
 
     let path = Some(message.read::<&str>()?).filter(|p| !p.is_empty());
     if let Some(path) = path {
@@ -1202,7 +1202,7 @@ pub fn bus_unit_method_remove_subgroup(
     u: UnitIdx,
     message: &Message,
 ) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, "stop")?;
+    mac_selinux_unit_access_check!(m, u, message, "stop")?;
 
     let (path, flags): (&str, u64) = message.read_args()?;
     if flags != 0 {
@@ -1546,7 +1546,7 @@ pub fn bus_unit_queue_job(
     mode: JobMode,
     flags: BusUnitQueueFlags,
 ) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, job_type_to_access_method(t))?;
+    mac_selinux_unit_access_check!(m, u, message, job_type_to_access_method(t))?;
 
     let mut reply = message.new_method_return()?;
     bus_unit_queue_job_one(m, u, message, t, mode, flags, &mut reply)?;

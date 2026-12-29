@@ -190,7 +190,7 @@ fn bus_load_unit_by_name(m: &mut Manager, message: &Message, name: &str) -> BusR
 }
 
 fn reply_unit_path(m: &Manager, u: UnitIdx, message: &Message) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, "status")?;
+    mac_selinux_unit_access_check!(m, u, message, "status")?;
     Ok(message.reply_method_return(&(ObjectPath::new(unit_dbus_path(m, u)),))?)
 }
 
@@ -240,7 +240,7 @@ fn method_get_unit_by_invocation_id(m: &mut Manager, message: &Message) -> BusRe
             )
         })?
     };
-    mac_selinux_unit_access_check(m, u, message, "status")?;
+    mac_selinux_unit_access_check!(m, u, message, "status")?;
 
     // The path that is only valid as long as the invocation is.
     let path = unit_dbus_path_invocation_id(m, u).ok_or(Errno::ENOMEM)?;
@@ -273,7 +273,7 @@ fn method_get_unit_by_pidfd(m: &mut Manager, message: &Message) -> BusResult {
     let failed = |e| Error::from_errno(e, format!("Failed to get PID from PIDFD: {}", strerror(e)));
     let pidref = pidref_set_pidfd(message.read::<BorrowedFd<'_>>()?).map_err(failed)?;
     let u = manager_get_unit_by_pidref(m, &pidref).ok_or_else(|| no_unit_for_pid(&pidref))?;
-    mac_selinux_unit_access_check(m, u, message, "status")?;
+    mac_selinux_unit_access_check!(m, u, message, "status")?;
 
     let mut reply = message.new_method_return()?;
     reply.append_args(&(
@@ -424,7 +424,7 @@ fn method_enqueue_unit_job_many(m: &mut Manager, message: &Message) -> BusResult
     let mode = JobMode::from_string(smode)
         .ok_or_else(|| invalid_args(format!("Job mode {smode} invalid")))?;
 
-    mac_selinux_access_check(m, message, job_type_to_access_method(t))?;
+    mac_selinux_access_check!(m, message, job_type_to_access_method(t))?;
     if !bus_verify_manage_units_async(m, message)? {
         return Ok(());
     }
@@ -672,7 +672,7 @@ fn list_units_filtered(
     for (name, u) in &m.units {
         // Without aliases, and without units the client may not see.
         if *name == m[*u].id
-            && mac_selinux_unit_access_check(m, *u, message, "status").is_ok()
+            && mac_selinux_unit_access_check!(m, *u, message, "status").is_ok()
             && unit_passes_filter(m, *u, states, patterns)
         {
             reply_unit_info(m, &mut reply, *u)?;
@@ -729,7 +729,7 @@ fn transient_aux_units_from_message(m: &mut Manager, message: &Message) -> BusRe
 }
 
 fn method_start_transient_unit(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "start")?;
+    mac_selinux_access_check!(m, message, "start")?;
 
     let (name, smode): (&str, &str) = message.read_args()?;
     let mode = JobMode::from_string(smode)
@@ -767,7 +767,7 @@ fn get_job(m: &Manager, message: &Message) -> BusResult<JobIdx> {
 
 fn method_get_job(m: &mut Manager, message: &Message) -> BusResult {
     let j = get_job(m, message)?;
-    mac_selinux_unit_access_check(m, m[j].unit, message, "status")?;
+    mac_selinux_unit_access_check!(m, m[j].unit, message, "status")?;
     Ok(message.reply_method_return(&(ObjectPath::new(job_dbus_path(&m[j])),))?)
 }
 
@@ -782,7 +782,7 @@ fn method_cancel_job(m: &mut Manager, message: &Message) -> BusResult {
 }
 
 fn method_clear_jobs(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "reload")?;
+    mac_selinux_access_check!(m, message, "reload")?;
     if !bus_verify_manage_units_async(m, message)? {
         return Ok(());
     }
@@ -791,7 +791,7 @@ fn method_clear_jobs(m: &mut Manager, message: &Message) -> BusResult {
 }
 
 fn method_list_jobs(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "status")?;
+    mac_selinux_access_check!(m, message, "status")?;
 
     let mut reply = message.new_method_return()?;
     reply.open_container(SD_BUS_TYPE_ARRAY, "(usssoo)")?;
@@ -805,7 +805,7 @@ fn method_list_jobs(m: &mut Manager, message: &Message) -> BusResult {
 
 /// Queues what the markers of all units ask for.
 fn method_enqueue_marked_jobs(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "start")?;
+    mac_selinux_access_check!(m, message, "start")?;
     if !bus_verify_manage_units_async(m, message)? {
         return Ok(());
     }
@@ -839,7 +839,7 @@ fn method_enqueue_marked_jobs(m: &mut Manager, message: &Message) -> BusResult {
             continue;
         };
 
-        let r = mac_selinux_unit_access_check(m, u, message, job_type_to_access_method(t))
+        let r = mac_selinux_unit_access_check!(m, u, message, job_type_to_access_method(t))
             .and_then(|()| {
                 bus_unit_queue_job_one(m, u, message, t, JobMode::Fail, flags, &mut reply)
             });
@@ -867,7 +867,7 @@ fn method_enqueue_marked_jobs(m: &mut Manager, message: &Message) -> BusResult {
 // The manager itself
 
 fn method_reset_failed(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "reload")?;
+    mac_selinux_access_check!(m, message, "reload")?;
     if !bus_verify_manage_units_async(m, message)? {
         return Ok(());
     }
@@ -876,7 +876,7 @@ fn method_reset_failed(m: &mut Manager, message: &Message) -> BusResult {
 }
 
 fn method_subscribe(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "status")?;
+    mac_selinux_access_check!(m, message, "status")?;
 
     // Private connections get all signals without this.
     if let Some(bus) = message.bus().filter(|b| Some(b) == m.bus.api_bus.as_ref()) {
@@ -894,7 +894,7 @@ fn method_subscribe(m: &mut Manager, message: &Message) -> BusResult {
 }
 
 fn method_unsubscribe(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "status")?;
+    mac_selinux_access_check!(m, message, "status")?;
 
     if message.bus() == m.bus.api_bus
         && !bus_track_remove_sender(m, BusTrackOwner::Subscribed, message)?
@@ -914,13 +914,13 @@ fn dump_impl(
     reply: fn(&Message, &str) -> sd_basic::Result,
 ) -> BusResult {
     check_patterns(patterns)?;
-    mac_selinux_access_check(m, message, "status")?;
+    mac_selinux_access_check!(m, message, "status")?;
 
     // A dump takes long. Who wants more of them than the limit allows has to be allowed to. That is
     // only checked then, since it means to ask polkit.
     if !m.dump_ratelimit.below() {
         // "reload" can take as long, and SELinux knows no permission for this in particular.
-        let allowed = mac_selinux_access_check(m, message, "reload")
+        let allowed = mac_selinux_access_check!(m, message, "reload")
             .and_then(|()| bus_verify_bypass_dump_ratelimit_async(m, message));
         match allowed {
             Ok(true) => (),
@@ -991,7 +991,7 @@ fn log_caller(m: &Manager, message: &Message, method: &str) {
 }
 
 fn method_reload(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "reload")?;
+    mac_selinux_access_check!(m, message, "reload")?;
     if !bus_verify_reload_daemon_async(m, message)? {
         return Ok(());
     }
@@ -1023,7 +1023,7 @@ fn method_reload(m: &mut Manager, message: &Message) -> BusResult {
 
 /// Clients can wait for the end of their connection, there is no reply.
 fn method_reexecute(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "reload")?;
+    mac_selinux_access_check!(m, message, "reload")?;
     if !bus_verify_reload_daemon_async(m, message)? {
         return Ok(());
     }
@@ -1041,7 +1041,7 @@ fn method_reexecute(m: &mut Manager, message: &Message) -> BusResult {
 }
 
 fn method_exit(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "halt")?;
+    mac_selinux_access_check!(m, message, "halt")?;
 
     // Allowed on a host as well, where systemd-shutdown makes a reboot of it.
     log_caller(m, message, "Exit");
@@ -1060,7 +1060,7 @@ fn check_system_manager(m: &Manager, what: &str) -> BusResult {
 
 fn method_reboot(m: &mut Manager, message: &Message) -> BusResult {
     check_system_manager(m, "Reboot")?;
-    mac_selinux_access_check(m, message, "reboot")?;
+    mac_selinux_access_check!(m, message, "reboot")?;
     log_caller(m, message, "Reboot");
     m.objective = ManagerObjective::Reboot;
     Ok(message.reply_method_return(&())?)
@@ -1068,7 +1068,7 @@ fn method_reboot(m: &mut Manager, message: &Message) -> BusResult {
 
 fn method_soft_reboot(m: &mut Manager, message: &Message) -> BusResult {
     check_system_manager(m, "Soft reboot")?;
-    mac_selinux_access_check(m, message, "reboot")?;
+    mac_selinux_access_check!(m, message, "reboot")?;
 
     let root = Some(message.read::<&str>()?).filter(|r| !r.is_empty());
     if let Some(root) = root {
@@ -1092,7 +1092,7 @@ fn method_soft_reboot(m: &mut Manager, message: &Message) -> BusResult {
 
 fn method_poweroff(m: &mut Manager, message: &Message) -> BusResult {
     check_system_manager(m, "Powering off")?;
-    mac_selinux_access_check(m, message, "halt")?;
+    mac_selinux_access_check!(m, message, "halt")?;
     log_caller(m, message, "Poweroff");
     m.objective = ManagerObjective::Poweroff;
     Ok(message.reply_method_return(&())?)
@@ -1100,7 +1100,7 @@ fn method_poweroff(m: &mut Manager, message: &Message) -> BusResult {
 
 fn method_halt(m: &mut Manager, message: &Message) -> BusResult {
     check_system_manager(m, "Halt")?;
-    mac_selinux_access_check(m, message, "halt")?;
+    mac_selinux_access_check!(m, message, "halt")?;
     log_caller(m, message, "Halt");
     m.objective = ManagerObjective::Halt;
     Ok(message.reply_method_return(&())?)
@@ -1108,7 +1108,7 @@ fn method_halt(m: &mut Manager, message: &Message) -> BusResult {
 
 fn method_kexec(m: &mut Manager, message: &Message) -> BusResult {
     check_system_manager(m, "KExec")?;
-    mac_selinux_access_check(m, message, "reboot")?;
+    mac_selinux_access_check!(m, message, "reboot")?;
     log_caller(m, message, "Kexec");
     m.objective = ManagerObjective::Kexec;
     Ok(message.reply_method_return(&())?)
@@ -1165,7 +1165,7 @@ fn check_switch_root_init(root: &str, init: &str) -> BusResult {
 
 fn method_switch_root(m: &mut Manager, message: &Message) -> BusResult {
     check_system_manager(m, "Root switching")?;
-    mac_selinux_access_check(m, message, "reboot")?;
+    mac_selinux_access_check!(m, message, "reboot")?;
 
     let (mut root, init): (&str, &str) = message.read_args()?;
     if root.is_empty() {
@@ -1206,7 +1206,7 @@ fn method_switch_root(m: &mut Manager, message: &Message) -> BusResult {
 }
 
 fn method_set_environment(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "reload")?;
+    mac_selinux_access_check!(m, message, "reload")?;
 
     let plus = read_string_list(message)?;
     if plus.len() > ENVIRONMENT_ASSIGNMENTS_MAX {
@@ -1226,7 +1226,7 @@ fn method_set_environment(m: &mut Manager, message: &Message) -> BusResult {
 }
 
 fn method_unset_environment(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "reload")?;
+    mac_selinux_access_check!(m, message, "reload")?;
 
     let minus = read_string_list(message)?;
     if minus.len() > ENVIRONMENT_ASSIGNMENTS_MAX {
@@ -1248,7 +1248,7 @@ fn method_unset_environment(m: &mut Manager, message: &Message) -> BusResult {
 }
 
 fn method_unset_and_set_environment(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "reload")?;
+    mac_selinux_access_check!(m, message, "reload")?;
 
     let minus = read_string_list(message)?;
     let plus = read_string_list(message)?;
@@ -1274,13 +1274,13 @@ fn method_unset_and_set_environment(m: &mut Manager, message: &Message) -> BusRe
 }
 
 fn method_set_exit_code(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "exit")?;
+    mac_selinux_access_check!(m, message, "exit")?;
     m.return_value = message.read()?;
     Ok(message.reply_method_return(&())?)
 }
 
 fn method_set_show_status(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "reload")?;
+    mac_selinux_access_check!(m, message, "reload")?;
     if !bus_verify_set_environment_async(m, message)? {
         return Ok(());
     }
@@ -1379,7 +1379,7 @@ fn list_unit_files_by_patterns(
     patterns: &[String],
 ) -> BusResult {
     check_filters(states, patterns)?;
-    mac_selinux_access_check(m, message, "status")?;
+    mac_selinux_access_check!(m, message, "status")?;
 
     let list = unit_file_get_list(m.runtime_scope, None, states, patterns)?;
     let list: Vec<_> = list
@@ -1400,13 +1400,13 @@ fn method_list_unit_files_by_patterns(m: &mut Manager, message: &Message) -> Bus
 }
 
 fn method_get_unit_file_state(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "status")?;
+    mac_selinux_access_check!(m, message, "status")?;
     let state = unit_file_get_state(m.runtime_scope, None, message.read()?)?;
     Ok(message.reply_method_return(&(state.as_str(),))?)
 }
 
 fn method_get_default_target(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "status")?;
+    mac_selinux_access_check!(m, message, "status")?;
     match unit_file_get_default(m.runtime_scope, None) {
         Err(Errno::ERFKILL) => Err(Error::new(
             BUS_ERROR_UNIT_MASKED,
@@ -1648,7 +1648,7 @@ fn method_revert_unit_files(m: &mut Manager, message: &Message) -> BusResult {
 }
 
 fn method_set_default_target(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "enable")?;
+    mac_selinux_access_check!(m, message, "enable")?;
 
     let (name, force): (&str, bool) = message.read_args()?;
     if !bus_verify_manage_unit_files_async(m, message)? {
@@ -1661,7 +1661,7 @@ fn method_set_default_target(m: &mut Manager, message: &Message) -> BusResult {
 }
 
 fn method_preset_all_unit_files(m: &mut Manager, message: &Message) -> BusResult {
-    mac_selinux_access_check(m, message, "enable")?;
+    mac_selinux_access_check!(m, message, "enable")?;
 
     let (mode, runtime, force): (&str, bool, bool) = message.read_args()?;
     let flags = unit_file_bools_to_flags(runtime, force);

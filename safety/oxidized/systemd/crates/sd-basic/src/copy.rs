@@ -13,6 +13,7 @@ use crate::mountpoint_util::is_mount_point_at;
 use crate::path_util::path_join;
 use crate::recurse_dir::{RecurseDirFlags, readdir_all};
 use crate::rm_rf::{RemoveFlags, rm_rf_children};
+use crate::selinux_util::{mac_selinux_create_file_clear, mac_selinux_create_file_prepare_at};
 use crate::signal_util::{pop_pending_signal, signal_to_string};
 use crate::stat_util::{
     FileStat, InodeKey, MODE_INVALID, dir_is_empty_at, fd_verify_linked, fd_verify_regular,
@@ -714,9 +715,10 @@ impl CopyTreeOptions<'_> {
         if !self.has(CopyFlags::MAC_CREATE) {
             return create();
         }
-        crate::label_util::label_ops_pre(i.dt, i.to, i.st.st_mode & libc::S_IFMT)?;
+        mac_selinux_create_file_prepare_at(i.dt, i.to, i.st.st_mode & libc::S_IFMT, None)?;
         let r = create();
-        r.and(crate::label_util::label_ops_post(i.dt, i.to, r.is_ok()))
+        mac_selinux_create_file_clear();
+        r
     }
 
     /// Whether a failure to create an inode of this type is to be ignored.
@@ -1389,17 +1391,14 @@ pub fn copy_file_atomic_at_full(
 ) -> Result {
     let label = copy_flags.contains(CopyFlags::MAC_CREATE);
     if label {
-        crate::label_util::label_ops_pre(dir_fdt, to, libc::S_IFREG)?;
+        mac_selinux_create_file_prepare_at(dir_fdt, to, libc::S_IFREG, None)?;
     }
     let opened = open_tmpfile_linkable_at(dir_fdt, to, OFlag::O_WRONLY | OFlag::O_CLOEXEC);
-    if label && opened.is_err() {
-        let _ = crate::label_util::label_ops_post(dir_fdt, to, false);
+    if label {
+        mac_selinux_create_file_clear();
     }
     let (fdt, t) = opened?;
     let mut t = TmpfileCleanup::new(dir_fdt, t);
-    if label {
-        crate::label_util::label_ops_post(fdt.as_fd(), "", true)?;
-    }
     let chattr = chattr.inherit_nocow(dir_fdf, from)?;
     chattr.apply_early(fdt.as_fd());
 

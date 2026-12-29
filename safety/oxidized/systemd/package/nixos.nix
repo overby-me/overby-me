@@ -52,6 +52,7 @@ in
       taken)
       // {
         PREFIX = out;
+        SELINUX = lib.boolToString (mesonOptions.selinux or "" == "enabled");
         # 0004-path-util.h-add-placeholder-for-DEFAULT_PATH_NORMAL.patch
         DEFAULT_PATH = "${out}/bin/";
         # 0002-Change-usr-share-zoneinfo-to-etc-zoneinfo.patch

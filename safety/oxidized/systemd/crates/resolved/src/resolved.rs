@@ -3,7 +3,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libcrypto.so.4", "libidn2.so.0", "libssl.so.4";
+    recommended: "libcrypto.so.4", "libidn2.so.0", "libselinux.so.1", "libssl.so.4";
 }
 
 use std::ffi::OsString;

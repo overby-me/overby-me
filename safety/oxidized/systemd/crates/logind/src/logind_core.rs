@@ -11,6 +11,7 @@ use sd_basic::conf_parser::{
     config_parse_standard_file_with_dropins, config_parse_strv, config_parse_uint64,
     config_parse_unsigned,
 };
+use sd_basic::config::DEFAULT_KILL_USER_PROCESSES;
 use sd_basic::efi_loader::efi_loader_get_entries;
 use sd_basic::errno::errno_is_not_supported;
 use sd_basic::limits_util::physical_memory_scale;
@@ -43,9 +44,6 @@ use crate::logind_inhibit::{
 use crate::logind_seat::{seat_add_to_gc_queue, seat_name_is_valid, seat_new, seat_start};
 use crate::logind_session::{session_get_idle_hint, session_new};
 use crate::logind_user::{config_parse_compat_user_tasks_max, config_parse_tmpfs_size, user_new};
-
-/// The default of `-Ddefault-kill-user-processes=`.
-const KILL_USER_PROCESSES: bool = true;
 
 pub fn manager_reset_config(m: &mut Manager) {
     m.n_autovts = 6;
@@ -87,7 +85,7 @@ pub fn manager_reset_config(m: &mut Manager) {
     m.sessions_max = 8192;
     m.inhibitors_max = 8192;
 
-    m.kill_user_processes = KILL_USER_PROCESSES;
+    m.kill_user_processes = DEFAULT_KILL_USER_PROCESSES;
 
     m.kill_only_users.clear();
     m.kill_exclude_users = None;

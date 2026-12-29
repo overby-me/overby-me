@@ -3,6 +3,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
+    recommended: "libselinux.so.1";
     suggested: "libcrypto.so.4", "libcryptsetup.so.12";
 }
 
@@ -31,7 +32,7 @@ use sd_basic::errno::errno_is_resource;
 use sd_basic::fd_util::fd_get_path;
 use sd_basic::glob_util::{fnmatch, glob_non_glob_prefix, string_is_glob};
 use sd_basic::image_policy::{ImagePolicy, parse_image_policy_argument};
-use sd_basic::label_util::mac_init;
+use sd_basic::label_util::{mac_init, mac_label_context_new};
 use sd_basic::log::{LOG_DEBUG, LOG_ERR, log_enabled};
 use sd_basic::mkdir::{mkdirat_label, mkdirat_parents_label};
 use sd_basic::mountpoint_util::is_mount_point_at;
@@ -43,6 +44,7 @@ use sd_basic::path_util::{
 use sd_basic::rlimit_util::rlimit_nofile_bump;
 use sd_basic::rm_rf::{RemoveFlags, fstatat_harder, rm_rf_children, unlinkat_harder};
 use sd_basic::runtime_scope::RuntimeScope;
+use sd_basic::selinux_util::LabelContext;
 use sd_basic::stat_util::{FileStat, proc_mounted};
 use sd_basic::umask_util::UmaskGuard;
 use sd_basic::{
@@ -122,6 +124,8 @@ pub struct ItemArray {
 
 pub struct Context {
     args: Args,
+    /// For the labels of files below `--root=`.
+    label_context: Option<LabelContext>,
     arrays: Vec<ItemArray>,
     /// By path, in the order of the configuration.
     items: IndexMap<String, usize>,
@@ -136,6 +140,7 @@ impl Context {
     fn new(args: Args) -> Self {
         Self {
             args,
+            label_context: None,
             arrays: Vec::new(),
             items: IndexMap::new(),
             globs: IndexMap::new(),
@@ -435,7 +440,8 @@ fn rm_if_wrong_type_safe(
 
 /// Makes the parents of `path` directories, whatever they were. The last component is removed if it is
 /// not of the type `child_mode`, unless that is 0.
-fn mkdir_parents_rm_if_wrong_type(args: &Args, child_mode: libc::mode_t, path: &str) -> Result {
+fn mkdir_parents_rm_if_wrong_type(c: &Context, child_mode: libc::mode_t, path: &str) -> Result {
+    let args = &c.args;
     if !is_path(path) {
         return rm_if_wrong_type_safe(args, child_mode, AT_FDCWD, None, path);
     }
@@ -470,7 +476,7 @@ fn mkdir_parents_rm_if_wrong_type(args: &Args, child_mode: libc::mode_t, path: &
             Err(Errno::ENOENT) if args.dry_run => {}
             Err(Errno::ENOENT) => {
                 let _umask = UmaskGuard::new(0);
-                mkdirat_label(fd, t, 0o755).map_err(|e| {
+                mkdirat_label(fd, t, 0o755, c.label_context.as_ref()).map_err(|e| {
                     log_error_errno!(e, "Failed to mkdir \"{t}\" at \"{}\"", parent_name(fd))
                 })?;
             }
@@ -490,13 +496,13 @@ fn mkdir_parents_rm_if_wrong_type(args: &Args, child_mode: libc::mode_t, path: &
 
 fn mkdir_parents_item(c: &Context, i: &Item, child_mode: libc::mode_t) -> Result {
     if i.try_replace {
-        match mkdir_parents_rm_if_wrong_type(&c.args, child_mode, &i.path) {
+        match mkdir_parents_rm_if_wrong_type(c, child_mode, &i.path) {
             Err(Errno::ENOENT) => {}
             r => return r,
         }
     } else if !c.args.dry_run {
         let _umask = UmaskGuard::new(0);
-        let _ = mkdirat_parents_label(AT_FDCWD, &i.path, 0o755);
+        let _ = mkdirat_parents_label(AT_FDCWD, &i.path, 0o755, c.label_context.as_ref());
     }
     Ok(())
 }
@@ -844,6 +850,11 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
         c.args.root = Some(mounted_dir);
         _loop_device = Some(device);
     }
+    let root = c.args.root.as_deref();
+    c.label_context = mac_label_context_new(root).map_err(|e| {
+        let root = root.unwrap_or_default();
+        log_error_errno!(e, "Failed to initialize label context for root '{root}'")
+    })?;
 
     // Files on the command line are the whole configuration, unless --replace= says where they belong.
     let mut invalid_config = false;

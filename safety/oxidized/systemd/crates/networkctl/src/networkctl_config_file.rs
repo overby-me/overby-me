@@ -10,13 +10,13 @@ use sd_basic::edit_util::{
 use sd_basic::errno::errno_of;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::fd_util::XAT_FDROOT;
-use sd_basic::label_util::mac_init;
 use sd_basic::log::{LOG_DEBUG, LOG_ERR};
 use sd_basic::mkdir::mkdir_parents_label;
 use sd_basic::path_util::{
     filename_is_valid, path_equal_filename, path_extract_filename, path_join, path_startswith,
 };
 use sd_basic::sd_daemon::sd_booted;
+use sd_basic::selinux_util::mac_selinux_init;
 use sd_basic::socket_util::{IfnameValidFlags, ifname_valid_full};
 use sd_basic::stat_util::null_or_empty_path;
 use sd_basic::strv::strv_split_full;
@@ -371,7 +371,7 @@ pub fn verb_edit(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
         ));
     }
 
-    mac_init()?;
+    mac_selinux_init()?;
 
     let mut rtnl = None;
     let mut reload = ReloadFlags::empty();
@@ -515,7 +515,7 @@ pub fn verb_cat(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
 }
 
 pub fn verb_mask(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
-    mac_init()?;
+    mac_selinux_init()?;
 
     let mut flags = ReloadFlags::empty();
     for name in &args[1..] {

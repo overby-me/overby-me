@@ -102,7 +102,7 @@ fn bus_service_method_mount(
         return Err(e);
     }
 
-    mac_selinux_unit_access_check(m, u, message, "start")?;
+    mac_selinux_unit_access_check!(m, u, message, "start")?;
 
     let (src, dest, read_only, make_file_or_directory) =
         message.read_args::<(&str, &str, bool, bool)>()?;
@@ -164,7 +164,7 @@ pub fn bus_service_method_dump_file_descriptor_store(
     u: UnitIdx,
     message: &Message,
 ) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, "status")?;
+    mac_selinux_unit_access_check!(m, u, message, "status")?;
 
     let s = m[u].service();
     if s.n_fd_store_max == 0 && s.fd_store.is_empty() {

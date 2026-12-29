@@ -8,6 +8,8 @@
 
 def main [dir: path, analyze?: path] {
     let analyze = ($analyze | default $"($dir)/systemd-analyze")
+    # An option of the build, without which nobody writes a note about it: see sd_basic::config.
+    let selinux = (^$"($dir)/systemd-analyze" --version | str contains "+SELINUX")
     let here = ($env.CURRENT_FILE | path dirname | path dirname)
     let programs = (^cargo metadata --offline --no-deps --format-version 1 --manifest-path $"($here)/Cargo.toml" | from json
         | get packages.targets | flatten | where {|t| "bin" in $t.kind or "cdylib" in $t.kind }
@@ -16,7 +18,8 @@ def main [dir: path, analyze?: path] {
         | where file != null)
     let findings = ($programs | par-each --keep-order {|p|
         let declared = (open --raw $p.root | decode utf-8 | parse --regex '(?s)dlopen_notes!\s*\{(?<n>.*?)\n?\}' | get n
-            | each {|n| $n | parse --regex '(?<priority>\w+):\s*(?<l>[^;]*);' | each {|g| $g.l | parse --regex '"(?<soname>[^"]*)"' | insert priority $g.priority } } | flatten | flatten)
+            | each {|n| $n | parse --regex '(?<priority>\w+):\s*(?<l>[^;]*);' | each {|g| $g.l | parse --regex '"(?<soname>[^"]*)"' | insert priority $g.priority } } | flatten | flatten
+            | where {|d| $selinux or $d.soname != "libselinux.so.1" })
         let notes = (^$analyze dlopen-metadata --json=short $p.file | complete)
         let notes = (if $notes.exit_code != 0 { [] } else { $notes.stdout | from json | each {|n| {soname: $n.soname.0, priority: $n.priority} } })
         # Each function has one note, and says `suggested`.

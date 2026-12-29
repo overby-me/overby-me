@@ -33,7 +33,7 @@ use crate::unit::{
 };
 
 pub fn bus_scope_method_abandon(m: &mut Manager, u: UnitIdx, message: &Message) -> BusResult {
-    mac_selinux_unit_access_check(m, u, message, "stop")?;
+    mac_selinux_unit_access_check!(m, u, message, "stop")?;
     if !bus_verify_manage_units_async(m, message)? {
         return Ok(());
     }

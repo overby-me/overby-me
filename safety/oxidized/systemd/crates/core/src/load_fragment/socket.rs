@@ -2,8 +2,10 @@
 
 use sd_basic::calendarspec::{calendar_spec_from_string, calendar_spec_weekday_conflicts};
 use sd_basic::conf_parser::{
-    ParseContext, config_parse_enum, config_parse_enum_with_default, config_parse_value,
+    ParseContext, config_parse_bool, config_parse_enum, config_parse_enum_with_default,
+    config_parse_value, config_parse_warn_compat,
 };
+use sd_basic::config::HAVE_SELINUX;
 use sd_basic::fd_util::fdname_is_valid;
 use sd_basic::ip_protocol_list::parse_ip_protocol;
 use sd_basic::log::LOG_WARNING;
@@ -42,6 +44,18 @@ pub fn config_parse_socket_protocol(c: &ParseContext<'_>, data: &mut i32) -> Res
         p @ (libc::IPPROTO_UDPLITE | libc::IPPROTO_SCTP | libc::IPPROTO_MPTCP) => Ok(p),
         _ => Err(Errno::EPROTONOSUPPORT),
     })
+}
+
+pub fn config_parse_socket_selinux_context_from_net(
+    c: &ParseContext<'_>,
+    m: &mut Manager,
+    u: UnitIdx,
+) -> Result<bool> {
+    if HAVE_SELINUX {
+        config_parse_bool(c, &mut m[u].socket_mut().selinux_context_from_net)
+    } else {
+        config_parse_warn_compat(c, &mut ())
+    }
 }
 
 pub fn config_parse_socket_bind(

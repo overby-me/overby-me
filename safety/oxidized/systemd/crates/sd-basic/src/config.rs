@@ -145,8 +145,32 @@ pub const NTP_SERVERS: &str = option!(
     "NTP_SERVERS",
     "time1.google.com time2.google.com time3.google.com time4.google.com"
 );
+pub const DNS_SERVERS: &str = option!(
+    "DNS_SERVERS",
+    "1.1.1.1#one.one.one.one 8.8.8.8#dns.google 9.9.9.9#dns.quad9.net \
+    1.0.0.1#one.one.one.one 8.8.4.4#dns.google 149.112.112.112#dns.quad9.net \
+    2606:4700:4700::1111#one.one.one.one 2001:4860:4860::8888#dns.google 2620:fe::fe#dns.quad9.net \
+    2606:4700:4700::1001#one.one.one.one 2001:4860:4860::8844#dns.google 2620:fe::9#dns.quad9.net"
+);
+pub const DEFAULT_DNSSEC: &str = option!("DEFAULT_DNSSEC", "allow-downgrade");
+pub const DEFAULT_LLMNR: &str = option!("DEFAULT_LLMNR", "yes");
+pub const DEFAULT_MDNS: &str = option!("DEFAULT_MDNS", "yes");
+pub const DEFAULT_TIMEOUT_SEC: u32 = parse_u32(option!("DEFAULT_TIMEOUT_SEC", "90"));
+pub const DEFAULT_USER_TIMEOUT_SEC: u32 = parse_u32(option!("DEFAULT_USER_TIMEOUT_SEC", "90"));
+pub const DEFAULT_KILL_USER_PROCESSES: bool =
+    parse_bool(option!("DEFAULT_KILL_USER_PROCESSES", "true"));
+pub const FIRST_BOOT_FULL_PRESET: bool = parse_bool(option!("FIRST_BOOT_FULL_PRESET", "false"));
+pub const STATUS_UNIT_FORMAT_DEFAULT: &str = option!("STATUS_UNIT_FORMAT_DEFAULT", "description");
+/// Whether /etc/login.defs decides which IDs belong to the system.
+pub const COMPAT_MUTABLE_UID_BOUNDARIES: bool =
+    parse_bool(option!("COMPAT_MUTABLE_UID_BOUNDARIES", "false"));
+/// Whether /usr/sbin and /usr/bin may be two directories.
+pub const SPLIT_BIN: bool = parse_bool(option!("SPLIT_BIN", "false"));
 pub const TTY_GID_STR: &str = option!("TTY_GID", "5");
 pub const TTY_GID: libc::gid_t = parse_u32(TTY_GID_STR);
+
+/// Whether libselinux is used, where it is there. Off unless asked for, like in the build that ours is compared with.
+pub const HAVE_SELINUX: bool = parse_bool(option!("SELINUX", "false"));
 
 // The rest are not options of upstream's build. nixpkgs sets them with patches and compiler flags, since NixOS has no /usr.
 

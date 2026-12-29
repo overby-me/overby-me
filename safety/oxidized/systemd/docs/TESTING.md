@@ -102,7 +102,8 @@ nix build .#checks.x86_64-linux.c-systemd-upstream-TEST-07-PID1 -L           # t
 |------|------|
 | `systemd.nix` | Upstream's tree, unpatched, with prefix `/usr` and its tests installed. |
 | `tree.nix`, `image.nix`, `initrd.nix`, `fixtures.nix`, `files/` | A distribution-like image, following upstream's `mkosi/` configuration, made of Nix packages. Our binaries replace upstream's of the same name. |
-| `esp.nix` | Its EFI system partition: systemd-boot and a unified kernel image, signed for Secure Boot and with expected PCR values by upstream's `ukify`. |
+| `esp.nix`, `uki.nix` | Its EFI system partition: systemd-boot and a unified kernel image, signed for Secure Boot and with expected PCR values by upstream's `ukify`. |
+| `fedora/` | [Another image](#the-fedora-image): Fedora, for the tests that want a distribution. |
 | `kernel.nix` | nixpkgs' latest kernel, configured as the tests expect it. |
 | `programs.nix` | Programs the tests use that nixpkgs does not have: dfuzzer and ISC's `dhcpd`. |
 | `run.nix`, `run.nu` | Boot the image into one `TEST-*.service`. |
@@ -127,6 +128,23 @@ distributions do that upstream tests on. Drivers for hardware that QEMU does not
 off, which keeps the image small. No binary cache has this kernel, so a new version of
 nixpkgs costs a kernel build: half an hour on an idle machine, more than one on a busy one.
 The QEMU in the image, for systemd-vmspawn, is built without a desktop and adds some minutes.
+
+### The Fedora image
+
+TEST-06-SELINUX wants the SELinux policy of a distribution and TEST-88-UPGRADE its packages. So these run in upstream's own test image,
+which `fedora/` has built by mkosi from upstream's `mkosi/` directory as it is: Fedora 45 with its kernel and `selinux-policy-targeted`,
+and files labelled by mkosi.
+
+- mkosi runs as root in a VM without a network. Its mirror has the 719 packages of `fedora/packages.json`, which are pinned by hash and
+  signed by Fedora. `fedora/pin.nu` writes that file anew from `fedora/packages.nuon`.
+- systemd in it is built as upstream does it for its tests: with Fedora's `systemd.spec` in the revision that upstream names. That gives
+  the packages for the oracle.
+- Ours are packages as well. `package/` puts our programs into what upstream's build has installed, with the options of `systemd.spec`
+  compiled in, SELinux among them. Then the same script makes packages of it with the same `systemd.spec`. What stays upstream's in
+  addition is in `fedora/upstream.nuon`. The build fails if modes, owners or places of files differ from the packages of the oracle.
+- The mirror has Fedora's own systemd 261.2 as well. From that upstream's `mkosi.prepare` fills `/usr/host-pkgs`, between whose two sets of
+  packages TEST-88-UPGRADE goes back and forth in the running system. Fedora 45 itself has 262, which upstream takes for too new.
+- Building all of it takes about half an hour, 5 GiB of memory and a `kvm` machine. `bootFedora` is the `boot` of this image, see below.
 
 `boot` of `run.nix` is a script that runs a test outside of a Nix build:
 
@@ -162,16 +180,10 @@ TEST-85-NETWORK-NetworkdDHCPClientTests (12) and TEST-07-PID1 (10). A boot throu
 10 to 20 seconds, and minutes if the host is busy and the test has a TPM, because the
 firmware then measures the kernel image into it.
 
-Three tests skip themselves (exit status 77, result `skipped`), as they do in upstream's
-own runs on a machine and a distribution like this one. Their checks do not build, so that
-a skip never counts as a pass. Any other test that skips is a failure: the lines starting
-with `skipped:` are the last ones it printed.
-
-| Test | Why |
-|------|-----|
-| TEST-06-SELINUX | Wants the policy of CentOS, Fedora or openSUSE. Upstream's wrapper skips it on all others. |
-| TEST-88-UPGRADE | Wants two sets of the distribution's rpm or deb packages to upgrade between. |
-| TEST-94-COCO | Wants a host with confidential computing (SEV-SNP or TDX). |
+TEST-94-COCO skips itself (exit status 77, result `skipped`), as it does in upstream's own
+runs on a machine like this one: it wants a host with confidential computing (SEV-SNP or
+TDX). Its check does not build, so that a skip never counts as a pass. Any other test that
+skips is a failure: the lines starting with `skipped:` are the last ones it printed.
 
 Some tests pass but leave a part out, with upstream's systemd too:
 
@@ -180,7 +192,7 @@ Some tests pass but leave a part out, with upstream's systemd too:
 | TEST-02-UNITTESTS (6 of 382 programs) | `test-btrfs` | Wants a root file system on btrfs. |
 | | `test-tpm2`, `test-boot-timestamps` | Upstream registers the test without a TPM and UEFI. |
 | | `test-barrier`, `test-copy`, `test-pe-binary` | Some of their cases are only for `SYSTEMD_SLOW_TESTS=1`. |
-| TEST-13-NSPAWN, TEST-85-NETWORK | SELinux and NetLabel | See TEST-06-SELINUX. |
+| TEST-13-NSPAWN, TEST-85-NETWORK | SELinux and NetLabel | Upstream boots all tests but TEST-06-SELINUX with `selinux=0`. |
 | TEST-17-UDEV | `irq-affinity` | Wants a network card. Upstream's VMs have none either. |
 | TEST-58-REPART | copy-on-write, compression | Wants `/var/tmp` on btrfs, and `compsize`, whose check fails with a current `mkfs.btrfs`. |
 | TEST-70-TPM2 | signed PCR policies | Wants a TPM with SHA-1, which mkosi's does not have. |
@@ -237,6 +249,7 @@ program from another's, start from the image with upstream's programs:
 let u = import ./upstream {inherit pkgs;}; in {
   c = u.upstream.boot;     # all upstream's
   ours = u.ours.boot;      # all ours, from package/
+  # and bootFedora of both for the Fedora image
 }
 ```
 

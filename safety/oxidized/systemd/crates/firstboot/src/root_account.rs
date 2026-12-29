@@ -19,10 +19,11 @@ use sd_basic::lock_util::make_lock_file_at;
 use sd_basic::memory_util::explicit_bzero_safe;
 use sd_basic::password_quality_util::{check_password_quality, suggest_passwords};
 use sd_basic::prompt_util::{Prompt, PromptFlags, prompt_loop};
+use sd_basic::selinux_util::LabelContext;
 use sd_basic::stat_util::verify_regular_at;
 use sd_basic::sync_util::fsync_full;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_DAY, now};
-use sd_basic::tmpfile_util::{TmpfileCleanup, fopen_temporary_at};
+use sd_basic::tmpfile_util::{TmpfileCleanup, fopen_temporary_at_label};
 use sd_basic::user_util::{
     ETC_PASSWD_LOCK_FILENAME, PASSWORD_LOCKED_AND_INVALID, PASSWORD_NONE, PASSWORD_SEE_SHADOW,
     Passwd, Shadow, default_root_shell_at, fgetpwent_sane, fgetspent_sane, getpwnam_malloc,
@@ -70,9 +71,10 @@ fn rewrite(
     etc_fd: BorrowedFd,
     name: &str,
     mode: libc::mode_t,
+    label_context: Option<&LabelContext>,
     copy: impl FnOnce(Option<&mut BufReader<File>>, &mut BufWriter<File>) -> Result,
 ) -> Result {
-    let (file, tmp) = fopen_temporary_at(etc_fd, name)?;
+    let (file, tmp) = fopen_temporary_at_label(etc_fd, name, name, label_context)?;
     let mut cleanup = TmpfileCleanup::new(etc_fd, Some(tmp.clone()));
 
     let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
@@ -102,73 +104,90 @@ fn write_root_passwd(
     etc_fd: BorrowedFd,
     password: Option<&str>,
     shell: Option<&str>,
+    label_context: Option<&LabelContext>,
 ) -> Result {
-    rewrite(etc_fd, "passwd", 0o644, |mut original, passwd| {
-        let mut found = false;
-        while let Some(original) = &mut original
-            && let Some(mut i) = fgetpwent_sane(*original)?
-        {
-            if i.name == "root" {
-                if let Some(password) = password {
-                    i.passwd = password.into();
+    rewrite(
+        etc_fd,
+        "passwd",
+        0o644,
+        label_context,
+        |mut original, passwd| {
+            let mut found = false;
+            while let Some(original) = &mut original
+                && let Some(mut i) = fgetpwent_sane(*original)?
+            {
+                if i.name == "root" {
+                    if let Some(password) = password {
+                        i.passwd = password.into();
+                    }
+                    if let Some(shell) = shell {
+                        i.shell = shell.into();
+                    }
+                    found = true;
                 }
-                if let Some(shell) = shell {
-                    i.shell = shell.into();
-                }
-                found = true;
+                putpwent_sane(&i, passwd)?;
             }
-            putpwent_sane(&i, passwd)?;
-        }
-        if found {
-            return Ok(());
-        }
-        let root = Passwd {
-            name: "root".into(),
-            passwd: password.unwrap_or(PASSWORD_SEE_SHADOW).into(),
-            uid: 0,
-            gid: 0,
-            gecos: "Super User".into(),
-            dir: "/root".into(),
-            shell: shell.unwrap_or_else(|| default_root_shell_at(rfd)).into(),
-        };
-        putpwent_sane(&root, passwd)
-    })
+            if found {
+                return Ok(());
+            }
+            let root = Passwd {
+                name: "root".into(),
+                passwd: password.unwrap_or(PASSWORD_SEE_SHADOW).into(),
+                uid: 0,
+                gid: 0,
+                gecos: "Super User".into(),
+                dir: "/root".into(),
+                shell: shell.unwrap_or_else(|| default_root_shell_at(rfd)).into(),
+            };
+            putpwent_sane(&root, passwd)
+        },
+    )
 }
 
-fn write_root_shadow(etc_fd: BorrowedFd, hashed_password: Option<&str>) -> Result {
+fn write_root_shadow(
+    etc_fd: BorrowedFd,
+    hashed_password: Option<&str>,
+    label_context: Option<&LabelContext>,
+) -> Result {
     let today = (now(libc::CLOCK_REALTIME) / USEC_PER_DAY) as i64;
-    rewrite(etc_fd, "shadow", 0o000, |mut original, shadow| {
-        let mut found = false;
-        while let Some(original) = &mut original
-            && let Some(mut i) = fgetspent_sane(*original)?
-        {
-            if i.name == "root" {
-                if let Some(password) = hashed_password {
-                    i.passwd = password.into();
-                    i.lstchg = today;
+    rewrite(
+        etc_fd,
+        "shadow",
+        0o000,
+        label_context,
+        |mut original, shadow| {
+            let mut found = false;
+            while let Some(original) = &mut original
+                && let Some(mut i) = fgetspent_sane(*original)?
+            {
+                if i.name == "root" {
+                    if let Some(password) = hashed_password {
+                        i.passwd = password.into();
+                        i.lstchg = today;
+                    }
+                    found = true;
                 }
-                found = true;
+                putspent_sane(&i, shadow)?;
             }
-            putspent_sane(&i, shadow)?;
-        }
-        if found {
-            return Ok(());
-        }
-        let root = Shadow {
-            name: "root".into(),
-            passwd: hashed_password
-                .unwrap_or(PASSWORD_LOCKED_AND_INVALID)
-                .into(),
-            lstchg: today,
-            min: -1,
-            max: -1,
-            warn: -1,
-            inact: -1,
-            expire: -1,
-            flag: -1,
-        };
-        putspent_sane(&root, shadow)
-    })
+            if found {
+                return Ok(());
+            }
+            let root = Shadow {
+                name: "root".into(),
+                passwd: hashed_password
+                    .unwrap_or(PASSWORD_LOCKED_AND_INVALID)
+                    .into(),
+                lstchg: today,
+                min: -1,
+                max: -1,
+                warn: -1,
+                inact: -1,
+                expire: -1,
+                flag: -1,
+            };
+            putspent_sane(&root, shadow)
+        },
+    )
 }
 
 fn ask_root_password(message: &str) -> Result<Passwords> {
@@ -316,12 +335,22 @@ impl FirstBoot {
         }
 
         let password = hashed_password.as_ref().map(|_| PASSWORD_SEE_SHADOW);
-        write_root_passwd(self.rfd.as_fd(), pfd, password, shell)
-            .map_err(|e| log_error_errno!(e, "Failed to write /etc/passwd"))?;
+        write_root_passwd(
+            self.rfd.as_fd(),
+            pfd,
+            password,
+            shell,
+            self.label_context.as_deref(),
+        )
+        .map_err(|e| log_error_errno!(e, "Failed to write /etc/passwd"))?;
         log_info!("/etc/passwd written.");
 
-        write_root_shadow(pfd, hashed_password.as_deref())
-            .map_err(|e| log_error_errno!(e, "Failed to write /etc/shadow"))?;
+        write_root_shadow(
+            pfd,
+            hashed_password.as_deref(),
+            self.label_context.as_deref(),
+        )
+        .map_err(|e| log_error_errno!(e, "Failed to write /etc/shadow"))?;
         log_info!("/etc/shadow written.");
         Ok(())
     }

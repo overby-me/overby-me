@@ -99,6 +99,8 @@ def main [
     --firmware: path    # one directory of OVMF files for each kind of UEFI
     --kernel: path
     --initrd: path
+    --root: string      # the UUID of the root partition
+    --need-initrd       # the kernel cannot mount the root file system by itself
     --patch-initrd: path  # that copies files into the root file system
     --patch-check: path  # files that make the guest confirm --patch
     --build-uki: path   # makes a unified kernel image of initrds
@@ -213,6 +215,8 @@ def main [
     # the choice. The "linux" kinds are booted directly.
     let firmware_kind = (match (last-value $args "firmware" "auto") {
         "auto" => "uefi-secure-boot"
+        # Upstream's wrapper does this for all distributions but Fedora Rawhide and Arch Linux.
+        "linux-noinitrd" if $need_initrd => "linux"
         $kind => $kind
     })
     let secure_boot = ($firmware_kind == "uefi-secure-boot")
@@ -232,11 +236,13 @@ def main [
     if "root" in $patched {
         ^cp --recursive --preserve=mode $patch tree
         seal-patch tree $patch_check
-        ^mkfs.erofs --quiet --all-root patch.erofs tree
+        # Not a file system, since kernels differ in which ones they have built in.
+        # It leaves the mode of the root directory alone.
+        ^bash -c 'cd tree; find . -mindepth 1 -maxdepth 1 -print0 | tar --create --owner=0 --group=0 --null --files-from - --file ../patch.tar'
         ^setpriv --pdeathsig TERM timeout 60 setpriv --pdeathsig TERM qemu-kvm -nodefaults -no-user-config -display none -machine q35,accel=kvm -cpu host -m 512 -no-reboot ...[
             "-kernel" $kernel "-initrd" $patch_initrd "-append" "console=ttyS0 quiet panic=-1" "-serial" "stdio"
             "-drive" "file=disk.qcow2,if=none,id=disk,cache=unsafe" "-device" "virtio-blk-pci,drive=disk"
-            "-drive" "file=patch.erofs,if=none,id=patch,format=raw,readonly=on" "-device" "virtio-blk-pci,drive=patch"
+            "-drive" "file=patch.tar,if=none,id=patch,format=raw,readonly=on" "-device" "virtio-blk-pci,drive=patch"
         ] | save --raw --force $"($out)/patch.txt"
         if not (open --raw $"($out)/patch.txt" | str contains "patched the image") {
             error make {msg: $"could not apply ($patch), see ($out)/patch.txt"}
@@ -273,7 +279,7 @@ def main [
         } else { [] })
     } else {
         let built_in = (open --raw $"($fixtures)/cmdline" | str trim)
-        ["-kernel" $kernel "-append" $"root=PARTUUID=5f1a6ea1-4ba8-4c1b-9b4d-0f5b6e0b0a11 ($built_in) ($cmdline)"] ++ (
+        ["-kernel" $kernel "-append" $"root=PARTUUID=($root) ($built_in) ($cmdline)"] ++ (
             if $firmware_kind == "linux-noinitrd" { [] } else { ["-initrd" (if "initrd" in $patched { "initrd" } else { $initrd })] })
     })
 

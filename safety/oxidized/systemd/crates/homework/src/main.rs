@@ -4,7 +4,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libcrypt.so.2", "libcrypto.so.4", "libcryptsetup.so.12", "libfdisk.so.1";
+    recommended: "libcrypt.so.2", "libcrypto.so.4", "libcryptsetup.so.12", "libfdisk.so.1", "libselinux.so.1";
     suggested: "libfido2.so.1", "libp11-kit.so.0";
 }
 

@@ -6,6 +6,8 @@ use crate::escape::{SHELL_NEED_ESCAPE, SHELL_NEED_QUOTES};
 use crate::fd_util::fd_reopen;
 use crate::fileio::{ReadFullFileFlags, read_full_fd, read_full_file};
 use crate::fs_util::fchmod_umask;
+use crate::label_util::{label_ops_post, label_ops_pre};
+use crate::selinux_util::LabelContext;
 use crate::string_util::{COMMENTS, NEWLINE, WHITESPACE, chars_intersect, in_set, string_has_cc};
 use crate::tmpfile_util::{
     LinkTmpfileFlags, TmpfileCleanup, flink_tmpfile_at, open_tmpfile_linkable_at,
@@ -394,20 +396,32 @@ pub fn write_env_file<T: AsRef<str>, U: AsRef<str>>(
     l: &[U],
     flags: WriteEnvFileFlags,
 ) -> Result {
+    write_env_file_label(dir_fd, fname, headers, l, flags, None)
+}
+
+/// The context is for files below another root directory, see [`crate::label_util::mac_label_context_new`].
+pub fn write_env_file_label<T: AsRef<str>, U: AsRef<str>>(
+    dir_fd: BorrowedFd,
+    fname: &str,
+    headers: &[T],
+    l: &[U],
+    flags: WriteEnvFileFlags,
+    label_context: Option<&LabelContext>,
+) -> Result {
     let label = flags.contains(WriteEnvFileFlags::LABEL);
     if label {
-        crate::label_util::label_ops_pre(dir_fd, fname, libc::S_IFREG)?;
+        label_ops_pre(dir_fd, fname, libc::S_IFREG, label_context)?;
     }
     let (fd, p) = open_tmpfile_linkable_at(dir_fd, fname, OFlag::O_WRONLY | OFlag::O_CLOEXEC)
         .inspect_err(|_| {
             if label {
-                let _ = crate::label_util::label_ops_post(dir_fd, fname, false);
+                let _ = label_ops_post(dir_fd, fname, false, label_context);
             }
         })?;
     let mut f = File::from(fd);
     let mut cleanup = TmpfileCleanup::new(dir_fd, p);
     if label {
-        crate::label_util::label_ops_post(f.as_fd(), "", true)?;
+        label_ops_post(f.as_fd(), "", true, label_context)?;
     }
     fchmod_umask(f.as_fd(), 0o644)?;
 

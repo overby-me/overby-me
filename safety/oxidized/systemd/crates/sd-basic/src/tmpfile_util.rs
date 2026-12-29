@@ -3,6 +3,9 @@ use crate::path_util::{
     NAME_MAX, path_extend, path_is_valid, path_join, path_simplify, path_split_prefix_filename,
 };
 use crate::random_util::random_u64;
+use crate::selinux_util::{
+    LabelContext, mac_selinux_create_file_clear, mac_selinux_create_file_prepare_at,
+};
 use crate::sync_util::fsync_full;
 use crate::{Errno, Result, errno};
 use nix::fcntl::{OFlag, openat, renameat};
@@ -53,6 +56,28 @@ pub fn fopen_temporary_at(dir_fd: BorrowedFd, path: &str) -> Result<(File, Strin
 
 pub fn fopen_temporary(path: &str) -> Result<(File, String)> {
     fopen_temporary_at(crate::fd_util::AT_FDCWD, path)
+}
+
+/// The same with the security label for `target`, which the file is to be renamed to. The context is for files below another root
+/// directory.
+pub fn fopen_temporary_at_label(
+    dir_fd: BorrowedFd,
+    target: &str,
+    path: &str,
+    label_context: Option<&LabelContext>,
+) -> Result<(File, String)> {
+    mac_selinux_create_file_prepare_at(dir_fd, target, libc::S_IFREG, label_context)?;
+    let r = fopen_temporary_at(dir_fd, path);
+    mac_selinux_create_file_clear();
+    r
+}
+
+pub fn fopen_temporary_label(
+    target: &str,
+    path: &str,
+    label_context: Option<&LabelContext>,
+) -> Result<(File, String)> {
+    fopen_temporary_at_label(crate::fd_util::AT_FDCWD, target, path, label_context)
 }
 
 /// A new file in the directory `path`, by default the one for temporary files.

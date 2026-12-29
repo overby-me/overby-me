@@ -10,6 +10,7 @@ extern crate sd_basic;
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
+    recommended: "libselinux.so.1";
     suggested: "libcrypto.so.4", "libcryptsetup.so.12";
 }
 

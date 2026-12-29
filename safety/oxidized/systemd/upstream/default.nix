@@ -13,15 +13,35 @@
     complete = true;
   };
 
-  runner = systemd:
-    import ./run.nix {
-      inherit pkgs pristine;
-      image = import ./image.nix {inherit pkgs kernelPackages pristine systemd;};
-    };
+  image = systemd: import ./image.nix {inherit pkgs kernelPackages pristine systemd;};
+
+  fedora = import ./fedora {
+    inherit pkgs pristine;
+    inherit (image pristine) fixtures firmwareVariables;
+  };
+  # They want the policy or the packages of a distribution.
+  fedoraTests = ["TEST-06-SELINUX" "TEST-88-UPGRADE"];
+
+  runner = systemd: fedoraPackages: let
+    run = image: import ./run.nix {inherit pkgs pristine image;};
+    own = run (image systemd);
+    onFedora = run (fedora.runnable (fedora.image fedoraPackages));
+  in {
+    inherit (own) boot;
+    bootFedora = onFedora.boot;
+    check = args:
+      (
+        if lib.elem args.name fedoraTests
+        then onFedora
+        else own
+      )
+      .check
+      args;
+  };
 in {
-  inherit pristine package;
-  upstream = runner pristine;
-  ours = runner package;
+  inherit pristine package fedora;
+  upstream = runner pristine fedora.packages;
+  ours = runner package fedora.ourPackages;
 
   # Every test upstream registers. `registry` fails when this list is stale.
   tests = lib.filter (t: t != "") (lib.splitString "\n" (lib.readFile ./tests.txt));

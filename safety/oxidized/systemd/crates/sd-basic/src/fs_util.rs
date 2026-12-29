@@ -21,6 +21,7 @@ use crate::path_util::{
     path_make_relative_parent, path_simplify, path_startswith_full,
 };
 use crate::random_util::random_bytes;
+use crate::selinux_util::LabelContext;
 use crate::stat_util::{
     FileStat, MODE_INVALID, fd_verify_directory, fd_verify_regular, fd_verify_socket, is_dir,
     proc_mounted, stat_inode_same,
@@ -484,6 +485,17 @@ pub fn symlinkat_atomic_full(
     linkpath: &str,
     flags: SymlinkFlags,
 ) -> Result {
+    symlinkat_atomic_full_label(target, atfd, linkpath, flags, None)
+}
+
+/// The context is for links below another root directory, see [`crate::label_util::mac_label_context_new`].
+pub fn symlinkat_atomic_full_label(
+    target: &str,
+    atfd: BorrowedFd,
+    linkpath: &str,
+    flags: SymlinkFlags,
+    label_context: Option<&LabelContext>,
+) -> Result {
     let relpath;
     let mut target = target;
     if flags.contains(SymlinkFlags::MAKE_RELATIVE) {
@@ -494,9 +506,9 @@ pub fn symlinkat_atomic_full(
         if !flags.contains(SymlinkFlags::LABEL) {
             return symlinkat(target, atfd, t);
         }
-        label_ops_pre(atfd, linkpath, libc::S_IFLNK)?;
+        label_ops_pre(atfd, linkpath, libc::S_IFLNK, label_context)?;
         let r = symlinkat(target, atfd, t);
-        r.and(label_ops_post(atfd, t, r.is_ok()))
+        r.and(label_ops_post(atfd, t, r.is_ok(), label_context))
     })
 }
 
@@ -982,8 +994,8 @@ pub fn xopenat_full(
         let created = x.made_dir || x.made_file;
         if x.labelling {
             let _ = match &x.fd {
-                Some(fd) => label_ops_post(fd.as_fd(), "", created),
-                None => label_ops_post(dir_fd, path, created),
+                Some(fd) => label_ops_post(fd.as_fd(), "", created, None),
+                None => label_ops_post(dir_fd, path, created, None),
             };
         }
         if created {
@@ -1028,7 +1040,7 @@ fn xopenat_inner(
         } else {
             libc::S_IFREG
         };
-        label_ops_pre(dir_fd, path, kind)?;
+        label_ops_pre(dir_fd, path, kind, None)?;
         x.labelling = true;
     }
 
@@ -1106,7 +1118,7 @@ fn xopenat_inner(
     }
     if x.labelling {
         x.labelling = false;
-        label_ops_post(fd, "", x.made_file || x.made_dir)?;
+        label_ops_post(fd, "", x.made_file || x.made_dir, None)?;
     }
     if xopen_flags.intersects(XOpenFlags::COW | XOpenFlags::NOCOW) {
         let value = if xopen_flags.contains(XOpenFlags::NOCOW) {

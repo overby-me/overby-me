@@ -1,9 +1,9 @@
 //! The part of `src/sysext/sysext.c` that merges extensions into the hierarchies of the host and takes them out again.
 
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 
 use indexmap::{IndexMap, IndexSet};
-use nix::fcntl::{OFlag, openat};
+use nix::fcntl::{OFlag, open, openat};
 use nix::mount::{MntFlags, MsFlags};
 use nix::sys::stat::{
     FchmodatFlags, Mode, UtimensatFlags, fchmod, fchmodat, fstat, lstat, stat, utimensat,
@@ -14,13 +14,14 @@ use sd_basic::devnum_util::{format_devnum, parse_devnum};
 use sd_basic::escape::{UnescapeFlags, cescape, cunescape, shell_escape};
 use sd_basic::fd_util::{AT_FDCWD, fd_reopen};
 use sd_basic::fileio::{
-    WriteStringFileFlags, read_full_file_string, read_one_line_file, write_string_file,
+    WriteStringFileFlags, read_full_file_string, read_one_line_file, write_string_file_full_label,
 };
 use sd_basic::fs_util::access_nofollow;
 use sd_basic::image_policy::{
     IMAGE_POLICY_CONFEXT_STRICT, IMAGE_POLICY_DENY, IMAGE_POLICY_SYSEXT_STRICT, ImagePolicy,
 };
 use sd_basic::initrd_util::in_initrd;
+use sd_basic::label_util::LabelFixFlags;
 use sd_basic::log::{LOG_DEBUG, LOG_ERR, LOG_WARNING};
 use sd_basic::missing_syscall::{MOVE_MOUNT_F_EMPTY_PATH, MOVE_MOUNT_T_EMPTY_PATH, move_mount};
 use sd_basic::mkdir::mkdir_p;
@@ -39,6 +40,7 @@ use sd_basic::process_util::{
     ForkFlags, ForkResult, WaitFlags, pidref_safe_fork, pidref_wait_for_terminate_and_check,
 };
 use sd_basic::rm_rf::{RemoveFlags, rm_rf};
+use sd_basic::selinux_util::{mac_selinux_fix_full, mac_selinux_init};
 use sd_basic::stat_util::{dir_is_empty, inode_same, path_is_read_only_fs};
 use sd_basic::string_util::strverscmp_improved;
 use sd_basic::strv::{strv_env_pairs_get, strv_split, strv_split_newlines};
@@ -492,6 +494,7 @@ fn resolve_mutable_directory(
             .map_err(|e| log_error_errno!(e, "Failed to reopen '{full}'"))?;
         fchmod(&chmod_fd, Mode::from_bits_truncate(hierarchy_mode))
             .map_err(|e| log_error_errno!(e, "Failed to chmod directory '{full}'"))?;
+        fix_label(chmod_fd.as_fd(), hierarchy, &full)?;
     }
 
     none_if_missing(chase(&path, root, ChaseFlags::PREFIX_ROOT))
@@ -714,8 +717,10 @@ impl OverlayFSPaths {
         };
         make(overlay_path)?;
         make(meta_path)?;
+        fix_directory_label(meta_path, &self.hierarchy, meta_path)?;
         if let Some((_, work_dir)) = self.upper_and_work_dir() {
             make(work_dir)?;
+            fix_directory_label(work_dir, &self.hierarchy, work_dir)?;
         }
 
         // The merged directory has the mode of the layer on top.
@@ -762,6 +767,19 @@ impl OverlayFSPaths {
 /// Describes the merge inside of the merged hierarchy, for others to see what it is, and for ourselves to recognize it.
 /// Strictly speaking the layers must not change while they are mounted, but that does no harm according to the
 /// documentation of the kernel.
+/// What is to be mounted over the hierarchy gets the label that it has there.
+fn fix_label(fd: BorrowedFd, hierarchy: &str, what: &str) -> Result {
+    mac_selinux_fix_full(fd, None, Some(hierarchy), LabelFixFlags::empty(), None)
+        .map_err(|e| log_error_errno!(e, "Failed to fix SELinux label for '{what}'"))
+}
+
+fn fix_directory_label(path: &str, hierarchy: &str, what: &str) -> Result {
+    let flags = OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+    let fd = open(path, flags, Mode::empty())
+        .map_err(|e| log_error_errno!(e, "Failed to open directory '{path}'"))?;
+    fix_label(fd.as_fd(), hierarchy, what)
+}
+
 fn store_info_in_meta(
     c: &Context,
     op: &OverlayFSPaths,
@@ -774,10 +792,18 @@ fn store_info_in_meta(
     let info = c.info();
     let dir = path_join(&[meta_path, info.dot_directory_name]);
     mkdir_p(&dir, 0o755).map_err(|e| log_error_errno!(e, "Failed to create directory '{dir}'"))?;
+    fix_directory_label(&dir, &op.hierarchy, &op.hierarchy)?;
     let write = |name: &str, what: &str, contents: &str, flags: WriteStringFileFlags| {
         let f = path_join(&[&dir, name]);
         let flags = flags | WriteStringFileFlags::CREATE | WriteStringFileFlags::LABEL;
-        write_string_file(&f, contents, flags)
+        // Which of the files it is makes no difference to upstream, except for this one.
+        let label_name = if name == "work_dir" {
+            name
+        } else {
+            info.short_identifier_plural
+        };
+        let label_path = path_join(&[&op.hierarchy, info.dot_directory_name, label_name]);
+        write_string_file_full_label(AT_FDCWD, &f, contents, flags, None, Some(&label_path), None)
             .map_err(|e| log_error_errno!(e, "Failed to write {what}'{f}'"))
     };
     let verbatim = WriteStringFileFlags::AVOID_NEWLINE;
@@ -868,6 +894,7 @@ fn merge_hierarchy(
     overlay_path: &str,
     workspace: &str,
 ) -> Result {
+    let _ = mac_selinux_init();
     let used_paths = determine_used_extensions(hierarchy, paths)?;
     if used_paths.is_empty() && c.mutable == MutableMode::No {
         return Ok(());

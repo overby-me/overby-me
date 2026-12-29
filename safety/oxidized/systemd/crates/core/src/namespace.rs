@@ -63,6 +63,7 @@ use sd_basic::process_util::{
     ForkFlags, ForkResult, WaitFlags, pidref_safe_fork, pidref_wait_for_terminate_and_check,
 };
 use sd_basic::runtime_scope::RuntimeScope;
+use sd_basic::selinux_util::{mac_selinux_create_file_clear, mac_selinux_create_file_prepare};
 use sd_basic::socket_util::{receive_one_fd, send_one_fd, socketpair};
 use sd_basic::stat_util::{fd_is_fs_type, is_dir, is_symlink, stat_verify_device_node};
 use sd_basic::tmpfile_util::{mkdtemp_malloc, tempfn_random};
@@ -483,6 +484,7 @@ pub fn setup_tmp_dir_one(id: &str, prefix: &str) -> Result<String> {
         Some(&inner_dir),
         Some(prefix),
         LabelFixFlags::empty(),
+        None,
     ) {
         let _ = std::fs::remove_dir(&inner_dir);
         let _ = std::fs::remove_dir(&d);
@@ -1307,12 +1309,16 @@ fn clone_device_node(node: &str, temporary_mount: &str, make_devnode: &mut bool)
     let mut made = false;
     if *make_devnode {
         let kind = SFlag::from_bits_truncate(st.st_mode);
-        match mknod(
+        // The label of the original, which the policy knows by its path.
+        let _ = mac_selinux_create_file_prepare(node, st.st_mode, None);
+        let r = mknod(
             dn.as_str(),
             kind,
             Mode::from_bits_truncate(st.st_mode),
             st.st_rdev,
-        ) {
+        );
+        mac_selinux_create_file_clear();
+        match r {
             Ok(()) => made = true,
             // Do not try again for the other nodes either.
             Err(Errno::EPERM) => *make_devnode = false,
@@ -1414,8 +1420,14 @@ fn mount_private_dev(m: &MountEntry, p: &NamespaceParameters) -> Result {
         DEV_MOUNT_OPTIONS,
         Some(&options),
     )?;
-    label_fix_full(AT_FDCWD, Some(&dev.0), Some("/dev"), LabelFixFlags::empty())
-        .map_err(|e| log_debug_errno!(e, "Failed to fix label of '{}' as /dev/", dev.0))?;
+    label_fix_full(
+        AT_FDCWD,
+        Some(&dev.0),
+        Some("/dev"),
+        LabelFixFlags::empty(),
+        None,
+    )
+    .map_err(|e| log_debug_errno!(e, "Failed to fix label of '{}' as /dev/", dev.0))?;
 
     bind_mount_device_dir(t, "/dev/pts")?;
 
@@ -1621,6 +1633,7 @@ fn mount_tmpfs(m: &MountEntry) -> Result {
         Some(&m.path),
         Some(inner_path),
         LabelFixFlags::empty(),
+        None,
     )
     .map_err(|e| log_debug_errno!(e, "Failed to fix label of '{}' as '{inner_path}'", m.path))
 }
@@ -1973,6 +1986,7 @@ fn chase_bind_source(m: &mut MountEntry) -> Result<bool> {
             Some(&source),
             Some(m.unprefixed_path()),
             LabelFixFlags::empty(),
+            None,
         )
         .map_err(|e| log_error_errno!(e, "Failed to set label of the source directory {source}"))?;
     }

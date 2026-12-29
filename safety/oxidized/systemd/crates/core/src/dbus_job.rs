@@ -23,7 +23,7 @@ use crate::selinux_access::mac_selinux_unit_access_check;
 use crate::unit::unit_dbus_path;
 
 pub fn bus_job_method_cancel(m: &mut Manager, j: JobIdx, message: &Message) -> BusResult {
-    mac_selinux_unit_access_check(m, m[j].unit, message, "stop")?;
+    mac_selinux_unit_access_check!(m, m[j].unit, message, "stop")?;
 
     // The client that asked for the job may cancel it. Those on private connections have no name.
     let is_owner = message.bus() == m.bus.api_bus

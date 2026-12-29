@@ -94,6 +94,9 @@ macro_rules! __dlopen_library {
     ($kind:ident $p:ident "libpwquality.so.1") => {
         $crate::__dlopen_emit! { $kind pwquality $p "pwquality" "Support for password quality checks" "libpwquality.so.1" }
     };
+    ($kind:ident $p:ident "libselinux.so.1") => {
+        $crate::__dlopen_emit! { $kind selinux $p "selinux" "Support for SELinux" "libselinux.so.1" }
+    };
     ($kind:ident $p:ident "libssl.so.4") => {
         $crate::__dlopen_emit! { $kind libssl $p "libssl" "Support for TLS" "libssl.so.4", "libssl.so.3" }
     };
@@ -122,6 +125,18 @@ macro_rules! __dlopen_priority {
     };
     (suggested) => {
         "suggested"
+    };
+}
+
+/// Whether this build uses the library. This is for the notes of programs. The anchored ones go with the function that loads it.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __dlopen_enabled {
+    (selinux) => {
+        $crate::config::HAVE_SELINUX as i32
+    };
+    ($tag:ident) => {
+        1
     };
 }
 
@@ -183,9 +198,12 @@ macro_rules! __dlopen_emit {
     }};
     (plain $tag:ident $p:ident $feature:literal $description:literal $($soname:literal),+) => {
         std::arch::global_asm!(
+            ".if {enabled}",
             ".pushsection .note.dlopen, \"aR\", %note",
             $crate::__dlopen_payload!($p $feature $description $($soname)+),
             ".popsection",
+            ".endif",
+            enabled = const $crate::__dlopen_enabled!($tag),
         );
     };
 }

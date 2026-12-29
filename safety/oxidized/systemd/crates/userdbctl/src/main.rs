@@ -5,6 +5,10 @@ extern crate sd_basic;
 
 sd_basic::link_shared_library!();
 
+sd_basic::dlopen_notes! {
+    recommended: "libselinux.so.1";
+}
+
 mod credentials;
 
 use std::ffi::{CString, OsString};

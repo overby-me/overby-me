@@ -643,7 +643,7 @@ fn fill_and_move_workspace(
     workspace: &str,
     cred_dir: &str,
 ) -> Result<Moved> {
-    let _ = label_fix_full(dfd, None, Some(cred_dir), LabelFixFlags::empty());
+    let _ = label_fix_full(dfd, None, Some(cred_dir), LabelFixFlags::empty(), None);
     acquire_credentials(context, dfd, false)?;
 
     match nix::fcntl::renameat(AT_FDCWD, workspace, AT_FDCWD, cred_dir) {
@@ -698,7 +698,13 @@ fn setup_credentials_internal(
     };
 
     let dfd = fd_reopen(mfd.as_fd(), OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)?;
-    let _ = label_fix_full(dfd.as_fd(), None, Some(cred_dir), LabelFixFlags::empty());
+    let _ = label_fix_full(
+        dfd.as_fd(),
+        None,
+        Some(cred_dir),
+        LabelFixFlags::empty(),
+        None,
+    );
     acquire_credentials(context, dfd.as_fd(), true)?;
     credentials_dir_finalize_permissions(dfd.as_fd(), context.uid, context.gid, true)
         .map_err(|e| log_debug_errno!(e, "Failed to adjust ACLs of credentials dir"))?;

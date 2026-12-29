@@ -10,12 +10,11 @@ use sd_basic::errno::errno_of;
 use sd_basic::fd_util::AT_FDCWD;
 use sd_basic::fileio::{LONG_LINE_MAX, read_stripped_line};
 use sd_basic::fs_util::{SymlinkFlags, conservative_rename, symlinkat_atomic_full};
-use sd_basic::label_util::{label_ops_post, label_ops_pre};
 use sd_basic::log::SyntaxLocation;
 use sd_basic::path_util::path_extract_filename;
 use sd_basic::stat_util::{stat_inode_same, stat_inode_unmodified};
 use sd_basic::string_util::first_word;
-use sd_basic::tmpfile_util::{TmpfileCleanup, fopen_temporary};
+use sd_basic::tmpfile_util::{TmpfileCleanup, fopen_temporary_label};
 use sd_basic::{log_syntax, string_table};
 use sd_dns::resolve_util::{
     PRIVATE_STATIC_RESOLV_CONF, PRIVATE_STUB_RESOLV_CONF, PRIVATE_UPLINK_RESOLV_CONF,
@@ -292,15 +291,8 @@ options edns0 trust-ad
 
 /// A new file that is to replace the one at `path`. It is removed unless that happens.
 fn new_file(path: &str, contents: &str) -> Result<TmpfileCleanup<'static>> {
-    label_ops_pre(AT_FDCWD, path, libc::S_IFREG)
-        .and_then(|()| {
-            let r = fopen_temporary(path);
-            let name = r.as_ref().map_or(path, |(_, t)| t);
-            let labelled = label_ops_post(AT_FDCWD, name, r.is_ok());
-            let (f, t) = r?;
-            let temp = TmpfileCleanup::new(AT_FDCWD, Some(t));
-            labelled.map(|()| (f, temp))
-        })
+    fopen_temporary_label(path, path, None)
+        .map(|(f, t)| (f, TmpfileCleanup::new(AT_FDCWD, Some(t))))
         .map_err(|e| log_warning_errno!(e, "Failed to open new {path} for writing, ignoring"))
         .and_then(|(mut f, temp)| {
             let _ = fchmod(&f, Mode::from_bits_truncate(0o644));

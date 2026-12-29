@@ -18,7 +18,7 @@ use sd_basic::errno::{errno_is_ioctl_not_supported, errno_is_not_supported, errn
 use sd_basic::fd_util::fd_reopen;
 use sd_basic::fs_util::{
     SymlinkFlags, fchmod_opath, mkfifoat_atomic, mknodat_atomic, readlinkat_malloc,
-    symlinkat_atomic_full,
+    symlinkat_atomic_full_label,
 };
 use sd_basic::io_util::loop_write;
 use sd_basic::label_util::{LabelFixFlags, label_fix_full};
@@ -29,6 +29,7 @@ use sd_basic::path_util::{
     path_is_normalized, path_join,
 };
 use sd_basic::rm_rf::{RemoveFlags, rm_rf_child};
+use sd_basic::selinux_util::{mac_selinux_create_file_clear, mac_selinux_create_file_prepare};
 use sd_basic::stat_util::FileStat;
 use sd_basic::sysctl_util::sysctl_read_int;
 use sd_basic::umask_util::UmaskGuard;
@@ -142,7 +143,26 @@ pub fn fd_set_perms(
         return Ok(());
     }
     log_debug!("Relabelling \"{path}\"");
-    label_fix_full(fd, None, Some(path), LabelFixFlags::empty())
+    label_fix_full(
+        fd,
+        None,
+        Some(path),
+        LabelFixFlags::empty(),
+        c.label_context.as_ref(),
+    )
+}
+
+/// The inode that this creates gets the label for the path from the start. If that fails, there is still [`fd_set_perms`].
+fn with_label<T>(
+    c: &Context,
+    path: &str,
+    file_type: libc::mode_t,
+    create: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let _ = mac_selinux_create_file_prepare(path, file_type, c.label_context.as_ref());
+    let r = create();
+    mac_selinux_create_file_clear();
+    r
 }
 
 fn change_perms(
@@ -794,7 +814,9 @@ pub fn create_file(c: &Context, i: &Item, path: &str) -> Result {
     let fd = {
         let _umask = UmaskGuard::new(0);
         let flags = OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | WRITE_FLAGS;
-        open_at(dir_fd.as_fd(), &bn, flags, i.mode)
+        with_label(c, path, libc::S_IFREG, || {
+            open_at(dir_fd.as_fd(), &bn, flags, i.mode)
+        })
     };
     match fd {
         Ok(fd) => {
@@ -838,7 +860,9 @@ pub fn truncate_file(c: &Context, i: &Item, path: &str) -> Result {
     if matches!(fd, Err(Errno::ENOENT)) {
         creation = Creation::Normal;
         let _umask = UmaskGuard::new(0);
-        fd = open_at(dir_fd.as_fd(), &bn, flags | OFlag::O_CREAT, i.mode);
+        fd = with_label(c, path, libc::S_IFREG, || {
+            open_at(dir_fd.as_fd(), &bn, flags | OFlag::O_CREAT, i.mode)
+        });
     }
 
     let mut erofs = false;
@@ -960,7 +984,7 @@ pub fn create_directory_or_subvolume(
         log_action!(c, "Would create", "Creating", "directory \"{path}\"");
         if !c.args.dry_run {
             let _umask = UmaskGuard::new(0);
-            r = mkdirat_label(pfd.as_fd(), &bn, mode);
+            r = mkdirat_label(pfd.as_fd(), &bn, mode, c.label_context.as_ref());
         }
     }
     if c.args.dry_run {
@@ -1090,15 +1114,12 @@ struct Node<'a> {
     not_a: &'a str,
 }
 
-fn make_node(dfd: BorrowedFd, bn: &str, i: &Item, file_type: libc::mode_t) -> Result {
+fn make_node(c: &Context, dfd: BorrowedFd, bn: &str, i: &Item, file_type: libc::mode_t) -> Result {
     let perm = Mode::from_bits_truncate(i.mode);
-    mknodat(
-        dfd,
-        bn,
-        SFlag::from_bits_truncate(file_type),
-        perm,
-        i.major_minor,
-    )
+    let kind = SFlag::from_bits_truncate(file_type);
+    with_label(c, &i.path, file_type, || {
+        mknodat(dfd, bn, kind, perm, i.major_minor)
+    })
 }
 
 /// Creates the inode, or replaces what is there if asked to. None if there is nothing left to do.
@@ -1109,11 +1130,10 @@ fn create_node(
     bn: &str,
     n: &Node,
 ) -> Result<Option<(OwnedFd, FileStat, Creation)>> {
-    let _ = c;
     let path = i.path.as_str();
     let r = {
         let _umask = UmaskGuard::new(0);
-        make_node(dfd, bn, i, n.file_type)
+        make_node(c, dfd, bn, i, n.file_type)
     };
     let device = n.file_type != libc::S_IFIFO;
     let skip = |e: Errno| {
@@ -1150,11 +1170,13 @@ fn create_node(
 
     let mut r = {
         let _umask = UmaskGuard::new(0);
-        if device {
-            mknodat_atomic(dfd, bn, i.mode | n.file_type, i.major_minor)
-        } else {
-            mkfifoat_atomic(dfd, bn, i.mode)
-        }
+        with_label(c, path, n.file_type, || {
+            if device {
+                mknodat_atomic(dfd, bn, i.mode | n.file_type, i.major_minor)
+            } else {
+                mkfifoat_atomic(dfd, bn, i.mode)
+            }
+        })
     };
     if device
         && let Err(e) = r
@@ -1165,7 +1187,7 @@ fn create_node(
     if matches!(r, Err(Errno::EISDIR | Errno::EEXIST | Errno::ENOTEMPTY)) {
         rm_rf_child(dfd, bn, RemoveFlags::PHYSICAL)
             .map_err(|e| log_error_errno!(e, "rm -rf {path} failed"))?;
-        r = make_node(dfd, bn, i, n.file_type);
+        r = make_node(c, dfd, bn, i, n.file_type);
     }
     r.map_err(|e| log_error_errno!(e, "Failed to create {}", n.create))?;
 
@@ -1273,7 +1295,9 @@ pub fn create_symlink(c: &Context, i: &Item) -> Result {
     }
     let pfd = path_open_parent_safe(c, path, i.allow_failure)?;
 
-    let r = nix::unistd::symlinkat(target, &pfd, bn.as_str());
+    let r = with_label(c, path, libc::S_IFLNK, || {
+        nix::unistd::symlinkat(target, &pfd, bn.as_str())
+    });
     let mut creation = if r.is_ok() {
         Creation::Normal
     } else {
@@ -1297,7 +1321,10 @@ pub fn create_symlink(c: &Context, i: &Item) -> Result {
         }
         drop(fd);
 
-        let replace = || symlinkat_atomic_full(target, pfd.as_fd(), &bn, SymlinkFlags::LABEL);
+        let replace = || {
+            let context = c.label_context.as_ref();
+            symlinkat_atomic_full_label(target, pfd.as_fd(), &bn, SymlinkFlags::LABEL, context)
+        };
         let mut r = replace();
         if matches!(r, Err(Errno::EISDIR | Errno::EEXIST | Errno::ENOTEMPTY)) {
             rm_rf_child(pfd.as_fd(), &bn, RemoveFlags::PHYSICAL)

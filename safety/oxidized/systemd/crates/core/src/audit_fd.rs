@@ -5,6 +5,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use sd_basic::capability_util::{CAP_AUDIT_WRITE, have_effective_cap};
 use sd_basic::libaudit_util::{
+    audit_log_user_avc_message as log_user_avc_message,
     audit_log_user_comm_message as log_user_comm_message, open_audit_fd_or_warn,
 };
 use sd_basic::{Errno, Result};
@@ -40,6 +41,17 @@ pub fn close_core_audit_fd() {
 pub fn audit_log_user_comm_message(kind: i32, message: &str, comm: &str, success: bool) -> Result {
     match &*audit_fd() {
         Some(Ok(fd)) => log_user_comm_message(fd.as_fd(), kind, message, comm, success),
+        Some(Err(e)) => Err(*e),
+        None => Err(Errno::EBADF),
+    }
+}
+
+/// Sends a decision of SELinux. `kind` is `AUDIT_USER_AVC` or `AUDIT_USER_SELINUX_ERR`.
+pub fn audit_log_user_avc_message(kind: i32, message: &str) -> Result {
+    match &*audit_fd() {
+        Some(Ok(fd)) => {
+            log_user_avc_message(fd.as_fd(), kind, message, nix::unistd::getuid().as_raw())
+        }
         Some(Err(e)) => Err(*e),
         None => Err(Errno::EBADF),
     }

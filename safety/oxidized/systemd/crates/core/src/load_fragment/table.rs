@@ -15,6 +15,7 @@ use sd_basic::conf_parser::{
     config_parse_sec_def_infinity, config_parse_sec_fix_0, config_parse_signal,
     config_parse_string, config_parse_tristate, config_parse_unsigned, config_parse_warn_compat,
 };
+use sd_basic::config::HAVE_SELINUX;
 use sd_basic::unit_def::{ExecDirectoryType, UnitDependency};
 
 use super::cgroup::*;
@@ -122,6 +123,13 @@ pub(super) fn lookup<'a>(section: Option<&str>, name: &str) -> Option<ConfigItem
 fn value_of(parser: &str) -> &'static str {
     match parser {
         "config_parse_warn_compat" => "NOTSUPPORTED",
+        "config_parse_exec_selinux_context" | "config_parse_socket_selinux_context_from_net"
+            if !HAVE_SELINUX =>
+        {
+            "NOTSUPPORTED"
+        }
+        "config_parse_exec_selinux_context" => "LABEL",
+        "config_parse_socket_selinux_context_from_net" => "BOOLEAN",
         "config_parse_int" => "INTEGER",
         "config_parse_unsigned" => "UNSIGNED",
         "config_parse_iec_size" | "config_parse_iec_uint64" | "config_parse_si_uint64" => "SIZE",
@@ -474,7 +482,7 @@ const SOCKET: &[Setting] = settings! { u:
     "SmackLabel": config_parse_unit_string_printf -> u.socket_mut().smack;
     "SmackLabelIPIn": config_parse_unit_string_printf -> u.socket_mut().smack_ip_in;
     "SmackLabelIPOut": config_parse_unit_string_printf -> u.socket_mut().smack_ip_out;
-    "SELinuxContextFromNet": config_parse_warn_compat[Disabled::Configuration];
+    "SELinuxContextFromNet": config_parse_socket_selinux_context_from_net[Disabled::Configuration];
 };
 
 const MOUNT: &[Setting] = settings! { u:
@@ -720,7 +728,7 @@ const EXEC_CONTEXT: &[Setting] = settings! { u:
     "IgnoreSIGPIPE": config_parse_bool => u.exec_mut().ignore_sigpipe;
     "UtmpIdentifier": config_parse_unit_string_printf -> u.exec_mut().utmp_id;
     "UtmpMode": config_parse_exec_utmp_mode => u.exec_mut().utmp_mode;
-    "SELinuxContext": config_parse_warn_compat[Disabled::Configuration];
+    "SELinuxContext": config_parse_exec_selinux_context[Disabled::Configuration];
     "AppArmorProfile": config_parse_warn_compat[Disabled::Configuration];
     "SmackProcessLabel": config_parse_exec_smack_process_label;
     "ProtectHostname": config_parse_protect_hostname;

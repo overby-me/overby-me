@@ -5,10 +5,7 @@ use crate::ansi_color::{ansi_highlight, ansi_normal, colors_enabled};
 pub const PROJECT_VERSION: u32 = 262;
 pub const PROJECT_VERSION_FULL: &str = "262.2";
 
-/// What the suite as a whole is built with.
-pub const SYSTEMD_FEATURES: &str = "+PAM +AUDIT -SELINUX -APPARMOR +IMA +IPE +SMACK +SECCOMP +GNUTLS +OPENSSL \
-+ACL +BLKID +CURL +ELFUTILS +FIDO2 +IDN2 +KMOD +LIBCRYPTSETUP +LIBCRYPTSETUP_PLUGINS +LIBFDISK +PCRE2 +PWQUALITY \
-+P11KIT +QRENCODE +TPM2 +BZIP2 +LZ4 +XZ +ZLIB +ZSTD +BPF_FRAMEWORK +BTF +XKBCOMMON +UTMP +LIBARCHIVE";
+pub use sd_basic::build::SYSTEMD_FEATURES;
 
 fn systemd_features_with_color() -> String {
     let word = |w: &str| match w.as_bytes()[0] {

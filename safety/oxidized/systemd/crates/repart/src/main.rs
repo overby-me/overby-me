@@ -4,7 +4,7 @@ sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
     required: "libblkid.so.1", "libfdisk.so.1";
-    recommended: "libcrypto.so.4", "libcryptsetup.so.12";
+    recommended: "libcrypto.so.4", "libcryptsetup.so.12", "libselinux.so.1";
 }
 
 mod arguments;

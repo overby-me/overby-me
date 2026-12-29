@@ -9,9 +9,9 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | | Number | Override |
 |-|-|-|
 | Integration tests that upstream registers | 106 | none is patched, replaced or shortened |
-| of these, skip themselves | 3 | as with C, [below](#tests-that-skip) |
+| of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
-| Unit test programs in upstream's sources (`test-*.c`) | 414 | 84 have no counterpart here, [below](#upstreams-unit-tests) |
+| Unit test programs in upstream's sources (`test-*.c`) | 414 | 83 have no counterpart here, [below](#upstreams-unit-tests) |
 | Our unit tests that are ignored by default | 94 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
@@ -19,21 +19,20 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 
 `upstream/` runs them as upstream ships them: the 1,282 files of upstream's `test/` that get installed are the same in the image, byte
 for byte (compared on 2026-12-28). The guest's own exit status is the verdict, and a test that skips never counts as a pass:
-[TESTING.md](TESTING.md#upstreams-integration-suite). 17 of the 103 tests that do not skip consist of subtests, 246 together,
-which makes 332 units that boot on their own.
+[TESTING.md](TESTING.md#upstreams-integration-suite). 17 of the 105 tests that do not skip consist of subtests, 246 together,
+which makes 334 units that boot on their own.
 
 ### Tests that skip
 
 | Test | Why | What it would take |
 |-|-|-|
-| TEST-06-SELINUX | wants the policy of CentOS, Fedora or openSUSE | such an image, and SELinux in this port, which has none |
-| TEST-88-UPGRADE | wants two sets of rpm or deb packages | packages of this port for one of these distributions |
 | TEST-94-COCO | wants a host with SEV-SNP or TDX | the hardware |
 
 ### Parts that skip inside passing tests
 
 The table is in [TESTING.md](TESTING.md#upstreams-integration-suite), since it holds for upstream's programs too. The parts that say
-something about this port, and are not covered by it: SELinux and NetLabel, signed PCR policies on a TPM with SHA-1, `test_rps_cpu_multi` (4 CPUs), `locale-gen`.
+something about this port, and are not covered by it: NetLabel, signed PCR policies on a TPM with SHA-1, `test_rps_cpu_multi` (4 CPUs),
+`locale-gen`, and the SELinux options of nspawn, which were compared with C separately.
 
 ### Passes that say little
 
@@ -60,7 +59,7 @@ Repeat these before you look for a fault. Everything else that fails now and the
 
 ## Upstream's unit tests
 
-330 of the 414 files have a counterpart: a Rust test module of the same name, or one that says which C file it is from. The
+331 of the 414 files have a counterpart: a Rust test module of the same name, or one that says which C file it is from. The
 authors report all `TEST()` functions as ported for the DNS, DHCP, network, user record, netlink, hwdb and udev files that their entries
 name. For the others nobody has compared vector by vector. Fewer functions often means that several were put into one, but where there
 are far fewer something may be missing. Of `test-options.c` what follows `option_parsing_stops_at_second_nonoption` is not ported.
@@ -77,11 +76,11 @@ are far fewer something may be missing. Of `test-options.c` what follows `option
 | `test-ellipsize.c` | 7 | 1 |
 | `test-oomd-util.c` | 9 | 5, the others create cgroups |
 
-The 84 without a counterpart:
+The 83 without a counterpart:
 
 | Files | Why | What it would take |
 |-|-|-|
-| **36**, there is nothing to test: `alloc-util`, `bitfield`, `bus-queue-ref-cycle`, `bus-vtable`, `dlopen`, `dlopen-so`, `hash-funcs`, `hashmap`, `hashmap-plain`, `iovec-util`, `iovec-wrapper`, `label`, `logarithm`, `macro`, `math-util`, `memory-util`, `mempool`, `memstream-util`, `ordered-set`, `printf`, `prioq`, `raw-clone`, `sd-device-thread`, `selinux`, `set`, `set-disable-mempool`, `sizeof`, `static-destruct`, `strxcpyx`, `unaligned`; `fiber`, `fiber-io`, `fiber-ops`, `event-future`, `bus-fiber`, `main-func-fiber` | data structures, macros and memory management of C. Rust's standard library or `indexmap` stands in for them. The last six are about upstream's coroutines, which no program uses: [ARCHITECTURE.md](ARCHITECTURE.md#the-event-loop) | nothing |
+| **35**, there is nothing to test: `alloc-util`, `bitfield`, `bus-queue-ref-cycle`, `bus-vtable`, `dlopen`, `dlopen-so`, `hash-funcs`, `hashmap`, `hashmap-plain`, `iovec-util`, `iovec-wrapper`, `label`, `logarithm`, `macro`, `math-util`, `memory-util`, `mempool`, `memstream-util`, `ordered-set`, `printf`, `prioq`, `raw-clone`, `sd-device-thread`, `set`, `set-disable-mempool`, `sizeof`, `static-destruct`, `strxcpyx`, `unaligned`; `fiber`, `fiber-io`, `fiber-ops`, `event-future`, `bus-fiber`, `main-func-fiber` | data structures, macros and memory management of C. Rust's standard library or `indexmap` stands in for them. The last six are about upstream's coroutines, which no program uses: [ARCHITECTURE.md](ARCHITECTURE.md#the-event-loop) | nothing |
 | **6**, the thing itself is missing: `bcd`, `chid-match`, `efi-string`, `sbat` (boot loader); `libudev`, `udev-device-thread` (libudev) | see [DEVIATIONS.md](DEVIATIONS.md#not-there-at-all) | writing it |
 | **20**, programs to be run by hand, and benchmarks: `acd`, `bus-benchmark`, `chase-manual`, `compress-benchmark`, `coredump-stacktrace`, `dbus-name-holder`, `display-quota`, `dnssec-complex`, `execve`, `fdstore`, `hostname-pick-word`, `inhibit`, `ipcrm`, `ipv4ll-manual`, `netlink-manual`, `nft-set`, `ns`, `reread-partition-table-manual`, `resolved-dummy-server`, `session-properties` | they have no verdict of their own. The suite uses upstream's builds of those that it needs, against our daemons | nothing |
 | **22**, could be ported: `binfmt-util`, `bus-chat`, `bus-cleanup`, `chown-rec`, `console-stdio`, `date`, `engine`, `fiemap`, `group-record-nss`, `gunicode`, `loop-util`, `main-func`, `offline-passwd`, `parse-argument`, `pretty-print`, `progress-bar`, `reread-partition-table`, `sched-prio`, `sigbus`, `udev-builtin`, `utmp`, `verbs` | not done | `date`, `group-record-nss`, `gunicode`, `parse-argument`, `pretty-print`, `verbs` are an hour each. `engine` and `sched-prio` need units from upstream's `test/`. `binfmt-util`, `chown-rec`, `fiemap`, `loop-util`, `reread-partition-table`, `utmp` need root in a VM |

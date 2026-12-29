@@ -18,12 +18,17 @@ use std::rc::Rc;
 
 use bitflags::bitflags;
 use sd_basic::async_util::asynchronous_close;
+use sd_basic::chase::{ChaseFlags, chase, chaseat};
+use sd_basic::errno::{errno_is_not_supported, errno_is_privilege};
 use sd_basic::exit_status::ExitStatusSet;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::open_file::OpenFile;
 use sd_basic::pidref::{PidRef, pidref_is_set};
 use sd_basic::process_util::pidref_is_unwaited;
 use sd_basic::random_util::random_u64_range;
+use sd_basic::selinux_util::{
+    mac_selinux_enforcing, mac_selinux_get_create_label_from_exe, mac_selinux_use,
+};
 use sd_basic::socket_util::getpeername_pretty;
 use sd_basic::time::{DualTimestamp, USEC_INFINITY, USEC_PER_SEC, Usec, format_timespan, usec_add};
 use sd_basic::unit_def::{
@@ -1228,10 +1233,92 @@ fn service_release_resources(m: &mut Manager, u: UnitIdx) {
     }
 }
 
-/// `ENODATA` if there is no label to be known, which is always the case in a build without SELinux,
-/// where upstream's `mac_selinux_use()` is false.
-pub fn service_determine_exec_selinux_label(_m: &Manager, _u: UnitIdx) -> Result<String> {
-    Err(Errno::ENODATA)
+/// The label that the main program is executed with. `ENODATA` if there is none to be known.
+pub fn service_determine_exec_selinux_label(m: &Manager, u: UnitIdx) -> Result<String> {
+    if !mac_selinux_use() {
+        return Err(Errno::ENODATA);
+    }
+    let c = m[u].exec();
+    if let Some(label) = &c.selinux_context {
+        return Ok(label.clone());
+    }
+    if c.root_image.is_some()
+        || !c.extension_images.is_empty()
+        || !c.extension_directories.is_empty()
+        || c.root_mstack.is_some()
+    {
+        log_unit_debug!(
+            m,
+            u,
+            "Service with RootImage=, ExtensionImages=, ExtensionDirectories= or RootMStack= set cannot determine socket SELinux label before activation, ignoring."
+        );
+        return Err(Errno::ENODATA);
+    }
+
+    let s = m[u].service();
+    let command = s.exec_command[ServiceExecCommand::Start as usize]
+        .first()
+        .ok_or(Errno::ENODATA)?;
+    let chased = if c.root_directory_as_fd {
+        let root = s
+            .root_directory_fd
+            .as_ref()
+            .ok_or(Errno::EBADF)
+            .map(AsFd::as_fd);
+        root.and_then(|fd| chaseat(fd, fd, &command.path, ChaseFlags::TRIGGER_AUTOFS))
+    } else {
+        chase(
+            &command.path,
+            c.root_directory.as_deref(),
+            ChaseFlags::PREFIX_ROOT | ChaseFlags::TRIGGER_AUTOFS,
+        )
+    };
+    let path = match chased {
+        Ok(c) => c.path,
+        Err(e) => {
+            log_unit_debug_errno!(
+                m,
+                u,
+                e,
+                "Failed to resolve service binary '{}', ignoring",
+                command.path
+            );
+            return Err(Errno::ENODATA);
+        }
+    };
+
+    mac_selinux_get_create_label_from_exe(&path).map_err(|e| {
+        if errno_is_not_supported(e) {
+            log_unit_debug_errno!(
+                m,
+                u,
+                e,
+                "Reading SELinux label off binary '{path}' is not supported, ignoring"
+            );
+        } else if errno_is_privilege(e) {
+            log_unit_debug_errno!(
+                m,
+                u,
+                e,
+                "Can't read SELinux label off binary '{path}', due to privileges, ignoring"
+            );
+        } else if mac_selinux_enforcing() {
+            return log_unit_debug_errno!(
+                m,
+                u,
+                e,
+                "Failed to read SELinux label off binary '{path}'"
+            );
+        } else {
+            log_unit_debug_errno!(
+                m,
+                u,
+                e,
+                "Failed to read SELinux label off binary '{path}', SELinux in permissive mode, ignoring"
+            );
+        }
+        Errno::ENODATA
+    })
 }
 
 fn service_freezer_action(m: &mut Manager, u: UnitIdx, action: FreezerAction) -> Result<bool> {

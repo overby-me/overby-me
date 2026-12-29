@@ -23,7 +23,7 @@ use sd_basic::{
 };
 use sd_bus::bus_control::{SD_BUS_NAME_ALLOW_REPLACEMENT, SD_BUS_NAME_REPLACE_EXISTING};
 use sd_bus::bus_creds::{SD_BUS_CREDS_COMM, SD_BUS_CREDS_DESCRIPTION, SD_BUS_CREDS_PID};
-use sd_bus::bus_internal::interface_name_is_valid;
+use sd_bus::bus_internal::{interface_name_is_valid, object_path_startswith};
 use sd_bus::bus_introspect::Introspect;
 use sd_bus::bus_objects::{
     NodeEnumerator, ObjectFind, SD_BUS_VTABLE_DEPRECATED, SD_BUS_VTABLE_HIDDEN,
@@ -57,9 +57,10 @@ use crate::dbus_unit::{BUS_UNIT_CGROUP_VTABLE, BUS_UNIT_VTABLE};
 use crate::dbus_util::{BusObject, BusVtable, error_is_errno};
 use crate::job::JobType;
 use crate::manager::{
-    EVENT_PRIORITY_IPC, Manager, manager_add_job, manager_load_unit,
-    manager_load_unit_from_dbus_path, manager_unit_inactive_or_pending,
+    EVENT_PRIORITY_IPC, Manager, manager_add_job, manager_get_job_from_dbus_path,
+    manager_load_unit, manager_load_unit_from_dbus_path, manager_unit_inactive_or_pending,
 };
+use crate::selinux_access::{mac_selinux_access_check, mac_selinux_unit_access_check};
 use crate::unit::{UnitIdx, unit_dbus_path, unit_install_bus_match};
 
 const CONNECTIONS_MAX: usize = 4096;
@@ -386,6 +387,42 @@ static BUS_OBJECTS: [BusObjectImplementation; 2] = [
         )
     },
 ];
+
+/// Our own methods check access themselves. This is for the interfaces that every object has.
+pub fn mac_selinux_filter(m: &mut Manager, message: &Message) -> BusResult {
+    let verb = if message.is_method_call(Some("org.freedesktop.DBus.Properties"), Some("Set")) {
+        "reload"
+    } else if message.is_method_call(Some("org.freedesktop.DBus.Introspectable"), None)
+        || message.is_method_call(Some("org.freedesktop.DBus.Properties"), None)
+        || message.is_method_call(Some("org.freedesktop.DBus.ObjectManager"), None)
+        || message.is_method_call(Some("org.freedesktop.DBus.Peer"), None)
+    {
+        "status"
+    } else {
+        return Ok(());
+    };
+    let Some(path) = message.path() else {
+        return Ok(());
+    };
+
+    if object_path_startswith("/org/freedesktop/systemd1", path).is_some() {
+        return mac_selinux_access_check!(m, message, verb);
+    }
+    let u = if path == "/org/freedesktop/systemd1/unit/self" {
+        bus_query_sender_pidref(message)
+            .ok()
+            .and_then(|pidref| manager_get_unit_by_pidref(m, &pidref))
+    } else {
+        match manager_get_job_from_dbus_path(m, path) {
+            Ok(j) => Some(m[j].unit),
+            Err(_) => manager_load_unit_from_dbus_path(m, path).ok(),
+        }
+    };
+    match u {
+        Some(u) => mac_selinux_unit_access_check!(m, u, message, verb),
+        None => Ok(()),
+    }
+}
 
 /// `bus_add_implementation()`
 fn bus_add_implementation(

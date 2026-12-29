@@ -87,7 +87,7 @@ pub fn make_inaccessible_nodes(
         let path = path_join(&[parent_dir, name]);
 
         let r = if inode_type == libc::S_IFDIR {
-            mkdirat_label(dir.as_fd(), name, 0)
+            mkdirat_label(dir.as_fd(), name, 0, None)
         } else {
             mknodat_label(dir.as_fd(), name, inode_type, 0)
         };

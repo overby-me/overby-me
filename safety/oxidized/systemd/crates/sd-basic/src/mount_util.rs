@@ -1152,7 +1152,7 @@ pub fn make_mount_point_inode_from_mode(
     target_mode: libc::mode_t,
 ) -> Result {
     if source_mode & libc::S_IFMT == libc::S_IFDIR {
-        crate::mkdir::mkdirat_label(dir_fd, dest, target_mode & 0o7777)
+        crate::mkdir::mkdirat_label(dir_fd, dest, target_mode & 0o7777, None)
     } else {
         mknodat(
             dir_fd,

@@ -6,7 +6,7 @@ extern crate sd_basic;
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libcrypt.so.2";
+    recommended: "libcrypt.so.2", "libselinux.so.1";
     suggested: "libcrypto.so.4", "libcryptsetup.so.12", "libpwquality.so.1";
 }
 
@@ -17,6 +17,7 @@ use std::ffi::OsString;
 use std::io::{BufReader, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use nix::fcntl::{OFlag, open, openat};
 use nix::sys::stat::{Mode, umask};
@@ -26,11 +27,13 @@ use sd_basic::chase::{ChaseFlags, chase_and_open_parent_at};
 use sd_basic::config::ZONEINFO_DIR;
 use sd_basic::copy::{CopyFlags, copy_file_atomic_at};
 use sd_basic::creds_util::read_credential_string;
-use sd_basic::env_file::{WriteEnvFileFlags, write_env_file, write_vconsole_conf};
+use sd_basic::env_file::{WriteEnvFileFlags, write_env_file_label, write_vconsole_conf};
 use sd_basic::fd_util::{AT_FDCWD, stdio_fds};
-use sd_basic::fileio::{WriteStringFileFlags, read_one_line_file, write_string_file_at};
+use sd_basic::fileio::{WriteStringFileFlags, read_one_line_file, write_string_file_full_label};
 use sd_basic::firstboot_util::{FirstBootMode, firstboot_mode_from_cmdline};
-use sd_basic::fs_util::{SymlinkFlags, access_nofollow_at, readlink_malloc, symlinkat_atomic_full};
+use sd_basic::fs_util::{
+    SymlinkFlags, access_nofollow_at, readlink_malloc, symlinkat_atomic_full_label,
+};
 use sd_basic::glyph_util::{Glyph, emoji_enabled, glyph};
 use sd_basic::hostname_setup::hostname_substitute_wildcards;
 use sd_basic::hostname_util::{
@@ -40,7 +43,7 @@ use sd_basic::hostname_util::{
 use sd_basic::id128::{Id128, sd_id128_from_string, sd_id128_randomize};
 use sd_basic::image_policy::{ImagePolicy, parse_image_policy_argument};
 use sd_basic::kbd_util::{get_keymaps, keymap_exists, keymap_is_valid};
-use sd_basic::label_util::mac_init;
+use sd_basic::label_util::{mac_init, mac_label_context_new};
 use sd_basic::locale_setup::{
     LocaleLangFromEfiFlags, SYSTEMD_DEFAULT_LOCALE, etc_locale_conf, etc_vconsole_conf,
     locale_lang_from_efi,
@@ -53,6 +56,7 @@ use sd_basic::os_util::{
 use sd_basic::path_util::{empty_to_root, path_make_relative_parent};
 use sd_basic::plymouth_util::plymouth_hide_splash;
 use sd_basic::prompt_util::{Prompt, PromptFlags, chrome_hide, chrome_show, prompt_loop};
+use sd_basic::selinux_util::LabelContext;
 use sd_basic::stat_util::dir_fd_is_root;
 use sd_basic::terminal_util::{
     TerminalResetFlags, getttyname_harder, terminal_reset_defensive_locked, tty_is_vc_resolve,
@@ -475,6 +479,8 @@ fn keymap_is_ok(rfd: BorrowedFd, name: &str) -> bool {
 struct FirstBoot {
     args: Args,
     rfd: OwnedFd,
+    /// For the labels of files below `--root=`.
+    label_context: Option<Rc<LabelContext>>,
     welcome_done: bool,
     mute_console_link: Option<Varlink>,
     bus: Option<Bus>,
@@ -589,8 +595,9 @@ impl FirstBoot {
         }
     }
 
-    fn write_file(pfd: BorrowedFd, f: &str, contents: &str, name: &str) -> Result {
-        write_string_file_at(pfd, f, contents, REPLACE_FILE)
+    fn write_file(&self, pfd: BorrowedFd, f: &str, contents: &str, name: &str) -> Result {
+        let context = self.label_context.as_deref();
+        write_string_file_full_label(pfd, f, contents, REPLACE_FILE, None, None, context)
             .map_err(|e| log_error_errno!(e, "Failed to write {name}"))?;
         log_info!("{name} written.");
         Ok(())
@@ -697,8 +704,15 @@ impl FirstBoot {
         if locales.is_empty() {
             return Ok(false);
         }
-        write_env_file::<&str, _>(pfd.as_fd(), &f, &[], &locales, WriteEnvFileFlags::LABEL)
-            .map_err(|e| log_error_errno!(e, "Failed to write {NAME}"))?;
+        write_env_file_label::<&str, _>(
+            pfd.as_fd(),
+            &f,
+            &[],
+            &locales,
+            WriteEnvFileFlags::LABEL,
+            self.label_context.as_deref(),
+        )
+        .map_err(|e| log_error_errno!(e, "Failed to write {NAME}"))?;
         log_info!("{NAME} written.");
         Ok(true)
     }
@@ -840,9 +854,16 @@ impl FirstBoot {
         else {
             return Ok(());
         };
+        let context = self.label_context.clone();
         let create = |target: &str| {
-            symlinkat_atomic_full(target, pfd.as_fd(), &f, SymlinkFlags::LABEL)
-                .map_err(|e| log_error_errno!(e, "Failed to create /etc/localtime symlink"))
+            symlinkat_atomic_full_label(
+                target,
+                pfd.as_fd(),
+                &f,
+                SymlinkFlags::LABEL,
+                context.as_deref(),
+            )
+            .map_err(|e| log_error_errno!(e, "Failed to create /etc/localtime symlink"))
         };
         if self.may_copy(self.args.copy_timezone)? {
             match readlink_malloc(etc_localtime()) {
@@ -985,7 +1006,7 @@ impl FirstBoot {
         {
             return Ok(());
         }
-        Self::write_file(
+        self.write_file(
             pfd.as_fd(),
             &f,
             resolved.as_deref().unwrap_or(template),
@@ -1002,7 +1023,7 @@ impl FirstBoot {
             log_debug!("Initialization of machine-id was not requested, skipping.");
             return Ok(());
         };
-        Self::write_file(pfd.as_fd(), "machine-id", &id.to_string(), NAME)
+        self.write_file(pfd.as_fd(), "machine-id", &id.to_string(), NAME)
     }
 
     fn process_machine_tags(&mut self) -> Result {
@@ -1033,7 +1054,7 @@ impl FirstBoot {
             return Ok(());
         };
         let c = format!("TAGS=\"{}\"\n", tags.join(":"));
-        Self::write_file(pfd.as_fd(), "machine-info", &c, NAME)
+        self.write_file(pfd.as_fd(), "machine-info", &c, NAME)
     }
 
     fn process_kernel_cmdline(&self) -> Result {
@@ -1046,7 +1067,7 @@ impl FirstBoot {
             log_debug!("Creation of {NAME} was not requested, skipping.");
             return Ok(());
         };
-        Self::write_file(pfd.as_fd(), "cmdline", cmdline, NAME)
+        self.write_file(pfd.as_fd(), "cmdline", cmdline, NAME)
     }
 
     fn reset_one(&self, path: &str) -> Result {
@@ -1232,6 +1253,11 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
         open(root, OFlag::O_DIRECTORY | OFlag::O_CLOEXEC, Mode::empty())
             .map_err(|e| log_error_errno!(e, "Failed to open {root}"))?
     };
+    let root = args.root.as_deref();
+    let label_context = mac_label_context_new(root).map_err(|e| {
+        let root = root.unwrap_or_default();
+        log_error_errno!(e, "Failed to initialize label context for root '{root}'")
+    })?;
     let _prefix = args
         .image
         .as_ref()
@@ -1241,6 +1267,7 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     let mut c = FirstBoot {
         args,
         rfd,
+        label_context: label_context.map(Rc::new),
         welcome_done: false,
         mute_console_link: None,
         bus: None,

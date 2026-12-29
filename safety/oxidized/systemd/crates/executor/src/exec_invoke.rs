@@ -95,6 +95,7 @@ use sd_basic::random_util::random_u64_range;
 use sd_basic::rlimit_util::{rlimit_to_string, setrlimit_closest_all};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::seccomp_util::*;
+use sd_basic::selinux_util::{dlopen_libselinux, mac_selinux_get_child_mls_label, mac_selinux_use};
 use sd_basic::signal_util::{default_signals, ignore_signals, reset_signal_mask};
 use sd_basic::siphash24::siphash24_string;
 use sd_basic::smack_util::{SmackAttr, mac_smack_apply_pid, mac_smack_read_fd, mac_smack_use};
@@ -2163,6 +2164,60 @@ fn setup_exec_directory(
     Ok(())
 }
 
+/// The label for `SELinuxContextFromNet=`, after the peer of the socket that the service was started for.
+fn exec_context_from_net(
+    context: &ExecContext,
+    params: &ExecParameters,
+    socket_fd: Option<RawFd>,
+    executable: &str,
+) -> Step<Option<String>> {
+    // Without a socket as standard input it may be the only one that was passed.
+    let only_one = params
+        .fds
+        .first()
+        .copied()
+        .filter(|_| params.n_socket_fds == 1);
+    let Some(socket) = socket_fd.or(only_one) else {
+        return Ok(None);
+    };
+    let exec_label = context.selinux_context.as_deref();
+    match mac_selinux_get_child_mls_label(fd(socket), executable, exec_label) {
+        Ok(label) => Ok(Some(label)),
+        Err(e) if context.selinux_context_ignore => {
+            log_debug_errno!(e, "Failed to determine SELinux context, ignoring");
+            Ok(None)
+        }
+        Err(e) => {
+            step!(
+                EXIT_SELINUX_CONTEXT,
+                Err(e),
+                "Failed to determine SELinux context"
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// The label that the program gets when it is executed.
+fn apply_selinux_context(context: &ExecContext, label: &str) -> Step<()> {
+    let r = dlopen_libselinux(LOG_DEBUG).and_then(|lib| lib.setexeccon(label));
+    // Upstream takes the -1 of the library for the errno, so this is what the message has.
+    let r = r.map_err(|_e| Errno::EPERM);
+    match r {
+        Err(e) if context.selinux_context_ignore => {
+            log_debug_errno!(e, "Failed to change SELinux context to {label}, ignoring");
+        }
+        r => {
+            step!(
+                EXIT_SELINUX_CONTEXT,
+                r,
+                "Failed to change SELinux context to {label}"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn setup_smack(
     context: &ExecContext,
     params: &ExecParameters,
@@ -2657,8 +2712,8 @@ fn apply_mount_namespace(s: &mut Sandbox, params: &ExecParameters, ids: (u32, u3
         mount_apivfs: needs_sandboxing && exec_context_get_effective_mount_apivfs(context),
         bind_log_sockets: needs_sandboxing && exec_context_get_effective_bind_log_sockets(context),
 
-        // It makes no difference then.
-        mount_nosuid: needs_sandboxing && context.no_new_privileges,
+        // It makes no difference then, unless SELinux wants to change the context.
+        mount_nosuid: needs_sandboxing && context.no_new_privileges && !mac_selinux_use(),
 
         protect_home: if needs_sandboxing {
             context.protect_home
@@ -4422,6 +4477,7 @@ pub fn exec_invoke(invocation: ExecInvocation) -> Step<Outcome> {
     // Asked before there is a user namespace.
     let have_cap_sys_admin = have_effective_cap(CAP_SYS_ADMIN).unwrap_or(false);
     // While /sys/ is still that of the host.
+    let use_selinux = needs_sandboxing && mac_selinux_use();
     let use_smack = needs_sandboxing && mac_smack_use();
 
     // The limits come before PAM, so that pam_limits has the last word.
@@ -4695,6 +4751,12 @@ pub fn exec_invoke(invocation: ExecInvocation) -> Step<Outcome> {
     );
     let executable_fd = executable_raw.map(fd);
 
+    let selinux_context_net = if use_selinux && params.selinux_context_net {
+        exec_context_from_net(&context, params, socket_fd, &executable)?
+    } else {
+        None
+    };
+
     // The second round of closing, for what PAM modules left behind. What stays open is exec_fd and
     // the like, which execve() closes.
     close_opt(&mut socket_fd);
@@ -4824,6 +4886,14 @@ pub fn exec_invoke(invocation: ExecInvocation) -> Step<Outcome> {
     );
 
     if needs_sandboxing {
+        // Before the filters for system calls, which may forbid this.
+        if let Some(label) = selinux_context_net
+            .as_deref()
+            .or(context.selinux_context.as_deref())
+            .filter(|_| use_selinux)
+        {
+            apply_selinux_context(&context, label)?;
+        }
         apply_late_restrictions(&context, params, saved_bset)?;
     }
 

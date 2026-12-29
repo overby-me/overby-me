@@ -8,6 +8,9 @@ use crate::path_util::{
     PathStartsWithFlags, path_extract_directory, path_extract_filename, path_find_first_component,
     path_find_last_component, path_is_safe, path_startswith_full,
 };
+use crate::selinux_util::{
+    LabelContext, mac_selinux_create_file_clear, mac_selinux_create_file_prepare_at,
+};
 use crate::smack_util::mac_smack_fix_full;
 use crate::stat_util::{is_dir, is_dir_at, xfstatat};
 use crate::time::{USEC_INFINITY, Usec, timespec_store};
@@ -31,11 +34,21 @@ bitflags::bitflags! {
     }
 }
 
-/// How to create a directory: [`mkdirat_plain`] or [`mkdirat_label`].
-pub type MkdiratFunc = fn(dir_fd: BorrowedFd, path: &str, mode: libc::mode_t) -> Result;
+/// How to create a directory.
+#[derive(Clone, Copy)]
+pub enum MkdiratFunc<'a> {
+    Plain,
+    /// [`mkdirat_label`]
+    Label(Option<&'a LabelContext>),
+}
 
-pub fn mkdirat_plain(dir_fd: BorrowedFd, path: &str, mode: libc::mode_t) -> Result {
-    mkdirat(dir_fd, path, Mode::from_bits_truncate(mode))
+impl MkdiratFunc<'_> {
+    fn call(self, dir_fd: BorrowedFd, path: &str, mode: libc::mode_t) -> Result {
+        match self {
+            Self::Plain => mkdirat(dir_fd, path, Mode::from_bits_truncate(mode)),
+            Self::Label(context) => mkdirat_label(dir_fd, path, mode, context),
+        }
+    }
 }
 
 /// Fails with `EEXIST` or `ENOTDIR` if there is something that does not match, unless it is to be
@@ -49,7 +62,7 @@ pub fn mkdirat_safe_internal(
     flags: MkdirFlags,
     mkdirat: MkdiratFunc,
 ) -> Result {
-    match mkdirat(dir_fd, path, mode) {
+    match mkdirat.call(dir_fd, path, mode) {
         Err(Errno::EEXIST) => {}
         Err(e) => return Err(e),
         Ok(()) => return chmod_and_chown_at(dir_fd, path, mode, uid, gid).map(drop),
@@ -117,7 +130,7 @@ pub fn mkdirat_safe(
     gid: libc::gid_t,
     flags: MkdirFlags,
 ) -> Result {
-    mkdirat_safe_internal(dir_fd, path, mode, uid, gid, flags, mkdirat_plain)
+    mkdirat_safe_internal(dir_fd, path, mode, uid, gid, flags, MkdiratFunc::Plain)
 }
 
 pub fn mkdir_safe(
@@ -202,7 +215,7 @@ pub fn mkdirat_parents(dir_fd: BorrowedFd, path: &str, mode: libc::mode_t) -> Re
         UID_INVALID,
         GID_INVALID,
         MkdirFlags::empty(),
-        mkdirat_plain,
+        MkdiratFunc::Plain,
     )
 }
 
@@ -218,7 +231,7 @@ pub fn mkdir_parents_safe(
     gid: libc::gid_t,
     flags: MkdirFlags,
 ) -> Result {
-    mkdir_parents_internal(prefix, path, mode, uid, gid, flags, mkdirat_plain)
+    mkdir_parents_internal(prefix, path, mode, uid, gid, flags, MkdiratFunc::Plain)
 }
 
 pub fn mkdir_p_internal(
@@ -240,7 +253,7 @@ pub fn mkdir_p_internal(
         mkdirat,
     )?;
     if uid == UID_INVALID && gid == GID_INVALID && flags.is_empty() {
-        return match mkdirat(AT_FDCWD, path, mode) {
+        return match mkdirat.call(AT_FDCWD, path, mode) {
             Err(Errno::EEXIST) if is_dir(path, true) == Ok(true) => Ok(()),
             r => r,
         };
@@ -260,7 +273,7 @@ pub fn mkdir_p(path: &str, mode: libc::mode_t) -> Result {
         UID_INVALID,
         GID_INVALID,
         MkdirFlags::empty(),
-        mkdirat_plain,
+        MkdiratFunc::Plain,
     )
 }
 
@@ -272,16 +285,25 @@ pub fn mkdir_p_safe(
     gid: libc::gid_t,
     flags: MkdirFlags,
 ) -> Result {
-    mkdir_p_internal(prefix, path, mode, uid, gid, flags, mkdirat_plain)
+    mkdir_p_internal(prefix, path, mode, uid, gid, flags, MkdiratFunc::Plain)
 }
 
-pub fn mkdirat_label(dir_fd: BorrowedFd, path: &str, mode: libc::mode_t) -> Result {
-    mkdirat_plain(dir_fd, path, mode)?;
+/// The context is for directories below another root directory, see [`crate::label_util::mac_label_context_new`].
+pub fn mkdirat_label(
+    dir_fd: BorrowedFd,
+    path: &str,
+    mode: libc::mode_t,
+    label_context: Option<&LabelContext>,
+) -> Result {
+    mac_selinux_create_file_prepare_at(dir_fd, path, libc::S_IFDIR, label_context)?;
+    let r = mkdirat(dir_fd, path, Mode::from_bits_truncate(mode));
+    mac_selinux_create_file_clear();
+    r?;
     mac_smack_fix_full(dir_fd, Some(path), None, LabelFixFlags::empty())
 }
 
 pub fn mkdir_label(path: &str, mode: libc::mode_t) -> Result {
-    mkdirat_label(AT_FDCWD, path, mode)
+    mkdirat_label(AT_FDCWD, path, mode, None)
 }
 
 pub fn mkdirat_safe_label(
@@ -292,7 +314,15 @@ pub fn mkdirat_safe_label(
     gid: libc::gid_t,
     flags: MkdirFlags,
 ) -> Result {
-    mkdirat_safe_internal(dir_fd, path, mode, uid, gid, flags, mkdirat_label)
+    mkdirat_safe_internal(
+        dir_fd,
+        path,
+        mode,
+        uid,
+        gid,
+        flags,
+        MkdiratFunc::Label(None),
+    )
 }
 
 pub fn mkdir_safe_label(
@@ -305,7 +335,12 @@ pub fn mkdir_safe_label(
     mkdirat_safe_label(AT_FDCWD, path, mode, uid, gid, flags)
 }
 
-pub fn mkdirat_parents_label(dir_fd: BorrowedFd, path: &str, mode: libc::mode_t) -> Result {
+pub fn mkdirat_parents_label(
+    dir_fd: BorrowedFd,
+    path: &str,
+    mode: libc::mode_t,
+    label_context: Option<&LabelContext>,
+) -> Result {
     mkdirat_parents_internal(
         dir_fd,
         path,
@@ -313,12 +348,12 @@ pub fn mkdirat_parents_label(dir_fd: BorrowedFd, path: &str, mode: libc::mode_t)
         UID_INVALID,
         GID_INVALID,
         MkdirFlags::empty(),
-        mkdirat_label,
+        MkdiratFunc::Label(label_context),
     )
 }
 
 pub fn mkdir_parents_label(path: &str, mode: libc::mode_t) -> Result {
-    mkdirat_parents_label(AT_FDCWD, path, mode)
+    mkdirat_parents_label(AT_FDCWD, path, mode, None)
 }
 
 pub fn mkdir_parents_safe_label(
@@ -329,7 +364,15 @@ pub fn mkdir_parents_safe_label(
     gid: libc::gid_t,
     flags: MkdirFlags,
 ) -> Result {
-    mkdir_parents_internal(prefix, path, mode, uid, gid, flags, mkdirat_label)
+    mkdir_parents_internal(
+        prefix,
+        path,
+        mode,
+        uid,
+        gid,
+        flags,
+        MkdiratFunc::Label(None),
+    )
 }
 
 pub fn mkdir_p_label(path: &str, mode: libc::mode_t) -> Result {
@@ -340,7 +383,7 @@ pub fn mkdir_p_label(path: &str, mode: libc::mode_t) -> Result {
         UID_INVALID,
         GID_INVALID,
         MkdirFlags::empty(),
-        mkdirat_label,
+        MkdiratFunc::Label(None),
     )
 }
 

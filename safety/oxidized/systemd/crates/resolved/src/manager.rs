@@ -9,6 +9,7 @@ use nix::sys::socket::{ControlMessage, MsgFlags, SockaddrIn, SockaddrIn6, sendms
 use nix::sys::stat::{FileStat, Mode};
 use sd_basic::af_list::af_to_name;
 use sd_basic::common_signal::{MEMORY_PRESSURE, SignalInfo, sigrtmin18_handler, trim_memory};
+use sd_basic::config::{DEFAULT_DNSSEC, DEFAULT_LLMNR, DEFAULT_MDNS};
 use sd_basic::daemon_util::{NOTIFY_READY_MESSAGE, notify_reloading};
 use sd_basic::errno::{errno_is_not_supported, errno_is_privilege, errno_is_transient, errno_of};
 use sd_basic::hostname_setup::get_default_hostname_or_fallback;
@@ -819,9 +820,9 @@ fn manager_memory_pressure_listen(m: &mut Manager) {
 
 /// As upstream builds it: `-Ddefault-dnssec=` and so on.
 fn manager_set_defaults(m: &mut Manager) {
-    m.llmnr_support = ResolveSupport::Yes;
-    m.mdns_support = ResolveSupport::Yes;
-    m.dnssec_mode = Some(DnssecMode::AllowDowngrade);
+    m.llmnr_support = ResolveSupport::from_string(DEFAULT_LLMNR).unwrap_or(ResolveSupport::Yes);
+    m.mdns_support = ResolveSupport::from_string(DEFAULT_MDNS).unwrap_or(ResolveSupport::Yes);
+    m.dnssec_mode = DnssecMode::from_string(DEFAULT_DNSSEC);
     m.dns_over_tls_mode = Some(DnsOverTlsMode::No);
     m.enable_cache = DnsCacheMode::Yes;
     m.dns_stub_listener_mode = DnsStubListenerMode::Yes;

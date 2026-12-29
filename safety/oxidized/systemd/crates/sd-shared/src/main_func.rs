@@ -8,6 +8,7 @@ use sd_basic::ask_password_agent::ask_password_agent_close;
 use sd_basic::log::{log_parse_proc_cmdline_item, log_setup as log_setup_basic};
 use sd_basic::polkit_agent::polkit_agent_close;
 use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_parse};
+use sd_basic::selinux_util::mac_selinux_finish;
 use sd_basic::signal_util::restore_inherited_sigpipe;
 
 use crate::pager::pager_close;
@@ -44,6 +45,7 @@ fn main_finalize(r: Result<i32>, exit_status: u8) {
     ask_password_agent_close();
     polkit_agent_close();
     pager_close();
+    mac_selinux_finish();
 }
 
 fn main_with(run: fn(Vec<OsString>) -> Result<i32>, status: fn(&Result<i32>) -> u8) -> ExitCode {

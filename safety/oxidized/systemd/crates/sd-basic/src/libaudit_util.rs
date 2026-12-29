@@ -200,6 +200,28 @@ pub fn audit_log_user_comm_message(
     }
 }
 
+/// `audit_log_user_avc_message()`: about a decision that SELinux has made for this program.
+pub fn audit_log_user_avc_message(
+    fd: BorrowedFd<'_>,
+    kind: i32,
+    message: &str,
+    uid: libc::uid_t,
+) -> Result {
+    let exe = readlink_malloc("/proc/self/exe").ok();
+    let text = format!(
+        "{message} exe={} sauid={uid} hostname=? addr=? terminal={}",
+        exe.map_or_else(|| "?".to_owned(), |v| encode_value(&v)),
+        terminal_name().as_deref().unwrap_or("?")
+    );
+    let mut payload = text.into_bytes();
+    payload.push(0);
+    request(
+        fd,
+        u16::try_from(kind).map_err(|_e| Errno::EINVAL)?,
+        &payload,
+    )
+}
+
 /// About the account called `name`, by the program `pgname`.
 pub fn audit_log_acct_message(
     fd: BorrowedFd<'_>,

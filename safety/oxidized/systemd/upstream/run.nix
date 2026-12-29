@@ -1,11 +1,11 @@
 # Boots ./image.nix into upstream's integration tests.
 {
   pkgs,
+  # From ./image.nix or ./fedora, with what goes with it.
   image,
   pristine,
 }: let
   inherit (pkgs) lib;
-  inherit (image.passthru) esp fixtures initrd kernel;
 
   # Copies the tree of --patch into the root file system.
   patchInitrd = pkgs.makeInitrd {
@@ -15,11 +15,10 @@
           #!${pkgs.pkgsStatic.busybox}/bin/sh
           export PATH=${pkgs.pkgsStatic.busybox}/bin
           set -e
-          mkdir -p /dev /patch /sysroot
+          mkdir -p /dev /sysroot
           mount -t devtmpfs devtmpfs /dev
           mount -t ext4 /dev/vda3 /sysroot
-          mount -t erofs -o ro /dev/vdb /patch
-          cp -a /patch/. /sysroot/
+          tar -x -f /dev/vdb -C /sysroot
           touch -r /sysroot/usr /sysroot/etc/.updated /sysroot/var/.updated
           umount /sysroot
           echo patched the image
@@ -33,7 +32,7 @@
     "uefi/OVMF_CODE.fd" = pkgs.OVMF.firmware;
     "uefi/OVMF_VARS.fd" = pkgs.OVMF.variables;
     "uefi-secure-boot/OVMF_CODE.fd" = pkgs.OVMFFull.firmware;
-    "uefi-secure-boot/OVMF_VARS.fd" = "${esp}/OVMF_VARS.fd";
+    "uefi-secure-boot/OVMF_VARS.fd" = image.firmwareVariables;
   };
   vsock-device = pkgs.vhost-device-vsock.overrideAttrs (old: {
     patches = (old.patches or []) ++ [./patches/vhost-device-vsock-idle-connections.patch];
@@ -51,7 +50,7 @@
     relay 256 shm/held-up.$$ | socat -t 600 - UNIX-CONNECT:shm/journal.sock || touch shm/lost.$$
     rm shm/journal.$$
   '';
-  path = with pkgs; [erofs-utils bash coreutils cpio findutils gawk gnugrep gnused mtools nushell qemu_kvm relay socat swtpm util-linux vsock-device zstd];
+  path = with pkgs; [bash coreutils cpio findutils gawk gnugrep gnused gnutar mtools nushell qemu_kvm relay socat swtpm util-linux vsock-device zstd];
 in rec {
   # boot NAME OUTPUT-DIRECTORY [--match-subtest RE] [--match-testcase RE] [--timeout SECONDS]
   boot = pkgs.writeShellScript "boot-systemd-test" ''
@@ -70,13 +69,14 @@ in rec {
       --systemd ${pristine}/usr \
       --source ${pristine.src} \
       --image ${image} \
-      --fixtures ${fixtures} \
+      --fixtures ${image.fixtures} \
       --firmware ${firmware} \
-      --kernel ${kernel}/bzImage \
-      --initrd ${initrd} \
+      --kernel ${image.kernel} \
+      --initrd ${image.initrd} \
+      --root ${image.root} ${lib.optionalString image.needsInitrd "--need-initrd"} \
       --patch-initrd ${patchInitrd}/initrd \
       --patch-check ${./patch} \
-      --build-uki ${esp.buildUki} \
+      --build-uki ${image.buildUki} \
       --relay-journal ${relayJournal} \
       "$@"
   '';

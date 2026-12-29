@@ -17,7 +17,7 @@ use sd_basic::log::program_name;
 use sd_basic::path_util::{path_join, path_simplify};
 use sd_basic::sync_util::fsync_full;
 use sd_basic::time::now;
-use sd_basic::tmpfile_util::{TmpfileCleanup, fopen_temporary};
+use sd_basic::tmpfile_util::{TmpfileCleanup, fopen_temporary_label};
 use sd_basic::user_util::{
     Group, GroupShadow, NOLOGIN, PASSWORD_LOCKED_AND_INVALID, PASSWORD_SEE_SHADOW,
     PASSWORD_UNPROVISIONED, Passwd, Shadow, default_root_shell, fgetgrent_sane, fgetpwent_sane,
@@ -39,8 +39,8 @@ struct Temporary {
 }
 
 impl Temporary {
-    fn new(target: &str) -> Result<Self> {
-        let (file, path) = fopen_temporary(target)?;
+    fn new(c: &Context, target: &str) -> Result<Self> {
+        let (file, path) = fopen_temporary_label(target, target, c.label_context.as_ref())?;
         let cleanup = TmpfileCleanup::new(AT_FDCWD, Some(path.clone()));
         Ok(Self {
             file: BufWriter::new(file),
@@ -89,7 +89,7 @@ impl Temporary {
 }
 
 /// Keeps the previous version as `x-`.
-fn make_backup(x: &str) -> Result {
+fn make_backup(c: &Context, x: &str) -> Result {
     let src = match File::open(x) {
         Ok(src) => src,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -97,7 +97,7 @@ fn make_backup(x: &str) -> Result {
     };
     let st = fstat(&src)?;
     let backup = format!("{x}-");
-    let dst = Temporary::new(x)?;
+    let dst = Temporary::new(c, x)?;
     let fd = dst.file.get_ref().as_fd();
     copy_bytes(src.as_fd(), fd, u64::MAX, CopyFlags::empty())?;
 
@@ -204,7 +204,7 @@ impl Context {
             return Ok(None);
         }
 
-        let mut t = Temporary::new(path)
+        let mut t = Temporary::new(self, path)
             .map_err(|e| log_debug_errno!(e, "Failed to open temporary copy of {path}"))?;
         let existing = |e: Errno, name: &str| {
             log_debug_errno!(
@@ -283,7 +283,7 @@ impl Context {
             return Ok(None);
         }
 
-        let mut t = Temporary::new(path)
+        let mut t = Temporary::new(self, path)
             .map_err(|e| log_debug_errno!(e, "Failed to open temporary copy of {path}"))?;
         let existing = |e: Errno, name: &str| {
             log_debug_errno!(
@@ -376,7 +376,7 @@ impl Context {
             return Ok(None);
         }
 
-        let mut t = Temporary::new(path)
+        let mut t = Temporary::new(self, path)
             .map_err(|e| log_error_errno!(e, "Failed to open temporary copy of {path}"))?;
         let existing = |e: Errno, name: &str| {
             log_error_errno!(
@@ -454,7 +454,7 @@ impl Context {
             return Ok(None);
         }
 
-        let mut t = Temporary::new(path)
+        let mut t = Temporary::new(self, path)
             .map_err(|e| log_error_errno!(e, "Failed to open temporary copy of {path}"))?;
         let mut group_changed = false;
         if let Some(mut original) = t.original(path, 0)? {
@@ -542,7 +542,8 @@ impl Context {
         ];
         for (tmp, path) in &files {
             if tmp.is_some() {
-                make_backup(path).map_err(|e| log_error_errno!(e, "Failed to backup {path}"))?;
+                make_backup(self, path)
+                    .map_err(|e| log_error_errno!(e, "Failed to backup {path}"))?;
             }
         }
         for (n, (tmp, path)) in files.into_iter().enumerate() {

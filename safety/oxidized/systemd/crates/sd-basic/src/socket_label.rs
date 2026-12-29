@@ -3,7 +3,9 @@
 use crate::fd_util::AT_FDCWD;
 use crate::fs_util::touch;
 use crate::mkdir::mkdir_parents_label;
-use crate::selinux_util::{mac_selinux_create_socket_clear, mac_selinux_create_socket_prepare};
+use crate::selinux_util::{
+    mac_selinux_bind, mac_selinux_create_socket_clear, mac_selinux_create_socket_prepare,
+};
 use crate::smack_util::{SmackAttr, mac_smack_apply, mac_smack_apply_fd};
 use crate::socket_util::{
     SOMAXCONN_DELUXE, SocketAddress, SocketAddressBindIpv6Only, bind, setsockopt_int, socket,
@@ -145,10 +147,10 @@ pub fn socket_address_listen(a: &SocketAddress, o: &SocketListenOptions<'_>) -> 
         Some(p) => {
             let _ = mkdir_parents_label(p, o.directory_mode);
             let umask = UmaskGuard::new(!o.socket_mode & 0o777);
-            match bind(fd, &a.sockaddr) {
+            match mac_selinux_bind(fd, &a.sockaddr) {
                 Err(Errno::EADDRINUSE) => {
                     std::fs::remove_file(p).map_err(|_e| Errno::EADDRINUSE)?;
-                    bind(fd, &a.sockaddr)?;
+                    mac_selinux_bind(fd, &a.sockaddr)?;
                 }
                 r => r?,
             }

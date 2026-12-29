@@ -29,7 +29,8 @@ use crate::manager::{
     manager_get_watchdog, manager_log_caller, manager_state,
 };
 use crate::selinux_access::{
-    mac_selinux_access_check_varlink, mac_selinux_unit_access_check_varlink,
+    access_check_varlink, function_name, mac_selinux_access_check_varlink,
+    mac_selinux_unit_access_check_varlink,
 };
 use crate::taint::taint_strv;
 use crate::unit::UnitIdx;
@@ -222,7 +223,7 @@ pub fn vl_method_describe_manager(
     _: MethodFlags,
 ) -> Result {
     link.dispatch_empty(parameters)?;
-    mac_selinux_access_check_varlink(m, link, "status")?;
+    mac_selinux_access_check_varlink!(m, link, "status")?;
 
     let context = manager_context_build_json(m)
         .map_err(|e| log_error_errno!(e, "Failed to build manager JSON data"))?;
@@ -250,9 +251,11 @@ fn check_may_reload(
     link: &VarlinkLink,
     parameters: &Value,
     method: &str,
+    // Which of our callers asks, for the message about a denial.
+    function: &str,
 ) -> Result<bool> {
     link.dispatch_empty(parameters)?;
-    mac_selinux_access_check_varlink(m, link, "reload")?;
+    access_check_varlink(m, None, link, "reload", function)?;
     if !varlink_verify_polkit_async(m, link, ACTION_RELOAD_DAEMON, &[])? {
         return Ok(false);
     }
@@ -266,7 +269,7 @@ pub fn vl_method_reload_manager(
     parameters: &Value,
     _: MethodFlags,
 ) -> Result {
-    if !check_may_reload(m, link, parameters, "Reload")? {
+    if !check_may_reload(m, link, parameters, "Reload", function_name!())? {
         return Ok(());
     }
     // Clients rely on the reply coming after the reload. There can only be one to remember.
@@ -290,7 +293,7 @@ pub fn vl_method_reexecute_manager(
     parameters: &Value,
     _: MethodFlags,
 ) -> Result {
-    if !check_may_reload(m, link, parameters, "Reexecute")? {
+    if !check_may_reload(m, link, parameters, "Reexecute", function_name!())? {
         return Ok(());
     }
     if !m.reload_reexec_ratelimit.below() {
@@ -324,7 +327,7 @@ fn enqueue_marked_job(
 ) -> std::result::Result<u32, (Errno, Builder)> {
     let (kind, reload_if_possible) = marked_job(m[u].markers);
     if let Err(e) =
-        mac_selinux_unit_access_check_varlink(m, u, link, job_type_to_access_method(kind))
+        mac_selinux_unit_access_check_varlink!(m, u, link, job_type_to_access_method(kind))
     {
         crate::log_unit_warning!(m, u, "Failed to enqueue marked job: {}", strerror(e));
         return Err((e, Builder::new().string("error", ERROR_PERMISSION_DENIED)));
@@ -350,7 +353,7 @@ pub fn vl_method_enqueue_marked_jobs_manager(
     flags: MethodFlags,
 ) -> Result {
     link.dispatch_empty(parameters)?;
-    mac_selinux_access_check_varlink(m, link, "start")?;
+    mac_selinux_access_check_varlink!(m, link, "start")?;
     if !varlink_verify_polkit_async(m, link, ACTION_MANAGE_UNITS, &[])? {
         return Ok(());
     }
@@ -408,7 +411,7 @@ fn manager_do_set_objective(
         if can_do_root { DISPATCH_TABLE } else { &[] },
         &mut p,
     )?;
-    mac_selinux_access_check_varlink(m, link, selinux_permission)?;
+    mac_selinux_access_check_varlink!(m, link, selinux_permission)?;
     varlink_check_privileged_peer(link)?;
 
     varlink_log_caller(m, link, objective.as_str());

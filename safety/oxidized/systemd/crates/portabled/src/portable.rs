@@ -18,7 +18,7 @@ use sd_basic::copy::{CopyFlags, copy_bytes, copy_file_atomic, copy_tree};
 use sd_basic::data_fd_util::copy_data_fd;
 use sd_basic::dirent_util::{Dirent, read_entries};
 use sd_basic::env_file::{load_env_file_pairs_fd, parse_env_file_fd};
-use sd_basic::errno::strerror;
+use sd_basic::errno::{errno_is_xattr_absent, strerror};
 use sd_basic::escape::xescape;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::fd_util::AT_FDCWD;
@@ -51,6 +51,10 @@ use sd_basic::process_util::{
 use sd_basic::rm_rf::{RemoveFlags, rm_rf};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::sd_messages::{SD_MESSAGE_PORTABLE_ATTACHED, SD_MESSAGE_PORTABLE_DETACHED};
+use sd_basic::selinux_util::{
+    dlopen_libselinux, mac_selinux_create_file_clear, mac_selinux_create_file_prepare_label,
+    mac_selinux_use,
+};
 use sd_basic::socket_util::{receive_one_fd_iov, send_one_fd_iov};
 use sd_basic::string_util::string_has_cc;
 use sd_basic::strv::{strv_env_pairs_get, strv_find_first_field, strv_split_and_extend};
@@ -150,6 +154,8 @@ pub struct PortableMetadata {
     pub image_path: Option<String>,
     /// That of the unit, or the path of a release file.
     pub name: String,
+    /// That the unit file has in the image, for the copy.
+    pub selinux_label: Option<String>,
 }
 
 pub type UnitFiles = IndexMap<String, PortableMetadata>;
@@ -182,12 +188,34 @@ pub fn portable_metadata_to_sorted(unit_files: &UnitFiles) -> Vec<&PortableMetad
     sorted
 }
 
-/// Name and content in one datagram, the latter as a descriptor that is not in the way of the file system it came from.
-fn send_metadata(socket_fd: BorrowedFd, name: &str, fd: BorrowedFd) -> Result {
+/// Name, label and content in one datagram, the latter as a descriptor that is not in the way of the file system it came from.
+fn send_metadata(
+    socket_fd: BorrowedFd,
+    name: &str,
+    selinux_label: Option<&str>,
+    fd: BorrowedFd,
+) -> Result {
     let data_fd = copy_data_fd(fd)?;
-    let mut iov = name.as_bytes().to_vec();
-    iov.push(0);
+    let iov = [name, selinux_label.unwrap_or_default()]
+        .join("\0")
+        .into_bytes();
     send_one_fd_iov(socket_fd, Some(data_fd.as_fd()), &iov, 0)
+}
+
+fn get_selinux_label(fd: BorrowedFd, name: &str) -> Option<String> {
+    if !mac_selinux_use() {
+        return None;
+    }
+    let r = dlopen_libselinux(LOG_DEBUG).and_then(|lib| lib.fgetfilecon(fd));
+    r.unwrap_or_else(|e| {
+        if !errno_is_xattr_absent(e) {
+            log_debug_errno!(
+                e,
+                "Failed to get SELinux file context from '{name}', ignoring"
+            );
+        }
+        None
+    })
 }
 
 fn receive_portable_metadata(
@@ -203,7 +231,9 @@ fn receive_portable_metadata(
             Err(e) => return Err(log_debug_errno!(e, "Failed to receive item")),
             Ok(r) => r,
         };
-        let name = iov[..n].split(|b| *b == 0).next().unwrap_or_default();
+        let mut parts = iov[..n].splitn(2, |b| *b == 0);
+        let name = parts.next().unwrap_or_default();
+        let label = parts.next().unwrap_or_default();
         // An empty datagram without a descriptor is the same as the end.
         if name.is_empty() && fd.is_none() {
             break;
@@ -217,6 +247,7 @@ fn receive_portable_metadata(
             source: None,
             image_path: Some(path.into()),
             name: name.into(),
+            selinux_label: (!label.is_empty()).then(|| String::from_utf8_lossy(label).into_owned()),
         };
         if is_release(name) {
             os_release = Some(add);
@@ -282,7 +313,7 @@ fn extract_now(
             // We get an O_PATH descriptor.
             let fd = sd_basic::fd_util::fd_reopen(fd.as_fd(), OFlag::O_RDONLY | OFlag::O_CLOEXEC)?;
             if let Some(socket_fd) = socket_fd {
-                send_metadata(socket_fd, &os_release_id, fd.as_fd())
+                send_metadata(socket_fd, &os_release_id, None, fd.as_fd())
                     .map_err(|e| log_debug_errno!(e, "Failed to send os-release file"))?;
             }
             Some(PortableMetadata {
@@ -290,6 +321,7 @@ fn extract_now(
                 source: Some(path),
                 image_path: None,
                 name: os_release_id,
+                selinux_label: None,
             })
         }
     };
@@ -349,8 +381,9 @@ fn extract_now(
                 }
                 Ok(_) => {}
             }
+            let selinux_label = get_selinux_label(fd.as_fd(), name);
             if let Some(socket_fd) = socket_fd {
-                send_metadata(socket_fd, name, fd.as_fd())
+                send_metadata(socket_fd, name, selinux_label.as_deref(), fd.as_fd())
                     .map_err(|e| log_debug_errno!(e, "Failed to send unit metadata to parent"))?;
             }
             let m = PortableMetadata {
@@ -358,6 +391,7 @@ fn extract_now(
                 source: Some(path_join(&[&resolved, name])),
                 image_path: Some(p.image_path.into()),
                 name: name.into(),
+                selinux_label,
             };
             unit_files.insert(name.into(), m);
         }
@@ -1232,8 +1266,10 @@ fn copy_unit_file(m: &PortableMetadata, path: &str, flags: PortableFlags) -> Res
         LinkTmpfileFlags::REPLACE,
         flags.contains(PortableFlags::FORCE_ATTACH),
     );
-    let (fd, tmp) = open_tmpfile_linkable(path, OFlag::O_WRONLY | OFlag::O_CLOEXEC)
-        .map_err(|e| log_debug_errno!(e, "Failed to create unit file '{path}'"))?;
+    let _ = mac_selinux_create_file_prepare_label(Some(path), m.selinux_label.as_deref());
+    let r = open_tmpfile_linkable(path, OFlag::O_WRONLY | OFlag::O_CLOEXEC);
+    mac_selinux_create_file_clear();
+    let (fd, tmp) = r.map_err(|e| log_debug_errno!(e, "Failed to create unit file '{path}'"))?;
     let mut cleanup = Rollback {
         files: tmp.iter().cloned().collect(),
         directory: None,
@@ -1968,6 +2004,7 @@ mod tests {
                 source: None,
                 image_path: None,
                 name: "/etc/os-release".into(),
+                selinux_label: None,
             };
             let mut text = String::new();
             append_release_log_fields(&mut text, Some(&release), class, "X").unwrap();
@@ -2003,9 +2040,16 @@ mod tests {
         )
         .unwrap();
         let fd = |content: &str| memfd_new_and_seal(Some("x"), content.as_bytes()).unwrap();
-        send_metadata(sender.as_fd(), "/etc/os-release", fd("ID=foo\n").as_fd()).unwrap();
-        send_metadata(sender.as_fd(), "b.service", fd("[Service]\n").as_fd()).unwrap();
-        send_metadata(sender.as_fd(), "a.service", fd("[Unit]\n").as_fd()).unwrap();
+        send_metadata(
+            sender.as_fd(),
+            "/etc/os-release",
+            None,
+            fd("ID=foo\n").as_fd(),
+        )
+        .unwrap();
+        send_metadata(sender.as_fd(), "b.service", None, fd("[Service]\n").as_fd()).unwrap();
+        let label = Some("system_u:object_r:systemd_unit_file_t:s0");
+        send_metadata(sender.as_fd(), "a.service", label, fd("[Unit]\n").as_fd()).unwrap();
         drop(sender);
         let (os_release, units) = receive_portable_metadata(receiver.as_fd(), "/image").unwrap();
         let os_release = os_release.unwrap();
@@ -2020,5 +2064,9 @@ mod tests {
             ["a.service", "b.service"]
         );
         assert_eq!(sorted[0].image_path.as_deref(), Some("/image"));
+        assert_eq!(
+            [&sorted[0].selinux_label, &sorted[1].selinux_label].map(Option::as_deref),
+            [label, None]
+        );
     }
 }

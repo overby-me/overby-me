@@ -3,8 +3,10 @@ use crate::fd_util::{AT_FDCWD, fd_reopen, resolve_xat_fdroot};
 use crate::fs_util::{fchmod_umask, openat_report_new};
 use crate::hexdecoct::{base64mem_full, unbase64mem, unhexmem};
 use crate::io_util::{loop_write, loop_write_full};
+use crate::label_util::{label_ops_post, label_ops_pre};
 use crate::parse_util::{parse_boolean, safe_atou64};
 use crate::path_util::{path_is_absolute, path_join, path_simplify, path_split_prefix_filename};
+use crate::selinux_util::LabelContext;
 use crate::stat_util::{proc_mounted, stat_verify_regular};
 use crate::string_util::{NEWLINE, WHITESPACE, strcspn, streq_skip_trailing_chars, strstrip};
 use crate::sync_util::{fsync_directory_of_file, fsync_full};
@@ -150,10 +152,22 @@ fn write_string_file_atomic_at(
     line: &str,
     flags: WriteStringFileFlags,
     ts: Option<&libc::timespec>,
+    label_context: Option<&LabelContext>,
 ) -> Result {
+    let label = flags.contains(WriteStringFileFlags::LABEL);
+    if label {
+        label_ops_pre(dir_fd, path, file_mode(flags), label_context)?;
+    }
     // O_TMPFILE is no use: linkat() does not replace files, unlike rename().
-    let (f, p) = fopen_temporary_at(dir_fd, path)?;
+    let r = fopen_temporary_at(dir_fd, path);
+    let labelled = match &r {
+        _ if !label => Ok(()),
+        Ok((f, _)) => label_ops_post(f.as_fd(), "", true, label_context),
+        Err(_) => label_ops_post(dir_fd, path, false, label_context),
+    };
+    let (f, p) = r?;
     let mut cleanup = TmpfileCleanup::new(dir_fd, Some(p.clone()));
+    labelled?;
     write_string_fd_full(f.as_fd(), line, flags, ts)?;
     fchmod_umask(f.as_fd(), file_mode(flags))?;
     nix::fcntl::renameat(dir_fd, p.as_str(), dir_fd, path)?;
@@ -173,6 +187,20 @@ pub fn write_string_file_full(
     flags: WriteStringFileFlags,
     ts: Option<&libc::timespec>,
 ) -> Result {
+    write_string_file_full_label(dir_fd, path, line, flags, ts, None, None)
+}
+
+/// With `LABEL` the file gets the security label for `label_path`, by default its own path. The context is for files below another
+/// root directory.
+pub fn write_string_file_full_label(
+    dir_fd: BorrowedFd,
+    path: &str,
+    line: &str,
+    flags: WriteStringFileFlags,
+    ts: Option<&libc::timespec>,
+    label_path: Option<&str>,
+    label_context: Option<&LabelContext>,
+) -> Result {
     use WriteStringFileFlags as F;
     if flags.contains(F::MKDIR_0755) {
         crate::mkdir::mkdirat_parents(dir_fd, path, 0o755)?;
@@ -181,7 +209,7 @@ pub fn write_string_file_full(
     let mut made_file = false;
     let mut write = || -> Result {
         if flags.contains(F::ATOMIC) {
-            return write_string_file_atomic_at(dir_fd, path, line, flags, ts);
+            return write_string_file_atomic_at(dir_fd, path, line, flags, ts, label_context);
         }
         let mut oflags = OFlag::O_CLOEXEC | OFlag::O_NOCTTY;
         oflags |= if flags.contains(F::SUPPRESS_REDUNDANT_VIRTUAL) {
@@ -196,8 +224,20 @@ pub fn write_string_file_full(
         } else {
             oflags.set(OFlag::O_NOFOLLOW, flags.contains(F::NOFOLLOW));
             oflags.set(OFlag::O_CREAT, flags.contains(F::CREATE));
-            let (fd, new) = openat_report_new(dir_fd, path, oflags, file_mode(flags))?;
-            made_file = new;
+            let mode = file_mode(flags);
+            let label = flags.contains(F::LABEL | F::CREATE);
+            if label {
+                label_ops_pre(dir_fd, label_path.unwrap_or(path), mode, label_context)?;
+            }
+            let r = openat_report_new(dir_fd, path, oflags, mode);
+            made_file = r.as_ref().is_ok_and(|(_, new)| *new);
+            let labelled = match &r {
+                _ if !label => Ok(()),
+                Ok((fd, _)) => label_ops_post(fd.as_fd(), "", made_file, label_context),
+                Err(_) => label_ops_post(dir_fd, path, false, label_context),
+            };
+            let (fd, _) = r?;
+            labelled?;
             fd
         };
         write_string_fd_full(fd.as_fd(), line, flags, ts)

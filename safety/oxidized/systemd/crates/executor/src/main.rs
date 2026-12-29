@@ -4,7 +4,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libcrypto.so.4", "libcryptsetup.so.12", "libpam.so.0";
+    recommended: "libcrypto.so.4", "libcryptsetup.so.12", "libpam.so.0", "libselinux.so.1";
 }
 
 mod bpf_restrict_fs;
@@ -21,6 +21,7 @@ use sd_basic::errno::errno_of;
 use sd_basic::exit_status::{EXIT_FAILURE, EXIT_SUCCESS, ExitStatusClass, exit_status_to_string};
 use sd_basic::fd_util::fd_cloexec;
 use sd_basic::fdset::FdSet;
+use sd_basic::label_util::mac_init_lazy;
 use sd_basic::log::{
     LOG_ERR, LogContext, LogPrefix, log_open, log_set_always_reopen_console, log_set_max_level,
     log_set_max_level_from_string, log_set_prohibit_ipc, log_set_target_from_string, log_setup,
@@ -29,7 +30,7 @@ use sd_basic::log::{
 use sd_basic::parse_util::{parse_boolean, parse_fd};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::sd_messages::SD_MESSAGE_SPAWN_FAILED;
-use sd_basic::smack_util::mac_smack_init;
+use sd_basic::selinux_util::mac_selinux_finish;
 use sd_basic::{Errno, Result, log_error, log_error_errno, log_struct_errno, log_warning_errno};
 use sd_shared::options::{
     HELP, INTROSPECT_CLI, LOG_COLOR, LOG_LEVEL, LOG_LOCATION, LOG_TARGET, LOG_TIME, Opt, VERSION,
@@ -170,7 +171,7 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     let mut fdset =
         FdSet::new_fill(Some(false)).map_err(|e| log_error_errno!(e, "Failed to create fd set"))?;
 
-    mac_smack_init().map_err(|e| log_error_errno!(e, "Failed to initialize MAC layer"))?;
+    mac_init_lazy().map_err(|e| log_error_errno!(e, "Failed to initialize MAC layer"))?;
 
     let mut text = Vec::new();
     let read = std::fs::File::from(serialization)
@@ -209,5 +210,7 @@ fn main() -> ExitCode {
     // Copied, since renaming the process overwrites them.
     let argv = std::env::args_os().collect();
     sd_tpm2::creds_hook::install();
-    ExitCode::from(run(argv).unwrap_or(EXIT_FAILURE) as u8)
+    let r = run(argv);
+    mac_selinux_finish();
+    ExitCode::from(r.unwrap_or(EXIT_FAILURE) as u8)
 }

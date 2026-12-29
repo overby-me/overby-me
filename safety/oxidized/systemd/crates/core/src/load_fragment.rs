@@ -33,13 +33,16 @@ use indexmap::IndexSet;
 use nix::sys::stat::{FileStat, fstat};
 use sd_basic::conf_parser::{ConfigParseFlags, config_parse, config_parse_stream};
 use sd_basic::errno::errno_of;
+use sd_basic::log::LOG_DEBUG;
 use sd_basic::path_util::path_extract_filename;
+use sd_basic::selinux_util::{dlopen_libselinux, mac_selinux_use};
 use sd_basic::stat_util::null_or_empty;
 use sd_basic::time::{Usec, timespec_load};
 use sd_basic::unit_def::UnitLoadState;
 use sd_basic::unit_file::{unit_file_build_name_map, unit_file_find_fragment};
 use sd_basic::unit_name::{UnitNameFlags, unit_name_is_valid, unit_name_replace_instance};
 use sd_basic::{Errno, Result, log_debug_errno, log_error_errno};
+use std::os::fd::AsFd;
 
 use crate::manager::Manager;
 use crate::unit::{UnitIdx, unit_choose_id, unit_merge, unit_merge_by_name, unit_vtable};
@@ -262,7 +265,6 @@ fn load_fragment_file(m: &mut Manager, u: UnitIdx, fragment: &str) -> Result {
 
     let perpetual = m[u].perpetual;
     m[u].fragment_path = Some(fragment.into());
-    m[u].access_selinux_context = None;
     if null_or_empty(&st) {
         // A perpetual unit cannot be masked.
         m[u].load_state = if perpetual {
@@ -271,8 +273,25 @@ fn load_fragment_file(m: &mut Manager, u: UnitIdx, fragment: &str) -> Result {
             UnitLoadState::Masked
         };
         m[u].fragment_mtime = 0;
+        m[u].access_selinux_context = None;
         return Ok(());
     }
+    // What access to the unit is checked against.
+    m[u].access_selinux_context = if mac_selinux_use() {
+        dlopen_libselinux(LOG_DEBUG)
+            .and_then(|lib| lib.fgetfilecon(f.as_fd()))
+            .unwrap_or_else(|e| {
+                log_unit_warning_errno!(
+                    m,
+                    u,
+                    e,
+                    "Failed to read SELinux context of '{fragment}', ignoring"
+                );
+                None
+            })
+    } else {
+        None
+    };
     m[u].load_state = UnitLoadState::Loaded;
     m[u].fragment_mtime = mtime(&st);
     parse_file(m, u, fragment, Some(f)).inspect_err(|e| {

@@ -4,6 +4,7 @@ use sd_basic::conf_parser::{
     ConfigParseFlags, ParseContext, config_item_perf_lookup, config_parse_bool, config_parse_enum,
     config_parse_sec, config_parse_standard_file_with_dropins, config_parse_unsigned_bounded,
 };
+use sd_basic::config::DNS_SERVERS;
 use sd_basic::creds_util::read_credential_strings_many;
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_parse, proc_cmdline_value_missing};
@@ -24,12 +25,6 @@ use crate::dns_server::{
 use crate::dns_stub::{DnsStubListenerMode, dns_stub_listener_extra_new};
 use crate::manager::manager_free_extra_stub_listeners;
 use crate::prelude::*;
-
-/// `-Ddns-servers=`, as upstream builds it.
-const DNS_SERVERS: &str = "1.1.1.1#one.one.one.one 8.8.8.8#dns.google 9.9.9.9#dns.quad9.net \
-    1.0.0.1#one.one.one.one 8.8.4.4#dns.google 149.112.112.112#dns.quad9.net \
-    2606:4700:4700::1111#one.one.one.one 2001:4860:4860::8888#dns.google 2620:fe::fe#dns.quad9.net \
-    2606:4700:4700::1001#one.one.one.one 2001:4860:4860::8844#dns.google 2620:fe::9#dns.quad9.net";
 
 /// Where a DNS server or a service comes from. Those by the bus survive a reload.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

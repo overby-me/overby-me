@@ -20,6 +20,7 @@ use sd_basic::fs_util::{
     symlinkat_atomic_full,
 };
 use sd_basic::hexdecoct::urlsafe_base64char;
+use sd_basic::label_util::LabelFixFlags;
 use sd_basic::lock_util::{LockFile, make_lock_file};
 use sd_basic::log::{LOG_DEBUG, LOG_ERR, LOG_WARNING};
 use sd_basic::mkdir::{mkdir_p, mkdir_parents, mkdir_parents_label};
@@ -27,7 +28,7 @@ use sd_basic::parse_util::safe_atoi;
 use sd_basic::path_util::{
     empty_or_root, path_is_normalized, path_join, path_simplify, path_startswith,
 };
-use sd_basic::selinux_util::mac_selinux_apply_fd;
+use sd_basic::selinux_util::{mac_selinux_apply_fd, mac_selinux_fix_full};
 use sd_basic::siphash24::siphash24_string;
 use sd_basic::smack_util::{SmackAttr, mac_smack_apply_fd};
 use sd_basic::stat_util::MODE_INVALID;
@@ -497,13 +498,16 @@ fn udev_node_apply_permissions_impl(
             log_device_debug!(dev, "Preserve permissions of {devnode}, {shown}");
         }
 
-        let mut smack = false;
+        let (mut selinux, mut smack) = (false, false);
         for (name, label) in seclabel_list.into_iter().flatten() {
             let (what, r) = match name.as_str() {
-                "selinux" => (
-                    "SELinux",
-                    mac_selinux_apply_fd(node_fd, Some(devnode), label),
-                ),
+                "selinux" => {
+                    selinux = true;
+                    (
+                        "SELinux",
+                        mac_selinux_apply_fd(node_fd, Some(devnode), label),
+                    )
+                }
                 "smack" => {
                     smack = true;
                     (
@@ -530,6 +534,10 @@ fn udev_node_apply_permissions_impl(
                 }
                 Ok(()) => log_device_debug!(dev, "SECLABEL: set {what} label '{label}'"),
             }
+        }
+        if !selinux {
+            let flags = LabelFixFlags::IGNORE_ENOENT;
+            let _ = mac_selinux_fix_full(node_fd, None, Some(devnode), flags, None);
         }
         if !smack {
             let _ = mac_smack_apply_fd(node_fd, SmackAttr::Access, None);

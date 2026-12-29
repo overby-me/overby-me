@@ -2,8 +2,20 @@
 
 use libc::{gid_t, uid_t};
 
-use crate::Result;
-use crate::user_util::UID_NOBODY;
+use std::fs::File;
+use std::io::BufReader;
+use std::sync::OnceLock;
+
+use nix::fcntl::OFlag;
+
+use crate::chase::{ChaseFlags, chase_and_open};
+use crate::config::COMPAT_MUTABLE_UID_BOUNDARIES;
+use crate::fileio::read_line;
+use crate::string_util::first_word;
+use crate::user_util::{UID_NOBODY, parse_uid};
+use crate::{Errno, Result};
+
+const LINE_MAX: usize = 2048;
 
 pub const SYSTEM_ALLOC_UID_MIN: uid_t = 1;
 pub const SYSTEM_UID_MAX: uid_t = 999;
@@ -81,14 +93,59 @@ const DEFAULT_UGID_ALLOCATION_RANGE: UgidAllocationRange = UgidAllocationRange {
     system_gid_max: SYSTEM_GID_MAX,
 };
 
-/// Always the boundaries fixed at build time, since upstream only looks at /etc/login.defs with
-/// `compat-mutable-uid-boundaries`, which is off by default.
-pub fn read_login_defs(_path: Option<&str>, _root: Option<&str>) -> Result<UgidAllocationRange> {
-    Ok(DEFAULT_UGID_ALLOCATION_RANGE)
+fn parse_alloc_uid(path: &str, name: &str, t: &str, uid: &mut uid_t) {
+    match parse_uid(t) {
+        Ok(u) => *uid = u.max(1),
+        Err(e) => {
+            log_debug_errno!(e, "{path}: failed to parse {name} {t}, ignoring");
+        }
+    }
 }
 
+/// The boundaries fixed at build time, unless [`COMPAT_MUTABLE_UID_BOUNDARIES`] lets /etc/login.defs change them.
+pub fn read_login_defs(path: Option<&str>, root: Option<&str>) -> Result<UgidAllocationRange> {
+    let mut defs = DEFAULT_UGID_ALLOCATION_RANGE;
+    if !COMPAT_MUTABLE_UID_BOUNDARIES {
+        return Ok(defs);
+    }
+    let path = path.unwrap_or("/etc/login.defs");
+    let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC;
+    let f = match chase_and_open(path, root, ChaseFlags::PREFIX_ROOT, flags) {
+        Err(Errno::ENOENT) => return Ok(defs),
+        r => r.map_err(|e| log_debug_errno!(e, "Failed to open {path}"))?,
+    };
+    let mut f = BufReader::new(File::from(f));
+    while let Some(line) =
+        read_line(&mut f, LINE_MAX).map_err(|e| log_debug_errno!(e, "Failed to read {path}"))?
+    {
+        for (name, value) in [
+            ("SYS_UID_MIN", &mut defs.system_alloc_uid_min),
+            ("SYS_UID_MAX", &mut defs.system_uid_max),
+            ("SYS_GID_MIN", &mut defs.system_alloc_gid_min),
+            ("SYS_GID_MAX", &mut defs.system_gid_max),
+        ] {
+            if let Some(t) = first_word(&line, name) {
+                parse_alloc_uid(path, name, t, value);
+                break;
+            }
+        }
+    }
+    // The maximum has the last word, so that a range remains.
+    if defs.system_alloc_uid_min > defs.system_uid_max {
+        log_debug!("{path}: SYS_UID_MIN > SYS_UID_MAX, resetting.");
+        defs.system_alloc_uid_min = (defs.system_uid_max - 1).min(SYSTEM_ALLOC_UID_MIN);
+    }
+    if defs.system_alloc_gid_min > defs.system_gid_max {
+        log_debug!("{path}: SYS_GID_MIN > SYS_GID_MAX, resetting.");
+        defs.system_alloc_gid_min = (defs.system_gid_max - 1).min(SYSTEM_ALLOC_GID_MIN);
+    }
+    Ok(defs)
+}
+
+/// Not for where much depends on it: that the file cannot be read is ignored.
 pub fn acquire_ugid_allocation_range() -> UgidAllocationRange {
-    DEFAULT_UGID_ALLOCATION_RANGE
+    static RANGE: OnceLock<UgidAllocationRange> = OnceLock::new();
+    *RANGE.get_or_init(|| read_login_defs(None, None).unwrap_or(DEFAULT_UGID_ALLOCATION_RANGE))
 }
 
 pub fn uid_is_system(uid: uid_t) -> bool {
@@ -125,6 +182,28 @@ mod tests {
             (defs.system_alloc_uid_min, defs.system_uid_max),
             (SYSTEM_ALLOC_UID_MIN, SYSTEM_UID_MAX)
         );
-        assert_eq!(acquire_ugid_allocation_range(), defs);
+        if !COMPAT_MUTABLE_UID_BOUNDARIES {
+            assert_eq!(acquire_ugid_allocation_range(), defs);
+        }
+    }
+
+    #[test]
+    fn login_defs() {
+        let f = std::env::temp_dir().join(format!("login.defs-{}", std::process::id()));
+        std::fs::write(&f, "# SYS_UID_MIN 5\nSYS_UID_MIN\t\t  201\nSYS_UID_MAX 499\nSYS_GID_MIN 0\nSYS_GID_MAX x\n").unwrap();
+        let defs = read_login_defs(f.to_str(), None).unwrap();
+        std::fs::write(&f, "SYS_UID_MIN 700\nSYS_UID_MAX 400\n").unwrap();
+        let swapped = read_login_defs(f.to_str(), None).unwrap();
+        std::fs::remove_file(&f).unwrap();
+        if COMPAT_MUTABLE_UID_BOUNDARIES {
+            assert_eq!((defs.system_alloc_uid_min, defs.system_uid_max), (201, 499));
+            assert_eq!((defs.system_alloc_gid_min, defs.system_gid_max), (1, 999));
+            assert_eq!(
+                (swapped.system_alloc_uid_min, swapped.system_uid_max),
+                (1, 400)
+            );
+        } else {
+            assert_eq!([defs, swapped], [DEFAULT_UGID_ALLOCATION_RANGE; 2]);
+        }
     }
 }

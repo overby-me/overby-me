@@ -57,8 +57,9 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   options of mounts that only user space knows, such as `_netdev`.
 - **Accepted**: `--version` prints the features of the reference build, with `+GNUTLS`, `+KMOD` and so on, since other programs
   read that line. For the same reason `has-tpm2` says that the TSS libraries are there.
-- **Gap**: SELinux and AppArmor are not supported, as in the reference build. The calls are where C has them and allow
-  everything (`selinux_access.rs`), so files get no labels, and options such as nspawn's `--selinux-context=` do nothing.
+- **Gap**: AppArmor is not supported, as in the reference build. `AppArmorProfile=` does nothing, and no policy is loaded at boot.
+  SELinux is an option of the build as in upstream, and the reference build has it off: see
+  [ARCHITECTURE.md](ARCHITECTURE.md#build-options).
 - **Gap**: no trace points (`sys/sdt.h`) in udevd.
 - **Gap**: questions of FIDO2 tokens on the Plymouth screen are not translated.
 - **Accepted**: no workarounds for kernels that upstream supports only just: live mounts and bind mounts into containers need
@@ -87,6 +88,9 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Fixed**: `io.systemd.Unit.List` works for units with `RestrictFileSystems=`. C frees memory twice.
 - **Fixed**: the programs of `SocketBindAllow=` and `SocketBindDeny=` stay in force during a reload without a gap. C writes them
   under names that it does not look for.
+- **Fixed**: PID 1 keeps the sockets of its Varlink services when it executes itself again. C does not recognize them among those it
+  was given and binds each anew. With SELinux theirs has the label of the directory after that, where the policy has one of its own:
+  `/run/systemd/io.systemd.ManagedOOM` is `init_var_run_t` with C and `systemd_oomd_var_run_t` with ours.
 - **Accepted**: after a reexecution PID 1 does not ask the bus whether each name it remembers still exists while the
   connection is being set up. Names that are gone are removed afterwards. In C it waits, for minutes if the bus is slow.
 - **Accepted**: the kernel is told about system call filters, BPF programs and nftables sets by code of ours, not by libseccomp
@@ -240,6 +244,8 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
 - PID 1: `KillSubgroup` on the bus lacks an argument and is of no use (read). `NUMAPolicy=` that is set over the bus is not written
   to the unit file (read). `systemd-analyze dump` shows "Clean Result" and "LiveMount Result" of a service the wrong way around, and
   the message that a swap process exited does not name the command (read).
+- With SELinux: `SELinuxContextFromNet=` together with `SELinuxContext=` fails with "Invalid argument" (read). A context that cannot be
+  set is always reported as "Operation not permitted" (read).
 - journald: an entry with `MESSAGE=` ends the processing of its native datagram, further entries in it are lost. A sealed file that is
   closed and opened again within an epoch does not verify.
 - networkd: `Pacing=` of `[FairQueueing]` is always off. Routes whose nexthop has `OnLink=yes` are removed and added again by a

@@ -10,7 +10,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libcryptsetup.so.12", "libmount.so.1";
+    recommended: "libcryptsetup.so.12", "libmount.so.1", "libselinux.so.1";
     suggested: "libcrypto.so.4", "libpcre2-8.so.0";
 }
 
@@ -55,6 +55,7 @@ use sd_basic::sd_messages::{
     SD_MESSAGE_CORE_MANAGER_ALLOCATE, SD_MESSAGE_CORE_PID1_ENVIRONMENT,
     SD_MESSAGE_CORE_START_TARGET_FAILED,
 };
+use sd_basic::selinux_util::mac_selinux_finish;
 use sd_basic::signal_util::{ignore_signals, reset_all_signal_handlers};
 use sd_basic::special::{SPECIAL_DEFAULT_TARGET, SPECIAL_INITRD_TARGET, SPECIAL_RESCUE_TARGET};
 use sd_basic::time::{DualTimestamp, USEC_PER_MSEC, format_timespan, now};
@@ -706,6 +707,7 @@ impl Systemd {
             }
             manager_free(m);
         }
+        mac_selinux_finish();
 
         if let Ok(objective @ (O::Reexecute | O::SwitchRoot | O::SoftReboot)) = r {
             r = Err(self.do_reexecute(objective));

@@ -3,7 +3,8 @@
 # name. TREE is the prefix of a copy of upstream's installation, whose links, units and so on stay as they are.
 #
 # Fails if a program of upstream is left over that ./upstream.nuon does not explain. --complete says that this is all of upstream:
-# then each of our programs has to have a place, too, and each line of ./upstream.nuon to match something.
+# then each of our programs has to have a place, too, and each line of ./upstream.nuon to match something. --also names another
+# list like that, for what only this TREE has.
 
 const HERE = path self .
 
@@ -29,7 +30,7 @@ def is-program [file: path] {
     $magic == 0x[7f454c46] or ($magic | bytes starts-with 0x[4d5a]) or (($magic | bytes starts-with 0x[2321]) and (ls --long $file | get 0.mode) =~ "x")
 }
 
-def main [programs: path, tree: path, --complete] {
+def main [programs: path, tree: path, --complete, --also: path] {
     let tree = ($tree | path expand)
     # Not through links: they stay, and lead to what replaces their target.
     let upstream = (^find $tree -type f | lines | where {|f| is-program $f }
@@ -39,7 +40,7 @@ def main [programs: path, tree: path, --complete] {
         print --stderr $"($tree) is no installation of systemd"
         exit 1
     }
-    let known = (open $"($HERE)/upstream.nuon")
+    let known = (open $"($HERE)/upstream.nuon" | append (if $also != null { open $also } else { [] }))
 
     let ours = (ls $programs | where type == file | each {|p|
         let name = ($p.name | path basename)

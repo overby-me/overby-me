@@ -38,6 +38,7 @@ use sd_basic::rlimit_util::{RLIMIT_MAX, pid_getrlimit, rlimit_format, rlimit_to_
 use sd_basic::rm_rf::{RemoveFlags, rm_rf};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::sd_daemon::sd_notify;
+use sd_basic::selinux_util::dlopen_libselinux;
 use sd_basic::signal_util::{BlockSignals, ignore_signals, sigprocmask_many};
 use sd_basic::socket_address::{sockaddr_un_set_path, sockaddr_un_unlink};
 use sd_basic::strv::strv_split_full;
@@ -666,6 +667,9 @@ fn announce(args: &Args) {
 
 /// Everything up to the end of the container. Returns our exit status.
 fn prepare_and_run(args: &mut Args, run: &mut RunState, s: &mut ContainerState) -> Result<i32> {
+    // Now, since there is another root directory later, and none of the libraries.
+    let _ = dlopen_libselinux(LOG_DEBUG);
+
     if cg_has_legacy()? {
         return Err(log_error_synthetic!(
             Errno::EPROTO,

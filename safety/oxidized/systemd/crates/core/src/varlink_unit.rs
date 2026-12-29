@@ -468,6 +468,17 @@ fn lookup_unit_by_parameters(
     Ok(unit)
 }
 
+fn list_unit_one_with_selinux_access_check(
+    m: &mut Manager,
+    link: &VarlinkLink,
+    u: UnitIdx,
+) -> Result {
+    if mac_selinux_unit_access_check_varlink!(m, u, link, "status").is_err() {
+        return link.error(ERROR_PERMISSION_DENIED, Value::Null);
+    }
+    list_unit_one(m, link, u)
+}
+
 pub fn vl_method_list_units(
     m: &mut Manager,
     link: &VarlinkLink,
@@ -485,10 +496,7 @@ pub fn vl_method_list_units(
     link.dispatch(parameters, DISPATCH_TABLE, &mut p)?;
 
     if let Some(u) = lookup_unit_by_parameters(m, link, &p)? {
-        if mac_selinux_unit_access_check_varlink(m, u, link, "status").is_err() {
-            return link.error(ERROR_PERMISSION_DENIED, Value::Null);
-        }
-        return list_unit_one(m, link, u);
+        return list_unit_one_with_selinux_access_check(m, link, u);
     }
 
     if !flags.contains(MethodFlags::MORE) {
@@ -496,7 +504,7 @@ pub fn vl_method_list_units(
     }
     link.set_sentinel(Some(VARLINK_ERROR_UNIT_NO_SUCH_UNIT))?;
     for u in m.all_units() {
-        if mac_selinux_unit_access_check_varlink(m, u, link, "status").is_ok() {
+        if mac_selinux_unit_access_check_varlink!(m, u, link, "status").is_ok() {
             list_unit_one(m, link, u)?;
         }
     }
@@ -655,7 +663,7 @@ pub fn vl_method_set_unit_properties(
     }
 
     let u = load_unit_and_check(m, link, p.name.as_deref().unwrap_or_default())?;
-    if mac_selinux_unit_access_check_varlink(m, u, link, "start").is_err() {
+    if mac_selinux_unit_access_check_varlink!(m, u, link, "start").is_err() {
         return link.error(ERROR_PERMISSION_DENIED, Value::Null);
     }
     if !varlink_verify_polkit_async(m, link, "org.freedesktop.systemd1.manage-units", &[])? {

@@ -8,7 +8,8 @@ use std::os::fd::BorrowedFd;
 use std::process::ExitCode;
 
 use sd_basic::ask_password_api::{AskPasswordFlags, AskPasswordRequest, ask_password_auto};
-use sd_basic::time::{USEC_PER_SEC, Usec, now, parse_sec, usec_add};
+use sd_basic::constants::DEFAULT_TIMEOUT_USEC;
+use sd_basic::time::{Usec, now, parse_sec, usec_add};
 use sd_basic::{Errno, Result, log_error_errno};
 use sd_bus::bus_polkit::PolkitFlags;
 use sd_daemon_shared::bus_polkit::varlink_verify_polkit_async_full;
@@ -23,8 +24,6 @@ use sd_varlink::interfaces::varlink_io_systemd_ask_password::VL_INTERFACE_IO_SYS
 use sd_varlink::json::{self, DispatchField, FormatFlags, Value, VariantType};
 use sd_varlink::varlink_util::varlink_server_new;
 use sd_varlink::{InvocationFlags, MethodFlags, ServerFlags, dispatch_table, invocation};
-
-const DEFAULT_TIMEOUT_USEC: Usec = 90 * USEC_PER_SEC;
 
 struct Args {
     icon: Option<String>,

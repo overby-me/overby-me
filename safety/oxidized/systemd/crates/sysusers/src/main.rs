@@ -3,7 +3,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libcrypt.so.2";
+    recommended: "libcrypt.so.2", "libselinux.so.1";
     suggested: "libcrypto.so.4", "libcryptsetup.so.12";
 }
 
@@ -27,10 +27,15 @@ use sd_basic::constants::conf_paths;
 use sd_basic::creds_util::get_credentials_dir;
 use sd_basic::glyph_util::{Glyph, glyph};
 use sd_basic::image_policy::{ImagePolicy, parse_image_policy_argument};
-use sd_basic::label_util::mac_init;
+use sd_basic::label_util::{mac_init, mac_label_context_new};
 use sd_basic::libaudit_util::open_audit_fd_or_warn;
+use sd_basic::log_warning;
 use sd_basic::path_util::{path_equal, path_is_absolute, path_join};
-use sd_basic::uid_classification::read_login_defs;
+use sd_basic::selinux_util::LabelContext;
+use sd_basic::uid_classification::{
+    SYSTEM_ALLOC_GID_MIN, SYSTEM_ALLOC_UID_MIN, SYSTEM_GID_MAX, SYSTEM_UID_MAX,
+    UgidAllocationRange, read_login_defs,
+};
 use sd_basic::uid_range::{
     UidRange, uid_range_add, uid_range_contains, uid_range_is_empty, uid_range_next_lower,
 };
@@ -151,6 +156,8 @@ struct Database {
 
 struct Context {
     args: Args,
+    /// For the labels of files below `--root=`.
+    label_context: Option<LabelContext>,
     audit_fd: Option<OwnedFd>,
 
     items: Vec<Item>,
@@ -167,6 +174,8 @@ struct Context {
 
     /// Where the search for a free ID has got to.
     search_uid: libc::uid_t,
+    /// What to warn about once it matters: that an ID is about to be chosen.
+    login_defs: Option<UgidAllocationRange>,
     uid_range: Option<UidRange>,
 }
 
@@ -174,6 +183,7 @@ impl Context {
     fn new(args: Args) -> Self {
         Self {
             args,
+            label_context: None,
             audit_fd: None,
             items: Vec::new(),
             users: IndexMap::new(),
@@ -184,6 +194,7 @@ impl Context {
             passwd: Database::default(),
             group: Database::default(),
             search_uid: libc::uid_t::MAX,
+            login_defs: None,
             uid_range: None,
         }
     }
@@ -424,8 +435,34 @@ impl Context {
                 .is_some_and(|r| uid_range_contains(r, id))
     }
 
+    fn maybe_emit_login_defs_warning(&mut self) {
+        let Some(defs) = self.login_defs.take() else {
+            return;
+        };
+        let ranges = [
+            (
+                "UID",
+                (defs.system_alloc_uid_min, defs.system_uid_max),
+                (SYSTEM_ALLOC_UID_MIN, SYSTEM_UID_MAX),
+            ),
+            (
+                "GID",
+                (defs.system_alloc_gid_min, defs.system_gid_max),
+                (SYSTEM_ALLOC_GID_MIN, SYSTEM_GID_MAX),
+            ),
+        ];
+        for (what, (min, max), (built_in_min, built_in_max)) in ranges {
+            if (min, max) != (built_in_min, built_in_max) {
+                log_warning!(
+                    "login.defs specifies {what} allocation range {min}–{max} that is different than the built-in defaults ({built_in_min}–{built_in_max})"
+                );
+            }
+        }
+    }
+
     /// The next lower ID that is fine, from the same pool for users and groups.
     fn find_free(&mut self, ok: impl Fn(&Self, u32) -> bool) -> Result<u32> {
+        self.maybe_emit_login_defs_warning();
         let range = self.uid_range.clone().unwrap_or_default();
         loop {
             self.search_uid = uid_range_next_lower(&range, self.search_uid)?;
@@ -707,6 +744,11 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
         c.args.root = Some(mounted_dir);
         _loop_device = Some(device);
     }
+    let root = c.args.root.as_deref();
+    c.label_context = mac_label_context_new(root).map_err(|e| {
+        let root = root.unwrap_or_default();
+        log_error_errno!(e, "Failed to initialize label context for root '{root}'")
+    })?;
 
     // Accounts of an image are of no interest to the audit log of this system.
     if c.args.root.is_none() {
@@ -733,9 +775,12 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
                 c.root().unwrap_or("")
             )
         })?;
+        c.login_defs = Some(defs);
         let (begin, end) = (
             defs.system_alloc_uid_min,
-            defs.system_uid_max.min(defs.system_gid_max),
+            SYSTEM_UID_MAX
+                .min(defs.system_uid_max)
+                .min(defs.system_gid_max),
         );
         let mut range = UidRange::default();
         if begin < end {

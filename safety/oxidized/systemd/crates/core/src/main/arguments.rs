@@ -14,6 +14,7 @@ use sd_basic::conf_parser::{
     config_parse_standard_file_with_dropins, config_parse_string, config_parse_unsigned,
     config_parse_warn_compat,
 };
+use sd_basic::config::STATUS_UNIT_FORMAT_DEFAULT;
 use sd_basic::constants::{CONF_PATHS, DEFAULT_RLIMIT_MEMLOCK};
 use sd_basic::cpu_set_util::{CpuSet, config_parse_cpu_set, parse_cpu_set};
 use sd_basic::env_util::{env_assignment_is_valid, putenv_dup, strv_env_replace};
@@ -480,7 +481,8 @@ impl Arguments {
             crash_action: CrashAction::Freeze,
             confirm_spawn: None,
             show_status: None,
-            status_unit_format: StatusUnitFormat::Description,
+            status_unit_format: StatusUnitFormat::from_string(STATUS_UNIT_FORMAT_DEFAULT)
+                .unwrap_or(StatusUnitFormat::Description),
             switched_root: false,
             pager_flags: PagerFlags::empty(),
             service_watchdogs: true,

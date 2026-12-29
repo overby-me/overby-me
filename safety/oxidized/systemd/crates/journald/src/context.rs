@@ -25,13 +25,13 @@ use sd_basic::env_util::sc_arg_max;
 use sd_basic::errno::errno_of;
 use sd_basic::fs_util::readlink_malloc;
 use sd_basic::id128::{Id128, sd_id128_from_string};
-use sd_basic::log::{LOG_WARNING, log_level_from_string, log_pri};
+use sd_basic::log::{LOG_DEBUG, LOG_WARNING, log_level_from_string, log_pri};
 use sd_basic::parse_util::{safe_atou, safe_atou64};
 use sd_basic::path_util::empty_or_root;
 use sd_basic::pidref::PidRef;
 use sd_basic::process_util::*;
 use sd_basic::procfs_util::procfs_memory_get;
-use sd_basic::selinux_util::mac_selinux_use;
+use sd_basic::selinux_util::{dlopen_libselinux, mac_selinux_use};
 use sd_basic::special::SPECIAL_INIT_SCOPE;
 use sd_basic::time::{NSEC_INFINITY, NSEC_PER_SEC, Nsec, USEC_INFINITY, USEC_PER_SEC, Usec, now};
 use sd_basic::user_util::{GID_INVALID, UID_INVALID, gid_is_valid, uid_is_valid};
@@ -243,11 +243,10 @@ impl ClientContext {
         }
         if let Some(label) = label {
             self.label = Some(label.to_owned());
-        } else if let Ok(mut con) = std::fs::read_to_string(procfs_file(self.pid, "attr/current")) {
-            con.truncate(con.trim_end_matches(['\0', '\n']).len());
-            if !con.is_empty() {
-                self.label = Some(con);
-            }
+        } else if let Ok(lib) = dlopen_libselinux(LOG_DEBUG)
+            && let Ok(Some(con)) = lib.getpidcon(self.pid)
+        {
+            self.label = Some(con);
         }
     }
 

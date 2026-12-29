@@ -13,7 +13,7 @@ use sd_basic::architecture::{ARCHITECTURE_SECONDARY, native_architecture};
 use sd_basic::barrier::Barrier;
 use sd_basic::env_util::{getenv, strv_env_assign, strv_env_get, strv_env_merge};
 use sd_basic::fdset::FdSet;
-use sd_basic::log::{LOG_ERR, log_close, log_set_open_when_needed, log_settle_target};
+use sd_basic::log::{LOG_DEBUG, LOG_ERR, log_close, log_set_open_when_needed, log_settle_target};
 use sd_basic::loopback_setup::loopback_setup;
 use sd_basic::mount_util::mount_follow_verbose;
 use sd_basic::namespace_util::{NamespaceType, namespace_open_by_type};
@@ -25,6 +25,7 @@ use sd_basic::process_util::{
 };
 use sd_basic::rlimit_util::{rlimit_to_string, setrlimit_closest_all};
 use sd_basic::seccomp_util::{is_seccomp_available, seccomp_suppress_sync};
+use sd_basic::selinux_util::{dlopen_libselinux, mac_selinux_use};
 use sd_basic::socket_util::send_one_fd;
 use sd_basic::sysctl_util::sysctl_write;
 use sd_basic::terminal_util::openpt_allocate;
@@ -295,6 +296,17 @@ fn exec_payload(args: &Args, home: Option<&str>, env_use: &[String]) -> Result<(
     Ok((format!("{DEFAULT_USER_SHELL}, /bin/bash, /bin/sh"), error))
 }
 
+/// For the program that this process turns into.
+fn set_selinux_context(args: &Args) -> Result {
+    let context = args.selinux_context.as_deref();
+    let Some(context) = context.filter(|_| mac_selinux_use()) else {
+        return Ok(());
+    };
+    dlopen_libselinux(LOG_DEBUG)
+        .and_then(|lib| lib.setexeccon(context))
+        .map_err(|e| log_error_errno!(e, "setexeccon(\"{context}\") failed"))
+}
+
 /// Never returns if everything works. At this point we have mount, PID, UTS, IPC and user namespaces of
 /// our own. There are two mount namespaces so that the one here is owned by the user namespace of the
 /// container, that of the outer child by the one of the host.
@@ -333,7 +345,12 @@ pub fn inner_child(
     }
 
     let mount_settings = args.mount_settings | MountSettingsMask::IN_USERNS;
-    mount_all(None, mount_settings, args.uid_shift)?;
+    mount_all(
+        None,
+        mount_settings,
+        args.uid_shift,
+        args.selinux_apifs_context.as_deref(),
+    )?;
 
     if args.network_namespace_path.is_none() && args.private_network {
         if args.userns_mode != UserNamespaceMode::Managed {
@@ -374,6 +391,7 @@ pub fn inner_child(
         &args.custom_mounts,
         0,
         0,
+        args.selinux_apifs_context.as_deref(),
         MountSettingsMask::NON_ROOT_ONLY | MountSettingsMask::IN_USERNS,
     )?;
 
@@ -422,6 +440,8 @@ pub fn inner_child(
     })?;
 
     install_seccomp(args)?;
+
+    set_selinux_context(args)?;
 
     // The capabilities have to survive the change of the user, we drop them ourselves afterwards.
     prctl_safe(libc::PR_SET_KEEPCAPS, 1, 0, 0, 0)

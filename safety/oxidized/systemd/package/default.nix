@@ -17,8 +17,19 @@
   timeEpoch ? 315532800,
   # All of upstream is here, so nothing of ours may be left over.
   complete ? false,
+  # A list like ./upstream.nuon of what else stays upstream's.
+  kept ? null,
+  # The dynamic linker of the distribution that this is for, if it is another one than Nix. It knows where the libraries are.
+  interpreter ? null,
 }: let
   outputs = lib.remove "debug" (upstream.outputs or ["out"]);
+  foreign = interpreter != null;
+
+  # For our programs, first of all because of our libsystemd-shared.
+  runpath =
+    if foreign
+    then "${prefixInOutput}/lib/systemd"
+    else "$out${prefixInOutput}/lib/systemd:${lib.concatMapStringsSep ":" (p: "${p.lib or p.out or p}/lib") upstream.buildInputs}";
 
   # Only these, or else a change to ./nixos.nix would compile everything again.
   scripts = lib.fileset.toSource {
@@ -65,7 +76,7 @@ in
       pkg-config
     ];
     # Most of them are loaded at run time only.
-    buildInputs = [zstd] ++ upstream.buildInputs;
+    buildInputs = [zstd] ++ lib.optionals (!foreign) upstream.buildInputs;
 
     env = lib.mapAttrs' (name: lib.nameValuePair "SYSTEMD_OPTION_${name}") options;
 
@@ -75,7 +86,7 @@ in
       export CARGO_TARGET_DIR=$PWD/target
       # Everything in one call, since the programs only work with the libsystemd-shared that was built with them. Its RUNPATH is as long
       # as it can become: patchelf would copy megabytes of symbol names to the end of the file to make room for a longer one.
-      nu --no-config-file tools/build-shared.nu --rpath $out${prefixInOutput}/lib/systemd:${lib.concatMapStringsSep ":" (p: "${p.lib or p.out or p}/lib") upstream.buildInputs} \
+      nu --no-config-file tools/build-shared.nu --rpath ${runpath} \
         --release --frozen --workspace ${lib.concatMapStringsSep " " (p: "--exclude ${p}") (modules ++ plugins)} --bins -j $NIX_BUILD_CORES
       # These are loaded into programs of others, and bring everything along.
       cargo build --profile modules --frozen ${lib.concatMapStringsSep " " (p: "-p ${p}") modules} --lib -j $NIX_BUILD_CORES
@@ -96,7 +107,7 @@ in
 
       mkdir programs
       find target/release target/modules -maxdepth 1 -type f \( -perm -u+x -o -name '*.so' \) -exec cp -t programs {} +
-      nu --no-config-file ${scripts}/install.nu programs $out${prefixInOutput} ${lib.optionalString complete "--complete"}
+      nu --no-config-file ${scripts}/install.nu programs $out${prefixInOutput} ${lib.optionalString complete "--complete"} ${lib.optionalString (kept != null) "--also ${kept}"}
 
       # Our programs know their path, the files of upstream have to be told.
       for output in ${toString outputs}; do
@@ -115,13 +126,15 @@ in
         rpath=$(patchelf --print-rpath "$file" | sed "s,${upstream},$out,g")
         patchelf --set-rpath "$out${prefixInOutput}/lib/systemd/tests/lib:$rpath" "$file"
       done
-      # One that does not find its library counts as skipped, not as failed.
-      for test in $out${prefixInOutput}/lib/systemd/tests/unit-tests/test-*; do
-        if [ -e "$test" ] && ldd "$test" | grep -E 'not found|libsystemd-(shared|core).*=> [^ ]*/lib/systemd/libsystemd-'; then
-          echo "$test does not get upstream's libraries"
-          exit 1
-        fi
-      done
+      ${lib.optionalString (!foreign) ''
+        # One that does not find its library counts as skipped, not as failed.
+        for test in $out${prefixInOutput}/lib/systemd/tests/unit-tests/test-*; do
+          if [ -e "$test" ] && ldd "$test" | grep -E 'not found|libsystemd-(shared|core).*=> [^ ]*/lib/systemd/libsystemd-'; then
+            echo "$test does not get upstream's libraries"
+            exit 1
+          fi
+        done
+      ''}
       runHook postInstall
     '';
 
@@ -139,8 +152,19 @@ in
       mapfile -t installed <installed.txt
       # In .rustc is what the compiler wants to know about a library, for programs that are built later.
       strip --strip-all --remove-section=.rustc "''${installed[@]}"
-      addAutoPatchelfSearchPath --no-recurse $out${prefixInOutput}/lib/systemd
-      autoPatchelf -- "''${installed[@]}"
+      ${
+        if foreign
+        then ''
+          patchelf --set-rpath ${runpath} "''${installed[@]}"
+          for file in "''${installed[@]}"; do
+            ! patchelf --print-interpreter "$file" >/dev/null 2>&1 || patchelf --set-interpreter ${interpreter} "$file"
+          done
+        ''
+        else ''
+          addAutoPatchelfSearchPath --no-recurse $out${prefixInOutput}/lib/systemd
+          autoPatchelf -- "''${installed[@]}"
+        ''
+      }
       nu --no-config-file ${scripts}/verify.nu ${lib.concatMapStringsSep " " (o: "${upstream.${o}} \$${o}") outputs}
     '';
 

@@ -35,6 +35,7 @@ use sd_basic::pidfd_util::pidfd_get_inode_id;
 use sd_basic::pidref::{PidRef, pidref_is_set};
 use sd_basic::process_util::{WaitFlags, pidref_is_unwaited, pidref_wait_for_terminate_and_check};
 use sd_basic::recurse_dir::{RecurseDirFlags, readdir_all};
+use sd_basic::selinux_util::{mac_selinux_create_file_clear, mac_selinux_create_file_prepare};
 use sd_basic::serialize::{
     deserialize_pidref, deserialize_ratelimit, serialize_item, serialize_item_format,
     serialize_pidref, serialize_ratelimit,
@@ -1184,15 +1185,16 @@ fn fifo_address_create(
 ) -> Result<OwnedFd> {
     let _ = mkdir_parents_label(path, directory_mode);
 
+    mac_selinux_create_file_prepare(path, libc::S_IFIFO, None)?;
     let (r, mode) = with_exact_mode(socket_mode, || {
         mkfifo(path, Mode::from_bits_truncate(socket_mode))
     });
-    match r {
-        Ok(()) | Err(Errno::EEXIST) => {}
-        Err(e) => return Err(e),
-    }
-
-    let fd = open(path, OPEN_FLAGS | OFlag::O_RDWR, Mode::empty())?;
+    let fd = match r {
+        Ok(()) | Err(Errno::EEXIST) => open(path, OPEN_FLAGS | OFlag::O_RDWR, Mode::empty()),
+        Err(e) => Err(e),
+    };
+    mac_selinux_create_file_clear();
+    let fd = fd?;
     let st = fstat(&fd)?;
     if !is_type(&st, &[SFlag::S_IFIFO]) || !is_like_created(&st, mode) {
         return Err(Errno::EEXIST);

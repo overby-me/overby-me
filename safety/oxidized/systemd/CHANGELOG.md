@@ -37,6 +37,9 @@ journal had a second file format. What is below this entry describes that code.
 - NSS modules `nss-systemd`, `nss-resolve`, `nss-myhostname`, `nss-mymachines`, PAM modules `pam_systemd_home` and `pam_systemd_loadkey`,
   token plugins of libcryptsetup for FIDO2, PKCS#11 and TPM2.
 - TPM 2.0 without the TSS libraries: `crates/sd-tpm2`.
+- SELinux, as an option of the build: loading the policy, labels of files, sockets and processes, and the access checks of PID 1.
+- The options of the build that Fedora's package sets, from `-Dsplit-bin=` to the boundaries of system users in `/etc/login.defs`.
+- `upstream/fedora`: upstream's own Fedora image and rpm packages of this port, in which TEST-06-SELINUX and TEST-88-UPGRADE run.
 
 ### Removed
 

@@ -1,13 +1,15 @@
 //! Paths are strings, like in upstream: `str` functions here never touch the file system unless
 //! their name says so.
 
-use crate::config::DEFAULT_PATH;
+use crate::config::{DEFAULT_PATH, SPLIT_BIN};
 use crate::glob_util::{fnmatch, string_is_glob};
+use crate::stat_util::inode_same;
 use crate::string_util::{endswith_set, startswith_set};
 use crate::strv::strv_split;
 use crate::{Errno, Result};
 use std::cmp::Ordering;
 use std::ffi::CStr;
+use std::sync::OnceLock;
 
 pub const NAME_MAX: usize = 255;
 pub const PATH_MAX: usize = 4096;
@@ -21,9 +23,35 @@ pub const DEFAULT_PATH_COMPAT: &str = match DEFAULT_PATH {
     None => "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 };
 
-/// Upstream configured without split-bin, which is what we compare against.
+/// Only with [`SPLIT_BIN`] it matters whether /usr/sbin and /usr/local/sbin are directories of their own.
 pub fn default_path() -> &'static str {
-    DEFAULT_PATH_WITHOUT_SBIN
+    static DEFAULT: OnceLock<&str> = OnceLock::new();
+    if !SPLIT_BIN || DEFAULT_PATH.is_some() {
+        return DEFAULT_PATH_WITHOUT_SBIN;
+    }
+    DEFAULT.get_or_init(|| {
+        if dir_is_split("/usr/sbin", "/usr/bin") {
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
+        } else if dir_is_split("/usr/local/sbin", "/usr/local/bin") {
+            "/usr/local/sbin:/usr/local/bin:/usr/bin"
+        } else {
+            DEFAULT_PATH_WITHOUT_SBIN
+        }
+    })
+}
+
+fn dir_is_split(a: &str, b: &str) -> bool {
+    match inode_same(a, b, libc::AT_NO_AUTOMOUNT) {
+        Ok(same) => !same,
+        Err(Errno::ENOENT) => false,
+        Err(e) => {
+            log_debug_errno!(
+                e,
+                "Failed to compare \"{a}\" and \"{b}\", assuming split directories"
+            );
+            true
+        }
+    }
 }
 
 pub fn default_user_path() -> &'static str {

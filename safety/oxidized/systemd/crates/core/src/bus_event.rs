@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use indexmap::IndexMap;
+use sd_basic::config::HAVE_SELINUX;
 use sd_basic::time::{USEC_INFINITY, Usec};
 use sd_basic::{Errno, Result, log_debug, log_debug_errno};
 use sd_bus::bus_control::default_request_name_handler;
@@ -16,7 +17,7 @@ use sd_bus::{
 };
 use sd_event::{Enabled, Handler, SourceId};
 
-use crate::dbus::{BusState, signal_disconnected};
+use crate::dbus::{BusState, mac_selinux_filter, signal_disconnected};
 use crate::job::JobIdx;
 use crate::manager::Manager;
 use crate::unit::UnitIdx;
@@ -318,6 +319,13 @@ fn process_message(m: &mut Manager, bus: &Bus, message: &Message) -> Result {
         bus_track_close_all(m, bus);
         signal_disconnected(m, bus);
         return Ok(());
+    }
+
+    if HAVE_SELINUX
+        && message.type_() == MessageType::MethodCall
+        && let Err(e) = mac_selinux_filter(m, message)
+    {
+        return message.reply_method_error(&e);
     }
 
     let matches = m.bus.connection(bus).map_or_else(Vec::new, |c| {

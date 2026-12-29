@@ -3,7 +3,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libfdisk.so.1";
+    recommended: "libfdisk.so.1", "libselinux.so.1";
     suggested: "libcrypto.so.4", "libcryptsetup.so.12";
 }
 

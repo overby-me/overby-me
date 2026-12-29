@@ -3,7 +3,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libmount.so.1";
+    recommended: "libmount.so.1", "libselinux.so.1";
     suggested: "libidn2.so.0";
 }
 

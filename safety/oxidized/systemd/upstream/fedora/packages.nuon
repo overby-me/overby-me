@@ -1,0 +1,57 @@
+# What ./pin.nu looks up with everything that it depends on, for ./packages.json. The lists are those of upstream's mkosi/ and of mkosi
+# itself, which decides again what goes into which image: here a package only has to be named so that it is in the mirror.
+{
+  release: "45"
+  # The distribution's own systemd, for TEST-88-UPGRADE: upstream's mkosi/mkosi.conf.d/centos-fedora/mkosi.prepare wants one that is a
+  # version older than ours or two. Fedora 45 was released with 262, so this is the last one that was in it before.
+  systemd: {version: "261.2", release: "1.fc45", key: "f577861e"}
+
+  sets: {
+    # mkosi/mkosi.conf and its mkosi.conf.d for Fedora
+    main: [
+      basesystem acl attr bash-completion binutils cpio curl diffutils dnsmasq dosfstools e2fsprogs findutils gdb grep gzip jq kbd
+      keyutils kmod less lsof lvm2 mdadm mtools nano nftables nvme-cli opensc openssl p11-kit pciutils python3 radvd rsync sed socat
+      strace swtpm tar tree util-linux valgrind which wireguard-tools xfsprogs zsh zstd
+      bind-utils bpftool coreutils cryptsetup device-mapper-event device-mapper-multipath dfuzzer elfutils-devel elfutils-libs
+      erofs-utils glibc-langpack-de glibc-langpack-en gnutls-utils hostname integritysetup iproute iproute-tc iputils
+      iscsi-initiator-utils kernel-core knot libcap-ng-utils libmicrohttpd liburing man-db nmap-ncat openssh-clients openssh-server
+      pam passwd perf pkgconf policycoreutils polkit procps-ng python3-packaging python3-pexpect python3-zstd qrencode quota rpm
+      softhsm squashfs-tools stress-ng swtpm-tools tpm2-tools veritysetup vim-common virt-firmware virtiofsd
+      sbsigntools selinux-policy selinux-policy-targeted setools-console
+      btrfs-progs dhcp-server dnf5 kernel-modules-extra kernel-modules-internal rpmautospec scsi-target-utils util-linux-script
+      knot-keymgr
+      systemd systemd-boot-unsigned systemd-container systemd-journal-remote systemd-libs systemd-networkd systemd-networkd-defaults
+      systemd-oomd-defaults systemd-pam systemd-resolved systemd-tests systemd-udev systemd-ukify
+    ]
+    # mkosi/mkosi.initrd.conf and the mkosi-initrd of mkosi
+    initrd: [
+      basesystem bash less gzip btrfs-progs libfido2 util-linux-core findutils grep sed swtpm tar coreutils cryptsetup-libs
+      policycoreutils swtpm-tools tpm2-tools systemd systemd-udev systemd-libs systemd-container systemd-networkd
+    ]
+    # mkosi/mkosi.images/minimal-base
+    minimal: [
+      basesystem bash grep socat util-linux coreutils hostname iproute iproute-tc nmap-ncat systemd-libs
+    ]
+    # mkosi/mkosi.images/build and BuildRequires= of Fedora's systemd.spec
+    build: [
+      basesystem clang lld llvm strace clang-devel compiler-rt gdb git-core libasan liburing-devel libubsan rpm-build which erofs-utils
+      rpmautospec systemd
+      gcc gcc-c++ coreutils rpmdevtools libmount-devel libfdisk-devel libpwquality-devel libxcrypt-devel pam-devel libselinux-devel
+      audit-libs-devel cryptsetup-devel systemd-rpm-macros package-notes dbus-devel util-linux acl libacl-devel
+      gobject-introspection-devel libblkid-devel xz-devel xz lz4-devel lz4 bzip2-devel libzstd-devel libidn2-devel libcurl-devel
+      kmod-devel elfutils-devel openssl-devel gnutls-devel qrencode-devel libmicrohttpd-devel libxkbcommon-devel iptables-devel
+      "pkgconfig(bash-completion)" "pkgconfig(libarchive)" "pkgconfig(libfido2)" "pkgconfig(tss2-esys)" "pkgconfig(tss2-rc)"
+      "pkgconfig(tss2-mu)" "pkgconfig(libbpf)" systemtap-sdt-devel libxslt docbook-style-xsl pkgconfig gperf gawk hostname python3
+      python3-devel "python3dist(jinja2)" "python3dist(lxml)" "python3dist(pefile)" "python3dist(pillow)" "python3dist(pytest)"
+      "python3dist(pyelftools)" firewalld-filesystem libseccomp-devel meson gettext valgrind-devel bpftool kernel-devel xen-devel setup
+      binutils
+    ]
+    # The mkosi-tools of mkosi, and what else its programs want to find: the system in which mkosi runs
+    tools: [
+      basesystem bash ca-certificates coreutils cpio curl dosfstools e2fsprogs keyutils kmod mtools opensc openssl systemd tar xfsprogs
+      zstd btrfs-progs distribution-gpg-keys dnf5 dnf5-plugins erofs-utils pkcs11-provider python3-pefile
+      systemd-container systemd-udev systemd-ukify systemd-boot-unsigned createrepo_c python3 python3-cryptography squashfs-tools
+      sbsigntools util-linux jq findutils grep sed gawk diffutils cryptsetup rpm policycoreutils which file git-core
+    ]
+  }
+}
