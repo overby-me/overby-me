@@ -13,8 +13,8 @@ targets = ["lib"]
 libc = "0.2"
 nix = { version = "0.31", features = ["dir", "fs", "user"] }
 sd-basic = { path = "../sd-basic" }
+sd-blkid = { path = "../sd-blkid" }
 sd-device = { path = "../sd-device" }
-sd-dissect = { path = "../sd-dissect" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
 sha2 = "0.10"

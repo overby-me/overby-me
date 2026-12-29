@@ -54,7 +54,7 @@ def main [source: path, logs: path, images: path] {
     let environment = {
         LD_LIBRARY_PATH: $env.UNIT_TEST_LIBRARIES
         DUMP_BUS_INTERFACES: $interfaces
-        SD_DISSECT_TEST_IMAGES: $images
+        BLKID_IMAGES: $images
         FUZZ_OUTPUT: $logs
         NSS_NAMES: "root nobody alice systemd-network nosuch wheel users"
         NSS_IDS: "0 65534 1000 100 1 61500 4294967294"

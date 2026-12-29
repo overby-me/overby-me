@@ -57,8 +57,8 @@ use sd_basic::{
     Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field,
     log_full_errno, log_full_errno_field, log_info, log_warning, log_warning_errno,
 };
+use sd_blkid::{PartitionFlags, Probe, SuperblockFlags};
 use sd_device::{Device, DeviceAction, DeviceMonitor, device_open_from_devnum};
-use sd_dissect::blkid_util::{PartitionType, Probe};
 use sd_dissect::blockdev_util::blockdev_get_device_size;
 use sd_dissect::dissect_image::probe_sector_size;
 use sd_dissect::fdisk_util::{FDISK_DISKLABEL_GPT, FdiskContext, FdiskPartition, dlopen_fdisk};
@@ -206,15 +206,26 @@ fn run_mark_dirty_by_path(path: &str, b: bool) -> Result<bool> {
 }
 
 /// `ENOPKG` if there is no file system with a UUID, or more than one.
-fn probe_file_system_by_path(path: &str) -> Result<(&'static str, Id128)> {
+fn probe_file_system_by_path(path: &str) -> Result<(String, Id128)> {
     let oflags = OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOCTTY | OFlag::O_NONBLOCK;
     let fd = open(path, oflags, Mode::empty())?;
-    let superblock = match Probe::new(fd.as_fd(), 0, 0)?.superblock(None) {
-        Err(Errno::EUCLEAN) => None,
-        r => r?,
-    };
-    let superblock = superblock.ok_or(Errno::ENOPKG)?;
-    Ok((superblock.kind, superblock.uuid.ok_or(Errno::ENOPKG)?))
+    let mut b = Probe::new(fd.as_fd(), 0, 0)?;
+    b.set_superblock_flags(SuperblockFlags::TYPE | SuperblockFlags::UUID);
+    found_or_enopkg(b.do_safeprobe())?;
+    let fstype = b.lookup_text("TYPE").ok_or(Errno::ENOPKG)?;
+    let id = b
+        .lookup_id128("UUID")
+        .map_err(|e| if e == Errno::ENXIO { Errno::ENOPKG } else { e })?;
+    Ok((fstype, id))
+}
+
+/// Nothing and more than one thing are the same here.
+fn found_or_enopkg(result: Result<bool>) -> Result {
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) | Err(Errno::EUCLEAN) => Err(Errno::ENOPKG),
+        Err(e) => Err(e),
+    }
 }
 
 fn block_get_size_by_fd(fd: BorrowedFd<'_>) -> Result<u64> {
@@ -478,10 +489,10 @@ fn luks_open(
 }
 
 /// Returns the type and the UUID of the file system on the volume.
-fn fs_validate(dm_node: &str, uuid: Id128) -> Result<(&'static str, Id128)> {
+fn fs_validate(dm_node: &str, uuid: Id128) -> Result<(String, Id128)> {
     let (fstype, u) = probe_file_system_by_path(dm_node)
         .map_err(|e| log_error_errno!(e, "Failed to probe file system"))?;
-    if !supported_fstype(fstype) {
+    if !supported_fstype(&fstype) {
         return Err(log_error_synthetic!(
             Errno::EPROTONOSUPPORT,
             "Image contains unsupported file system: {fstype}"
@@ -509,32 +520,33 @@ fn luks_validate(
     if let Some(sector_size) = sector_size {
         b.set_sector_size(sector_size);
     }
-    let found = |e| {
-        if e == Errno::EUCLEAN {
-            Errno::ENOPKG
-        } else {
-            e
-        }
-    };
-    match b.superblock(None).map_err(found)? {
-        Some(s) if s.kind == "crypto_LUKS" => return Ok((Id128::NULL, 0, u64::MAX)),
+    b.set_superblock_flags(SuperblockFlags::TYPE);
+    b.enable_partitions(true);
+    b.set_partition_flags(PartitionFlags::ENTRY_DETAILS);
+    found_or_enopkg(b.do_safeprobe())?;
+    match b.lookup_value("TYPE") {
+        Some(b"crypto_LUKS") => return Ok((Id128::NULL, 0, u64::MAX)),
         Some(_) => return Err(Errno::ENOPKG),
         None => {}
     }
-    let table = b
-        .partition_table()?
-        .filter(|t| t.kind == "gpt")
-        .ok_or(Errno::ENOPKG)?;
+    if b.lookup_value("PTTYPE") != Some(b"gpt") {
+        return Err(Errno::ENOPKG);
+    }
+    let table = b.partitions()?.ok_or(Errno::ENOMEM)?;
 
     let mut result = None;
     for p in &table.partitions {
-        let id = p.uuid.unwrap_or(Id128::NULL);
-        if p.kind != PartitionType::Gpt(SD_GPT_USER_HOME)
-            || p.name.as_deref() != Some(label)
-            || (p.uuid.is_some() && !partition_uuid.is_null() && id != partition_uuid)
-        {
+        if p.type_uuid() != Ok(SD_GPT_USER_HOME) || p.name().as_deref() != Some(label) {
             continue;
         }
+        let id = match p.uuid() {
+            Ok(id) if !partition_uuid.is_null() && id != partition_uuid => continue,
+            Ok(id) => id,
+            Err(e) => {
+                log_debug_errno!(e, "Failed to read partition UUID, ignoring");
+                Id128::NULL
+            }
+        };
         if result.is_some() {
             return Err(Errno::ENOPKG);
         }
@@ -1095,10 +1107,10 @@ fn set_up_luks(
         None
     };
     let (fstype, fs_uuid) = fs_validate(setup.dm_node(), h.file_system_uuid)?;
-    run_fsck(setup.dm_node(), fstype)?;
+    run_fsck(setup.dm_node(), &fstype)?;
     home_unshare_and_mount(
         setup.dm_node(),
-        fstype,
+        &fstype,
         h.luks_discard(),
         mount_flags(h),
         h.luks_extra_mount_options.as_deref(),

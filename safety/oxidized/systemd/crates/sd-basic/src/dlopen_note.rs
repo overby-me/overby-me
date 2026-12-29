@@ -35,9 +35,6 @@ macro_rules! __dlopen_library {
     ($kind:ident $p:ident "libarchive.so.13") => {
         $crate::__dlopen_emit! { $kind archive $p "archive" "Support for decompressing archive files" "libarchive.so.13" }
     };
-    ($kind:ident $p:ident "libblkid.so.1") => {
-        $crate::__dlopen_emit! { $kind blkid $p "blkid" "Support for block device identification" "libblkid.so.1" }
-    };
     ($kind:ident $p:ident "libapparmor.so.1") => {
         $crate::__dlopen_emit! { $kind apparmor $p "apparmor" "Support for AppArmor policies" "libapparmor.so.1" }
     };

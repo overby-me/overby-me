@@ -5,11 +5,8 @@ use crate::arguments::arg;
 use nix::fcntl::{FallocateFlags, fallocate};
 use nix::sys::stat::fstat;
 use sd_basic::errno::errno_is_not_supported;
-use sd_basic::log::LOG_ERR;
 use sd_basic::{Errno, Result, log_error, log_error_errno_field, log_info};
-use sd_dissect::libblkid::{
-    BLKID_PARTS_MAGIC, BLKID_SUBLKS_BADCSUM, BLKID_SUBLKS_MAGIC, BlkidProbe,
-};
+use sd_blkid::{PartitionFlags, Probe, SuperblockFlags};
 use sd_shared::log_error_synthetic;
 use std::os::fd::{AsRawFd, BorrowedFd};
 
@@ -21,21 +18,14 @@ fn blkdiscard(fd: BorrowedFd, start: u64, length: u64) -> Result {
 }
 
 impl Context {
-    /// Erases all signatures of file systems and partition tables that libblkid knows.
+    /// Erases all signatures of file systems and partition tables that anybody knows.
     pub fn context_wipe_range(&self, offset: u64, size: u64) -> Result {
-        let probe = BlkidProbe::new(LOG_ERR)?;
-        // The error of libblkid is not shown, as in C, whose messages have no %m.
-        probe
-            .set_device(self.fdisk().get_devfd(), offset, size)
+        // The errors are not shown, as in C, whose messages have no %m.
+        let mut probe = Probe::new(self.fdisk().get_devfd(), offset, size)
             .inspect_err(|_| log_error!("Failed to allocate device probe for wiping."))?;
-        probe
-            .enable_superblocks(true)
-            .and_then(|()| probe.set_superblocks_flags(BLKID_SUBLKS_MAGIC | BLKID_SUBLKS_BADCSUM))
-            .and_then(|()| probe.enable_partitions(true))
-            .and_then(|()| probe.set_partitions_flags(BLKID_PARTS_MAGIC))
-            .inspect_err(|_| {
-                log_error!("Failed to enable superblock and partition probing.");
-            })?;
+        probe.set_superblock_flags(SuperblockFlags::MAGIC | SuperblockFlags::BADCSUM);
+        probe.enable_partitions(true);
+        probe.set_partition_flags(PartitionFlags::MAGIC);
 
         while probe.do_probe().inspect_err(|e| {
             log_error_errno_field!(e, "Failed to probe for file systems.");

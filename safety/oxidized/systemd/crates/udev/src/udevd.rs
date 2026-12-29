@@ -42,8 +42,6 @@ pub fn run_udevd(cli: &Cli<()>, argv: Vec<OsString>) -> Result {
         _ => {}
     }
 
-    crate::udev_builtin_blkid::preload();
-
     if daemonize {
         log_info!(
             "Starting systemd-udevd version {}",

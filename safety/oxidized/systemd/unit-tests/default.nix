@@ -119,7 +119,11 @@ in
 
       environment.systemPackages = with pkgs; [
         acl
+        apfsprogs
+        bcache-tools
+        bcachefs-tools
         btrfs-progs
+        cramfsprogs
         cryptsetup
         dbus
         dosfstools
@@ -127,18 +131,29 @@ in
         erofs-utils
         exfatprogs
         f2fs-tools
+        genromfs
+        gfs2-utils
+        hfsprogs
+        hfsutils
         iproute2
+        jfsutils
         jq
         keyutils
         lvm2
         lz4
+        mtdutils
+        nilfs-utils
+        ntfs3g
         nushell
         openssl
+        parted
         squashfsTools
         swtpm
+        udftools
         util-linux
         xfsprogs
         xorriso
+        xz
       ];
 
       environment.variables = {
@@ -149,6 +164,7 @@ in
         BOOT_LOADER = "${bootLoader}/lib/boot-loader.so";
         COMPRESSION_LIBRARIES = lib.makeLibraryPath (with pkgs; [bzip2 lz4 xz zlib zstd]);
         FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
+        LIBBLKID = "${lib.getLib pkgs.util-linux}/lib/libblkid.so.1";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
         LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";
         # A look at each target, always with the same input. `just fuzz` is for more.
@@ -176,8 +192,7 @@ in
     testScript = ''
       machine.wait_for_unit("multi-user.target")
       machine.wait_for_unit("user@1000.service")
-      machine.succeed("nu --no-config-file ${./images.nu} /var/lib/test-images >&2")
-      machine.succeed("cat /var/lib/test-images/expected.tsv >&2")
+      machine.succeed("nu --no-config-file ${./images.nu} /var/lib/test-images ${pkgs.srcOnly pkgs.util-linux} >&2")
       status, _ = machine.execute("nu --no-config-file ${./run.nu} ${source} /tmp/logs /var/lib/test-images >&2", timeout=3600)
       machine.copy_from_machine("/tmp/logs")
       assert status == 0, "unit tests failed, see logs/"

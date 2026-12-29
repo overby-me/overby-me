@@ -113,6 +113,7 @@ members = [
   "crates/run-generator",
   "crates/sbsign",
   "crates/sd-basic",
+  "crates/sd-blkid",
   "crates/sd-boot-shared",
   "crates/sd-bpf",
   "crates/sd-bus",

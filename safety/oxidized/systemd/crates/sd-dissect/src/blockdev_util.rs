@@ -310,6 +310,13 @@ pub(crate) fn btrfs_forget_device(path: &str) -> Result {
     ioctl_ptr(control.as_fd(), BTRFS_IOC_FORGET_DEV, &mut args).map(drop)
 }
 
+/// Disks and their partitions have separate caches, so that what was written to one is not necessarily seen through the
+/// other.
+pub(crate) fn blockdev_flush_cache(fd: BorrowedFd) -> Result {
+    const BLKFLSBUF: libc::Ioctl = 0x1261;
+    ioctl_arg(fd, BLKFLSBUF, 0).map(drop)
+}
+
 pub fn blockdev_get_sector_size(fd: BorrowedFd) -> Result<u32> {
     let mut ssz: libc::c_int = 0;
     ioctl_ptr(fd, BLKSSZGET, &mut ssz)?;

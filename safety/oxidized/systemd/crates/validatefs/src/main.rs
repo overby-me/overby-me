@@ -2,10 +2,6 @@
 
 sd_basic::link_shared_library!();
 
-sd_basic::dlopen_notes! {
-    required: "libblkid.so.1";
-}
-
 use std::ffi::OsString;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::process::ExitCode;
@@ -25,11 +21,9 @@ use sd_basic::path_util::{
 use sd_basic::string_util::string_has_cc;
 use sd_basic::xattr_util::getxattr_at_strv;
 use sd_basic::{Errno, Result, log_error_errno, log_full_errno_field, log_info};
+use sd_blkid::{PartitionFlags, Probe, SuperblockFlags};
 use sd_device::Device;
 use sd_dissect::blockdev_util::{BlockDeviceLookupFlags, block_device_new_from_fd};
-use sd_dissect::libblkid::{
-    BLKID_PARTS_ENTRY_DETAILS, BLKID_SUBLKS_LABEL, BLKID_SUBLKS_TYPE, BlkidProbe,
-};
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, VERSION, option_long};
@@ -195,11 +189,11 @@ fn validate_mount_point(root: Option<&str>, path: &str, f: &ValidateFields) -> R
     ))
 }
 
-fn validate_gpt_label(b: &BlkidProbe, f: &ValidateFields) -> Result {
+fn validate_gpt_label(b: &Probe, f: &ValidateFields) -> Result {
     if f.gpt_label.is_empty() {
         return Ok(());
     }
-    let v = b.lookup_value(c"PART_ENTRY_NAME").unwrap_or_default();
+    let v = b.lookup_text("PART_ENTRY_NAME").unwrap_or_default();
     if f.gpt_label.contains(&v) {
         return Ok(());
     }
@@ -210,11 +204,11 @@ fn validate_gpt_label(b: &BlkidProbe, f: &ValidateFields) -> Result {
     ))
 }
 
-fn validate_gpt_type(b: &BlkidProbe, f: &ValidateFields) -> Result {
+fn validate_gpt_type(b: &Probe, f: &ValidateFields) -> Result {
     if f.gpt_type_uuid.is_empty() {
         return Ok(());
     }
-    let Ok(id) = b.lookup_value_id128(c"PART_ENTRY_TYPE") else {
+    let Ok(id) = b.lookup_id128("PART_ENTRY_TYPE") else {
         return Err(log_error_synthetic!(
             Errno::EPERM,
             "File system is supposed to be placed in a partition of type UUIDs {} only, but has no type, refusing.",
@@ -233,16 +227,14 @@ fn validate_gpt_type(b: &BlkidProbe, f: &ValidateFields) -> Result {
 }
 
 fn validate_gpt_metadata_one(d: &Device, path: &str, f: &ValidateFields) -> Result {
-    let b = BlkidProbe::new(LOG_ERR)?;
     let block_fd = d
         .open(OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK)
         .map_err(|e| log_error_errno!(e, "Failed to open block device backing '{path}'"))?;
-    b.set_device(block_fd.as_fd(), 0, 0)
+    let mut b = Probe::new(block_fd.as_fd(), 0, 0)
         .map_err(|e| log_error_errno!(e, "Failed to set up block device prober for '{path}'"))?;
-    let _ = b.enable_superblocks(true);
-    let _ = b.set_superblocks_flags(BLKID_SUBLKS_TYPE | BLKID_SUBLKS_LABEL);
-    let _ = b.enable_partitions(true);
-    let _ = b.set_partitions_flags(BLKID_PARTS_ENTRY_DETAILS);
+    b.set_superblock_flags(SuperblockFlags::TYPE | SuperblockFlags::LABEL);
+    b.enable_partitions(true);
+    b.set_partition_flags(PartitionFlags::ENTRY_DETAILS);
 
     match b.do_safeprobe() {
         Ok(true) => {}
@@ -265,7 +257,7 @@ fn validate_gpt_metadata_one(d: &Device, path: &str, f: &ValidateFields) -> Resu
             ));
         }
     }
-    if b.lookup_value(c"PART_ENTRY_SCHEME").as_deref() != Some("gpt") {
+    if b.lookup_value("PART_ENTRY_SCHEME") != Some(b"gpt") {
         return Err(log_error_synthetic!(
             Errno::EPERM,
             "File system is supposed to be on a GPT partition table, but is not, refusing."

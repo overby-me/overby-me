@@ -9,9 +9,9 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use nix::fcntl::OFlag;
 use sd_basic::fd_util::fd_reopen;
 use sd_basic::{Errno, Result, log_debug_errno};
+use sd_blkid::{Partition, PartitionFlags, Probe};
 use sd_device::{Device, DeviceAction, log_device_debug, log_device_debug_errno};
 
-use crate::blkid_util::{Partition, Probe};
 use crate::blockdev_util::{
     BlockDeviceLookupFlags, block_device_add_partition, block_device_new_from_fd,
     block_device_remove_partition, block_device_resize_partition, blockdev_partscan_enabled,
@@ -74,13 +74,14 @@ fn process_partition(
     flags: RereadPartitionTableFlags,
     changed: &mut bool,
 ) -> Result {
-    let nr = i32::try_from(p.partno).ok().ok_or(Errno::ERANGE)?;
+    let nr = p.partno;
+    let partno = u32::try_from(nr).or(Err(Errno::ERANGE))?;
     log_device_debug!(d, "Processing partition {nr}...");
     let (start, size) = (
         p.start.checked_mul(512).ok_or(Errno::ERANGE)?,
         p.size.checked_mul(512).ok_or(Errno::ERANGE)?,
     );
-    let subnode = partition_node_of(node, p.partno).map_err(|e| {
+    let subnode = partition_node_of(node, partno).map_err(|e| {
         log_device_debug_errno!(d, e, "Failed to determine partition node {nr} for '{node}'")
     })?;
 
@@ -287,25 +288,38 @@ fn reread_partition_table_full(
         return Err(Errno::ENOTTY);
     }
 
-    let probe = Probe::new(fd, 0, 0)
+    let mut b = Probe::new(fd, 0, 0)
         .map_err(|e| log_device_debug_errno!(dev, e, "Failed to open block device '{p}'"))?;
-    let table = probe.partition_table().map_err(|e| {
-        log_device_debug_errno!(dev, e, "Unable to probe for partition table of '{p}'")
-    })?;
-    let Some(table) = table else {
-        log_device_debug!(
-            dev,
-            "Didn't find partition table on block device '{p}', falling back to BLKRRPART."
-        );
-        return fallback_ioctl(dev, fd, flags);
-    };
-    if table.kind != "gpt" {
+    b.enable_partitions(true);
+    b.set_partition_flags(PartitionFlags::ENTRY_DETAILS);
+    match b.do_safeprobe() {
+        Ok(true) => {}
+        Ok(false) | Err(Errno::EUCLEAN) => {
+            log_device_debug!(
+                dev,
+                "Didn't find partition table on block device '{p}', falling back to BLKRRPART."
+            );
+            return fallback_ioctl(dev, fd, flags);
+        }
+        Err(e) => {
+            return Err(log_device_debug_errno!(
+                dev,
+                e,
+                "Unable to probe for partition table of '{p}'"
+            ));
+        }
+    }
+    if b.lookup_value("PTTYPE") != Some(b"gpt") {
         log_device_debug!(
             dev,
             "Didn't find a GPT partition table on '{p}', falling back to BLKRRPART."
         );
         return fallback_ioctl(dev, fd, flags);
     }
+    let table = b
+        .partitions()
+        .and_then(|table| table.ok_or(Errno::EIO))
+        .map_err(|e| log_device_debug_errno!(dev, e, "Unable to read partition table of '{p}'"))?;
 
     let known = partition_enumerator_new(dev)
         .map_err(|e| {
@@ -323,7 +337,8 @@ fn reread_partition_table_full(
 
     // Only if everything else worked.
     log_device_debug!(dev, "Removing old kernel partition devices...");
-    let partnos = table.partitions.iter().map(|p| p.partno).collect();
+    let partnos = table.partitions.iter().map(|p| p.partno.cast_unsigned());
+    let partnos = partnos.collect();
     remove_partitions(dev, fd, known, &partnos, &mut changed)?;
 
     if !changed && force_uevent {

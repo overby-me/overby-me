@@ -24,8 +24,8 @@ The files of upstream's package that are installed next to the programs, such as
 ## Copyright
 
 Upstream's sources carry these notices. Most of its files have none and belong to their many authors, who are in the history of its repository.
-The checks for file systems and partition tables in `crates/sd-dissect` follow libblkid and libfdisk of util-linux (LGPL-2.1-or-later), and
-`libmount_util.rs` and `mount_monitor.rs` follow its libmount.
+`crates/sd-blkid` is a translation from util-linux, whose notices are [below](#util-linux), and `libmount_util.rs` and `mount_monitor.rs`
+follow its libmount.
 
 - Copyright © 2000, 2005 Red Hat, Inc.
 - Copyright © 2003-2004 Greg Kroah-Hartman \<greg@kroah.com\>
@@ -87,3 +87,54 @@ The checks for file systems and partition tables in `crates/sd-dissect` follow l
 - Copyright © IBM Corp. 2003
 - Copyright © SUSE Linux Products GmbH, 2006
 - Portions Copyright © 2004 David Zeuthen, \<david@fubar.dk\>
+
+## util-linux
+
+`crates/sd-blkid` is libblkid (LGPL-2.1-or-later) in Rust. The files of the C library carry these notices:
+
+- Copyright © 1999, 2000, 2003 by Theodore Ts'o
+- Copyright © 1999, 2001 by Andries Brouwer
+- Copyright © 1999 by Andries Brouwer
+- Copyright © 2000, 2001, 2003 Theodore Ts'o
+- Copyright © 2001 Andreas Dilger
+- Copyright © 2001 by Andreas Dilger
+- Copyright © 2004-2008 Kay Sievers \<kay.sievers@vrfy.org\>
+- Copyright © 2004 Kay Sievers \<kay.sievers@vrfy.org\>
+- Copyright © 2005 Kay Sievers \<kay.sievers@vrfy.org\>
+- Copyright © 2008-2009 Karel Zak \<kzak@redhat.com\>
+- Copyright © 2008-2013 Karel Zak \<kzak@redhat.com\>
+- Copyright © 2008 Karel Zak \<kzak@redhat.com\>
+- Copyright © 2008 Kay Sievers \<kay.sievers@vrfy.org\>
+- Copyright © 2009-2010 by Andreas Dilger \<adilger@sun.com\>
+- Copyright © 2009 by Bastian Friedrich \<bastian.friedrich@collax.com\>
+- Copyright © 2009 Corentin Chary \<corentincj@iksaif.net\>
+- Copyright © 2009 Karel Zak \<kzak@redhat.com\>
+- Copyright © 2009 Mike Hommey \<mh@glandium.org\>
+- Copyright © 2009 Red Hat, Inc
+- Copyright © 2009 Red Hat, Inc.
+- Copyright © 2010 Andrew Nayenko \<resver@gmail.com\>
+- Copyright © 2010 by Jiro SEKIBA \<jir@unicus.jp\>
+- Copyright © 2010 Jeroen Oortwijn \<oortwijn@gmail.com\>
+- Copyright © 2010 Karel Zak \<kzak@redhat.com\>
+- Copyright © 2011 by Philipp Marek \<philipp.marek@linbit.com\>
+- Copyright © 2012 Milan Broz \<gmazyland@gmail.com\>
+- Copyright © 2013 Alejandro Martinez Ruiz \<alex@nowcomputing.com\>
+- Copyright © 2013 Eric Sandeen \<sandeen@redhat.com\>
+- Copyright © 2013 Karel Zak \<kzak@redhat.com\>
+- Copyright © 2013 Rolf Fokkens \<rolf@fokkens.nl\>
+- Copyright © 2014-2017 Pali Rohár \<pali.rohar@gmail.com\>
+- Copyright © 2015 by Philipp Marek \<philipp.marek@linbit.com\>
+- Copyright © 2016 Micron Technology, Inc
+- Copyright © 2017 Hewlett Packard Enterprise Development LP
+- Copyright © 2017 Rafał Miłecki \<rafal@milecki.pl\>
+- Copyright © 2017 Red Hat, Inc
+- Copyright © 2018-2024 Milan Broz \<gmazyland@gmail.com\>
+- Copyright © 2018 by Kenneth Van Alstyne \<kvanals@kvanals.org\>
+- Copyright © 2018 Harry Mallon \<hjmallon@gmail.com\>
+- Copyright © 2018 Karel Zak \<kzak@redhat.com\>
+- Copyright © 2018 Tony Asleson \<tasleson@redhat.com\>
+- Copyright © 2018 Vaclav Dolezal \<vdolezal@redhat.com\>
+- Copyright © 2020 Gao Xiang
+- Copyright © 2020 Western Digital Corporation or its affiliates
+- Copyright © 2022 Milan Broz \<gmazyland@gmail.com\>
+- Copyright © 2025 Versity, Inc

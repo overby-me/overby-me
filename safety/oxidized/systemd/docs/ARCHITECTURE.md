@@ -21,6 +21,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-varlink` | `sd-varlink`, the dispatcher of `sd-json` | Varlink, its interface definitions, `sd_basic::json` with what takes objects apart |
 | `sd-bpf` | libbpf's role | a BPF assembler, a loader, ring buffers, type information |
 | `sd-netlink` | `sd-netlink`, `firewall-util` | rtnetlink, generic netlink, nftables, sock_diag |
+| `sd-blkid` | libblkid | what is on a disk: file systems, RAID, encryption, partition tables |
 | `sd-shared` | `src/shared` for command line tools | options, verbs, tables, pager, generators, bindings of C libraries |
 | `sd-device`, `sd-hwdb` | `sd-device`, `sd-hwdb` | devices, monitor, hardware database |
 | `sd-journal` | `sd-journal`, `logs-show`, `catalog` | the journal's files, reading, writing, sealing, output formats |
@@ -128,7 +129,6 @@ not there.
 | `libcrypto.so.4` or `.3` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup, and the journal's network programs for keys that ring does not know |
 | `libssl.so.4` or `.3` | resolved (DNS over TLS) |
 | `libcryptsetup.so.12` | cryptsetup, veritysetup, integritysetup, cryptenroll, growfs, homework, repart, and whatever opens an encrypted image |
-| `libblkid.so.1` | udevd, repart, makefs, growfs, validatefs, cryptsetup, bootctl and all that look for the ESP, pcrextend |
 | `libfdisk.so.1` | repart, homework, sysupdate |
 | `libcurl.so.4` | pull, imdsd |
 | `libarchive.so.13` | import, export, pull, `systemd-dissect --make-archive` |
@@ -146,9 +146,9 @@ not there.
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID 1),
 libqrencode (`qrencode`), PCRE2 (`pcre2_util`), the TSS (`sd_tpm2::tss`), libmicrohttpd and libcurl for the journal (`journal-remote`),
-liblzma, liblz4 and libzstd (`sd-compress`, where crates stand in for zlib and libbz2), libblkid for dissection
-(`sd_dissect::blkid_util`). rustls stands in for GnuTLS and OpenSSL in the journal's network programs. What is security relevant and new
-here is worth a second look: the seccomp compiler, the X.509 code of `journal-remote`, and `sd_tpm2::tss`.
+liblzma, liblz4 and libzstd (`sd-compress`, where crates stand in for zlib and libbz2), libblkid (`sd-blkid`). rustls stands in for
+GnuTLS and OpenSSL in the journal's network programs. What is security relevant and new here is worth a second look: the seccomp
+compiler, the X.509 code of `journal-remote`, and `sd_tpm2::tss`.
 
 The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
 source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`.

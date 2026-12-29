@@ -947,6 +947,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-blkid",
  "sd-daemon-shared",
  "sd-device",
  "sd-dissect",
@@ -1058,6 +1059,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-blkid"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "libc",
+ "nix",
+ "sd-basic",
+]
+
+[[package]]
 name = "sd-boot-shared"
 version = "0.1.0"
 dependencies = [
@@ -1065,8 +1076,8 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-blkid",
  "sd-device",
- "sd-dissect",
  "sd-shared",
  "sd-varlink",
  "sha2 0.10.9",
@@ -1193,6 +1204,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-blkid",
  "sd-device",
  "sd-shared",
  "sd-varlink",
@@ -1332,6 +1344,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-blkid",
  "sd-device",
  "sd-event",
  "sd-shared",
@@ -1960,6 +1973,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-blkid",
  "sd-bus-shared",
  "sd-cryptsetup",
  "sd-device",
@@ -2732,6 +2746,7 @@ version = "0.1.0"
 dependencies = [
  "libsystemd-network",
  "sd-basic",
+ "sd-blkid",
  "sd-boot-shared",
  "sd-bpf",
  "sd-bus",
@@ -3087,6 +3102,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-blkid",
  "sd-bus",
  "sd-daemon-shared",
  "sd-device",
@@ -3373,6 +3389,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-blkid",
  "sd-device",
  "sd-dissect",
  "sd-shared",

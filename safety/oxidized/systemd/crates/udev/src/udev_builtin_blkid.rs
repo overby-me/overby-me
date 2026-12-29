@@ -16,11 +16,13 @@ use sd_basic::gpt::{
 };
 use sd_basic::id128::Id128;
 use sd_basic::initrd_util::in_initrd;
-use sd_basic::log::LOG_DEBUG;
 use sd_basic::os_util::ImageClass;
 use sd_basic::parse_util::safe_atoi64;
 use sd_basic::string_util::strverscmp_improved;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno};
+use sd_blkid::{
+    Filter, Hints, PartitionFlags, Probe, SuperblockFlags, Usage, encode_string, safe_string,
+};
 use sd_device::{
     Device, log_device_debug, log_device_debug_errno, log_device_error, log_device_error_errno,
 };
@@ -30,32 +32,22 @@ use sd_dissect::blockdev_util::{
 use sd_dissect::extension_util::extension_overlay_block;
 use sd_shared::options::{Opt, OptionParser, option, option_namespace};
 
-use crate::blkid_util::{
-    BLKID_PARTS_ENTRY_DETAILS, BLKID_SUBLKS_FSINFO, BLKID_SUBLKS_LABEL, BLKID_SUBLKS_SECTYPE,
-    BLKID_SUBLKS_TYPE, BLKID_SUBLKS_USAGE, BLKID_SUBLKS_UUID, BLKID_SUBLKS_VERSION,
-    BLKID_USAGE_RAID, BlkidProbe, LibBlkid,
-};
 use crate::udev_builtin::{UdevBuiltin, udev_builtin_add_property};
 use crate::udev_event::UdevEvent;
 
 const SD_GPT_FLAG_NO_AUTO: u64 = 1 << 63;
 
-/// Loads the library now, rather than in every worker.
-pub fn preload() {
-    let _ = LibBlkid::get(LOG_DEBUG);
-}
-
 fn add(event: &UdevEvent, key: &str, value: &str) {
     let _ = udev_builtin_add_property(event, key, Some(value));
 }
 
-fn print_property(event: &UdevEvent, pr: &BlkidProbe, name: &str, value: &CStr) {
-    let plain = value.to_string_lossy();
-    let encoded = || pr.encode_string(value, 256);
+fn print_property(event: &UdevEvent, name: &str, value: &[u8]) {
+    let plain = String::from_utf8_lossy(value);
+    let encoded = || encode_string(value, 256);
     match name {
         "TYPE" | "USAGE" | "VERSION" => add(event, &format!("ID_FS_{name}"), &plain),
         "UUID" | "UUID_SUB" | "LABEL" => {
-            add(event, &format!("ID_FS_{name}"), &pr.safe_string(value, 256));
+            add(event, &format!("ID_FS_{name}"), &safe_string(value, 256));
             add(event, &format!("ID_FS_{name}_ENC"), &encoded());
         }
         "FSSIZE" | "FSLASTBLOCK" | "FSBLOCKSIZE" => {
@@ -220,7 +212,7 @@ fn find_root_disk(dev: &Device, loop_backing_fname: Option<&str>) -> Result<Root
 }
 
 /// Says so if this is the disk with the root file system, and which partition that is.
-fn find_gpt_root(event: &UdevEvent, pr: &BlkidProbe, loop_backing_fname: Option<&str>) -> Result {
+fn find_gpt_root(event: &UdevEvent, pr: &mut Probe, loop_backing_fname: Option<&str>) -> Result {
     let dev = &event.dev;
     let devnode = dev
         .devname()
@@ -263,13 +255,20 @@ fn find_gpt_root(event: &UdevEvent, pr: &BlkidProbe, loop_backing_fname: Option<
 
     let mut root_id = None;
     let mut found_boot_partition = false;
+    if matches!(root_disk, RootDisk::Other) {
+        return Ok(());
+    }
+    let table = pr
+        .partitions()
+        .and_then(|table| table.ok_or(Errno::ENOMEM))
+        .map_err(failed)?;
     match root_disk {
         RootDisk::Other => return Ok(()),
         RootDisk::ThisWithRoot(devnum) => {
-            if let Some(p) = pr.partition_by_devnum(devnum).map_err(failed)? {
-                match p.type_id {
+            if let Some(p) = table.by_devnum(devnum) {
+                match p.type_uuid() {
                     Err(e) => log_ignored(e, "root partition type UUID"),
-                    Ok(t) if is_root_native(t) => match p.uuid {
+                    Ok(t) if is_root_native(t) => match p.uuid() {
                         Err(e) => log_ignored(e, "partition UUID"),
                         Ok(id) => root_id = Some(id),
                     },
@@ -280,8 +279,8 @@ fn find_gpt_root(event: &UdevEvent, pr: &BlkidProbe, loop_backing_fname: Option<
         RootDisk::This | RootDisk::WithPartition(_) => {
             // The first suitable partition, or the one with the newest version according to the labels.
             let mut root_label: Option<String> = None;
-            for p in pr.partitions().map_err(failed)? {
-                let (id, t) = match (p.uuid, p.type_id) {
+            for p in &table.partitions {
+                let (id, t) = match (p.uuid(), p.type_uuid()) {
                     (Err(e), _) => {
                         log_ignored(e, "partition UUID");
                         continue;
@@ -298,9 +297,9 @@ fn find_gpt_root(event: &UdevEvent, pr: &BlkidProbe, loop_backing_fname: Option<
                 } else if is_root_native(t)
                     && p.flags & SD_GPT_FLAG_NO_AUTO == 0
                     // What systemd-sysupdate calls a partition that is free.
-                    && p.name.as_deref() != Some("_empty")
+                    && p.name().as_deref() != Some("_empty")
                 {
-                    let label = p.name.unwrap_or_default();
+                    let label = p.name().unwrap_or_default();
                     let is_newer =
                         strverscmp_improved(&label, root_label.as_deref().unwrap_or_default())
                             .is_gt();
@@ -322,7 +321,7 @@ fn find_gpt_root(event: &UdevEvent, pr: &BlkidProbe, loop_backing_fname: Option<
     Ok(())
 }
 
-fn probe_superblocks(pr: &BlkidProbe, fd: &OwnedFd) -> Result {
+fn probe_superblocks(pr: &mut Probe, fd: &OwnedFd) -> Result {
     let st = fstat(fd)?;
     pr.enable_partitions(true);
 
@@ -330,14 +329,18 @@ fn probe_superblocks(pr: &BlkidProbe, fd: &OwnedFd) -> Result {
     if st.st_mode & libc::S_IFMT != libc::S_IFCHR && pr.size() <= 1024 * 1440 && pr.is_wholedisk() {
         pr.enable_superblocks(false);
         pr.do_fullprobe()?;
-        if pr.has_value(c"PTTYPE") {
+        if pr.lookup_value("PTTYPE").is_some() {
             return Ok(());
         }
     }
 
-    pr.set_partitions_flags(BLKID_PARTS_ENTRY_DETAILS);
+    pr.set_partition_flags(PartitionFlags::ENTRY_DETAILS);
     pr.enable_superblocks(true);
-    pr.do_safeprobe()
+    pr.do_safeprobe().map(drop).map_err(|e| match e {
+        // C has no number for this, and takes the one that stands for all that is not known.
+        Errno::EUCLEAN => Errno::EIO,
+        e => e,
+    })
 }
 
 /// `struct loop_info64`
@@ -451,15 +454,13 @@ const OPTIONS: &[Opt] = &[
 
 fn builtin_blkid(event: &mut UdevEvent, argv: &[String]) -> Result {
     let dev = event.dev.clone();
-    let pr =
-        BlkidProbe::new().map_err(|e| log_device_debug_errno!(&dev, e, "blkid not available"))?;
-
+    let mut hints = Hints::default();
     let (mut offset, mut noraid) = (0, false);
     let argv: Vec<OsString> = argv.iter().map(OsString::from).collect();
     let mut opts = OptionParser::new(OPTIONS, argv).namespace("udev-builtin-blkid");
     while let Some(c) = opts.option_parse()? {
         match c {
-            "hint" => pr.set_hint(opts.arg()).map_err(|e| {
+            "hint" => hints.add(opts.arg()).map_err(|e| {
                 log_device_error_errno!(&dev, e, "Failed to use '{}' probing hint", opts.arg())
             })?,
             "offset" => {
@@ -507,43 +508,41 @@ fn builtin_blkid(event: &mut UdevEvent, argv: &[String]) -> Result {
         }
     }
 
-    pr.set_superblocks_flags(
-        BLKID_SUBLKS_LABEL
-            | BLKID_SUBLKS_UUID
-            | BLKID_SUBLKS_TYPE
-            | BLKID_SUBLKS_SECTYPE
-            | BLKID_SUBLKS_FSINFO
-            | BLKID_SUBLKS_USAGE
-            | BLKID_SUBLKS_VERSION,
+    let mut pr = Probe::with_hints(fd.as_fd(), offset.cast_unsigned(), 0, hints)
+        .map_err(|e| log_device_debug_errno!(&dev, e, "Failed to set device to blkid prober"))?;
+    pr.set_superblock_flags(
+        SuperblockFlags::LABEL
+            | SuperblockFlags::UUID
+            | SuperblockFlags::TYPE
+            | SuperblockFlags::SECTYPE
+            | SuperblockFlags::FSINFO
+            | SuperblockFlags::USAGE
+            | SuperblockFlags::VERSION,
     );
     if noraid {
-        pr.filter_out_usage(BLKID_USAGE_RAID);
+        pr.filter_superblocks_usage(Filter::NotIn, Usage::RAID);
     }
-    pr.set_device(fd.as_fd(), offset)
-        .map_err(|e| log_device_debug_errno!(&dev, e, "Failed to set device to blkid prober"))?;
 
     log_device_debug!(
         &dev,
         "Probe {devnode} with {}raid and offset={offset}",
         if noraid { "no" } else { "" }
     );
-    probe_superblocks(&pr, &fd)
+    probe_superblocks(&mut pr, &fd)
         .map_err(|e| log_device_debug_errno!(&dev, e, "Failed to probe superblocks"))?;
 
     // A partition has this from its parent.
     let root_partition = dev.property_value("ID_PART_GPT_AUTO_ROOT_UUID").ok();
 
-    let values = pr
-        .values()
-        .map_err(|e| log_device_debug_errno!(&dev, e, "Failed to get number of probed values"))?;
     let mut is_gpt = false;
-    for (name, data) in &values {
-        print_property(event, &pr, name, data);
-        is_gpt |= name == "PTTYPE" && data.as_c_str() == c"gpt";
+    for (name, data) in pr.values() {
+        let data = data.split(|b| *b == 0).next().unwrap_or_default();
+        print_property(event, name, data);
+        is_gpt |= name == "PTTYPE" && data == b"gpt";
         if name == "PART_ENTRY_UUID"
             && root_partition
                 .as_ref()
-                .is_some_and(|r| r.as_bytes() == data.as_bytes())
+                .is_some_and(|r| r.as_bytes() == data)
         {
             add(event, "ID_PART_GPT_AUTO_ROOT", "1");
         }
@@ -565,7 +564,7 @@ fn builtin_blkid(event: &mut UdevEvent, argv: &[String]) -> Result {
                 add(
                     event,
                     "ID_LOOP_BACKING_FILENAME_ENC",
-                    &pr.encode_string(&name, 64 * 4 + 1),
+                    &encode_string(name.as_bytes(), 64 * 4 + 1),
                 );
                 backing_fname = Some(text);
             }
@@ -573,7 +572,7 @@ fn builtin_blkid(event: &mut UdevEvent, argv: &[String]) -> Result {
     }
 
     if is_gpt {
-        let _ = find_gpt_root(event, &pr, backing_fname.as_deref());
+        let _ = find_gpt_root(event, &mut pr, backing_fname.as_deref());
     }
     Ok(())
 }

@@ -24,10 +24,10 @@ use sd_basic::log::LOG_ERR;
 use sd_basic::mountpoint_util::path_is_mount_point;
 use sd_basic::stat_util::{fd_is_fs_type, fd_verify_block};
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno};
+use sd_blkid::{PartitionFlags, Probe};
 use sd_device::Device;
 use sd_device::device_open_from_devnum;
 use sd_dissect::blockdev_util::blockdev_get_device_size;
-use sd_dissect::libblkid::{BLKID_PARTS_ENTRY_DETAILS, BlkidProbe};
 use sd_shared::log_error_synthetic;
 use std::os::fd::{AsFd, OwnedFd};
 
@@ -79,11 +79,10 @@ fn resolve_copy_blocks_auto_candidate(
             format_devnum(whole_devno)
         )
     })?;
-    let b = BlkidProbe::new(LOG_ERR)?;
-    b.set_device(fd.as_fd(), 0, 0)
+    let mut b = Probe::new(fd.as_fd(), 0, 0)
         .map_err(|e| log_error_errno!(e, "Failed to open block device '{p}'"))?;
-    let _ = b.enable_partitions(true);
-    let _ = b.set_partitions_flags(BLKID_PARTS_ENTRY_DETAILS);
+    b.enable_partitions(true);
+    b.set_partition_flags(PartitionFlags::ENTRY_DETAILS);
     match b.do_safeprobe() {
         Ok(true) => {}
         Ok(false) | Err(Errno::EUCLEAN) => {
@@ -97,19 +96,20 @@ fn resolve_copy_blocks_auto_candidate(
             ));
         }
     }
-    if b.lookup_value(c"PTTYPE").as_deref() != Some("gpt") {
+    if b.lookup_value("PTTYPE") != Some(b"gpt") {
         log_debug!("Didn't find a GPT partition table on '{p}'.");
         return Ok(None);
     }
 
-    let Some(pp) = b
-        .partition_by_devnum(partition_devno)
-        .map_err(|e| log_error_errno!(e, "Unable read partition table of '{p}'"))?
-    else {
+    let table = b
+        .partitions()
+        .and_then(|table| table.ok_or(Errno::EIO))
+        .map_err(|e| log_error_errno!(e, "Unable read partition table of '{p}'"))?;
+    let Some(pp) = table.by_devnum(partition_devno) else {
         log_debug!("Partition {name} has no matching partition table entry on '{p}'.");
         return Ok(None);
     };
-    let type_id = match pp.type_id {
+    let type_id = match pp.type_uuid() {
         Ok(id) => id,
         Err(e) => {
             log_debug_errno!(e, "Failed to read partition type UUID of partition {name}");
@@ -123,7 +123,7 @@ fn resolve_copy_blocks_auto_candidate(
         );
         return Ok(None);
     }
-    match pp.uuid {
+    match pp.uuid() {
         Ok(u) => {
             log_debug!("Automatically found partition {name} of right type {type_id}.");
             Ok(Some(u))

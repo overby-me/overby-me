@@ -2,8 +2,7 @@
 //!
 //! `pcrextend_verity_word()` and `pcrextend_verity_now()` are in sd-dissect, which this crate depends on.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd};
 
 use nix::fcntl::OFlag;
 use sd_basic::blockdev_util::get_block_device_fd;
@@ -11,13 +10,13 @@ use sd_basic::chase::{ChaseFlags, chase_and_open_full};
 use sd_basic::escape::xescape;
 use sd_basic::hexdecoct::base64mem;
 use sd_basic::id128::{id128_get_product, sd_id128_get_machine};
-use sd_basic::log::LOG_DEBUG;
 use sd_basic::mountpoint_util::is_mount_point_at;
 use sd_basic::sha256::sha256_direct_hex;
 use sd_basic::{
-    Errno, Result, dlsym_table, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
+    Errno, Result, log_debug, log_debug_errno, log_debug_errno_field, log_error_errno,
     log_notice_errno,
 };
+use sd_blkid::{PartitionFlags, Probe, SuperblockFlags};
 use sd_device::Device;
 use sd_shared::log_error_synthetic;
 use sd_userdb::user_record::{UserRecord, UserRecordLoadFlags, user_group_record_mangle};
@@ -74,123 +73,35 @@ pub fn pcrextend_nvpcr_now(nvpcr: &str, word: &str, event: &str) -> Result {
     pcrextend_call(&format!("'{word}' into NvPCR '{nvpcr}'"), parameters)
 }
 
-dlsym_table! {
-    /// The word has fields that only libblkid itself has the same way for every file system.
-    struct LibBlkid("libblkid.so.1") {
-        blkid_new_probe: fn() -> *mut c_void,
-        blkid_free_probe: fn(*mut c_void),
-        blkid_probe_set_device: fn(*mut c_void, c_int, i64, i64) -> c_int,
-        blkid_probe_enable_superblocks: fn(*mut c_void, c_int) -> c_int,
-        blkid_probe_set_superblocks_flags: fn(*mut c_void, c_int) -> c_int,
-        blkid_probe_enable_partitions: fn(*mut c_void, c_int) -> c_int,
-        blkid_probe_set_partitions_flags: fn(*mut c_void, c_int) -> c_int,
-        blkid_do_safeprobe: fn(*mut c_void) -> c_int,
-        blkid_probe_lookup_value: fn(*mut c_void, *const c_char, *mut *const c_char, *mut usize) -> c_int,
-    }
-}
-
-const BLKID_SUBLKS_LABEL: c_int = 1 << 1;
-const BLKID_SUBLKS_UUID: c_int = 1 << 3;
-const BLKID_SUBLKS_TYPE: c_int = 1 << 5;
-const BLKID_PARTS_ENTRY_DETAILS: c_int = 1 << 2;
-
-struct Probe {
-    lib: &'static LibBlkid,
-    probe: *mut c_void,
-}
-
-impl Drop for Probe {
-    fn drop(&mut self) {
-        // SAFETY: nobody else has the probe, and it is not used after this.
-        unsafe { (self.lib.blkid_free_probe)(self.probe) }
-    }
-}
-
-impl Probe {
-    fn value(&self, field: &CStr) -> String {
-        let mut v = std::ptr::null();
-        // SAFETY: the probe is valid as long as `self` is, and both pointers are to something that outlives the call.
-        // The size may be left out.
-        unsafe {
-            (self.lib.blkid_probe_lookup_value)(
-                self.probe,
-                field.as_ptr(),
-                &raw mut v,
-                std::ptr::null_mut(),
-            );
-        }
-        if v.is_null() {
-            return String::new();
-        }
-        // SAFETY: the value is a string of the probe, which changes nothing before it is copied.
-        unsafe { CStr::from_ptr(v) }.to_string_lossy().into_owned()
-    }
-
-    /// Looks at the whole device for a file system and its entry in the partition table.
-    fn new(lib: &'static LibBlkid, fd: BorrowedFd<'_>) -> Result<Self> {
-        // SAFETY: the function takes nothing, and what it returns is checked.
-        let probe = unsafe { (lib.blkid_new_probe)() };
-        if probe.is_null() {
-            return Err(Errno::ENOMEM);
-        }
-        let b = Self { lib, probe };
-
-        Errno::clear();
-        // SAFETY: the probe is valid, and the caller keeps the descriptor open as long as it.
-        if unsafe { (lib.blkid_probe_set_device)(b.probe, fd.as_raw_fd(), 0, 0) } != 0 {
-            return Err(errno_or(Errno::ENOMEM));
-        }
-        let superblocks = BLKID_SUBLKS_TYPE | BLKID_SUBLKS_UUID | BLKID_SUBLKS_LABEL;
-        for (set, value) in [
-            (lib.blkid_probe_enable_superblocks, 1),
-            (lib.blkid_probe_set_superblocks_flags, superblocks),
-            (lib.blkid_probe_enable_partitions, 1),
-            (
-                lib.blkid_probe_set_partitions_flags,
-                BLKID_PARTS_ENTRY_DETAILS,
-            ),
-        ] {
-            // SAFETY: the probe is valid, and all four functions take any number.
-            unsafe { set(b.probe, value) };
-        }
-
-        Errno::clear();
-        // SAFETY: the probe is valid and has a device.
-        match unsafe { (lib.blkid_do_safeprobe)(b.probe) } {
-            -1 => Err(errno_or(Errno::EIO)),
-            0 => Ok(b),
-            // Ambiguous, or not found
-            _ => Err(Errno::ENOPKG),
-        }
-    }
-}
-
-/// `errno_or_else()`, since the library does not always set it.
-fn errno_or(e: Errno) -> Errno {
-    if Errno::last_raw() > 0 {
-        Errno::last()
-    } else {
-        e
+/// Looks at the whole device for a file system and its entry in the partition table.
+fn probe_device(fd: BorrowedFd<'_>) -> Result<Probe<'_>> {
+    let mut b = Probe::new(fd, 0, 0)?;
+    b.set_superblock_flags(SuperblockFlags::TYPE | SuperblockFlags::UUID | SuperblockFlags::LABEL);
+    b.enable_partitions(true);
+    b.set_partition_flags(PartitionFlags::ENTRY_DETAILS);
+    match b.do_safeprobe() {
+        Ok(true) => Ok(b),
+        Ok(false) | Err(Errno::EUCLEAN) => Err(Errno::ENOPKG),
+        Err(e) => Err(e),
     }
 }
 
 fn device_get_file_system_word(d: &Device, prefix: &str) -> Result<String> {
-    let lib = LibBlkid::get(LOG_DEBUG)?;
     let block_fd = d.open(OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK)?;
-    let probe = Probe::new(lib, block_fd.as_fd())?;
+    let probe = probe_device(block_fd.as_fd())?;
 
     // There are always seven components, whatever is missing.
     let mut word = prefix.to_owned();
     for field in [
-        c"TYPE",
-        c"UUID",
-        c"LABEL",
-        c"PART_ENTRY_UUID",
-        c"PART_ENTRY_TYPE",
-        c"PART_ENTRY_NAME",
+        "TYPE",
+        "UUID",
+        "LABEL",
+        "PART_ENTRY_UUID",
+        "PART_ENTRY_TYPE",
+        "PART_ENTRY_NAME",
     ] {
         word.push(':');
-        word.push_str(&xescape(probe.value(field), ":"));
+        word.push_str(&xescape(probe.lookup_text(field).unwrap_or_default(), ":"));
     }
     Ok(word)
 }

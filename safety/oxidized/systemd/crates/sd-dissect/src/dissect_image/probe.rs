@@ -23,7 +23,6 @@ use sd_basic::image_policy::{
     ImagePolicy, PartitionPolicyFlags as F, image_policy_get_exhaustively,
     partition_policy_determine_fstype, partition_policy_flags_to_string,
 };
-use sd_basic::log::LOG_DEBUG;
 use sd_basic::mount_options::{MountOptions, mount_options_from_designator};
 use sd_basic::mountpoint_util::fstype_is_ro;
 use sd_basic::os_util::image_name_is_valid;
@@ -32,6 +31,7 @@ use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::stat_util::{stat_verify_block, stat_verify_regular};
 use sd_basic::string_util::strverscmp_improved;
 use sd_basic::{Errno, Result};
+use sd_blkid::{Filter, Partition, PartitionFlags, Probe, SuperblockFlags};
 use sd_device::Device;
 use sd_varlink::json;
 
@@ -39,15 +39,12 @@ use super::{
     DissectImageFlags, DissectedImage, DissectedPartition, ImageFilter, VeritySettings,
     image_filter_test, verity_settings_data_covers,
 };
-use crate::blkid_util::{
-    Partition, PartitionType, Probe, Usage, bytes_at, flush_block_cache, le32,
-};
 use crate::blockdev_util::{
     BlockDeviceLookupFlags, block_device_add_partition, block_device_new_from_fd,
-    blockdev_get_sector_size, blockdev_partscan_enabled_fd, partition_node_of,
+    blockdev_flush_cache, blockdev_get_sector_size, blockdev_partscan_enabled_fd,
+    partition_node_of,
 };
 use crate::dm_util::{dm_active_device, dm_node};
-use crate::libblkid::{BLKID_SUBLKS_TYPE, BlkidProbe};
 use crate::loop_util::LoopDevice;
 
 use PartitionDesignator as P;
@@ -85,6 +82,7 @@ fn getenv_fstype(d: Option<P>) -> Option<String> {
 /// there are several.
 fn gpt_probe_sector_size(fd: BorrowedFd) -> Result<Option<u32>> {
     let mut sectors = [0; 2 * 4096];
+    let le32 = |h: &[u8], at: usize| h[at..].first_chunk().map_or(0, |b| u32::from_le_bytes(*b));
     if pread(fd, &mut sectors, 0)? < sectors.len() {
         return Ok(None);
     }
@@ -134,21 +132,16 @@ pub fn probe_sector_size_prefer_ioctl(fd: BorrowedFd) -> Result<(u32, bool)> {
 }
 
 /// What the prober may find in partitions: what can be mounted, and what is dealt with otherwise.
-fn probe_filter() -> Vec<String> {
-    let mut l = allowed_fstypes();
-    l.extend(["crypto_LUKS".to_owned(), "swap".to_owned()]);
-    l
-}
-
-fn as_strs(l: &[String]) -> Vec<&str> {
-    l.iter().map(String::as_str).collect()
+fn set_probe_filter(b: &mut Probe) {
+    let allowed = allowed_fstypes();
+    let mut names: Vec<&str> = allowed.iter().map(String::as_str).collect();
+    names.extend(["crypto_LUKS", "swap"]);
+    b.filter_superblocks_type(Filter::OnlyIn, &names);
 }
 
 /// `None` if there is nothing known at that place, `EUCLEAN` if there is more than one thing. Needs one of `fd`
-/// and `path`; `restrict_fstypes` limits it to what may be mounted automatically.
-///
-/// `None` does not mean that the place is empty, so do not format it because of that: other than libblkid the
-/// prober knows nothing of LVM, RAID, NTFS and many more.
+/// and `path`; `restrict_fstypes` limits it to what may be mounted automatically, so that `None` does not mean that the
+/// place is empty.
 pub fn probe_filesystem_full(
     fd: Option<BorrowedFd>,
     path: Option<&str>,
@@ -179,64 +172,55 @@ pub fn probe_filesystem_full(
         // Something other than the start of the device is most likely a partition, and what was written to the
         // device of that partition cannot be seen here otherwise.
         if offset != 0
-            && let Err(e) = flush_block_cache(fd)
+            && let Err(e) = blockdev_flush_cache(fd)
         {
             log_debug_errno!(e, "Failed to flush block device cache, ignoring");
         }
-        let probe = Probe::new(fd, offset, if size == u64::MAX { 0 } else { size })?;
-        let filter = restrict_fstypes.then(probe_filter);
-        let filter = filter.as_deref().map(as_strs);
-        match probe.superblock(filter.as_deref()) {
-            Err(Errno::EUCLEAN) => {
+        let mut b = Probe::new(fd, offset, if size == u64::MAX { 0 } else { size })?;
+        if restrict_fstypes {
+            set_probe_filter(&mut b);
+        }
+        b.set_superblock_flags(SuperblockFlags::TYPE);
+        let found = b.do_safeprobe().map_err(|e| {
+            if e == Errno::EUCLEAN {
                 log_debug!("Results ambiguous for partition {path}");
-                return Err(Errno::EUCLEAN);
+                e
+            } else {
+                log_debug_errno!(e, "Failed to probe partition {path}")
             }
-            Err(e) => return Err(log_debug_errno!(e, "Failed to probe partition {path}")),
-            Ok(Some(sb)) => {
-                log_debug!("Probed fstype '{}' on partition {path}.", sb.kind);
-                return Ok(Some(sb.kind.to_owned()));
-            }
-            Ok(None) => {}
+        })?;
+        if let Some(fstype) = found.then(|| b.lookup_text("TYPE")).flatten() {
+            log_debug!("Probed fstype '{fstype}' on partition {path}.");
+            return Ok(Some(fstype));
         }
     }
     log_debug!("No type detected on partition {path}");
     Ok(None)
 }
 
-/// Asks libblkid, unlike [`probe_filesystem_full`]. `None` means that the device is empty as far as anybody knows.
+/// `None` means that the device is empty as far as anybody knows.
 pub fn probe_filesystem(path: &str) -> Result<Option<String>> {
-    let b = BlkidProbe::new(LOG_DEBUG)?;
-    let flags = OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC | OFlag::O_NOCTTY;
-    let fd = open(path, flags, Mode::empty())?;
-    b.set_device(fd.as_fd(), 0, 0)?;
-    let _ = b.enable_superblocks(true);
-    let _ = b.set_superblocks_flags(BLKID_SUBLKS_TYPE);
+    probe_filesystem_full(None, Some(path), 0, u64::MAX, false)
+}
+
+/// "gpt" or "dos" for example, `None` if there is no partition table. `EUCLEAN` if there are several file systems.
+pub fn probe_partition_table(fd: BorrowedFd) -> Result<Option<String>> {
+    let mut b = Probe::new(fd, 0, 0)?;
+    b.enable_partitions(true);
     let found = b.do_safeprobe().map_err(|e| {
         if e == Errno::EUCLEAN {
-            log_debug!("Results ambiguous for partition {path}");
+            log_debug!("Partition table results ambiguous.");
             e
         } else {
-            log_debug_errno!(e, "Failed to probe partition {path}")
+            log_debug_errno!(e, "Failed to probe for partition table")
         }
     })?;
-    if let Some(fstype) = found.then(|| b.lookup_value(c"TYPE")).flatten() {
-        log_debug!("Probed fstype '{fstype}' on partition {path}.");
-        return Ok(Some(fstype));
-    }
-    log_debug!("No type detected on partition {path}");
-    Ok(None)
-}
-
-/// "gpt" or "dos", `None` if there is no partition table.
-pub fn probe_partition_table(fd: BorrowedFd) -> Result<Option<String>> {
-    let table = Probe::new(fd, 0, 0)?
-        .partition_table()
-        .map_err(|e| log_debug_errno!(e, "Failed to probe for partition table"))?;
-    match &table {
-        Some(t) => log_debug!("Probed partition table type '{}'.", t.kind),
+    let pttype = found.then(|| b.lookup_text("PTTYPE")).flatten();
+    match &pttype {
+        Some(t) => log_debug!("Probed partition table type '{t}'."),
         None => log_debug!("No partition table detected."),
     }
-    Ok(table.map(|t| t.kind.to_owned()))
+    Ok(pttype)
 }
 
 /// `ERFKILL` if the partition must not exist, `false` if it has to be ignored.
@@ -301,7 +285,9 @@ fn partition_is_luks2_integrity(part_fd: BorrowedFd, offset: u64, size: u64) -> 
         log_debug!("Partition is LUKS v{version}, not LUKS2, assuming no integrity.");
         return Ok(false);
     }
-    let hdr_len = u64::from_be_bytes(bytes_at(&header, 8));
+    let hdr_len = header[8..]
+        .first_chunk()
+        .map_or(0, |b| u64::from_be_bytes(*b));
     if hdr_len > size {
         log_error!("LUKS header length exceeds partition size.");
         return Err(Errno::EINVAL);
@@ -746,6 +732,13 @@ impl ExpectedUuids {
 const FLAGS_HASHES: u64 = SD_GPT_FLAG_NO_AUTO | SD_GPT_FLAG_READ_ONLY;
 const FLAGS_DATA: u64 = FLAGS_HASHES | SD_GPT_FLAG_GROWFS;
 
+/// An entry of the partition table, with its number
+#[derive(Clone, Copy)]
+struct Entry<'a> {
+    nr: u32,
+    pp: &'a Partition,
+}
+
 struct Dissection<'a> {
     fd: BorrowedFd<'a>,
     devname: &'a str,
@@ -771,22 +764,23 @@ fn dissect_image(m: &mut DissectedImage, fd: BorrowedFd, devname: &str, rq: &Req
     let expected = ExpectedUuids::new(rq.verity)?;
 
     let mut b = Probe::new(fd, 0, 0)?;
+    set_probe_filter(&mut b);
     b.set_sector_size(m.sector_size);
     // Without a partition table a file system is enough. A second one next to it is not.
-    let not_found = || {
-        log_debug!("Failed to identify any partition table.");
-        Errno::ENOPKG
-    };
-    let sb = if flags.contains(DissectImageFlags::GPT_ONLY) {
-        None
-    } else {
-        let filter = probe_filter();
-        b.superblock(Some(&as_strs(&filter)))
-            .map_err(|e| if e == Errno::EUCLEAN { not_found() } else { e })?
-    };
-    let table = b.partition_table()?;
-    if sb.is_none() && table.is_none() {
-        return Err(not_found());
+    if !flags.contains(DissectImageFlags::GPT_ONLY) {
+        b.set_superblock_flags(
+            SuperblockFlags::TYPE | SuperblockFlags::USAGE | SuperblockFlags::UUID,
+        );
+    }
+    b.enable_partitions(true);
+    b.set_partition_flags(PartitionFlags::ENTRY_DETAILS);
+    match b.do_safeprobe() {
+        Ok(true) => {}
+        Ok(false) | Err(Errno::EUCLEAN) => {
+            log_debug!("Failed to identify any partition table.");
+            return Err(Errno::ENOPKG);
+        }
+        Err(e) => return Err(e),
     }
 
     if !flags.contains(DissectImageFlags::GPT_ONLY)
@@ -794,12 +788,17 @@ fn dissect_image(m: &mut DissectedImage, fd: BorrowedFd, devname: &str, rq: &Req
         || flags.contains(DissectImageFlags::NO_PARTITION_TABLE)
     {
         let from_policy = partition_policy_determine_fstype(rq.policy, P::Root);
-        if let Some(sb) = sb.filter(|s| matches!(s.usage, Usage::Filesystem | Usage::Crypto)) {
+        if matches!(b.lookup_value("USAGE"), Some(b"filesystem" | b"crypto")) {
             let (fstype, uuid) = match from_policy {
-                Some((t, _)) => (t, Id128::NULL),
-                None => (sb.kind, sb.uuid.unwrap_or_default()),
+                Some((t, _)) => (Some(t.to_owned()), Id128::NULL),
+                // The number of a FAT is no UUID, and too short to be good for anything.
+                None => (
+                    b.lookup_text("TYPE"),
+                    b.lookup_id128("UUID").unwrap_or_default(),
+                ),
             };
-            let encrypted = from_policy.is_some_and(|p| p.1) || fstype == "crypto_LUKS";
+            let encrypted =
+                from_policy.is_some_and(|p| p.1) || fstype.as_deref() == Some("crypto_LUKS");
             let found_flags = if verity_settings_data_covers(rq.verity, P::Root) {
                 if rq.verity.is_some_and(|v| !v.root_hash_sig.is_empty()) {
                     F::SIGNED
@@ -816,7 +815,6 @@ fn dissect_image(m: &mut DissectedImage, fd: BorrowedFd, devname: &str, rq: &Req
                 F::UNPROTECTED
             };
             let mount_node_fd = rq.pin(devname, false, m)?;
-            let fstype = Some(fstype.to_owned());
             let u = Unpartitioned {
                 devname,
                 diskseq,
@@ -830,11 +828,11 @@ fn dissect_image(m: &mut DissectedImage, fd: BorrowedFd, devname: &str, rq: &Req
         }
     }
 
-    let table = table.ok_or(Errno::ENOPKG)?;
-    let is_gpt = table.kind == "gpt";
-    if !is_gpt && (flags.contains(DissectImageFlags::GPT_ONLY) || table.kind != "dos") {
-        return Err(Errno::ENOPKG);
-    }
+    let is_gpt = match b.lookup_value("PTTYPE") {
+        Some(b"gpt") => true,
+        Some(b"dos") if !flags.contains(DissectImageFlags::GPT_ONLY) => false,
+        _ => return Err(Errno::ENOPKG),
+    };
     if rq.verity.is_some_and(|v| v.data_path.is_some()) {
         return Err(Errno::EBADR);
     }
@@ -843,9 +841,10 @@ fn dissect_image(m: &mut DissectedImage, fd: BorrowedFd, devname: &str, rq: &Req
     {
         return Err(Errno::EPROTONOSUPPORT);
     }
-    if let Some(uuid) = table.uuid {
+    if let Ok(uuid) = b.lookup_id128("PTUUID") {
         m.image_uuid = uuid;
     }
+    let table = b.partitions()?.ok_or(Errno::ENOMEM)?;
 
     let mut d = Dissection {
         fd,
@@ -856,6 +855,7 @@ fn dissect_image(m: &mut DissectedImage, fd: BorrowedFd, devname: &str, rq: &Req
         multiple_generic: false,
     };
     for pp in &table.partitions {
+        let nr = u32::try_from(pp.partno).or(Err(Errno::EIO))?;
         const MAX: u64 = i64::MAX as u64 / 512;
         for (value, what) in [
             (Some(pp.start), "Partition start LBA"),
@@ -872,32 +872,39 @@ fn dissect_image(m: &mut DissectedImage, fd: BorrowedFd, devname: &str, rq: &Req
         let node = make_partition_devname(
             devname,
             diskseq,
-            Some(pp.partno),
+            Some(nr),
             flags - DissectImageFlags::DISKSEQ_DEVNODE,
         )?;
 
         // It takes the kernel a moment to find all partitions. Rather than waiting for that, whoever is faster adds
         // them: EBUSY means that it was the kernel, and the device exists either way.
         if flags.contains(DissectImageFlags::ADD_PARTITION_DEVICES) {
-            match block_device_add_partition(fd, pp.partno as i32, pp.start * 512, pp.size * 512) {
-                Ok(()) => log_debug!(
-                    "We were quicker than kernel in adding partition {}.",
-                    pp.partno
-                ),
+            match block_device_add_partition(fd, pp.partno, pp.start * 512, pp.size * 512) {
+                Ok(()) => log_debug!("We were quicker than kernel in adding partition {}.", nr),
                 Err(Errno::EBUSY) => {
                     log_debug_errno_field!(
                         Errno::EBUSY,
                         "Kernel was quicker than us in adding partition {}.",
-                        pp.partno
+                        nr
                     );
                 }
                 Err(e) => return Err(log_debug_errno!(e, "BLKPG_ADD_PARTITION failed")),
             }
         }
 
-        match pp.kind {
-            PartitionType::Gpt(kind) => d.gpt_partition(m, rq, pp, kind, node)?,
-            PartitionType::Mbr(kind) => d.mbr_partition(m, rq, pp, kind, node)?,
+        if is_gpt {
+            let ignored = |what: &str, e| {
+                log_debug_errno!(e, "Failed to read partition {what}, ignoring");
+            };
+            match (pp.uuid(), pp.type_uuid()) {
+                (Err(e), _) => ignored("UUID", e),
+                (_, Err(e)) => ignored("type UUID", e),
+                (Ok(id), Ok(kind)) => {
+                    d.gpt_partition(m, rq, Entry { nr, pp }, (kind, id), node)?;
+                }
+            }
+        } else {
+            d.mbr_partition(m, rq, Entry { nr, pp }, node)?;
         }
     }
     d.finish(m, rq)?;
@@ -913,13 +920,13 @@ impl Dissection<'_> {
         &mut self,
         m: &mut DissectedImage,
         rq: &Request,
-        pp: &Partition,
-        kind: Id128,
+        Entry { nr, pp }: Entry,
+        (kind, id): (Id128, Id128),
         node: String,
     ) -> Result {
         let pflags = pp.flags;
-        let id = pp.uuid.unwrap_or_default();
-        let label = pp.name.as_deref();
+        let label = pp.name();
+        let label = label.as_deref();
         let kind = gpt_partition_type_from_uuid(kind);
         let designator = kind.designator;
 
@@ -1061,7 +1068,7 @@ impl Dissection<'_> {
                 }
                 check_partition_flags(&node, pflags, FLAGS_DATA);
                 self.add_generic(Generic {
-                    nr: pp.partno,
+                    nr,
                     rw: writable,
                     growfs: wants_growfs,
                     uuid: id,
@@ -1105,14 +1112,14 @@ impl Dissection<'_> {
         };
         m.partitions[d as usize] = DissectedPartition {
             found: true,
-            partno: Some(pp.partno),
+            partno: Some(nr),
             rw,
             growfs,
             architecture: kind.arch,
             node: Some(make_partition_devname(
                 self.devname,
                 self.diskseq,
-                Some(pp.partno),
+                Some(nr),
                 rq.flags,
             )?),
             fstype: fstype.or_else(|| {
@@ -1134,16 +1141,15 @@ impl Dissection<'_> {
         &mut self,
         m: &mut DissectedImage,
         rq: &Request,
-        pp: &Partition,
-        kind: u8,
+        Entry { nr, pp }: Entry,
         node: String,
     ) -> Result {
-        match kind {
+        match pp.kind {
             // A Linux partition with the flag for being bootable.
             0x83 => {
                 if pp.flags == 0x80 && image_filter_test(rq.filter, Some(P::Root), None) {
                     self.add_generic(Generic {
-                        nr: pp.partno,
+                        nr,
                         rw: true,
                         growfs: false,
                         uuid: Id128::NULL,
@@ -1167,15 +1173,15 @@ impl Dissection<'_> {
                 let mount_node_fd = rq.pin(&node, true, m)?;
                 m.partitions[P::Xbootldr as usize] = DissectedPartition {
                     found: true,
-                    partno: Some(pp.partno),
+                    partno: Some(nr),
                     rw: true,
                     node: Some(make_partition_devname(
                         self.devname,
                         self.diskseq,
-                        Some(pp.partno),
+                        Some(nr),
                         rq.flags,
                     )?),
-                    uuid: pp.uuid.unwrap_or_default(),
+                    uuid: pp.uuid().unwrap_or_default(),
                     mount_options: rq.mount_options(P::Xbootldr),
                     mount_node_fd,
                     offset: pp.start * 512,

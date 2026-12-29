@@ -3,7 +3,6 @@
 #[macro_use(println)]
 extern crate sd_basic;
 
-pub mod blkid_util;
 pub mod factory_reset;
 pub mod link_config;
 pub mod udev_builtin;

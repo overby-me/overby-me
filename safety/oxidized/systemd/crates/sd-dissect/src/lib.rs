@@ -2,13 +2,11 @@
 //! mounting them. Also what goes with them: extension images, `.mstack/` directories, and the
 //! services that do the privileged part on behalf of unprivileged clients.
 //!
-//! One module per file of upstream's `src/shared`. In place of libblkid there is [`blkid_util`], a prober
-//! for what systemd recognizes.
+//! One module per file of upstream's `src/shared`. sd-blkid is what upstream has libblkid for.
 
 #[macro_use]
 extern crate sd_basic;
 
-pub mod blkid_util;
 pub mod blockdev_list;
 pub mod blockdev_util;
 pub mod crypto_util;
@@ -17,7 +15,6 @@ pub mod dm_util;
 pub mod extension_util;
 pub mod factory_reset;
 pub mod fdisk_util;
-pub mod libblkid;
 pub mod loop_util;
 pub mod mstack;
 pub mod nsresource;

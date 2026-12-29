@@ -17,6 +17,7 @@ test = false
 [target."cfg(systemd_shared)".dependencies]
 libsystemd-network = { path = "../libsystemd-network" }
 sd-basic = { path = "../sd-basic" }
+sd-blkid = { path = "../sd-blkid" }
 sd-boot-shared = { path = "../sd-boot-shared" }
 sd-bpf = { path = "../sd-bpf" }
 sd-bus = { path = "../sd-bus" }

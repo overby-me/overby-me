@@ -6,13 +6,12 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::{Mode, fstat};
 use nix::unistd::geteuid;
-use sd_basic::blockdev_util::{block_get_whole_disk, btrfs_get_block_device_at};
+use sd_basic::blockdev_util::btrfs_get_block_device_at;
 use sd_basic::chase::{ChaseFlags, chaseat, chaseat_prefix_root};
 use sd_basic::devnum_util::format_devnum;
 use sd_basic::env_util::getenv_bool;
 use sd_basic::errno::errno_is_privilege;
 use sd_basic::fd_util::XAT_FDROOT;
-use sd_basic::fileio::read_one_line_file;
 use sd_basic::id128::{Id128, sd_id128_from_string};
 use sd_basic::log::{LOG_DEBUG, LOG_ERR};
 use sd_basic::parse_util::{safe_atou, safe_atou64};
@@ -23,13 +22,14 @@ use sd_basic::stat_util::{
 use sd_basic::virt::{Virtualization, detect_container};
 use sd_basic::{
     Errno, Result, log_debug_errno_field, log_error_errno, log_error_errno_field, log_full_errno,
+    log_full_errno_field,
 };
+use sd_blkid::{PartitionFlags, Probe, SuperblockFlags};
 use sd_device::Device;
 use sd_device::devname_from_devnum;
 use sd_device::{
     log_device_error_errno, log_device_error_errno_field, log_device_full, log_device_full_errno,
 };
-use sd_dissect::blkid_util::{PartitionType, Probe};
 use sd_shared::{log_error_synthetic, log_full_synthetic};
 
 const SD_GPT_ESP: Id128 = Id128::from_bytes(0xc12a7328f81f11d2ba4b00a0c93ec93bu128.to_be_bytes());
@@ -123,38 +123,6 @@ impl VerifyFlags {
     }
 }
 
-/// What libblkid calls `PART_ENTRY_*`: the entry of `devid` in the partition table of its disk. The kernel says
-/// which one it is.
-fn find_partition_entry(
-    devid: libc::dev_t,
-) -> Result<Option<(&'static str, sd_dissect::blkid_util::Partition)>> {
-    let whole = block_get_whole_disk(devid)?;
-    if whole == devid {
-        return Ok(None);
-    }
-    let partno = read_one_line_file(&format!(
-        "/sys/dev/block/{}/partition",
-        format_devnum(devid)
-    ))?;
-    let partno = safe_atou(partno.trim())?;
-
-    let node = devname_from_devnum(libc::S_IFBLK, whole)?;
-    let fd = open(
-        node.as_str(),
-        OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOCTTY,
-        Mode::empty(),
-    )?;
-    let Some(table) = Probe::new(fd.as_fd(), 0, 0)?.partition_table()? else {
-        return Ok(None);
-    };
-    let kind = table.kind;
-    Ok(table
-        .partitions
-        .into_iter()
-        .find(|p| p.partno == partno)
-        .map(|p| (kind, p)))
-}
-
 fn verify_esp_blkid(devid: libc::dev_t, flags: VerifyFlags) -> Result<PartitionEntry> {
     let node = devname_from_devnum(libc::S_IFBLK, devid).map_err(|e| {
         log_error_errno!(e, "Failed to get device path for {}", format_devnum(devid))
@@ -166,42 +134,66 @@ fn verify_esp_blkid(devid: libc::dev_t, flags: VerifyFlags) -> Result<PartitionE
             "File system \"{node}\" {why}"
         ))
     };
-    let failed = |e| log_error_errno!(e, "Failed to probe file system \"{node}\"");
-
-    let superblock = open(
-        node.as_str(),
-        OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOCTTY,
-        Mode::empty(),
-    )
-    .map_err(|e| log_error_errno!(e, "Failed to open file system \"{node}\""))
-    .and_then(|fd| {
-        Probe::new(fd.as_fd(), 0, 0)
-            .and_then(|p| p.superblock(None))
-            .map_err(failed)
-    })?;
-    if superblock.is_none_or(|s| s.kind != "vfat") {
-        return refuse("is not FAT.");
-    }
-
-    let Some((table, p)) = find_partition_entry(devid).map_err(failed)? else {
-        return refuse("is not located on a partitioned block device.");
+    let failed = |what: &str| {
+        let message = format!("Failed to probe {what} of \"{node}\"");
+        move |e| log_error_errno!(e, "{message}")
     };
-    if table != "gpt" {
-        return refuse("is not on a GPT partition table.");
+
+    let mut b = Probe::from_path(&node)
+        .map_err(|e| log_error_errno!(e, "Failed to open file system \"{node}\""))?;
+    b.set_superblock_flags(SuperblockFlags::TYPE);
+    b.enable_partitions(true);
+    b.set_partition_flags(PartitionFlags::ENTRY_DETAILS);
+    let nothing = |what: &str| {
+        Err(log_error_synthetic!(
+            Errno::ENODEV,
+            "File system \"{node}\" {what}"
+        ))
+    };
+    match b.do_safeprobe() {
+        Ok(true) => {}
+        Ok(false) => return nothing("does not contain a label."),
+        Err(Errno::EUCLEAN) => return nothing("is ambiguous."),
+        Err(e) => {
+            return Err(log_error_errno!(
+                e,
+                "Failed to probe file system \"{node}\""
+            ));
+        }
     }
-    if p.kind != PartitionType::Gpt(SD_GPT_ESP) {
+
+    match b.lookup_value("TYPE") {
+        Some(b"vfat") => {}
+        Some(_) => return refuse("is not FAT."),
+        None => {
+            return Err(log_full_synthetic!(
+                flags.level(),
+                flags.errno(Errno::ENODEV),
+                "No filesystem found on \"{node}\"."
+            ));
+        }
+    }
+    match b.lookup_value("PART_ENTRY_SCHEME") {
+        Some(b"gpt") => {}
+        Some(_) => return refuse("is not on a GPT partition table."),
+        None => return refuse("is not located on a partitioned block device."),
+    }
+    if b.lookup_id128("PART_ENTRY_TYPE") != Ok(SD_GPT_ESP) {
         return refuse("has wrong type for an EFI System Partition (ESP).");
     }
     Ok(PartitionEntry {
-        part: p.partno,
-        pstart: p.start,
-        psize: p.size,
-        uuid: p.uuid.ok_or_else(|| {
-            log_error_errno!(
-                Errno::ENXIO,
-                "Failed to probe partition entry UUID of \"{node}\""
-            )
+        uuid: b
+            .lookup_id128("PART_ENTRY_UUID")
+            .map_err(failed("partition entry UUID"))?,
+        part: safe_atou(&b.lookup_text("PART_ENTRY_NUMBER").unwrap_or_default()).map_err(|e| {
+            log_full_errno_field!(LOG_ERR, e, "Failed to parse PART_ENTRY_NUMBER field.")
         })?,
+        pstart: b
+            .lookup_u64("PART_ENTRY_OFFSET")
+            .map_err(failed("partition offset"))?,
+        psize: b
+            .lookup_u64("PART_ENTRY_SIZE")
+            .map_err(failed("partition size"))?,
     })
 }
 
@@ -274,39 +266,58 @@ fn verify_xbootldr_blkid(devid: libc::dev_t, flags: VerifyFlags) -> Result<Parti
             format_devnum(devid)
         )
     })?;
-    let entry = find_partition_entry(devid)
-        .map_err(|e| log_error_errno!(e, "{node}: Failed to probe file system"))?;
-    let wrong = |what: String| {
+    let failed = |what: &str| {
+        let message = format!("{node}: Failed to probe {what}");
+        move |e| log_error_errno!(e, "{message}")
+    };
+    let mut b = Probe::from_path(&node)
+        .map_err(|e| log_error_errno!(e, "{node}: Failed to create blkid probe"))?;
+    b.enable_partitions(true);
+    b.set_partition_flags(PartitionFlags::ENTRY_DETAILS);
+    let nothing = |what: &str| {
+        Err(log_error_synthetic!(
+            Errno::ENODEV,
+            "{node}: File system {what}"
+        ))
+    };
+    match b.do_safeprobe() {
+        Ok(true) => {}
+        Ok(false) => return nothing("does not contain a label."),
+        Err(Errno::EUCLEAN) => return nothing("is ambiguous."),
+        Err(e) => return Err(failed("file system")(e)),
+    }
+
+    let wrong = |otherwise: Errno, what: String| {
         Err(log_full_synthetic!(
             flags.level(),
-            flags.errno(Errno::ENODEV),
+            flags.errno(otherwise),
             "{node}: {what}"
         ))
     };
-    match entry {
-        None => Err(log_full_synthetic!(
-            flags.level(),
-            flags.errno(Errno::EIO),
-            "{node}: Failed to probe PART_ENTRY_SCHEME."
-        )),
-        Some((_, p)) => match p.kind {
-            PartitionType::Gpt(SD_GPT_XBOOTLDR) => Ok(PartitionEntry {
-                uuid: p.uuid.ok_or_else(|| {
-                    log_error_errno!(Errno::ENXIO, "{node}: Failed to probe PART_ENTRY_UUID")
-                })?,
-                ..Default::default()
-            }),
-            PartitionType::Gpt(v) => {
-                let v = v.to_uuid_string();
-                wrong(format!(
-                    "Partition has wrong PART_ENTRY_TYPE={v} for XBOOTLDR partition."
-                ))
-            }
-            PartitionType::Mbr(MBR_XBOOTLDR) => Ok(PartitionEntry::default()),
-            PartitionType::Mbr(v) => wrong(format!(
-                "Wrong PART_ENTRY_TYPE=0x{v:x} for XBOOTLDR partition."
-            )),
-        },
+    let Some(scheme) = b.lookup_text("PART_ENTRY_SCHEME") else {
+        return wrong(Errno::EIO, "Failed to probe PART_ENTRY_SCHEME.".to_owned());
+    };
+    let kind = b.lookup_text("PART_ENTRY_TYPE").unwrap_or_default();
+    match scheme.as_str() {
+        "gpt" if b.lookup_id128("PART_ENTRY_TYPE") != Ok(SD_GPT_XBOOTLDR) => wrong(
+            Errno::ENODEV,
+            format!("Partition has wrong PART_ENTRY_TYPE={kind} for XBOOTLDR partition."),
+        ),
+        "gpt" => Ok(PartitionEntry {
+            uuid: b
+                .lookup_id128("PART_ENTRY_UUID")
+                .map_err(failed("PART_ENTRY_UUID"))?,
+            ..Default::default()
+        }),
+        "dos" if kind != "0xea" => wrong(
+            Errno::ENODEV,
+            format!("Wrong PART_ENTRY_TYPE={kind} for XBOOTLDR partition."),
+        ),
+        "dos" => Ok(PartitionEntry::default()),
+        _ => wrong(
+            Errno::ENODEV,
+            format!("Not on a GPT or DOS partition table (PART_ENTRY_SCHEME={scheme})."),
+        ),
     }
 }
 

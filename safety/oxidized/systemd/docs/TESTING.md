@@ -48,6 +48,7 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 
 | Variable | What for |
 |-|-|
+| `LIBBLKID=.../lib/libblkid.so.1`, `BLKID_IMAGES=DIRECTORY` | the C library and images for sd-blkid, see [below](#file-systems-and-partition-tables) |
 | `BOOT_LOADER=.../lib/boot-loader.so` | upstream's boot loader as a library for Linux, for boot: compares random input. `nix build .#checks.x86_64-linux.oxidized-systemd-unit-tests.bootLoader` builds it |
 | `LIBMOUNT=.../lib/libmount.so.1` | the original of our parsers and of the monitor, for sd-basic and systemd-core: `-- --ignored libmount` compares random tables, and what is noticed of random changes |
 | `LIBPCRE2=.../lib/libpcre2-8.so.0` | the original of our matcher, for sd-basic: `-- --ignored pcre2` compares 200,000 random patterns, or as many as `$N` says |
@@ -89,6 +90,21 @@ about a sandbox.
 
 The targets of `crates/libsystemd` are the C functions. A mistake there can be one with memory, which nothing notices by itself: build the
 test program with `cargo test -p libsystemd --no-run` and run it in valgrind, with `$FUZZ_ROUNDS=0` and the queue as `$FUZZ_CORPUS`.
+
+### File systems and partition tables
+
+`crates/sd-blkid/tests/versus_libblkid.rs` asks libblkid and our prober the same about images, and compares all that they say. It
+needs the version of util-linux that nixpkgs has, 2.42, since others know more or less file systems.
+
+```sh
+nu unit-tests/images.nu IMAGES UTIL-LINUX-SOURCE
+LIBBLKID=.../lib/libblkid.so.1 BLKID_IMAGES=IMAGES cargo test -p sd-blkid -- --ignored --nocapture
+```
+
+`images.nu` makes an image with every `mkfs` that is in `$PATH`, and unpacks those of util-linux's own tests. The test program makes
+what there is no program for. One test changes a few places of each at random (`$ROUNDS`, `$SEED`), and one tries all values for every
+byte that matters: that one only runs with `$STEP`, which is 1 for all of them, and takes hours (`$PART` of `$PARTS` for several processes).
+After a change to a prober run that for its images, with `ONLY=NAME`: random damage seldom hits a limit.
 
 ### Privileged unit tests in a virtual machine
 

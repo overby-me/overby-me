@@ -6,7 +6,7 @@ extern crate sd_basic;
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libblkid.so.1", "libselinux.so.1";
+    recommended: "libselinux.so.1";
 }
 
 mod udevadm_cat;

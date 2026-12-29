@@ -13,6 +13,7 @@ bitflags = "2"
 libc = "0.2"
 nix = { version = "0.31", features = ["dir", "event", "fs", "ioctl", "mount", "net", "process", "sched", "signal", "socket", "user"] }
 sd-basic = { path = "../sd-basic" }
+sd-blkid = { path = "../sd-blkid" }
 sd-device = { path = "../sd-device" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }

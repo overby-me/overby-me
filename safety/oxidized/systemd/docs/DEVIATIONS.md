@@ -49,8 +49,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 ### Libraries and features
 
 - **Accepted**: these libraries are not used, ours does the work: libacl, libaudit, libbpf, libkmod, libseccomp, the TSS
-  libraries, libqrencode, libpcre2, libmount, liblzma, liblz4, libzstd, zlib, libbz2, libmicrohttpd, GnuTLS, libdevmapper. libcurl and
-  libblkid are used by some programs only: see [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time).
+  libraries, libqrencode, libpcre2, libmount, liblzma, liblz4, libzstd, zlib, libbz2, libmicrohttpd, GnuTLS, libdevmapper, libblkid.
+  libcurl is used by some programs only: see [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time).
 - **Accepted**: what is compressed with gzip and LZ4 is not the same as with zlib and liblz4: for a system image it is 3% longer with gzip,
   which takes half the time, and 0.2% longer with LZ4. With gzip some tables of numbers can be 30% longer. xz and bzip2 give the same
   bytes, zstd as well up to some megabytes, and after that a little less.
@@ -233,8 +233,12 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Fixed**: `noReload` of `io.systemd.sysext.Unmerge` works, and the working directory of a mutable hierarchy is removed
   whatever the current directory is.
 - **Fixed**: `systemd-cryptenroll` refuses an empty PIN with `--tpm2-with-pin=direct`, C fails an assertion.
-- **Accepted**: dissection recognises file systems by itself. It knows ext2 to ext4, btrfs, xfs, vfat, exfat, f2fs, erofs, squashfs,
-  ISO 9660, swap, LUKS and verity, and nothing else that libblkid does. Whatever formats or wipes asks libblkid.
+- **Fixed**: several file systems on one device are called ambiguous, as upstream means it. libblkid of util-linux 2.42 returns this as
+  an unknown error, against its documentation, so that `systemd-dissect` says "Input/output error" with it. udevd says that here too.
+- **Fixed**: nothing is found in an area that begins behind the end of a device. libblkid finds a RAID at the end of the device then, and
+  would wipe it there.
+- **Fixed**: logical partitions behind 2 TiB of an MBR for larger sectors are where the table says. libblkid cuts off their start.
+- **Accepted**: of an MBR no more than 4096 partitions are read. libblkid has no limit, and takes hours for a disk that is made for that.
 - **Accepted**: verity devices for images are set up without libcryptsetup, so its messages about a wrong root hash are missing.
 - **Accepted**: waiting for a token polls the device monitor without an event loop.
 - **Accepted**: `systemd-storagetm` has one descriptor more open, so the numbers in its device paths are others.

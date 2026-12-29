@@ -15,6 +15,7 @@ indexmap = "2"
 libc = "0.2"
 nix = { version = "0.31", features = ["dir", "fs", "ioctl", "poll", "process", "socket", "time", "user"] }
 sd-basic = { path = "../sd-basic" }
+sd-blkid = { path = "../sd-blkid" }
 sd-device = { path = "../sd-device" }
 sd-event = { path = "../sd-event" }
 sd-shared = { path = "../sd-shared" }

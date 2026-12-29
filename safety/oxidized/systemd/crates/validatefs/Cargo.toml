@@ -13,6 +13,7 @@ path = "src/main.rs"
 libc = "0.2"
 nix = { version = "0.31", features = ["fs"] }
 sd-basic = { path = "../sd-basic" }
+sd-blkid = { path = "../sd-blkid" }
 sd-device = { path = "../sd-device" }
 sd-dissect = { path = "../sd-dissect" }
 sd-shared = { path = "../sd-shared" }
