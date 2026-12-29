@@ -69,6 +69,7 @@ name = "boot"
 version = "0.1.0"
 dependencies = [
  "sd-basic",
+ "sd-journal",
 ]
 
 [[package]]

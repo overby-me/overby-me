@@ -531,3 +531,7 @@ pub fn pe_locate_profile_sections(
     pe_locate_sections(table, section_names, image, size_in_memory, sections);
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/pe.rs"]
+pub(crate) mod tests;

@@ -11,7 +11,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | Integration tests that upstream registers | 106 | none is patched, replaced or shortened |
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
-| Unit test programs in upstream's sources (`test-*.c`) | 414 | 83 have no counterpart here, [below](#upstreams-unit-tests) |
+| Unit test programs in upstream's sources (`test-*.c`) | 414 | 79 have no counterpart here, [below](#upstreams-unit-tests) |
 | Our unit tests that are ignored by default | 94 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
@@ -64,7 +64,7 @@ Repeat these before you look for a fault. Everything else that fails now and the
 
 ## Upstream's unit tests
 
-332 of the 414 files have a counterpart: a Rust test module of the same name, or one that says which C file it is from. The
+335 of the 414 files have a counterpart: a Rust test module of the same name, or one that says which C file it is from. The
 authors report all `TEST()` functions as ported for the DNS, DHCP, network, user record, netlink, hwdb and udev files that their entries
 name. For the others nobody has compared vector by vector. Fewer functions often means that several were put into one, but where there
 are far fewer something may be missing. Of `test-options.c` what follows `option_parsing_stops_at_second_nonoption` is not ported.
@@ -81,17 +81,18 @@ are far fewer something may be missing. Of `test-options.c` what follows `option
 | `test-ellipsize.c` | 7 | 1 |
 | `test-oomd-util.c` | 9 | 5, the others create cgroups |
 
-The 82 without a counterpart:
+The 79 without a counterpart:
 
 | Files | Why | What it would take |
 |-|-|-|
 | **35**, there is nothing to test: `alloc-util`, `bitfield`, `bus-queue-ref-cycle`, `bus-vtable`, `dlopen`, `dlopen-so`, `hash-funcs`, `hashmap`, `hashmap-plain`, `iovec-util`, `iovec-wrapper`, `label`, `logarithm`, `macro`, `math-util`, `memory-util`, `mempool`, `memstream-util`, `ordered-set`, `printf`, `prioq`, `raw-clone`, `sd-device-thread`, `set`, `set-disable-mempool`, `sizeof`, `static-destruct`, `strxcpyx`, `unaligned`; `fiber`, `fiber-io`, `fiber-ops`, `event-future`, `bus-fiber`, `main-func-fiber` | data structures, macros and memory management of C. Rust's standard library or `indexmap` stands in for them. The last six are about upstream's coroutines, which no program uses: [ARCHITECTURE.md](ARCHITECTURE.md#the-event-loop) | nothing |
-| **4**, the thing itself is missing: `bcd`, `chid-match`, `efi-string`, `sbat` (boot loader) | see [DEVIATIONS.md](DEVIATIONS.md#not-there-at-all) | writing it |
+| **1**, `sbat` (boot loader) | prints a section and checks nothing. Ours was compared with that of upstream's programs, byte by byte | nothing |
 | **1**, `udev-device-thread` | upstream's own program runs with our library, see [below](#upstreams-tests-with-the-c-libraries) | nothing |
 | **20**, programs to be run by hand, and benchmarks: `acd`, `bus-benchmark`, `chase-manual`, `compress-benchmark`, `coredump-stacktrace`, `dbus-name-holder`, `display-quota`, `dnssec-complex`, `execve`, `fdstore`, `hostname-pick-word`, `inhibit`, `ipcrm`, `ipv4ll-manual`, `netlink-manual`, `nft-set`, `ns`, `reread-partition-table-manual`, `resolved-dummy-server`, `session-properties` | they have no verdict of their own. The suite uses upstream's builds of those that it needs, against our daemons | nothing |
 | **22**, could be ported: `binfmt-util`, `bus-chat`, `bus-cleanup`, `chown-rec`, `console-stdio`, `date`, `engine`, `fiemap`, `group-record-nss`, `gunicode`, `loop-util`, `main-func`, `offline-passwd`, `parse-argument`, `pretty-print`, `progress-bar`, `reread-partition-table`, `sched-prio`, `sigbus`, `udev-builtin`, `utmp`, `verbs` | not done | `date`, `group-record-nss`, `gunicode`, `parse-argument`, `pretty-print`, `verbs` are an hour each. `engine` and `sched-prio` need units from upstream's `test/`. `binfmt-util`, `chown-rec`, `fiemap`, `loop-util`, `reread-partition-table`, `utmp` need root in a VM |
 
-`test-udev-spawn.c` is there without its runs that have no pidfds. Of `test-resolved-etc-hosts.c`
+Of `test-efi-string.c` the cases for `strcpy()`, `memcpy()` and its siblings and for the formats of `printf()` are missing, since
+`core` stands in for them. `test-udev-spawn.c` is there without its runs that have no pidfds. Of `test-resolved-etc-hosts.c`
 `parse_file()` is missing (it wants files as arguments), of `test-dnssec-crypto.c` the two functions that only make vectors, and of
 `test-vmspawn-util.c` that for `escape_qemu_value()`, which upstream does not call any more. `test-qmp-client.c` waits for replies in
 coroutines, ours runs the event loop until the callback was there.

@@ -82,7 +82,10 @@ impl<'a> Structure<'a> {
     }
 
     fn strings(self) -> impl Iterator<Item = &'a [u8]> {
-        let mut rest = &self.0[self.length()..];
+        Self::strings_in(&self.0[self.length()..])
+    }
+
+    fn strings_in(mut rest: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {
         core::iter::from_fn(move || {
             let (string, tail) = rest.split_at(rest.iter().position(|b| *b == 0)?);
             rest = &tail[1..];
@@ -128,7 +131,7 @@ pub fn smbios_foreach(f: impl FnMut(Structure<'static>) -> bool) {
     foreach(find_smbios_configuration_table().unwrap_or_default(), f);
 }
 
-fn foreach<'a>(mut table: &'a [u8], mut f: impl FnMut(Structure<'a>) -> bool) {
+pub(crate) fn foreach<'a>(mut table: &'a [u8], mut f: impl FnMut(Structure<'a>) -> bool) {
     while table.first().is_some_and(|kind| *kind != 127)
         && let Some(end) = smbios_structure_end(table)
     {
@@ -144,7 +147,7 @@ pub fn smbios_in_hypervisor() -> bool {
     in_hypervisor(find_smbios_configuration_table().unwrap_or_default())
 }
 
-fn in_hypervisor(table: &[u8]) -> bool {
+pub(crate) fn in_hypervisor(table: &[u8]) -> bool {
     get_smbios_table(table, 0, TYPE0_SIZE).is_some_and(|s| s.bytes()[19] & 1 << 4 != 0)
 }
 
@@ -155,10 +158,15 @@ pub fn smbios_find_oem_string(name: &[u8], after: Option<&[u8]>) -> Option<&'sta
     find_oem_string(find_smbios_configuration_table()?, name, after)
 }
 
-fn find_oem_string<'a>(table: &'a [u8], name: &[u8], after: Option<&[u8]>) -> Option<&'a [u8]> {
-    // Upstream looks for them directly behind the number of strings. A structure has no more fields, so this is the same.
-    get_smbios_table(table, 11, TYPE11_SIZE)?
-        .strings()
+pub(crate) fn find_oem_string<'a>(
+    table: &'a [u8],
+    name: &[u8],
+    after: Option<&[u8]>,
+) -> Option<&'a [u8]> {
+    // Directly behind the number of strings, whatever the header says about its length, and up to as much as that leaves.
+    let oem = get_smbios_table(table, 11, TYPE11_SIZE)?;
+    let end = oem.0.len() + TYPE11_SIZE - oem.length();
+    Structure::strings_in(&oem.0[TYPE11_SIZE..end])
         .filter_map(|s| s.strip_prefix(name))
         .find(|s| after.is_none_or(|a| s.as_ptr() > a.as_ptr()))
 }
@@ -178,7 +186,7 @@ pub fn smbios_raw_info_populate() -> RawSmbiosInfo<'static> {
     raw_info(find_smbios_configuration_table().unwrap_or_default())
 }
 
-fn raw_info(table: &[u8]) -> RawSmbiosInfo<'_> {
+pub(crate) fn raw_info(table: &[u8]) -> RawSmbiosInfo<'_> {
     let type1 = get_smbios_table(table, 1, TYPE1_SIZE);
     let type2 = get_smbios_table(table, 2, TYPE2_SIZE);
     let system = |field| type1.and_then(|t| t.string(field));
@@ -192,3 +200,7 @@ fn raw_info(table: &[u8]) -> RawSmbiosInfo<'_> {
         baseboard_manufacturer: baseboard(4),
     }
 }
+
+#[cfg(test)]
+#[path = "tests/smbios.rs"]
+pub(crate) mod tests;

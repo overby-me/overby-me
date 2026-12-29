@@ -54,7 +54,7 @@ fn guid(s: &str) -> EFI_GUID {
 }
 
 /// `parse_hwid_dir()` of ukify
-fn hwids_section() -> Vec<u8> {
+pub fn hwids_section() -> Vec<u8> {
     let strings: BTreeSet<&str> = DEVICES.iter().flat_map(|d| [d.1, d.2]).collect();
     let n: usize = DEVICES.iter().map(|d| d.3.len()).sum();
     let mut blob = Vec::new();

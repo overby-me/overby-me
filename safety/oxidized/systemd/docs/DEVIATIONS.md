@@ -69,8 +69,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 ## Not there at all
 
-- **Gap**: the boot loader and the stubs (`systemd-bootx64.efi`, `linuxx64.efi.stub`, `addonx64.efi.stub`). `crates/sd-boot` and
-  `crates/sd-stub` are from before the rewrite, do not follow upstream's sources, and no test boots them.
+- **Gap**: the stubs (`linuxx64.efi.stub`, `addonx64.efi.stub`). `crates/sd-boot` and `crates/sd-stub` are from before the rewrite, do
+  not follow upstream's sources, and no test boots them. The boot loader is `crates/boot`.
 - **Accepted**: what is no C in upstream is used as it is: units, rules, configuration, hwdb, catalogs, `ukify` (Python), the
   plugins of kernel-install and `systemd-update-helper` (shell).
 
@@ -272,6 +272,21 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
   is no device.
 - **Accepted**: `systemd-timedated` and `systemd-localed` are those of the reference build: nobody runs `locale-gen`.
 
+## Boot loader
+
+- **Accepted**: the place in front of a message is a file and a line of ours. The message of a failed assertion lacks the name of the
+  function.
+- **Fixed**: too little memory for a file, an initrd or a program, and more than 32,767 entries, are errors with a message. In C they
+  are failed assertions, which stop the computer. The entries that are too many are left out.
+- **Fixed**: the cursor of the editor stays within the line. In C it is one too far to the right after Backspace in the first
+  column of a line that was scrolled.
+- **Fixed**: a structure of SMBIOS that is shorter than its header ends the table. C takes the end of the header for strings.
+- **Fixed**: the size of an initrd is asked once. C asks twice, and writes behind its buffer if the file has grown in between.
+- **Fixed**: `LoaderTimeInitUSec` and its relatives are right after a few hours in the firmware, too, C multiplies with too few bits.
+- **Accepted**: half of a surrogate pair is U+FFFD in messages, C prints it as it is. A newline within a name begins at the left
+  edge of the screen.
+- **Accepted**: there is no stack protector.
+
 ## Mistakes of upstream that ours has as well
 
 They look wrong, but scripts and other programs may rely on them, or a client would see a difference. All but those marked
@@ -304,6 +319,11 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
 - importd: `io.systemd.Import.Pull` called without `more` returns the ID and then ends the transfer.
 - updatectl: `--reboot update` reboots after a failure without an errno (read). A pending version that is not the newest ends `list`
   with a failed assertion.
+- systemd-boot: `LoaderEntrySysFail` has no effect, since it is read after the default entry was chosen. One of the reasons it writes
+  to `LoaderSysFailReason` is spelled `firmware-updare-failure`. `uki-url` with a relative name keeps the colon: `:foo.efi` becomes
+  `http://host/dir//:foo.efi` (read). If the first header of a GPT is damaged the second one is not tried. A variable `BootOrder` with
+  an odd size makes "Windows Boot Manager" with BitLocker do nothing, and it is not found
+  if its number has a letter, since `Boot%04x` writes those in lower case (read).
 - libsystemd: `sd_bus_open_with_description()` forgets the description if `$DBUS_STARTER_ADDRESS` is set. A D-Bus message with a header
   field that is not in the specification is dropped if the field has a struct in it, or an array of more than one element.
 - libsystemd: `sd_json_dispatch_strv()` takes its flags for the errno if the field is neither an array nor a string. So without flags it

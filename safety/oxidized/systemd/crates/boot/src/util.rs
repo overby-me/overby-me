@@ -359,7 +359,7 @@ pub fn find_configuration_table(guid: &EFI_GUID) -> *mut c_void {
 }
 
 /// From "foo+3-1.efi" to "foo.efi".
-fn remove_boot_count(path: &CStr16) -> CString16 {
+pub(crate) fn remove_boot_count(path: &CStr16) -> CString16 {
     fn split(path: &CStr16) -> Option<(usize, &[u16])> {
         let prefix = strchr(path, b'+'.into())?;
         let (_, mut tail) = parse_number_tail(&path[prefix + 1..])?;
@@ -427,3 +427,7 @@ pub fn EFI_STATUS_IS_WRITE_REFUSED(status: EFI_STATUS) -> bool {
         EFI_WRITE_PROTECTED | EFI_DEVICE_ERROR | EFI_ACCESS_DENIED
     )
 }
+
+#[cfg(test)]
+#[path = "tests/util.rs"]
+mod tests;

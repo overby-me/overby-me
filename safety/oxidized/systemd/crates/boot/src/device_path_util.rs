@@ -267,3 +267,7 @@ pub fn device_path_replace_node(
     new.extend(DEVICE_PATH_END_NODE);
     DevicePathBuf(new)
 }
+
+#[cfg(test)]
+#[path = "tests/device_path_util.rs"]
+mod tests;

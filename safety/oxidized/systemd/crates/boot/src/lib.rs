@@ -29,6 +29,12 @@ pub mod efi_string;
 #[macro_use]
 pub mod efi_log;
 
+pub mod bcd;
+#[expect(
+    clippy::self_named_module_files,
+    reason = "boot.rs stays next to the other files that are named after one of C"
+)]
+pub mod boot;
 pub mod bootspec;
 pub mod chid;
 pub mod config;
@@ -46,6 +52,7 @@ pub mod firmware;
 pub mod graphics;
 pub mod hii;
 pub mod initrd;
+pub mod line_edit;
 pub mod measure;
 pub mod measure_smbios;
 pub mod memory_util;

@@ -49,6 +49,30 @@
     stripAllList = ["target"];
   };
 
+  # Upstream's boot loader as a library, for crates/boot. meson writes the header for the firmware, so here is one for this.
+  bootLoader = pkgs.runCommandCC "systemd-boot-for-linux" {} ''
+    cat >efi-config.h <<EOF
+    #define COLOR_EDIT EFI_TEXT_ATTR(EFI_BLACK, EFI_LIGHTGRAY)
+    #define COLOR_ENTRY EFI_TEXT_ATTR(EFI_LIGHTGRAY, EFI_BLACK)
+    #define COLOR_HIGHLIGHT EFI_TEXT_ATTR(EFI_BLACK, EFI_LIGHTGRAY)
+    #define COLOR_NORMAL EFI_TEXT_ATTR(EFI_LIGHTGRAY, EFI_BLACK)
+    #define ENABLE_TPM 1
+    #define GIT_VERSION "${pristine.version}"
+    #define RELATIVE_SOURCE_PATH ".."
+    EOF
+    touch version.h
+    boot=${upstreamSource}/src/boot
+    fundamental=${upstreamSource}/src/fundamental
+    mkdir -p $out/lib
+    # boot-loader.c includes three files itself. The stubs, the sanitizer and the tests are left out.
+    ls $boot/*.c \
+      | grep -v -E '/(boot|util|smbios|linux|linux_x86|stub|addon|splash|boot-secret|ubsan|test-.*|fuzz-.*)\.c$' \
+      | xargs $CC -shared -fPIC -o $out/lib/boot-loader.so ${./boot-loader.c} $fundamental/*.c \
+        -I. -I$boot -I$fundamental -std=gnu17 -O1 -w -DSD_BOOT=1 -include efi-config.h '-DEFI_MACHINE_TYPE_NAME="x64"' \
+        -ffreestanding -fshort-wchar -fwide-exec-charset=UCS2 -fno-strict-aliasing -fno-stack-protector \
+        -fvisibility=hidden -Wl,-Bsymbolic,--no-undefined
+  '';
+
   # These are the outputs for compiling.
   libraries = lib.concatMapStringsSep ":" (p: "${p.lib or p.out or p}/lib") package.buildInputs;
 in
@@ -123,6 +147,7 @@ in
         UNIT_TEST_SOURCE = "${package.src}";
         UNIT_TEST_LIBRARIES = libraries;
 
+        BOOT_LOADER = "${bootLoader}/lib/boot-loader.so";
         FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
         NETDEV_DIR = "${upstreamSource}/test/test-network/conf";
         NETWORK_GPERF_DIR = "${upstreamSource}/src/network";
@@ -153,5 +178,5 @@ in
       assert status == 0, "unit tests failed, see logs/"
     '';
 
-    passthru = {inherit programs;};
+    passthru = {inherit bootLoader programs;};
   }

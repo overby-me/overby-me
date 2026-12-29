@@ -225,3 +225,7 @@ pub fn devicetree_install_from_memory(state: &mut devicetree_state, dtb: &[u8]) 
     pages.as_mut_slice()[..dtb.len()].copy_from_slice(dtb);
     install(state, pages, dtb.len())
 }
+
+#[cfg(test)]
+#[path = "tests/devicetree.rs"]
+pub(crate) mod tests;

@@ -36,6 +36,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `libsystemd`, `libudev` | `src/systemd/*.h`, `src/libudev` | the [C libraries](#the-c-libraries) for programs of others. Nothing else here uses them |
 | `sd-machine-shared` | `discover-image`, `machine-util`, `qmp-client` ... | images and machines, the protocol of QEMU |
 | `sd-dns` | `src/shared/dns-*`, `resolve-util` ... | DNS records and packets |
+| `boot` | `src/boot`, and its part of `src/fundamental` | what runs on the firmware: `no_std`, without sd-basic, compiled for UEFI and, for its tests, for Linux |
 
 ### Programs
 

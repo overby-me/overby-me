@@ -192,7 +192,7 @@ pub struct Device {
 
 impl Device {
     /// None for the end of the list.
-    fn parse(entry: &[u8; DEVICE_SIZE]) -> Option<Self> {
+    pub(crate) fn parse(entry: &[u8; DEVICE_SIZE]) -> Option<Self> {
         let field = |at: usize| {
             u32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]])
         };
@@ -235,7 +235,7 @@ pub fn chid_match(hwids: &[u8], match_type: u32) -> Result<Device> {
     )
 }
 
-fn chid_match_board(
+pub(crate) fn chid_match_board(
     hwids: &[u8],
     match_type: u32,
     raw: &RawSmbiosInfo<'_>,
@@ -288,4 +288,4 @@ fn chid_match_board(
 
 #[cfg(test)]
 #[path = "tests/chid.rs"]
-mod tests;
+pub(crate) mod tests;

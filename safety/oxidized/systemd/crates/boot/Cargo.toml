@@ -12,3 +12,4 @@ doctest = false
 # To see that both say the same where a part is written twice.
 [dev-dependencies]
 sd-basic = { path = "../sd-basic" }
+sd-journal = { path = "../sd-journal" }

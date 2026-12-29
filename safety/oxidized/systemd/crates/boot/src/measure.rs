@@ -243,3 +243,7 @@ pub fn tpm_log_load_options(load_options: &CStr16) -> Result<bool> {
         )
     })
 }
+
+#[cfg(test)]
+#[path = "tests/measure.rs"]
+mod tests;

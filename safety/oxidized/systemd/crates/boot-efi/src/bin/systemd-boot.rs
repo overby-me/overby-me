@@ -1,10 +1,10 @@
-//! `src/boot/boot.c`. Not ported yet: an empty program, so that the build can be tried.
+//! systemd-boot, see `boot::boot`.
 
 #![no_std]
 #![no_main]
 
 use boot::config::GIT_VERSION;
-use boot::efi::{EFI_HANDLE, EFI_STATUS, EFI_SYSTEM_TABLE, EFI_UNSUPPORTED};
+use boot::efi::{EFI_HANDLE, EFI_STATUS, EFI_SYSTEM_TABLE};
 
 // What tools recognize the program by.
 boot::section!(".sdmagic", boot::sbat::SD_MAGIC_PARTS);
@@ -21,10 +21,6 @@ boot::section!(
 );
 boot::section!(".sbat", boot::sbat::SBAT_BOOT_SECTION_TEXT);
 
-fn run(_image: EFI_HANDLE) -> boot::efi::Result {
-    Err(EFI_UNSUPPORTED)
-}
-
 /// # Safety
 ///
 /// Only the firmware calls it.
@@ -34,5 +30,5 @@ pub unsafe extern "efiapi" fn efi_main(
     system_table: *mut EFI_SYSTEM_TABLE,
 ) -> EFI_STATUS {
     // SAFETY: they are from the firmware.
-    unsafe { boot::runtime::efi_main(image, system_table, run) }
+    unsafe { boot::runtime::efi_main(image, system_table, boot::boot::run) }
 }

@@ -322,3 +322,7 @@ pub const cpio_target_meta_secret: CpioTarget = CpioTarget {
     access_mode: 0o400,
     tpm_pcr: u32::MAX,
 };
+
+#[cfg(test)]
+#[path = "tests/cpio.rs"]
+mod tests;
