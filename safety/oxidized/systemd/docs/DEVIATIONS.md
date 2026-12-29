@@ -135,6 +135,8 @@ networkd, networkctl, networkd-wait-online, network-generator:
   the routes for foreign ones.
 - **Fixed**: setting a MAC address is tried again after `EBUSY`. C drops the second attempt as a duplicate of the first.
 - **Fixed**: automatic local addresses of L2TP tunnels work with `ManageForeignRoutes=no`.
+- **Fixed**: hundreds of router advertisements at once arrive all, since the socket has a buffer for them. With C the kernel drops some
+  if networkd is busy for a moment.
 - **Fixed**: a WireGuard interface keeps all peers if they do not fit into one message.
 - **Fixed**: network-generator leaves a file alone whose contents do not change. C means to, but always replaces it.
 - **Accepted**: addresses are removed last to first, so that the kernel does not promote the others each time.

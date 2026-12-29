@@ -31,8 +31,13 @@ which makes 334 units that boot on their own.
 ### Parts that skip inside passing tests
 
 The table is in [TESTING.md](TESTING.md#upstreams-integration-suite), since it holds for upstream's programs too. The parts that say
-something about this port, and are not covered by it: NetLabel, signed PCR policies on a TPM with SHA-1, `test_rps_cpu_multi` (4 CPUs),
-`locale-gen`, and the SELinux options of nspawn, which were compared with C separately.
+something about this port, and are not covered by it: NetLabel and `locale-gen`. These ran by hand on 2026-12-29, with the same result as C:
+
+- Signed PCR policies: `TEST-70-TPM2.measure` alone, with a TPM that has SHA-1.
+- `test_rps_cpu_multi`, on 4 CPUs.
+- `irq-affinity` with a `vmxnet3` card that was brought up before, with 2 CPUs, and with 4 CPUs in two NUMA nodes.
+- The token plugins of cryptsetup, with the two mistakes in the script corrected in a private copy.
+- The SELinux options of nspawn.
 
 ### Passes that say little
 
@@ -52,7 +57,7 @@ Repeat these before you look for a fault. Everything else that fails now and the
 
 | Test | Why | Seen |
 |-|-|-|
-| TEST-85-NETWORK-NetworkdRATests, `test_ndisc_route_limit` | sends 528 router advertisements at once, the kernel drops what does not fit into the socket's buffer | ten rounds on a busy machine: C failed 5, ours 3 (debug) and 4 (release) |
+| TEST-85-NETWORK-NetworkdRATests, `test_ndisc_route_limit`, only with C since 2026-12-29 | sends 528 router advertisements at once, the kernel drops what does not fit into the socket's buffer. Ours asks for a larger one | ten rounds on a busy machine: C failed 5, ours 3 and 4. With networkd stopped while they arrive C failed 6 of 6, ours as well before the change and 0 of 6 after it |
 | TEST-58-REPART, `testcase_varlink_subscribe_devices` | udevd opens `/dev/loop0` while it is removed, and the kernel makes it anew | 5 s after `systemd-dissect --detach` the device was back in 6 of 2000 cases with C and 10 of 2000 with ours |
 | TEST-07-PID1, `issue-43700`, only with C since 2026-12-28 | PID 1 holds mount jobs back for up to a second when the mount table changes often. If the next reload of the test comes before that is over, the job of the unit that has vanished meets the new unit and mounts without waiting for the device: "No such device" instead of "Host is down". Ours ends such a job at once, see [DEVIATIONS.md](DEVIATIONS.md#pid-1-and-systemd-executor) | with `SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST=1` and intervals of 400 to 760 ms, so that the limit ends at the wrong moment, C failed 10 of 20, ours 5 of 20 before the change and 0 of 20 after it |
 | TEST-03-JOBS, "Next restart interval calculated as" | journald is behind and the queue of its socket full: after 10 ms PID 1 logs to `/dev/kmsg` instead, without `UNIT=`, and `journalctl -u` finds nothing | once with ours, on a runner that held up journald. With journald stopped on purpose 5 of 5 times with C and with ours |

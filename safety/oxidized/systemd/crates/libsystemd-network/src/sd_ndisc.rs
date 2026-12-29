@@ -2,13 +2,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::net::Ipv6Addr;
+use std::os::fd::AsFd;
 use std::rc::Rc;
 
 use sd_basic::ether_addr_util::{ETHER_ADDR_NULL, EtherAddr};
 use sd_basic::in_addr_util::in6_addr_is_link_local;
 use sd_basic::log::{LOG_DEBUG, log_enabled};
 use sd_basic::random_util::random_u64;
-use sd_basic::socket_util::{IfnameValidFlags, ifname_valid_full};
+use sd_basic::socket_util::{IfnameValidFlags, fd_increase_rxbuf, ifname_valid_full};
 use sd_basic::string_util::yes_no;
 use sd_basic::time::{USEC_INFINITY, USEC_PER_MSEC, USEC_PER_SEC, Usec, format_timespan};
 use sd_basic::{Errno, Result};
@@ -36,6 +37,7 @@ use crate::sd_ndisc_router::{
 pub(crate) const NDISC_ROUTER_SOLICITATION_INTERVAL: Usec = 4 * USEC_PER_SEC;
 pub(crate) const NDISC_MAX_ROUTER_SOLICITATION_INTERVAL: Usec = 3600 * USEC_PER_SEC;
 const NDISC_MAX_ROUTER_SOLICITATIONS: Usec = 3;
+const RCVBUF_SIZE: usize = 4 * 1024 * 1024;
 const NDISC_TIMEOUT_NO_RA_USEC: Usec =
     NDISC_ROUTER_SOLICITATION_INTERVAL * NDISC_MAX_ROUTER_SOLICITATIONS;
 
@@ -399,6 +401,10 @@ impl<M: HasEventLoop + 'static> NDisc<M> {
 
     fn setup_recv_event(self: &Rc<Self>, m: &mut M, priority: i64) -> Result {
         let fd = icmp6_bind(self.ifindex.get(), /* is_router= */ false)?;
+        // Many may arrive at once, and the kernel drops what does not fit.
+        if let Err(e) = fd_increase_rxbuf(fd.as_fd(), RCVBUF_SIZE) {
+            log_ndisc_errno!(self, e, "Failed to increase receive buffer size, ignoring");
+        }
         event_add_io(
             m.event_loop(),
             &self.recv_event_source,
