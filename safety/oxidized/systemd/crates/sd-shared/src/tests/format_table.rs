@@ -1379,6 +1379,22 @@ fn incomplete_rows() {
 }
 
 #[test]
+fn columns_of_any_width() {
+    let long = "x".repeat(70_000);
+    let mut t = Table::new(&["a", "b"]);
+    t.set_width(0);
+    t.set_header(false);
+    t.add_many([
+        Cell::string(long.as_str()),
+        Cell::string("y"),
+        Cell::string("z"),
+        Cell::string("y"),
+    ]);
+    let padding = " ".repeat(long.len() - 1);
+    assert_format(&t, &format!("{long} y\nz{padding} y\n"));
+}
+
+#[test]
 fn errors_of_the_output() {
     if !alone("errors_of_the_output", &[]) {
         return;

@@ -553,7 +553,12 @@ fn align_string(s: &str, url: Option<&str>, new_length: usize, percent: u32) -> 
     }
     let space = new_length - w;
     let left = space * percent as usize / 100;
-    format!("{:left$}{clickable}{:right$}", "", "", right = space - left)
+    // Not as the width of a format, which must not be more than 65535.
+    format!(
+        "{}{clickable}{}",
+        " ".repeat(left),
+        " ".repeat(space - left)
+    )
 }
 
 impl Table {
