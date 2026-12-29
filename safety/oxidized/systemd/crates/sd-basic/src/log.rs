@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::fmt::{self, Display, Write as _};
 use std::io::IoSlice;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
-use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use nix::sys::socket::{
     AddressFamily, MsgFlags, SockFlag, SockType, UnixAddr, connect, sendmsg, socket,
@@ -141,15 +141,21 @@ extern "C" fn after_fork() {
     HELD_ACROSS_FORK.with_borrow_mut(Option::take);
 }
 
+extern "C" fn register_fork_handlers() {
+    // SAFETY: the handlers only use the lock and storage of their thread.
+    unsafe { libc::pthread_atfork(Some(before_fork), Some(after_fork), Some(after_fork)) };
+}
+
+// When the program or library is loaded, not later: to register them takes a lock of the C library that fork() has as well. A child
+// would wait forever for a thread that was about to do it.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static REGISTER_FORK_HANDLERS: extern "C" fn() = register_fork_handlers;
+
 /// The child of a fork has only the thread that forked. If another one was
 /// logging at that moment, the child would wait for it forever, so fork()
 /// takes the lock itself.
 fn state() -> MutexGuard<'static, State> {
-    static HANDLERS: Once = Once::new();
-    HANDLERS.call_once(|| {
-        // SAFETY: the handlers only use the lock and storage of their thread.
-        unsafe { libc::pthread_atfork(Some(before_fork), Some(after_fork), Some(after_fork)) };
-    });
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
