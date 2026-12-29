@@ -278,4 +278,28 @@ fn trusted_certificates_count_as_they_are() {
         );
         assert_eq!(r, Err(E::NameConstraints));
     }
+
+    // Whoever is trusted as one host cannot say that it is another one, neither with a new certificate for the same
+    // key nor by signing one.
+    let server = |chain: &[&[u8]]| verify(pem!("pinned"), chain, Some(OID_SERVER_AUTH));
+    assert_eq!(server(&[pem!("pinned")]), Ok(()));
+    assert!(server(&[pem!("pinned-altered")]).is_err());
+    assert_eq!(server(&[pem!("pinned-leaf")]), Err(E::NotACa));
+    // GnuTLS takes it for a CA.
+    assert_eq!(verify(pem!("pinned"), &[pem!("pinned-leaf")], None), Ok(()));
+}
+
+#[test]
+fn purpose_of_a_ca() {
+    let chain = [pem!("eku-leaf"), &pem!("eku-ca")[..]];
+    // A CA for clients only
+    assert_eq!(
+        verify(pem!("root"), &chain, Some(OID_SERVER_AUTH)),
+        Err(VerifyError::Purpose)
+    );
+    assert_eq!(
+        verify(pem!("eku-ca"), &chain[..1], Some(OID_SERVER_AUTH)),
+        Err(VerifyError::Purpose)
+    );
+    assert_eq!(verify(pem!("root"), &chain, None), Ok(()));
 }

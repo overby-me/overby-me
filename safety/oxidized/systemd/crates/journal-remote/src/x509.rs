@@ -527,15 +527,30 @@ impl Certificate {
         }
     }
 
-    /// As the issuer of a certificate with `below` CAs between the two and the end.
-    fn verify_ca(&self, trusted: bool, below: usize) -> Result<(), VerifyError> {
+    /// Whether it says nothing about purposes, or allows for this one.
+    fn allows_purpose(&self, purpose: Option<&[u8]>) -> bool {
+        let (Some(purpose), Some(purposes)) = (purpose, &self.purposes) else {
+            return true;
+        };
+        purposes
+            .iter()
+            .any(|p| p == purpose || p == OID_ANY_PURPOSE)
+    }
+
+    /// As the issuer of a certificate with `below` CAs between the two and the end. `lenient` is GnuTLS' view: a
+    /// trusted certificate that signs itself is a CA unless it says that it is none.
+    fn verify_ca(&self, trusted: bool, lenient: bool, below: usize) -> Result<(), VerifyError> {
         match self.basic_constraints {
             Some((true, None)) => {}
             Some((true, Some(n))) if below as u64 <= n => {}
             Some((true, Some(_))) => return Err(VerifyError::PathLength),
             Some((false, _)) => return Err(VerifyError::NotACa),
             // Version 1 has no way to say so, thus whoever trusts it says it.
-            None if trusted && self.self_issued() => {}
+            None if trusted && self.self_issued() && (lenient || self.version == 0) => {}
+            // OpenSSL takes the word of the key usage for it.
+            None if trusted
+                && !lenient
+                && self.key_usage.is_some_and(|u| u & KEY_USAGE_CERT_SIGN != 0) => {}
             None => return Err(VerifyError::NotACa),
         }
         if self.version >= 2 && self.key_usage.is_some_and(|u| u & KEY_USAGE_CERT_SIGN == 0) {
@@ -765,7 +780,8 @@ impl TrustStore {
     }
 
     /// Whether the first certificate of the chain leads to one of ours. The others can be in any order.
-    /// `purpose` is an extended key usage that it has to allow for if it lists any.
+    /// `purpose` is an extended key usage that it and its issuers have to allow for if they list any. Clients give
+    /// one, and servers, which are GnuTLS, do not.
     pub fn verify(
         &self,
         chain: &[Certificate],
@@ -774,16 +790,13 @@ impl TrustStore {
         algorithms: &WebPkiSupportedAlgorithms,
     ) -> Result<(), VerifyError> {
         let end = chain.first().ok_or(VerifyError::Malformed)?;
-        if let (Some(purpose), Some(purposes)) = (purpose, &end.purposes)
-            && !purposes
-                .iter()
-                .any(|p| p == purpose || p == OID_ANY_PURPOSE)
-        {
+        if !end.allows_purpose(purpose) {
             return Err(VerifyError::Purpose);
         }
         let mut search = Search {
             store: self,
             chain,
+            purpose,
             now,
             algorithms,
             budget: MAX_SIGNATURES,
@@ -801,6 +814,7 @@ impl TrustStore {
 struct Search<'a> {
     store: &'a TrustStore,
     chain: &'a [Certificate],
+    purpose: Option<&'a [u8]>,
     now: i64,
     algorithms: &'a WebPkiSupportedAlgorithms,
     budget: usize,
@@ -861,8 +875,12 @@ impl<'a> Search<'a> {
         // Those that renew their own certificate do not make the path longer.
         issuer.verify_ca(
             trusted,
+            self.purpose.is_none(),
             path.iter().skip(1).filter(|p| !p.self_issued()).count(),
         )?;
+        if !issuer.allows_purpose(self.purpose) {
+            return Err(VerifyError::Purpose);
+        }
         if let Some(constraints) = &issuer.name_constraints
             && !path.iter().all(|p| p.satisfies(constraints))
         {
