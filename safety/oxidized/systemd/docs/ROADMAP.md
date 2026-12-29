@@ -36,7 +36,6 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
   architectures than x86-64.
 - **Clouds**: imds with a real provider, attestation reports from confidential virtual machines.
 - **Services**: upload targets of systemd-report.
-- **Desktop**: a session that starts the units of the autostart generator.
 - **Old kernels**: nsresourced before Linux 6.2.
 - **The C libraries**: a desktop whose programs all use them, big-endian and 32-bit systems, and AArch64. sd-bus with a container or over `ssh`.
 - One comparison ran once and with mistakes in its script: systemd-import and importd as root and as a user with foreign UIDs. The

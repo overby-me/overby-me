@@ -68,6 +68,7 @@ in {
         "disks"
         "network"
         "machines"
+        "desktop"
       ]
       ++ [
         (check "unit-tests" (pkgs:
