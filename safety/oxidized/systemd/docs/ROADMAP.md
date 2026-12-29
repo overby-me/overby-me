@@ -24,7 +24,8 @@ No program is missing. The boot loader and the stubs were only built for x86-64.
 Ported and compared by reading, but no test or comparison has reached it. The first ones are what a laptop needs.
 
 - **Chassis types** from device trees, which x86-64 does not have.
-- **Security tokens**: a real FIDO2 token, a PKCS#11 token with a PIN pad. Tests use a mock and SoftHSM. The TPM was always `swtpm`.
+- **Security tokens**: a FIDO2 token that has to be touched or checks a fingerprint, a PKCS#11 token with a PIN pad. Tests use QEMU's
+  CanoKey, which is always touched, and SoftHSM. The TPM was always `swtpm`.
 - **Network**: a real ModemManager, NetLabel, teql, SR-IOV on real cards. DNS over TLS was only tried against `openssl s_server`,
   LLMNR over TCP only in unit tests.
 - **Questions at a terminal**: firstboot asking for the root password, cryptenroll for a PIN, password agents on several consoles, with

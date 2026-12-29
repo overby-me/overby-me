@@ -62,6 +62,7 @@ in {
         "sleep"
         "graphics"
         "radios"
+        "tokens"
       ]
       ++ [
         (check "unit-tests" (pkgs:
