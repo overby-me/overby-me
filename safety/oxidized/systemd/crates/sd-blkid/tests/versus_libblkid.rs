@@ -687,6 +687,9 @@ fn same_wipes() {
 /// Changes a few places, and returns the sectors that have to be restored.
 fn damage(image: &Image, others: &[Image], random: &mut Random) -> Vec<u64> {
     let mut changed = Vec::new();
+    if image.sectors.is_empty() {
+        return changed;
+    }
     // Superblocks are at one of the ends.
     let is_near_end = |at: u64| at < 132 * 1024 || at + (1 << 20) > image.size;
     for _ in 0..=random.below(4) {
