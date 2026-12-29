@@ -8,3 +8,7 @@ description = "What the boot loader and the stubs are made of. Compiled for this
 
 [lib]
 doctest = false
+
+# To see that both say the same where a part is written twice.
+[dev-dependencies]
+sd-basic = { path = "../sd-basic" }

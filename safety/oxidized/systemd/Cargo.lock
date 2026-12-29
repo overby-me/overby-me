@@ -67,6 +67,9 @@ dependencies = [
 [[package]]
 name = "boot"
 version = "0.1.0"
+dependencies = [
+ "sd-basic",
+]
 
 [[package]]
 name = "bootctl"
