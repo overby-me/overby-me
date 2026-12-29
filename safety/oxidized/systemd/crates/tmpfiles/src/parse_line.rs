@@ -481,12 +481,13 @@ pub fn parse_line(
     let set = |s: Option<String>| s.filter(|s| !empty_or_dash(s));
     let argument = rest.map(str::to_string).filter(|a| !empty_or_dash(a));
 
-    let mut modifiers = action.chars();
-    let Some(type_) = modifiers.next() else {
+    let Some(type_) = action.bytes().next().map(char::from) else {
         invalid!(at, invalid_config, "Command too short '{action}'.");
     };
     let mut seen = String::new();
-    for m in modifiers {
+    // The type is one byte, so what follows it can be the rest of a character.
+    let modifiers = action.get(1..).unwrap_or("\u{fffd}");
+    for m in modifiers.chars() {
         if !"!+-=~^$?".contains(m) || seen.contains(m) {
             invalid!(at, invalid_config, "Unknown modifiers in command: {action}");
         }

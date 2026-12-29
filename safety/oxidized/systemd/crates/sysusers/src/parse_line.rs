@@ -155,13 +155,13 @@ pub fn parse_line(c: &mut Context, fname: &str, line: u32, buffer: &str) -> Resu
         refuse!(at(location), Errno::EINVAL, "Trailing garbage.");
     }
 
-    let mut chars = action.chars();
-    let Some(type_) = chars.next() else {
+    let Some(type_) = action.bytes().next().map(char::from) else {
         refuse!(at(location), Errno::EBADMSG, "Empty command specification.");
     };
-    let locked = match chars.as_str() {
-        "" => false,
-        "!" => true,
+    // The type is one byte, so what follows it can be the rest of a character.
+    let locked = match action.get(1..) {
+        Some("") => false,
+        Some("!") => true,
         _ => refuse!(
             at(location),
             Errno::EBADMSG,
