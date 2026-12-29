@@ -12,6 +12,7 @@ aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "zeroize"] }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "parallel", "zeroize"] }
 aria = { version = "=0.2.0", default-features = false, features = ["zeroize"] }
+base64ct = { version = "=1.8.3", default-features = false, features = ["alloc"] }
 bp256 = { version = "=0.14.0", default-features = false, features = ["arithmetic", "ecdsa", "sha256"] }
 bp384 = { version = "=0.14.0", default-features = false, features = ["arithmetic", "ecdsa", "sha384"] }
 camellia = { version = "=0.2.1", default-features = false, features = ["zeroize"] }
@@ -34,10 +35,15 @@ p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
 p384 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
 p521 = { version = "=0.14.1", default-features = false, features = ["ecdsa"] }
 pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
+pkcs1 = { version = "=0.8.0", default-features = false, features = ["alloc", "zeroize"] }
+pkcs8 = { version = "=0.11.0", default-features = false, features = ["alloc", "encryption", "std"] }
+rsa = { version = "=0.10.0", default-features = false, features = ["encoding", "getrandom", "pkcs1v15"] }
 sd-basic = { path = "../sd-basic" }
+sec1 = { version = "=0.8.1", default-features = false, features = ["alloc", "der"] }
 sha1 = { version = "=0.11.0", default-features = false, features = ["alloc", "oid", "zeroize"] }
 sha2 = { version = "=0.11.3", default-features = false, features = ["alloc", "oid", "zeroize"] }
 sha3 = { version = "=0.11.0", default-features = false, features = ["alloc", "oid", "zeroize"] }
 sm3 = { version = "=0.5.0", default-features = false, features = ["alloc", "oid", "zeroize"] }
+spki = { version = "=0.8.1", default-features = false, features = ["alloc"] }
 subtle = { version = "=2.6.1", default-features = false }
 xts-mode = { version = "=0.6.0", default-features = false }

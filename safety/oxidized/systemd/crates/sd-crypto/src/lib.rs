@@ -13,3 +13,6 @@ pub mod digest;
 pub mod ec;
 pub mod eddsa;
 pub mod kdf;
+pub mod key;
+pub mod pem;
+pub mod rsa;
