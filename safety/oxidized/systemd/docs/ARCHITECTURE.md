@@ -33,6 +33,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-boot-shared` | `bootspec`, `find-esp`, `pe-binary` ... | boot entries, kernel images |
 | `sd-home-shared` | `home-util`, `user-record-sign` ... | what homed, homework, homectl and the PAM module share |
 | `libsystemd-network` | `src/libsystemd-network`, `sd-network` | DHCP, NDisc, RADV, LLDP, IPv4LL, IPv4ACD |
+| `libsystemd`, `libudev` | `src/systemd/*.h`, `src/libudev` | the [C libraries](#the-c-libraries) for programs of others. Nothing else here uses them |
 | `sd-machine-shared` | `discover-image`, `machine-util`, `qmp-client` ... | images and machines, the protocol of QEMU |
 | `sd-dns` | `src/shared/dns-*`, `resolve-util` ... | DNS records and packets |
 
@@ -160,6 +161,22 @@ programs that were built together with it.
 - PAM modules, NSS modules and token plugins do not take part. They are loaded into programs of others and keep their own copy.
 - A library that is loaded with `dlopen()` has an ELF note that tells packagers about it. `dlsym_table!` writes it, the texts are in
   `sd_basic::dlopen_note`.
+
+## The C libraries
+
+`crates/libsystemd` is `libsystemd.so.0`, and `crates/libudev` is `libudev.so.1`: 887 and 92 symbols for programs that were compiled
+against upstream's headers, with the same versions. The names of the modules are those of the headers.
+
+- **C's object model.** The library crates are made for programs in Rust: an event loop owns its sources, a bus has no slots. Programs in C
+  count references, get pointers into objects, and free an object in its own callback. So `sd-event.h`, `sd-bus.h`, `sd-json.h` and
+  `sd-varlink.h` are ports of upstream's code of their own, with raw pointers. The rest wraps the library crates.
+- **Never keep a Rust reference to an object while a callback runs.** The callback may free the object.
+- A mistake of the caller returns an error, in the order in which C checks the arguments. Where C fails an assertion the program aborts.
+- What the caller frees comes from `malloc()`. What C returns as `const char *` stays valid as long as in C.
+- They need glibc and nothing else, also not at run time. Variadic functions are written in Rust.
+- `tools/build-c-libraries.nu` links them, since rustc accepts no other version script than its own. `tools/check-symbols.nu` compares the
+  symbols with upstream's list, and [c-tests](TESTING.md#comparing-with-c) what the functions do.
+- `oxidized-systemd-libs` of the flake has only these two, with upstream's headers.
 
 ## What is installed where
 

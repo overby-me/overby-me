@@ -140,7 +140,8 @@ in {
                       assert any(program in l for l in loaded[name]), f"{program} does not use {name}"
               # If somebody had another one, this test would say too much.
               found = machine.succeed("grep -hoE '/nix/store/[^ ]*/lib(systemd|udev)[.]so[^ ]*' /proc/[0-9]*/maps 2>/dev/null | sort -u").split()
-              others = set(found) - {f"{place}/{file}" for place in REPLACED for file in FILES.values()}
+              # Our package has the same two for whoever links to the systemd of the system.
+              others = set(found) - {f"{place}/{file}" for place in [*REPLACED, "${package}"] for file in FILES.values()}
               assert not others, f"other libraries are in use: {others}"
 
           with subtest(f"{machine.name}: nothing has crashed"):

@@ -231,7 +231,9 @@ What makes such a comparison worth something:
 - Count what succeeds in C. A hundred cases that both refuse say little.
 
 The C libraries have such a comparison in the repository, `c-tests/`. Each program there calls all functions of a header, and
-`compare.nu` runs it with upstream's library and with ours. With `$DBUS_DAEMON` there is also a real bus, which nobody else uses. `sd-device` and `libudev` say most as root in a VM, with `$ALL_DEVICES`.
+`compare.nu` runs it with upstream's library and with ours. With `$DBUS_DAEMON` there is also a real bus, which nobody else uses. The check
+`oxidized-systemd-c-libraries` runs all of them as root in a VM, over all devices (`$ALL_DEVICES`), and `oxidized-systemd-c-libraries-programs`
+boots a NixOS whose programs use our libraries. By hand:
 
 ```sh
 nu tools/build-c-libraries.nu --out OURS

@@ -70,10 +70,6 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 ## Not there at all
 
-- **Gap**: the C library `libsystemd.so.0`. `crates/libsystemd` has all 887 symbols of upstream's, but the package does not install it
-  yet, so programs of others need upstream's, which works with our daemons. `tools/build-c-libraries.nu` builds it,
-  `tools/check-symbols.nu` compares the symbols, and `c-tests/compare.nu` what the functions do.
-- **Gap**: `crates/libudev` has all of `libudev.so.1`, but the package does not install it yet.
 - **Gap**: the boot loader and the stubs (`systemd-bootx64.efi`, `linuxx64.efi.stub`, `addonx64.efi.stub`). `crates/sd-boot` and
   `crates/sd-stub` are from before the rewrite, do not follow upstream's sources, and no test boots them.
 - **Accepted**: what is no C in upstream is used as it is: units, rules, configuration, hwdb, catalogs, `ukify` (Python), the

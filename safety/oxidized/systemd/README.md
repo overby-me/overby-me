@@ -59,8 +59,6 @@ It runs in virtual machines. Nobody has used it on a real machine for any length
 
 ## What is not there
 
-- `libsystemd.so`, the C library for programs of others, is not complete, and `libudev.so` is not installed yet. Upstream's work
-  together with these daemons.
 - The boot loader and the stubs for unified kernel images. `crates/sd-boot` and `crates/sd-stub` are older, incomplete and not
   tested.
 - AppArmor. The build of upstream that this was compared with does not have it either.

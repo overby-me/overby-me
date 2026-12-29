@@ -23,7 +23,7 @@ in {
   packages.default = {callPackage, ...}: callPackage ./package/nixos.nix {};
 
   # libsystemd.so.0 and libudev.so.1, for the programs of others.
-  packages.libs = {callPackage, ...}: callPackage ./package/libraries.nix {};
+  packages.libs = import ./package/libraries.nix;
 
   checks = let
     upstream = pkgs: import ./upstream {inherit pkgs;};

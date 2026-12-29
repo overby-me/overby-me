@@ -170,12 +170,16 @@ static void opening(void) {
         setenv("SYSTEMD_SSH", "/nonexistent/s,s=h", 1);
         static const char *const hosts[] = {
                 "host", "user@host", "host:22", "user@host:22", "host:machine", "host/machine", "host:22/machine", "[::1]", "[::1]:22", "[::1]:22/machine", "u@[fe80::1%eth0]:22/m", "[::1", "u@[::1", "a@b@c", "a@", "", "host:",
-                "host:22:33", "host:mach ine", "host:machine/x", "host/22", "host/", "a b,c=d", ":22", "\xc3\xa6",
+                "host:22:33", "host:my machine", "host:machine/x", "host/22", "host/", "a b,c=d", ":22", "\xc3\xa6",
         };
         for (size_t i = 0; i < ELEMENTS(hosts); i++) {
                 sd_bus *b = NULL;
                 const char *s = NULL;
-                int r = sd_bus_open_system_remote(&b, hosts[i]);
+                int r;
+                /* If the child has ended before the first message is written, which is a matter of luck, there is no bus to ask. */
+                do
+                        r = sd_bus_open_system_remote(&b, hosts[i]);
+                while (r == -EPIPE);
                 printf("%s = %d %s\n", hosts[i], r, b && sd_bus_get_address(b, &s) >= 0 ? s : "");
                 sd_bus_close_unref(b);
         }

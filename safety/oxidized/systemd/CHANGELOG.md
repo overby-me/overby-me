@@ -19,6 +19,7 @@ journal had a second file format. What is below this entry describes that code.
 - Upstream's version is 262.2 instead of 260.2.
 - Upstream's integration tests run as they are, in an image made like upstream's: `upstream/`. The harness that patched them is gone.
 - Installed programs share their common code in `libsystemd-shared-262.so`, as upstream's do.
+- `libsystemd.so.0` and `libudev.so.1` for programs of others are there, in Rust, with all of upstream's 887 and 92 symbols.
 - The Nix package `oxidized-systemd` is a whole systemd for `systemd.package` of NixOS, the initrd included, with units and other data from
   upstream's build instead of our own. `oxidized-systemd-systemd` and `oxidized-systemd-dev` are gone.
 - What the port does differently from upstream is written down in [docs/DEVIATIONS.md](docs/DEVIATIONS.md).
