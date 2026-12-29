@@ -280,6 +280,7 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
 - PID 1: `KillSubgroup` on the bus lacks an argument and is of no use (read). `NUMAPolicy=` that is set over the bus is not written
   to the unit file (read). `systemd-analyze dump` shows "Clean Result" and "LiveMount Result" of a service the wrong way around, and
   the message that a swap process exited does not name the command (read).
+- PID 1: `daemon-reload` and `daemon-reexec` start the time of `OnActiveSec=` again.
 - With SELinux: `SELinuxContextFromNet=` together with `SELinuxContext=` fails with "Invalid argument" (read). A context that cannot be
   set is always reported as "Operation not permitted" (read).
 - journald: an entry with `MESSAGE=` ends the processing of its native datagram, further entries in it are lost. A sealed file that is

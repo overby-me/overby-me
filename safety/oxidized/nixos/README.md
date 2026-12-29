@@ -25,7 +25,7 @@ NixOS's `system.replaceDependencies.replacements` performs a closure-wide substi
 
 systemd does not need that: `systemd.nix` sets `systemd.package = pkgs.oxidized-systemd`, which NixOS uses for the initrd as well. Units, udev rules, configuration and manual pages in that package are upstream's, all programs are ours. The build fails if one of upstream's is left over without a reason in [`../systemd/package/upstream.nuon`](../systemd/package/upstream.nuon).
 
-[`rung1.nix`](rung1.nix) is for a machine that is to keep upstream's PID 1: it swaps the programs of single services.
+Two modules are for real machines, where upstream's systemd stays what boots by default. [`rung1.nix`](rung1.nix) swaps the programs of single services. [`rung2.nix`](rung2.nix) puts oxidized-systemd as a whole into an entry of its own in the boot menu, so that every restart leads back. [`faults.nu`](faults.nu) lists what went wrong during a boot.
 
 The `bash.nix` module is more involved — it builds a small C wrapper that translates bash's CLI conventions (single-character flags like `-eu`) into brush's option syntax, handles signal setup for serial consoles, and `execv`s into brush.
 
@@ -67,7 +67,7 @@ just test
 just test-interactive
 ```
 
-[`nixos-test.nix`](nixos-test.nix) has `systemd.nix` and `sudo.nix` in its machine, not the experimental modules. [`rung1-test.nix`](rung1-test.nix) boots upstream's systemd with the services of `rung1.nix`.
+[`nixos-test.nix`](nixos-test.nix) has `systemd.nix` and `sudo.nix` in its machine, not the experimental modules. [`rung1-test.nix`](rung1-test.nix) boots upstream's systemd with the services of `rung1.nix`. [`rung2-test.nix`](rung2-test.nix) goes through the boot menu and back, and changes PID 1 in both directions while the system runs.
 
 ### Analysis
 

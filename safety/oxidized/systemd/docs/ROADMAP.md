@@ -9,7 +9,8 @@ Everything so far ran in virtual machines. That is the largest gap, and no furth
 
 - One daemon under C's PID 1 on one machine that does not matter much, with a way back. `safety/oxidized/nixos/rung1.nix` is a
   module for that, with networkd, resolved, timesyncd, sysusers and tmpfiles to choose from. All five work in a VM.
-- Then PID 1 with all programs, then a machine that somebody works on.
+- Then PID 1 with all programs, from an entry of its own in the boot menu: `safety/oxidized/nixos/rung2.nix`. `faults.nu` next to it lists
+  what went wrong. Then a machine that somebody works on.
 
 **When to stop.** If PID 1 still needs fixes for hangs or crashes at a steady rate after a month on a real machine, ship the daemons
 under C's PID 1 and leave it at that. Decide it then, by the list of faults, and write the decision down here.
@@ -45,7 +46,7 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
 - **Remote hosts**: `--host=` over ssh, and `systemd-stdio-bridge --machine=` with a container.
 - **Services**: host names that need DNS, and the watchdog, in socket-proxyd. Upload targets of systemd-report.
 - **Desktop**: a session that starts the units of the autostart generator.
-- **PID 1**: executing C's PID 1 from ours and the reverse. A core dump of PID 1 itself.
+- **PID 1**: a core dump of PID 1 itself.
 - **Old kernels**: nsresourced before Linux 6.2.
 - **The C libraries**: a desktop whose programs all use them, big-endian and 32-bit systems, and AArch64. sd-bus with a container or over `ssh`.
 - One comparison ran once and with mistakes in its script: systemd-import and importd as root and as a user with foreign UIDs. The

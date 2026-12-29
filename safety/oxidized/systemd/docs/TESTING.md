@@ -294,6 +294,7 @@ nu safety/oxidized/systemd/nixos/run.nu --upstream systemd-journal           # w
 
 `oxidized-nixos-boot` boots the configuration in `safety/oxidized/nixos` with systemd in the initrd, logs in, starts a container, switches to
 another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.
+`oxidized-nixos-rung2` starts ours from the boot menu, and changes from upstream's PID 1 to ours and back while a service runs on.
 
 nixpkgs has 87 tests for its systemd package. All of them passed with ours on 2026-12-29, in about an hour, one after the other. They
 are `nixosTests` of our package too. In the tests of the boot loader, `systemd-boot-*`, that loader is upstream's; bootctl, the units

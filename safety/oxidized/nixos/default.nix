@@ -39,5 +39,7 @@
     boot = pkgs: import ./nixos-test.nix {inherit pkgs;};
     # Single programs of oxidized-systemd under upstream's PID 1.
     rung1 = pkgs: import ./rung1-test.nix {inherit pkgs;};
+    # All of it, in an entry of its own in the boot menu.
+    rung2 = pkgs: import ./rung2-test.nix {inherit pkgs;};
   };
 }
