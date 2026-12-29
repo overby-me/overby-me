@@ -38,8 +38,13 @@ def --wrapped main [--sysroot: path, --out (-o): path, ...args: string] {
         $"--remap-path-prefix=($ROOT)/crates/="
         -C linker-flavor=lld-link
         -C link-arg=/entry:efi_main
-        # ukify adds sections to the stub, whose headers go into what is left of the first page.
-        -C link-arg=/filealign:4096
+        # ukify adds sections to a stub, and their headers go between those that are there and the first section. In memory that is at a
+        # multiple of the first number, and in the file of the second, which may not be larger. A page would be too little: there are images
+        # with more than a hundred sections.
+        -C link-arg=/align:8192
+        -C link-arg=/filealign:8192
+        # Only so that the linker does not warn of the alignment.
+        -C link-arg=/driver
         # As in upstream's files. The stub only passes an initrd to a kernel with an image version of 1 or later.
         -C $"link-arg=/version:($version)"
         -C link-arg=/osversion:0.0
