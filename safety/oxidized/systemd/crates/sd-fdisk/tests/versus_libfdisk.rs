@@ -514,6 +514,13 @@ fn play_theirs(lib: &LibFdisk, disk: &File, steps: &[Step]) -> Result<Vec<String
     // SAFETY: the child only does what the parent did as well, and glibc allows it to allocate memory.
     let pid = unsafe { libc::fork() };
     if pid == 0 {
+        // Its assertions would fill the journal with core dumps.
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: the pointer is valid.
+        unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
         // SAFETY: no pointers.
         unsafe { libc::alarm(3) };
         let log = play::<Theirs<'_>>(lib, disk.as_fd(), steps).join("\n");
