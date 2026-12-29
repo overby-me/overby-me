@@ -50,6 +50,9 @@ in
       ...
     }: {
       systemd.package = lib.mkForce package;
+      # All programs take libsystemd.so.0 and libudev.so.1 from this package, not from the one they were built with.
+      systemd.settings.Manager.DefaultEnvironment = "LD_LIBRARY_PATH=${lib.getLib package}/lib";
+      systemd.user.settings.Manager.DefaultEnvironment = "LD_LIBRARY_PATH=${lib.getLib package}/lib";
 
       virtualisation.memorySize = 2048;
       virtualisation.qemu.options = ["-vga none" "-device virtio-gpu-pci"];
@@ -92,6 +95,7 @@ in
           environment = {
             XDG_SESSION_TYPE = "wayland";
             WLR_RENDERER = "pixman";
+            LD_LIBRARY_PATH = "${lib.getLib package}/lib";
           };
           serviceConfig = {
             User = user;
@@ -154,6 +158,12 @@ in
           assert names("list-units --state=running") == ["here", "plain"], names("list-units --state=running")
           assert machine.succeed("cat /home/alice/started-plain").splitlines() == ["/home/alice", "one", "two words", "%", "a \\$HOME of \"one's own\""]
           assert machine.succeed("head -n 1 /home/alice/started-here") == "/var\n"
+
+      with subtest("Whose libraries they use"):
+          maps = machine.succeed("grep -Eo '/nix/store/[^ ]*/lib(systemd|udev)[.]so[^ ]*' /proc/[0-9]*/maps /dev/null | sort -u").splitlines()
+          assert all(line.split(":")[1].startswith("${lib.getLib package}/lib/") for line in maps), maps
+          programs = {machine.succeed(f"cat {line.split('/maps')[0]}/comm").strip() for line in maps}
+          assert {"labwc", "polkitd", "dbus-broker-lau"} <= programs, programs
 
       with subtest("Another one at the same screen, and back"):
           machine.succeed("chvt 8; systemctl start desktop-bob")

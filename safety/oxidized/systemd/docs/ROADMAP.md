@@ -21,8 +21,8 @@ No program is missing. The boot loader and the stubs were only built for x86-64.
 
 ## 3. Never seen to work
 
-Ported and compared by reading, but no test or comparison has reached it, mostly because a virtual machine cannot show it. What one can
-show with the hardware that QEMU and the kernel emulate is in the tests in `nixos/`: [TESTING.md](TESTING.md#on-nixos).
+Ported and compared by reading, but no test or comparison has reached it, because a virtual machine on x86-64 cannot show it. What one
+can show, with the hardware that QEMU and the kernel emulate, is in the tests in `nixos/`: [TESTING.md](TESTING.md#on-nixos).
 
 - **Real hardware**: the lid, the battery, graphics cards, radios, tokens and disks of these tests are emulated. Real firmware and drivers
   have habits of their own, first of all with sleep.
@@ -34,10 +34,10 @@ show with the hardware that QEMU and the kernel emulate is in the tests in `nixo
 - **Boot loader and stub**: real firmware, first of all, and that of Apple's computers. A real shim, whose protocols were only imitated.
   Confidential virtual machines and their measurements. A TPM that fails in the middle.
 - **vmspawn**: `--coco=` on a host with SEV-SNP or TDX (TEST-94-COCO wants one). QEMU's command line is the same as with C, but no
-  confidential machine was ever started. Other architectures than x86-64.
+  confidential machine was ever started.
 - **Clouds**: imds with a real provider, attestation reports from confidential virtual machines.
-- **Old kernels**: nsresourced before Linux 6.2.
-- **The C libraries**: a desktop whose programs all use them, big-endian and 32-bit systems, and AArch64.
+- **Other architectures** than x86-64, for the programs and for the C libraries: AArch64, big-endian and 32-bit systems. They need builds
+  of their own, which nobody has made.
 
 ## 4. Worse than C
 

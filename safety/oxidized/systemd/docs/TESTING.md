@@ -306,10 +306,13 @@ example, and takes the systemd as an argument: upstream's of nixpkgs passes all 
 | `disks` | the names of ATA, SCSI, SAS, NVMe, USB and SD disks, a disc that is taken out, raw flash, BitLocker, btrfs behind `/dev/root`, and what pcrlock says of a disk the firmware has measured |
 | `network` | DNS over TLS with unbound and certificates that are good or bad, LLMNR over TCP, teql, NetLabel, SR-IOV with QEMU's igb |
 | `machines` | `machinectl login` and `restart`, the names that systemd-ssh-proxy gives containers and virtual machines, one of them with files of the foreign UID range, `--host=`, `libsystemd.so.0` over ssh and into a container, systemd-stdio-bridge, credentials in SMBIOS data, socket-proxyd |
-| `desktop` | two desktops with labwc on one graphics card, the programs that the autostart generator has units for, a virtual machine of vmspawn in a window |
+| `desktop` | two desktops with labwc on one graphics card, the programs that the autostart generator has units for, a virtual machine of vmspawn in a window. All programs take `libsystemd.so.0` and `libudev.so.1` from the package |
 | `homes` | a home directory on a file server (Samba) |
 | `report` | services that systemd-report sends reports to, some of which refuse them or do not answer |
 | `images` | trees that systemd-import and importd unpack and pack again, with owners, ACLs, capabilities, devices and sparse files, as root and for a user into the foreign UID range |
+
+`machines` and `images` need nsresourced, which nixpkgs only builds with `vmlinux-btf`. On Linux 6.1, tried by hand with `images`, it
+refuses to allocate a user namespace, with upstream's programs and with ours: `Operation not supported`.
 
 `oxidized-nixos-boot` boots the configuration in `safety/oxidized/nixos` with systemd in the initrd, logs in, starts a container, switches to
 another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.
