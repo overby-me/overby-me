@@ -35,6 +35,7 @@ pub mod bcd;
     reason = "boot.rs stays next to the other files that are named after one of C"
 )]
 pub mod boot;
+pub mod boot_secret;
 pub mod bootspec;
 pub mod chid;
 pub mod config;
@@ -53,6 +54,9 @@ pub mod graphics;
 pub mod hii;
 pub mod initrd;
 pub mod line_edit;
+pub mod linux;
+#[cfg(target_arch = "x86_64")]
+pub mod linux_x86;
 pub mod measure;
 pub mod measure_smbios;
 pub mod memory_util;
@@ -71,6 +75,8 @@ pub mod sha1;
 pub mod sha256;
 pub mod shim;
 pub mod smbios;
+pub mod splash;
+pub mod stub;
 pub mod sysfail;
 pub mod ticks;
 pub mod tpm2_pcr;
