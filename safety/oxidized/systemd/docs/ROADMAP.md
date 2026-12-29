@@ -38,8 +38,6 @@ show with the hardware that QEMU and the kernel emulate is in the tests in `nixo
 - **Clouds**: imds with a real provider, attestation reports from confidential virtual machines.
 - **Old kernels**: nsresourced before Linux 6.2.
 - **The C libraries**: a desktop whose programs all use them, big-endian and 32-bit systems, and AArch64.
-- One comparison ran once and with mistakes in its script: systemd-import and importd as root and as a user with foreign UIDs. The
-  corrected script has not run.
 
 ## 4. Worse than C
 

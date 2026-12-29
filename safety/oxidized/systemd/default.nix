@@ -71,6 +71,7 @@ in {
         "desktop"
         "homes"
         "report"
+        "images"
       ]
       ++ [
         (check "unit-tests" (pkgs:

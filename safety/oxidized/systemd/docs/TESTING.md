@@ -309,6 +309,7 @@ example, and takes the systemd as an argument: upstream's of nixpkgs passes all 
 | `desktop` | two desktops with labwc on one graphics card, the programs that the autostart generator has units for, a virtual machine of vmspawn in a window |
 | `homes` | a home directory on a file server (Samba) |
 | `report` | services that systemd-report sends reports to, some of which refuse them or do not answer |
+| `images` | trees that systemd-import and importd unpack and pack again, with owners, ACLs, capabilities, devices and sparse files, as root and for a user into the foreign UID range |
 
 `oxidized-nixos-boot` boots the configuration in `safety/oxidized/nixos` with systemd in the initrd, logs in, starts a container, switches to
 another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.
