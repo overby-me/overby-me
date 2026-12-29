@@ -35,9 +35,9 @@ use indexmap::IndexSet;
 use nix::sys::stat::{FileStat, fstat};
 use sd_basic::conf_parser::{ConfigParseFlags, config_parse, config_parse_stream};
 use sd_basic::errno::errno_of;
-use sd_basic::log::LOG_DEBUG;
 use sd_basic::path_util::path_extract_filename;
-use sd_basic::selinux_util::{dlopen_libselinux, mac_selinux_use};
+use sd_basic::selinux::fgetfilecon;
+use sd_basic::selinux_util::mac_selinux_use;
 use sd_basic::stat_util::null_or_empty;
 use sd_basic::time::{Usec, timespec_load};
 use sd_basic::unit_def::UnitLoadState;
@@ -281,17 +281,15 @@ fn load_fragment_file(m: &mut Manager, u: UnitIdx, fragment: &str) -> Result {
     }
     // What access to the unit is checked against.
     m[u].access_selinux_context = if mac_selinux_use() {
-        dlopen_libselinux(LOG_DEBUG)
-            .and_then(|lib| lib.fgetfilecon(f.as_fd()))
-            .unwrap_or_else(|e| {
-                log_unit_warning_errno!(
-                    m,
-                    u,
-                    e,
-                    "Failed to read SELinux context of '{fragment}', ignoring"
-                );
-                None
-            })
+        fgetfilecon(f.as_fd()).map(Some).unwrap_or_else(|e| {
+            log_unit_warning_errno!(
+                m,
+                u,
+                e,
+                "Failed to read SELinux context of '{fragment}', ignoring"
+            );
+            None
+        })
     } else {
         None
     };

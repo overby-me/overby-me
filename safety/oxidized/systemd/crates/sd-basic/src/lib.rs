@@ -185,6 +185,7 @@ pub mod sd_path;
 pub mod seccomp_bpf;
 pub mod seccomp_util;
 pub mod securebits_util;
+pub mod selinux;
 pub mod selinux_util;
 pub mod serialize;
 pub mod sha1;

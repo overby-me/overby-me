@@ -105,11 +105,11 @@ fn policy_of_another_root() {
     );
 }
 
-/// The library reads the labels of files without SELinux in the kernel, too.
+/// Labels of files can be looked up without SELinux in the kernel, too.
 #[test]
 fn labels_below_another_root() {
-    if dlopen_libselinux(LOG_DEBUG).is_err() {
-        println!("no libselinux, or not compiled in, skipping");
+    if !HAVE_SELINUX {
+        println!("not compiled in, skipping");
         return;
     }
     let root = Root::new();
@@ -126,8 +126,7 @@ fn labels_below_another_root() {
          /etc/none(/.*)?\t<<none>>\n",
     );
     let context = mac_label_context_new(Some(&root.0)).unwrap().unwrap();
-    let lib = dlopen_libselinux(LOG_DEBUG).unwrap();
-    let lookup = |path: &str, mode| context.lookup(lib, path, mode);
+    let lookup = |path: &str, mode| context.lookup(path, mode);
     assert_eq!(
         lookup("/x", libc::S_IFREG).as_deref(),
         Ok("system_u:object_r:default_t:s0")

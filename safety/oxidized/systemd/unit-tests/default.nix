@@ -72,6 +72,21 @@
         -fvisibility=hidden -Wl,-Bsymbolic,--no-undefined
   '';
 
+  # That of the Fedora image, with one more copy whose labels are compiled.
+  selinuxPolicy = let
+    inherit (lib.importJSON ../upstream/fedora/packages.json) packages;
+    path = lib.findFirst (lib.hasInfix "/selinux-policy-targeted-") null (lib.attrNames packages);
+  in
+    pkgs.runCommand "selinux-policy" {nativeBuildInputs = with pkgs; [libarchive (lib.getBin libselinux)];} ''
+      mkdir $out
+      bsdtar -xf ${pkgs.fetchurl {
+        url = "mirror://fedora/${path}";
+        sha256 = packages.${path};
+      }} -C $out --strip-components=3 ./etc/selinux/targeted
+      cp -r $out/targeted $out/compiled
+      for f in file_contexts file_contexts.homedirs; do sefcontext_compile $out/compiled/contexts/files/$f; done
+    '';
+
   # These are the outputs for compiling.
   libraries = lib.concatMapStringsSep ":" (p: "${p.lib or p.out or p}/lib") package.buildInputs;
 in
@@ -170,6 +185,11 @@ in
         LIBFDISK = "${lib.getLib pkgs.util-linux}/lib/libfdisk.so.1";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
         LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";
+        LIBSELINUX = "${lib.getLib pkgs.libselinux}/lib/libselinux.so.1";
+        LIBSEPOL = "${lib.getLib pkgs.libsepol}/lib/libsepol.so.2";
+        SEFCONTEXT_COMPILE = "${lib.getBin pkgs.libselinux}/bin/sefcontext_compile";
+        SELINUX_POLICIES = "${selinuxPolicy}/targeted:${selinuxPolicy}/compiled";
+        SELINUX_POLICY_FILES = "${selinuxPolicy}/targeted/policy/policy.35";
         # A look at each target, always with the same input. `just fuzz` is for more.
         FUZZ_ROUNDS = "1000";
         FUZZ_SECONDS = "20";

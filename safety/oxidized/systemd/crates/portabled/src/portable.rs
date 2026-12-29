@@ -51,9 +51,9 @@ use sd_basic::process_util::{
 use sd_basic::rm_rf::{RemoveFlags, rm_rf};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::sd_messages::{SD_MESSAGE_PORTABLE_ATTACHED, SD_MESSAGE_PORTABLE_DETACHED};
+use sd_basic::selinux::fgetfilecon;
 use sd_basic::selinux_util::{
-    dlopen_libselinux, mac_selinux_create_file_clear, mac_selinux_create_file_prepare_label,
-    mac_selinux_use,
+    mac_selinux_create_file_clear, mac_selinux_create_file_prepare_label, mac_selinux_use,
 };
 use sd_basic::socket_util::{receive_one_fd_iov, send_one_fd_iov};
 use sd_basic::string_util::string_has_cc;
@@ -206,8 +206,7 @@ fn get_selinux_label(fd: BorrowedFd, name: &str) -> Option<String> {
     if !mac_selinux_use() {
         return None;
     }
-    let r = dlopen_libselinux(LOG_DEBUG).and_then(|lib| lib.fgetfilecon(fd));
-    r.unwrap_or_else(|e| {
+    fgetfilecon(fd).map(Some).unwrap_or_else(|e| {
         if !errno_is_xattr_absent(e) {
             log_debug_errno!(
                 e,

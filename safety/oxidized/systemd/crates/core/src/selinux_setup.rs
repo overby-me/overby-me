@@ -1,15 +1,13 @@
 //! `src/core/selinux-setup.c`: loads the policy, in the first PID 1 that finds one.
 
-use std::ffi::c_int;
-
 use nix::unistd::{AccessFlags, access};
-use sd_basic::config::SYSTEMD_BINARY_PATH;
+use sd_basic::config::{HAVE_SELINUX, SYSTEMD_BINARY_PATH};
 use sd_basic::initrd_util::in_initrd;
-use sd_basic::log::{LOG_DEBUG, LOG_EMERG, log_close, log_open};
+use sd_basic::log::{LOG_EMERG, log_close, log_open};
 use sd_basic::sd_messages::SD_MESSAGE_SELINUX_FAILED;
+use sd_basic::selinux::{NotLoaded, SELINUXDIR, getcon, selinux_init_load_policy, setcon};
 use sd_basic::selinux_util::{
-    dlopen_libselinux, mac_selinux_disable_logging, mac_selinux_get_create_label_from_exe,
-    mac_selinux_retest,
+    mac_selinux_disable_logging, mac_selinux_get_create_label_from_exe, mac_selinux_retest,
 };
 use sd_basic::string_util::yes_no;
 use sd_basic::time::{format_timespan, now};
@@ -19,15 +17,16 @@ use sd_basic::{
 
 /// Returns whether a policy was loaded.
 pub fn mac_selinux_setup() -> Result<bool> {
-    let Ok(lib) = dlopen_libselinux(LOG_DEBUG) else {
+    if !HAVE_SELINUX {
+        log_debug!("libselinux support is not compiled in.");
         return Ok(false);
-    };
+    }
     mac_selinux_disable_logging();
 
     // The initrd need not have a policy. The real system looks below whether one is loaded already.
-    let path = lib.selinux_path();
+    let path = SELINUXDIR;
     if in_initrd()
-        && let Err(e) = access(path.as_str(), AccessFlags::F_OK)
+        && let Err(e) = access(path, AccessFlags::F_OK)
     {
         if e != Errno::ENOENT {
             log_warning_errno!(e, "Unable to check if {path} exists, assuming it does not");
@@ -37,7 +36,7 @@ pub fn mac_selinux_setup() -> Result<bool> {
 
     // The file in /proc that this reads can belong to another security module, which leaves it empty.
     let mut initialized = false;
-    match lib.getcon() {
+    match getcon() {
         Err(e) => {
             log_debug_errno!(
                 e,
@@ -55,9 +54,8 @@ pub fn mac_selinux_setup() -> Result<bool> {
     log_close();
 
     let before_load = now(libc::CLOCK_MONOTONIC);
-    let mut enforce: c_int = 0;
-    // SAFETY: the pointer is valid for the call. There is no useful errno.
-    if unsafe { (lib.selinux_init_load_policy)(&raw mut enforce) } == 0 {
+    let loaded = selinux_init_load_policy();
+    if loaded.is_ok() {
         mac_selinux_retest();
 
         match mac_selinux_get_create_label_from_exe(SYSTEMD_BINARY_PATH) {
@@ -66,7 +64,7 @@ pub fn mac_selinux_setup() -> Result<bool> {
                 log_warning_errno!(e, "Failed to compute init label, ignoring");
             }
             Ok(label) => {
-                let r = lib.setcon(&label);
+                let r = setcon(&label);
                 let _ = log_open();
                 match r {
                     Err(e) => {
@@ -91,7 +89,7 @@ pub fn mac_selinux_setup() -> Result<bool> {
     }
 
     let _ = log_open();
-    if enforce > 0 {
+    if matches!(loaded, Err(NotLoaded { enforce: true })) {
         if !initialized {
             log_struct!(
                 LOG_EMERG,

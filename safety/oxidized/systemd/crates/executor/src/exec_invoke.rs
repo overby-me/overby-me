@@ -96,7 +96,8 @@ use sd_basic::random_util::random_u64_range;
 use sd_basic::rlimit_util::{rlimit_to_string, setrlimit_closest_all};
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::seccomp_util::*;
-use sd_basic::selinux_util::{dlopen_libselinux, mac_selinux_get_child_mls_label, mac_selinux_use};
+use sd_basic::selinux::setexeccon;
+use sd_basic::selinux_util::{mac_selinux_get_child_mls_label, mac_selinux_use};
 use sd_basic::signal_util::{default_signals, ignore_signals, reset_signal_mask};
 use sd_basic::siphash24::siphash24_string;
 use sd_basic::smack_util::{SmackAttr, mac_smack_apply_pid, mac_smack_read_fd, mac_smack_use};
@@ -2209,9 +2210,8 @@ fn exec_context_from_net(
 
 /// The label that the program gets when it is executed.
 fn apply_selinux_context(context: &ExecContext, label: &str) -> Step<()> {
-    let r = dlopen_libselinux(LOG_DEBUG).and_then(|lib| lib.setexeccon(label));
     // Upstream takes the -1 of the library for the errno, so this is what the message has.
-    let r = r.map_err(|_e| Errno::EPERM);
+    let r = setexeccon(label).map_err(|_e| Errno::EPERM);
     match r {
         Err(e) if context.selinux_context_ignore => {
             log_debug_errno!(e, "Failed to change SELinux context to {label}, ignoring");

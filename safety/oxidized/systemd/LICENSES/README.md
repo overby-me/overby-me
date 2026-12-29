@@ -26,9 +26,12 @@ The files of upstream's package that are installed next to the programs, such as
 
 Upstream's sources carry these notices. Most of its files have none and belong to their many authors, who are in the history of its repository.
 `crates/sd-blkid` and `crates/sd-fdisk` are translations from util-linux, whose notices are [below](#util-linux), and `libmount_util.rs`
-and `mount_monitor.rs` follow its libmount.
+and `mount_monitor.rs` follow its libmount. `crates/sd-basic/src/selinux` follows libselinux 3.11, which is in the public domain, and
+`policy.rs` in there libsepol (LGPL-2.1-or-later).
 
 - Copyright © 2000, 2005 Red Hat, Inc.
+- Copyright © 2003-2005 Tresys Technology, LLC
+- Copyright © 2004-2005 Trusted Computer Solutions, Inc.
 - Copyright © 2003-2004 Greg Kroah-Hartman \<greg@kroah.com\>
 - Copyright © 2003 Greg Kroah-Hartman \<greg@kroah.com\>
 - Copyright © 2004 Chris Friesen \<chris_friesen@sympatico.ca\>

@@ -2,10 +2,6 @@
 
 sd_basic::link_shared_library!();
 
-sd_basic::dlopen_notes! {
-    recommended: "libselinux.so.1";
-}
-
 mod importd_dbus;
 mod importd_transfer;
 mod importd_varlink;

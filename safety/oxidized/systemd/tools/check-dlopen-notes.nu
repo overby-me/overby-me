@@ -12,7 +12,7 @@ def main [dir: path, analyze?: path] {
     let analyze = ($analyze | default $"($dir)/systemd-analyze")
     # Options of the build, without which nobody writes a note about them: see sd_basic::config.
     let version = (^$"($dir)/systemd-analyze" --version)
-    let left_out = ([[feature soname]; ["SELINUX" "libselinux.so.1"] ["APPARMOR" "libapparmor.so.1"]]
+    let left_out = ([[feature soname]; ["APPARMOR" "libapparmor.so.1"]]
         | where {|o| $version !~ $"\\+($o.feature)" } | get soname
         | append (if $env.SYSTEMD_OPTION_CRYPTSETUP? == "rust" { ["libcryptsetup.so.12"] } else { [] })
         | append (if $env.SYSTEMD_OPTION_CRYPTO? == "rust" { ["libcrypto.so.4" "libssl.so.4" "libfido2.so.1"] } else { [] }))

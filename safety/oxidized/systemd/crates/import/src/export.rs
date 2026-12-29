@@ -3,7 +3,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libarchive.so.13", "libselinux.so.1";
+    recommended: "libarchive.so.13";
 }
 
 mod export_raw;

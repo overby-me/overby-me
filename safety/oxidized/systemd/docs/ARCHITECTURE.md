@@ -143,16 +143,15 @@ not there.
 | `libidn2.so.0` | networkd, resolved, resolvectl |
 | `libdw.so.1`, `libelf.so.1` | coredump, `systemd-analyze inspect-elf` |
 | `libxkbcommon.so.0` | localed |
-| `libselinux.so.1` | PID 1, systemd-executor and all that create files, if SELinux is compiled in |
 | `libapparmor.so.1` | PID 1 and systemd-executor, if AppArmor is compiled in |
 | `libtss2-tcti-NAME.so.0` | whatever uses a TPM, if `$SYSTEMD_TPM2_DEVICE` says `NAME:...` for a transport other than `device` and `swtpm` |
 
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID 1),
-libqrencode (`qrencode`), PCRE2 (`pcre2_util`), the TSS (`sd_tpm2::tss`), libmicrohttpd and libcurl for the journal (`journal-remote`),
-liblzma, liblz4 and libzstd (`sd-compress`, where crates stand in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`).
-rustls stands in for GnuTLS and OpenSSL in the journal's network programs. What is security relevant and new here is worth a second
-look: the seccomp compiler, the X.509 code of `sd-tls`, and `sd_tpm2::tss`.
+libqrencode (`qrencode`), PCRE2 (`pcre2_util`), libselinux (`selinux`), the TSS (`sd_tpm2::tss`), libmicrohttpd and libcurl for the journal
+(`journal-remote`), liblzma, liblz4 and libzstd (`sd-compress`, where crates stand in for zlib and libbz2), libblkid (`sd-blkid`),
+libfdisk (`sd-fdisk`). rustls stands in for GnuTLS and OpenSSL in the journal's network programs. What is security relevant and new here
+is worth a second look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of `sd-tls`, and `sd_tpm2::tss`.
 
 The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
 source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`. The same goes for the
@@ -289,10 +288,10 @@ cargo builds. Without it a program has upstream's default. `package/nixos.nix` t
 `upstream/fedora/default.nix` has those of Fedora's package.
 
 `$SYSTEMD_OPTION_SELINUX=true` compiles SELinux in. It is off by default as in the reference build: then `--version` says `-SELINUX`, no
-program looks for libselinux, and nothing gets a label. With it a system without a policy behaves as without the option.
-`sd_basic::selinux_util` has the library, `label_util` and `mkdir` what labels files, `core/src/selinux_setup.rs` loads the policy and
-`core/src/selinux_access.rs` asks it whether a client may do what it wants. `mac_label_context_new()` is for programs with `--root=`,
-whose files get the labels of the policy in that directory.
+program looks for a policy, and nothing gets a label. With it a system without a policy behaves as without the option.
+`sd_basic::selinux` stands in for libselinux, `selinux_util` is upstream's file of that name, `label_util` and `mkdir` what labels files,
+`core/src/selinux_setup.rs` loads the policy and `core/src/selinux_access.rs` asks it whether a client may do what it wants.
+`mac_label_context_new()` is for programs with `--root=`, whose files get the labels of the policy in that directory.
 
 `$SYSTEMD_OPTION_APPARMOR=true` does the same for AppArmor, and is off by default too. nixpkgs has it on. `sd_basic::apparmor_util` has the
 library, and `core/src/apparmor_setup.rs` loads the profiles below `/etc/apparmor/earlypolicy` at boot.

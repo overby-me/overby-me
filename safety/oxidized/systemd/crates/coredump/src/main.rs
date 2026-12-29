@@ -3,7 +3,6 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libselinux.so.1";
     suggested: "libdw.so.1", "libelf.so.1";
 }
 

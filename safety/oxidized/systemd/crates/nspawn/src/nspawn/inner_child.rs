@@ -13,7 +13,7 @@ use sd_basic::architecture::{ARCHITECTURE_SECONDARY, native_architecture};
 use sd_basic::barrier::Barrier;
 use sd_basic::env_util::{getenv, strv_env_assign, strv_env_get, strv_env_merge};
 use sd_basic::fdset::FdSet;
-use sd_basic::log::{LOG_DEBUG, LOG_ERR, log_close, log_set_open_when_needed, log_settle_target};
+use sd_basic::log::{LOG_ERR, log_close, log_set_open_when_needed, log_settle_target};
 use sd_basic::loopback_setup::loopback_setup;
 use sd_basic::mount_util::mount_follow_verbose;
 use sd_basic::namespace_util::{NamespaceType, namespace_open_by_type};
@@ -25,7 +25,8 @@ use sd_basic::process_util::{
 };
 use sd_basic::rlimit_util::{rlimit_to_string, setrlimit_closest_all};
 use sd_basic::seccomp_util::{is_seccomp_available, seccomp_suppress_sync};
-use sd_basic::selinux_util::{dlopen_libselinux, mac_selinux_use};
+use sd_basic::selinux::setexeccon;
+use sd_basic::selinux_util::mac_selinux_use;
 use sd_basic::socket_util::send_one_fd;
 use sd_basic::sysctl_util::sysctl_write;
 use sd_basic::terminal_util::openpt_allocate;
@@ -303,9 +304,7 @@ fn set_selinux_context(args: &Args) -> Result {
     let Some(context) = context.filter(|_| mac_selinux_use()) else {
         return Ok(());
     };
-    dlopen_libselinux(LOG_DEBUG)
-        .and_then(|lib| lib.setexeccon(context))
-        .map_err(|e| log_error_errno!(e, "setexeccon(\"{context}\") failed"))
+    setexeccon(context).map_err(|e| log_error_errno!(e, "setexeccon(\"{context}\") failed"))
 }
 
 /// Never returns if everything works. At this point we have mount, PID, UTS, IPC and user namespaces of

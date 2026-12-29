@@ -3,7 +3,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libcrypt.so.2", "libselinux.so.1";
+    recommended: "libcrypt.so.2";
     suggested: "libcrypto.so.4", "libcryptsetup.so.12";
 }
 

@@ -81,9 +81,6 @@ macro_rules! __dlopen_library {
     ($kind:ident $p:ident "libpwquality.so.1") => {
         $crate::__dlopen_emit! { $kind pwquality $p "pwquality" "Support for password quality checks" "libpwquality.so.1" }
     };
-    ($kind:ident $p:ident "libselinux.so.1") => {
-        $crate::__dlopen_emit! { $kind selinux $p "selinux" "Support for SELinux" "libselinux.so.1" }
-    };
     ($kind:ident $p:ident "libssl.so.4") => {
         $crate::__dlopen_emit! { $kind libssl $p "libssl" "Support for TLS" "libssl.so.4", "libssl.so.3" }
     };

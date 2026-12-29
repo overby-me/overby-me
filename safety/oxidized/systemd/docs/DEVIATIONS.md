@@ -49,8 +49,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 ### Libraries and features
 
 - **Accepted**: these libraries are not used, ours does the work: libacl, libaudit, libbpf, libkmod, libseccomp, the TSS
-  libraries, libqrencode, libpcre2, libmount, liblzma, liblz4, libzstd, zlib, libbz2, libmicrohttpd, GnuTLS, libdevmapper, libblkid,
-  libfdisk. libcurl is used by some programs only: see [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time).
+  libraries, libqrencode, libpcre2, libselinux, libmount, liblzma, liblz4, libzstd, zlib, libbz2, libmicrohttpd, GnuTLS, libdevmapper,
+  libblkid, libfdisk. libcurl is used by some programs only: see [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time).
 - **Accepted**: what is compressed with gzip and LZ4 is not the same as with zlib and liblz4: for a system image it is 3% longer with gzip,
   which takes half the time, and 0.2% longer with LZ4. With gzip some tables of numbers can be 30% longer. xz and bzip2 give the same
   bytes, zstd as well up to some megabytes, and after that a little less.
@@ -69,6 +69,9 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Gap**: with the same option FIDO2 tokens are only found at the USB port and at NFC readers that the kernel has a driver for. libfido2, which the
   default build uses, also asks pcscd, the daemon for smart card readers. A token that says it has more than 256 answers to one question is refused,
   where libfido2 reserves memory for as many as the token likes.
+- **Accepted**: with SELinux, an invalid pattern in `file_contexts` only stops the labels of paths that begin like it, with libselinux those of
+  every path that the pattern is tried for. A policy that is newer than the kernel is made older for it, as libsepol does it, but only down to version 33,
+  which all kernels have that systemd supports.
 - **Accepted**: the trace points in udevd (`sys/sdt.h`), which the reference build does not have, are always there on x86-64 and AArch64. They
   have a semaphore, so a tracer has to know about these, as perf, bpftrace, SystemTap and gdb do.
 - **Accepted**: no workarounds for kernels that upstream supports only just: live mounts and bind mounts into containers need
