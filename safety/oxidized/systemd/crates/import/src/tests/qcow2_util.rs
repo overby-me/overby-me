@@ -126,6 +126,8 @@ fn fuzz_qcow2() {
     sd_basic::log::fuzz_setup_logging();
     Target::new("fuzz-qcow2")
         .seeds([plain(), compressed()])
+        // The largest table that upstream allows has 256 MiB.
+        .memory(300 << 20)
         .run(|data| {
             let qcow2 = MemFile::new(data);
             if qcow2_detect(qcow2.as_fd()) == Ok(true) {
