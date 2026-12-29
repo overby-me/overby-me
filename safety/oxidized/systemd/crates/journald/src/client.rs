@@ -11,12 +11,24 @@ use sd_journal::pcre2_util::{
 
 use crate::context::ClientContext;
 
+/// The attribute belongs to the user if the cgroup was delegated, and a short pattern can become a long program.
+const PATTERNS_SIZE_MAX: usize = 64 * 1024 * 1024;
+
 fn client_parse_log_filter_nulstr(nulstr: &[u8]) -> Result<Vec<Pattern>> {
+    let mut size = 0;
     strv_parse_nulstr(nulstr)
         .into_iter()
         .map(|p| {
             let p = std::str::from_utf8(p).ok().ok_or(Errno::EINVAL)?;
-            pattern_compile_and_log(p, PatternCompileCase::Auto)
+            let p = pattern_compile_and_log(p, PatternCompileCase::Auto)?;
+            size += p.size();
+            if size > PATTERNS_SIZE_MAX {
+                return Err(log_debug_synthetic!(
+                    Errno::E2BIG,
+                    "The patterns in the user.journald_log_filter_patterns attribute take too much memory."
+                ));
+            }
+            Ok(p)
         })
         .collect()
 }
@@ -65,3 +77,7 @@ pub fn client_context_check_keep_log(c: Option<&ClientContext>, message: &[u8]) 
     }
     c.log_filter_allowed_patterns.is_empty() || c.log_filter_allowed_patterns.iter().any(matches)
 }
+
+#[cfg(test)]
+#[path = "tests/client.rs"]
+mod tests;

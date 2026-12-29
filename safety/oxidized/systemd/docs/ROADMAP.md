@@ -54,7 +54,7 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
 
 ## 4. Worse than C
 
-- `--grep=` and `LogFilterPatterns=` lack parts of PCRE2, among them recursion.
+- `--grep=` and `LogFilterPatterns=` lack PCRE2's UTF mode.
 - The journal's network programs: P-521, Ed448, HTTPS and SOCKS proxies, HTTP/2.
 - Messages about JSON do not say where the mistake is. `sd_varlink::json::Value` would have to carry positions.
 - `ERRNO=` is missing in some messages.

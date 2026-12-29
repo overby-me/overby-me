@@ -139,8 +139,12 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Gap**: the level in `Compression=` of journal-upload has no effect for zstd, where it is always 3, the default, and for LZ4.
 - **Accepted**: damaged zstd data is refused more often than by libzstd, which makes something of it, and now and then the other
   way around.
-- **Gap**: `--grep=` and `LogFilterPatterns=` have a matcher of their own. Recursion, subroutine calls, callouts, backtracking
-  verbs and `\X` of PCRE2 are refused as a bad pattern.
+- **Gap**: `--grep=` and `LogFilterPatterns=` have a matcher of their own, which knows PCRE2's syntax but only bytes, as if PCRE2
+  was built without Unicode: `(*UTF)` and `(*UCP)` at the start of a pattern are refused. Of the properties in `\p{...}` there are
+  the general categories, `Latin`, `Common` and those that PCRE2 adds, but no other scripts and no binary properties.
+- **Accepted**: a pattern that takes too much time or memory gives up at another point than PCRE2 does, often sooner. journald ignores
+  the patterns of a unit if they need more than 64 MiB.
+- **Fixed**: `b*(?:a){0,2}+\w` matches `baa`. PCRE2 10.49 does not go back into a loop if what follows is atomic and can be empty.
 - **Accepted**: file names that are not UTF-8 are skipped, wall messages that are not are converted.
 - **Accepted**: `journalctl --header` always prints a decimal point, C follows the locale.
 - **Gap**: TLS is rustls instead of GnuTLS and OpenSSL. P-521, Ed448, SHA-1 and RSA below 2048 bits are refused, and so are

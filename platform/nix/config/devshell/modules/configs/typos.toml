@@ -365,5 +365,7 @@ extend-exclude = [
   "safety/oxidized/systemd/crates/sd-dns/src/tests/",
   # A certificate and its key.
   "safety/oxidized/systemd/crates/sd-dissect/src/tests/crypto_util.rs",
+  # Patterns and subjects from PCRE2's tests: abd, baNOTcccd.
+  "safety/oxidized/systemd/crates/sd-journal/src/tests/pcre2.txt",
 ]
 ignore-hidden = false

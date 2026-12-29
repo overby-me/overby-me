@@ -1,0 +1,6826 @@
+# Examples of PCRE2 10.49, from its files testdata/testinput1, 2, 15 and 17, which are in the public domain, and what that library makes
+# of them. After each pattern there is either an error or the subjects, each with where the match begins and ends or a "-".
+# Left out are patterns with options that nobody sets here.
+/the quick brown fox/
+0 19 'the quick brown fox'
+23 42 'What do you know about the quick brown fox?'
+- 'The quick brown FOX'
+- 'What do you know about THE QUICK BROWN FOX?'
+/(?i)The quick brown fox/
+0 19 'the quick brown fox'
+0 19 'The quick brown FOX'
+23 42 'What do you know about the quick brown fox?'
+23 42 'What do you know about THE QUICK BROWN FOX?'
+/abcd\\t\\n\\r\\f\\a\\e\\071\\x3b\\$\\\\\\?caxyz/
+0 20 'abcd\t\n\r\x0c\x07\x1b9;$\\?caxyz'
+/a*abc?xyz+pqr{3}ab{2,}xy{4,5}pq{0,6}AB{0,}zz/
+0 23 'abxyzpqrrrabbxyyyypqAzz'
+0 24 'aabxyzpqrrrabbxyyyypqAzz'
+0 25 'aaabxyzpqrrrabbxyyyypqAzz'
+0 26 'aaaabxyzpqrrrabbxyyyypqAzz'
+/^(abc){1,2}zz/
+0 5 'abczz'
+0 8 'abcabczz'
+- 'zz'
+- 'abcabcabczz'
+/^(b+?|a){1,2}?c/
+0 2 'bc'
+0 3 'bbc'
+0 4 'bbbc'
+0 3 'bac'
+/^(b+|a){1,2}c/
+0 2 'bc'
+0 3 'bbc'
+0 4 'bbbc'
+0 3 'bac'
+/^(ba|b*){1,2}?bc/
+0 4 'babc'
+0 5 'bbabc'
+0 6 'bababc'
+- 'bababbc'
+/^\\ca\\cA\\c[;\\c:/
+0 5 '\x01\x01\x1b;z'
+/^[ab\\]cde]/
+0 1 'athing'
+0 1 'bthing'
+0 1 ']thing'
+0 1 'cthing'
+/^[]cde]/
+0 1 ']thing'
+0 1 'cthing'
+0 1 'dthing'
+0 1 'ething'
+/^[^ab\\]cde]/
+0 1 'fthing'
+0 1 '[thing'
+0 1 '\\thing'
+- 'athing'
+/^[^]cde]/
+0 1 'athing'
+0 1 'fthing'
+- ']thing'
+- 'cthing'
+/^\\\x81/
+0 1 '\x81'
+/^\xff/
+0 1 '\xff'
+/^[0-9]+$/
+0 1 '0'
+0 1 '1'
+0 1 '2'
+0 1 '3'
+/^.*nter/
+0 5 'enter'
+0 5 'inter'
+0 7 'uponter'
+/^xxx[0-9]+$/
+0 4 'xxx0'
+0 7 'xxx1234'
+- 'xxx'
+/^.+[0-9][0-9][0-9]$/
+0 4 'x123'
+0 5 'x1234'
+0 5 'xx123'
+0 6 '123456'
+/^.+?[0-9][0-9][0-9]$/
+0 4 'x123'
+0 5 'x1234'
+0 5 'xx123'
+0 6 '123456'
+/^([^!]+)!(.+)=apquxz\\.ixr\\.zzz\\.ac\\.uk$/
+0 28 'abc!pqr=apquxz.ixr.zzz.ac.uk'
+- '!pqr=apquxz.ixr.zzz.ac.uk'
+- 'abc!=apquxz.ixr.zzz.ac.uk'
+- 'abc!pqr=apquxz:ixr.zzz.ac.uk'
+/:/
+21 22 'Well, we need a colon: somewhere'
+- 'Fail without a colon'
+/(?i)([\\da-f:]+)$/
+0 4 '0abc'
+0 3 'abc'
+0 3 'fed'
+0 1 'E'
+/^.*\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$/
+0 6 '.1.2.3'
+0 10 'A.12.123.0'
+- '.1.2.3333'
+- '1.2.3'
+/^(\\d+)\\s+IN\\s+SOA\\s+(\\S+)\\s+(\\S+)\\s*\\(\\s*$/
+0 25 '1 IN SOA non-sp1 non-sp2('
+0 40 '1    IN    SOA    non-sp1    non-sp2   ('
+- '1IN SOA non-sp1 non-sp2('
+/^[a-zA-Z\\d][a-zA-Z\\d\\-]*(\\.[a-zA-Z\\d][a-zA-Z\\d\\-]*)*\\.$/
+0 2 'a.'
+0 2 'Z.'
+0 2 '2.'
+0 10 'ab-c.pq-r.'
+/^\\*\\.[a-z]([a-z\\-\\d]*[a-z\\d]+)?(\\.[a-z]([a-z\\-\\d]*[a-z\\d]+)?)*$/
+0 3 '*.a'
+0 6 '*.b0-a'
+0 8 '*.c3-b.c'
+0 9 '*.c-a.b-c'
+/^(?=ab(de))(abd)(e)/
+0 4 'abde'
+/^(?!(ab)de|x)(abd)(f)/
+0 4 'abdf'
+/^(?=(ab(cd)))(ab)/
+0 2 'abcd'
+/(?i)^[\\da-f](\\.[\\da-f])*$/
+0 7 'a.b.c.d'
+0 7 'A.B.C.D'
+0 13 'a.b.c.1.2.3.C'
+/^\\\".*\\\"\\s*(;.*)?$/
+0 6 '\"1234\"'
+0 8 '\"abcd\" ;'
+0 12 '\"\" ; rhubarb'
+- '\"1234\" : things'
+/^$/
+0 0 ''
+- 'A non-empty line'
+/(?x)   ^    a   (?# begins with a)  b\\sc (?# then b c) $ (?# then end)/
+0 4 'ab c'
+- 'abc'
+- 'ab cde'
+/(?x)^   a\\ b[c ]d       $/
+0 5 'a bcd'
+0 5 'a b d'
+- 'abcd'
+- 'ab d'
+/^(a(b(c)))(d(e(f)))(h(i(j)))(k(l(m)))$/
+0 12 'abcdefhijklm'
+/^(?:a(b(c)))(?:d(e(f)))(?:h(i(j)))(?:k(l(m)))$/
+0 12 'abcdefhijklm'
+/^[\\w][\\W][\\s][\\S][\\d][\\D][\\b][\\n][\\c]][\\022]/
+0 10 'a+ Z0+\x08\n\x1d\x12'
+/^[.^$|()*+?{,}]+/
+0 13 '.^$(*+)|{?,?}'
+/^a*\\w/
+0 1 'z'
+0 2 'az'
+0 4 'aaaz'
+0 1 'a'
+/^a*?\\w/
+0 1 'z'
+0 1 'az'
+0 1 'aaaz'
+0 1 'a'
+/^a+\\w/
+0 2 'az'
+0 4 'aaaz'
+0 2 'aa'
+0 4 'aaaa'
+/^a+?\\w/
+0 2 'az'
+0 2 'aaaz'
+0 2 'aa'
+0 2 'aaaa'
+/^\\d{8}\\w{2,}/
+0 10 '1234567890'
+0 10 '12345678ab'
+0 10 '12345678__'
+- '1234567'
+/^[aeiou\\d]{4,5}$/
+0 4 'uoie'
+0 4 '1234'
+0 5 '12345'
+0 5 'aaaaa'
+/^[aeiou\\d]{4,5}?/
+0 4 'uoie'
+0 4 '1234'
+0 4 '12345'
+0 4 'aaaaa'
+/\\A(abc|def)=(\\1){2,3}\\Z/
+0 10 'abc=abcabc'
+0 13 'def=defdefdef'
+- 'abc=defdef'
+/^(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)\\11*(\\3\\4)\\1(?#)2$/
+0 15 'abcdefghijkcda2'
+0 18 'abcdefghijkkkkcda2'
+/(cat(a(ract|tonic)|erpillar)) \\1()2(3)/
+0 19 'cataract cataract23'
+0 21 'catatonic catatonic23'
+0 25 'caterpillar caterpillar23'
+/^From +([^ ]+) +[a-zA-Z][a-zA-Z][a-zA-Z] +[a-zA-Z][a-zA-Z][a-zA-Z] +[0-9]?[0-9] +[0-9][0-9]:[0-9][0-9]/
+0 27 'From abcd  Mon Sep 01 12:33:02 1997'
+/^From\\s+\\S+\\s+([a-zA-Z]{3}\\s+){2}\\d{1,2}\\s+\\d\\d:\\d\\d/
+0 27 'From abcd  Mon Sep 01 12:33:02 1997'
+0 27 'From abcd  Mon Sep  1 12:33:02 1997'
+- 'From abcd  Sep 01 12:33:02 1997'
+/(?s)^12.34/
+0 5 '12\n34'
+0 5 '12\r34'
+/\\w+(?=\\t)/
+10 15 'the quick brown\t fox'
+/foo(?!bar)(.*)/
+10 22 'foobar is foolish see?'
+/(?:(?!foo)...|^.{0,2})bar(.*)/
+8 18 'foobar crowbar etc'
+0 6 'barrel'
+0 7 '2barrel'
+0 8 'A barrel'
+/^(\\D*)(?=\\d)(?!123)/
+0 3 'abc456'
+- 'abc123'
+/^1234(?# test newlines\n  inside)/
+0 4 '1234'
+/(?x)^1234 #comment in extended re\n  /
+0 4 '1234'
+/(?x)#rhubarb\n  abcd/
+0 4 'abcd'
+/(?x)^abcd#rhubarb/
+0 4 'abcd'
+/^(a)\\1{2,3}(.)/
+0 4 'aaab'
+0 5 'aaaab'
+0 5 'aaaaab'
+0 5 'aaaaaab'
+/(?!^)abc/
+4 7 'the abc'
+- 'abc'
+/(?=^)abc/
+0 3 'abc'
+- 'the abc'
+/^[ab]{1,3}(ab*|b)/
+0 4 'aabbbbb'
+/^[ab]{1,3}?(ab*|b)/
+0 7 'aabbbbb'
+/^[ab]{1,3}?(ab*?|b)/
+0 2 'aabbbbb'
+/^[ab]{1,3}(ab*?|b)/
+0 4 'aabbbbb'
+/abc\\0def\\00pqr\\000xyz\\0000AB/
+0 19 'abc\x00def\x00pqr\x00xyz\x000AB'
+7 26 'abc456 abc\x00def\x00pqr\x00xyz\x000ABCDE'
+/abc\\x0def\\x00pqr\\x000xyz\\x0000AB/
+0 20 'abc\ref\x00pqr\x000xyz\x0000AB'
+7 27 'abc456 abc\ref\x00pqr\x000xyz\x0000ABCDE'
+/^[\\000-\\037]/
+0 1 '\x00A'
+0 1 '\x01B'
+0 1 '\x1fC'
+/\\0*/
+0 4 '\x00\x00\x00\x00'
+/A\\x0{2,3}Z/
+4 8 'The A\x00\x00Z'
+3 8 'An A\x00\x00\x00Z'
+- 'A\x00Z'
+- 'A\x00\x00\x00\x00Z'
+/^(cow|)\\1(bell)/
+0 10 'cowcowbell'
+0 4 'bell'
+- 'cowbell'
+/^\\s/
+0 1 ' abc'
+0 1 '\x0cabc'
+0 1 '\nabc'
+0 1 '\rabc'
+/(?x)^a\tb\n    \x0c  c/
+0 3 'abc'
+/^(a|)\\1*b/
+0 2 'ab'
+0 5 'aaaab'
+0 1 'b'
+- 'acb'
+/^(a|)\\1+b/
+0 3 'aab'
+0 5 'aaaab'
+0 1 'b'
+- 'ab'
+/^(a|)\\1?b/
+0 2 'ab'
+0 3 'aab'
+0 1 'b'
+- 'acb'
+/^(a|)\\1{2}b/
+0 4 'aaab'
+0 1 'b'
+- 'ab'
+- 'aab'
+/^(a|)\\1{2,3}b/
+0 4 'aaab'
+0 5 'aaaab'
+0 1 'b'
+- 'ab'
+/ab{1,3}bc/
+0 6 'abbbbc'
+0 5 'abbbc'
+0 4 'abbc'
+- 'abc'
+/([^.]*)\\.([^:]*):[T ]+(.*)/
+0 28 'track1.title:TBlah blah blah'
+/(?i)([^.]*)\\.([^:]*):[T ]+(.*)/
+0 28 'track1.title:TBlah blah blah'
+/(?i)([^.]*)\\.([^:]*):[t ]+(.*)/
+0 28 'track1.title:TBlah blah blah'
+/^[W-c]+$/
+0 8 'WXY_^abc'
+- 'wxy'
+/(?i)^[W-c]+$/
+0 8 'WXY_^abc'
+0 8 'wxy_^ABC'
+/(?i)^[\\x3f-\\x5F]+$/
+0 8 'WXY_^abc'
+0 8 'wxy_^ABC'
+/(?m)^abc$/
+0 3 'abc'
+4 7 'qqq\nabc'
+0 3 'abc\nzzz'
+4 7 'qqq\nabc\nzzz'
+/^abc$/
+0 3 'abc'
+- 'qqq\nabc'
+- 'abc\nzzz'
+- 'qqq\nabc\nzzz'
+/(?m)\\Aabc\\Z/
+0 3 'abc'
+0 3 'abc\n'
+- 'qqq\nabc'
+- 'abc\nzzz'
+/(?s)\\A(.)*\\Z/
+0 7 'abc\ndef'
+/(?m)\\A(.)*\\Z/
+- 'abc\ndef'
+/(?:b)|(?::+)/
+0 1 'b::c'
+1 3 'c::b'
+/[-az]+/
+0 3 'az-'
+- 'b'
+/[az-]+/
+0 3 'za-'
+- 'b'
+/[a\\-z]+/
+0 3 'a-z'
+- 'b'
+/[a-z]+/
+0 7 'abcdxyz'
+/[\\d-]+/
+0 5 '12-34'
+- 'aaa'
+/\\x5c/
+0 1 '\\'
+/\\x20Z/
+3 5 'the Zoo'
+- 'Zulu'
+/(?i)(abc)\\1/
+0 6 'abcabc'
+0 6 'ABCabc'
+0 6 'abcABC'
+/abc$/
+0 3 'abc'
+0 3 'abc\n'
+- 'abc\ndef'
+/(abc)\\123/
+0 4 'abcS'
+/(abc)\\223/
+0 4 'abc\x93'
+/(abc)\\323/
+0 4 'abc\xd3'
+/(abc)\\100/
+0 4 'abc@'
+/(abc)\\1000/
+0 5 'abc@0'
+/^(A)(B)(C)(D)(E)(F)(G)(H)(I)\\8\\9$/
+0 11 'ABCDEFGHIHI'
+/^[A\\8B\\9C]+$/
+0 5 'A8B9C'
+- 'A8B9C\x00'
+/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)\\12\\123/
+0 14 'abcdefghijkllS'
+/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)\\12\\123/
+0 13 'abcdefghijk\nS'
+/a{0}bc/
+0 2 'bc'
+/(a|(bc)){0,0}?xyz/
+0 3 'xyz'
+/abc[\\10]de/
+0 6 'abc\x08de'
+/abc[\\1]de/
+0 6 'abc\x01de'
+/(abc)[\\1]de/
+0 6 'abc\x01de'
+/(?s)a.b/
+0 3 'a\nb'
+/^([^a])([^\\b])([^c]*)([^d]{3,4})/
+0 9 'baNOTccccd'
+0 8 'baNOTcccd'
+0 7 'baNOTccd'
+0 5 'bacccd'
+/[^a]/
+0 1 'Abc'
+/(?i)[^a]/
+1 2 'Abc'
+/[^a]+/
+0 3 'AAAaAbc'
+/(?i)[^a]+/
+5 7 'AAAaAbc'
+/[^k]$/
+2 3 'abc'
+- 'abk'
+/[^k]{2,3}$/
+0 3 'abc'
+1 3 'kbc'
+1 4 'kabc'
+- 'abk'
+/^\\d{8,}\\@.+[^k]$/
+0 16 '12345678@a.b.c.d'
+0 15 '123456789@x.y.z'
+- '12345678@x.y.uk'
+- '1234567@a.b.c.d'
+/(a)\\1{8,}/
+0 9 'aaaaaaaaa'
+0 10 'aaaaaaaaaa'
+- 'aaaaaaa'
+/[^az]/
+4 5 'aaaabcd'
+2 3 'aaAabcd'
+/(?i)[^az]/
+4 5 'aaaabcd'
+4 5 'aaAabcd'
+/P[^*]TAIRE[^*]{1,6}?LL/
+11 22 'xxxxxxxxxxxPSTAIREISLLxxxxxxxxx'
+/P[^*]TAIRE[^*]{1,}?LL/
+11 22 'xxxxxxxxxxxPSTAIREISLLxxxxxxxxx'
+/(\\.\\d\\d[1-9]?)\\d+/
+1 11 '1.230003938'
+1 11 '1.875000282'
+1 5 '1.235'
+/(\\.\\d\\d((?=0)|\\d(?=\\d)))/
+1 4 '1.230003938'
+1 5 '1.875000282'
+- '1.235'
+/a(?)b/
+0 2 'ab'
+/(?i)\\b(foo)\\s+(\\w+)/
+15 24 'Food is on the foo table'
+/foo(.*)bar/
+4 36 'The food is under the bar in the barn.'
+/foo(.*?)bar/
+4 25 'The food is under the bar in the barn.'
+/(.*)(\\d*)/
+0 23 'I have 2 numbers: 53147'
+/(.*)(\\d+)/
+0 23 'I have 2 numbers: 53147'
+/(.*?)(\\d*)/
+0 0 'I have 2 numbers: 53147'
+/(.*?)(\\d+)/
+0 8 'I have 2 numbers: 53147'
+/(.*)(\\d+)$/
+0 23 'I have 2 numbers: 53147'
+/(.*?)(\\d+)$/
+0 23 'I have 2 numbers: 53147'
+/(.*)\\b(\\d+)$/
+0 23 'I have 2 numbers: 53147'
+/(.*\\D)(\\d+)$/
+0 23 'I have 2 numbers: 53147'
+/^\\D*(?!123)/
+0 2 'ABC123'
+/^[W-]46]/
+0 4 'W46]789'
+0 4 '-46]789'
+- 'Wall'
+- 'Zebra'
+/^[W-\\]46]/
+0 1 'W46]789'
+0 1 'Wall'
+0 1 'Zebra'
+0 1 'Xylophone'
+/\\d\\d\\/\\d\\d\\/\\d\\d\\d\\d/
+0 10 '01/01/2000'
+/word (?:[a-zA-Z0-9]+ ){0,10}otherword/
+0 74 'word cat dog elephant mussel cow horse canary baboon snake shark otherword'
+- 'word cat dog elephant mussel cow horse canary baboon snake shark'
+/word (?:[a-zA-Z0-9]+ ){0,300}otherword/
+/^(a){0,0}/
+0 0 'bcd'
+0 0 'abc'
+0 0 'aab'
+/^(a){0,1}/
+0 0 'bcd'
+0 1 'abc'
+0 1 'aab'
+/^(a){0,2}/
+0 0 'bcd'
+0 1 'abc'
+0 2 'aab'
+/^(a){0,3}/
+0 0 'bcd'
+0 1 'abc'
+0 2 'aab'
+0 3 'aaa'
+/^(a){0,}/
+0 0 'bcd'
+0 1 'abc'
+0 2 'aab'
+0 3 'aaa'
+/^(a){1,1}/
+0 1 'abc'
+0 1 'aab'
+- 'bcd'
+/^(a){1,2}/
+0 1 'abc'
+0 2 'aab'
+- 'bcd'
+/^(a){1,3}/
+0 1 'abc'
+0 2 'aab'
+0 3 'aaa'
+- 'bcd'
+/^(a){1,}/
+0 1 'abc'
+0 2 'aab'
+0 3 'aaa'
+0 8 'aaaaaaaa'
+/.*\\.gif/
+7 14 'borfle\nbib.gif\nno'
+/.{0,}\\.gif/
+7 14 'borfle\nbib.gif\nno'
+/(?m).*\\.gif/
+7 14 'borfle\nbib.gif\nno'
+/(?s).*\\.gif/
+0 14 'borfle\nbib.gif\nno'
+/(?ms).*\\.gif/
+0 14 'borfle\nbib.gif\nno'
+/.*$/
+15 17 'borfle\nbib.gif\nno'
+/(?m).*$/
+0 6 'borfle\nbib.gif\nno'
+/(?s).*$/
+0 17 'borfle\nbib.gif\nno'
+/(?ms).*$/
+0 17 'borfle\nbib.gif\nno'
+/(.*X|^B)/
+6 11 'abcde\n1234Xyz'
+0 1 'BarFoo'
+- 'abcde\nBar'
+/(?m)(.*X|^B)/
+6 11 'abcde\n1234Xyz'
+0 1 'BarFoo'
+6 7 'abcde\nBar'
+/(?s)(.*X|^B)/
+0 11 'abcde\n1234Xyz'
+0 1 'BarFoo'
+- 'abcde\nBar'
+/(?ms)(.*X|^B)/
+0 11 'abcde\n1234Xyz'
+0 1 'BarFoo'
+6 7 'abcde\nBar'
+/(?s:.*X|^B)/
+0 11 'abcde\n1234Xyz'
+0 1 'BarFoo'
+- 'abcde\nBar'
+/^.*B/
+- 'abc\nB'
+/(?s)^.*B/
+0 5 'abc\nB'
+/(?m)^.*B/
+4 5 'abc\nB'
+/(?ms)^.*B/
+0 5 'abc\nB'
+/(?ms)^B/
+4 5 'abc\nB'
+/(?s)B$/
+0 1 'B\n'
+/^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]/
+0 12 '123456654321'
+/^\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d/
+0 12 '123456654321'
+/^[\\d][\\d][\\d][\\d][\\d][\\d][\\d][\\d][\\d][\\d][\\d][\\d]/
+0 12 '123456654321'
+/^[abc]{12}/
+0 12 'abcabcabcabc'
+/^[a-c]{12}/
+0 12 'abcabcabcabc'
+/^(a|b|c){12}/
+0 12 'abcabcabcabc'
+/^[abcdefghijklmnopqrstuvwxy0123456789]/
+0 1 'n'
+- 'z'
+/abcde{0,0}/
+0 4 'abcd'
+- 'abce'
+/ab[cd]{0,0}e/
+0 3 'abe'
+- 'abcde'
+/ab(c){0,0}d/
+0 3 'abd'
+- 'abcd'
+/a(b*)/
+0 1 'a'
+0 2 'ab'
+0 5 'abbbb'
+- 'bbbbb'
+/ab\\d{0}e/
+0 3 'abe'
+- 'ab1e'
+/\"([^\\\\\"]+|\\\\.)*\"/
+4 11 'the \"quick\" brown fox'
+0 25 '\"the \\\"quick\\\" brown fox\"'
+/.*?/
+0 0 'abc'
+/\\b/
+0 0 'abc'
+//
+0 0 'abc'
+/(?is)<tr([\\w\\W\\s\\d][^<>]{0,})><TD([\\w\\W\\s\\d][^<>]{0,})>([\\d]{0,}\\.)(.*)((<BR>([\\w\\W\\s\\d][^<>]{0,})|[\\s]{0,}))<\\/a><\\/TD><TD([\\w\\W\\s\\d][^<>]{0,})>([\\w\\W\\s\\d][^<>]{0,})<\\/TD><TD([\\w\\W\\s\\d][^<>]{0,})>([\\w\\W\\s\\d][^<>]{0,})<\\/TD><\\/TR>/
+/a[^a]b/
+0 3 'acb'
+0 3 'a\nb'
+/a.b/
+0 3 'acb'
+- 'a\nb'
+/(?s)a[^a]b/
+0 3 'acb'
+0 3 'a\nb'
+/^(b+|a){1,2}?c/
+0 3 'bac'
+0 4 'bbac'
+0 5 'bbbac'
+0 6 'bbbbac'
+/(?m)(?!\\A)x/
+2 3 'a\x08x\n'
+2 3 'a\nx\n'
+- 'x\nb\n'
+/(A|B)*?CD/
+0 2 'CD'
+/(A|B)*CD/
+0 2 'CD'
+/(AB)*?\\1/
+0 4 'ABABAB'
+/(AB)*\\1/
+0 6 'ABABAB'
+/(?<!bar)foo/
+0 3 'foo'
+3 6 'catfood'
+2 5 'arfootle'
+1 4 'rfoosh'
+/\\w{3}(?<!bar)foo/
+0 6 'catfood'
+- 'foo'
+- 'barfoo'
+- 'towbarfoo'
+/(?<=(foo)a)bar/
+4 7 'fooabar'
+- 'bar'
+- 'foobbar'
+/(?m)\\Aabc\\z/
+0 3 'abc'
+- 'abc\n'
+- 'qqq\nabc'
+- 'abc\nzzz'
+/(?>.*\\/)foo/
+0 67 '/this/is/a/very/long/line/in/deed/with/very/many/slashes/in/and/foo'
+- '/this/is/a/very/long/line/in/deed/with/very/many/slashes/in/it/you/see/'
+/(?>(\\.\\d\\d[1-9]?))\\d+/
+1 11 '1.230003938'
+1 11 '1.875000282'
+- '1.235'
+/^((?>\\w+)|(?>\\s+))*$/
+0 64 'now is the time for all good men to come to the aid of the party'
+- 'this is not a line with only words and spaces!'
+/(\\d+)(\\w)/
+0 6 '12345a'
+0 5 '12345+'
+/((?>\\d+))(\\w)/
+0 6 '12345a'
+- '12345+'
+/(?>a+)b/
+0 4 'aaab'
+/((?>a+)b)/
+0 4 'aaab'
+/(?>(a+))b/
+0 4 'aaab'
+/(?>b)+/
+3 6 'aaabbbccc'
+/(?>a+|b+|c+)*c/
+0 8 'aaabbbbccccd'
+/((?>[^()]+)|\\([^()]*\\))+/
+2 18 '((abc(ade)ufh()()x'
+/\\(((?>[^()]+)|\\([^()]+\\))+\\)/
+0 5 '(abc)'
+0 13 '(abc(def)xyz)'
+- '((()aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+/(?i)a(?-i)b/
+0 2 'ab'
+0 2 'Ab'
+- 'aB'
+- 'AB'
+/(a (?x)b c)d e/
+0 7 'a bcd e'
+- 'a b cd e'
+- 'abcd e'
+- 'a bcde'
+/(a b(?x)c d (?-x)e f)/
+0 8 'a bcde f'
+- 'abcdef'
+/(a(?i)b)c/
+0 3 'abc'
+0 3 'aBc'
+- 'abC'
+- 'aBC'
+/a(?i:b)c/
+0 3 'abc'
+0 3 'aBc'
+- 'ABC'
+- 'abC'
+/a(?i:b)*c/
+0 3 'aBc'
+0 4 'aBBc'
+- 'aBC'
+- 'aBBC'
+/a(?=b(?i)c)\\w\\wd/
+0 4 'abcd'
+0 4 'abCd'
+- 'aBCd'
+- 'abcD'
+/(?i)(?s-i:more.*than).*million/
+0 17 'more than million'
+0 17 'more than MILLION'
+0 19 'more \n than Million'
+- 'MORE THAN MILLION'
+/(?i)(?:(?s-i)more.*than).*million/
+0 17 'more than million'
+0 17 'more than MILLION'
+0 19 'more \n than Million'
+- 'MORE THAN MILLION'
+/(?>a(?i)b+)+c/
+0 3 'abc'
+0 4 'aBbc'
+0 4 'aBBc'
+- 'Abc'
+/(?=a(?i)b)\\w\\wc/
+0 3 'abc'
+0 3 'aBc'
+- 'Ab'
+- 'abC'
+/(?<=a(?i)b)(\\w\\w)c/
+2 5 'abxxc'
+2 5 'aBxxc'
+- 'Abxxc'
+- 'ABxxc'
+/(?:(a)|b)(?(1)A|B)/
+0 2 'aA'
+0 2 'bB'
+- 'aB'
+- 'bA'
+/^(a)?(?(1)a|b)+$/
+0 2 'aa'
+0 1 'b'
+0 2 'bb'
+- 'ab'
+/^(?(?=abc)\\w{3}:|\\d\\d)/
+0 4 'abc:'
+0 2 '12'
+0 2 '123'
+- 'xyz'
+/^(?(?!abc)\\d\\d|\\w{3}:)$/
+0 4 'abc:'
+0 2 '12'
+- '123'
+- 'xyz'
+/(?(?<=foo)bar|cat)/
+3 6 'foobar'
+0 3 'cat'
+1 4 'fcat'
+2 5 'focat'
+/(?(?<!foo)cat|bar)/
+3 6 'foobar'
+0 3 'cat'
+1 4 'fcat'
+2 5 'focat'
+/(?x)( \\( )? [^()]+ (?(1) \\) |) /
+0 4 'abcd'
+0 6 '(abcd)'
+0 10 'the quick (abcd) fox'
+1 5 '(abcd'
+/(?x)( \\( )? [^()]+ (?(1) \\) ) /
+0 4 'abcd'
+0 6 '(abcd)'
+0 10 'the quick (abcd) fox'
+1 5 '(abcd'
+/^(?(2)a|(1)(2))+$/
+0 2 '12'
+0 3 '12a'
+0 4 '12aa'
+- '1234'
+/((?i)blah)\\s+\\1/
+0 9 'blah blah'
+0 9 'BLAH BLAH'
+0 9 'Blah Blah'
+0 9 'blaH blaH'
+/((?i)blah)\\s+(?i:\\1)/
+0 9 'blah blah'
+0 9 'BLAH BLAH'
+0 9 'Blah Blah'
+0 9 'blaH blaH'
+/((?i)blah)\\s+(?m)A(?i:\\1)/
+0 10 'blah ABLAH'
+- 'blah aBLAH'
+/(?>a*)*/
+0 1 'a'
+0 2 'aa'
+0 4 'aaaa'
+/(abc|)+/
+0 3 'abc'
+0 6 'abcabc'
+0 9 'abcabcabc'
+0 0 'xyz'
+/([a]*)*/
+0 1 'a'
+0 5 'aaaaa'
+/([ab]*)*/
+0 1 'a'
+0 1 'b'
+0 6 'ababab'
+0 5 'aaaabcde'
+/([^a]*)*/
+0 1 'b'
+0 4 'bbbb'
+0 0 'aaa'
+/([^ab]*)*/
+0 4 'cccc'
+0 0 'abab'
+/([a]*?)*/
+0 0 'a'
+0 0 'aaaa'
+/([ab]*?)*/
+0 0 'a'
+0 0 'b'
+0 0 'abab'
+0 0 'baba'
+/([^a]*?)*/
+0 0 'b'
+0 0 'bbbb'
+0 0 'aaa'
+/([^ab]*?)*/
+0 0 'c'
+0 0 'cccc'
+0 0 'baba'
+/((?>a*))*/
+0 5 'aaaaa'
+0 2 'aabbaa'
+/((?>a*?))*/
+0 0 'aaaaa'
+0 0 'aabbaa'
+/(?x)(?(?=[^a-z]+[a-z])  \\d{2}-[a-z]{3}-\\d{2}  |  \\d{2}-\\d{2}-\\d{2} ) /
+0 9 '12-sep-98'
+0 8 '12-09-98'
+- 'sep-12-98'
+/(?<=(foo))bar\\1/
+3 9 'foobarfoo'
+3 9 'foobarfootling'
+- 'foobar'
+- 'barfoo'
+/(?i:saturday|sunday)/
+0 8 'saturday'
+0 6 'sunday'
+0 8 'Saturday'
+0 6 'Sunday'
+/(a(?i)bc|BB)x/
+0 4 'abcx'
+0 4 'aBCx'
+0 3 'bbx'
+0 3 'BBx'
+/^([ab](?i)[cd]|[ef])/
+0 2 'ac'
+0 2 'aC'
+0 2 'bD'
+0 1 'elephant'
+/^(ab|a(?i)[b-c](?m-i)d|x(?i)y|z)/
+0 2 'ab'
+0 3 'aBd'
+0 2 'xy'
+0 2 'xY'
+/(?m)(?<=foo\\n)^bar/
+4 7 'foo\nbar'
+- 'bar'
+- 'baz\nbar'
+/(?<=(?<!foo)bar)baz/
+3 6 'barbaz'
+6 9 'barbarbaz'
+6 9 'koobarbaz'
+- 'baz'
+/^(a\\1?){4}$/
+0 5 'aaaaa'
+0 7 'aaaaaaa'
+0 10 'aaaaaaaaaa'
+- 'a'
+/^(a\\1?)(a\\1?)(a\\2?)(a\\3?)$/
+0 4 'aaaa'
+0 5 'aaaaa'
+0 6 'aaaaaa'
+0 7 'aaaaaaa'
+/abc/
+0 3 'abc'
+1 4 'xabcy'
+2 5 'ababc'
+- 'xbc'
+/ab*c/
+0 3 'abc'
+/ab*bc/
+0 3 'abc'
+0 4 'abbc'
+0 6 'abbbbc'
+/.{1}/
+0 1 'abbbbc'
+/.{3,4}/
+0 4 'abbbbc'
+/ab{0,}bc/
+0 6 'abbbbc'
+/ab+bc/
+0 4 'abbc'
+- 'abc'
+- 'abq'
+/ab{1,}bc/
+/ab{3,4}bc/
+0 6 'abbbbc'
+/ab{4,5}bc/
+- 'abq'
+- 'abbbbc'
+/ab?bc/
+0 4 'abbc'
+0 3 'abc'
+/ab{0,1}bc/
+0 3 'abc'
+/ab?c/
+0 3 'abc'
+/ab{0,1}c/
+0 3 'abc'
+/^abc/
+0 3 'abcc'
+/^/
+0 0 'abc'
+/$/
+3 3 'abc'
+/a.c/
+0 3 'abc'
+0 3 'axc'
+/a.*c/
+0 5 'axyzc'
+/a[bc]d/
+0 3 'abd'
+- 'axyzd'
+- 'abc'
+/a[b-d]e/
+0 3 'ace'
+/a[b-d]/
+1 3 'aac'
+/a[-b]/
+0 2 'a-'
+/a[b-]/
+0 2 'a-'
+/a]/
+0 2 'a]'
+/a[]]b/
+0 3 'a]b'
+/a[^bc]d/
+0 3 'aed'
+- 'abd'
+/a[^-b]c/
+0 3 'adc'
+/a[^]b]c/
+0 3 'adc'
+0 3 'a-c'
+- 'a]c'
+/\\ba\\b/
+0 1 'a-'
+1 2 '-a'
+1 2 '-a-'
+/\\by\\b/
+- 'xy'
+- 'yz'
+- 'xyz'
+/\\Ba\\B/
+- 'a-'
+- '-a'
+- '-a-'
+/\\By\\b/
+1 2 'xy'
+/\\by\\B/
+0 1 'yz'
+/\\By\\B/
+1 2 'xyz'
+/\\w/
+0 1 'a'
+/\\W/
+0 1 '-'
+- 'a'
+/a\\sb/
+0 3 'a b'
+/a\\Sb/
+0 3 'a-b'
+- 'a b'
+/\\d/
+0 1 '1'
+/\\D/
+0 1 '-'
+- '1'
+/[\\w]/
+0 1 'a'
+/[\\W]/
+0 1 '-'
+- 'a'
+/a[\\s]b/
+0 3 'a b'
+/a[\\S]b/
+0 3 'a-b'
+- 'a b'
+/[\\d]/
+0 1 '1'
+/[\\D]/
+0 1 '-'
+- '1'
+/ab|cd/
+0 2 'abc'
+0 2 'abcd'
+/()ef/
+1 3 'def'
+/$b/
+/a\\(b/
+0 3 'a(b'
+/a\\(*b/
+0 2 'ab'
+0 4 'a((b'
+/a\\\\b/
+0 3 'a\\b'
+/((a))/
+0 1 'abc'
+/(a)b(c)/
+0 3 'abc'
+/a+b+c/
+4 7 'aabbabc'
+/a{1,}b{1,}c/
+4 7 'aabbabc'
+/a.+?c/
+0 3 'abcabc'
+/(a+|b)*/
+0 2 'ab'
+/(a+|b){0,}/
+0 2 'ab'
+/(a+|b)+/
+0 2 'ab'
+/(a+|b){1,}/
+0 2 'ab'
+/(a+|b)?/
+0 1 'ab'
+/(a+|b){0,1}/
+0 1 'ab'
+/[^ab]*/
+0 3 'cde'
+/a*/
+0 0 ''
+/([abc])*d/
+0 6 'abbbcd'
+/([abc])*bcd/
+0 4 'abcd'
+/a|b|c|d|e/
+0 1 'e'
+/(a|b|c|d|e)f/
+0 2 'ef'
+/abcd*efg/
+0 7 'abcdefg'
+/ab*/
+1 3 'xabyabbbz'
+1 2 'xayabbbz'
+/(ab|cd)e/
+2 5 'abcde'
+/[abhgefdc]ij/
+0 3 'hij'
+/^(ab|cd)e/
+/(abc|)ef/
+4 6 'abcdef'
+/(a|b)c*d/
+1 4 'abcd'
+/(ab|ab*)bc/
+0 3 'abc'
+/a([bc]*)c*/
+0 3 'abc'
+/a([bc]*)(c*d)/
+0 4 'abcd'
+/a([bc]+)(c*d)/
+0 4 'abcd'
+/a([bc]*)(c+d)/
+0 4 'abcd'
+/a[bcd]*dcdcde/
+0 7 'adcdcde'
+/a[bcd]+dcdcde/
+- 'abcde'
+- 'adcdcde'
+/(ab|a)b*c/
+0 3 'abc'
+/((a)(b)c)(d)/
+0 4 'abcd'
+/[a-zA-Z_][a-zA-Z0-9_]*/
+0 5 'alpha'
+/^a(bc+|b[eh])g|.h$/
+1 3 'abh'
+/(bc+d$|ef*g.|h?i(j|k))/
+0 5 'effgz'
+0 2 'ij'
+1 6 'reffgz'
+- 'effg'
+/((((((((((a))))))))))/
+0 1 'a'
+/((((((((((a))))))))))\\10/
+0 2 'aa'
+/(((((((((a)))))))))/
+0 1 'a'
+/multiple words of text/
+- 'aa'
+- 'uh-uh'
+/multiple words/
+0 14 'multiple words, yeah'
+/(.*)c(.*)/
+0 5 'abcde'
+/\\((.*), (.*)\\)/
+0 6 '(a, b)'
+/[k]/
+/abcd/
+0 4 'abcd'
+/a(bc)d/
+0 4 'abcd'
+/a[-]?c/
+0 2 'ac'
+/(abc)\\1/
+0 6 'abcabc'
+/([a-c]*)\\1/
+0 6 'abcabc'
+/(a)|\\1/
+0 1 'a'
+0 1 'ab'
+- 'x'
+/(([a-c])b*?\\2)*/
+0 5 'ababbbcbc'
+/(([a-c])b*?\\2){3}/
+0 9 'ababbbcbc'
+/((\\3|b)\\2(a)x)+/
+12 16 'aaaxabaxbaaxbbax'
+/((\\3|b)\\2(a)){2,}/
+15 24 'bbaababbabaaaaabbaaaabba'
+/(?i)abc/
+0 3 'ABC'
+1 4 'XABCY'
+2 5 'ABABC'
+- 'aaxabxbaxbbx'
+/(?i)ab*c/
+0 3 'ABC'
+/(?i)ab*bc/
+0 3 'ABC'
+0 4 'ABBC'
+/(?i)ab*?bc/
+0 6 'ABBBBC'
+/(?i)ab{0,}?bc/
+0 6 'ABBBBC'
+/(?i)ab+?bc/
+0 4 'ABBC'
+/(?i)ab+bc/
+- 'ABC'
+- 'ABQ'
+/(?i)ab{1,}bc/
+/(?i)ab{1,}?bc/
+0 6 'ABBBBC'
+/(?i)ab{1,3}?bc/
+0 6 'ABBBBC'
+/(?i)ab{3,4}?bc/
+0 6 'ABBBBC'
+/(?i)ab{4,5}?bc/
+- 'ABQ'
+- 'ABBBBC'
+/(?i)ab??bc/
+0 4 'ABBC'
+0 3 'ABC'
+/(?i)ab{0,1}?bc/
+0 3 'ABC'
+/(?i)ab??c/
+0 3 'ABC'
+/x?(x|b)/
+0 2 'xb'
+/x??(x|b)/
+0 1 'x'
+/(?i)x?(x|b)/
+0 2 'Xb'
+/(?i)x??(x|b)/
+0 1 'X'
+/x{,2}(x|b)/
+0 2 'xb'
+/x{,2}?(x|b)/
+0 1 'x'
+/(?i)x{,2}(x|b)/
+0 2 'Xb'
+/(?i)x{,2}?(x|b)/
+0 1 'X'
+/[^b]?([^b]|b)/
+0 2 'xb'
+/[^b]??([^b]|b)/
+0 1 'x'
+/(?i)[^b]?([^b]|b)/
+0 2 'Xb'
+/(?i)[^b]??([^b]|b)/
+0 1 'X'
+/[^b]{,2}([^b]|b)/
+0 2 'xb'
+/[^b]{,2}?([^b]|b)/
+0 1 'x'
+/(?i)[^b]{,2}([^b]|b)/
+0 2 'Xb'
+/(?i)[^b]{,2}?([^b]|b)/
+0 1 'X'
+/(?i)ab{0,1}?c/
+0 3 'ABC'
+/(?i)^abc$/
+0 3 'ABC'
+- 'ABBBBC'
+- 'ABCC'
+/(?i)^abc/
+0 3 'ABCC'
+/(?i)abc$/
+1 4 'AABC'
+/(?i)^/
+0 0 'ABC'
+/(?i)$/
+3 3 'ABC'
+/(?i)a.c/
+0 3 'ABC'
+0 3 'AXC'
+/(?i)a.*?c/
+0 5 'AXYZC'
+/(?i)a.*c/
+0 4 'AABC'
+- 'AXYZD'
+/(?i)a[bc]d/
+0 3 'ABD'
+/(?i)a[b-d]e/
+0 3 'ACE'
+- 'ABC'
+- 'ABD'
+/(?i)a[b-d]/
+1 3 'AAC'
+/(?i)a[-b]/
+0 2 'A-'
+/(?i)a[b-]/
+0 2 'A-'
+/(?i)a]/
+0 2 'A]'
+/(?i)a[]]b/
+0 3 'A]B'
+/(?i)a[^bc]d/
+0 3 'AED'
+/(?i)a[^-b]c/
+0 3 'ADC'
+- 'ABD'
+- 'A-C'
+/(?i)a[^]b]c/
+0 3 'ADC'
+/(?i)ab|cd/
+0 2 'ABC'
+0 2 'ABCD'
+/(?i)()ef/
+1 3 'DEF'
+/(?i)$b/
+- 'A]C'
+- 'B'
+/(?i)a\\(b/
+0 3 'A(B'
+/(?i)a\\(*b/
+0 2 'AB'
+0 4 'A((B'
+/(?i)a\\\\b/
+0 3 'A\\b'
+0 3 'a\\B'
+/(?i)((a))/
+0 1 'ABC'
+/(?i)(a)b(c)/
+0 3 'ABC'
+/(?i)a+b+c/
+4 7 'AABBABC'
+/(?i)a{1,}b{1,}c/
+4 7 'AABBABC'
+/(?i)a.+?c/
+0 3 'ABCABC'
+/(?i)a.{0,5}?c/
+0 3 'ABCABC'
+/(?i)(a+|b)*/
+0 2 'AB'
+/(?i)(a+|b){0,}/
+0 2 'AB'
+/(?i)(a+|b)+/
+0 2 'AB'
+/(?i)(a+|b){1,}/
+0 2 'AB'
+/(?i)(a+|b)?/
+0 1 'AB'
+/(?i)(a+|b){0,1}/
+0 1 'AB'
+/(?i)(a+|b){0,1}?/
+0 0 'AB'
+/(?i)[^ab]*/
+0 3 'CDE'
+/(?i)([abc])*d/
+0 6 'ABBBCD'
+/(?i)([abc])*bcd/
+0 4 'ABCD'
+/(?i)a|b|c|d|e/
+0 1 'E'
+/(?i)(a|b|c|d|e)f/
+0 2 'EF'
+/(?i)abcd*efg/
+0 7 'ABCDEFG'
+/(?i)ab*/
+1 3 'XABYABBBZ'
+1 2 'XAYABBBZ'
+/(?i)(ab|cd)e/
+2 5 'ABCDE'
+/(?i)[abhgefdc]ij/
+0 3 'HIJ'
+/(?i)^(ab|cd)e/
+- 'ABCDE'
+/(?i)(abc|)ef/
+4 6 'ABCDEF'
+/(?i)(a|b)c*d/
+1 4 'ABCD'
+/(?i)(ab|ab*)bc/
+0 3 'ABC'
+/(?i)a([bc]*)c*/
+0 3 'ABC'
+/(?i)a([bc]*)(c*d)/
+0 4 'ABCD'
+/(?i)a([bc]+)(c*d)/
+0 4 'ABCD'
+/(?i)a([bc]*)(c+d)/
+0 4 'ABCD'
+/(?i)a[bcd]*dcdcde/
+0 7 'ADCDCDE'
+/(?i)a[bcd]+dcdcde/
+/(?i)(ab|a)b*c/
+0 3 'ABC'
+/(?i)((a)(b)c)(d)/
+0 4 'ABCD'
+/(?i)[a-zA-Z_][a-zA-Z0-9_]*/
+0 5 'ALPHA'
+/(?i)^a(bc+|b[eh])g|.h$/
+1 3 'ABH'
+/(?i)(bc+d$|ef*g.|h?i(j|k))/
+0 5 'EFFGZ'
+0 2 'IJ'
+1 6 'REFFGZ'
+- 'ADCDCDE'
+/(?i)((((((((((a))))))))))/
+0 1 'A'
+/(?i)((((((((((a))))))))))\\10/
+0 2 'AA'
+/(?i)(((((((((a)))))))))/
+0 1 'A'
+/(?i)(?:(?:(?:(?:(?:(?:(?:(?:(?:(a))))))))))/
+0 1 'A'
+/(?i)(?:(?:(?:(?:(?:(?:(?:(?:(?:(a|b|c))))))))))/
+0 1 'C'
+/(?i)multiple words of text/
+- 'AA'
+- 'UH-UH'
+/(?i)multiple words/
+0 14 'MULTIPLE WORDS, YEAH'
+/(?i)(.*)c(.*)/
+0 5 'ABCDE'
+/(?i)\\((.*), (.*)\\)/
+0 6 '(A, B)'
+/(?i)[k]/
+/(?i)abcd/
+0 4 'ABCD'
+/(?i)a(bc)d/
+0 4 'ABCD'
+/(?i)a[-]?c/
+0 2 'AC'
+/(?i)([a-c]*)\\1/
+0 6 'ABCABC'
+/a(?!b)./
+2 4 'abad'
+/a(?=d)./
+2 4 'abad'
+/a(?=c|d)./
+2 4 'abad'
+/a(?:b|c|d)(.)/
+0 3 'ace'
+/a(?:b|c|d)*(.)/
+0 3 'ace'
+/a(?:b|c|d)+?(.)/
+0 3 'ace'
+0 3 'acdbcdbe'
+/a(?:b|c|d)+(.)/
+0 8 'acdbcdbe'
+/a(?:b|c|d){2}(.)/
+0 4 'acdbcdbe'
+/a(?:b|c|d){4,5}(.)/
+0 7 'acdbcdbe'
+/a(?:b|c|d){4,5}?(.)/
+0 6 'acdbcdbe'
+/a(?:b|c|d){6,7}(.)/
+0 8 'acdbcdbe'
+/a(?:b|c|d){6,7}?(.)/
+0 8 'acdbcdbe'
+/a(?:b|c|d){5,6}(.)/
+0 8 'acdbcdbe'
+/a(?:b|c|d){5,6}?(.)/
+0 7 'acdbcdbe'
+/a(?:b|c|d){5,7}(.)/
+0 8 'acdbcdbe'
+/a(?:b|c|d){5,7}?(.)/
+0 7 'acdbcdbe'
+/a(?:b|(c|e){1,2}?|d)+?(.)/
+0 3 'ace'
+/^(.+)?B/
+0 2 'AB'
+/^([^a-z])|(\\^)$/
+0 1 '.'
+/^[<>]&/
+0 2 '<&OUT'
+/^(a(?(1)\\1)){4}$/
+0 10 'aaaaaaaaaa'
+- 'aaaaaaaaa'
+- 'aaaaaaaaaaa'
+/(?<=a)b/
+1 2 'ab'
+- 'cb'
+- 'b'
+/(?<!c)b/
+1 2 'ab'
+0 1 'b'
+/(?:..)*a/
+0 3 'aba'
+/(?:..)*?a/
+0 1 'aba'
+/^(?:b|a(?=(.)))*\\1/
+0 2 'abc'
+/^(){3,5}/
+0 0 'abc'
+/^(a+)*ax/
+0 3 'aax'
+/^((a|b)+)*ax/
+0 3 'aax'
+/^((a|bc)+)*ax/
+0 3 'aax'
+/(a|x)*ab/
+1 3 'cab'
+/(a)*ab/
+1 3 'cab'
+/(?:(?i)a)b/
+0 2 'ab'
+/((?i)a)b/
+0 2 'ab'
+/(?i:a)b/
+0 2 'ab'
+/((?i:a))b/
+0 2 'ab'
+/(?i)(?:(?-i)a)b/
+0 2 'ab'
+/(?i)((?-i)a)b/
+0 2 'ab'
+/(?i)(?-i:a)b/
+0 2 'ab'
+/(?i)((?-i:a))b/
+0 2 'ab'
+/(?i)((?-i:a.))b/
+- 'AB'
+- 'a\nB'
+/(?i)((?s-i:a.))b/
+0 3 'a\nB'
+/(?:c|d)(?:)(?:a(?:)(?:b)(?:b(?:))(?:b(?:)(?:b)))/
+0 6 'cabbbb'
+/(?:c|d)(?:)(?:aaaaaaaa(?:)(?:bbbbbbbb)(?:bbbbbbbb(?:))(?:bbbbbbbb(?:)(?:bbbbbbbb)))/
+0 41 'caaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+/(?i)(ab)\\d\\1/
+0 5 'Ab4ab'
+0 5 'ab4Ab'
+/foo\\w*\\d{4}baz/
+0 13 'foobar1234baz'
+/x(~~)*(?:(?:F)?)?/
+0 3 'x~~'
+/^a(?#xxx){3}c/
+0 4 'aaac'
+/(?x)^a (?#xxx) (?#yyy) {3}c/
+0 4 'aaac'
+/(?<![cd])b/
+- 'B\nB'
+- 'dbcb'
+/(?<![cd])[ab]/
+2 3 'dbaacb'
+/(?<!(c|d))b/
+/(?<!(c|d))[ab]/
+2 3 'dbaacb'
+/(?<!cd)[ab]/
+5 6 'cdaccb'
+/^(?:a?b?)*$/
+0 0 ''
+0 1 'a'
+0 2 'ab'
+0 3 'aaa'
+/((?s)^a(.))((?m)^b$)/
+0 3 'a\nb\nc\n'
+/((?m)^b$)/
+2 3 'a\nb\nc\n'
+/(?m)^b/
+2 3 'a\nb\n'
+/(?m)^(b)/
+2 3 'a\nb\n'
+/((?m)^b)/
+2 3 'a\nb\n'
+/\\n((?m)^b)/
+1 3 'a\nb\n'
+/((?s).)c(?!.)/
+3 5 'a\nb\nc\n'
+/((?s)b.)c(?!.)/
+2 5 'a\nb\nc\n'
+/^b/
+/()^b/
+- 'a\nb\nc\n'
+/(x)?(?(1)a|b)/
+- 'a'
+/(x)?(?(1)b|a)/
+0 1 'a'
+/()?(?(1)b|a)/
+0 1 'a'
+/()(?(1)b|a)/
+/()?(?(1)a|b)/
+0 1 'a'
+/^(\\()?blah(?(1)(\\)))$/
+0 6 '(blah)'
+0 4 'blah'
+- 'a'
+- 'blah)'
+/^(\\(+)?blah(?(1)(\\)))$/
+0 6 '(blah)'
+0 4 'blah'
+- 'blah)'
+- '(blah'
+/(?(?!a)a|b)/
+/(?(?!a)b|a)/
+0 1 'a'
+/(?(?=a)b|a)/
+- 'a'
+/(?(?=a)a|b)/
+0 1 'a'
+/(?=(a+?))(\\1ab)/
+1 4 'aaab'
+/^(?=(a+?))\\1ab/
+/(\\w+:)+/
+0 4 'one:'
+/$(?<=^(a))/
+1 1 'a'
+/([\\w:]+::)?(\\w+)$/
+0 4 'abcd'
+0 11 'xy:z:::abcd'
+/^[^bcd]*(c+)/
+0 5 'aexycd'
+/(a*)b+/
+1 4 'caab'
+/(>a+)ab/
+/([[:]+)/
+1 3 'a:[b]:'
+/([[=]+)/
+1 3 'a=[b]='
+/([[.]+)/
+1 3 'a.[b].'
+/a\\Z/
+- 'aaab'
+- 'a\nb\n'
+/b\\Z/
+2 3 'a\nb\n'
+/b\\z/
+/^(?>(?(1)\\.|())[^\\W_](?>[a-z0-9-]*[^\\W_])?)+$/
+0 1 'a'
+0 3 'abc'
+0 3 'a-b'
+0 3 '0-9'
+/(?>.*)(?<=(abcd|wxyz))/
+0 12 'alphabetabcd'
+0 10 'endingwxyz'
+- 'a rather long string that doesn\'t end with one of them'
+/word (?>(?:(?!otherword)[a-zA-Z0-9]+ ){0,30})otherword/
+0 74 'word cat dog elephant mussel cow horse canary baboon snake shark otherword'
+- 'word cat dog elephant mussel cow horse canary baboon snake shark'
+/word (?>[a-zA-Z0-9]+ ){0,30}otherword/
+/(?<=\\d{3}(?!999))foo/
+3 6 '999foo'
+6 9 '123999foo'
+- '123abcfoo'
+/(?<=(?!...999)\\d{3})foo/
+3 6 '999foo'
+6 9 '123999foo'
+- '123abcfoo'
+/(?<=\\d{3}(?!999)...)foo/
+6 9 '123abcfoo'
+6 9 '123456foo'
+- '123999foo'
+/(?<=\\d{3}...)(?<!999)foo/
+6 9 '123abcfoo'
+6 9 '123456foo'
+- '123999foo'
+/(?isx)<a[\\s]+href[\\s]*=[\\s]*          # find <a href=\n ([\\\"\\\'])?                       # find single or double quote\n (?(1) (.*?)\\1 | ([^\\s]+))       # if quote found, match up to next matching\n                                 # quote, otherwise match up to next space\n/
+0 12 '<a href=abcd xyz'
+0 22 '<a href=\"abcd xyz pqr\" cats'
+0 22 '<a href=\'abcd xyz pqr\' cats'
+/(?isx)<a\\s+href\\s*=\\s*                # find <a href=\n ([\"\'])?                         # find single or double quote\n (?(1) (.*?)\\1 | (\\S+))          # if quote found, match up to next matching\n                                 # quote, otherwise match up to next space\n/
+0 12 '<a href=abcd xyz'
+0 22 '<a href=\"abcd xyz pqr\" cats'
+0 36 '<a href       =       \'abcd xyz pqr\' cats'
+/(?isx)<a\\s+href(?>\\s*)=(?>\\s*)        # find <a href=\n ([\"\'])?                         # find single or double quote\n (?(1) (.*?)\\1 | (\\S+))          # if quote found, match up to next matching\n                                 # quote, otherwise match up to next space\n/
+0 12 '<a href=abcd xyz'
+0 22 '<a href=\"abcd xyz pqr\" cats'
+0 36 '<a href       =       \'abcd xyz pqr\' cats'
+/(Z()|A)*/
+0 2 'ZABCDEFG'
+/(Z(())|A)*/
+0 2 'ZABCDEFG'
+/((?>Z)+|A)*/
+0 2 'ZABCDEFG'
+/((?>)+|A)*/
+0 0 'ZABCDEFG'
+/[[:space:]]+/
+1 7 '> \t\n\x0c\r\x0b<'
+/[[:blank:]]+/
+1 3 '> \t\n\x0c\r\x0b<'
+/[\\s]+/
+1 7 '> \t\n\x0c\r\x0b<'
+/\\s+/
+1 7 '> \t\n\x0c\r\x0b<'
+/(?x)a\x0bb/
+0 2 'ab'
+/(?m)(?!^)x/
+- 'a\nxb\n'
+/abc\\Qabc\\Eabc/
+0 9 'abcabcabc'
+/abc\\Q(*+|\\Eabc/
+0 10 'abc(*+|abc'
+/(?x)   abc\\Q abc\\Eabc/
+0 10 'abc abcabc'
+- 'abcabcabc'
+/(?x)abc#comment\n    \\Q#not comment\n    literal\\E/
+0 27 'abc#not comment\n    literal'
+/(?x)abc#comment\n    \\Q#not comment\n    literal/
+0 27 'abc#not comment\n    literal'
+/(?x)abc#comment\n    \\Q#not comment\n    literal\\E #more comment\n    /
+0 27 'abc#not comment\n    literal'
+/(?x)abc#comment\n    \\Q#not comment\n    literal\\E #more comment/
+0 27 'abc#not comment\n    literal'
+/\\Qabc\\$xyz\\E/
+0 8 'abc\\$xyz'
+/\\Qabc\\E\\$\\Qxyz\\E/
+0 7 'abc$xyz'
+/\\Gabc/
+0 3 'abc'
+- 'xyzabc'
+/\\Gabc./
+0 4 'abc1abc2xyzabc3'
+/abc./
+0 4 'abc1abc2xyzabc3'
+/a(?x: b c )d/
+1 5 'XabcdY'
+- 'Xa b c d Y'
+/((?x)x y z | a b c)/
+1 4 'XabcY'
+1 4 'AxyzB'
+/(?i)AB(?-i)C/
+1 4 'XabCY'
+- 'XabcY'
+/((?i)AB(?-i)C|D)E/
+0 4 'abCE'
+0 2 'DE'
+- 'abcE'
+- 'abCe'
+/(.*)\\d+\\1/
+0 9 'abc123abc'
+1 8 'abc123bc'
+/(?s)(.*)\\d+\\1/
+0 9 'abc123abc'
+1 8 'abc123bc'
+/((.*))\\d+\\1/
+0 9 'abc123abc'
+1 8 'abc123bc'
+/[z\\Qa-d]\\E]/
+0 1 'z'
+0 1 'a'
+0 1 '-'
+0 1 'd'
+/(a+)*b/
+- 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+/(?i)reg(?:ul(?:[a\xe4]|ae)r|ex)/
+0 7 'REGular'
+0 8 'regulaer'
+0 5 'Regex'
+0 7 'regul\xe4r'
+/\xc5\xe6\xe5\xe4[\xe0-\xff\xc0-\xdf]+/
+0 5 '\xc5\xe6\xe5\xe4\xe0'
+0 5 '\xc5\xe6\xe5\xe4\xff'
+0 5 '\xc5\xe6\xe5\xe4\xc0'
+0 5 '\xc5\xe6\xe5\xe4\xdf'
+/(?<=Z)X./
+4 6 '\x84XAZXB'
+/ab cd (?x) de fg/
+0 10 'ab cd defg'
+/ab cd(?x) de fg/
+0 9 'ab cddefg'
+- 'abcddefg'
+/(?<![^f]oo)(bar)/
+3 6 'foobarX'
+- 'boobarX'
+/(?<![^f])X/
+3 4 'offX'
+- 'onyX'
+/(?<=[^f])X/
+3 4 'onyX'
+- 'offX'
+/(?m)^/
+0 0 'a\nb\nc\n'
+0 0 ''
+/(?m)(?<=C\\n)^/
+4 4 'A\nC\nC\n'
+/(?:(?(1)a|b)(X))+/
+0 4 'bXaX'
+/(?:(?(1)\\1a|b)(X|Y))+/
+0 8 'bXXaYYaY'
+0 2 'bXYaXXaX'
+/()()()()()()()()()(?:(?(10)\\10a|b)(X|Y))+/
+0 2 'bXXaYYaY'
+/[[,abc,]+]/
+0 4 'abc]'
+0 4 'a,b]'
+0 7 '[a,b,c]'
+/(?x)(?-x: )/
+1 2 'A B'
+/(?x)(?-x: \\s*#\\s*)/
+1 4 'A # B'
+- '#'
+- 'A s#s B'
+/(?x-is)(?:(?-ixs) \\s*#\\s*) include/
+1 10 'A #include'
+- 'A#include'
+- 'A #Include'
+/a*b*\\w/
+0 7 'aaabbbb'
+0 4 'aaaa'
+0 1 'a'
+/a*b?\\w/
+0 5 'aaabbbb'
+0 4 'aaaa'
+0 1 'a'
+/a*b{0,4}\\w/
+0 7 'aaabbbb'
+0 4 'aaaa'
+0 1 'a'
+/a*b{0,}\\w/
+0 7 'aaabbbb'
+0 4 'aaaa'
+0 1 'a'
+/a*\\d*\\w/
+0 2 '0a'
+0 1 'a'
+/(?x)a*b *\\w/
+0 1 'a'
+/(?x)a*b#comment\n  *\\w/
+0 1 'a'
+/(?x)a* b *\\w/
+0 1 'a'
+/^\\w+=.*(\\\\\\n.*)*/
+0 8 'abc=xyz\\\npqr'
+/(?=(\\w+))\\1:/
+0 5 'abcd:'
+/^(?=(\\w+))\\1:/
+0 5 'abcd:'
+/^\\Eabc/
+0 3 'abc'
+/^[\\Eabc]/
+0 1 'a'
+- 'E'
+/^[a-\\Ec]/
+0 1 'b'
+- '-'
+- 'E'
+/^[a\\E\\E-\\Ec]/
+0 1 'b'
+- '-'
+- 'E'
+/^[\\E\\Qa\\E-\\Qz\\E]+/
+0 1 'b'
+- '-'
+/^[a\\Q]bc\\E]/
+0 1 'a'
+0 1 ']'
+0 1 'c'
+/^[a-\\Q\\E]/
+0 1 'a'
+0 1 '-'
+/^(a()*)*/
+0 4 'aaaa'
+/^(?:a(?:(?:))*)*/
+0 4 'aaaa'
+/^(a()+)+/
+0 4 'aaaa'
+/^(?:a(?:(?:))+)+/
+0 4 'aaaa'
+/(a){0,3}(?(1)b|(c|))*D/
+0 4 'abbD'
+0 5 'ccccD'
+0 1 'D'
+/(a|)*\\d/
+0 61 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4'
+- 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+/(?>a|)*\\d/
+0 61 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4'
+- 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+/(?:a|)*\\d/
+0 61 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4'
+- 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+/\\Z/
+3 3 'abc\n'
+/^(?s)(?>.*)(?<!\\n)/
+0 3 'abc'
+- 'abc\n'
+/^(?![^\\n]*\\n\\z)/
+0 0 'abc'
+- 'abc\n'
+/\\z(?<!\\n)/
+3 3 'abc'
+- 'abc\n'
+/(.*(.)?)*/
+0 4 'abcd'
+/(?x)( (A | (?(1)0|) )*   )/
+0 0 'abcd'
+/(?x)( ( (?(1)0|) )*   )/
+0 0 'abcd'
+/(?x)(  (?(1)0|)*   )/
+0 0 'abcd'
+/[[:abcd:xyz]]/
+0 2 'a]'
+0 2 ':]'
+/[abc[:x\\]pqr]/
+0 1 'a'
+0 1 '['
+0 1 ':'
+0 1 ']'
+/.*[op][xyz]/
+- 'fooabcfoo'
+/(?(?=.*b)b|^)/
+0 0 'adc'
+1 2 'abc'
+/(?(?=^.*b)b|^)/
+0 0 'adc'
+- 'abc'
+/(?(?=.*b)b|^)*/
+0 0 'adc'
+0 0 'abc'
+/(?(?=.*b)b|^)+/
+0 0 'adc'
+1 2 'abc'
+/(?(?=b).*b|^d)/
+1 2 'abc'
+/(?(?=.*b).*b|^d)/
+0 2 'abc'
+/^%((?(?=[a])[^%])|b)*%$/
+0 4 '%ab%'
+/(?i)a(?-i)b|c/
+1 3 'XabX'
+1 3 'XAbX'
+1 2 'CcC'
+- 'XABX'
+/[\\x00-\\xff\\s]+/
+0 4 '\n\x0b\x0c\r'
+/(?i)[^a]*/
+0 2 '12abc'
+0 2 '12ABC'
+/(?i)[^a]*+/
+0 2 '12abc'
+0 2 '12ABC'
+/(?i)[^a]*?X/
+- '12abc'
+- '12ABC'
+/(?i)[^a]+?X/
+- '12abc'
+- '12ABC'
+/(?i)[^a]?X/
+3 4 '12aXbcX'
+3 4 '12AXBCX'
+1 3 'BCX'
+/(?i)[^a]??X/
+3 4 '12aXbcX'
+3 4 '12AXBCX'
+1 3 'BCX'
+/(?i)[^a]?+X/
+5 7 '12aXbcX'
+5 7 '12AXBCX'
+1 3 'BCX'
+/(?i)[^a]{2,3}/
+1 4 'abcdef'
+1 4 'ABCDEF'
+/(?i)[^a]{2,3}?/
+1 3 'abcdef'
+1 3 'ABCDEF'
+/(?i)[^a]{2,3}+/
+1 4 'abcdef'
+1 4 'ABCDEF'
+/((a|)+)+Z/
+0 1 'Z'
+/(a)b|(a)c/
+0 2 'ac'
+/(?>(a))b|(a)c/
+0 2 'ac'
+/(?=(a))ab|(a)c/
+0 2 'ac'
+/((?>(a))b|(a)c)/
+0 2 'ac'
+/((?>(a))b|(a)c)++/
+0 2 'ac'
+/(?:(?>(a))b|(a)c)++/
+0 2 'ac'
+/(?=(?>(a))b|(a)c)(..)/
+0 2 'ac'
+/(?>(?>(a))b|(a)c)/
+0 2 'ac'
+/(?:(?>([ab])))+a=/
+1 4 '=ba='
+/(?>([ab]))+a=/
+1 4 '=ba='
+/((?>(a+)b)+(aabab))/
+0 14 'aaaabaaabaabab'
+/(?>a+|ab)+?c/
+- 'aabc'
+/(?>a+|ab)+c/
+- 'aabc'
+/(?:a+|ab)+c/
+0 4 'aabc'
+/(?(?=(a))a)/
+0 1 'a'
+/(?(?=(a))a)(b)/
+0 2 'ab'
+/^(?:a|ab)++c/
+- 'aaaabc'
+/^(?>a|ab)++c/
+- 'aaaabc'
+/^(?:a|ab)+c/
+0 6 'aaaabc'
+/(?=abc){3}abc/
+0 3 'abcabcabc'
+- 'xyz'
+/(?=abc)+abc/
+0 3 'abcabcabc'
+- 'xyz'
+/(?=abc)++abc/
+0 3 'abcabcabc'
+- 'xyz'
+/(?=abc){0}xyz/
+0 3 'xyz'
+/(?=abc){1}xyz/
+- 'xyz'
+/(?=(a))?./
+0 1 'ab'
+0 1 'bc'
+/(?=(a))??./
+0 1 'ab'
+0 1 'bc'
+/^(?=(?1))?[az]([abc])d/
+0 3 'abd'
+0 3 'zcdxx'
+/^(?!a){0}\\w+/
+0 5 'aaaaa'
+/(?<=(abc))?xyz/
+3 6 'abcxyz'
+3 6 'pqrxyz'
+/^[\\g<a>]+/
+0 12 'ggg<<<aaa>>>'
+- '\\ga'
+/^[\\ga]+/
+0 8 'gggagagaxyz'
+/^[:a[:digit:]]+/
+0 10 'aaaa444:::Z'
+/^[:a[:digit:]:b]+/
+0 13 'aaaa444:::bbbZ'
+/[:a]xxx[b:]/
+0 5 ':xxx:'
+/(?i)(?<=a{2})b/
+3 4 'xaabc'
+- 'xabc'
+/(?i)(?<!a{2})b/
+2 3 'xabc'
+- 'xaabc'
+/(?<=a\\h)c/
+3 4 'xa c'
+/(?<=[^a]{2})b/
+3 4 'axxbc'
+3 4 'aAAbc'
+- 'xaabc'
+/(?i)(?<=[^a]{2})b/
+3 4 'axxbc'
+- 'aAAbc'
+- 'xaabc'
+/(?<=a\\H)c/
+2 3 'abc'
+/(?<=a\\V)c/
+2 3 'abc'
+/(?<=a\\v)c/
+2 3 'a\nc'
+/(?(?=c)c|d)++Y/
+1 7 'XcccddYX'
+/(?(?=c)c|d)*+Y/
+1 7 'XcccddYX'
+/^(a{2,3}){2,}+a/
+0 7 'aaaaaaa'
+- 'aaaaaa'
+- 'aaaaaaaaa'
+/^(a{2,3})++a/
+- 'aaaaaa'
+/^(a{2,3})*+a/
+- 'aaaaaa'
+/\\H\\h\\V\\v/
+0 4 'X X\n'
+0 4 'X\tX\x0b'
+- '\xa0 X\n'
+/\\H*\\h+\\V?\\v{3,4}/
+0 8 '\t \xa0X\n\x0b\x0c\r\n'
+0 7 '\t \xa0\n\x0b\x0c\r\n'
+0 6 '\t \xa0\n\x0b\x0c'
+- '\t \xa0\n\x0b'
+/\\H{3,4}/
+4 8 'XY  ABCDE'
+4 7 'XY  PQR ST'
+/.\\h{3,4}./
+5 11 'XY  AB    PQRS'
+/\\h*X\\h?\\H+Y\\H?Z/
+1 7 '>XNNNYZ'
+1 9 '>  X NYQZ'
+- '>XYZ'
+- '>  X NY Z'
+/\\v*X\\v?Y\\v+Z\\V*\\x0a\\V+\\x0b\\V{2,3}\\x0c/
+1 11 '>XY\nZ\nA\x0bNN\x0c'
+1 20 '>\n\rX\nY\n\x0bZZZ\nAAA\x0bNNN\x0c'
+/(foo)\\Kbar/
+3 6 'foobar'
+/(foo)(\\Kbar|baz)/
+3 6 'foobar'
+0 6 'foobaz'
+/(foo\\Kbar)baz/
+3 9 'foobarbaz'
+/abc\\K|def\\K/
+4 4 'Xabcdefghi'
+/ab\\Kc|de\\Kf/
+3 4 'Xabcdefghi'
+/(?=C)/
+2 2 'ABCDECBA'
+/^abc\\K/
+3 3 'abcdef'
+- 'defabcxyz'
+/^(a(b))\\1\\g1\\g{1}\\g-1\\g{-1}\\g{-2}Z/
+0 13 'ababababbbabZXXXX'
+/(?<A>tom|bon)-\\g{A}/
+0 7 'tom-tom'
+0 7 'bon-bon'
+/(^(a|b\\g{-1}))/
+- 'bacxxx'
+/(?|(abc)|(xyz))\\1/
+0 6 'abcabc'
+0 6 'xyzxyz'
+- 'abcxyz'
+- 'xyzabc'
+/(?|(abc)|(xyz))(?1)/
+0 6 'abcabc'
+0 6 'xyzabc'
+- 'xyzxyz'
+/^X(?5)(a)(?|(b)|(q))(c)(d)(Y)/
+0 7 'XYabcdY'
+/^X(?7)(a)(?|(b|(r)(s))|(q))(c)(d)(Y)/
+0 7 'XYabcdY'
+/^X(?7)(a)(?|(b|(?|(r)|(t))(s))|(q))(c)(d)(Y)/
+0 7 'XYabcdY'
+/(?\'abc\'\\w+):\\k<abc>{2}/
+0 4 'a:aaxyz'
+0 7 'ab:ababxyz'
+- 'a:axyz'
+- 'ab:abxyz'
+/(?\'abc\'\\w+):\\g{abc}{2}/
+0 4 'a:aaxyz'
+0 7 'ab:ababxyz'
+- 'a:axyz'
+- 'ab:abxyz'
+/(?x)^(?<ab>a)? (?(<ab>)b|c) (?(\'ab\')d|e)/
+0 3 'abd'
+0 2 'ce'
+/^(a.)\\g-1Z/
+0 5 'aXaXZ'
+/^(a.)\\g{-1}Z/
+0 5 'aXaXZ'
+/(?x)^(?(DEFINE) (?<A> a) (?<B> b) )  (?&A) (?&B) /
+0 2 'abcd'
+/(?<all>(?:(?:a(?&all))|(b))(c?))/
+0 4 'aabc'
+/(a(b)|(c))(?1)/
+0 3 'abc'
+0 3 'cab'
+/(?1)(a(b)|(c))/
+0 3 'abc'
+0 3 'cab'
+/(?x)(?<NAME>(?&NAME_PAT))\\s+(?<ADDR>(?&ADDRESS_PAT))\n  (?(DEFINE)\n  (?<NAME_PAT>[a-z]+)\n  (?<ADDRESS_PAT>\\d+)\n  )/
+0 11 'metcalfe 33'
+/(?(DEFINE)(?<byte>2[0-4]\\d|25[0-5]|1\\d\\d|[1-9]?\\d))\\b(?&byte)(\\.(?&byte)){3}/
+0 7 '1.2.3.4'
+0 14 '131.111.10.206'
+0 8 '10.0.0.0'
+- '10.6'
+/\\b(?&byte)(\\.(?&byte)){3}(?(DEFINE)(?<byte>2[0-4]\\d|25[0-5]|1\\d\\d|[1-9]?\\d))/
+0 7 '1.2.3.4'
+0 14 '131.111.10.206'
+0 8 '10.0.0.0'
+- '10.6'
+/^(\\w++|\\s++)*$/
+0 64 'now is the time for all good men to come to the aid of the party'
+- 'this is not a line with only words and spaces!'
+/(\\d++)(\\w)/
+0 6 '12345a'
+- '12345+'
+/a++b/
+0 4 'aaab'
+/(a++b)/
+0 4 'aaab'
+/(a++)b/
+0 4 'aaab'
+/([^()]++|\\([^()]*\\))+/
+2 18 '((abc(ade)ufh()()x'
+/\\(([^()]++|\\([^()]+\\))+\\)/
+0 5 '(abc)'
+0 13 '(abc(def)xyz)'
+- '((()aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+/^([^()]|\\((?1)*\\))*$/
+0 3 'abc'
+0 5 'a(b)c'
+0 8 'a(b(c))d'
+- 'a(b(c)d'
+/^>abc>([^()]|\\((?1)*\\))*<xyz<$/
+0 13 '>abc>123<xyz<'
+0 15 '>abc>1(2)3<xyz<'
+0 17 '>abc>(1(2)3)<xyz<'
+/(?i)^(?:((.)(?1)\\2|)|((.)(?3)\\4|.))$/
+0 4 '1221'
+0 31 'Satanoscillatemymetallicsonatas'
+0 21 'AmanaplanacanalPanama'
+0 19 'AblewasIereIsawElba'
+/^(\\d+|\\((?1)([+*-])(?1)\\)|-(?1))$/
+0 2 '12'
+0 14 '(((2+2)*-3)-7)'
+0 3 '-12'
+- '((2+2)*-3)-7)'
+/^(x(y|(?1){2})z)/
+0 3 'xyz'
+0 8 'xxyzxyzz'
+- 'xxyzz'
+- 'xxyzxyzxyzz'
+/(?x)((< (?: (?(R) \\d++  | [^<>]*+) | (?2)) * >))/
+0 2 '<>'
+0 6 '<abcd>'
+0 15 '<abc <123> hij>'
+5 10 '<abc <def> hij>'
+/^a+(*FAIL)/
+- 'aaaaaa'
+/a+b?c+(*FAIL)/
+- 'aaabccc'
+/a+b?(*PRUNE)c+(*FAIL)/
+- 'aaabccc'
+/a+b?(*COMMIT)c+(*FAIL)/
+- 'aaabccc'
+/a+b?(*SKIP)c+(*FAIL)/
+- 'aaabcccaaabccc'
+/^(?:aaa(*THEN)\\w{6}|bbb(*THEN)\\w{5}|ccc(*THEN)\\w{4}|\\w{3})/
+0 9 'aaaxxxxxx'
+0 3 'aaa++++++'
+0 8 'bbbxxxxx'
+0 3 'bbb+++++'
+/^(aaa(*THEN)\\w{6}|bbb(*THEN)\\w{5}|ccc(*THEN)\\w{4}|\\w{3})/
+0 9 'aaaxxxxxx'
+0 3 'aaa++++++'
+0 8 'bbbxxxxx'
+0 3 'bbb+++++'
+/a+b?(*THEN)c+(*FAIL)/
+- 'aaabccc'
+/(?x)(A (A|B(*ACCEPT)|C) D)(E)/
+0 2 'AB'
+0 2 'ABX'
+0 4 'AADE'
+0 4 'ACDE'
+/(?i)^\\W*+(?:((.)\\W*+(?1)\\W*+\\2|)|((.)\\W*+(?3)\\W*+\\4|\\W*+.\\W*+))\\W*+$/
+0 4 '1221'
+0 37 'Satan, oscillate my metallic sonatas!'
+0 31 'A man, a plan, a canal: Panama!'
+0 26 'Able was I ere I saw Elba.'
+/^((.)(?1)\\2|.)$/
+0 1 'a'
+0 3 'aba'
+0 5 'aabaa'
+0 7 'abcdcba'
+/(a)(?<=b(?1))/
+1 2 'baz'
+- 'caz'
+/(?<=b(?1))(a)/
+3 4 'zbaaz'
+- 'aaa'
+/(?<X>a)(?<=b(?&X))/
+1 2 'baz'
+/^(?|(abc)|(def))\\1/
+0 6 'abcabc'
+0 6 'defdef'
+- 'abcdef'
+- 'defabc'
+/^(?|(abc)|(def))(?1)/
+0 6 'abcabc'
+0 6 'defabc'
+- 'defdef'
+- 'abcdef'
+/(?Jx)(?:a(?<quote> (?<apostrophe>\')|(?<realquote>\")) |b(?<quote> (?<apostrophe>\')|(?<realquote>\")) ) (?(\'quote\')[a-z]+|[0-9]+)/
+0 7 'a\"aaaaa'
+0 7 'b\"aaaaa'
+- 'b\"11111'
+/(?:(?1)|B)(A(*F)|C)/
+1 3 'ABCD'
+0 2 'CCD'
+- 'CAD'
+/^(?:(?1)|B)(A(*F)|C)/
+0 2 'CCD'
+0 2 'BCD'
+- 'ABCD'
+- 'CAD'
+/(?:(?1)|B)(A(*ACCEPT)XX|C)D/
+0 2 'AAD'
+0 3 'ACD'
+0 2 'BAD'
+0 3 'BCD'
+/(?(DEFINE)(A))B(?1)C/
+0 3 'BAC'
+/(?(DEFINE)((A)\\2))B(?1)C/
+0 4 'BAAC'
+/(?x)(?<pn> \\( ( [^()]++ | (?&pn) )* \\) )/
+0 10 '(ab(cd)ef)'
+/^(?=a(*SKIP)b|ac)/
+- 'ac'
+/^(?=a(*PRUNE)b)/
+0 0 'ab'
+- 'ac'
+/^(?=a(*ACCEPT)b)/
+0 0 'ac'
+/(?>a\\Kb)/
+1 2 'ab'
+/((?>a\\Kb))/
+1 2 'ab'
+/(a\\Kb)/
+1 2 'ab'
+/^a\\Kcz|ac/
+0 2 'ac'
+/(?>a\\Kbz|ab)/
+0 2 'ab'
+/^(?&t)(?(DEFINE)(?<t>a\\Kb))$/
+1 2 'ab'
+/(?P<L1>(?P<L2>0)(?P>L1)|(?P>L2))/
+0 1 '0'
+0 2 '00'
+0 4 '0000'
+/(?P<L1>(?P<L2>0)|(?P>L2)(?P>L1))/
+0 1 '0'
+0 1 '00'
+0 1 '0000'
+/A(*COMMIT)(B|D)/
+- 'ACABX'
+/^(A(*PRUNE:A)B|C(*PRUNE:B)D)/
+- 'AC'
+- 'CB'
+/(*MARK:A)(*SKIP:B)(C|X)/
+0 1 'C'
+- 'D'
+/^(A(*THEN:A)B|C(*THEN:B)D)/
+- 'CB'
+/^(?:A(*THEN:A)B|C(*THEN:B)D)/
+- 'CB'
+/^(?>A(*THEN:A)B|C(*THEN:B)D)/
+- 'CB'
+/(?x)A(*MARK:A)A+(*SKIP:A)(B|Z) | AC/
+2 4 'AAAC'
+/(?x)A(*MARK:A)A+(*MARK:B)(*SKIP:A)(B|Z) | AC/
+2 4 'AAAC'
+/(?x)A(*:A)A+(*SKIP:A)(B|Z) | AC/
+2 4 'AAAC'
+/(*:A)A+(*SKIP:A)(B|Z)/
+- 'AAAC'
+/(?x)A(*MARK:A)A+(*SKIP:B)(B|Z) | AC/
+2 4 'AAAC'
+/(?x)A(*MARK:A)A+(*SKIP:B)(B|Z) | AC(*:B)/
+2 4 'AAAC'
+/(*COMMIT)(A|P)(B|P)(C|P)/
+0 3 'ABCDEFG'
+- 'DEFGABC'
+/(\\w+)(?>b(*COMMIT))\\w{2}/
+0 4 'abbb'
+/(\\w+)b(*COMMIT)\\w{2}/
+- 'abbb'
+/(?&t)(?#()(?(DEFINE)(?<t>a))/
+1 2 'bac'
+/(?>(*COMMIT)(?>yes|no)(*THEN)(*F))?/
+- 'yes'
+/(?>(*COMMIT)(yes|no)(*THEN)(*F))?/
+- 'yes'
+/b?(*SKIP)c/
+0 2 'bc'
+1 3 'abc'
+/(*SKIP)bc/
+- 'a'
+/(*SKIP)b/
+- 'a'
+/(?P<abn>(?P=abn)xxx|)+/
+0 0 'xxx'
+/(?i:([^b]))(?1)/
+0 2 'aa'
+0 2 'aA'
+- 'ab'
+- 'aB'
+/^(?&t)*+(?(DEFINE)(?<t>a))\\w$/
+0 7 'aaaaaaX'
+- 'aaaaaa'
+/^(?&t)*(?(DEFINE)(?<t>a))\\w$/
+0 7 'aaaaaaX'
+0 6 'aaaaaa'
+/^(a)*+(\\w)/
+0 5 'aaaaX'
+0 1 'YZ'
+- 'aaaa'
+/^(?:a)*+(\\w)/
+0 5 'aaaaX'
+0 1 'YZ'
+- 'aaaa'
+/^(a)++(\\w)/
+0 5 'aaaaX'
+- 'aaaa'
+- 'YZ'
+/^(?:a)++(\\w)/
+0 5 'aaaaX'
+- 'aaaa'
+- 'YZ'
+/^(a)?+(\\w)/
+0 2 'aaaaX'
+0 1 'YZ'
+/^(?:a)?+(\\w)/
+0 2 'aaaaX'
+0 1 'YZ'
+/^(a){2,}+(\\w)/
+0 5 'aaaaX'
+- 'aaa'
+- 'YZ'
+/^(?:a){2,}+(\\w)/
+0 5 'aaaaX'
+- 'aaa'
+- 'YZ'
+/(a|)*(?1)b/
+0 1 'b'
+0 2 'ab'
+0 3 'aab'
+/(a)++(?1)b/
+- 'ab'
+- 'aab'
+/(a)*+(?1)b/
+- 'ab'
+- 'aab'
+/(?1)(?:(b)){0}/
+0 1 'b'
+/(?x)(foo ( \\( ((?:(?> [^()]+ )|(?2))*) \\) ) )/
+0 22 'foo(bar(baz)+baz(bop))'
+/\\A.*?(a|bc)/
+0 2 'ba'
+/\\A.*?(?:a|bc)++/
+0 2 'ba'
+/\\A.*?(a|bc)++/
+0 2 'ba'
+/\\A.*?(?:a|bc|d)/
+0 2 'ba'
+/(?:(b))++/
+0 1 'beetle'
+/(?(?=(a(*ACCEPT)z))a)/
+0 1 'a'
+/^(a)(?1)+ab/
+0 5 'aaaab'
+/^(a)(?1)++ab/
+- 'aaaab'
+/^(?=a(*:M))aZ/
+0 2 'aZbc'
+/^(?!(*:M)b)aZ/
+0 2 'aZbc'
+/(?(DEFINE)(a))?b(?1)/
+0 2 'backgammon'
+/^\\N+/
+0 3 'abc\ndef'
+/^\\N{1,}/
+0 3 'abc\ndef'
+/(?(R)a+|(?R)b)/
+0 5 'aaaabcde'
+/(?(R)a+|((?R))b)/
+0 5 'aaaabcde'
+/((?(R)a+|(?1)b))/
+0 5 'aaaabcde'
+/((?(R1)a+|(?1)b))/
+0 5 'aaaabcde'
+/((?(R)a|(?1)))*/
+0 3 'aaa'
+/((?(R)a|(?1)))+/
+0 3 'aaa'
+/a(*:any \nname)/
+0 1 'abc'
+/(?>(?&t)c|(?&t))(?(DEFINE)(?<t>a|b(*PRUNE)c))/
+0 1 'a'
+1 2 'ba'
+2 3 'bba'
+/(?x)^.*? (a(*THEN)b) c/
+- 'aabc'
+/(?x)^.*? (a(*THEN)b|(*F)) c/
+0 4 'aabc'
+/(?x)^.*? ( (a(*THEN)b) | (*F) ) c/
+0 4 'aabc'
+/(?x)^.*? ( (a(*THEN)b) ) c/
+- 'aabc'
+/(?x)^.*? (?:a(*THEN)b) c/
+- 'aabc'
+/(?x)^.*? (?:a(*THEN)b|(*F)) c/
+0 4 'aabc'
+/(?x)^.*? (?: (?:a(*THEN)b) | (*F) ) c/
+0 4 'aabc'
+/(?x)^.*? (?: (?:a(*THEN)b) ) c/
+- 'aabc'
+/(?x)^.*? (?>a(*THEN)b) c/
+- 'aabc'
+/(?x)^.*? (?>a(*THEN)b|(*F)) c/
+0 4 'aabc'
+/(?x)^.*? (?> (?>a(*THEN)b) | (*F) ) c/
+0 4 'aabc'
+/(?x)^.*? (?> (?>a(*THEN)b) ) c/
+- 'aabc'
+/(?x)^.*? (a(*THEN)b)++ c/
+- 'aabc'
+/(?x)^.*? (a(*THEN)b|(*F))++ c/
+0 4 'aabc'
+/(?x)^.*? ( (a(*THEN)b)++ | (*F) )++ c/
+0 4 'aabc'
+/(?x)^.*? ( (a(*THEN)b)++ )++ c/
+- 'aabc'
+/(?x)^.*? (?:a(*THEN)b)++ c/
+- 'aabc'
+/(?x)^.*? (?:a(*THEN)b|(*F))++ c/
+0 4 'aabc'
+/(?x)^.*? (?: (?:a(*THEN)b)++ | (*F) )++ c/
+0 4 'aabc'
+/(?x)^.*? (?: (?:a(*THEN)b)++ )++ c/
+- 'aabc'
+/^(?(?=a(*THEN)b)ab|ac)/
+0 2 'ac'
+/^.*?(?(?=a)a|b(*THEN)c)/
+- 'ba'
+/^.*?(?:(?(?=a)a|b(*THEN)c)|d)/
+0 2 'ba'
+/^.*?(?(?=a)a(*THEN)b|c)/
+- 'ac'
+/^.*(?=a(*THEN)b)/
+0 1 'aabc'
+/(?imsx)(?>a(*:m))/
+0 1 'a'
+/(?imsx)(?>(a)(*:m))/
+0 1 'a'
+/(?<=a(*ACCEPT)b)c/
+2 3 'xacd'
+/(?<=(a(*ACCEPT)b))c/
+2 3 'xacd'
+/(?<=(a(*COMMIT)b))c/
+3 4 'xabcd'
+- 'xacd'
+/(?<!a(*FAIL)b)c/
+1 2 'xcd'
+1 2 'acd'
+/(?<=a(*:N)b)c/
+3 4 'xabcd'
+/(?<=a(*PRUNE)b)c/
+3 4 'xabcd'
+/(?<=a(*SKIP)b)c/
+3 4 'xabcd'
+/(?<=a(*THEN)b)c/
+3 4 'xabcd'
+/(a)(?2){2}(.)/
+0 4 'abcd'
+/(*MARK:A)(*PRUNE:B)(C|X)/
+0 1 'C'
+- 'D'
+/(*MARK:A)(*THEN:B)(C|X)/
+0 1 'C'
+- 'D'
+/(*NO_START_OPT)(*MARK:A)(*THEN:B)(C|X)/
+0 1 'C'
+- 'D'
+/(*NO_START_OPT)(*COMMIT)ABC/
+0 3 'ABC'
+- 'DEFABC'
+/(*COMMIT)ABC/
+0 3 'ABC'
+3 6 'DEFABC'
+/(?x)A(*MARK:A)A+(*SKIP)(B|Z) | AC/
+- 'AAAC'
+/(?x)A(*MARK:A)A+(*MARK:B)(*SKIP:B)(B|Z) | AC/
+- 'AAAC'
+/(?x)A(*:A)A+(*SKIP)(B|Z) | AC/
+- 'AAAC'
+/(?x)A(*MARK:A)A+(*SKIP:)(B|Z) | AC/
+- 'AAAC'
+/A(*:A)B|XX(*:B)Y/
+1 3 'AABC'
+0 3 'XXYZ'
+- 'XAQQ'
+- 'XAQQXZZ'
+/^(A(*PRUNE:)B|C(*PRUNE:B)D)/
+0 2 'AB'
+0 2 'CD'
+/A(*PRUNE:A)B/
+2 4 'ACAB'
+/A(*:A)B|X(*:A)Y/
+1 3 'AABC'
+1 3 'XXYZ'
+/b(*:m)f|a(*:n)w/
+0 2 'aw'
+- 'abc'
+/b(*:m)f|aw/
+2 4 'abaw'
+- 'abc'
+- 'abax'
+/(?x)A(*MARK:A)A+(*SKIP:B)(B|Z) | AAC/
+1 4 'AAAC'
+/(?=a(*MARK:A)b)..x/
+0 3 'abxy'
+- 'abpq'
+/(?=a(*MARK:A)b)..(*:Y)x/
+0 3 'abxy'
+- 'abpq'
+/(?=a(*PRUNE:A)b)..x/
+0 3 'abxy'
+- 'abpq'
+/(?=a(*PRUNE:A)b)..(*:Y)x/
+0 3 'abxy'
+- 'abpq'
+/(?=a(*THEN:A)b)..x/
+0 3 'abxy'
+- 'abpq'
+/(?=a(*THEN:A)b)..(*:Y)x/
+0 3 'abxy'
+- 'abpq'
+/(another)?(\\1?)test/
+12 16 'hello world test'
+/(another)?(\\1+)test/
+- 'hello world test'
+/(a(*COMMIT)b){0}a(?1)|aac/
+0 3 'aac'
+/((?:a?)*)*c/
+0 3 'aac'
+/((?>a?)*)*c/
+0 3 'aac'
+/(?>.*?a)(?<=ba)/
+1 3 'aba'
+/(?:.*?a)(?<=ba)/
+0 3 'aba'
+/(?s)(?>.*?a)b/
+1 3 'aab'
+/(?>.*?a)b/
+1 3 'aab'
+/(?s)(?>^a)b/
+- 'aab'
+/(?>.*?)(?<=(abcd)|(wxyz))/
+12 12 'alphabetabcd'
+10 10 'endingwxyz'
+/(?>.*)(?<=(abcd)|(wxyz))/
+0 12 'alphabetabcd'
+0 10 'endingwxyz'
+/(?>.*)foo/
+- 'abcdfooxyz'
+/(?>.*?)foo/
+4 7 'abcdfooxyz'
+/(?:(a(*PRUNE)b)){0}(?:(?1)|ac)/
+0 2 'ac'
+/(?:(a(*SKIP)b)){0}(?:(?1)|ac)/
+0 2 'ac'
+/(?<=(*SKIP)ac)a/
+- 'aa'
+/a(*SKIP:m)x|ac(*:n)(*SKIP:n)d|ac/
+2 5 'acacd'
+/A(*SKIP:m)x|A(*SKIP:n)x|AB/
+0 2 'AB'
+/((*SKIP:r)d){0}a(*SKIP:m)x|ac(*:n)|ac/
+0 2 'acacd'
+/aaaaa(*PRUNE)b|a+c/
+2 7 'aaaaaac'
+/aaaaa(*SKIP)(*PRUNE)b|a+c/
+2 7 'aaaaaac'
+/aaaaa(*SKIP:N)(*PRUNE)b|a+c/
+2 7 'aaaaaac'
+/aaaa(*:N)a(*SKIP:N)(*PRUNE)b|a+c/
+2 7 'aaaaaac'
+/aaaaa(*THEN)(*PRUNE)b|a+c/
+2 7 'aaaaaac'
+/aaaaa(*COMMIT)(*PRUNE)b|a+c/
+/aaaaa(*SKIP)b|a+c/
+5 7 'aaaaaac'
+/aaaaa(*PRUNE)(*SKIP)b|a+c/
+5 7 'aaaaaac'
+/aaaaa(*THEN)(*SKIP)b|a+c/
+5 7 'aaaaaac'
+/aaaaa(*COMMIT)(*SKIP)b|a+c/
+5 7 'aaaaaac'
+/aaaaa(*COMMIT)b|a+c/
+- 'aaaaaac'
+/aaaaa(*THEN)b|a+c/
+0 7 'aaaaaac'
+/aaaaa(*SKIP)(*THEN)b|a+c/
+0 7 'aaaaaac'
+/aaaaa(*PRUNE)(*THEN)b|a+c/
+0 7 'aaaaaac'
+/aaaaa(*COMMIT)(*THEN)b|a+c/
+0 7 'aaaaaac'
+/aaaaa(*:m)(*PRUNE:m)(*SKIP:m)m|a+/
+5 6 'aaaaaa'
+/aaaaa(*:m)(*MARK:m)(*PRUNE)(*SKIP:m)m|a+/
+5 6 'aaaaaa'
+/aaaaa(*:n)(*PRUNE:m)(*SKIP:m)m|a+/
+2 6 'aaaaaa'
+/aaaaa(*:n)(*MARK:m)(*PRUNE)(*SKIP:m)m|a+/
+5 6 'aaaaaa'
+/a(*MARK:A)aa(*PRUNE:A)a(*SKIP:A)b|a+c/
+2 5 'aaaac'
+/a(*MARK:A)aa(*MARK:A)a(*SKIP:A)b|a+c/
+3 5 'aaaac'
+/aaa(*PRUNE:A)a(*SKIP:A)b|a+c/
+2 5 'aaaac'
+/aaa(*MARK:A)a(*SKIP:A)b|a+c/
+3 5 'aaaac'
+/a(*:m)a(*COMMIT)(*SKIP:m)b|a+c/
+5 7 'aaaaaac'
+/.?(a|b(*THEN)c)/
+0 2 'ba'
+/(a(*COMMIT)b)c|abd/
+0 3 'abc'
+- 'abd'
+/(?=a(*COMMIT)b)abc|abd/
+0 3 'abc'
+0 3 'abd'
+/(?>a(*COMMIT)b)c|abd/
+0 3 'abc'
+0 3 'abd'
+/a(?=b(*COMMIT)c)[^d]|abd/
+0 2 'abc'
+- 'abd'
+/a(?=bc).|abd/
+0 3 'abd'
+0 2 'abc'
+/a(?>b(*COMMIT)c)d|abd/
+- 'abceabd'
+/a(?>bc)d|abd/
+4 7 'abceabd'
+/(?>a(*COMMIT)c)d|abd/
+- 'abd'
+/((?=a(*COMMIT)b)ab|ac){0}(?:(?1)|a(c))/
+0 2 'ac'
+/(?x)A(*PRUNE:A)A+(*SKIP:A)(B|Z) | AC/
+- 'AAAC'
+/^((abc|abcx)(*THEN)y|abcd)/
+0 4 'abcd'
+- 'abcxy'
+/^((yes|no)(*THEN)(*F))?/
+- 'yes'
+/(?x)(A (.*)   C? (*THEN)  | A D) (*FAIL)/
+- 'AbcdCBefgBhiBqz'
+/(?x)(A (.*)   C? (*THEN)  | A D) z/
+- 'AbcdCBefgBhiBqz'
+/(?x)(A (.*)   C? (*THEN)  | A D) \\s* (*FAIL)/
+- 'AbcdCBefgBhiBqz'
+/(?x)(A (.*)   C? (*THEN)  | A D) \\s* z/
+- 'AbcdCBefgBhiBqz'
+/(?x)(A (.*)   (?:C|) (*THEN)  | A D) (*FAIL)/
+- 'AbcdCBefgBhiBqz'
+/(?x)(A (.*)   (?:C|) (*THEN)  | A D) z/
+- 'AbcdCBefgBhiBqz'
+/(?x)(A (.*)   C{0,6} (*THEN)  | A D) (*FAIL)/
+- 'AbcdCBefgBhiBqz'
+/(?x)(A (.*)   C{0,6} (*THEN)  | A D) z/
+- 'AbcdCBefgBhiBqz'
+/(?x)(A (.*)   (CE){0,6} (*THEN)  | A D) (*FAIL)/
+- 'AbcdCEBefgBhiBqz'
+/(?x)(A (.*)   (CE){0,6} (*THEN)  | A D) z/
+- 'AbcdCEBefgBhiBqz'
+/(?x)(A (.*)   (CE*){0,6} (*THEN)  | A D) (*FAIL)/
+- 'AbcdCBefgBhiBqz'
+/(?x)(A (.*)   (CE*){0,6} (*THEN)  | A D) z/
+- 'AbcdCBefgBhiBqz'
+/(?=a(*COMMIT)b|ac)ac|ac/
+- 'ac'
+/(?x)(?=a(*COMMIT)b|(ac)) ac | (a)c/
+- 'ac'
+/(?(?!b(*THEN)a)bn|bnn)/
+0 2 'bnn'
+/(?!b(*SKIP)a)bn|bnn/
+0 2 'bnn'
+/(?(?!b(*SKIP)a)bn|bnn)/
+0 2 'bnn'
+/(?!b(*PRUNE)a)bn|bnn/
+0 2 'bnn'
+/(?(?!b(*PRUNE)a)bn|bnn)/
+0 2 'bnn'
+/(?!b(*COMMIT)a)bn|bnn/
+0 2 'bnn'
+/(?(?!b(*COMMIT)a)bn|bnn)/
+0 2 'bnn'
+/(?=b(*SKIP)a)bn|bnn/
+- 'bnn'
+/(?=b(*THEN)a)bn|bnn/
+0 3 'bnn'
+/^(?!a(*SKIP)b)/
+0 0 'ac'
+/^(?!a(*SKIP)b)../
+0 2 'acd'
+/(?!a(*SKIP)b)../
+0 2 'acd'
+/^(?(?!a(*SKIP)b))/
+0 0 'ac'
+/^(?!a(*PRUNE)b)../
+0 2 'acd'
+/(?!a(*PRUNE)b)../
+0 2 'acd'
+/(?!a(*COMMIT)b)ac|cd/
+0 2 'ac'
+/\\A.*?(?:a|bc)/
+0 2 'ba'
+/^(A(*THEN)B|C(*THEN)D)/
+0 2 'CD'
+/(*:m(m)(?&y)(?(DEFINE)(?<y>b))/
+1 2 'abc'
+/(*PRUNE:m(m)(?&y)(?(DEFINE)(?<y>b))/
+1 2 'abc'
+/(*SKIP:m(m)(?&y)(?(DEFINE)(?<y>b))/
+1 2 'abc'
+/(*THEN:m(m)(?&y)(?(DEFINE)(?<y>b))/
+1 2 'abc'
+/^\\d*\\w{4}/
+0 4 '1234'
+- '123'
+/^[^b]*\\w{4}/
+0 4 'aaaa'
+- 'aaa'
+/(?i)^[^b]*\\w{4}/
+0 4 'aaaa'
+- 'aaa'
+/^a*\\w{4}/
+0 4 'aaaa'
+- 'aaa'
+/(?i)^a*\\w{4}/
+0 4 'aaaa'
+- 'aaa'
+/(?J)(?:(?<n>foo)|(?<n>bar))\\k<n>/
+0 6 'foofoo'
+0 6 'barbar'
+/(?J)(?<n>A)(?:(?<n>foo)|(?<n>bar))\\k<n>/
+0 5 'AfooA'
+0 5 'AbarA'
+- 'Afoofoo'
+- 'Abarbar'
+/(?Jx)^ (?:(?<A>A)|(?\'B\'B)(?<A>A)) (?(\'A\')x) (?(<B>)y)$/
+0 2 'Ax'
+0 4 'BAxy'
+/^A\\xBz/
+0 3 'A\x0bz'
+/^A\\xABz/
+0 3 'A\xabz'
+/^A\\xABCz/
+0 4 'A\xabCz'
+/^A\\o{123}B/
+0 3 'ASB'
+/(?x) ^ a + + b $ /
+0 5 'aaaab'
+/(?x) ^ a + #comment\n  + b $ /
+0 5 'aaaab'
+/(?x) ^ a + #comment\n  #comment\n  + b $ /
+0 5 'aaaab'
+/(?x) ^ (?> a + ) b $ /
+0 5 'aaaab'
+/(?x) ^ ( a + ) + + \\w $ /
+0 5 'aaaab'
+/(?:a\\Kb)*+/
+3 4 'ababc'
+/(?>a\\Kb)*/
+3 4 'ababc'
+/(?:a\\Kb)*/
+3 4 'ababc'
+/(a\\Kb)*+/
+3 4 'ababc'
+/(a\\Kb)*/
+3 4 'ababc'
+/(?:x|(?:(xx|yy)+|x|x|x|x|x)|a|a|a)bc/
+- 'acb'
+/\\A(?:[^\\\"]++|\\\"(?:[^\\\"]*+|\\\"\\\")*+\\\")++/
+0 28 'NON QUOTED \"QUOT\"\"ED\" AFTER \"NOT MATCHED'
+/\\A(?:[^\\\"]++|\\\"(?:[^\\\"]++|\\\"\\\")*+\\\")++/
+0 28 'NON QUOTED \"QUOT\"\"ED\" AFTER \"NOT MATCHED'
+/\\A(?:[^\\\"]++|\\\"(?:[^\\\"]++|\\\"\\\")++\\\")++/
+0 28 'NON QUOTED \"QUOT\"\"ED\" AFTER \"NOT MATCHED'
+/\\A([^\\\"1]++|[\\\"2]([^\\\"3]*+|[\\\"4][\\\"5])*+[\\\"6])++/
+0 28 'NON QUOTED \"QUOT\"\"ED\" AFTER \"NOT MATCHED'
+/^\\w+(?>\\s*)(?<=\\w)/
+0 3 'test test'
+/(?J)(?P<same>a)(?P<same>b)/
+0 2 'abbaba'
+/(?J)(?P<same>a)(?P<same>b)(?P=same)/
+3 6 'abbaba'
+/(?J)(?P=same)?(?P<same>a)(?P<same>b)/
+0 2 'abbaba'
+/(?J)(?:(?P=same)?(?:(?P=same)(?P<same>a)(?P=same)|(?P=same)?(?P<same>b)(?P=same)){2}(?P=same)(?P<same>c)(?P=same)){2}(?P<same>z)?/
+- 'bbbaaaccccaaabbbcc'
+/(?P<Name>a)?(?P<Name2>b)?(?(<Name>)c|d)*l/
+0 3 'acl'
+0 3 'bdl'
+1 3 'adl'
+2 3 'bcl'
+/\\sabc/
+0 4 '\x0babc'
+/[\\Qa]\\E]+/
+0 4 'aa]]'
+/[\\Q]a\\E]+/
+0 4 'aa]]'
+/A((((((((a))))))))\\8B/
+0 4 'AaaB'
+/A(((((((((a)))))))))\\9B/
+0 4 'AaaB'
+/A[\\8\\9]B/
+0 3 'A8B'
+0 3 'A9B'
+/(|ab)*?d/
+0 3 'abd'
+2 3 'xyd'
+/(?:((abcd))|(((?:(?:(?:(?:abc|(?:abcdef))))b)abcdefghi)abc)|((*ACCEPT)))/
+0 0 '1234abcd'
+/(\\2|a)(\\1)/
+0 2 'aaa'
+/(\\2)(\\1)/
+/Z*(|d*){216}/
+/(?1)(?#?\'){8}(a)/
+1 10 'baaaaaaaaac'
+/((((((((((((x))))))))))))\\12/
+0 2 'xx'
+/A[\\8]B[\\9]C/
+0 5 'A8B9C'
+/(?1)()((((((\\1++))\\x85)+)|))/
+0 2 '\x85\x85'
+/(?|(\\k\'Pm\')|(?\'Pm\'))/
+0 0 'abcd'
+/(?|(aaa)|(b))\\g{1}/
+0 6 'aaaaaa'
+0 2 'bb'
+/(?|(aaa)|(b))(?1)/
+0 6 'aaaaaa'
+0 4 'baaa'
+- 'bb'
+/(?|(aaa)|(b))/
+1 4 'xaaa'
+1 2 'xbc'
+/(?|(?\'a\'aaa)|(?\'a\'b))\\k\'a\'/
+0 6 'aaaaaa'
+0 2 'bb'
+/(?J)(?|(?\'a\'aaa)|(?\'a\'b))(?\'a\'cccc)\\k\'a\'/
+0 10 'aaaccccaaa'
+0 6 'bccccb'
+/(?x)x (*MARK:ab cd # comment\nef) x/
+1 3 'axxz'
+/(?<=a(B){0}c)X/
+2 3 'acX'
+/(?<DEFINE>b)(?(DEFINE)(a+))(?&DEFINE)/
+0 2 'bbbb'
+- 'baaab'
+/(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])(?=.*[,;:])(?=.{8,16})(?!.*[\\s])/
+3 3 '   Fred:099'
+/(?=.*X)X$/
+2 3 '  X'
+/(?s)(?=.*?)b/
+2 3 'aabc'
+/(?i)(Z)(a)\\2{1,2}?(?-i)\\1X/
+0 6 'ZaAAZX'
+/(?\'c\')XX(?\'YYYYYYYYYYYYYYYYYYYYYYYCl\')/
+/a+(?:|b)a/
+0 4 'aaaa'
+/X?(R||){3335}/
+/(?1)(A(*COMMIT)|B)D/
+0 3 'ABD'
+1 4 'XABD'
+0 3 'BAD'
+3 6 'ABXABD'
+/(?x)(?(DEFINE)(?<m> 1? (?=(?<cond>2)?) 1 2 (?(\'cond\')|3)))\n    \\A\n    ()\n    (?&m)\n    \\Z/
+0 3 '123'
+/(?x)^(?: \n(?: A| (1? (?=(?<cond>2)?) (1) 2 (?(\'cond\')|3)) )\n(Z)\n)+$/
+0 6 'AZ123Z'
+- 'AZ12Z'
+/(?x)^ (?(DEFINE) ( (?!(a)\\2b)..) )   ()(?1)  /
+0 2 'acb'
+- 'aab'
+/(?>ab|abab){1,5}?M/
+12 23 'abababababababababababM'
+/(?>ab|abab){2}?M/
+2 7 'abababM'
+/((?(?=(a))a)+k)/
+2 4 'bbak'
+/((?(?=(a))a|)+k)/
+2 4 'bbak'
+/(?(?!(b))a|b)+k/
+11 15 'ababbalbbadabak'
+/(?!(b))c|b/
+1 2 'Ab'
+1 2 'Ac'
+/(?=(b))b|c/
+1 2 'Ab'
+1 2 'Ac'
+/^(.|(.)(?1)\\2)$/
+0 1 'a'
+0 3 'aba'
+0 5 'abcba'
+0 5 'ababa'
+/^((.)(?1)\\2|.?)$/
+0 1 'a'
+0 3 'aba'
+0 4 'abba'
+0 5 'abcba'
+/^(.)(\\1|a(?2))/
+0 3 'bab'
+/^(.|(.)(?1)?\\2)$/
+0 5 'abcba'
+/^(?(?=(a))abc|def)/
+0 3 'abc'
+/^(?(?!(a))def|abc)/
+0 3 'abc'
+/^(?(?=(a)(*ACCEPT))abc|def)/
+0 3 'abc'
+/^(?(?!(a)(*ACCEPT))def|abc)/
+0 3 'abc'
+/^(?1)\\d{3}(a)/
+0 5 'a123a'
+/(?xx)<(?x:[a b])>/
+0 3 '< >'
+/(?xx)<(?:[a b])>/
+- '< >'
+/<(?xxx:[a b])>/
+- '< >'
+/(?xx)<(?-x:[a b])>/
+0 3 '< >'
+/[[:digit:]-]+/
+0 5 '12-24'
+/((?<=((*ACCEPT)) )\\1?\\b) /
+- '((?<=((*ACCEPT)) )\\1?\\b) '
+/((?<=((*ACCEPT))X)\\1?Y)\\1/
+1 3 'XYYZ'
+/((?<=((*ACCEPT))X)\\1?Y(*ACCEPT))\\1/
+1 2 'XYYZ'
+/(?(DEFINE)(?<optional_a>a?)X)^(?&optional_a)a$/
+0 2 'aa'
+0 1 'a'
+/^(a?)b(?1)a/
+0 4 'abaa'
+0 3 'aba'
+0 3 'baa'
+0 2 'ba'
+/^(a?)+b(?1)a/
+0 4 'abaa'
+0 3 'aba'
+0 3 'baa'
+0 2 'ba'
+/^(a?)++b(?1)a/
+0 4 'abaa'
+0 3 'aba'
+0 3 'baa'
+0 2 'ba'
+/^(a?)+b/
+0 1 'b'
+0 2 'ab'
+0 4 'aaab'
+/(?=a+)a(a+)++b/
+0 3 'aab'
+/(?<=\\G.)/
+1 1 'abc'
+/(?<=(?=.)?)/
+/(?<=(?=.)?+)/
+/(?<=(?=.)*)/
+/(?<=(?=.){4,5})/
+/(?<=(?=.){4,5}x)/
+/a(?=.(*:X))(*SKIP:X)(*F)|(.)/
+0 1 'abc'
+/a(?>(*:X))(*SKIP:X)(*F)|(.)/
+0 1 'abc'
+/a(?:(*:X))(*SKIP:X)(*F)|(.)/
+1 2 'abc'
+/(*NO_START_OPT)(?>a(*:1))(?>b(*:1))(*SKIP:1)x|.*/
+0 3 'abc'
+/(*NO_START_OPT)(?>a(*:1))(?>b)(*SKIP:1)x|.*/
+0 3 'abc'
+/(*NO_START_OPT)a(*ACCEPT:X)b/
+0 1 'abc'
+/(*NO_START_OPT)(?=a(*ACCEPT:QQ)bc)axyz/
+0 4 'axyz'
+/(*NO_START_OPT)(?(DEFINE)(a(*ACCEPT:X)))(?1)b/
+0 2 'abc'
+/(*NO_START_OPT)a(*F:X)b/
+- 'abc'
+/(*NO_START_OPT)(?(DEFINE)(a(*F:X)))(?1)b/
+- 'abc'
+/(*NO_START_OPT)a(*COMMIT:X)b/
+0 2 'abc'
+/(*NO_START_OPT)(?(DEFINE)(a(*COMMIT:X)))(?1)b/
+0 2 'abc'
+/(*NO_START_OPT)a+(*:Z)b(*COMMIT:X)(*SKIP:Z)c|.*/
+4 6 'aaaabd'
+/(*NO_START_OPT)a+(*:Z)b(*COMMIT:X)(*SKIP:X)c|.*/
+- 'aaaabd'
+/(.COMMIT)(*COMMIT::::::::::interal error:::)/
+/(*COMMIT:\xff\xff)/
+/(*COMMIT:]w)/
+/(?i)A(?^)B(?^x:C D)(?^i)e f/
+0 7 'aBCDE F'
+- 'aBCDEF'
+- 'AbCDe f'
+/(*pla:foo).{6}/
+3 9 'abcfoobarxyz'
+- 'abcfooba'
+/(*positive_lookahead:foo).{6}/
+3 9 'abcfoobarxyz'
+/(?(*pla:foo).{6}|a..)/
+0 6 'foobarbaz'
+0 3 'abcfoobar'
+/(?(*positive_lookahead:foo).{6}|a..)/
+0 6 'foobarbaz'
+0 3 'abcfoobar'
+/(*plb:foo)bar/
+6 9 'abcfoobar'
+- 'abcbarfoo'
+/(*positive_lookbehind:foo)bar/
+6 9 'abcfoobar'
+- 'abcbarfoo'
+/(?(*plb:foo)bar|baz)/
+6 9 'abcfoobar'
+0 3 'bazfoobar'
+3 6 'abcbazfoobar'
+9 12 'foobazfoobar'
+/(?(*positive_lookbehind:foo)bar|baz)/
+6 9 'abcfoobar'
+0 3 'bazfoobar'
+3 6 'abcbazfoobar'
+9 12 'foobazfoobar'
+/(*nlb:foo)bar/
+3 6 'abcbarfoo'
+- 'abcfoobar'
+/(*negative_lookbehind:foo)bar/
+3 6 'abcbarfoo'
+- 'abcfoobar'
+/(?(*nlb:foo)bar|baz)/
+6 9 'abcfoobaz'
+3 6 'abcbarbaz'
+- 'abcfoobar'
+/(?(*negative_lookbehind:foo)bar|baz)/
+6 9 'abcfoobaz'
+3 6 'abcbarbaz'
+- 'abcfoobar'
+/(*atomic:a+)\\w/
+0 4 'aaab'
+- 'aaaa'
+/(?ix)   (?<word> \\w+ )*    \\.   /
+0 6 'pokus.'
+/(?ix)(?(DEFINE) (?<word> \\w+ ) ) (?&word)*   \\./
+0 6 'pokus.'
+/(?ix)(?(DEFINE) (?<word> \\w+ ) ) ( (?&word)* )   \\./
+0 6 'pokus.'
+/(?ix)(?&word)*  (?(DEFINE) (?<word> \\w+ ) )  \\./
+0 6 'pokus.'
+/(?ix)(?&word)*  \\. (?<word> \\w+ )/
+0 11 'pokus.hokus'
+/a(?(?=(*:2)b).)/
+0 2 'abc'
+0 1 'acb'
+/a(?(?!(*:2)b).)/
+0 2 'acb'
+0 1 'abc'
+/(?:a|ab){1}+c/
+- 'abc'
+/(a|ab){1}+c/
+- 'abc'
+/(a+){1}+a/
+- 'aaaa'
+/(?(DEFINE)(a|ab))(?1){1}+c/
+- 'abc'
+/(?:a|(?=b)|.)*\\z/
+0 3 'abc'
+/(?:a|(?=b)|.)*/
+0 1 'abc'
+/(?<=a(*SKIP)x)|c/
+- 'abcd'
+/(?<=a(*SKIP)x)|d/
+3 4 'abcd'
+/(?<=(?=.(?<=x)))/
+2 2 'abx'
+/(?<=(?=(?<=a)))b/
+1 2 'ab'
+/^(?<A>a)(?(<A>)b)((?<=b).*)$/
+0 3 'abc'
+/^((\\1+)|\\d)+133X$/
+0 7 '111133X'
+/(?i)^(?>.*?([A-Z])(?!.*\\1)){26}/
+0 43 'The quick brown fox jumps over the lazy dog.'
+0 37 'Jackdaws love my big sphinx of quartz.'
+0 39 'Pack my box with five dozen liquor jugs.'
+- 'The quick brown fox jumps over the lazy cat.'
+/(?<=X(?(DEFINE)(A)))X(*F)/
+- 'AXYZ'
+/(?<=X(?(DEFINE)(A)))./
+2 3 'AXYZ'
+/(?<=X(?(DEFINE)(.*))Y)./
+3 4 'AXYZ'
+/(?<=X(?(DEFINE)(Y))(?1))./
+3 4 'AXYZ'
+/(?(DEFINE)(?<foo>bar))(?<![-a-z0-9])word/
+0 4 'word'
+/a{1,2,3}b/
+0 9 'a{1,2,3}b'
+/\\214748364/
+1 8 '>\x8c748364<'
+/\\21300/
+0 3 '\x8b00'
+/\\213000/
+0 4 '\x8b000'
+/\\21300000000/
+0 9 '\x8b00000000'
+/a{65536/
+1 8 '>a{65536<'
+/a\\K.(?0)*/
+3 4 'abac'
+/(a\\K.(?1)*)/
+3 4 'abac'
+/(?<=ab?c).../
+3 6 'abcdefgacxyz'
+/(?<=PQR|ab?c).../
+3 6 'abcdefgacxyzPQR123'
+/(?<=ab?c|PQR).../
+3 6 'abcdefgacxyzPQR123'
+/(?<=PQ|ab?c).../
+3 6 'abcdefgacxyzPQR123'
+/(?<=ab?c|PQ).../
+3 6 'abcdefgacxyzPQR123'
+/(?<=a(b?c|d?e?e)f)X./
+3 5 'acfX1zzzaefX2zzzadeefX3zzzX4zzz'
+/(?<!a(b?c|d?e?e)f)X./
+26 28 'acfX1zzzaefX2zzzadeefX3zzzX4zzz'
+/(?(?<=ab?c)d|e)/
+3 4 'abcdefg'
+2 3 'acdefg'
+3 4 'axdefg'
+/(?<=\\d{2,3}|ABC)./
+3 4 'ABCD'
+/(?<=(\\d{1,255}))X/
+4 5 '1234X'
+/(?<=a(b?c){3}d)X/
+8 9 'ZXacbccdXYZ'
+/(?<=a(b?c){0}d)X/
+4 5 'ZXadXYZ'
+/(?<=a?(b?c){0}d)X./
+4 6 'ZXadXYZ'
+/(?<=\\R)X/
+1 2 '\nX'
+2 3 'a\nX'
+3 4 'a\r\nX'
+/a{,3}B/
+1 2 'XBBB'
+1 3 'XaBBB'
+1 4 'XaaBBB'
+1 5 'XaaaBBB'
+/a{,}B/
+1 6 'Xa{,}BBB'
+- 'XBBB'
+- 'XaBBB'
+/X{/
+2 4 'ZZX{}YY'
+/X{A/
+2 5 'ZZX{ABC}'
+/X{}/
+2 5 'ZZX{}YZ'
+/X{1234/
+2 8 'ZZX{123456'
+/X{12ABC}/
+2 10 'ZZX{12ABC}Y'
+/X{1,/
+2 6 'ZZX{1,...'
+/X{,9/
+2 6 'ZZX{,9}abc'
+/X{,9]/
+2 7 'ZZX{,9]..'
+/(A)(?-1)(?+1)(B)/
+2 6 'xxAABBzz'
+/(A)(\\g{ -2 }B)/
+1 4 'XAABX'
+/(A)((?-2)B)/
+1 4 'XAABX'
+/a\\c\\X/
+2 5 '--a\x1cX--'
+/(a)\\g{ 1 }/
+1 3 'baab'
+/a{ 1,2 }/
+1 3 'Xaaaaa'
+/a{ 1 , 2 }/
+1 3 'Xaaaaa'
+/(?\'name\'ab)\\k{ name }(?P=name)/
+1 7 'XabababX'
+/A{,}B/
+0 5 'A{,}B'
+/A{ , }B/
+0 7 'A{ , }B'
+/A{ ,3}/
+0 3 'AAAAAACC'
+/A{ 3, }/
+2 8 'BBAAAAAACC'
+/^..A(*SKIP)B|C/
+4 5 '12ADC'
+/(?<!a?)/
+- 'a'
+/\\Qab*\\E{2,}/
+0 5 'ab***z'
+/[\\Qabc\\E-z]+/
+0 8 'abcdwxyz'
+/[\\Qa-\\Ez]+/
+1 6 'xz-zaax'
+/a{(?#XYZ),2}/
+1 6 'xa{,2}x'
+- 'xaax'
+/(?<=PQ|Pc.b?)(.?)(b?)/
+3 4 'Pc.b'
+/(?(?<=aa.b|ab)b).b/
+2 4 'aaab'
+/(?(?<=a(?:a.b|b))b).b/
+2 4 'aaab'
+/(?=a)b?a/
+0 1 'a'
+/(?=a)b?a./
+0 2 'ab'
+/\\w(?R)*\\w/
+0 4 'grtgt'
+0 6 'abcdef'
+0 6 'abcdefg'
+3 5 '.a.bc.d.'
+/(?xx)[[:digit:]-   ]/
+0 1 '1'
+0 1 '-'
+- 'z'
+- ' '
+/(?xx)[\\d-   ]/
+0 1 '1'
+0 1 '-'
+- 'z'
+- ' '
+/(?[\\n])/
+0 1 '\n'
+- '\\'
+- 'n'
+/^(?[\\x61])b/
+0 2 'ab'
+- 'b'
+- 'a'
+/^(?[\\x61])+b/
+0 2 'ab'
+0 3 'aab'
+- 'b'
+/(?[ [[:graph:]] ])/
+0 1 'a'
+- '\x01'
+/(?[ [:graph:] ])/
+0 1 'a'
+- '\x01'
+/(?[ [[:graph:]\\x02] ])/
+0 1 'a'
+0 1 '\x02'
+- '\x01'
+/(?[\\E\\n])/
+0 1 '\n'
+- '\\'
+- 'E'
+/(?[\\n \\Q\\E])/
+0 1 '\n'
+- '\\'
+- 'Q'
+/(?[ ( \\x02 + [:graph:] ) | [ \\x02 [:graph:] ] ])/
+0 1 'a'
+0 1 '\x02'
+- '\x01'
+/(?[ \\d ])/
+0 1 '1'
+- 'd'
+/(?[[1]])/
+0 1 '1'
+- ']'
+/(?[[a]])/
+0 1 'a'
+- ']'
+/(?[[a-c]])/
+0 1 'a'
+0 1 'b'
+- '-'
+- ']'
+/(?[ [\\t] + [\\n] ])/
+0 1 '\t'
+0 1 '\n'
+- 't'
+- '\\'
+/(?[ \\t + \\n ])/
+0 1 '\t'
+0 1 '\n'
+- 't'
+- '\\'
+/(?[ [()] ])/
+0 1 ')'
+0 1 '('
+- ']'
+/(?[ ( [()] ) ])/
+0 1 ')'
+0 1 '('
+- ']'
+/(?[ (( [\\n\\t] )) ])/
+0 1 '\n'
+0 1 '\t'
+- ')'
+- '('
+/(?[ !\\n ])/
+0 1 'z'
+- '\n'
+/(?[ !\\d ])/
+0 1 'a'
+- '1'
+/(?[ ![:alpha:] ])/
+0 1 '1'
+- 'a'
+/(?[ ![\\n] ])/
+0 1 'z'
+- '\n'
+/(?[ !(\\n) ])/
+0 1 'z'
+- '\n'
+/(?[ !!\\n ])/
+0 1 '\n'
+- 'z'
+/(?[ (\\n) ])/
+0 1 '\n'
+- 'z'
+/(?[ (\\d) ])/
+0 1 '1'
+- 'a'
+/(?[ ([:alpha:]) ])/
+0 1 'a'
+- '1'
+/(?[ ([\\n]) ])/
+0 1 '\n'
+- 'z'
+/(?[ ((\\n)) ])/
+0 1 '\n'
+- 'z'
+/(?[ (!\\n) ])/
+0 1 'z'
+- '\n'
+/(?[ (\\n + \\t) ])/
+0 1 '\n'
+0 1 '\t'
+- 'z'
+/(?[ \\n & [\\n\\t] ])/
+0 1 '\n'
+- 't'
+/(?[ \\d & [\\d\\t] ])/
+0 1 '1'
+- 'a'
+/(?[ [:alpha:] & [a-z\\t] ])/
+0 1 'a'
+- 'A'
+- '\t'
+/(?[ [\\n] & [\\n\\t] ])/
+0 1 '\n'
+- '\t'
+/(?[ (\\n) & [\\n\\t] ])/
+0 1 '\n'
+- '\t'
+/(?[ !\\n & [^\\n\\t] ])/
+0 1 'a'
+- '\n'
+- '\t'
+/(?[ \\n & [\\n\\t] + [\\d] ])/
+0 1 '\n'
+0 1 '1'
+- '\t'
+- 'a'
+/(?[ [\\n\\t] & \\n ])/
+0 1 '\n'
+- 't'
+/(?[ [\\d\\t] & \\d ])/
+0 1 '1'
+- 'a'
+/(?[ [a-z\\t] & [:alpha:] ])/
+0 1 'a'
+- 'A'
+- '\t'
+/(?[ [\\n\\t] & [\\n] ])/
+0 1 '\n'
+- '\t'
+/(?[ [\\n\\t] & (\\n) ])/
+0 1 '\n'
+- '\t'
+/(?[ [^\\n\\t] & !\\n ])/
+0 1 'a'
+- '\n'
+- '\t'
+/(?[ [\\d] + \\n & [\\n\\t] ])/
+0 1 '\n'
+0 1 '1'
+- '\t'
+- 'a'
+/(?[ [\\d] + \\n + [\\t] ])/
+0 1 '\n'
+0 1 '\t'
+0 1 '1'
+- 'a'
+/(?[ \\d + \\n ])/
+0 1 '\n'
+0 1 '1'
+- 'a'
+/(?[ \\d | \\n ])/
+0 1 '\n'
+0 1 '1'
+- 'a'
+/(?[ \\d - [2] ])/
+0 1 '1'
+0 1 '3'
+- '2'
+/(?[ [AC] ^ [BC] ])/
+0 1 'A'
+0 1 'B'
+- 'C'
+- 'D'
+/(?[\t(\t[\t^\tz\t]\t) ])/
+0 1 'j'
+- 'z'
+/(?s)^.{4}/
+0 4 'abcdef'
+0 4 'abcde'
+0 4 'abcd'
+- 'abc'
+/(?s)^(.{3,6}!)+$/
+0 11 'abc!defghi!'
+0 11 'abcdef!ghi!'
+0 16 'abc!def!ghi!jkl!'
+0 6 'ab!cd!'
+/[a-z]{5,}b|x/
+0 12 'abcdefghbijb'
+0 9 'abcdefghbij'
+0 6 'abcdeb'
+10 11 'abcdefghijx'
+/[a-z]{1,6}?s|x/
+0 2 'asbs'
+0 7 'abcdefs'
+5 12 'abcdefghijkss'
+11 12 'abcdefghijkx'
+/(a)b|/
+/a+bc/
+/a*bc/
+/a{3}bc/
+/(abc|a+z)/
+/ab\\idef/
+!unrecognized character follows \
+/(?X)ab\\idef/
+!unrecognized character after (? or (?-
+/x{5,4}/
+!numbers out of order in {} quantifier
+/z{65536}/
+!number too big in {} quantifier
+/[abcd/
+!missing terminating ] for character class
+/[\\B]/
+!escape sequence is invalid in character class
+/[\\R]/
+!escape sequence is invalid in character class
+/[\\X]/
+!escape sequence is invalid in character class
+/[z-a]/
+!range out of order in character class
+/^*/
+!quantifier does not follow a repeatable item
+/(abc/
+!missing closing parenthesis
+/(?# abc/
+!missing ) after (?# comment
+/(?z)abc/
+!unrecognized character after (? or (?-
+/.*b/
+/.*?b/
+/cat|dog|elephant/
+36 39 'this sentence eventually mentions a cat'
+62 70 'this sentences rambles on and on for a while and then reaches elephant'
+/(?i)cat|dog|elephant/
+36 39 'this sentence eventually mentions a CAT cat'
+48 56 'this sentences rambles on and on for a while to elephant ElePhant'
+/a|[bcd]/
+/(a|[^\\dZ])/
+/(a|b)*[\\s]/
+/(ab\\2)/
+!reference to non-existent subpattern
+/{4,5}abc/
+!quantifier does not follow a repeatable item
+/(a)(b)(c)\\2/
+0 4 'abcb'
+/(a)bc|(a)(b)\\2/
+0 3 'abc'
+0 3 'aba'
+/(a)(b)(c)(d)(e)\\6/
+!reference to non-existent subpattern
+/ab(?z)cd/
+!unrecognized character after (? or (?-
+/^abc|def/
+0 3 'abcdef'
+/.*((abc)$|(def))/
+0 6 'defabc'
+/)/
+!unmatched closing parenthesis
+/a[]b/
+!missing terminating ] for character class
+/[^aeiou ]{3,}/
+2 5 'co-processors, and for'
+/<.*>/
+3 16 'abc<def>ghi<klm>nop'
+/<.*?>/
+3 8 'abc<def>ghi<klm>nop'
+/(?U)<.*>/
+3 8 'abc<def>ghi<klm>nop'
+/(?U)<.*?>/
+3 16 'abc<def>ghi<klm>nop'
+/(?U)={3,}/
+3 6 'abc========def'
+/(?U)={3,}?/
+3 11 'abc========def'
+/(?<!bar|cattle)foo/
+0 3 'foo'
+3 6 'catfoo'
+- 'the barfoo'
+- 'and cattlefoo'
+/abc(?<=a+)b/
+!length of lookbehind assertion is not limited
+/(?<!(foo)a\\1)bar/
+/(a|(?m)a)/
+/(?i)^1234/
+/(^b|(?i)^d)/
+/(?s).*/
+/[abcd]/
+/(?i)[abcd]/
+/(?m)[xy]|(b|c)/
+/(?m)(^a|^b)/
+/(?m)(?i)(^a|^b)/
+/(a)(?(1)a|b|c)/
+!conditional subpattern contains more than two branches
+/(?(?=a)a|b|c)/
+!conditional subpattern contains more than two branches
+/(?(1a)/
+!missing closing parenthesis for condition
+/(?(1a))/
+!missing closing parenthesis for condition
+/(?(?i))/
+!atomic assertion expected after (?( or (?(?C)
+/(?(abc))/
+!reference to non-existent subpattern
+/(?(?<ab))/
+!atomic assertion expected after (?( or (?(?C)
+/((?s)blah)\\s+\\1/
+/((?i)b)/
+/(a*b|(?i:c*(?-i)d))/
+/a$/
+0 1 'a'
+0 1 'a\n'
+/(?m)a$/
+0 1 'a'
+0 1 'a\n'
+/(?m)\\Aabc/
+/(?m)^abc/
+/^((a+)(?U)([ab]+)(?-U)([bc]+)(\\w*))/
+0 18 'aaaaabbbbbcccccdef'
+/(?<=foo)[ab]/
+/(?<!foo)(alpha|omega)/
+/(?!alphabet)[ab]/
+/(?m)^(?<=foo\\n)bar/
+4 7 'foo\nbarbar'
+- 'rhubarb'
+- 'barbell'
+- 'abc\nbarton'
+/(?m)(?>^abc)/
+0 3 'abc'
+4 7 'def\nabc'
+- 'defabc'
+/(?<=ab(c+)d)ef/
+!length of lookbehind assertion is not limited
+/(?<=ab(?<=c+)d)ef/
+!length of lookbehind assertion is not limited
+/The next three are in testinput2 because they have variable length branches/
+/(?<=bullock|donkey)-cart/
+11 16 'the bullock-cart'
+8 13 'a donkey-cart race'
+- 'cart'
+- 'horse-and-cart'
+/(?<=ab(?i)x|y|z)/
+/(?>.*)(?<=(abcd)|(xyz))/
+0 12 'alphabetabcd'
+0 9 'endingxyz'
+/(?<=ab(?i)x(?-i)y|(?i)z|b)ZZ/
+4 6 'abxyZZ'
+4 6 'abXyZZ'
+1 3 'ZZZ'
+1 3 'zZZ'
+/(?<!(foo)a)bar/
+0 3 'bar'
+4 7 'foobbar'
+- 'fooabar'
+/^(xa|=?\\1a){2}$/
+0 6 'xa=xaa'
+- 'xa=xaaa'
+/^(xa|=?\\1a)+$/
+0 6 'xa=xaa'
+- 'xa=xaaa'
+/a[b-a]/
+!range out of order in character class
+/a[/
+!missing terminating ] for character class
+/*a/
+!quantifier does not follow a repeatable item
+/(*)b/
+!quantifier does not follow a repeatable item
+/abc)/
+!unmatched closing parenthesis
+/a**/
+!quantifier does not follow a repeatable item
+/)(/
+!unmatched closing parenthesis
+/\\1/
+!reference to non-existent subpattern
+/\\2/
+!reference to non-existent subpattern
+/(a)|\\2/
+!reference to non-existent subpattern
+/(?i)a[b-a]/
+!range out of order in character class
+/(?i)a[]b/
+!missing terminating ] for character class
+/(?i)a[/
+!missing terminating ] for character class
+/(?i)*a/
+!quantifier does not follow a repeatable item
+/(?i)(*)b/
+!quantifier does not follow a repeatable item
+/(?i)abc)/
+!unmatched closing parenthesis
+/(?i)(abc/
+!missing closing parenthesis
+/(?i)a**/
+!quantifier does not follow a repeatable item
+/(?i))(/
+!unmatched closing parenthesis
+/:(?:/
+!missing closing parenthesis
+/(?<%)b/
+!subpattern name expected
+/a(?{)b/
+!unrecognized character after (? or (?-
+/a(?{{})b/
+!unrecognized character after (? or (?-
+/a(?{}})b/
+!unrecognized character after (? or (?-
+/a(?{\"{\"})b/
+!unrecognized character after (? or (?-
+/a(?{\"{\"}})b/
+!unrecognized character after (? or (?-
+/(?(1?)a|b)/
+!missing closing parenthesis for condition
+/[a[:xyz:/
+!missing terminating ] for character class
+/(?<=x+)y/
+!length of lookbehind assertion is not limited
+/a{37,17}/
+!numbers out of order in {} quantifier
+/(a)bc(d)/
+0 4 'abcd'
+/(.{20})/
+0 20 'abcdefghijklmnopqrstuvwxyz'
+/(.{15})/
+0 15 'abcdefghijklmnopqrstuvwxyz'
+/(.{16})/
+0 16 'abcdefghijklmnopqrstuvwxyz'
+/^(a|(bc))de(f)/
+0 4 'adef'
+0 5 'bcdef'
+0 4 'adefghijk'
+/^abc\\00def/
+0 7 'abc\x00def'
+/word ((?:[a-zA-Z0-9]+ )((?:[a-zA-Z0-9]+ )((?:[a-zA-Z0-9]+ )((?:[a-zA-Z0-9]+\n)((?:[a-zA-Z0-9]+ )((?:[a-zA-Z0-9]+ )((?:[a-zA-Z0-9]+ )((?:[a-zA-Z0-9]+\n)?)?)?)?)?)?)?)?)?otherword/
+/.*X/
+/(?s).*X/
+/\\Biss\\B/
+1 4 'Mississippi'
+/iss/
+1 4 'Mississippi'
+/(?<=[Ms])iss/
+1 4 'Mississippi'
+/^iss/
+0 3 'ississippi'
+/.*iss/
+0 6 'abciss\nxyzisspqr'
+/.i./
+0 3 'Mississippi'
+0 3 'Missouri river'
+/^.is/
+0 3 'Mississippi'
+/^ab\\n/
+0 3 'ab\nab\ncd'
+/(?m)^ab\\n/
+0 3 'ab\nab\ncd'
+/(*ANY)(?m)^/
+0 0 'a\rb\nc\r\nxyz'
+/abc|bac/
+/(abc|bac)/
+/(abc|(c|dc))/
+/(abc|(d|de)c)/
+/a+/
+/(baa|a+)/
+/a{0,3}/
+/baa{3,}/
+/(abc|ab[cd])/
+/(a|.)/
+/a|ba|\\w/
+/abc(?=pqr)/
+/...(?<=abc)/
+/abc(?!pqr)/
+/ab./
+/ab[xyz]/
+/abc*/
+/ab.c*/
+/a.c*/
+/.c*/
+/ac*/
+/(a.c*|b.c*)/
+/a.c*|aba/
+/.+a/
+/(?=abcda)a.*/
+/(?=a)a.*/
+/a(b)*/
+/a\\d*/
+/ab\\d*/
+/a(\\d)*/
+/ab\\d+/
+/a(?(1)b)(.)/
+/a(?(1)bag|big)(.)/
+/a(?(1)bag|big)*(.)/
+/a(?(1)bag|big)+(.)/
+/a(?(1)b..|b..)(.)/
+/a?b?/
+0 1 'a'
+0 1 'b'
+0 2 'ab'
+0 0 ''
+/|-/
+0 0 'abcd'
+0 0 '-abc'
+/^.?abcd/
+/(?x)\\(             # ( at start\n  (?:           # Non-capturing bracket\n  (?>[^()]+)    # Either a sequence of non-brackets (no backtracking)\n  |             # Or\n  (?R)          # Recurse - i.e. nested bracketed string\n  )*            # Zero or more contents\n  \\)            # Closing )\n  /
+0 6 '(abcd)'
+0 6 '(abcd)xyz'
+3 9 'xyz(abcd)'
+0 10 '(ab(xy)cd)pqr'
+/(?x)\\(  ( (?>[^()]+) | (?R) )* \\) /
+0 10 '(ab(xy)cd)pqr'
+1 7 '1(abcd)(x(y)z)pqr'
+/(?x)\\(  (?: (?>[^()]+) | (?R) ) \\) /
+0 6 '(abcd)'
+3 7 '(ab(xy)cd)'
+4 7 '(a(b(c)d)e)'
+0 6 '((ab))'
+/(?x)\\(  (?: (?>[^()]+) | (?R) )? \\) /
+0 2 '()'
+8 13 '12(abcde(fsh)xyz(foo(bar))lmno)89'
+/(?x)\\( ( ( (?>[^()]+) | (?R) )* ) \\) /
+0 10 '(ab(xy)cd)'
+/(?x)\\( (123)? ( ( (?>[^()]+) | (?R) )* ) \\) /
+0 10 '(ab(xy)cd)'
+0 13 '(123ab(xy)cd)'
+/(?x)\\( ( (123)? ( (?>[^()]+) | (?R) )* ) \\) /
+0 10 '(ab(xy)cd)'
+0 13 '(123ab(xy)cd)'
+/(?x)\\( (((((((((( ( (?>[^()]+) | (?R) )* )))))))))) \\) /
+0 10 '(ab(xy)cd)'
+/(?x)\\( ( ( (?>[^()<>]+) | ((?>[^()]+)) | (?R) )* ) \\) /
+0 20 '(abcd(xyz<p>qrs)123)'
+/(?x)\\( ( ( (?>[^()]+) | ((?R)) )* ) \\) /
+0 10 '(ab(cd)ef)'
+0 16 '(ab(cd(ef)gh)ij)'
+/^[[:alnum:]]/
+/^[[:^alnum:]]/
+/^[[:alpha:]]/
+/^[[:^alpha:]]/
+/[_[:alpha:]]/
+/^[[:ascii:]]/
+/^[[:^ascii:]]/
+/^[[:blank:]]/
+/^[[:^blank:]]/
+/[\\n\\x0b\\x0c\\x0d[:blank:]]/
+/^[[:cntrl:]]/
+/^[[:digit:]]/
+/^[[:graph:]]/
+/^[[:lower:]]/
+/^[[:print:]]/
+/^[[:punct:]]/
+/^[[:space:]]/
+/^[[:upper:]]/
+/^[[:xdigit:]]/
+/^[[:word:]]/
+/^[[:^cntrl:]]/
+/^[12[:^digit:]]/
+/[01[:alpha:]%]/
+/[[.ch.]]/
+!POSIX collating elements are not supported
+/[[=ch=]]/
+!POSIX collating elements are not supported
+/[[:rhubarb:]]/
+!unknown POSIX class name
+/(?i)[[:upper:]]/
+0 1 'A'
+0 1 'a'
+/(?i)[[:lower:]]/
+0 1 'A'
+0 1 'a'
+/(?i)((?-i)[[:lower:]])[[:lower:]]/
+0 2 'ab'
+0 2 'aB'
+- 'Ab'
+- 'AB'
+/[\\200-\\110]/
+!range out of order in character class
+/^(?(0)f|b)oo/
+!reference to non-existent subpattern
+/(main(O)?)+/
+0 8 'mainmain'
+0 9 'mainOmain'
+/^(a(b)?)+$/
+0 3 'aba'
+/^(aa(bb)?)+$/
+0 6 'aabbaa'
+/^(aa|aa(bb))+$/
+0 6 'aabbaa'
+/^(aa(bb)??)+$/
+0 6 'aabbaa'
+/^(?:aa(bb)?)+$/
+0 6 'aabbaa'
+/^(aa(b(b))?)+$/
+0 6 'aabbaa'
+/^(?:aa(b(b))?)+$/
+0 6 'aabbaa'
+/^(?:aa(b(?:b))?)+$/
+0 6 'aabbaa'
+/^(?:aa(bb(?:b))?)+$/
+0 7 'aabbbaa'
+/^(?:aa(b(?:bb))?)+$/
+0 7 'aabbbaa'
+/^(?:aa(?:b(b))?)+$/
+0 6 'aabbaa'
+/^(?:aa(?:b(bb))?)+$/
+0 7 'aabbbaa'
+/^(aa(b(bb))?)+$/
+0 7 'aabbbaa'
+/^(aa(bb(bb))?)+$/
+0 8 'aabbbbaa'
+/(?x)#/
+/(?x)a#/
+/[\\s]/
+/[\\S]/
+/a(?i)b/
+0 2 'ab'
+0 2 'aB'
+- 'AB'
+/(a(?i)b)/
+0 2 'ab'
+0 2 'aB'
+- 'AB'
+/(?x)   (?i)abc/
+/(?x)#this is a comment\n  (?i)abc/
+/123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890/
+/\\Q\\E/
+0 0 ''
+/\\Q\\Ex/
+/ \\Q\\E/
+/a\\Q\\E/
+0 1 'abc'
+2 3 'bca'
+1 2 'bac'
+/a\\Q\\Eb/
+0 2 'abc'
+/\\Q\\Eabc/
+/x*+\\w/
+- 'xxxxx'
+/x?+/
+/x++/
+/x+y/
+/x{1,3}+/
+/(?i)x{1,3}+/
+/[^x]{1,3}+/
+/(?i)[^x]{1,3}+/
+/(x)*+/
+/(abc){1,3}+/
+/a+?+/
+!quantifier does not follow a repeatable item
+/a{2,3}?+b/
+!quantifier does not follow a repeatable item
+/(?U)a+?+/
+!quantifier does not follow a repeatable item
+/(?U)a{2,3}?+b/
+!quantifier does not follow a repeatable item
+/x(?U)a++b/
+0 6 'xaaaab'
+/(?U)xa++b/
+0 6 'xaaaab'
+/^x(?U)a+b/
+/^x(?U)(a+)b/
+/[.x.]/
+!POSIX collating elements are not supported
+/[=x=]/
+!POSIX collating elements are not supported
+/[:x:]/
+!POSIX named classes are supported only within a class
+/\\F/
+!PCRE2 does not support \F, \L, \l, \N{name}, \U, or \u
+/\\l/
+!PCRE2 does not support \F, \L, \l, \N{name}, \U, or \u
+/\\L/
+!PCRE2 does not support \F, \L, \l, \N{name}, \U, or \u
+/\\N{name}/
+!PCRE2 does not support \F, \L, \l, \N{name}, \U, or \u
+/\\u/
+!PCRE2 does not support \F, \L, \l, \N{name}, \U, or \u
+/\\U/
+!PCRE2 does not support \F, \L, \l, \N{name}, \U, or \u
+/\\N{4}/
+0 4 'abcdefg'
+/\\N{,}/
+!PCRE2 does not support \F, \L, \l, \N{name}, \U, or \u
+/\\N{25,ab}/
+!PCRE2 does not support \F, \L, \l, \N{name}, \U, or \u
+/[\\N]/
+!\N is not supported in a class
+/[\\N{4}]/
+!PCRE2 does not support \F, \L, \l, \N{name}, \U, or \u
+/[\\N{name}]/
+!PCRE2 does not support \F, \L, \l, \N{name}, \U, or \u
+/(?U)a{1,3}b/
+0 2 'ab'
+/[/
+!missing terminating ] for character class
+/[a-/
+!missing terminating ] for character class
+/[[:space:]/
+!missing terminating ] for character class
+/[[:space:]]/
+/[[:space:]abcde]/
+/(?x)< (?: (?(R) \\d++  | [^<>]*+) | (?R)) * >/
+0 2 '<>'
+0 6 '<abcd>'
+0 15 '<abc <123> hij>'
+5 10 '<abc <def> hij>'
+/(.*)\\d+/
+/(?s)(.*)\\d+/
+/(.*(xyz))\\d+\\2/
+/a[b]/
+/(?=a).*/
+/(?i)(?=abc).xyz/
+/(?=abc)(?i).xyz/
+/(?=a)(?=b)/
+/(?=.)a/
+/((?=abcda)a)/
+/((?=abcda)ab)/
+/()a/
+/(?:(?=.)|(?<!x))a/
+/(?(1)ab|ac)(.)/
+/(?(1)abz|acz)(.)/
+/(?(1)abz)(.)/
+/(?(1)abz)(1)23/
+/(a)+/
+/(a){2,3}/
+/(a)*/
+/[a]/
+/[ab]/
+/\\d456/
+/a^b/
+/(?m)^a/
+0 1 'abcde'
+3 4 'xy\nabc'
+- 'xyabc'
+/c|abc/
+/(?i)[ab]/
+/[ab](?i)cd/
+/abc(?C)def/
+0 6 'abcdef'
+4 10 '1234abcdef'
+- 'abcxyz'
+- 'abcxyzf'
+/abc(?C)de(?C1)f/
+3 9 '123abcdef'
+/(?C1)\\dabc(?C2)def/
+3 10 '1234abcdef'
+- 'abcdef'
+/(?C255)ab/
+/(?C256)ab/
+!number after (?C is greater than 255
+/(?Cab)xx/
+!unrecognized string delimiter follows (?C
+/(?C12vr)x/
+!closing parenthesis for (?C expected
+/(abc)(?C)de(?C1)f/
+3 9 '123abcdef'
+3 9 '123abcdefC-'
+/(?C0)(abc(?C1))*/
+0 9 'abcabcabc'
+/(\\d{3}(?C))*/
+0 3 '123'
+0 6 '123456'
+0 9 '123456789'
+/((xyz)(?C)p|(?C1)xyzabc)/
+0 6 'xyzabc'
+/(X)((xyz)(?C)p|(?C1)xyzabc)/
+0 7 'Xxyzabc'
+/(?=(abc))(?C)abcdef/
+0 6 'abcdef'
+/(?!(abc)(?C1)d)(?C2)abcxyz/
+0 6 'abcxyz'
+/(?<=(abc)(?C))xyz/
+3 6 'abcxyz'
+/a(b+)(c*)(?C1)/
+0 9 'abbbbbccc'
+/a(b+?)(c*?)(?C1)/
+0 2 'abbbbbccc'
+/(?C)abc/
+/(?C)^abc/
+/(?C)a|b/
+/a|(b)(?C)/
+0 1 'b'
+/x(ab|(bc|(de|(?R))))/
+0 3 'xab'
+0 3 'xbc'
+0 3 'xde'
+0 4 'xxab'
+/(a(?1)b)/
+/(a(?1)+b)/
+/(?1)/
+!reference to non-existent subpattern
+/((?2)(abc)/
+!missing closing parenthesis
+/^(abc)def(?1)/
+0 9 'abcdefabc'
+/^(a|b|c)=(?1)+/
+0 3 'a=a'
+0 3 'a=b'
+0 4 'a=bc'
+/^(a|b|c)=((?1))+/
+0 3 'a=a'
+0 3 'a=b'
+0 4 'a=bc'
+/a(?P<name1>b|c)d(?P<longername2>e)/
+0 4 'abde'
+0 4 'acde'
+/(?:a(?P<c>c(?P<d>d)))(?P<a>a)/
+/(?P<a>a)...(?P=a)bbb(?P>a)d/
+/(?i)^\\W*(?:(?P<one>(?P<two>.)\\W*(?P>one)\\W*(?P=two)|)|(?P<three>(?P<four>.)\\W*(?P>three)\\W*(?P=four)|\\W*.\\W*))\\W*$/
+0 4 '1221'
+0 37 'Satan, oscillate my metallic sonatas!'
+0 31 'A man, a plan, a canal: Panama!'
+0 26 'Able was I ere I saw Elba.'
+/((?(R)a|b))\\1(?1)?/
+0 2 'bb'
+0 3 'bbaa'
+/(?s)(.*)a/
+/(?s)(.*)a\\1/
+/(?s)(.*)a(b)\\2/
+/(?s)((.*)a|(.*)b)z/
+/(?s)((.*)a|(.*)b)z\\1/
+/(?s)((.*)a|(.*)b)z\\2/
+/(?s)((.*)a|(.*)b)z\\3/
+/(?s)((.*)a|^(.*)b)z\\3/
+/(?s)(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)a/
+/(?s)(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)a\\31/
+/(?s)(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)|(.*)a\\32/
+/(?n)(a)(bc)/
+0 3 'abc'
+/(?n)(?P<one>a)(bc)/
+0 3 'abc'
+/(?n)(a)(?P<named>bc)/
+/(aaa(?C1)bbb|ab)/
+0 6 'aaabbb'
+/ab(?P<one>cd)ef(?P<two>gh)/
+0 8 'abcdefgh'
+/(?P<Tes>)(?P<Test>)/
+/(?P<Test>)(?P<Tes>)/
+/(?P<Z>zz)(?P<A>aa)/
+0 4 'zzaa'
+/(?P<x>eks)(?P<x>eccs)/
+!two named subpatterns have the same name (PCRE2_DUPNAMES not set)
+/(?P<abc>abc(?P<def>def)(?P<abc>xyz))/
+!two named subpatterns have the same name (PCRE2_DUPNAMES not set)
+/\\[((?P<elem>\\d+)(,(?P>elem))*)\\]/
+0 31 '[10,20,30,5,5,4,4,2,43,23,4234]'
+- '[]'
+/\\[((?P<elem>\\d+)(,(?P>elem))*)?\\]/
+0 31 '[10,20,30,5,5,4,4,2,43,23,4234]'
+0 2 '[]'
+/(a(b(?2)c))?/
+/(a(b(?2)c))*/
+/(a(b(?2)c)){0,2}/
+/[ab]{1}+/
+/()(?1){1}/
+/()(?1)/
+/(?i)((w\\/|-|with)*(free|immediate)*.*?shipping\\s*[!.-]*)/
+0 48 'Baby Bjorn Active Carrier - With free SHIPPING!!'
+/a*.*b/
+/(a|b)*.?c/
+/abc(?C255)de(?C)f/
+/abcde/
+0 5 'abcde'
+- 'abcdfe'
+/a*b/
+0 2 'ab'
+0 5 'aaaab'
+5 6 'aaaacb'
+/a+b/
+0 2 'ab'
+0 5 'aaaab'
+- 'aaaacb'
+/(abc|def)x/
+0 4 'abcx'
+0 4 'defx'
+- 'abcdefzx'
+/(ab|cd){3,4}/
+0 6 'ababab'
+0 8 'abcdabcd'
+0 8 'abcdcdcdcdcd'
+/([ab]{,}c|xy)/
+- 'Note: that {,} does NOT introduce a quantifier'
+/([ab]{1,4}c|xy){4,5}?123/
+0 18 'aacaacaacaacaac123'
+/\\b.*/
+/(?s)\\b.*/
+/(?!.bcd).*/
+1 9 'Xbcd12345'
+/^(0?[1-9]|[12][0-9]|3[01])/(0?[1-9]|1[012])/(20)?\\d\\d$/
+/0{0,2}ABC/
+/\\d{3,}ABC/
+/\\d*ABC/
+/[abc]+DE/
+/[abc]?123/
+/^(?:\\d){3,5}X/
+0 4 '123X'
+0 5 '1234X'
+0 6 '12345X'
+- '1X'
+/(?ms)<(\\w+)/?>(.)*</(\\1)>/
+/line\\nbreak/
+10 20 'this is a line\nbreak'
+19 29 'line one\nthis is a line\nbreak in the second line'
+/(?i)(?-i)AbCd/
+0 4 'AbCd'
+- 'abcd'
+/a{11111111111111111111}/
+!number too big in {} quantifier
+/(){64294967295}/
+!number too big in {} quantifier
+/(){2,4294967295}/
+!number too big in {} quantifier
+/(?i:a)(?i:b)(?i:c)(?i:d)(?i:e)(?i:f)(?i:g)(?i:h)(?i:i)(?i:j)(k)(?i:l)A\\1B/
+0 15 'abcdefghijklAkB'
+/(?P<n0>a)(?P<n1>b)(?P<n2>c)(?P<n3>d)(?P<n4>e)(?P<n5>f)(?P<n6>g)(?P<n7>h)(?P<n8>i)(?P<n9>j)(?P<n10>k)(?P<n11>l)A\\11B/
+0 15 'abcdefghijklAkB'
+/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)A\\11B/
+0 15 'abcdefghijklAkB'
+/[^()]*(?:\\((?R)\\)[^()]*)*/
+0 0 '(this(and)that'
+0 15 '(this(and)that)'
+0 20 '(this(and)that)stuff'
+/[^()]*(?:\\((?>(?R))\\)[^()]*)*/
+0 0 '(this(and)that'
+0 15 '(this(and)that)'
+/[^()]*(?:\\((?R)\\))*[^()]*/
+0 0 '(this(and)that'
+0 15 '(this(and)that)'
+/(?:\\((?R)\\))*[^()]*/
+0 0 '(this(and)that'
+0 0 '(this(and)that)'
+0 8 '((this))'
+/(?:\\((?R)\\))|[^()]*/
+0 0 '(this(and)that'
+0 0 '(this(and)that)'
+0 6 '(this)'
+0 8 '((this))'
+/\\x{0000ff}/
+/^((?P<A>a1)|(?P<A>a2)b)/
+!two named subpatterns have the same name (PCRE2_DUPNAMES not set)
+/(?J)^((?P<A>a1)|(?P<A>a2)b)/
+0 2 'a1b'
+0 3 'a2b'
+0 2 'a1b'
+/(?J)(?|(?<a>)(?<b>)(?<a>)|(?<a>)(?<b>)(?<a>))/
+/(?J)^(?P<A>a)(?P<A>b)/
+0 2 'ab'
+/(?J)^(?P<A>a)(?P<A>b)|cd/
+0 2 'ab'
+0 2 'cd'
+/(?J)^(?P<A>a)(?P<A>b)|cd(?P<A>ef)(?P<A>gh)/
+0 6 'cdefgh'
+/^(?P<A>a) (?J:(?P<B>b)(?P<B>c)) (?P<A>d)/
+!two named subpatterns have the same name (PCRE2_DUPNAMES not set)
+/^(?P<A>a) (?J:(?P<B>b)(?P<B>c)) (?P<C>d)/
+0 6 'a bc d'
+/^(?P<A>a)?(?(A)a|b)/
+0 2 'aabc'
+0 1 'bc'
+- 'abc'
+/(?:(?(ZZ)a|b)(?P<ZZ>X))+/
+0 4 'bXaX'
+/(?:(?(2y)a|b)(X))+/
+!missing closing parenthesis for condition
+/(?:(?(ZA)a|b)(?P<ZZ>X))+/
+!reference to non-existent subpattern
+/(?:(?(ZZ)a|b)(?(ZZ)a|b)(?P<ZZ>X))+/
+0 6 'bbXaaX'
+/(?:(?(ZZ)a|\\(b\\))\\\\(?P<ZZ>X))+/
+0 8 '(b)\\Xa\\X'
+/(?P<ABC/
+!syntax error in subpattern name (missing terminator?)
+/(?:(?(A)(?P=A)a|b)(?P<A>X|Y))+/
+0 8 'bXXaYYaY'
+0 2 'bXYaXXaX'
+/()()()()()()()()()(?:(?(A)(?P=A)a|b)(?P<A>X|Y))+/
+0 8 'bXXaYYaY'
+/\\s*,\\s*/
+0 3 '\x0b,\x0b'
+0 3 '\x0c,\r'
+/(*LF)(?m)^abc/
+4 7 'xyz\nabc'
+5 8 'xyz\r\nabc'
+- 'xyz\rabc'
+- 'xyzabc\r'
+/(*CRLF)(?m)^abc/
+5 8 'xyz\r\nabclf>'
+- 'xyz\nabclf'
+- 'xyz\rabclf'
+/(*CR)(?m)^abc/
+4 7 'xyz\rabc'
+- 'xyz\nabc'
+- 'xyz\r\nabc'
+/(*BAD)(?m)^abc/
+!(*VERB) not recognized or malformed
+/(*LF).*/
+0 3 'abc\ndef'
+0 7 'abc\rdef'
+0 4 'abc\r\ndef'
+/(*CR).*/
+0 7 'abc\ndef'
+0 3 'abc\rdef'
+0 3 'abc\r\ndef'
+/(*CRLF).*/
+0 7 'abc\ndef'
+0 7 'abc\rdef'
+0 3 'abc\r\ndef'
+/(?s)\\w+(.)(.)?def/
+0 7 'abc\ndef'
+0 7 'abc\rdef'
+0 8 'abc\r\ndef'
+/(?P<B>25[0-5]|2[0-4]\\d|[01]?\\d?\\d)(?:\\.(?P>B)){3}/
+/(?x)()()()()()()()()()()()()()()()()()()()()\n ()()()()()()()()()()()()()()()()()()()()\n ()()()()()()()()()()()()()()()()()()()()\n ()()()()()()()()()()()()()()()()()()()()\n ()()()()()()()()()()()()()()()()()()()()\n (.(.))/
+0 2 'XY'
+/()[ab]xyz/
+/(|)[ab]xyz/
+/(|c)[ab]xyz/
+/(|c?)[ab]xyz/
+/(d?|c?)[ab]xyz/
+/(d?|c)[ab]xyz/
+/^a*b\\d/
+/^a*+b\\d/
+/^a*?b\\d/
+/^a+A\\d/
+0 5 'aaaA5'
+- 'aaaa5'
+/(?i)^a*A\\d/
+0 5 'aaaA5'
+0 5 'aaaa5'
+0 2 'a5'
+/(a*|b*)[cd]/
+/(a+|b*)[cd]/
+/(a*|b+)[cd]/
+/(a+|b+)[cd]/
+/a*\\d/
+/a*\\D/
+/0*\\d/
+/0*\\D/
+/a*\\s/
+/a*\\S/
+/ *\\s/
+/ *\\S/
+/a*\\w/
+/a*\\W/
+/=*\\w/
+/=*\\W/
+/\\d*a/
+/\\d*2/
+/\\d*\\d/
+/\\d*\\D/
+/\\d*\\s/
+/\\d*\\S/
+/\\d*\\w/
+/\\d*\\W/
+/\\D*a/
+/\\D*2/
+/\\D*\\d/
+/\\D*\\D/
+/\\D*\\s/
+/\\D*\\S/
+/\\D*\\w/
+/\\D*\\W/
+/\\s*a/
+/\\s*2/
+/\\s*\\d/
+/\\s*\\D/
+/\\s*\\s/
+/\\s*\\S/
+/\\s*\\w/
+/\\s*\\W/
+/\\S*a/
+/\\S*2/
+/\\S*\\d/
+/\\S*\\D/
+/\\S*\\s/
+/\\S*\\S/
+/\\S*\\w/
+/\\S*\\W/
+/\\w*a/
+/\\w*2/
+/\\w*\\d/
+/\\w*\\D/
+/\\w*\\s/
+/\\w*\\S/
+/\\w*\\w/
+/\\w*\\W/
+/\\W*a/
+/\\W*2/
+/\\W*\\d/
+/\\W*\\D/
+/\\W*\\s/
+/\\W*\\S/
+/\\W*\\w/
+/\\W*\\W/
+/[^a]+a/
+/(?i)[^a]+a/
+/(?i)[^a]+A/
+/[^a]+b/
+/[^a]+\\d/
+/a*[^a]/
+/(?P<abc>x)(?P<xyz>y)/
+0 2 'xy'
+/(?<abc>x)(?\'xyz\'y)/
+0 2 'xy'
+/(?<abc\'x)(?\'xyz\'y)/
+!syntax error in subpattern name (missing terminator?)
+/(?<abc>x)(?\'xyz>y)/
+!syntax error in subpattern name (missing terminator?)
+/(?P\'abc\'x)(?P<xyz>y)/
+!unrecognized character after (?P
+/^(?:(?(ZZ)a|b)(?<ZZ>X))+/
+0 4 'bXaX'
+0 2 'bXbX'
+- 'aXaX'
+- 'aXbX'
+/^(?P>abc)(?<abcd>xxx)/
+!reference to non-existent subpattern
+/^(?P>abc)(?<abc>x|y)/
+0 2 'xx'
+0 2 'xy'
+0 2 'yy'
+0 2 'yx'
+/^(?P>abc)(?P<abc>x|y)/
+0 2 'xx'
+0 2 'xy'
+0 2 'yy'
+0 2 'yx'
+/^((?(abc)a|b)(?<abc>x|y))+/
+0 4 'bxay'
+0 2 'bxby'
+- 'axby'
+/^(((?P=abc)|X)(?<abc>x|y))+/
+0 6 'XxXxxx'
+0 6 'XxXyyx'
+0 4 'XxXyxx'
+- 'x'
+/^(?1)(abc)/
+0 6 'abcabc'
+/^(?:(?:\\1|X)(a|b))+/
+0 4 'Xaaa'
+0 2 'Xaba'
+/^(?P>abc)[()](?<abc>)/
+/^((?(abc)y)[()](?P<abc>x))+/
+0 5 '(xy)x'
+/^(?P>abc)\\Q()\\E(?<abc>)/
+/^(?P>abc)[a\\Q(]\\E(](?<abc>)/
+/(?x)^(?P>abc) # this is (a comment)\n  (?<abc>)/
+/(?i)^\\W*(?:(?<one>(?<two>.)\\W*(?&one)\\W*\\k<two>|)|(?<three>(?<four>.)\\W*(?&three)\\W*\\k\'four\'|\\W*.\\W*))\\W*$/
+0 4 '1221'
+0 37 'Satan, oscillate my metallic sonatas!'
+0 31 'A man, a plan, a canal: Panama!'
+0 26 'Able was I ere I saw Elba.'
+/(?=(?\'abc\'\\w+))\\k<abc>:/
+0 5 'abcd:'
+/(?J)(?\'abc\'a|b)(?<abc>d|e)\\k<abc>{2}/
+0 4 'adaa'
+- 'addd'
+- 'adbb'
+/(?J)(?\'abc\'a|b)(?<abc>d|e)(?&abc){2}/
+0 4 'bdaa'
+0 4 'bdab'
+- 'bddd'
+/(?(<bc))/
+!syntax error in subpattern name (missing terminator?)
+/(?(\'\'))/
+!subpattern name expected
+/(?(\'R\')stuff)/
+!reference to non-existent subpattern
+/(?x)((abc (?(R) (?(R1)1) (?(R2)2) X  |  (?1)  (?2)   (?R) ))) /
+0 17 'abcabc1Xabc2XabcXabcabc'
+/(?x)(?<A> (?\'B\' abc (?(R) (?(R&A)1) (?(R&B)2) X  |  (?1)  (?2)   (?R) ))) /
+0 17 'abcabc1Xabc2XabcXabcabc'
+/(?x)(?<A> (?\'B\' abc (?(R) (?(R&C)1) (?(R&B)2) X  |  (?1)  (?2)   (?R) ))) /
+!reference to non-existent subpattern
+/(?x)^(?(DEFINE) abc | xyz ) /
+!DEFINE subpattern contains more than one branch
+/(?x)(?(DEFINE) abc) xyz/
+/(*LF)^a.b/
+0 3 'a\rb'
+- 'a\nb'
+/(*CR)^a.b/
+0 3 'a\nb'
+- 'a\rb'
+/(*ANYCRLF)^a.b/
+0 3 'a\x85b'
+- 'a\rb'
+- 'a\r\nb'
+/(*ANY)^a.b/
+- 'a\nb'
+- 'a\rb'
+- 'a\r\nb'
+- 'a\x85b'
+/(*NUL)^a.b/
+0 3 'a\nb'
+- 'a\x00b'
+/(*LF)^a./
+0 2 'a\r'
+- 'a\n'
+/(*CR)^a./
+0 2 'a\n'
+- 'a\r'
+/(*ANYCRLF)^a./
+0 2 'a\x85'
+- 'a\r'
+- 'a\n'
+- 'a\r\n'
+/(*ANY)^a./
+- 'a\n'
+- 'a\r'
+- 'a\r\n'
+- 'a\x85'
+/(*NUL)^a./
+0 2 'a\n'
+- 'a\x00'
+/(*LF)(?m)^b/
+2 3 'a\nb'
+- 'a\rb'
+/(*CR)(?m)^b/
+2 3 'a\rb'
+- 'a\nb'
+/(*ANYCRLF)(?m)^b/
+2 3 'a\rb'
+2 3 'a\nb'
+3 4 'a\r\nb'
+1 2 '\nb'
+/(*ANY)(?m)^b/
+2 3 'a\nb'
+2 3 'a\rb'
+3 4 'a\r\nb'
+2 3 'a\x85b'
+/(*NUL)(?m)^b/
+2 3 'a\x00b'
+- 'a\nb'
+/(*ANY)(?mx)^abc./
+0 4 'abc1 \nabc2 \x0babc3xx \x0cabc4 \rabc5xx \r\nabc6 \x85abc7 JUNK'
+/(*ANY)(?mx)abc.$/
+0 4 'abc1\n abc2\x0b abc3\x0c abc4\r abc5\r\n abc6\x85 abc7 abc9'
+/(*BSR_UNICODE)^a\\Rb/
+0 3 'a\nb'
+0 3 'a\rb'
+0 4 'a\r\nb'
+0 3 'a\x0bb'
+/(*BSR_UNICODE)^a\\R*b/
+0 2 'ab'
+0 3 'a\nb'
+0 3 'a\rb'
+0 4 'a\r\nb'
+/(*BSR_UNICODE)^a\\R+b/
+0 3 'a\nb'
+0 3 'a\rb'
+0 4 'a\r\nb'
+0 3 'a\x0bb'
+/(*BSR_UNICODE)^a\\R{1,3}b/
+0 3 'a\nb'
+0 4 'a\n\rb'
+0 5 'a\n\r\x85b'
+0 6 'a\r\n\r\nb'
+/(?&abc)X(?<abc>P)/
+3 6 'abcPXP123'
+/(?1)X(?<abc>P)/
+3 6 'abcPXP123'
+/(?:a(?&abc)b)*(?<abc>x)/
+3 13 '123axbaxbaxbx456'
+4 5 '123axbaxbaxb456'
+/(?:a(?&abc)b){1,5}(?<abc>x)/
+3 13 '123axbaxbaxbx456'
+/(?:a(?&abc)b){2,5}(?<abc>x)/
+3 13 '123axbaxbaxbx456'
+/(?:a(?&abc)b){2,}(?<abc>x)/
+3 13 '123axbaxbaxbx456'
+/(abc)(?i:(?1))/
+3 9 'defabcabcxyz'
+- 'DEFabcABCXYZ'
+/(abc)(?:(?i)(?1))/
+3 9 'defabcabcxyz'
+- 'DEFabcABCXYZ'
+/^(a)\\g-2/
+!reference to non-existent subpattern
+/^(a)\\g/
+!\g is not followed by a braced, angle-bracketed, or quoted name/number or by a plain number
+/^(a)\\g{0}/
+!reference to non-existent subpattern
+/^(a)\\g{3/
+!syntax error in subpattern number (missing terminator?)
+/^(a)\\g{aa}/
+!reference to non-existent subpattern
+/.+foo/
+0 4 'afoo'
+- '\r\nfoo'
+- '\nfoo'
+/(*CRLF).+foo/
+0 4 'afoo'
+0 4 '\nfoo'
+- '\r\nfoo'
+/(*ANY).+foo/
+0 4 'afoo'
+- '\nfoo'
+- '\r\nfoo'
+/(?s).+foo/
+0 4 'afoo'
+0 5 '\r\nfoo'
+0 4 '\nfoo'
+/(*ANY)(?m)^$/
+4 4 'abc\r\rxyz'
+4 4 'abc\n\rxyz'
+- 'abc\r\nxyz'
+/(*ANY)(?m)^$|^\\r\\n/
+5 5 'abc\r\n\r\n'
+/(*ANY)(?m)$/
+3 3 'abc\r\n\r\n'
+/(*ANYCRLF)(?mx)abc.$/
+0 4 'abc1\n abc2\x0b abc3\x0c abc4\r abc5\r\n abc6\x85 abc9'
+/(?m)^X/
+0 1 'XABC'
+/(ab|c)(?-1)/
+0 3 'abc'
+/xy(?+1)(abc)/
+0 8 'xyabcabc'
+- 'xyabc'
+/x(?-0)y/
+!a relative value of zero is not allowed
+/x(?-1)y/
+!reference to non-existent subpattern
+/x(?+0)y/
+!a relative value of zero is not allowed
+/x(?+1)y/
+!reference to non-existent subpattern
+/^(abc)?(?(-1)X|Y)/
+0 4 'abcX'
+0 1 'Y'
+- 'abcY'
+/^((?(+1)X|Y)(abc))+/
+0 8 'YabcXabc'
+0 12 'YabcXabcXabc'
+- 'XabcXabc'
+/(?(-1)a)/
+!reference to non-existent subpattern
+/((?(-1)a))/
+/((?(-2)a))/
+!reference to non-existent subpattern
+/^(?(+1)X|Y)(.)/
+0 2 'Y!'
+/(?<A>tom|bon)-\\k{A}/
+0 7 'tom-tom'
+0 7 'bon-bon'
+- 'tom-bon'
+/\\g{A/
+!syntax error in subpattern name (missing terminator?)
+/(?|(abc)|(xyz))/
+1 4 '>abc<'
+1 4 '>xyz<'
+/(x)(?|(abc)|(xyz))(x)/
+0 5 'xabcx'
+0 5 'xxyzx'
+/(x)(?|(abc)(pqr)|(xyz))(x)/
+0 8 'xabcpqrx'
+0 5 'xxyzx'
+/\\H++X/
+- 'XXXX'
+/\\H+\\hY/
+0 6 'XXXX Y'
+/\\H+ Y/
+/\\h+A/
+/\\v*B/
+/\\V+\\x0a/
+/A+\\h/
+/ *\\H/
+/A*\\v/
+/\\x0b*\\V/
+/\\d+\\h/
+/\\d*\\v/
+/S+\\h\\S+\\v/
+/\\w{3,}\\h\\w+\\v/
+/\\h+\\d\\h+\\w\\h+\\S\\h+\\H/
+/\\v+\\d\\v+\\w\\v+\\S\\v+\\V/
+/\\H+\\h\\H+\\d/
+/\\V+\\v\\V+\\w/
+/(?x)\\( (?: [^()]* | (?R) )* \\)/
+/[\\E]AAA/
+!missing terminating ] for character class
+/[\\Q\\E]AAA/
+!missing terminating ] for character class
+/[^\\E]AAA/
+!missing terminating ] for character class
+/[^\\Q\\E]AAA/
+!missing terminating ] for character class
+/[\\E^]AAA/
+!missing terminating ] for character class
+/[\\Q\\E^]AAA/
+!missing terminating ] for character class
+/A(*PRUNE)B(*SKIP)C(*THEN)D(*COMMIT)E(*F)F(*FAIL)G(?!)H(*ACCEPT)I/
+/a(*MARK)b/
+!(*MARK) must have an argument
+/\\g6666666666/
+!subpattern number is too big
+/[\\g6666666666]/
+/(?1)\\c[/
+!reference to non-existent subpattern
+/(*CRLF).+A/
+- '\r\nA'
+/(*CRLF)\\nA/
+1 3 '\r\nA'
+/(*CRLF)[\\r\\n]A/
+1 3 '\r\nA'
+/(*CRLF)(\\r|\\n)A/
+1 3 '\r\nA'
+/a(*CR)b/
+!(*VERB) not recognized or malformed
+/(*CR)a.b/
+0 3 'a\nb'
+- 'a\rb'
+/(*LF)(*CR)a.b/
+0 3 'a\nb'
+- 'a\rb'
+/(*CRLF)(*LF)a.b/
+0 3 'a\rb'
+- 'a\nb'
+/(*CRLF)a.b/
+0 3 'a\rb'
+0 3 'a\nb'
+- 'a\r\nb'
+/(*CR)(*ANYCRLF)a.b/
+- 'a\rb'
+- 'a\nb'
+- 'a\r\nb'
+/(*CR)(*ANY)a.b/
+- 'a\rb'
+- 'a\nb'
+- 'a\r\nb'
+- 'a\x85b'
+/(*ANY).*/
+0 3 'abc\r\ndef'
+/(*ANYCRLF).*/
+0 3 'abc\r\ndef'
+/(*NUL)^.*/
+0 3 'a\nb\x00ccc'
+/(*NUL)(?s)^.*/
+0 7 'a\nb\x00ccc'
+/(*NUL)(?m)^x/
+3 4 'ab\x00xy'
+/(*NUL)^X\\NY/
+0 3 'X\nY'
+0 3 'X\rY'
+- 'X\x00Y'
+/(*BSR_ANYCRLF)a\\Rb/
+0 3 'a\rb'
+0 3 'a\nb'
+0 4 'a\r\nb'
+- 'a\x85b'
+/(*BSR_UNICODE)a\\Rb/
+0 3 'a\rb'
+0 3 'a\nb'
+0 4 'a\r\nb'
+0 3 'a\x85b'
+/(*BSR_ANYCRLF)a\\R?b/
+0 3 'a\rb'
+0 3 'a\nb'
+0 4 'a\r\nb'
+- 'a\x85b'
+/(*BSR_UNICODE)a\\R?b/
+0 3 'a\rb'
+0 3 'a\nb'
+0 4 'a\r\nb'
+0 3 'a\x85b'
+/(*BSR_ANYCRLF)a\\R{2,4}b/
+0 5 'a\r\n\nb'
+0 5 'a\n\r\rb'
+0 10 'a\r\n\r\n\r\n\r\nb'
+- 'a\x85\x85b'
+/(*BSR_UNICODE)a\\R{2,4}b/
+0 4 'a\r\rb'
+0 5 'a\n\n\nb'
+0 7 'a\r\n\n\r\rb'
+0 4 'a\x85\x85b'
+/(*BSR_ANYCRLF)(*CRLF)a\\Rb/
+0 3 'a\nb'
+0 3 'a\rb'
+/(*CRLF)(*BSR_UNICODE)a\\Rb/
+0 3 'a\x85b'
+/(*CRLF)(*BSR_ANYCRLF)(*CR)ab/
+/(?<a>)(?&)/
+!subpattern name expected
+/(?<abc>)(?&a)/
+!reference to non-existent subpattern
+/(?<a>)(?&aaaaaaaaaaaaaaaaaaaaaaa)/
+!reference to non-existent subpattern
+/(?+-a)/
+!digit expected after (?+
+/(?-+a)/
+!unrecognized character after (? or (?-
+/(?(-1))/
+!reference to non-existent subpattern
+/(?(+10))/
+!reference to non-existent subpattern
+/(?(10))/
+!reference to non-existent subpattern
+/(?(+2))()()/
+/(?(2))()()/
+/\\k\'\'/
+!subpattern name expected
+/\\k<>/
+!subpattern name expected
+/\\k{}/
+!subpattern name expected
+/\\k/
+!\k is not followed by a braced, angle-bracketed, or quoted name
+/\\kabc/
+!\k is not followed by a braced, angle-bracketed, or quoted name
+/(?P=)/
+!subpattern name expected
+/(?P>)/
+!subpattern name expected
+/[[:foo:]]/
+!unknown POSIX class name
+/[[:1234:]]/
+!unknown POSIX class name
+/[[:f\\oo:]]/
+!unknown POSIX class name
+/[[: :]]/
+!unknown POSIX class name
+/[[:...:]]/
+!unknown POSIX class name
+/[[:l\\ower:]]/
+!unknown POSIX class name
+/[[:abc\\:]]/
+!unknown POSIX class name
+/[abc[:x\\]pqr:]]/
+!unknown POSIX class name
+/[[:a\\dz:]]/
+!unknown POSIX class name
+/(^(a|b\\g<-1\'c))/
+!syntax error in subpattern number (missing terminator?)
+/^(?+1)(?<a>x|y){0}z/
+0 2 'xzxx'
+0 2 'yzyy'
+- 'xxz'
+/(\\3)(\\1)(a)/
+- 'cat'
+/TA]/
+6 9 'The ACTA] comes'
+/(?2)[]a()b](abc)/
+!reference to non-existent subpattern
+/(?2)[^]a()b](abc)/
+!reference to non-existent subpattern
+/(?1)[]a()b](abc)/
+0 7 'abcbabc'
+- 'abcXabc'
+/(?1)[^]a()b](abc)/
+0 7 'abcXabc'
+- 'abcbabc'
+/(?2)[]a()b](abc)(xyz)/
+0 10 'xyzbabcxyz'
+/(?&N)[]a(?<N>)](?<M>abc)/
+!reference to non-existent subpattern
+/(?&N)[]a(?<N>)](abc)/
+!reference to non-existent subpattern
+/a[^]b/
+!missing terminating ] for character class
+/a(?!)b/
+/(?!)?a/
+0 1 'ab'
+/a(*FAIL)+b/
+!quantifier does not follow a repeatable item
+/(abc|pqr|123){0}[xyz]/
+/xyz/
+0 3 'xyz'
+3 6 'abcxyz'
+- 'abc'
+- 'abcxypqr'
+/(*NO_START_OPT)xyz/
+3 6 'abcxyz'
+- 'abc'
+- 'abcxypqr'
+/(*NO_AUTO_POSSESS)a+b/
+/^\"((?(?=[a])[^\"])|b)*\"$/
+0 4 '\"ab\"'
+/^X(?5)(a)(?|(b)|(q))(c)(d)Y/
+!reference to non-existent subpattern
+/^X(?&N)(a)(?|(b)|(q))(c)(d)(?<N>Y)/
+0 7 'XYabcdY'
+/Xa{2,4}b/
+/Xa{2,4}?b/
+/Xa{2,4}+b/
+/X\\d{2,4}b/
+/X\\d{2,4}?b/
+/X\\d{2,4}+b/
+/X\\D{2,4}b/
+/X\\D{2,4}?b/
+/X\\D{2,4}+b/
+/X[abc]{2,4}b/
+/X[abc]{2,4}?b/
+/X[abc]{2,4}+b/
+/X[^a]{2,4}b/
+/X[^a]{2,4}?b/
+/X[^a]{2,4}+b/
+/(Y)X\\1{2,4}b/
+/(Y)X\\1{2,4}?b/
+/(Y)X\\1{2,4}+b/
+/\\++\\KZ|\\d+X|9+Y/
+/Z(*F)/
+/Z(?!)/
+/dog(sbody)?/
+/dog(sbody)??/
+/dog|dogsbody/
+/dogsbody|dog/
+/\\bthe cat\\b/
+/abc\\K123/
+6 9 'xyzabc123pqr'
+/(?<=abc)123/
+6 9 'xyzabc123pqr'
+/\\babc\\b/
+3 6 '+++abc+++'
+/(?&word)(?&element)(?(DEFINE)(?<element><[^m][^>]>[^<])(?<word>\\w*+))/
+/(?&word)(?&element)(?(DEFINE)(?<element><[^\\d][^>]>[^<])(?<word>\\w*+))/
+/(ab)(x(y)z(cd(*ACCEPT)))pq/
+/abc\\K/
+3 3 'abcdef'
+/^(?:(?=abc)|abc\\K)/
+0 0 'abcdef'
+/^a?b?/
+0 0 'xyz'
+0 0 'xyzabc'
+/^(?<name>a|b\\g<name>c)/
+0 1 'aaaa'
+0 3 'bacxxx'
+0 5 'bbaccxxx'
+0 7 'bbbacccxx'
+/^(?<name>a|b\\g\'name\'c)/
+0 1 'aaaa'
+0 3 'bacxxx'
+0 5 'bbaccxxx'
+0 7 'bbbacccxx'
+/^(a|b\\g<1>c)/
+0 1 'aaaa'
+0 3 'bacxxx'
+0 5 'bbaccxxx'
+0 7 'bbbacccxx'
+/^(a|b\\g\'1\'c)/
+0 1 'aaaa'
+0 3 'bacxxx'
+0 5 'bbaccxxx'
+0 7 'bbbacccxx'
+/^(a|b\\g\'-1\'c)/
+0 1 'aaaa'
+0 3 'bacxxx'
+0 5 'bbaccxxx'
+0 7 'bbbacccxx'
+/(^(a|b\\g<-1>c))/
+0 1 'aaaa'
+0 3 'bacxxx'
+0 5 'bbaccxxx'
+0 7 'bbbacccxx'
+/(?-i:\\g<name>)(?i:(?<name>a))/
+1 3 'XaaX'
+1 3 'XAAX'
+/(?i:\\g<name>)(?-i:(?<name>a))/
+1 3 'XaaX'
+- 'XAAX'
+/(?-i:\\g<+1>)(?i:(a))/
+1 3 'XaaX'
+1 3 'XAAX'
+/(?<n>a|b|c)\\g<n>*/
+0 3 'abc'
+0 8 'accccbbb'
+/^X(?7)(a)(?|(b)|(q)(r)(s))(c)(d)(Y)/
+0 7 'XYabcdY'
+/(?<=b(?1)|zzz)(a)/
+3 4 'xbaax'
+4 5 'xzzzax'
+/(a)(?<=b\\1)/
+/(a)(?<=b+(?1))/
+!length of lookbehind assertion is not limited
+/(a+)(?<=b(?1))/
+!length of lookbehind assertion is not limited
+/(a(?<=b(?1)))/
+!length of lookbehind assertion is not limited
+/(?<=b(?1))xyz/
+!reference to non-existent subpattern
+/(?<=b(?1))xyz(b+)pqrstuvew/
+!length of lookbehind assertion is not limited
+/(a|bc)\\1/
+/(a|bc)\\1{2,3}/
+/(a|bc)(?1)/
+/(a|b\\1)(a|b\\1)/
+/(a|b\\1){2}/
+/(a|bbbb\\1)(a|bbbb\\1)/
+/(a|bbbb\\1){2}/
+/(?>.*/)foo/
+/(?|(?<a>A)|(?<a>B))/
+0 1 'AB'
+0 1 'BA'
+/(?|(?<a>A)|(?<b>B))/
+!different names for subpatterns of the same number are not allowed
+/(?Jx)(?:a(?<quote> (?<apostrophe>\')|(?<realquote>\")) |\n    b(?<quote> (?<apostrophe>\')|(?<realquote>\")) )\n    (?(\'quote\')[a-z]+|[0-9]+)/
+0 7 'a\"aaaaa'
+0 7 'b\"aaaaa'
+- 'b\"11111'
+- 'a\"11111'
+/(?J)(?:a(?<digit>[0-5])|b(?<digit>[4-7]))c(?(<digit>)d|e)/
+0 4 'a4cd'
+0 4 'b4cd'
+- 'a6cd'
+- 'a6ce'
+/(?Jx)^(?|(a)(b)(c)(?<D>d)|(?<D>e)) (?(\'D\')X|Y)/
+0 5 'abcdX'
+0 2 'eX'
+- 'abcdY'
+- 'ey'
+/(?Jx)(?<A>a) (b)(c)  (?<A>d  (?(R&A)$ | (?4)) )/
+0 5 'abcdd'
+- 'abcdde'
+/abcd*/
+/(?i)abcd*/
+/abc\\d*/
+/(a)bc\\1*/
+/abc[de]*/
+/i(?(DEFINE)(?<s>a))/
+0 1 'i'
+/()i(?(1)a)/
+0 2 'ia'
+/(?i)a(?s)b|c/
+/(?i)a(?s-i)b|c/
+/^(ab(c\\1)d|x){2}$/
+0 6 'xabcxd'
+/^(?&t)*+(?(DEFINE)(?<t>.))$/
+/^(?&t)*(?(DEFINE)(?<t>.))$/
+/(?>a\\Kb)z|(ab)/
+0 2 'ab'
+/(?P<L1>(?P<L2>0|)|(?P>L2)(?P>L1))/
+0 0 'abcd'
+0 1 '0abc'
+/abc(*MARK:)pqr/
+!(*MARK) must have an argument
+/abc(*:)pqr/
+!(*MARK) must have an argument
+/(*COMMIT:X)/
+/A(*COMMIT)B/
+- 'ACABX'
+/A(*THEN)B|A(*THEN)C/
+0 2 'AC'
+/A(*PRUNE)B|A(*PRUNE)C/
+- 'AC'
+/^A(*:A)B|^X(*:A)Y/
+- 'XAQQ'
+/(?x)^(ab (c+(*THEN)cd) | xyz)/
+- 'abcccd'
+/(?x)^(ab (c+(*PRUNE)cd) | xyz)/
+- 'abcccd'
+/(?x)^(ab (c+(*FAIL)cd) | xyz)/
+- 'abcccd'
+/(?>.(*ACCEPT))*?5/
+0 1 'abcde'
+/(.(*ACCEPT))*?5/
+0 1 'abcde'
+/(.(*ACCEPT))5/
+0 1 'abcde'
+/(.(*ACCEPT))*5/
+0 1 'abcde'
+/A\\NB./
+0 4 'ACBD'
+- 'A\nB'
+- 'ACB\n'
+/(?s)A\\NB./
+0 4 'ACBD'
+0 4 'ACB\n'
+- 'A\nB'
+/(*CRLF)A\\NB/
+0 3 'A\nB'
+0 3 'A\rB'
+- 'A\r\nB'
+/\\R+b/
+/\\R+\\n/
+/\\R+\\d/
+/\\d*\\R/
+/\\s*\\R/
+0 2 ' \n'
+0 2 ' \r'
+0 3 ' \r\n'
+/\\S*\\R/
+0 2 'a\n'
+/X\\h*\\R/
+0 3 'X \n'
+/X\\H*\\R/
+0 3 'X\r\n'
+/X\\H+\\R/
+0 3 'X\r\n'
+/X\\H++\\R/
+- 'X\r\n'
+/(?<=abc)def/
+/(?m)abc$/
+0 3 'abc'
+0 3 'abc\n'
+/abc\\z/
+0 3 'abc'
+/abc\\Z/
+0 3 'abc'
+/abc\\b/
+0 3 'abc'
+/abc\\B/
+- 'abc'
+/.+/
+/^\\c\xc4\xa3/
+!\c must be followed by a printable ASCII character
+/^\\c/
+!\c at end of pattern
+/(?P<abn>(?P=abn)xxx)/
+/(a\\1z)/
+/(?P<abn>(?P=abn)(?<badstufxxx)/
+!syntax error in subpattern name (missing terminator?)
+/(?P<abn>(?P=axn)xxx)/
+!reference to non-existent subpattern
+/(?P<abn>(?P=axn)xxx)(?<axn>yy)/
+/(?s)(\\R*)(.)/
+0 1 '\r\n'
+0 5 '\r\r\n\n\r'
+0 5 '\r\r\n\n\r\n'
+/(?s)(\\R)*(.)/
+0 1 '\r\n'
+0 5 '\r\r\n\n\r'
+0 5 '\r\r\n\n\r\n'
+/(?s)((?>\\r\\n|\\n|\\x0b|\\f|\\r|\\x85)*)(.)/
+0 1 '\r\n'
+0 5 '\r\r\n\n\r'
+0 5 '\r\r\n\n\r\n'
+/(a)++1234/
+/([abc])++1234/
+/(?<=(abc)+)X/
+!length of lookbehind assertion is not limited
+/(^ab)/
+/(^ab)++/
+/(^ab|^)+/
+/(^ab|^)++/
+/(?:^ab)/
+/(?:^ab)++/
+/(?:^ab|^)+/
+/(?:^ab|^)++/
+/(.*ab)/
+/(.*ab)++/
+/(.*ab|.*)+/
+/(.*ab|.*)++/
+/(?:.*ab)/
+/(?:.*ab)++/
+/(?:.*ab|.*)+/
+/(?:.*ab|.*)++/
+/(?=a)[bcd]/
+/((?=a))[bcd]/
+/((?=a))+[bcd]/
+/((?=a))++[bcd]/
+/(?i)(?=a+)[bcd]/
+/(?i)(?=a+?)[bcd]/
+/(?i)(?=a++)[bcd]/
+/(?i)(?=a{3})[bcd]/
+/(abc)\\1+/
+/(?1)(?:(b(*ACCEPT))){0}/
+0 1 'b'
+/(?1)(?:(b(*ACCEPT))){0}c/
+0 2 'bc'
+- 'b'
+/(?1)(?:((*ACCEPT))){0}c/
+0 1 'c'
+/^.*?(?(?=a)a|bc)/
+0 2 'ba'
+/^.*?(?(?=a)a(*THEN)b)c/
+- 'ac'
+/^.*?(a(*THEN)b)c/
+- 'aabc'
+/(?x)^.*? (?1) c (?(DEFINE)(a(*THEN)b))/
+0 4 'aabc'
+/^.*?(a(*THEN)b|z)c/
+0 4 'aabc'
+/^.*?(z|a(*THEN)b)c/
+0 4 'aabc'
+/(?=a*(*ACCEPT)b)c/
+0 1 'c'
+/(?1)c(?(DEFINE)((*ACCEPT)b))/
+0 1 'c'
+/(?>(*ACCEPT)b)c/
+0 0 'c'
+/(?:(?>(a)))+a%/
+1 4 '%aa%'
+/(a)b|ac/
+0 2 'ac'
+/(a)(b)x|abc/
+0 3 'abc'
+/(?(DEFINE)(a(?2)|b)(b(?1)|a))(?:(?1)|(?2))/
+/(a(?2)|b)(b(?1)|a)(?:(?1)|(?2))/
+/(a(?2)|b)(b(?1)|a)(?1)(?2)/
+/(abc)(?1)/
+/(?:(foo)|(bar)|(baz))X/
+3 7 'bazfooX'
+6 10 'foobazbarX'
+3 7 'barfooX'
+0 4 'bazX'
+/^(?=(a)){0}b(?1)/
+/[:a[:abc]b:]/
+/^(a(*:A)(d|e(*:B))z|aeq)/
+0 3 'adz'
+0 3 'aez'
+0 3 'aeqwerty'
+/.(*F)/
+/\\btype\\b\\W*?\\btext\\b\\W*?\\bjavascript\\b/
+/\\btype\\b\\W*?\\btext\\b\\W*?\\bjavascript\\b|\\burl\\b\\W*?\\bshell:|<input\\b.*?\\btype\\b\\W*?\\bimage\\b|\\bonkeyup\\b\\W*?\\=/
+/a(*SKIP)c|b(*ACCEPT)|/
+1 1 'a'
+/a(*SKIP)c|b(*ACCEPT)cd(*ACCEPT)|x/
+1 2 'ax'
+/a*(*ACCEPT)b/
+/(*ACCEPT)a/
+0 0 'bax'
+/z(*ACCEPT)a/
+3 4 'baxzbx'
+/^(?>a+)(?>(z+))\\w/
+0 9 'aaaazzzzb'
+- 'aazz'
+/(.)(\\1|a(?2))/
+0 3 'bab'
+/\\1|(.)(?R)\\1/
+0 5 'cbbbc'
+/(.)((?(1)c|a)|a(?2))/
+- 'baa'
+/a[\\NB]c/
+!\N is not supported in a class
+/a[B-\\Nc]/
+!\N is not supported in a class
+/a[B\\Nc]/
+!\N is not supported in a class
+/(a)(?2){0,1999}?(b)/
+/(a)(?(DEFINE)(b))(?2){0,1999}?(?2)/
+/(?x)(A|P)(*:A)(B|P) | (X|P)(X|P)(*:B)(Y|P)/
+1 3 'AABC'
+0 3 'XXYZ'
+- 'XAQQ'
+- 'XAQQXZZ'
+/(b|q)(*:m)f|a(*:n)w/
+0 2 'aw'
+- 'abc'
+/(q|b)(*:m)f|a(*:n)w/
+0 2 'aw'
+- 'abc'
+/^a(*:X)bcde/
+/(?=(*:x))(q|)/
+0 0 'abc'
+/(?=(*:x))((*:y)q|)/
+0 0 'abc'
+/(?=(*:x))(?:(*:y)q|)/
+0 0 'abc'
+/(?=(*:x))(?>(*:y)q|)/
+0 0 'abc'
+/(?=a(*:x))(?!a(*:y)c)/
+0 0 'ab'
+/(?=a(*:x))(?=a(*:y)c|)/
+0 0 'ab'
+/(..)\\1/
+/(?i)(..)\\1/
+/(..)\\1{2,}/
+/(?i)(..)\\1{2,}/
+/(?i)(..)\\1{2,}?x/
+/^(..)\\1/
+/^(..)\\1{2,3}x/
+0 7 'abababx'
+0 9 'ababababx'
+/^(..)\\1{2,3}?x/
+0 7 'abababx'
+0 9 'ababababx'
+/^(..)(\\1{2,3})ab/
+0 8 'abababab'
+/^\\R/
+/^\\R{2,3}x/
+0 3 '\r\rx'
+0 4 '\r\r\rx'
+/^\\R{2,3}?x/
+0 3 '\r\rx'
+0 4 '\r\r\rx'
+/^\\R?x/
+0 1 'x'
+0 2 '\rx'
+/^\\R+x/
+0 2 '\rx'
+/(*CRLF)^a$/
+/(*CRLF)(?m)^a$/
+/(*CRLF)^(a$|a\\r)/
+/(*CRLF)(?m)^(a$|a\\r)/
+/(*CRLF)./
+/(*CRLF).{2,3}/
+/(*CRLF).{2,3}?/
+/AB(C(D))(E(F))?(?(?=\\2)(?=\\4))/
+0 4 'ABCDGHI'
+/.*?a(*PRUNE)b/
+/(?s).*?a(*PRUNE)b/
+/(?s)^a(*PRUNE)b/
+/.*?a(*SKIP)b/
+/(?m)(?>.*abc)/
+/(?m)(?:.*abc)/
+/(?:(a)+(?C1)bb|aa(?C2)b)/
+0 3 'aab'
+/(?:(a)++(?C1)bb|aa(?C2)b)/
+0 3 'aab'
+/(?:(?>(a))(?C1)bb|aa(?C2)b)/
+0 3 'aab'
+/(?:(?1)(?C1)x|ab(?C2))((a)){0}/
+1 3 'aab'
+/(?1)(?C1)((a)(?C2)){0}/
+0 1 'aab'
+/(?:(a)+(?C1)bb|aa(?C2)b)++/
+0 3 'aab'
+/(ab)x|ab/
+0 2 'ab'
+/(?<=123)(*MARK:xx)abc/
+/123\\Kabc/
+/^(?(?=a)aa|bb)/
+0 2 'bb'
+/(?C1)^(?C2)(?(?C99)(?=(?C3)a(?C4))(?C5)a(?C6)a(?C7)|(?C8)b(?C9)b(?C10))(?C11)/
+0 2 'bb'
+/(?!a(*COMMIT)b)ac|ad/
+0 2 'ac'
+0 2 'ad'
+/^(?!a(*THEN)b|ac)../
+0 2 'ad'
+- 'ac'
+/^(?=a(*THEN)b|ac)/
+0 0 'ac'
+/\\A.*?(?:a|b(*THEN)c)/
+0 2 'ba'
+/\\A.*?(?:a|b(*THEN)c)++/
+0 2 'ba'
+/\\A.*?(?:a|b(*THEN)c|d)/
+0 2 'ba'
+/(?:(a(*MARK:X)a+(*SKIP:X)b)){0}(?:(?1)|aac)/
+0 3 'aac'
+/\\A.*?(a|b(*THEN)c)/
+0 2 'ba'
+/^(A(*THEN)B|A(*THEN)D)/
+0 2 'AD'
+/(?!b(*THEN)a)bn|bnn/
+0 2 'bnn'
+/(?(?=b(*SKIP)a)bn|bnn)/
+0 3 'bnn'
+/(?=b(*THEN)a|)bn|bnn/
+0 2 'bnn'
+/(?J)(?|(?<n>f)|(?<n>b))/
+/(?J)(?<a>abc)(?<a>z)\\k<a>()/
+/a*[bcd]/
+/[bcd]*a/
+/(?x)\\D+\\D \\D+\\d \\D+\\S \\D+\\s \\D+\\W \\D+\\w \\D+. \\D+\\R \\D+\\H \\D+\\h \\D+\\V \\D+\\v \\D+\\Z \\D+\\z \\D+$/
+/(?x)\\d+\\D \\d+\\d \\d+\\S \\d+\\s \\d+\\W \\d+\\w \\d+. \\d+\\R \\d+\\H \\d+\\h \\d+\\V \\d+\\v \\d+\\Z \\d+\\z \\d+$/
+/(?x)\\S+\\D \\S+\\d \\S+\\S \\S+\\s \\S+\\W \\S+\\w \\S+. \\S+\\R \\S+\\H \\S+\\h \\S+\\V \\S+\\v \\S+\\Z \\S+\\z \\S+$/
+/(?x)\\s+\\D \\s+\\d \\s+\\S \\s+\\s \\s+\\W \\s+\\w \\s+. \\s+\\R \\s+\\H \\s+\\h \\s+\\V \\s+\\v \\s+\\Z \\s+\\z \\s+$/
+/(?x)\\W+\\D \\W+\\d \\W+\\S \\W+\\s \\W+\\W \\W+\\w \\W+. \\W+\\R \\W+\\H \\W+\\h \\W+\\V \\W+\\v \\W+\\Z \\W+\\z \\W+$/
+/(?x)\\w+\\D \\w+\\d \\w+\\S \\w+\\s \\w+\\W \\w+\\w \\w+. \\w+\\R \\w+\\H \\w+\\h \\w+\\V \\w+\\v \\w+\\Z \\w+\\z \\w+$/
+/(?x)\\R+\\D \\R+\\d \\R+\\S \\R+\\s \\R+\\W \\R+\\w \\R+. \\R+\\R \\R+\\H \\R+\\h \\R+\\V \\R+\\v \\R+\\Z \\R+\\z \\R+$/
+/(?x)\\H+\\D \\H+\\d \\H+\\S \\H+\\s \\H+\\W \\H+\\w \\H+. \\H+\\R \\H+\\H \\H+\\h \\H+\\V \\H+\\v \\H+\\Z \\H+\\z \\H+$/
+/(?x)\\h+\\D \\h+\\d \\h+\\S \\h+\\s \\h+\\W \\h+\\w \\h+. \\h+\\R \\h+\\H \\h+\\h \\h+\\V \\h+\\v \\h+\\Z \\h+\\z \\h+$/
+/(?x)\\V+\\D \\V+\\d \\V+\\S \\V+\\s \\V+\\W \\V+\\w \\V+. \\V+\\R \\V+\\H \\V+\\h \\V+\\V \\V+\\v \\V+\\Z \\V+\\z \\V+$/
+/(?x)\\v+\\D \\v+\\d \\v+\\S \\v+\\s \\v+\\W \\v+\\w \\v+. \\v+\\R \\v+\\H \\v+\\h \\v+\\V \\v+\\v \\v+\\Z \\v+\\z \\v+$/
+/(?x) a+\\D  a+\\d  a+\\S  a+\\s  a+\\W  a+\\w  a+.  a+\\R  a+\\H  a+\\h  a+\\V  a+\\v  a+\\Z  a+\\z  a+$/
+/(?x)\\n+\\D \\n+\\d \\n+\\S \\n+\\s \\n+\\W \\n+\\w \\n+. \\n+\\R \\n+\\H \\n+\\h \\n+\\V \\n+\\v \\n+\\Z \\n+\\z \\n+$/
+/(?x) .+\\D  .+\\d  .+\\S  .+\\s  .+\\W  .+\\w  .+.  .+\\R  .+\\H  .+\\h  .+\\V  .+\\v  .+\\Z  .+\\z  .+$/
+/(?sx) .+\\D  .+\\d  .+\\S  .+\\s  .+\\W  .+\\w  .+.  .+\\R  .+\\H  .+\\h  .+\\V  .+\\v  .+\\Z  .+\\z  .+$/
+/(?mx) \\D+$  \\d+$  \\S+$  \\s+$  \\W+$  \\w+$  \\R+$  \\H+$  \\h+$  \\V+$ \\v+$  a+$   \\n+$  .+$  .+$/
+/(?=a+)a(a+)++a/
+/a+(bb|cc)a+(?:bb|cc)a+(?>bb|cc)a+(?:bb|cc)+a+(aa)a+(?:bb|aa)/
+/a+(bb|cc)?#a+(?:bb|cc)??#a+(?:bb|cc)?+#a+(?:bb|cc)*#a+(bb|cc)?a#a+(?:aa)?/
+/a+(?:bb)?a#a+(?:|||)#a+(?:|b)a#a+(?:|||)?a/
+/[ab]*/
+0 4 'aaaa'
+/[ab]*?/
+0 0 'aaaa'
+/[ab]?/
+0 1 'aaaa'
+/[ab]??/
+0 0 'aaaa'
+/[ab]+/
+0 4 'aaaa'
+/[ab]+?/
+0 1 'aaaa'
+/[ab]{2,3}/
+0 3 'aaaa'
+/[ab]{2,3}?/
+0 2 'aaaa'
+/[ab]{2,}/
+0 4 'aaaa'
+/[ab]{2,}?/
+0 2 'aaaa'
+/\\d+\\s{0,5}=\\s*\\S?=\\w{0,4}\\W*/
+/[a-d]{5,12}[e-z0-9]*#[^a-z]+[b-y]*a[2-7]?[^0-9a-z]+/
+/[a-z]*\\s#[ \\t]?\\S#[a-c]*\\S#[C-G]+?\\d#[4-8]*\\D#[4-9,]*\\D#[!$]{0,5}\\w#[M-Xf-l]+\\W#[a-c,]?\\W/
+/a+(aa|bb)*c#a*(bb|cc)*a#a?(bb|cc)*d#[a-f]*(g|hh)*f/
+/[a-f]*(g|hh|i)*i#[a-x]{4,}(y{0,6})*y#[a-k]+(ll|mm)+n/
+/[a-f]*(?>gg|hh)+#[a-f]*(?>gg|hh)?#[a-f]*(?>gg|hh)*a#[a-f]*(?>gg|hh)*h/
+/[a-c]*d/
+/[a-c]+d/
+/[a-c]?d/
+/[a-c]{4,6}d/
+/[a-c]{0,6}d/
+/^A\\o{1239}B/
+!non-octal character in \o{} (closing brace missing?)
+/^A\\oB/
+!missing opening brace after \o
+/^A\\x{zz}B/
+!non-hex character in \x{} (closing brace missing?)
+/^A\\x{12Z/
+!non-hex character in \x{} (closing brace missing?)
+/^A\\x{/
+!digits missing after \x or in \x{} or \o{} or \N{U+}
+/\\x{2/
+!non-hex character in \x{} (closing brace missing?)
+/\\o{7/
+!non-octal character in \o{} (closing brace missing?)
+/[ab]++/
+/[^ab]*+/
+/a{4}+/
+/(?i)a{4}+/
+/[a-[:digit:]]+/
+!invalid range in character class
+/[A-[:digit:]]+/
+!invalid range in character class
+/[a-[.xxx.]]+/
+!invalid range in character class
+/[a-[=xxx=]]+/
+!invalid range in character class
+/[a-[!xxx!]]+/
+!range out of order in character class
+/[A-[!xxx!]]+/
+0 4 'A]]]'
+/[a-\\d]+/
+!invalid range in character class
+/(?<0abc>xx)/
+!subpattern name must start with a non-digit
+/(?&1abc)xx(?<1abc>y)/
+!subpattern name must start with a non-digit
+/(?<ab-cd>xx)/
+!syntax error in subpattern name (missing terminator?)
+/(?\'0abc\'xx)/
+!subpattern name must start with a non-digit
+/(?P<0abc>xx)/
+!subpattern name must start with a non-digit
+/\\k<5ghj>/
+!subpattern name must start with a non-digit
+/\\k\'5ghj\'/
+!subpattern name must start with a non-digit
+/\\k{2fgh}/
+!subpattern name must start with a non-digit
+/(?P=8yuki)/
+!subpattern name must start with a non-digit
+/\\g{4df}/
+!syntax error in subpattern number (missing terminator?)
+/(?P>1abc)xx(?<1abc>y)/
+!subpattern name must start with a non-digit
+/\\g\'3gh\'/
+!syntax error in subpattern number (missing terminator?)
+/\\g<5fg>/
+!syntax error in subpattern number (missing terminator?)
+/(?(<4gh>)abc)/
+!subpattern name must start with a non-digit
+/(?(\'4gh\')abc)/
+!subpattern name must start with a non-digit
+/(?(4gh)abc)/
+!missing closing parenthesis for condition
+/(?(R&6yh)abc)/
+!subpattern name must start with a non-digit
+/(((a\\2)|(a*)\\g<-1>))*a?/
+/[[:<:]]red[[:>:]]/
+7 10 'little red riding hood'
+3 6 'a /red/ thing'
+0 3 'red is a colour'
+14 17 'put it all on red'
+/[[:<:]]+red/
+7 10 'little red riding hood'
+0 3 'red is a colour'
+- 'Alfred'
+/[a[:<:]] should give error/
+!unknown POSIX class name
+/(((((a)))))/
+/\\othing/
+!missing opening brace after \o
+/\\o{}/
+!digits missing after \x or in \x{} or \o{} or \N{U+}
+/\\o{whatever}/
+!non-octal character in \o{} (closing brace missing?)
+/\\xthing/
+!digits missing after \x or in \x{} or \o{} or \N{U+}
+/^A\\xZ/
+!digits missing after \x or in \x{} or \o{} or \N{U+}
+/^A\\x/
+!digits missing after \x or in \x{} or \o{} or \N{U+}
+/\\x{}/
+!digits missing after \x or in \x{} or \o{} or \N{U+}
+/\\x{whatever}/
+!non-hex character in \x{} (closing brace missing?)
+/A\\8B/
+!reference to non-existent subpattern
+/A\\9B/
+!reference to non-existent subpattern
+/^(?(?=abc)\\w{3}:|\\d\\d)$/
+0 4 'abc:'
+0 2 '12'
+- '123'
+- 'xyz'
+/(?(?=ab)ab)/
+0 2 'abxxx'
+0 0 'ca'
+0 0 'cd'
+/a*?b*?/
+0 0 'ab'
+/(*NOTEMPTY)a*?b*?/
+0 1 'ab'
+0 1 'ba'
+1 2 'cb'
+/(*NOTEMPTY_ATSTART)a*?b*?/
+0 1 'ab'
+1 1 'cdab'
+/(?(VERSION>=10.0)yes|no)/
+0 3 'yesno'
+/(?(VERSION>=10.04)yes|no)/
+0 3 'yesno'
+/(?(VERSION=8)yes){3}/
+0 0 'yesno'
+/(?(VERSION=8)yes|no){3}/
+3 9 'yesnononoyes'
+- 'yesno'
+/(?:(?<VERSION>abc)|xyz)(?(VERSION)yes|no)/
+0 6 'abcyes'
+0 5 'xyzno'
+- 'abcno'
+- 'xyzyes'
+/(?(VERSION<10)yes|no)/
+!syntax error or number too big in (?(VERSION condition
+/(?(VERSION>10)yes|no)/
+!syntax error or number too big in (?(VERSION condition
+/(?(VERSION>=10.0.0)yes|no)/
+!syntax error or number too big in (?(VERSION condition
+/(?(VERSION=10.101)yes|no)/
+/(?(VERSION=10z)yes|no)/
+!syntax error or number too big in (?(VERSION condition
+/(*NO_START_OPT)abcd/
+/(*NO_START_OPT)(|ab)*?d/
+0 3 'abd'
+2 3 'xyd'
+/a(b)c/
+/((?=(?(?=(?(?=(?(?=()))))))))/
+0 0 'a'
+/(?(?=)==)(((((((((?=)))))))))/
+- 'a'
+/(a)(b)|(c)/
+1 2 'XcX'
+/(?J)(?<A>a)|(?<A>b)/
+0 1 'a'
+0 1 'b'
+/a(b)c(d)/
+/(*NO_DOTSTAR_ANCHOR)^abc/
+/.*abc/
+/(*NO_DOTSTAR_ANCHOR).*abc/
+/.*\\d/
+- 'aaa'
+/(*NO_DOTSTAR_ANCHOR).*\\d/
+- 'aaa'
+/(?s).*\\d/
+/(*NO_DOTSTAR_ANCHOR)(?s).*\\d/
+/^(?:(a)|b)(?(1)A|B)/
+0 2 'aA123'
+/^(?:(?<AA>a)|b)(?(<AA>)A|B)/
+0 2 'aA123'
+/(?J)^(?<AA>)(?:(?<AA>a)|b)(?(<AA>)A|B)/
+0 2 'aA123'
+/(?J)^(?:(?<AA>X)|)(?:(?<AA>a)|b)\\k{AA}/
+0 2 'aa123'
+/(?<N111>(?J)(?<N111>1(111111)11|)1|1|)(?(<N111>)1)/
+/(?<N>(?J)(?<N>))(?-J)\\k<N>/
+/(?(?=0)?)+/
+!quantifier does not follow a repeatable item
+/(?(?=0)(?=00)?00765)/
+0 5 '00765'
+/(?(?=0)(?=00)?00765|(?!3).56)/
+0 5 '00765'
+0 3 '456'
+- '356'
+/((?2){0,1999}())?/
+/((?+1)(\\1))/
+/a(?C\"/
+!missing terminating delimiter for callout with string argument
+/a(?C\"a/
+!missing terminating delimiter for callout with string argument
+/a(?C\"a\"/
+!closing parenthesis for (?C expected
+/a(?C\"a\"bcde(?C\"b\")xyz/
+!closing parenthesis for (?C expected
+/a(?C\"a)b\"\"c\")/
+/ab(?C\" any text with spaces \")cde/
+0 5 'abcde'
+2 7 '12abcde'
+/^a(b)c(?C1)def/
+0 6 'abcdef'
+/^a(b)c(?C\"AB\")def/
+0 6 'abcdef'
+/^a(b)c(?C{AB})def/
+0 6 'abcdef'
+/(?C`a``b`)(?C\'a\'\'b\')(?C\"a\"\"b\")(?C^a^^b^)(?C%a%%b%)(?C#a##b#)(?C$a$$b$)(?C{a}}b})/
+/(?:a(?C`code`)){3}/
+/^(?(?C25)(?=abc)abcd|xyz)/
+0 4 'abcdefg'
+0 3 'xyz123'
+/^(?(?C$abc$)(?=abc)abcd|xyz)/
+0 4 'abcdefg'
+0 3 'xyz123'
+/^ab(?C\'first\')cd(?C\"second\")ef/
+0 6 'abcdefg'
+/(?:a(?C`code`)){3}X/
+0 4 'aaaXY'
+/(?(?!)^)/
+/(?(?!)a|b)/
+0 1 'bbb'
+- 'aaa'
+/(*NO_JIT)((?2)+)((?1)){/
+!'abcd{' nested recursion at the same subject position
+/(?(?<E>.*!.*)?)/
+!atomic assertion expected after (?( or (?(?C)
+/X((?2)()*+){2}+/
+/X((?2)()*+){2}/
+/(?<=\\bABQ(3(?-7)))/
+!reference to non-existent subpattern
+/(?<=\\bABQ(3(?+7)))/
+!reference to non-existent subpattern
+/;(?<=()((?3))((?2)))/
+!length of lookbehind assertion is not limited
+/((?2){73}(?2))((?1))/
+/(abc)*/
+0 15 'abcabcabcabcabc'
+/((((((((x))))))))\\81/
+!reference to non-existent subpattern
+/((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((x))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))\\80/
+0 2 'xx'
+/\\80/
+!reference to non-existent subpattern
+/A\\8B\\9C/
+!reference to non-existent subpattern
+/(?x:((?\'a\')) # comment (with parentheses) and | vertical\n(?-x:#not a comment (?\'b\')) # this is a comment ()\n(?\'c\')) # not a comment (?\'d\')/
+/(?J)(?|(?\'a\')(2)(?\'b\')|(?\'a\')(?\'a\')(3))/
+1 2 'A23B'
+1 2 'B32A'
+/.((?2)(?R)|\\1|$)()/
+/.((?3)(?R)()(?2)|\\1|$)()/
+/(\\9*+(?2);\\3++()2|)++{/
+!reference to non-existent subpattern
+/\\V\\x85\\9*+((?2)\\3++()2)*:2/
+!reference to non-existent subpattern
+/(?J)(((?(R)){0,2}) (?\'x\'((?\'R\')((?\'R\')))))/
+/(?J)(((?(X)){0,2}) (?\'x\'((?\'X\')((?\'X\')))))/
+/(((?(R)){0,2}) (?\'x\'((?\'X\')((?\'R\')))))/
+/(?J)(?\'d\'(?\'d\'\\g{d}))/
+/(?=!((?2)(?))({8(?<=(?1){29}8bbbb\\x16\\xd\\xc6^($(\\xa9H4){4}h}?1)B))\\x15\')/
+!length of lookbehind assertion is not limited
+/A(?\'\')Z/
+!subpattern name expected
+/(?J:(?|(?\'R\')(\\k\'R\')|((?\'R\'))))/
+/(?<=|(\\,\\$(?73591620449005828816)\\xa8.{7}){6}\\x09)/
+!subpattern number is too big
+/^(?:(?(1)x|)+)+$()/
+/[[:>:]](?<)/
+!subpattern name expected
+/((?x)(*:0))#(?\'/
+!subpattern name expected
+/(?C$[$)(?<]/
+!subpattern name expected
+/(?C$)$)(?<]/
+!subpattern name expected
+/(?(R))*+/
+0 0 'abcd'
+/((?x)(?#))#(?\'/
+!subpattern name expected
+/((?x)(?#))#(?\'abc\')/
+/[[:\\\\](?<[::]/
+!subpattern name expected
+/[[:\\\\](?\'abc\')[a:]/
+/()(?(R)0)*+/
+/(?R-:(?</
+!(?R (recursive pattern call) must be followed by a closing parenthesis
+/(?R-:(?<)/
+!(?R (recursive pattern call) must be followed by a closing parenthesis
+/(?(?C{\\Q})(?!(?\'/
+!subpattern name expected
+/(?(?C{\\Q})(?!(?\'abc\')))/
+/(?1){3918}(((((0(\\k\'R\'))))(?J)(?\'R\'(?\'R\'\\3){99})))/
+/ab{3cd/
+0 6 'ab{3cd'
+/ab{3,cd/
+0 7 'ab{3,cd'
+/ab{3,4a}cd/
+0 10 'ab{3,4a}cd'
+/{4,5a}bc/
+0 8 '{4,5a}bc'
+/\\x0{ab}/
+0 5 '\x00{ab}'
+/^(a(b))\\1\\g1\\g{1}\\g-1\\g{-1}\\g{-02}Z/
+0 13 'ababababbbabZXXXX'
+/(?(8000000000/
+!subpattern number is too big
+/((?(R8000000000)))/
+!subpattern number is too big
+/0(?0)|(1)(*THEN)(*SKIP:0)(*FAIL)/
+- '01'
+/(?(1)()\\983040\\2)/
+!subpattern number is too big
+/(*LIMIT_MATCH=)abc/
+!(*VERB) not recognized or malformed
+/(*CRLF)(*LIMIT_MATCH=)abc/
+!(*VERB) not recognized or malformed
+/(?:ab)?(?:ab)(?:ab)/
+0 4 'abab'
+0 6 'ababab'
+- 'aba'
+/((*MARK:A))++a(*SKIP:B)b/
+- 'aacb'
+/(^aa(*MARK:X)a(*SKIP:X)c|(?!^)a+b)/
+2 4 'aaab'
+/(^aa(*MARK:X)a(*SKIP:Y)c|(?!^)a+b)/
+1 4 'aaab'
+/(^aa(*MARK:Y)a(*SKIP:X)c|(?!^)a+b)/
+1 4 'aaab'
+/(^aa(*MARK:X)a(*SKIP:XX)c|(?!^)a+b)/
+1 4 'aaab'
+/(^aa(*MARK:XX)a(*SKIP:X)c|(?!^)a+b)/
+1 4 'aaab'
+/(*:ab\\t(d\\)c)xxx/
+!unmatched closing parenthesis
+/(?x)(*: A \\ and #comment\n     \\ B)x/
+0 1 'x'
+/(*: A \\ and #comment\n     \\ B)x/
+0 1 'x'
+/(abcd)/
+/A(.)|B(.)/
+0 2 'BMZ'
+/A|(B)/
+/ABC/
+/^(o(\\1{72}{\\\"{\\\\{00000059079}\\d*){74}}){19}/
+/((p(?\'K/
+!syntax error in subpattern name (missing terminator?)
+/(?n)((p(?\'K/
+!syntax error in subpattern name (missing terminator?)
+/(?<!a{65535}a{5})x/
+!lookbehind assertion is too long
+/(?<!a{65535})x/
+/(?\'abcdefghijklmnopqrstuvwxyzABCDEFGabcdefghijklmnopqrstuvwxyzABCDEabcdefghijklmnopqrstuvwxyzABCDEabcdefghijklmnopqrstuvwxyzABCDEFGH\'toolong)/
+!subpattern name is too long (maximum 128 code units)
+/(?\'abcdefghijklmnopqrstuvwxyzABCDEFGabcdefghijklmnopqrstuvwxyzABCDEabcdefghijklmnopqrstuvwxyzABCDEabcdefghijklmnopqrstuvwxyzABCDEFG\'justright)/
+/(?x)(.*)\n((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))\n((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))\n((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))/
+/(?x)(?<=a()\n((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))\n((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))\n((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))\na)/
+/(?x)(?|()|())(.*)\n((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))\n((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))\n((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))/
+/(?x)(?|()|())(?<=a()\n((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))\n((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))\n((?-2)(?-2))((?-2)(?-2))((?-2)(?-2))\na)/
+!lookbehind is too complicated
+/(A{65000})\\1{65000}/
+/(?|()+|(a)+)/
+/(?|(a)+|()+)/
+/(?|()|(a))/
+/(?|(a)|())/
+/a[[:punct:]b]/
+/a[b[:punct:]]/
+/L(?#(|++<!(2)?/
+/(A*)\\E+/
+/()\\Q\\E*]/
+4 5 'a[bc]d'
+/(?x) (?-x):?/
+/(?x)\x0b(?-x):?/
+/(?x)\x0b(?-x):/
+/(?x)#comment\n(?-x):?/
+/a|(b)c/
+/(*MARK:A\\x00b)/
+0 0 'abc'
+/\xef/
+/(?J)(?\'a\'))(?\'a\')/
+!unmatched closing parenthesis
+/(?<=((?C)0))/
+2 2 '9010'
+- 'abc'
+/aaa/
+0 3 'aaa'
+/(/
+!missing closing parenthesis
+/(*U/
+!(*VERB) not recognized or malformed
+/(*/
+!quantifier does not follow a repeatable item
+/([ab])...(?<=\\1)z/
+0 5 'a11az'
+0 5 'b11bz'
+- 'b11az'
+/(?|([ab]))...(?<=\\1)z/
+!length of lookbehind assertion is not limited
+/([ab])(\\1)...(?<=\\2)z/
+0 6 'aa11az'
+/(a\\2)(b\\1)(?<=\\2)/
+!length of lookbehind assertion is not limited
+/(?<A>[ab])...(?<=\\k\'A\')z/
+0 5 'a11az'
+0 5 'b11bz'
+- 'b11az'
+/(?J)(?<A>[ab])...(?<=\\k\'A\')(?<A>)z/
+!length of lookbehind assertion is not limited
+/((\\g+1X)?([ab]))+/
+0 7 'aaXbbXa'
+/ab(?C1)c/
+0 3 'abc'
+/(?<RA>abc)(?(R)xyz)/
+/(?<R>abc)(?(R)xyz)/
+/(?=.*[A-Z])/
+/()(?<=(?0))/
+!length of lookbehind assertion is not limited
+/(?<!|!(?<!))/
+/(?<!|!|!||||||(?<!)||(?<!)!|!||(?<!)!|!(?<!)!|!|!|!||||!!|<!)!|!||||!|/
+/{2,2{2,2/
+/.>*?\\g\'0/
+!syntax error in subpattern number (missing terminator?)
+/{\x84\xcd\x84\xcd\xcd\x84\xcd{\'{22{2{{2{\'{22{\x12{22{2{\'{22{2{{2{{222{{2{\'{22{2{22{2{\'{22{2{{2{\'{22{2{22{2{\'{\'{22{2{22{2{\'{22{2{{2{\'{22{2{22{2{\'{222{2\xc4\x84\xcd\x84\xcd\xcd\x84\xcd{\'{22{2{{2{\'{22{\x12{11{2{\'{22{2{{2{{\'{22{2{{2{\'{22{\x12{22{1{\'{22{2{{2{{222{{2{\'{22{2{22{2{\'{/
+/(?(?C))/
+!atomic assertion expected after (?( or (?(?C)
+/(?(?(?(?(?(?))))))/
+!atomic assertion expected after (?( or (?(?C)
+/(*:ab)*/
+!quantifier does not follow a repeatable item
+/.+\\QX\\E+/
+/.+(?(?C\'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\'))?!XXXX.=X/
+!atomic assertion expected after (?( or (?(?C)
+/[:[:alnum:]-[[a:lnum:]+/
+!invalid range in character class
+/((?(?C\'\')\\QX\\E(?!((?(?C\'\')(?!X=X));=)r*X=X));=)/
+!atomic assertion expected after (?( or (?(?C)
+/((?(?C\'\')\\Q\\E(?!((?(?C\'\')(?!X=X));=)r*X=X));=)/
+/()(\\g+65534)/
+!subpattern number is too big
+/()(\\g+65533)/
+!reference to non-existent subpattern
+/(a)(b)\\2\\1\\1\\1\\1/
+/(?J)(?<a>a)(?<b>b)\\g{b}\\g{a}\\g{a}\\g{a}\\g{a}(?<a>xx)(?<b>zz)/
+/(?1){2}(a)/
+/(?1){2,4}(a)/
+/(?x)^(?:\n(?:A| (?:B|B(*ACCEPT)) (?<=(.)) D)\n(Z)\n)+$/
+0 3 'AZB'
+0 5 'AZBDZ'
+/(?>a(*:aa))b|ac/
+0 2 'ac'
+/(?:a(*:aa))b|ac/
+0 2 'ac'
+/(R?){65}/
+0 0 '(R?){65}'
+/(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)/
+- 'aaaa'
+/\\g{3/
+!syntax error in subpattern number (missing terminator?)
+/(a(?C1)(b)(c)d)+/
+0 8 'abcdabcd'
+/(?x)^ (?(DEFINE) (..(*ACCEPT)|...) ) (?1)$/
+- 'abc'
+/(a(*MARK:m)(*ACCEPT)){0}(?1)/
+0 1 'abc'
+/(?(DEFINE)(a))^bc/
+/(?s)(a){0}.*bc/
+/(?(VERSION>=999)yes)^bc/
+/(?(VERSION>=999)yes|no)^bc/
+/(*LIMIT_HEAP=0)xxx/
+/(*LIMIT_HEAP=123/
+!(*VERB) not recognized or malformed
+/(*LIMIT_MATCH=/
+!(*VERB) not recognized or malformed
+/(*CRLF)(*LIMIT_DEPTH=/
+!(*VERB) not recognized or malformed
+/(*CRLF)(*LIMIT_RECURSION=1)(*BOGUS/
+!(*VERB) not recognized or malformed
+/\\d{0,3}(*:abc)(?C1)xxx/
+/(*NO_START_OPT)(?i)^a+?x/
+- 'aaa'
+/(*NO_START_OPT)(?i)^[^a]{3,}?x/
+- 'bbb'
+- 'cc'
+/(*NO_START_OPT)^X\\S/
+- 'X'
+/(*NO_START_OPT)^X\\W/
+- 'X'
+/(*NO_START_OPT)^X\\H/
+- 'X'
+/(*NO_START_OPT)^X\\h/
+- 'X'
+/(*NO_START_OPT)^X\\V/
+- 'X'
+/(*NO_START_OPT)^X\\v/
+- 'X'
+/(*NO_START_OPT)(?s)^X.+?/
+- 'X'
+/(*NO_START_OPT)^X\\R+?/
+- 'XX'
+/(*NO_START_OPT)^X\\H+?/
+- 'X'
+/(*NO_START_OPT)^X\\h+?/
+- 'X'
+/(*NO_START_OPT)^X\\V+?/
+- 'X'
+- 'X\n'
+/(*NO_START_OPT)^X\\D+?/
+- 'X'
+- 'X9'
+/(*NO_START_OPT)^X\\S+?/
+- 'X'
+- 'X\n'
+/(*NO_START_OPT)^X\\W+?/
+- 'X'
+- 'XX'
+/(*NO_START_OPT)^X.+?Z/
+- 'XY\n'
+/(*NO_START_OPT)(*CRLF)^X.+?Z/
+/(*NO_START_OPT)^X\\R+?Z/
+- 'X\nX'
+- 'X\n\r\n'
+- 'X\n\rY'
+- 'X\n\nY'
+/(*NO_START_OPT)(*BSR_ANYCRLF)^X\\R+?Z/
+- 'X\nX'
+- 'X\n\r\n'
+- 'X\n\rY'
+- 'X\n\nY'
+/(*NO_START_OPT)^X\\H+?Z/
+- 'XY\t'
+- 'XYY'
+/(*NO_START_OPT)^X\\h+?Z/
+- 'X\t\t'
+- 'X\tY'
+/(*NO_START_OPT)^X\\V+?Z/
+- 'XY\n'
+- 'XYY'
+/(*NO_START_OPT)^X\\v+?Z/
+- 'X\n\n'
+- 'X\nY'
+/(*NO_START_OPT)^X\\D+?Z/
+- 'XY9'
+- 'XYY'
+/(*NO_START_OPT)^X\\d+?Z/
+- 'X99'
+- 'X9Y'
+/(*NO_START_OPT)^X\\S+?Z/
+- 'XY\n'
+- 'XYY'
+/(*NO_START_OPT)^X\\s+?Z/
+- 'X\n\n'
+- 'X\nY'
+/(*NO_START_OPT)^X\\W+?Z/
+- 'X.A'
+- 'X++'
+/(*NO_START_OPT)^X\\w+?Z/
+- 'Xa.'
+- 'Xaa'
+/(*NO_START_OPT)(?s)^X.{1,3}Z/
+- 'Xa.bd'
+/(*NO_START_OPT)^X\\h+Z/
+- 'X\t\t'
+- 'X\tY'
+/(*NO_START_OPT)^X\\V+Z/
+- 'XY\n'
+- 'XYY'
+/^(X(*THEN)Y|AB){0}(?1)/
+0 2 'ABX'
+- 'XAB'
+/^(?!A(?C1)B)C/
+/(*NO_START_OPT)^(?!A(?C1)B)C/
+/^(?(?!A(?C1)B)C)/
+/(?xx)[a b c]/
+/(?xx)[ a b c ]/
+/[a b](?xx: [ 12 ] (?-xx:[ 34 ]) )y z/
+/[a b](?xx: [ 12 ] (?-x:[ 34 ]) )y z/
+/(?n)(a)(?-n:(b))(c)/
+/[\\B\\R\\X]/
+!escape sequence is invalid in character class
+/[A-\\BP-\\RV-\\X]/
+!escape sequence is invalid in character class
+/^(b+|a){1,2}?bc/
+0 3 'bbc'
+/^(b*|ba){1,2}?bc/
+0 4 'babc'
+0 5 'bbabc'
+0 6 'bababc'
+- 'bababbc'
+/[[:digit:]-a]/
+!invalid range in character class
+/[[:digit:]-[:print:]]/
+!invalid range in character class
+/[\\d-a]/
+!invalid range in character class
+/[\\H-z]/
+!invalid range in character class
+/[\\d-[:print:]]/
+!invalid range in character class
+/(?<=(a))\\1?b/
+1 2 'ab'
+2 4 'aaab'
+/(?=(a))\\1?b/
+0 2 'ab'
+2 4 'aaab'
+/(*NO_START_OPT)(*NO_JIT)(a+)b/
+/(*NO_START_OPT)(*NO_JIT)a+(?C\'XXX\')b/
+/(?(DEFINE)(?<optional_a>a?))^(?&optional_a)a$/
+/(*NO_START_OPT)a(*PRUNE:X)bc|qq/
+- 'axy'
+/(*NO_START_OPT)a(*THEN:X)bc|qq/
+- 'axy'
+/(?^x-i)AB/
+!invalid hyphen in option setting
+/(?^-i)AB/
+!invalid hyphen in option setting
+/(?x-i-i)/
+!invalid hyphen in option setting
+/(?(?=^))b/
+1 2 'abc'
+/(?(?=^)|)b/
+1 2 'abc'
+/(?(?=^)|^)b/
+0 1 'bbc'
+- 'abc'
+/(?(1)^|^())/
+/(?(1)^())b/
+/(?(1)^())+b/
+1 2 'abc'
+/(?(1)^()|^)+b/
+0 1 'bbc'
+- 'abc'
+/(?(1)^()|^)*b/
+0 1 'bbc'
+1 2 'abc'
+1 2 'xbc'
+/(?(1)^a()|^a)+b/
+0 2 'abc'
+- 'bbc'
+/(?(1)^|^(a))+b/
+0 2 'abc'
+- 'bbc'
+/(?(1)^a()|^a)*b/
+0 2 'abc'
+0 1 'bbc'
+1 2 'xbc'
+/abc\\rdef/
+- 'abc\ndef'
+/(?(*ACCEPT)xxx)/
+!atomic assertion expected after (?( or (?(?C)
+/(?(*atomic:xx)xxx)/
+!atomic assertion expected after (?( or (?(?C)
+/(?(*script_run:xxx)zzz)/
+!atomic assertion expected after (?( or (?(?C)
+/foobar/
+4 10 'the foobar thing'
+/(*:XX)^abc/
+/(*COMMIT:XX)^abc/
+/(*ACCEPT:XX)^abc/
+/a(?:(*ACCEPT))??bc/
+0 3 'abc'
+0 1 'axy'
+/a(*ACCEPT)??bc/
+0 3 'abc'
+0 1 'axy'
+/a(*ACCEPT:XX)??bc/
+0 3 'abc'
+0 1 'axy'
+/(*:\\)?/
+!quantifier does not follow a repeatable item
+/(?=abc)/
+/(?|(X)|(XY))\\1abc/
+/(?|(a)|(bcde))(c)\\2/
+/(?|(a)|(bcde))(c)\\1/
+/(?J)(?|(?\'A\'a)|(?\'A\'bcde))(?\'B\'c)\\k\'B\'(?\'A\')/
+/(?J)(?|(?\'A\'a)|(?\'A\'bcde))(?\'B\'c)\\k\'A\'(?\'A\')/
+/((?=a))[abcd]/
+/A(?:(*ACCEPT))?B/
+/(A(*ACCEPT)??B)C/
+0 3 'ABC'
+0 1 'AXY'
+/(?<=(?<=a)b)c.*/
+/(?<=ab)c.*/
+/(?<=a(?<=a|a)c)/
+/(?<=a(?<=a|ba)c)/
+/(?<=(?<=a)b)(?<!abcd)/
+/(?<=(?<=a)b)(?<!abcd)(?<=(?<=a)bcde)/
+/( {32742} {42})(?<!\\1{65481})/
+!lookbehind assertion is too long
+/(X{65535})(?<=\\1{32770})/
+!lookbehind assertion is too long
+/(*ploo:abc)/
+!(*alpha_assertion) not recognized
+/(*pla:abc/
+!missing closing parenthesis
+/(*pla:/
+!missing closing parenthesis
+/(*pla/
+!missing closing parenthesis
+/(*pla}abc)/
+!(*alpha_assertion) not recognized
+/(?(*napla:xx)bc)/
+!atomic assertion expected after (?( or (?(?C)
+/\\A(*pla:.*\\b(\\w++))(?>.*?\\b\\1\\b){3}/
+- 'word1 word3 word1 word2 word3 word2 word2 word1 word3 word4'
+/\\A(*napla:.*\\b(\\w++))(?>.*?\\b\\1\\b){3}/
+0 53 'word1 word3 word1 word2 word3 word2 word2 word1 word3 word4'
+/\\A(?*.*\\b(\\w++))(?>.*?\\b\\1\\b){3}/
+0 53 'word1 word3 word1 word2 word3 word2 word2 word1 word3 word4'
+/(*plb:(.)..|(.)...)(\\1|\\2)/
+/(*naplb:(.)..|(.)...)(\\1|\\2)/
+/(?<*(.)..|(.)...)(\\1|\\2)/
+/(*non_atomic_positive_lookahead:ab)/
+/(*non_atomic_positive_lookbehind:ab)/
+/(*pla:ab+)/
+/(*napla:ab+)/
+/(*napla:)+/
+/(*naplb:)+/
+/(*napla:^x|^y)/
+/(*napla:abc|abd)/
+/(*napla:a|(.)(*ACCEPT)zz)\\1../
+0 3 'abcd'
+/(*napla:a(*ACCEPT)zz|(.))\\1../
+1 4 'abcd'
+/(*napla:a|(*COMMIT)(.))\\1\\1/
+0 2 'aabc'
+- 'abbc'
+/(*napla:a|(.))\\1\\1/
+0 2 'aabc'
+1 3 'abbc'
+/(*naplb:ab?c|PQ).../
+3 6 'abcdefgacxyzPQR123'
+/(\\2)((?=(?<=\\1)))/
+!length of lookbehind assertion is not limited
+/c*+(?<=[bc])/
+/c++(?<=[bc])/
+/\\z/
+/(?![ab]).*/
+/c*+/
+/\\A\\s*(a|(?:[^`]{28500}){4})/
+0 1 'a'
+/\\A\\s*((?:[^`]{28500}){4})/
+/\\A\\s*((?:[^`]{28500}){4}|a)/
+0 1 'a'
+/(?<A>a)(?(<A>)b)((?<=b).*)/
+/(?(1)b)((?<=b).*)/
+/(?(R1)b)((?<=b).*)/
+/(?(DEFINE)b)((?<=b).*)/
+/(?(VERSION=10.3)b)((?<=b).*)/
+/(?(VERSION>=10.3)b)((?<=b).*)/
+/[aA]b[cC]/
+/[cc]abcd/
+/[Cc]abcd/
+/[c]abcd/
+/(?:c|C)abcd/
+/(a)?a/
+1 2 'manm'
+/^(?|(\\*)(*napla:\\S*_(\\2?+.+))|(\\w)(?=\\S*_(\\2?+\\1)))+_\\2$/
+0 13 '*abc_12345abc'
+/^(?|(\\*)(*napla:\\S*_(\\3?+.+))|(\\w)(?=\\S*_((\\2?+\\1))))+_\\2$/
+0 13 '*abc_12345abc'
+/^((\\1+)(?C)|\\d)+133X$/
+0 7 '111133X'
+/(?<=X(?(DEFINE)(.*))(?1))./
+!length of lookbehind assertion is not limited
+/\\sxxx\\s/
+- 'AB\x85xxx\xa0XYZ'
+/^\\w+/
+- '\xc3\x89cole'
+/(?(VERSION=0.0/
+!syntax error or number too big in (?(VERSION condition
+/(?=a\\Kb)ab/
+!\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)
+/(?!a\\Kb)ac/
+!\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)
+/^abc(?<=b\\Kc)d/
+!\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)
+/^abc(?<!b\\Kq)d/
+!\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)
+/(?(DEFINE)(?<sneaky>b\\K))a(?=(?&sneaky))/
+!'ab' disallowed use of \K in lookaround
+- 'zz'
+/a|(?(DEFINE)(?<sneaky>\\Ka))(?<=(?&sneaky))b/
+0 1 'ab'
+- 'zz'
+/a|(?(DEFINE)(?<sneaky>\\K\\Ga))(?<=(?&sneaky))b/
+0 1 'ab'
+- 'zz'
+/(?=.{10}(?1))x(\\K){0}/
+!'x1234567890' disallowed use of \K in lookaround
+/(?=.{10}(.))(*scs:(1)(?2))x(\\K){0}/
+!'x1234567890' disallowed use of \K in lookaround
+/(?=.{5}(?1))\\d*(\\K){0}/
+5 10 '1234567890'
+!'abcdefgh' disallowed use of \K in lookaround
+/[Aa]{2}/
+0 2 'aabcd'
+/(?i)A{2}/
+0 2 'aabcd'
+/[Aa]{2,3}/
+0 2 'aabcd'
+/(?>this line\\s*((?R)|)\\K)/
+29 29 'this line this line this line'
+/(?>this line\\s*((?R)|)(*MARK:A))/
+0 29 'this line this line this line'
+/12345(?<=\\d{1,256})X/
+!branch too long in variable-length lookbehind assertion
+/(?<!( {65054}){9,44965})/
+!lookbehind assertion is too long
+/(?(?<!|(|a)))/
+0 0 'aaaa'
+/(?(?<!|a?))/
+0 0 'aaaa'
+/(?<=(()()()()()()()()()()()()()(()()()()(())()()()()(()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()(())()()()()(()()()()()()(()()()()()()()()()()()()()()()()()()()()()(())()()()()(()()()()()()()()()()()()()(()()()()()()()()()()()()()(()())))))))))/
+/(?<!( {65054}){0,44965})/
+!lookbehind assertion is too long
+/A+{,3}/
+!quantifier does not follow a repeatable item
+/(\\g{+1}Z|(A))+/
+1 4 'BAAZCD'
+1 11 'ZAAAZAZAZAACD'
+/(?i)^(?=.*(?=(([A-Z]).*(?(1)\\1)))(?!.+\\2)){26}/
+0 0 'The quick brown fox jumps over the lazy dog.'
+0 0 'Jackdaws love my big sphinx of quartz.'
+0 0 'Pack my box with five dozen liquor jugs.'
+- 'The quick brown fox jumps over the lazy cat.'
+/((foo)|(bar))*/
+0 6 'foobar'
+/(?:(f)(o)(o)|(b)(a)(r))*/
+0 6 'foobar'
+/((Z)+|A)*/
+0 2 'ZABCDEFG'
+/(?J)(?:(?P=same)?(?:(?P<same>a)|(?P<same>b))(?P=same))+/
+0 8 'bbbaaabaabb'
+/(?x)A +/
+/(*ACCEPT)+/
+/a\\z/
+0 1 'a'
+/\\G(?:(?=(\\1.|)(.))){1,13}?(?!.*\\2.*\\2)\\1\\K\\2/
+3 4 'aaabcccdeee'
+/(?:|(?0).)(?(R)|\\z)/
+0 4 'abcd'
+/a?(?=b(*COMMIT)c|)d/
+1 2 'bd'
+/(?=b(*COMMIT)c|)d/
+1 2 'bd'
+/(*NO_START_OPT)a?(?=b(*COMMIT)c|)d/
+- 'bd'
+/(*NO_START_OPT)(?=b(*COMMIT)c|)d/
+- 'bd'
+/a?(?=bc|)d/
+1 2 'bd'
+/a?(?=bc|)\\bd/
+- 'bd'
+/(?0)/
+/(a(?1)z||(?1)++)$/
+/(((?<=123?456456|ABC)))(?<=\\2)../
+3 5 'ABCDEFG'
+9 11 '12345645678910'
+/[^\\S\\W]{6}/
+- '.abc def..'
+/a{\\Q1\\E,2}/
+1 7 'xa{1,2}x'
+- 'xaax'
+/a{\\E1,2}/
+1 7 'xa{1,2}x'
+- 'xaax'
+/(?<=|b?)./
+/(?=|b?)./
+/(?>|b?)./
+/(?<=xy|a.b?|cd)/
+/(*scs:/
+!missing opening parenthesis
+/(*scan_substring:(/
+!expected capture group number or name
+/(*scs:(\'name\'/
+!missing closing parenthesis
+/(*scs:(1)a|b)/
+!reference to non-existent subpattern
+/(*scs:(0)a)/
+!reference to non-existent subpattern
+/(*scan_substring:(1)a|b)/
+!reference to non-existent subpattern
+/(*scs:(<name>)a|b)/
+!reference to non-existent subpattern
+/(*scan_substring:(<name>)a|b)/
+!reference to non-existent subpattern
+/()(*scs:(1)+a)/
+!quantifier does not follow a repeatable item
+/()(*scs:(1,1,1,1,1,1,1,1,2))/
+!reference to non-existent subpattern
+/()()(*scs:(1,2,1,2,1,2,2,\'XYZ\'))/
+!reference to non-existent subpattern
+/(a)(*scs:(1)b)*c/
+/(a)(*scs:(1)b)*?c/
+/(a)(*scs:(1)b)*+c/
+/(a)(*scs:(1)b)+c/
+/(a)(*scs:(1)b)+?c/
+/(a)(*scs:(1)b)++c/
+/(a)(*scs:(1)b)?c/
+/(a)(*scs:(1)b)??c/
+/(a)(*scs:(1)b)?+c/
+/(a)(*scs:(1)b){3}c/
+/(a)(*scs:(1)b){3,5}?c/
+/(a)(*scs:(1)b){3,}+c/
+/(\\w++)=(?(*scs:(1)(abc))pqr|xyz)(\\w++)/
+!atomic assertion expected after (?( or (?(?C)
+/([a-z]++)(*scs:(1)(stx)|(ne))(.)/
+10 15 '##string##next!##'
+4 10 '__aastxaa:__'
+- '__abababab:__'
+/(?<XX>[a-z]++)##(*scan_substring:(\'XX\').*(..)$)\\2/
+8 16 '##abcd##abcd##cd##'
+- '##abcd##abcd##abcd##'
+/([a-z])([a-z]++)(#+)(*scs:(2)(ab.))/
+- 'xab##'
+0 7 'yabc###'
+0 10 'zababc####'
+/(?J)(?:(?<YYY>[a-z]++)|(?<YYY>[0-9]++)|$)(*scan_substring:(\'YYY\')((?<START>.).*\\k<START>$))/
+17 21 '$$abacd$$112345$$abca$$'
+23 32 '$$abcdeaf$$1234567819$$123456781$$'
+/([a-zA-Z]+)(*scs:(1).*?(?<ABC>[A-Z]+)(*scan_substring:(\'ABC\').*(.)\\3))#+/
+16 35 '##abABCtuTUVXz##abCDEFGxyCDEEFGhi##'
+18 37 '##abAABCtuTUVXXz!!abCDEFGxyCDEFGGhi##'
+/([a-zA-Z]+)(*scs:(1)(xy|ab(*ACCEPT)cd))/
+13 17 '##cdefgh##cdeabxy##'
+/(?<AA>[a-zA-Z]+)(*scs:(\'AA\')(ab(*ACCEPT)cd|xy))/
+13 17 '##cdefgh##cdeabxy##'
+/([a-z]++)##(*scs:(1)(abc))?!/
+7 13 '##xyz##abc##!'
+2 8 '##xyz##!'
+- '##xyz##'
+/([a-z]++)##(*scs:(1)(abc))??(?(2)!|:)/
+7 13 '##abc##abc##!'
+7 13 '##abc##xyz##:'
+- '##abc###'
+/([a-z]++)##(*scs:(1)(abc)|xyz){8}(?(2)!|:)/
+7 13 '##abc##abc##!'
+7 13 '##abc##xyz##:'
+- '##nnn##!'
+- '##nnn##:'
+/[A-Z]{3}([A-Z]++)#(*scs:(1)(?<=BC)XY)#/
+0 7 'ABCXY##AKCXY##'
+/()(\\w++)=(*scs:(2)(?=abc))(\\w++)/
+1 9 'xabcx=pqr.'
+/(\\d++)(*scs:(1)\\d+\\z)(\\w+)/
+1 7 'X123XYZ'
+/(\\d++)(*scs:(1)\\d+\\Z)(\\w+)/
+1 7 'X123XYZ'
+/(\\d++)(*scs:(1)\\d+$)(\\w+)/
+1 7 'X123XYZ'
+/([a-z]{2})[a-z](*scs:(1)(.*?))\\2$/
+0 5 'abcab'
+1 6 'abcabc'
+/^(([a-z]([a-z]*+))(*scs:(2).(?=(?1)|$)\\3)|#){5}/
+- 'abcdefg#hijk#!'
+0 20 'abcdefg#hijk#lmnopqr#'
+/(*scs:(1)a)(a)|x/
+- 'a'
+0 1 'x'
+/(?J)(*scs:(<GOOD_NAME>)a)(?<GOOD_NAME>a)(?<GOOD_NAME>b)(?<GOOD_NAME>c)(?<GOOD_NAME>d)|x/
+- 'abcd'
+0 1 'x'
+/(*scs:(1)a)?(a)/
+- 'b'
+0 1 'a'
+/(*scs:(1)a)??(a)/
+- 'b'
+0 1 'a'
+/x(?|(*scs:(1)(?<=(.)))|()){8}/
+8 9 'abcdefghx'
+/(a)(b)(*scs:(2)(*scs:(1)a(*PRUNE)x)).+|(.+)/
+1 6 'abcdef'
+/(a)(b)(*scs:(2)(*scs:(1)a(*PRUNE:markstr)x)).+|(.+)/
+1 6 'abcdef'
+/(a)(b)(*scs:(2)(*scs:(1)a(*PRUNE:markstr))).+|(.+)/
+0 6 'abcdef'
+/(a)(b)(*scs:(2)(*scs:(1)a(*COMMIT)x)).+|(.+)/
+- 'abcdef'
+/(a)(b)(*scs:(2)(*scs:(1)a(*COMMIT:markstr)x)).+|(.+)/
+- 'abcdef'
+/(a)(b)(*scs:(2)(*scs:(1)a(*COMMIT:markstr))).+|(.+)/
+0 6 'abcdef'
+/(abc)(def)(*scs:(1)(*scs:(2)de(*SKIP)x)).+|(.+)/
+5 9 'abcdefghi'
+/(abc)(def)(*scs:(2)(*scs:(1)(*SKIP)x)).+|(.+)/
+1 9 'abcdefghi'
+/(?<=(abc))(def)(*scs:(2)(*scs:(1)(*SKIP)x)).+|(ef.+)/
+4 9 'abcdefghi'
+/(abc)(def)(*scs:(2)(?:(*scs:(1)abc(*SKIP:notfound)x|abcd|(abc)))).+/
+0 9 'abcdefghi'
+/(abc)(def)(*MARK:markstr)(*scs:(2)(?:(*scs:(1)abc(*SKIP:markstr)x))).+|(.+)/
+6 9 'abcdefghi'
+/^([a-z]++)(?:((?6))|((?7))|((?8))|(#))(?(DEFINE)((*scs:(1)abc(*PRUNE)d))((*scs:(1)abc(*COMMIT)e))((*scs:(1)abc(*SKIP)f)))/
+0 4 'abcd#'
+0 4 'abce#'
+0 4 'abcf#'
+0 4 'abc#'
+/\\b(\\w++)(*scs:(1)^)/
+0 8 'sausages and mash'
+- '!sausages and mash'
+/(?i)(\\b\\w{3,}+\\b)(*scs:(1)\\W*+(?:((.)\\W*+(?2)\\W*+\\3|)|((.)\\W*+(?4)\\W*+\\5|\\W*+.\\W*+))\\W*+$)/
+18 23 'ipsum lorem revel level able was I ere I saw Elba'
+/(?J)(?:(?\'A\'a)|(?<A>b))(*scs:(\'A\')b)c/
+1 3 'abc'
+/(xyz)(abc)(*scs:(-1)abc)(*scs:(-2)\\1)/
+1 7 '>xyzabc<'
+/^([a-z]++)#(*scs:(1)a|ab|abc|abcd|abcde|abcdef|(abcdefg))\\2/
+0 15 'abcdefg#abcdefg'
+/^([a-z]++)(*scs:(1)(a+)(*THEN)b|(a+)(*THEN)c|(aa))/
+0 5 'aaaax'
+/^([a-z]++)(*scs:(1)((a+)(*THEN)b)|(a+)(*THEN)c|(aa))/
+0 5 'aaaax'
+/^([a-z]++)(*scs:(1)((a+)(*THEN)b))?/
+0 5 'aaaax'
+/^([a-z]++)(*scs:(1)(abc|(a+)(*THEN)b))?/
+0 5 'aaaax'
+/^(?:(.){20,30}#|([a-z]++)(*scs:(1)(a+)(*THEN)b){20,30}#|(.){20,30}!)/
+0 27 'aaaaaaaaaaaaaaaaaaaaaaaaab!'
+/(?:(abc)|(?<PP>def)|ghi)(*scs:(1,\'PP\').(.))/
+0 3 'abc'
+0 3 'def'
+- 'ghi'
+/(?J)(?:(?<MM>abc)|(?<MM>def)|(ghi)|(?\'NN\'jkl)|mno)(*scs:(\'MM\',3,<NN>).(.))/
+0 3 'abc'
+0 3 'def'
+0 3 'ghi'
+0 3 'jkl'
+/f(?:(*scs:(+1,+2)(?<=(.)))|()){16}/
+15 16 '1234567890abcdef'
+1 2 '1ffffffffffffff'
+/(?<AA>a)(*scan_substring:(1,\'AA\',1,<AA>)a)b/
+0 2 'ab'
+- 'ac'
+/()()()(?<=ab(*scs:(1,2,3))cd)xyz/
+4 7 'abcdxyz'
+/()()()(?<=ab(*ACCEPT)(*scs:(1,2,3))cd|efg)xyz/
+2 5 'abxyz'
+3 6 'efgxyz'
+/(a)(*scs:(1)a(*ACCEPT))bbb/
+0 4 'abbb'
+/(a)(b+)(*scs:(1)a(*ACCEPT))(\\2)/
+0 3 'abbb'
+/(a)(b)(c)(d)(*scs:(4,3,1,2,2,1,3,3,4,4)x)/
+/(?J)(?<n>a)(?<n>b)(?<n>c)(d)(*scs:(2,3,1,1,<n>,<n>)abc)/
+/(?J)(?<n>a)(?<n>b)(?<n>c)(d)(*scs:(2,1,1,<n>,<n>)abc)/
+/(?J)(?<n>a)(?<n>b)(?<n>c)(d)(?<m>e)(?<m>f)(*scs:(<n>,5,3,2,1,4,1,4,<m>,6,<n>,<m>)abc)/
+/a\\800000b/
+!subpattern number is too big
+/a\\800000000b/
+!subpattern number is too big
+/a\\8000000000b/
+!subpattern number is too big
+/a\\0b\\x00c\\00d/
+0 7 'a\x00b\x00c\x00d'
+/\\0-\\00-\\01-\\012-\\0123-\\123-\\1234/
+0 15 '\x00-\x00-\x01-\n-\n3-S-S4'
+/\\12/
+0 1 '\n'
+/a(?C)b/
+0 2 'abc'
+/[a[]/
+0 1 '['
+/[ \\j ]/
+!unrecognized character follows \
+/(?[ \\j ])/
+!unrecognized character follows \
+/(?[])/
+!empty expression in extended character class
+/(?[/
+!missing terminating ] for character class
+/(?[]/
+!empty expression in extended character class
+/(?[\\n/
+!missing terminating ] for character class
+/(?[\\n]/
+!terminating ] with no following closing parenthesis in (?[...]
+/(?[\\n]z)/
+!terminating ] with no following closing parenthesis in (?[...]
+/(?[\\n] )/
+!terminating ] with no following closing parenthesis in (?[...]
+/(?[(/
+!missing closing parenthesis
+/(?[( /
+!missing terminating ] for character class
+/(?[(\\n/
+!missing terminating ] for character class
+/(?[ \\n + () ])/
+!empty expression in extended character class
+/(?[1])/
+!unexpected character in (?[...]) extended character class
+/(?[a])/
+!unexpected character in (?[...]) extended character class
+/(?[a-c])/
+!unexpected character in (?[...]) extended character class
+/(?[(])/
+!missing closing parenthesis
+/(?[(\\n])/
+!missing closing parenthesis
+/(?[\\n)])/
+!unmatched closing parenthesis
+/(?[^\\n])/
+!unexpected operator in extended character class (no preceding operand)
+/(?[ \\n \\t ])/
+!unexpected expression in extended character class (no preceding operator)
+/(?[ \\d \\t ])/
+!unexpected expression in extended character class (no preceding operator)
+/(?[ [\\n] \\t ])/
+!unexpected expression in extended character class (no preceding operator)
+/(?[ (\\n) \\t ])/
+!unexpected expression in extended character class (no preceding operator)
+/(?[ [:alpha:] \\t ])/
+!unexpected expression in extended character class (no preceding operator)
+/(?[ \\n + \\t \\d ])/
+!unexpected expression in extended character class (no preceding operator)
+/(?[ !\\n \\t ])/
+!unexpected expression in extended character class (no preceding operator)
+/(?[ \\n [:alpha:] ])/
+!unexpected expression in extended character class (no preceding operator)
+/(?[ \\n [\\d] ])/
+!unexpected expression in extended character class (no preceding operator)
+/(?[ \\n (\\t) ])/
+!unexpected expression in extended character class (no preceding operator)
+/(?[ \\n !\\t ])/
+!unexpected expression in extended character class (no preceding operator)
+/(?[:graph:])/
+!unexpected character in (?[...]) extended character class
+/(?[\\Qn\\E])/
+!unexpected character in (?[...]) extended character class
+/(?[\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n&\\n))))))))))))))])/
+0 1 '\n'
+- 'a'
+- 'b'
+/(?[\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+([\\n]&\\n))))))))))))))])/
+!extended character class nesting is too deep
+/(?[\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n&[\\n]))))))))))))))])/
+!extended character class nesting is too deep
+/(?[\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+(\\n+[a]&\\n+((\\n)&\\n))))))))))))))])/
+!extended character class nesting is too deep
+/(?[\\d-[1]]).(?<!x)/
+0 2 '0a'
+0 2 '90'
+- '1a'
+- '0x'
+/(?xx)[[:digit:]   -Z]/
+!invalid range in character class
+/(?xx)[\\d   -Z]/
+!invalid range in character class
+/[[:digit:]\\E-H]/
+!invalid range in character class
+/[[:digit:]\\Q\\E-H]+/
+!invalid range in character class
+/[z-[:space:]]/
+!invalid range in character class
+/[z-\\d]/
+!invalid range in character class
+/[[:space:]-z]/
+!invalid range in character class
+/[\\d-z]/
+!invalid range in character class
+/[\\d-\\w]/
+!invalid range in character class
+/[\\Q/
+!missing terminating ] for character class
+/[\\Q\\E/
+!missing terminating ] for character class
+/[\\Q\\n/
+!missing terminating ] for character class
+/[\\Q\\n]/
+!missing terminating ] for character class
+/[\\Q\\n\\]/
+!missing terminating ] for character class
+/[\\Q\\n\\E/
+!missing terminating ] for character class
+/[\\Q\\n\\E]/
+0 1 '\\'
+0 1 'n'
+- '\n'
+- 'Q'
+/[z\\Q/
+!missing terminating ] for character class
+/[z\\Q\\E/
+!missing terminating ] for character class
+/[\\n/
+!missing terminating ] for character class
+/[\\E/
+!missing terminating ] for character class
+/[\\^z]/
+/[ \\^]/
+/[\\\\z]/
+/[0-z]/
+/[0\\-z]/
+/[]z]/
+/[ \\]]/
+/[ --]/
+/[A-\\]]/
+/[A-\\\\]/
+/[\\A]/
+!escape sequence is invalid in character class
+/[\\Z]/
+!escape sequence is invalid in character class
+/[\\z]/
+!escape sequence is invalid in character class
+/[\\G]/
+!escape sequence is invalid in character class
+/[\\K]/
+!escape sequence is invalid in character class
+/[\\g<1>]/
+0 1 '<'
+0 1 'g'
+- '\\'
+/[\\k<1>]/
+0 1 '<'
+0 1 'k'
+- '\\'
+/(?i)[a\\x{e1}]/
+0 1 'a'
+0 1 'A'
+0 1 '\xe1'
+/(..)\\1*+/
+0 2 'ab'
+0 2 'abc'
+0 6 'abababc'
+/(..)\\1++/
+- 'abc'
+0 4 'ababc'
+1 7 'aababab'
+1 7 'aabababc'
+/(..)\\1?+/
+0 2 'aa'
+0 2 'aac'
+0 4 'ababab'
+/(..)\\1{3}/
+- 'abababac'
+0 8 'abababab'
+0 8 'ababababc'
+/(..)\\1{2,}+/
+- 'ababac'
+0 6 'ababab'
+0 8 'abababab'
+0 10 'ababababab'
+/(..)\\1{3,5}+/
+- 'abababac'
+0 8 'abababab'
+0 10 'ababababab'
+0 12 'abababababab'
+/a/
+/(?<=abc)(|DEF)/
+/(*:pear)apple/
+/a(bb)c/
+/a()c/
+/(?1/
+!missing closing parenthesis
+/(?1(/
+!expected capture group number or name
+/(?R(1/
+!missing closing parenthesis
+/(?R(1,/
+!expected capture group number or name
+/(?R0(1,2!/
+!(?R (recursive pattern call) must be followed by a closing parenthesis
+/(?1(1,0))()/
+!reference to non-existent subpattern
+/(?1(1,+2))()/
+!reference to non-existent subpattern
+/(?1(<name>))/
+!reference to non-existent subpattern
+/^(?1(2))\\2(?(DEFINE)(a(.)b(.)c))/
+0 6 'axbycx'
+- 'axby'
+- 'axbycy'
+/^((.)(?<id>.))(?1(\'id\'))(.)/
+0 5 'abcde'
+/^(?1(3,2,2,3,2))(?1(3))(?(DEFINE)(a(.)b(.)c))/
+0 10 'a1b2cafbgc'
+/(?1(2))#(?1(3))#(?1(4))#(?(DEFINE)((.)\\2(.)\\3(.)\\4))/
+21 42 'aabbcc#ddeeff#gghhii!aabbcc#ddeeff#gghhii#'
+- 'aabbcc#ddeeff#gghhii'
+/^(?1(1,2)){2,4}(?(DEFINE)((..)#))xx#/
+0 9 'aa#bb#xx#'
+0 12 'aa#bb#cc#xx#'
+0 15 'aa#bb#cc#dd#xx#'
+- 'aa#xx#'
+/^(?1(1,2)){2,}+(?(DEFINE)((..)#))!/
+0 7 'aa#bb#!'
+0 16 'aa#bb#cc#dd#ee#!'
+- 'aa#!'
+- 'aa#bb#cc#dd#ee#'
+/^(?1)(?(DEFINE)(<(?2(3,4))><\\4\\3>)((..)(..)))/
+0 12 '<abcd><cdab>'
+/(?1)#(?(DEFINE)(a(.(*ACCEPT).)b))/
+8 11 '#axyb#axax#'
+/(?J)^(?>(?1(<n>)))!(?(DEFINE)((?<n>..)(?<n>..)))|abcde/
+0 5 'abcd!'
+0 5 'abcde'
+/<(?:[^<>]*?(?:(AB)[^<>]*|)(?:|(?R(1))))+>/
+0 16 '<aa<bb>cc<dd>ee>'
+0 28 '<aa<bb<cc>dd>ee<ff<gg>hh>ii>'
+3 13 '<aa<bb<cc>dd>ee'
+0 16 '<aa<bb>cc<dd>AB>'
+/(?:(?1(<prefix>))#){4}(?(DEFINE)((?(<prefix>)\\2)(?<prefix>.{3})))$/
+0 25 'abc#abcdef#defghi#ghijkl#'
+7 32 'abc#abcdef#defghi#ghijkl#jklmno#'
+14 39 'abc#abcdef#defghi#ghijkl#jklmno#mnopqr#'
+- 'abc#abcdef#defghi#ghijkl'
+/(?x) # Define the routine \"weekendday\" which matches Saturday or Sunday, and\n  # returns the Sat/Sun prefix as \\k<short>.\n  (?(DEFINE)(?<weekendday>(?|(?<short>Sat)urday|(?<short>Sun)day)))\n  # Call the routine. Matches \"Saturday,Sat\" or \"Sunday,Sun\".\n  (?&weekendday(<short>)),\\k<short> /
+0 12 'Saturday,Sat'
+0 10 'Sunday,Sun'
+- 'Saturday,Sun'
+/()()()(?2(2,3,2,3,2))/
+0 0 'abc'
+/(?(R)(Sat)urday|(?R(1)),\\1)/
+0 12 'Saturday,Sat'
+/(?(DEFINE)((Sat)urday))(?1(2)),\\2/
+0 12 'Saturday,Sat'
+/(?(DEFINE)((Sat)urday))(?-2(-1)),\\2/
+0 12 'Saturday,Sat'
+/(?+1(+2)),\\2(?(DEFINE)((Sat)urday))/
+0 12 'Saturday,Sat'
+/(?(DEFINE)(?<fn>(?<ret>Sat)urday))(?&fn(\'ret\')),\\k<ret>/
+0 12 'Saturday,Sat'
+/(?(DEFINE)(?<fn>(?<ret>Sat)urday))(?P>fn(<ret>)),\\k<ret>/
+0 12 'Saturday,Sat'
+/(?(DEFINE)(?<fn>(?<ret>Sat)urday))\\g<fn(\'ret\')>,\\k<ret>/
+!syntax error in subpattern name (missing terminator?)
+/(?(DEFINE)((Sat)urday))(?1),\\2/
+- 'Saturday,Sat'
+/(?(DEFINE)((Sat)urday))(?1()),\\2/
+!expected capture group number or name
+/(?(DEFINE)((Sat)(urday)))(?1(2,3)),\\2,\\3/
+0 18 'Saturday,Sat,urday'
+/(.?)/
+/(a)b+/
+/(a+)*zz/
+0 65 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaazzbbbbbb'
+- 'aaaaaaaaaaaaaz'
+/((?:\\s|//.*\\\\n|/[*](?:\\\\n|.)*?[*]/)*)/
+0 31 '/* this is a C style comment */'
+/^(?>a)++/
+0 2 'aa'
+0 9 'aaaaaaaaa'
+/(a)(?1)++/
+0 2 'aa'
+0 9 'aaaaaaaaa'
+/(?ims)a(?:.)*?a/
+0 23 'abbbbbbbbbbbbbbbbbbbbba'
+/(?ims)a(?:.(*THEN))*?a/
+0 23 'abbbbbbbbbbbbbbbbbbbbba'
+/(?ims)a(?:.(*THEN:ABC))*?a/
+0 23 'abbbbbbbbbbbbbbbbbbbbba'
+/^(?>a+)(?>b+)(?>c+)(?>d+)(?>e+)/
+0 10 'aabbccddee'
+/^(?>(a+))(?>(b+))(?>(c+))(?>(d+))(?>(e+))/
+0 10 'aabbccddee'
+/^(?>(a+))(?>b+)(?>(c+))(?>d+)(?>(e+))/
+0 10 'aabbccddee'
+/(*LIMIT_MATCH=12bc)abc/
+!(*VERB) not recognized or malformed
+/(*LIMIT_MATCH=4294967290)abc/
+!(*VERB) not recognized or malformed
+/(*LIMIT_DEPTH=4294967280)abc/
+/(*LIMIT_MATCH=3000)(a+)*zz/
+!'aaaaaaaaaaaaaz' match limit exceeded
+/(*LIMIT_MATCH=60000)(*LIMIT_MATCH=3000)(a+)*zz/
+!'aaaaaaaaaaaaaz' match limit exceeded
+/(*LIMIT_MATCH=60000)(a+)*zz/
+- 'aaaaaaaaaaaaaz'
+/(*LIMIT_DEPTH=10)(a+)*zz/
+!'aaaaaaaaaaaaaz' matching depth limit exceeded
+/(*LIMIT_DEPTH=10)(*LIMIT_DEPTH=1000)(a+)*zz/
+- 'aaaaaaaaaaaaaz'
+/(*LIMIT_DEPTH=1000)(a+)*zz/
+- 'aaaaaaaaaaaaaz'
+/((?2))((?1))/
+!'abc' nested recursion at the same subject position
+/((?(R2)a+|(?1)b))()/
+!'aaaabcde' nested recursion at the same subject position
+/(?(R)a*(?1)|((?R))b)/
+!'aaaabcde' nested recursion at the same subject position
+/abc(?=xyz)/
+0 3 'abcxyzpqr'
+/(?<=pqr)abc(?=xyz)/
+6 9 'xyzpqrabcxyzpqr'
+/a\\b/
+0 1 'a.'
+0 1 'a'
+/abc\\Kxyz/
+3 6 'abcxyz'
+/abc(?=xyz(*ACCEPT))/
+0 3 'abcxyz'
+/abc(?=abcde)(?=ab)/
+0 3 'abcabcdefg'
+/abc(?<=bc)def/
+/(?<=ab)cdef/
+/(?<=(?<=(?<=a)b)c)./
+6 7 '123abcXYZ'
+/(?<=ab(cd(?<=...)))./
+4 5 'abcdX'
+/(?<=ab((?<=...)cd))./
+5 6 'ZabcdX'
+/(?<=((?<=(?<=ab).))(?1)(?1))./
+3 4 'abxZ'
+/(?R)/
+!'abcd' nested recursion at the same subject position
+/(a|(?R))/
+0 1 'abcd'
+!'defg' nested recursion at the same subject position
+/(ab|(bc|(de|(?R))))/
+0 2 'abcd'
+!'fghi' nested recursion at the same subject position
+/(ab|(bc|(de|(?1))))/
+0 2 'abcd'
+!'fghi' nested recursion at the same subject position
+/x(ab|(bc|(de|(?1)x)x)x)/
+0 3 'xab123'
+!'xfghi' nested recursion at the same subject position
+/(?!\\w)(?R)/
+!'abcd' nested recursion at the same subject position
+!'=abc' nested recursion at the same subject position
+/(?=\\w)(?R)/
+!'=abc' nested recursion at the same subject position
+!'abcd' nested recursion at the same subject position
+/(?<!\\w)(?R)/
+!'abcd' nested recursion at the same subject position
+/(?<=\\w)(?R)/
+!'abcd' nested recursion at the same subject position
+/(a+|(?R)b)/
+0 3 'aaa'
+!'bbb' nested recursion at the same subject position
+/[^\\xff]((?1))/
+!'abcd' nested recursion at the same subject position
+/\\w+(?C1)/
+/(*NO_AUTO_POSSESS)\\w+(?C1)/
+/(|]+){2,2452}/
+0 0 '(|]+){2,2452}'
+/b(?<!ax)(?!cx)/
+1 2 'abc'
+1 2 'abcz'
+/(?(?C1)(?=a)a)/
+/(*NO_JIT)abcd/
+0 4 'abcd'
+- 'xyz'
+/(*NO_START_OPT)a(*:m)b/
+- 'a'
+/(?m)^12345678abcd/
+0 12 '12345678abcd'
+/(?:a|b|c|d|e)(?R)/
+/(?:a|b|c|d|e)(?R)(?R)/
+/(a(?:a|b|c|d|e)b){8,16}/
+/(?:|a|){100}x/
+/(x(?1)){4}/
+/[axm]{7}/
+/(.|.)*?bx/
+/(*NO_JIT)abc/
+0 3 'abc'
+/(...)-(...)/
+0 7 'abc-xyz'
