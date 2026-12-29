@@ -72,8 +72,8 @@ just fuzz --corpus SYSTEMD/test/fuzz --seed 2                         # all, a m
 
 `just fuzz` has the compiler count the branches that input takes, and goes on from input that has reached new ones. That needs no nightly
 compiler and nothing from the network. Such input is kept in `target/fuzz-output/queue`, and the next run begins with it. `cargo test -- --ignored
-fuzz` runs the same tests without that. The Nix check gives each target 1000 rounds, always the same. The variables are in
-`crates/fuzz-harness/src/lib.rs`.
+fuzz` runs the same tests without that. The Nix check gives each target 1000 rounds, or as many as fit into 20 seconds, always the
+same ones. The variables are in `crates/fuzz-harness/src/lib.rs`.
 
 To add a target, write a test that calls `fuzz_harness::Target::new("fuzz-NAME").run(|data| ...)`, and name the program that it is in under
 `[package.metadata.fuzz]` in the crate's `Cargo.toml`. Call `fuzz_setup_logging()` first: messages are put together, since that can fail
