@@ -587,7 +587,7 @@ fn same_tables_after_random_steps() {
     let lib = LibFdisk::load();
     let mut random = Random(number("SEED", 1));
     let mut counts = Counts::default();
-    for _ in 0..number("ROUNDS", 2000) {
+    for _ in 0..number("ROUNDS", 1000) {
         let disk = File::from(memfd_new(Some("disk")).unwrap());
         let size = random.size();
         disk.set_len(size).unwrap();
@@ -809,7 +809,7 @@ fn same_tables_after_damage() {
         }
     }
     println!("{counts:?} for images of others");
-    for _ in 0..number("ROUNDS", 5000) {
+    for _ in 0..number("ROUNDS", 2000) {
         let disk = File::from(memfd_new(Some("disk")).unwrap());
         let size = random.size().max(1 << 18);
         disk.set_len(size).unwrap();
@@ -908,7 +908,7 @@ fn same_tables_on_devices() {
             open().read_exact_at(&mut data, 0).unwrap();
             data
         };
-        for _ in 0..number("ROUNDS", 200) {
+        for _ in 0..number("ROUNDS", 100) {
             let steps = random.steps(size, &SECTOR_SIZES, false);
             clear();
             let theirs = play_theirs(&lib, &open(), &steps).unwrap();

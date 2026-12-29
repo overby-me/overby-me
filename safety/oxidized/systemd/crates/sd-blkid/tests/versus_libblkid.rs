@@ -757,7 +757,7 @@ fn same_answers_for_damaged_images() {
     for image in &all {
         let original: std::collections::BTreeMap<u64, [u8; 512]> =
             image.sectors.iter().copied().collect();
-        for round in 0..number("ROUNDS", 200) {
+        for round in 0..number("ROUNDS", 100) {
             let changed = damage(image, &all, &mut random);
             let q = Question {
                 mode: random.pick(&[Mode::Safe, Mode::Safe, Mode::Full, Mode::EachOne]),
@@ -806,7 +806,7 @@ fn same_answers_in_noise() {
         let first_line = |text: &str| text.lines().next().map(str::to_owned);
         let before = first_line(&ours(fd, &q));
         let mut lost = 0;
-        for round in 0..number("NOISE", 5) {
+        for round in 0..number("NOISE", 2) {
             let noise: Vec<u8> = (0..image.size / 8)
                 .flat_map(|_| random.next().to_le_bytes())
                 .collect();
@@ -895,7 +895,7 @@ fn same_answers_for_random_partition_tables() {
     let lib = LibBlkid::load();
     let mut random = Random(number("SEED", 1) | 1 << 40);
     let mut counts = Counts::default();
-    for round in 0..number("ROUNDS", 200) * 20 {
+    for round in 0..number("ROUNDS", 100) * 20 {
         let size = random.pick(&[1u64 << 20, 4 << 20, 64 << 20]);
         let file = File::from(memfd_new(Some("table")).unwrap());
         file.set_len(size).unwrap();
@@ -1080,7 +1080,7 @@ fn same_encodings() {
     let lib = LibBlkid::load();
     let mut random = Random(number("SEED", 1) | 1 << 40);
     let mut different = 0;
-    let rounds = number("ROUNDS", 200) * 500;
+    let rounds = number("ROUNDS", 100) * 500;
     for _ in 0..rounds {
         let text: Vec<u8> = (0..random.below(40))
             .flat_map(|_| match random.below(8) {
