@@ -18,7 +18,7 @@ under C's PID 1 and leave it at that. Decide it then, by the list of faults, and
 
 | What                              | Who misses it                                                                                 | Remarks                                                                                                     |
 | --------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `libsystemd.so.0`, `libudev.so.1` | every program of others that links to them: D-Bus daemons, desktops, NetworkManager, PipeWire | upstream's work with our daemons. A Rust version needs a C interface with 979 functions and their exact ABI |
+| `libsystemd.so.0`, `libudev.so.1` | every program of others that links to them: D-Bus daemons, desktops, NetworkManager, PipeWire | upstream's work with our daemons. `crates/libsystemd` has 106 of 887 symbols, for `libudev` there is nothing |
 | Boot loader and stubs             | nobody who keeps upstream's                                                                   | `crates/sd-boot` and `crates/sd-stub` are from before the rewrite. Either port `src/boot` or remove them    |
 | AppArmor                          | Debian, Ubuntu, openSUSE and NixOS lose `AppArmorProfile=`                                    | one setting, and loading a policy at boot                                                                   |
 

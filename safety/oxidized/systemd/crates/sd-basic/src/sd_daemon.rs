@@ -100,7 +100,7 @@ pub fn sd_listen_fds_with_names(unset_environment: bool) -> Result<Vec<String>> 
 }
 
 /// What the kernel accepts in one message.
-const SCM_MAX_FD: usize = 253;
+pub const SCM_MAX_FD: usize = 253;
 const SNDBUF_SIZE: usize = 8 * 1024 * 1024;
 
 /// A privileged port tells the receiver that the message comes from root.
@@ -164,7 +164,7 @@ fn open_notify_socket(address: &SocketAddress, e: &str) -> Result<(OwnedFd, i32)
 
 fn pid_notify_with_fds_internal(
     pid: libc::pid_t,
-    state: &str,
+    state: &[u8],
     fds: &[BorrowedFd<'_>],
 ) -> Result<bool> {
     // The kernel would only say EINVAL.
@@ -228,7 +228,7 @@ fn pid_notify_with_fds_internal(
     let to = unsafe { SockaddrStorage::from_raw(raw.as_ptr(), Some(raw.len())) }
         .filter(|_| !is_connected);
     let mut raw_fds: Vec<RawFd> = fds.iter().map(AsRawFd::as_raw_fd).collect();
-    let mut rest = state.as_bytes();
+    let mut rest = state;
     loop {
         let mut control = Vec::new();
         if !raw_fds.is_empty() {
@@ -299,10 +299,10 @@ fn unsetenv_notify(unset_environment: bool) {
 pub fn sd_pid_notify_with_fds(
     pid: libc::pid_t,
     unset_environment: bool,
-    state: &str,
+    state: impl AsRef<[u8]>,
     fds: &[BorrowedFd<'_>],
 ) -> Result<bool> {
-    let r = pid_notify_with_fds_internal(pid, state, fds);
+    let r = pid_notify_with_fds_internal(pid, state.as_ref(), fds);
     unsetenv_notify(unset_environment);
     r
 }
@@ -317,7 +317,7 @@ pub fn sd_notify(unset_environment: bool, state: &str) -> Result<bool> {
 
 fn notify_barrier(pid: libc::pid_t, timeout: Usec) -> Result<bool> {
     let (read, write) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC)?;
-    if !pid_notify_with_fds_internal(pid, "BARRIER=1", &[write.as_fd()])? {
+    if !pid_notify_with_fds_internal(pid, b"BARRIER=1", &[write.as_fd()])? {
         return Ok(false);
     }
     drop(write);
@@ -374,7 +374,7 @@ pub fn sd_is_socket_unix(
     fd: BorrowedFd<'_>,
     socket_type: i32,
     listening: Option<bool>,
-    path: Option<&str>,
+    path: Option<impl AsRef<[u8]>>,
 ) -> Result<bool> {
     if !is_socket_internal(fd, socket_type, listening)? {
         return Ok(false);
@@ -382,8 +382,8 @@ pub fn sd_is_socket_unix(
     let Sockaddr::Unix(name) = getsockname(fd)? else {
         return Ok(false);
     };
-    Ok(path.is_none_or(|p| match p.as_bytes() {
-        [] | [0, ..] => name == p.as_bytes(),
+    Ok(path.is_none_or(|p| match p.as_ref() {
+        p @ ([] | [0, ..]) => name == p,
         p => name
             .strip_prefix(p)
             .is_some_and(|rest| rest.first() == Some(&0)),

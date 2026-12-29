@@ -29,12 +29,24 @@ fn read_field(path: &str, field: &str, missing: Errno) -> Result<Option<String>>
     }
 }
 
+/// `ENODATA` if a process is in no session, unit or the like. `ENXIO` would mean that there is no such session.
+pub fn no_data(e: Errno) -> Errno {
+    if matches!(e, Errno::ENXIO | Errno::ENOMEDIUM) {
+        Errno::ENODATA
+    } else {
+        e
+    }
+}
+
 /// Without a session it is the one of the calling process, as in all functions about sessions.
 fn file_of_session(session: Option<&str>) -> Result<String> {
     match session {
         Some(s) if session_id_valid(s) => Ok(format!("{SESSIONS}/{s}")),
         Some(_) => Err(Errno::EINVAL),
-        None => Ok(format!("{SESSIONS}/{}", cg_pid_get_session(0)?)),
+        None => {
+            let own = cg_pid_get_session(0).map_err(no_data)?;
+            Ok(format!("{SESSIONS}/{own}"))
+        }
     }
 }
 

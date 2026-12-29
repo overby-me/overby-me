@@ -57,6 +57,7 @@ members = [
   "crates/journald",
   "crates/kernel-install",
   "crates/keyutil",
+  "crates/libsystemd",
   "crates/libsystemd-network",
   "crates/localectl",
   "crates/localed",

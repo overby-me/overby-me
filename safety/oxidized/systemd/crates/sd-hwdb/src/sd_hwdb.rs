@@ -147,9 +147,13 @@ impl Trie {
         None
     }
 
-    fn string(&self, off: u64) -> Option<&[u8]> {
+    fn cstr(&self, off: u64) -> Option<&CStr> {
         let data = self.map.data().get(usize::try_from(off).ok()?..)?;
-        CStr::from_bytes_until_nul(data).ok().map(CStr::to_bytes)
+        CStr::from_bytes_until_nul(data).ok()
+    }
+
+    fn string(&self, off: u64) -> Option<&[u8]> {
+        self.cstr(off).map(CStr::to_bytes)
     }
 }
 
@@ -368,9 +372,14 @@ impl Hwdb {
 
     /// The value of one property, `ENOENT` if there is none.
     pub fn get(&mut self, modalias: impl AsRef<[u8]>, key: impl AsRef<[u8]>) -> Result<&[u8]> {
+        self.get_cstr(modalias, key).map(CStr::to_bytes)
+    }
+
+    /// Like [`Hwdb::get`]. The string is in the mapped file, so it stays where it is until the database is closed.
+    pub fn get_cstr(&mut self, modalias: impl AsRef<[u8]>, key: impl AsRef<[u8]>) -> Result<&CStr> {
         self.properties_prepare(modalias.as_ref())?;
         let entry = self.properties.get(key.as_ref()).ok_or(Errno::ENOENT)?;
-        self.trie.string(entry.value_off).ok_or(Errno::EBADMSG)
+        self.trie.cstr(entry.value_off).ok_or(Errno::EBADMSG)
     }
 
     /// Looks up the properties that [`Hwdb::enumerate`] returns.
@@ -383,14 +392,22 @@ impl Hwdb {
 
     /// The next key and value, `None` after the last one, `EAGAIN` without a [`Hwdb::seek`].
     pub fn enumerate(&mut self) -> Result<Option<(&[u8], &[u8])>> {
+        let property = self.enumerate_cstr()?;
+        Ok(property.map(|(key, value)| (key.to_bytes(), value.to_bytes())))
+    }
+
+    /// Like [`Hwdb::enumerate`]. The strings are in the mapped file, so they stay where they are until the database is closed.
+    pub fn enumerate_cstr(&mut self) -> Result<Option<(&CStr, &CStr)>> {
         if self.properties_modified {
             return Err(Errno::EAGAIN);
         }
-        let Some((key, entry)) = self.properties.get_index(self.properties_iterator) else {
+        let Some((_, entry)) = self.properties.get_index(self.properties_iterator) else {
             return Ok(None);
         };
         self.properties_iterator += 1;
-        let value = self.trie.string(entry.value_off).ok_or(Errno::EBADMSG)?;
+        // There is a space in front of the key, see add_property().
+        let key = self.trie.cstr(entry.key_off + 1).ok_or(Errno::EBADMSG)?;
+        let value = self.trie.cstr(entry.value_off).ok_or(Errno::EBADMSG)?;
         Ok(Some((key, value)))
     }
 

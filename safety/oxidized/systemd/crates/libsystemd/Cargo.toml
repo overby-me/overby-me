@@ -1,0 +1,20 @@
+[package]
+name = "libsystemd"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+description = "libsystemd.so.0, the C interface for the programs of others"
+
+[lib]
+# tools/build-c-libraries.nu links it: rustc has a version script of its own and accepts no other for a cdylib.
+crate-type = ["rlib", "staticlib"]
+doctest = false
+# Not "systemd", which is the library of crates/core.
+name = "systemd_c"
+path = "src/lib.rs"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["fs", "inotify"] }
+sd-basic = { path = "../sd-basic" }
+sd-hwdb = { path = "../sd-hwdb" }
