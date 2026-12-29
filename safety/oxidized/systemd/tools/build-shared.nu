@@ -30,6 +30,8 @@ def main --wrapped [--rpath: string, ...args: string] {
     # The same as a cfg, by which cargo chooses the crates: see sd_basic::config.
     if $env.SYSTEMD_OPTION_CRYPTO? == "rust" { $env.RUSTFLAGS += " --cfg crypto_in_rust" }
     let args = (if ($args | is-empty) { ["--workspace" "--bins"] } else { $args })
+    # Nothing would link it then, but cargo unites the features of all packages, and those of this one bring parsers into p256.
+    let args = $args ++ (if "--workspace" in $args and $env.SYSTEMD_OPTION_CRYPTO? != "rust" { ["--exclude" "sd-crypto"] } else { [] })
     ^cargo build --manifest-path $"($here)/Cargo.toml" ...$args
     # What rustc calls it cannot have a hyphen.
     for f in (glob $"($target)/{*,*/*}/libsystemd_shared.so") {

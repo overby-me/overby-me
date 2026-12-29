@@ -4,6 +4,8 @@
 #
 # It looks at what is installed: libraries that are linked, those that a program says it loads (.note.dlopen), scripts, and crates that compile C or
 # assembly. It does not see what a library of others loads by itself, such as the modules of PAM.
+#
+# If PACKAGE was built with $SYSTEMD_OPTION_CRYPTO, that has to be set here too: it decides which crates are compiled.
 const ROOT = (path self | path dirname | path dirname)
 # Ours, and what belongs to the dynamic linker of the C library.
 const OWN = '^(libsystemd-shared-|libsystemd\.so|libudev\.so)'
@@ -28,8 +30,13 @@ def main [package: path, --analyze: path] {
     let loads = ($elf | each {|e| $e.loaded | uniq | each {|l| {library: $l, file: $e.file} } } | flatten | group-by library --to-table
         | each {|g| {library: $g.library, programs: ($g.items | length)} } | sort-by programs --reverse)
     let scripts = ($files | where kind == "script" | each {|f| {file: $f.file, lines: (open --raw $f.path | lines | length)} })
+    if $env.SYSTEMD_OPTION_CRYPTO? == "rust" { $env.RUSTFLAGS = "--cfg crypto_in_rust" }
+    # The metadata have those of the other builds and of the tests, too.
+    let compiled = (^cargo tree --offline --workspace --edges normal,build --prefix none --format "{p}" --manifest-path $"($ROOT)/Cargo.toml"
+        | lines | split column " " name version | get name | uniq)
     let crates = (^cargo metadata --offline --format-version 1 --manifest-path $"($ROOT)/Cargo.toml" | from json | get packages
-        | where {|p| $p.source != null and (($p.links? != null and $p.name =~ '-sys$') or ($p.dependencies | any {|d| $d.kind == "build" and $d.name in [cc cmake bindgen nasm-rs] })) } | get name)
+        | where {|p| $p.source != null and (($p.links? != null and $p.name =~ '-sys$') or ($p.dependencies | any {|d| $d.kind == "build" and $d.name in [cc cmake bindgen nasm-rs] })) } | get name
+        | where {|n| $n in $compiled })
 
     let left = [
         [what list];

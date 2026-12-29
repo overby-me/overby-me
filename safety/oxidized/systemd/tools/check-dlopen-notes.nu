@@ -5,6 +5,8 @@
 # linker keeps functions that are never called. With `lto = "fat"` in the profile there are none of those.
 #
 # ANALYZE is a systemd-analyze, by default the one in DIR.
+#
+# If DIR was built with $SYSTEMD_OPTION_CRYPTO, that has to be set here too, since --version does not tell.
 
 def main [dir: path, analyze?: path] {
     let analyze = ($analyze | default $"($dir)/systemd-analyze")
@@ -12,7 +14,8 @@ def main [dir: path, analyze?: path] {
     let version = (^$"($dir)/systemd-analyze" --version)
     let left_out = ([[feature soname]; ["SELINUX" "libselinux.so.1"] ["APPARMOR" "libapparmor.so.1"]]
         | where {|o| $version !~ $"\\+($o.feature)" } | get soname
-        | append (if $env.SYSTEMD_OPTION_CRYPTSETUP? == "rust" { ["libcryptsetup.so.12"] } else { [] }))
+        | append (if $env.SYSTEMD_OPTION_CRYPTSETUP? == "rust" { ["libcryptsetup.so.12"] } else { [] })
+        | append (if $env.SYSTEMD_OPTION_CRYPTO? == "rust" { ["libcrypto.so.4" "libssl.so.4" "libfido2.so.1"] } else { [] }))
     let here = ($env.CURRENT_FILE | path dirname | path dirname)
     let programs = (^cargo metadata --offline --no-deps --format-version 1 --manifest-path $"($here)/Cargo.toml" | from json
         | get packages.targets | flatten | where {|t| "bin" in $t.kind or "cdylib" in $t.kind }
