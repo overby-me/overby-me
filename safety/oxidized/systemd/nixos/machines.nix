@@ -50,6 +50,12 @@ in
     nodes.machine = {pkgs, ...}: {
       imports = [ssh];
       systemd.package = lib.mkForce package;
+      systemd.additionalUpstreamSystemUnits = [
+        "systemd-nsresourced.socket"
+        "systemd-nsresourced.service"
+        "systemd-mountfsd.socket"
+        "systemd-mountfsd.service"
+      ];
 
       virtualisation = {
         memorySize = 2048;
@@ -146,6 +152,10 @@ in
           return remotely(f"XDG_RUNTIME_DIR=/run/user/0 ssh {options} {name} {command}")
 
 
+      def vmspawn(name):
+          return f"systemd-run --unit={name} vmspawn --directory=/var/lib/machines/{name} --bind-ro=/nix/store --ram=512M --linux=${virtual}/kernel --initrd=${virtual}/initrd $(cat ${virtual}/kernel-params) init=${virtual}/init"
+
+
       machine.wait_for_unit("multi-user.target")
       machine.succeed("install -Dm600 ${snakeOilEd25519PrivateKey} /root/.ssh/id_ed25519")
       machine.wait_until_succeeds("systemctl -M guest is-active multi-user.target")
@@ -179,7 +189,7 @@ in
           machine.fail("env -u XDG_RUNTIME_DIR ssh machine/guest true </dev/null 2>&1")
 
       with subtest("Names of virtual machines for ssh"):
-          machine.succeed("mkdir -p /var/lib/machines/virtual; systemd-run --unit=virtual vmspawn --directory=/var/lib/machines/virtual --bind-ro=/nix/store --ram=512M --linux=${virtual}/kernel --initrd=${virtual}/initrd $(cat ${virtual}/kernel-params) init=${virtual}/init")
+          machine.succeed(f"mkdir /var/lib/machines/virtual; {vmspawn('virtual')}")
           machine.wait_until_succeeds("machinectl show -P SSHPrivateKeyPath virtual | grep .")
           key = machine.succeed("machinectl show -P SSHPrivateKeyPath virtual").strip()
           machine.wait_until_succeeds(f"XDG_RUNTIME_DIR=/run/user/0 ssh -i {key} machine/virtual true </dev/null 2>&1")
@@ -188,6 +198,19 @@ in
               assert ssh(name, "cat /proc/sys/kernel/hostname", f"-i {key}") == "deep-inside\n", name
           machine.succeed("machinectl poweroff virtual")
           machine.wait_until_fails("machinectl status virtual")
+
+      with subtest("A virtual machine whose files belong to the foreign range"):
+          foreign = 2147352576
+          machine.succeed("systemctl start systemd-nsresourced.socket systemd-mountfsd.socket")
+          machine.succeed(f"install -d -o {foreign} -g {foreign} /var/lib/machines/foreign; {vmspawn('foreign')}")
+          machine.wait_until_succeeds("machinectl show -P SSHPrivateKeyPath foreign | grep .")
+          key = machine.succeed("machinectl show -P SSHPrivateKeyPath foreign").strip()
+          machine.wait_until_succeeds(f"XDG_RUNTIME_DIR=/run/user/0 ssh -i {key} machine/foreign true </dev/null 2>&1")
+          assert ssh("machine/foreign", "'touch /mine; chown 1000:100 /mine; stat -c %u /etc/passwd /mine'", f"-i {key}") == "0\n1000\n"
+          machine.succeed("machinectl poweroff foreign")
+          machine.wait_until_fails("machinectl status foreign")
+          owners = machine.succeed("cd /var/lib/machines/foreign; stat -c '%u %g' etc/passwd mine").splitlines()
+          assert owners == [f"{foreign} {foreign}", f"{foreign + 1000} {foreign + 100}"], owners
 
       with subtest("The tools on another host, over ssh"):
           boot = machine.succeed("cat /proc/sys/kernel/random/boot_id").strip().replace("-", "")

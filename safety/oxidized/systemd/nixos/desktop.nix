@@ -44,10 +44,17 @@ in
   pkgs.testers.nixosTest {
     name = "oxidized-systemd-desktop";
 
-    nodes.machine = {pkgs, ...}: {
+    nodes.machine = {
+      config,
+      pkgs,
+      ...
+    }: {
       systemd.package = lib.mkForce package;
 
+      virtualisation.memorySize = 2048;
       virtualisation.qemu.options = ["-vga none" "-device virtio-gpu-pci"];
+      # What the virtual machine in the window boots.
+      system.extraSystemBuilderCmds = "ln -s ${config.boot.kernelPackages.kernel}/bzImage $out/kernel-for-the-window";
       hardware.graphics.enable = true;
       # Lets whoever sits there change the terminal.
       security.polkit.enable = true;
@@ -55,7 +62,16 @@ in
         isNormalUser = true;
         extraGroups = ["video"];
       });
-      environment.systemPackages = [report pkgs.labwc pkgs.swaybg];
+      environment.systemPackages = [
+        report
+        pkgs.labwc
+        pkgs.swaybg
+        pkgs.wlrctl
+        (pkgs.runCommand "vmspawn" {nativeBuildInputs = [pkgs.makeWrapper];} ''
+          makeWrapper ${package}/bin/systemd-vmspawn $out/bin/vmspawn \
+            --prefix PATH : ${lib.makeBinPath [pkgs.qemu_kvm pkgs.virtiofsd]} --set XDG_CONFIG_HOME ${pkgs.qemu_kvm}/share
+        '')
+      ];
       programs.uwsm = {
         enable = true;
         waylandCompositors.labwc = {
@@ -150,6 +166,19 @@ in
           wait_for_color("0000ff")
           machine.send_key("ctrl-alt-f7")
           wait_for_color("ff0000")
+
+      with subtest("A virtual machine in a window"):
+          sw = "/run/current-system/sw/bin"
+          as_alice = "systemd-run --user --machine=alice@ --collect -E WAYLAND_DISPLAY=wayland-0"
+          machine.succeed(f"install -d -o alice /home/alice/empty; {as_alice} --unit=window {sw}/vmspawn --console=gui --machine=windowed --directory=/home/alice/empty --ram=256M --linux=/run/current-system/kernel-for-the-window")
+          machine.wait_until_succeeds(f"{as_alice} --wait --pipe {sw}/wlrctl window find app_id:qemu")
+          # The kernel has no root and stops, with its messages on the screen.
+          wait_for_color("000000")
+          assert "windowed vm" in machine.succeed("machinectl --user --machine=alice@ --no-legend list")
+          machine.succeed(f"{as_alice} --wait --pipe {sw}/wlrctl window close app_id:qemu")
+          machine.wait_until_fails("systemctl --user --machine=alice@ is-active window")
+          wait_for_color("ff0000")
+          assert "windowed" not in machine.succeed("machinectl --user --machine=alice@ --no-legend list")
 
       with subtest("The end of a session"):
           machine.succeed("systemctl stop desktop-alice")

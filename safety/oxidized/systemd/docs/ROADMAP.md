@@ -34,8 +34,7 @@ show with the hardware that QEMU and the kernel emulate is in the tests in `nixo
 - **Boot loader and stub**: real firmware, first of all, and that of Apple's computers. A real shim, whose protocols were only imitated.
   Confidential virtual machines and their measurements. A TPM that fails in the middle.
 - **vmspawn**: `--coco=` on a host with SEV-SNP or TDX (TEST-94-COCO wants one). QEMU's command line is the same as with C, but no
-  confidential machine was ever started. `--console=gui` with a window, a directory that belongs to the foreign UID range, and other
-  architectures than x86-64.
+  confidential machine was ever started. Other architectures than x86-64.
 - **Clouds**: imds with a real provider, attestation reports from confidential virtual machines.
 - **Services**: upload targets of systemd-report.
 - **Old kernels**: nsresourced before Linux 6.2.
