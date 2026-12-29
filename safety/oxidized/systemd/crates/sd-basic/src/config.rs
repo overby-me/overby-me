@@ -160,6 +160,8 @@ pub const DEFAULT_USER_TIMEOUT_SEC: u32 = parse_u32(option!("DEFAULT_USER_TIMEOU
 pub const DEFAULT_KILL_USER_PROCESSES: bool =
     parse_bool(option!("DEFAULT_KILL_USER_PROCESSES", "true"));
 pub const FIRST_BOOT_FULL_PRESET: bool = parse_bool(option!("FIRST_BOOT_FULL_PRESET", "false"));
+/// Without this and without the directory /var/log/journal nothing would survive a restart.
+pub const JOURNAL_STORAGE_DEFAULT: &str = option!("JOURNAL_STORAGE_DEFAULT", "persistent");
 pub const STATUS_UNIT_FORMAT_DEFAULT: &str = option!("STATUS_UNIT_FORMAT_DEFAULT", "description");
 /// Whether /etc/login.defs decides which IDs belong to the system.
 pub const COMPAT_MUTABLE_UID_BOUNDARIES: bool =

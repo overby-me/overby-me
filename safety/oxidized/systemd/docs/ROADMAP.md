@@ -61,8 +61,8 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
 - machined and hostnamed on machines with a special vsock CID: `machined.rs` has to call `vsock_check_available()`, hostnamed the
   function of the same name in sd-hwdb.
 - Size: 54 MB for all programs and their shared library, C has 29.
-- Memory: 2.0 MB for each process of a booted system (proportional set size), C has 1.7. PID 1 and journald differ most, by 1.3 and
-  1.8 MB. Nobody has looked into why.
+- Memory: 2.0 MB for each process of a booted system (proportional set size), C has 1.7. Most of it is code that is mapped, of which there
+  is twice as much. The heap of PID 1 has 3.2 MB, that of C's 2.0. In other daemons it is 0.1 to 0.4 MB more.
 
 All of these are entries in [DEVIATIONS.md](DEVIATIONS.md) with the mark "Gap".
 

@@ -159,6 +159,18 @@ fn the_command_line_wins_over_the_file_over_credentials() {
 }
 
 #[test]
+fn journals_are_kept_unless_the_build_or_the_configuration_say_otherwise() {
+    let none = JournalConfig::default();
+    let storage = |c: &JournalConfig| merge_configs(&none, c, &none, false).storage;
+    assert_eq!(storage(&none).as_str(), JOURNAL_STORAGE_DEFAULT);
+    let auto = JournalConfig {
+        storage: Some(Storage::Auto),
+        ..Default::default()
+    };
+    assert_eq!(storage(&auto), Storage::Auto);
+}
+
+#[test]
 fn command_line_options() {
     let mut c = JournalConfig::default();
     for (key, value) in [

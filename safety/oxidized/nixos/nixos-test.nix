@@ -62,6 +62,9 @@ pkgs.testers.nixosTest {
     machine.succeed("journalctl -b -t systemd | grep 'Running in initrd'")
     assert "running" in machine.wait_until_succeeds("systemctl is-system-running")
 
+    with subtest("The journal goes to the disk without a directory being there for it"):
+        machine.wait_until_succeeds("journalctl --header | grep -E \"^File path: /var/log/journal/[0-9a-f]+/system.journal\"")
+
     with subtest("Daemons"):
         for service in ["journald", "udevd", "logind", "networkd", "resolved", "timesyncd", "oomd"]:
             machine.wait_for_unit(f"systemd-{service}.service")

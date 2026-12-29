@@ -2,6 +2,7 @@
 
 use sd_basic::common_signal::SignalInfo;
 use sd_basic::conf_parser::*;
+use sd_basic::config::JOURNAL_STORAGE_DEFAULT;
 use sd_basic::creds_util::read_credential_string;
 use sd_basic::daemon_util::{NOTIFY_READY_MESSAGE, notify_reloading};
 use sd_basic::initrd_util::in_initrd;
@@ -207,7 +208,9 @@ pub fn merge_configs(
         };
     }
 
-    let mut storage = some!(storage).unwrap_or(Storage::Auto);
+    let mut storage = some!(storage)
+        .or_else(|| Storage::from_string(JOURNAL_STORAGE_DEFAULT))
+        .unwrap_or(Storage::Persistent);
     // In the initrd, only 'none' and 'volatile' make sense.
     if in_initrd() && matches!(storage, Storage::Persistent | Storage::Auto) {
         storage = Storage::Volatile;
