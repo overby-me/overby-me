@@ -84,6 +84,8 @@ in
       security.lsm = lib.mkForce ["landlock" "yama" "bpf"];
       boot.kernelPackages = pkgs.linuxPackages_latest;
       boot.supportedFilesystems = ["btrfs"];
+      # The NFC reader of sd-fido2's tests.
+      boot.kernelModules = ["virtual_ncidev"];
       services.resolved.enable = true;
       services.homed.enable = true;
       services.userdbd.enable = true;

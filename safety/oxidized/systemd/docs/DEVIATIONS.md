@@ -66,6 +66,9 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   understands some that they do not. DNS over TLS has no key exchange with P-521 or X448, and in TLS 1.2 only ciphers with forward secrecy and
   authentication. It refuses a server with a certificate that is not for signing, even if nobody asks who the server is, and reads the certificates
   in `/etc/ssl/certs` once instead of each time.
+- **Gap**: with the same option FIDO2 tokens are only found at the USB port. libfido2, which the default build uses, also asks the NFC devices of the
+  kernel and pcscd, the daemon for smart card readers. A token that says it has more than 256 answers to one question is refused, where libfido2
+  reserves memory for as many as the token likes.
 - **Accepted**: the trace points in udevd (`sys/sdt.h`), which the reference build does not have, are always there on x86-64 and AArch64. They
   have a semaphore, so a tracer has to know about these, as perf, bpftrace, SystemTap and gdb do.
 - **Accepted**: no workarounds for kernels that upstream supports only just: live mounts and bind mounts into containers need

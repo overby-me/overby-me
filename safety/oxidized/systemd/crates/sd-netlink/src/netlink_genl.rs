@@ -30,7 +30,8 @@ pub(crate) struct GenericNetlinkFamily {
 }
 
 fn genl_get_policy_set_by_name(name: &str) -> Option<&'static PolicySet> {
-    GENL.iter().find(|f| f.0 == name).map(|f| f.1)
+    let mut all = GENL.iter().chain(GENL_OF_OTHERS);
+    all.find(|f| f.0 == name).map(|f| f.1)
 }
 
 /// To ask with before the kernel described itself.

@@ -58,6 +58,7 @@ can show, with the hardware that QEMU and the kernel emulate, is in the tests in
 ## 4. Worse than C
 
 - `--grep=` and `LogFilterPatterns=` lack PCRE2's UTF mode.
+- FIDO2 tokens at an NFC or smart card reader, if the build has the option `CRYPTO=rust`.
 - Size: 53 MB for all programs and their shared library, C has 29. With `opt-level = "s"` it would be 48, and `journalctl --verify`
   would take a third longer.
 - Memory: 2.0 MB for each process of a booted system (proportional set size), C has 1.7. Most of it is code that is mapped, of which there

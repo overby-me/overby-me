@@ -1867,6 +1867,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-fido2",
  "sd-shared",
  "sd-varlink",
 ]
@@ -1946,6 +1947,26 @@ dependencies = [
  "nix",
  "sd-basic",
  "sd-blkid",
+]
+
+[[package]]
+name = "sd-fido2"
+version = "0.1.0"
+dependencies = [
+ "aes 0.9.4",
+ "cbc",
+ "elliptic-curve",
+ "fuzz-harness",
+ "getrandom 0.4.4",
+ "hkdf",
+ "hmac",
+ "libc",
+ "nix",
+ "p256",
+ "sd-basic",
+ "sd-device",
+ "sd-netlink",
+ "sha2 0.11.3",
 ]
 
 [[package]]

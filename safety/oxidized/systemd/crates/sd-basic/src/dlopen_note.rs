@@ -122,6 +122,9 @@ macro_rules! __dlopen_enabled {
     (selinux) => {
         $crate::config::HAVE_SELINUX as i32
     };
+    (fido2) => {
+        !$crate::config::CRYPTO_IN_RUST as i32
+    };
     (libcrypto) => {
         !$crate::config::CRYPTO_IN_RUST as i32
     };

@@ -1,0 +1,46 @@
+[package]
+name = "sd-fido2"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later AND BSD-2-Clause"
+description = "What systemd uses of libfido2: security tokens at the USB port, CTAP 2.0 and later"
+
+[package.metadata.fuzz]
+targets = ["lib"]
+
+[dependencies]
+libc = "0.2"
+sd-basic = { path = "../sd-basic" }
+
+# The cryptography is pinned as in sd-crypto, see there. That crate itself would bring RSA and more along.
+[target."cfg(crypto_in_rust)".dependencies]
+aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }
+cbc = { version = "=0.2.1", default-features = false, features = ["alloc", "block-padding", "zeroize"] }
+elliptic-curve = { version = "=0.14.3", default-features = false, features = ["arithmetic", "ecdh", "sec1"] }
+getrandom = { version = "=0.4.4", default-features = false, features = ["sys_rng"] }
+hkdf = { version = "=0.13.0", default-features = false }
+hmac = { version = "=0.13.0", default-features = false, features = ["zeroize"] }
+nix = { version = "0.31", features = ["fs", "ioctl", "poll", "socket"] }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdh"] }
+sd-device = { path = "../sd-device" }
+sd-netlink = { path = "../sd-netlink" }
+sha2 = { version = "=0.11.3", default-features = false, features = ["zeroize"] }
+
+# The tests compare both ways.
+[dev-dependencies]
+aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }
+cbc = { version = "=0.2.1", default-features = false, features = ["alloc", "block-padding", "zeroize"] }
+elliptic-curve = { version = "=0.14.3", default-features = false, features = ["arithmetic", "ecdh", "sec1"] }
+fuzz-harness = { path = "../fuzz-harness" }
+getrandom = { version = "=0.4.4", default-features = false, features = ["sys_rng"] }
+hkdf = { version = "=0.13.0", default-features = false }
+hmac = { version = "=0.13.0", default-features = false, features = ["zeroize"] }
+nix = { version = "0.31", features = ["fs", "ioctl", "poll", "socket"] }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdh"] }
+sd-device = { path = "../sd-device" }
+sd-netlink = { path = "../sd-netlink" }
+sha2 = { version = "=0.11.3", default-features = false, features = ["zeroize"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(crypto_in_rust)"] }

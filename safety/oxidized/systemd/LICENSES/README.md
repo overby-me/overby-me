@@ -9,13 +9,14 @@ it has the licenses of the sources that it comes from.
 | `crates/udev`: `systemd-udevd`, `udevadm` and the programs of udev | [GPL-2.0-or-later](GPL-2.0-or-later.txt) |
 | `chid.rs`, computer hardware IDs | [BSD-3-Clause](BSD-3-Clause.txt) |
 | `crates/sd-compress/src/zstd`, from libzstd | [BSD-3-Clause](../crates/sd-compress/src/zstd/LICENSE) |
+| `crates/sd-fido2/src/rust`, from libfido2 | [BSD-2-Clause](../crates/sd-fido2/LICENSE) |
 
 The field `license` in the `Cargo.toml` of a crate is what counts for its files, unless a file has a line `SPDX-License-Identifier` of its own.
 Some files in `crates/udev` do, since upstream has them under the LGPL as well. Their code may be used without the rest of the crate.
 
 The crates that `Cargo.lock` names have their own licenses. One of them can be used with version 3 of the LGPL and the GPL, but not with
 version 2: `ring` (Apache-2.0 AND ISC), in `systemd-journal-remote`, `systemd-journal-upload`, `systemd-journal-gatewayd` and `systemd-report`. These
-four programs can only be passed on under version 3 or later when they are compiled. A crate like that must not get into
+four programs can only be passed on under version 3 or later when they are compiled. With the build option `CRYPTO=rust` it is not there. A crate like that must not get into
 `libsystemd.so.0` or `libudev.so.1`: programs under version 2 of the GPL only could not use them any more.
 
 The files of upstream's package that are installed next to the programs, such as units and the hardware database, come with

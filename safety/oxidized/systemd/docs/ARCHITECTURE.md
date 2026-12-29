@@ -28,6 +28,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-shared` | `src/shared` for command line tools | options, verbs, tables, pager, generators, bindings of C libraries |
 | `sd-device`, `sd-hwdb` | `sd-device`, `sd-hwdb` | devices, monitor, hardware database |
 | `sd-journal` | `sd-journal`, `logs-show`, `catalog` | the journal's files, reading, writing, sealing, output formats |
+| `sd-fido2` | what `libfido2-util.c` calls | FIDO2 tokens: by means of libfido2, or with one of the [build options](#build-options) a translation of it |
 | `sd-userdb` | `userdb`, `user-record*`, `group-record*` | user and group records |
 | `sd-bus-shared` | `src/shared/bus-*` | what clients on the bus share |
 | `sd-daemon-shared` | `src/shared` for daemons, `sd-resolve` | the bus and Varlink in an event loop, polkit, worker processes |
@@ -137,7 +138,8 @@ not there.
 | `libcrypt.so.2` or `.1` | sysusers, firstboot, homectl, homed, homework |
 | `libpwquality.so.1` | firstboot, homectl, homed |
 | `libpam.so.0` | systemd-executor (`PAMName=`) and the PAM modules |
-| `libfido2.so.1`, `libp11-kit.so.0` | cryptsetup, cryptenroll, homectl, homework, the token plugins |
+| `libfido2.so.1`, unless `CRYPTO=rust` | cryptsetup, cryptenroll, homectl, homework, the token plugin |
+| `libp11-kit.so.0` | cryptsetup, cryptenroll, homectl, homework, the token plugins |
 | `libidn2.so.0` | networkd, resolved, resolvectl |
 | `libdw.so.1`, `libelf.so.1` | coredump, `systemd-analyze inspect-elf` |
 | `libxkbcommon.so.0` | localed |
@@ -153,7 +155,8 @@ rustls stands in for GnuTLS and OpenSSL in the journal's network programs. What 
 look: the seccomp compiler, the X.509 code of `sd-tls`, and `sd_tpm2::tss`.
 
 The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
-source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`.
+source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`. The same goes for the
+translation of libfido2, whose license is BSD-2-Clause: `crates/sd-fido2/LICENSE`.
 
 ## Cryptography
 
@@ -164,7 +167,7 @@ are. With `rust` nothing needs OpenSSL, `ring` is not even compiled, and there i
 
 **`rust` is not ready for a system that matters.** For some of this there is no crate that has been audited, or none that has been released. We
 take the best there is, so that everything can be tried and reviewed, and say here what is wrong with it. The versions are pinned exactly in
-`crates/sd-crypto/Cargo.toml` and `crates/sd-tls/Cargo.toml`, since a review is one of a version.
+`Cargo.toml` of `sd-crypto`, `sd-tls` and `sd-fido2`, since a review is one of a version.
 
 | What systemd uses | Crate | What is wrong with it | What an attacker would need |
 |-|-|-|-|
@@ -183,6 +186,7 @@ take the best there is, so that everything can be tried and reviewed, and say he
 | Private keys in files, also encrypted | `pkcs8` 0.11.0, `pkcs1` 0.8.0, `sec1` 0.8.1, `pkcs5` 0.8.1, `base64ct` 1.8.3 | no audit known to us | write access to the file |
 | Certificates and public keys | `der` 0.8.3, `spki` 0.8.1, and the structures of RFC 5280 in `sd_crypto::x509` | the structures are ours. `x509-cert` has them too, but needs `flagset`, whose license is Apache-2.0 only | a certificate that we understand in another way than whoever signed it |
 | PKCS#7 signatures: dm-verity, Secure Boot | the structures of RFC 2315 in `sd_crypto::pkcs7`, and the signatures of the rows above | ours as well, since `cms` needs `x509-cert` | a disk image whose signature we take for good |
+| FIDO2 tokens: what passes between us and one at the USB port | `p256` 0.14.0, `aes` 0.9.4, `cbc` 0.2.1, `hmac` 0.13.0, `hkdf` 0.13.0, `sha2` 0.11.3 | as above. The protocol is libfido2's, translated in `sd_fido2::rust` | to listen at the USB port while somebody enters a PIN. Our key is another one each time, so there is only one try to measure anything |
 | TLS: the journal's programs, DNS over TLS | `rustls` 0.23.49, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0. Four things that it leaves out are in `sd_tls`: a limit to what one key encrypts with AES-GCM, refusing an X25519 key that gives 0, refusing RSA keys below 2048 bits, and whether a certificate belongs to its key | to sit in the network, or just to connect |
 
 What `rust` does not have, and says `EOPNOTSUPP` to:
@@ -285,10 +289,10 @@ library, and `core/src/apparmor_setup.rs` loads the profiles below `/etc/apparmo
 which the programs print an error. Both have the same interface in `sd_shared::cryptsetup_util`. Without the option nothing refers to the
 crate, so that no program and no library has a copy of it.
 
-`$SYSTEMD_OPTION_CRYPTO=rust` uses crates in place of libcrypto and libssl, see [Cryptography](#cryptography). The default is `library`, and
+`$SYSTEMD_OPTION_CRYPTO=rust` uses crates in place of libcrypto, libssl and libfido2, see [Cryptography](#cryptography). The default is `library`, and
 upstream has nothing like it. Experts have not looked at it yet, so do not turn it on for a system that matters. cargo has to know it as
 well, or it would compile the crates of both ways: `RUSTFLAGS="--cfg crypto_in_rust"` goes with it. `tools/build-shared.nu` and `package/` do that,
-and without it nothing compiles. `--version` says `+OPENSSL` in either case, since scripts ask it whether there is cryptography at all.
+and without it nothing compiles. On NixOS it is `oxidized-systemd.override {crypto = "rust";}`. `--version` says `+OPENSSL` in either case, since scripts ask it whether there is cryptography at all.
 
 Some options are not upstream's. nixpkgs patches its systemd for them, and none of them is set in the programs that upstream's tests run:
 

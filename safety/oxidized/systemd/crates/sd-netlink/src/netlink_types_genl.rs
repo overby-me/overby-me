@@ -9,6 +9,7 @@ pub const FOU_GENL_NAME: &str = "fou";
 pub const L2TP_GENL_NAME: &str = "l2tp";
 pub const MACSEC_GENL_NAME: &str = "macsec";
 pub const NETLBL_NLTYPE_UNLABELED_NAME: &str = "NLBL_UNLBL";
+pub const NFC_GENL_NAME: &str = "nfc";
 pub const NL80211_GENL_NAME: &str = "nl80211";
 pub const WG_GENL_NAME: &str = "wireguard";
 
@@ -22,6 +23,9 @@ pub(crate) static GENL: &[(&str, &PolicySet)] = &[
     (NL80211_GENL_NAME, &GENL_NL80211),
     (WG_GENL_NAME, &GENL_WIREGUARD),
 ];
+
+/// Upstream does not have these. NFC is for sd-fido2.
+pub(crate) static GENL_OF_OTHERS: &[(&str, &PolicySet)] = &[(NFC_GENL_NAME, &GENL_NFC)];
 
 policies! {
     GENL_CTRL_MCAST_GROUP = {
@@ -41,6 +45,11 @@ policies! {
         CTRL_ATTR_OPS = 6 => Nested(&GENL_CTRL_OPS, 0),
         CTRL_ATTR_MCAST_GROUPS = 7 => Nested(&GENL_CTRL_MCAST_GROUP, 0),
         CTRL_ATTR_OP = 10 => U32,
+    }
+    GENL_NFC = {
+        NFC_ATTR_DEVICE_INDEX = 1 => U32,
+        NFC_ATTR_PROTOCOLS = 3 => U32,
+        NFC_ATTR_TARGET_INDEX = 4 => U32,
     }
     GENL_BATADV = {
         BATADV_ATTR_VERSION = 1 => String(0),

@@ -6,6 +6,8 @@
   makeBinaryWrapper,
   pkgs,
   systemd,
+  # "rust" for crates in the place of OpenSSL, see ../docs/ARCHITECTURE.md. Not for a system that matters.
+  crypto ? "library",
 }: let
   upstream = systemd.override {
     # For the units and D-Bus files of nsresourced and mountfsd.
@@ -71,7 +73,8 @@ in
           "/run/current-system/kernel-modules/lib/modules"
           "/lib/modules"
         ];
-      };
+      }
+      // lib.optionalAttrs (crypto != "library") {CRYPTO = crypto;};
   })
   .overrideAttrs (finalAttrs: old: {
     nativeBuildInputs = old.nativeBuildInputs ++ [makeBinaryWrapper];
@@ -115,7 +118,7 @@ in
       description = "systemd, rewritten in Rust";
       homepage = "https://tangled.org/overby.me/overby.me/tree/main/safety/oxidized/systemd";
       # See ../LICENSES/README.md.
-      license = with lib.licenses; [lgpl21Plus gpl2Plus bsd3 cc0 mit mit0 ofl];
+      license = with lib.licenses; [lgpl21Plus gpl2Plus bsd2 bsd3 cc0 mit mit0 ofl];
       maintainers = with lib.maintainers; [overby-me];
       mainProgram = "systemctl";
       platforms = ["x86_64-linux"];
