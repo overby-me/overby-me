@@ -153,6 +153,50 @@ look: the seccomp compiler, the X.509 code of `journal-remote`, and `sd_tpm2::ts
 The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
 source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`.
 
+## Cryptography
+
+Nothing here is an algorithm of our own. What needs one loads libcrypto of OpenSSL, as in upstream, or uses the crates below: that is the
+[build option](#build-options) `CRYPTO`. It is `library` by default, until people who know cryptography have reviewed the other way.
+`sd_shared::crypto_util` is the interface to both, and programs do not see which one they have.
+
+The table says what would take the place of each group of functions, and what has no good answer. *Library* in the second column means that
+OpenSSL is used with either option, and `EOPNOTSUPP` is returned where it is missing.
+
+| What systemd uses | With `CRYPTO=rust` | Audits known to us | Known problems | Constant time with secrets |
+|-|-|-|-|-|
+| SHA-1, SHA-2, SHA-3 | `sha1` 0.11, `sha2` 0.11, `sha3` 0.11 | none | an old `sha2` miscomputed with AVX2, before 0.9.8 | yes |
+| MD5, SM3 and others, by name | library: no program asks for them | | | |
+| HMAC, HKDF, PBKDF2 | `hmac` 0.13, `hkdf` 0.13, `pbkdf2` 0.13 | none | none | yes |
+| Argon2id (cryptenroll with a TPM's PIN) | `argon2` 0.6 | none | none | the second half depends on the password, as the algorithm wants it |
+| single step KDF, KBKDF | library: only tests use them. `one-step-kdf` and `kbkdf` are release candidates | | | |
+| AES in CBC, CTR, CFB and XTS (TPM sessions, the records of homed) | `aes` 0.9, `cbc` 0.2, `ctr` 0.10, `cfb-mode` 0.9, `xts-mode` 0.6 | `aes`: NCC Group 2020, of an older version. The modes: none | none | yes, with AES-NI and in the portable version |
+| AES-GCM (homed with fscrypt) | `aes-gcm` 0.11 | NCC Group 2020, of an older version | an older version handed out the plaintext of damaged data, before 0.10.3 | yes, if the processor multiplies in constant time |
+| Camellia, ARIA (a home directory with such a cipher) | library | | | |
+| ECDH and ECDSA with P-256, P-384 and P-521 | `p256` 0.14, `p384` 0.14, `p521` 0.14 with `ecdsa` 0.17 | none, says each of them | `ecdsa` before 0.17.1 repeated nonces for hashes longer than 65 bytes with P-521, hence the lower bound in our manifest | that is their design, but nobody has checked what the compiler makes of it |
+| P-192, P-224, SM2, brainpool | library: a TPM may have such a key, hardly any does. What crates there are have few users | | | |
+| Ed25519 | `ed25519-dalek` 3.0 with `curve25519-dalek` 5.1 | Quarkslab 2019, of an older version. The portable backend has machine-checked proofs | `curve25519-dalek` before 5.1 got points wrong with AVX-512, hence the lower bound | yes |
+| Ed448 | library: `ed448-goldilocks` is a pre-release | | | |
+| RSA with the public key: verifying PKCS#1 v1.5, encrypting with OAEP | `rsa` 0.10 | Include Security 2019, but it has changed a lot since | see below | the key that OAEP encrypts is a secret, the exponent is not |
+| RSA with the private key: signing with PKCS#1 v1.5 | `rsa` 0.10 | as above | RUSTSEC-2023-0071, see below | yes since 0.10, with blinding |
+| Decrypting with RSA | nowhere: tokens and TPMs do that themselves | | | |
+| Private keys in files | `pkcs8` 0.11, `pkcs1` 0.8, `sec1` 0.8, `base64ct` 1.8 | none | none | yes |
+| Encrypted private keys in files | library, which also asks for the passphrase on the terminal | | | |
+| Private keys in tokens (`--private-key-source=engine:` or `provider:`) | library: that is what engines and providers are for | | | |
+| Certificates | `der` 0.8 and `spki` 0.8, with the structures of RFC 5280 in `sd_crypto::x509` | none | `x509-cert` has the structures too, but needs `flagset`, whose license is Apache-2.0 only | |
+| PKCS#7 signatures (dm-verity, Secure Boot) | `der` 0.8, with the structures of RFC 2315 in `sd_crypto::pkcs7`, and the signatures of the rows above | none | `cms` needs `x509-cert`, and its current version is a release candidate | |
+| TLS (journal, DNS over TLS) | `rustls` 0.23 with `ring` 0.17. The journal's programs always use it | rustls: Cure53 2020 | none | yes |
+
+- **RSA with a private key is the first thing to look at.** The attack in RUSTSEC-2023-0071 ("Marvin") measures how long it takes to use the key.
+  `rsa` 0.10.0 of November 2026 is the answer to it: another library for large numbers, blinding, and a tool that looks for branches on
+  secrets in the machine code. That is new and has not been audited. systemd only signs with such keys, never decrypts, and does so in tools
+  that somebody starts by hand (`systemd-sbsign`, `systemd-measure`, `bootctl`, `systemd-repart`), where nobody can ask for a million signatures.
+- **ring is not pure Rust**: its arithmetic is C and assembly from BoringSSL. No other provider for rustls would be better. `rustls-rustcrypto` is a
+  pre-release that says "do not use this in production", `graviola` has assembly as well, and the rest wrap libraries in C. So ring stays, and
+  nothing but TLS uses it.
+- The versions and their known problems are those of 2026-12-29, from the documentation and the changelogs of the crates. Nobody has asked the
+  database of RustSec: run `cargo audit` before you turn the option on.
+- All crates are Apache-2.0 OR MIT, MIT or BSD-3-Clause.
+
 ## The shared library
 
 In an installed system the library crates exist once, as `libsystemd-shared-262.so`, instead of in each of 200 programs. This is
