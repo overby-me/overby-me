@@ -284,8 +284,12 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Fixed**: the cursor of the editor stays within the line. In C it is one too far to the right after Backspace in the first
   column of a line that was scrolled.
 - **Fixed**: a structure of SMBIOS that is shorter than its header ends the table. C takes the end of the header for strings.
+- **Fixed**: if the program of an entry with `linux` returns `EFI_UNSUPPORTED`, there is a message, and the boot loader ends. C looks
+  for another entry point in the image, which the firmware has unloaded by then, and crashes.
 - **Fixed**: the size of an initrd is asked once. C asks twice, and writes behind its buffer if the file has grown in between.
 - **Fixed**: `LoaderTimeInitUSec` and its relatives are right after a few hours in the firmware, too, C multiplies with too few bits.
+- **Fixed**: bytes beyond ASCII in messages about a bad value are taken for Latin-1. In C they become characters from U+FF80 on, since
+  `char` has a sign.
 - **Accepted**: half of a surrogate pair is U+FFFD in messages, C prints it as it is. A newline within a name begins at the left
   edge of the screen.
 - **Accepted**: there is no stack protector, and nothing of what upstream has in debug builds only (`EFI_DEBUG`): waiting for a
@@ -340,11 +344,12 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
 - importd: `io.systemd.Import.Pull` called without `more` returns the ID and then ends the transfer.
 - updatectl: `--reboot update` reboots after a failure without an errno (read). A pending version that is not the newest ends `list`
   with a failed assertion.
-- systemd-boot: `LoaderEntrySysFail` has no effect, since it is read after the default entry was chosen. One of the reasons it writes
-  to `LoaderSysFailReason` is spelled `firmware-updare-failure`. `uki-url` with a relative name keeps the colon: `:foo.efi` becomes
-  `http://host/dir//:foo.efi`. If the first header of a GPT is damaged the second one is not tried. A variable `BootOrder` with
-  an odd size makes "Windows Boot Manager" with BitLocker do nothing, and it is not found
-  if its number has a letter, since `Boot%04x` writes those in lower case (read).
+- systemd-boot: `LoaderEntrySysFail` has no effect, since it is read after the default entry was chosen. One of the reasons it
+  writes to `LoaderSysFailReason` is spelled `firmware-updare-failure`. `uki-url` with a relative name keeps the colon: `:foo.efi`
+  becomes `http://host/dir//:foo.efi`. If the first header of a GPT is damaged the second one is not tried. With
+  `reboot-for-bitlocker`, choosing Windows ends the boot loader if there is no TPM or no BitLocker, and also if the number of
+  Windows' boot entry has a letter, since `Boot%04x` writes those in lower case. Nothing happens if the size of `BootOrder` is odd
+  (read).
 - systemd-stub: `StubPcrKernelParameters`, `StubPcrInitRDSysExts` and `StubPcrInitRDConfExts` are missing although something was
   measured, unless there are files of every kind that goes into this PCR: credentials for the image and for all images, for example.
 - libsystemd: `sd_bus_open_with_description()` forgets the description if `$DBUS_STARTER_ADDRESS` is set. A D-Bus message with a header

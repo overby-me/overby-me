@@ -374,7 +374,7 @@ pub fn call_image_start(entry: &BootEntry, _root_dir: &File, parent_image: EFI_H
     let mut status = start_image(image.handle());
     let _ = graphics_mode(false);
     if status == EFI_UNSUPPORTED && entry.kind == LoaderType::Linux {
-        status = start_compat(loaded_image, image.handle())?;
+        status = start_compat(image.handle())?;
     }
     status.ok().map_err(|err| {
         let none = CString16::new();
@@ -389,7 +389,11 @@ pub fn call_image_start(entry: &BootEntry, _root_dir: &File, parent_image: EFI_H
 }
 
 /// Starts a kernel at the entry point that it has for our kind of firmware, if there is one.
-fn start_compat(loaded_image: LoadedImage, image: EFI_HANDLE) -> Result<EFI_STATUS> {
+fn start_compat(image: EFI_HANDLE) -> Result<EFI_STATUS> {
+    // If it was started and returned this itself, the firmware has unloaded it. Upstream looks into its memory all the same.
+    let Ok(loaded_image) = LoadedImage::of(image) else {
+        return Ok(EFI_UNSUPPORTED);
+    };
     let address = match pe_kernel_info(loaded_image.image()) {
         Ok(info) if info.compat_entry_point > 0 => info.compat_entry_point,
         Ok(_) | Err(EFI_UNSUPPORTED) => return Ok(EFI_UNSUPPORTED),
