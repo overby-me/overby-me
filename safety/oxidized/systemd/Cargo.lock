@@ -65,6 +65,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "boot"
+version = "0.1.0"
+
+[[package]]
 name = "bootctl"
 version = "0.1.0"
 dependencies = [

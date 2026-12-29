@@ -1,0 +1,33 @@
+[package]
+name = "boot-efi"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+description = "systemd-boot and the stubs for unified kernel images"
+
+[[bin]]
+name = "systemd-boot"
+path = "src/bin/systemd-boot.rs"
+test = false
+
+[[bin]]
+name = "linux-stub"
+path = "src/bin/linux-stub.rs"
+test = false
+
+[[bin]]
+name = "addon-stub"
+path = "src/bin/addon-stub.rs"
+test = false
+
+[dependencies]
+boot = { path = "../boot" }
+
+# It can only be compiled for UEFI, see tools/build-efi.nu.
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+panic = "abort"
+codegen-units = 1

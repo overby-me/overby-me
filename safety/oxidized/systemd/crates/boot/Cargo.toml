@@ -1,0 +1,9 @@
+[package]
+name = "boot"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+description = "What the boot loader and the stubs are made of. Compiled for this system it has their unit tests"
+
+[lib]
+doctest = false
