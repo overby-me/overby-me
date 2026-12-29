@@ -377,7 +377,7 @@ pub fn home_set_record(m: &mut Manager, h: HomeId, hr: &UserRecord) -> Result {
             .json
             .get("status")
             .cloned()
-            .unwrap_or(Value::Null);
+            .unwrap_or(Value::NULL);
         json::set_field(&mut v, "status", status)?;
         UserRecord::load(&v, L::LOAD_REFUSE_SECRET | L::PERMISSIVE)?
     } else {
@@ -1298,7 +1298,7 @@ fn home_start_work(
     let mut blob_fds: Vec<RawFd> = Vec::new();
     if let Some(blobs) = blobs {
         // homework has to know the difference between no files and nothing known about files.
-        let mut fdmap = Value::Object(json::Map::new());
+        let mut fdmap = Value::from(json::Map::new());
         for (i, (filename, fd)) in blobs.iter().enumerate() {
             blob_fds.push(fd.as_raw_fd());
             json::set_field(&mut fdmap, filename, i.into())?;
@@ -2338,8 +2338,8 @@ pub fn home_augment_status(h: &Home, flags: L) -> Result<UserRecord> {
         .build();
 
     let mut j = h.record.json.clone();
-    let mut v = j.get("status").cloned().unwrap_or(Value::Null);
-    let mut m = v.get(&id).cloned().unwrap_or(Value::Null);
+    let mut v = j.get("status").cloned().unwrap_or(Value::NULL);
+    let mut m = v.get(&id).cloned().unwrap_or(Value::NULL);
     json::filter(
         &mut m,
         &[

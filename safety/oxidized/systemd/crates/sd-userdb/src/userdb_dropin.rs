@@ -33,18 +33,19 @@ fn load_json(
     kind: &str,
     flags: UserDBFlags,
 ) -> Result<(Value, bool)> {
-    let mut v = json::parse_file(f, ParseFlags::empty())?;
+    let mut v = json::parse_file(f, Some(path), ParseFlags::empty())?;
     if flags.contains(UserDBFlags::SUPPRESS_SHADOW) {
         return Ok((v, false));
     }
     let privileged = format!("{}/{id}.{kind}-privileged", path_extract_directory(path)?);
-    let have_privileged = match File::open(privileged).map_err(|e| errno_of(&e)) {
+    let have_privileged = match File::open(&privileged).map_err(|e| errno_of(&e)) {
         Err(e) if errno_is_privilege(e) => false,
         // Nothing is missing if there is nothing.
         Err(Errno::ENOENT) => true,
         Err(e) => return Err(e),
         Ok(mut f) => {
-            json::merge_object(&mut v, &json::parse_file(&mut f, ParseFlags::empty())?)?;
+            let part = json::parse_file(&mut f, Some(&privileged), ParseFlags::empty())?;
+            json::merge_object(&mut v, &part)?;
             true
         }
     };

@@ -7,11 +7,11 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 
+use sd_basic::json::json;
 use sd_basic::time::{USEC_PER_MINUTE, now};
 use sd_basic::{Errno, Result};
 use sd_event::{EventLoop, HasEventLoop, PRIORITY_NORMAL};
 use sd_machine_shared::qmp_client::{QmpClient, QmpClientArgs, QmpResult, qmp_schema_has_member};
-use serde_json::json;
 
 use crate::vmspawn_util::find_qemu_binary;
 
@@ -142,6 +142,6 @@ fn qmp_client_qemu_add_fd() {
     let args = QmpClientArgs::with_fd(json!({"fdset-id": 0}), fd);
     let result = q.invoke_with("add-fd", args).unwrap();
     assert_eq!(result["fdset-id"], 0);
-    assert!(result["fd"].is_u64());
+    assert!(result["fd"].as_u64().is_some());
     q.quit();
 }

@@ -197,7 +197,7 @@ fn dns_configuration() {
     // Without what depends on this machine.
     let mut v = manager_dump_dns_configuration_json(&mut m).unwrap();
     let global = v["configuration"][0].as_object_mut().unwrap();
-    assert!(global.remove("resolvConfMode").is_some());
+    assert!(global.shift_remove("resolvConfMode").is_some());
     let expected = r#"{"configuration":[{
         "searchDomains":[{"name":"example.org","routeOnly":true}],
         "dnssecSupported":false,"dnssec":"no","dnsOverTLS":"no","llmnr":"yes","mDNS":"no"

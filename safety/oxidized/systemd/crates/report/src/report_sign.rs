@@ -11,7 +11,7 @@ use sd_basic::{
 use sd_shared::log_error_synthetic;
 use sd_varlink::Reply;
 use sd_varlink::json::{
-    self, Builder, DispatchField, DispatchFlags, FormatFlags, Value, VariantType,
+    self, Builder, DispatchField, DispatchFlags, FormatFlags, Kind, Value, VariantType,
 };
 use sd_varlink::varlink_util::varlink_execute_directory;
 
@@ -81,7 +81,7 @@ fn execute_dir_reply(sl: &mut SignatureList, p: &str, reply: Reply) {
         sl.n_errors += 1;
         return;
     }
-    let mut array = Value::Null;
+    let mut array = Value::NULL;
     if let Err(e) = json::dispatch(
         &reply.parameters,
         REPLY_DISPATCH_TABLE,
@@ -93,7 +93,7 @@ fn execute_dir_reply(sl: &mut SignatureList, p: &str, reply: Reply) {
         return;
     }
 
-    let Value::Array(array) = array else {
+    let Kind::Array(array) = array.into_kind() else {
         return note_empty(sl, p);
     };
     if array.is_empty() {

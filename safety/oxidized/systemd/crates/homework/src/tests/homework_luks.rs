@@ -1,5 +1,4 @@
 use sd_basic::tmpfile_util::open_tmpfile_unlinkable;
-use sd_varlink::json::Value;
 
 use super::*;
 
@@ -57,7 +56,7 @@ fn token_round_trip() {
     let names: Vec<&String> = v.as_object().unwrap().keys().collect();
     assert_eq!(names, ["type", "keyslots", "record", "iv"]);
     assert_eq!(v["type"], "systemd-homed");
-    assert_eq!(v["keyslots"], Value::Array(Vec::new()));
+    assert_eq!(v["keyslots"], json::json!([]));
 
     let rr = decrypt_luks_token("aes-256-xts", 16, &key, &v).unwrap();
     assert_eq!(rr, record().json);

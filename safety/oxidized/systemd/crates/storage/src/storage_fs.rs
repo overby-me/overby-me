@@ -500,7 +500,7 @@ fn mount_volume_dir(
 
 fn vl_method_acquire(m: &mut Service, link: &Link, parameters: &Value, _: MethodFlags) -> Result {
     let mut p = AcquireParameters::dispatch(link, parameters)?;
-    let error = |name: &str| link.error(name, Value::Null);
+    let error = |name: &str| link.error(name, Value::NULL);
     if !storage_volume_name_is_valid(&p.name) {
         return link.error_invalid_parameter_name("name");
     }

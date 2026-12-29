@@ -32,7 +32,7 @@ const IO: usize = PressureResource::Io as usize;
 
 fn tasks_max_build_json(tasks_max: &CGroupTasksMax) -> Value {
     if !tasks_max.is_set() {
-        return Value::Null;
+        return Value::NULL;
     }
     Builder::new()
         .unsigned("value", tasks_max.value)
@@ -93,7 +93,7 @@ fn controllers_build_json(mask: CGroupMask) -> Value {
 )]
 pub fn unit_cgroup_context_build_json(m: &Manager, u: UnitIdx) -> Value {
     let Some(c) = m[u].cgroup_context.as_deref() else {
-        return Value::Null;
+        return Value::NULL;
     };
     let watch = |i: usize| c.pressure[i].watch.map(CGroupPressureWatch::as_str);
 
@@ -301,7 +301,7 @@ pub fn unit_cgroup_context_build_json(m: &Manager, u: UnitIdx) -> Value {
 fn effective_cpuset_build_json(m: &Manager, u: UnitIdx, cpuset_name: &str) -> Result<Value> {
     match unit_get_cpuset(m, u, cpuset_name) {
         Ok(cpus) => Ok(cpuset_build_json(&cpus)),
-        Err(Errno::ENODATA) => Ok(Value::Null),
+        Err(Errno::ENODATA) => Ok(Value::NULL),
         Err(e) => Err(log_debug_errno!(e, "Failed to get cpu set '{cpuset_name}'")),
     }
 }
@@ -314,7 +314,7 @@ pub fn unit_cgroup_runtime_build_json(m: &mut Manager, u: UnitIdx) -> Result<Val
     use CGroupMemoryAccountingMetric as M;
 
     let Some(crt) = m[u].cgroup_runtime.as_deref() else {
-        return Ok(Value::Null);
+        return Ok(Value::NULL);
     };
     let (oom_kill, managed_oom_kill) = (crt.oom_kill_last, crt.managed_oom_kill_last);
     let mut b = Builder::new()

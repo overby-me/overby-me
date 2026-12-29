@@ -17,7 +17,7 @@ use sd_basic::time::usec_add;
 use sd_dns::dns_answer::{DnsAnswerFlags, dns_answer_add};
 use sd_dns::dns_question::dns_question_first_name;
 use sd_dns::dns_rr::dns_resource_record_from_json;
-use sd_varlink::json::{ParseFlags, Value, parse_file};
+use sd_varlink::json::{Kind, ParseFlags, Value, parse_file};
 
 use crate::prelude::*;
 
@@ -53,7 +53,7 @@ fn load_static_record_file(
     }
 
     let j = match fd_reopen(fd.as_fd(), OFlag::O_RDONLY | OFlag::O_CLOEXEC) {
-        Ok(fd) => parse_file(&mut File::from(fd), ParseFlags::empty()),
+        Ok(fd) => parse_file(&mut File::from(fd), Some(&cf.result), ParseFlags::empty()),
         Err(r) => {
             log_warning_errno!(r, "Failed to parse JSON file '{}', skipping", cf.result);
             return;
@@ -80,18 +80,20 @@ fn load_static_record_file(
                 cf.result
             );
         }
-        Ok(Value::Array(items)) => {
-            for i in &items {
-                let _ = load_static_record_file_item(i, records);
+        Ok(j) => match j.kind() {
+            Kind::Array(items) => {
+                for i in items {
+                    let _ = load_static_record_file_item(i, records);
+                }
             }
-        }
-        Ok(j @ Value::Object(_)) => {
-            let _ = load_static_record_file_item(&j, records);
-        }
-        Ok(_) => log_warning!(
-            "JSON file '{}' contains neither array nor object, skipping.",
-            cf.result
-        ),
+            Kind::Object(_) => {
+                let _ = load_static_record_file_item(&j, records);
+            }
+            _ => log_warning!(
+                "JSON file '{}' contains neither array nor object, skipping.",
+                cf.result
+            ),
+        },
     }
 }
 

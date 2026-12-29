@@ -22,7 +22,7 @@ use sd_basic::string_util::strverscmp_improved;
 use sd_basic::sync_util::syncfs_path;
 use sd_basic::{Errno, Result, log_debug, log_error_errno, log_notice};
 use sd_shared::log_error_synthetic;
-use sd_varlink::json::{ParseFlags, Value, parse};
+use sd_varlink::json::{Kind, ParseFlags, Value, parse};
 
 /// Exists once the TPM is complete.
 pub const SWTPM_MANUFACTURED_MARKER: &str = ".manufactured";
@@ -59,22 +59,22 @@ fn best_profile(text: &[u8]) -> Result<Option<String>> {
         return Ok(None);
     };
     let bad = |message: &str| Err(log_error_synthetic!(Errno::EBADMSG, "{message}"));
-    let profiles = match j.get("builtin") {
+    let profiles = match j.get("builtin").map(Value::kind) {
         None => return Ok(None),
-        Some(Value::Array(a)) => a,
+        Some(Kind::Array(a)) => a,
         Some(_) => return bad("'builtin' field is not an array."),
     };
     let mut best: Option<&str> = None;
     for profile in profiles {
-        let Value::Object(profile) = profile else {
+        let Kind::Object(profile) = profile.kind() else {
             return bad("Profile object is not a JSON object.");
         };
-        let name = match profile.get("Name") {
+        let name = match profile.get("Name").map(Value::kind) {
             None => {
                 log_debug!("Object in profiles array does not have a 'Name', skipping.");
                 continue;
             }
-            Some(Value::String(s)) => s,
+            Some(Kind::String(s)) => s,
             Some(_) => return bad("Profile's 'Name' field is not a string."),
         };
         if name.starts_with("default-v")

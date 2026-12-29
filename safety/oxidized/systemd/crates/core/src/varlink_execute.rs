@@ -43,7 +43,7 @@ fn working_directory_build_json(c: &ExecContext) -> Value {
         c.working_directory.as_deref()
     };
     if wd.is_none() {
-        return Value::Null;
+        return Value::NULL;
     }
     Builder::new()
         .string("path", wd)
@@ -53,7 +53,7 @@ fn working_directory_build_json(c: &ExecContext) -> Value {
 
 fn mount_options_build_json(options: Option<&MountOptions>) -> Value {
     let Some(options) = options else {
-        return Value::Null;
+        return Value::NULL;
     };
     let set = PartitionDesignator::ALL
         .iter()
@@ -115,7 +115,7 @@ fn label_build_json(name: &str, label: Option<&str>, ignore: bool) -> Value {
             .boolean("ignore", ignore)
             .string(name, label)
             .build(),
-        None => Value::Null,
+        None => Value::NULL,
     }
 }
 
@@ -139,7 +139,7 @@ fn cpu_affinity_build_json(c: &ExecContext) -> Result<Value> {
 
 fn exec_dir_build_json(exec_dir: &ExecDirectory) -> Value {
     if exec_dir.items.is_empty() {
-        return Value::Null;
+        return Value::NULL;
     }
     let paths = list_build_json(&exec_dir.items, |dir| {
         Builder::new()
@@ -165,7 +165,7 @@ fn exec_dir_build_json(exec_dir: &ExecDirectory) -> Value {
 /// A list of things that are allowed, or of those that are not.
 fn filter_build_json(is_allow_list: bool, name: &str, l: &[String]) -> Value {
     if l.is_empty() {
-        return Value::Null;
+        return Value::NULL;
     }
     Builder::new()
         .boolean("isAllowList", is_allow_list)
@@ -176,7 +176,7 @@ fn filter_build_json(is_allow_list: bool, name: &str, l: &[String]) -> Value {
 /// The number for what is no errno, such as the default, which is to kill the process.
 fn syscall_error_number_build_json(c: &ExecContext) -> Value {
     match (c.syscall_errno, errno_to_name(c.syscall_errno)) {
-        (0, _) => Value::Null,
+        (0, _) => Value::NULL,
         (_, Some(name)) => Value::from(name),
         (errno, None) => Value::from(errno.to_string()),
     }
@@ -194,7 +194,7 @@ fn environment_files_build_json(files: &[String]) -> Value {
 
 fn log_level_build_json(log_level: i32) -> Result<Value> {
     if log_level < 0 {
-        return Ok(Value::Null);
+        return Ok(Value::NULL);
     }
     log_level_to_string_alloc(log_level)
         .map(Value::from)
@@ -262,7 +262,7 @@ fn set_credential_build_json(c: &ExecContext, encrypted: bool) -> Value {
 )]
 pub fn unit_exec_context_build_json(m: &Manager, u: UnitIdx) -> Result<Value> {
     let Some(c) = m[u].exec_context.as_deref() else {
-        return Ok(Value::Null);
+        return Ok(Value::NULL);
     };
 
     // Unlike on D-Bus the defaults of the manager count, before those of its process.
@@ -393,7 +393,7 @@ pub fn unit_exec_context_build_json(m: &Manager, u: UnitIdx) -> Result<Value> {
         .enumeration_non_empty("NUMAPolicy", numa_policy.map(Mpol::as_str))
         .non_null(
             "NUMAMask",
-            numa_policy.map_or(Value::Null, |_| cpuset_build_json(&c.numa_policy.nodes)),
+            numa_policy.map_or(Value::NULL, |_| cpuset_build_json(&c.numa_policy.nodes)),
         )
         .enumeration("IOSchedulingClass", ioprio_class.as_str())
         .integer("IOSchedulingPriority", ioprio_prio_data(ioprio))

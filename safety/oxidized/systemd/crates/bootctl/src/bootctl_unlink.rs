@@ -383,7 +383,7 @@ pub fn vl_method_unlink(
         Some(false),
     ))?;
     if esp.is_none() && xbootldr.is_none() {
-        return link.error("io.systemd.BootControl.NoDollarBootFound", Value::Null);
+        return link.error("io.systemd.BootControl.NoDollarBootFound", Value::NULL);
     }
 
     let entry_token = BootEntryToken {
@@ -399,9 +399,9 @@ pub fn vl_method_unlink(
     match run_unlink(&mut c, p.id.as_deref(), false) {
         Err(Errno::EUNATCH) => link.error(
             "io.systemd.BootControl.BootEntryTokenUnavailable",
-            Value::Null,
+            Value::NULL,
         ),
         Err(e) => Err(e),
-        Ok(()) => link.reply(Value::Null),
+        Ok(()) => link.reply(Value::NULL),
     }
 }

@@ -363,8 +363,9 @@ fn validate_items(
             log.debug(&format!("TPM2 token data lacks '{name}' field."));
             return Ok(false);
         }
-        Some(Value::Array(a)) => a.as_slice(),
-        Some(single) => std::slice::from_ref(single),
+        Some(v) => v
+            .as_array()
+            .map_or(std::slice::from_ref(v), |a| a.as_slice()),
     };
     for i in items {
         i.as_str()

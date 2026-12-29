@@ -36,7 +36,7 @@ pub struct Subscriber {
 
 fn qmp_error_to_varlink(link: &Link, error: &QmpError) -> Result {
     if errno_is_disconnect(error.errno) {
-        return link.error("io.systemd.MachineInstance.NotConnected", Value::Null);
+        return link.error("io.systemd.MachineInstance.NotConnected", Value::NULL);
     }
     if error.errno == Errno::EIO {
         log_warning!(
@@ -64,7 +64,7 @@ fn qmp_execute_varlink_async(
 
 fn on_qmp_simple_complete(link: &Link, r: QmpResult) {
     let _ = match r {
-        Ok(_) => link.reply(Value::Null),
+        Ok(_) => link.reply(Value::NULL),
         Err(e) => qmp_error_to_varlink(link, &e),
     };
 }
@@ -73,7 +73,7 @@ fn on_qmp_simple_complete(link: &Link, r: QmpResult) {
 fn on_qmp_terminate_complete(link: &Link, r: QmpResult) {
     let _ = match r {
         Err(e) if !errno_is_disconnect(e.errno) => qmp_error_to_varlink(link, &e),
-        _ => link.reply(Value::Null),
+        _ => link.reply(Value::NULL),
     };
 }
 
@@ -195,13 +195,13 @@ fn vl_method_add_storage(
     let name = p.name(link)?;
     let config = p.config.as_deref();
     if disk_type_from_bind_volume_config(config).is_none() {
-        return link.error("io.systemd.MachineInstance.BadConfig", Value::Null);
+        return link.error("io.systemd.MachineInstance.BadConfig", Value::NULL);
     }
     let fd = link.take_fd(p.fd_index(link)?)?;
     vmspawn_bind_volume_attach_fd(m, link, fd, name, config).or_else(|e| match e {
-        Errno::EEXIST => link.error("io.systemd.MachineInstance.StorageExists", Value::Null),
+        Errno::EEXIST => link.error("io.systemd.MachineInstance.StorageExists", Value::NULL),
         Errno::EOPNOTSUPP => {
-            link.error("io.systemd.MachineInstance.ConfigNotSupported", Value::Null)
+            link.error("io.systemd.MachineInstance.ConfigNotSupported", Value::NULL)
         }
         e => link.error_errno(e),
     })

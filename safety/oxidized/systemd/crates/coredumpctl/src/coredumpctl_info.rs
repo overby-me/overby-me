@@ -12,6 +12,7 @@ use sd_basic::errno::errno_is_privilege;
 use sd_basic::escape::cescape;
 use sd_basic::format_util::format_bytes;
 use sd_basic::fs_util::access_fd;
+use sd_basic::json::Value;
 use sd_basic::parse_util::{parse_boolean, parse_pid, safe_atoi, safe_atou64};
 use sd_basic::path_util::path_equal_filename;
 use sd_basic::sd_messages::SD_MESSAGE_COREDUMP;
@@ -25,7 +26,6 @@ use sd_journal::sd_journal::{
 };
 use sd_shared::format_table::{Cell, CellData, Table};
 use sd_varlink::json::{self, Builder, ParseFlags, dump};
-use serde_json::Value;
 
 use crate::Args;
 use crate::coredumpctl_util::{foreach_data, resolve_filename, retrieve};
@@ -378,7 +378,8 @@ fn print_info(args: &Args, file: &mut dyn Write, j: &mut Journal, need_space: bo
         line("Package", &format!("{name}/{version}"));
     }
     // Of the main module only.
-    if let (Some(exe), Some(Value::Object(modules))) = (get(CoredumpField::Exe), &f.package_json)
+    let modules = f.package_json.as_ref().and_then(Value::as_object);
+    if let (Some(exe), Some(modules)) = (get(CoredumpField::Exe), modules)
         && let Some((_, module)) = modules
             .iter()
             .find(|(name, _)| path_equal_filename(name, exe))

@@ -104,11 +104,8 @@ pub fn dispatch_client_id(
 ) -> Result {
     let mut raw = Vec::new();
     json::dispatch_byte_array(name, v, flags, &mut raw)?;
-    client_id.set_raw(&raw).inspect_err(|e| {
-        let e = sd_basic::errno::strerror(*e);
-        json::json_log(
-            flags,
-            format_args!("Failed to set DHCP client ID from JSON field '{name}': {e}"),
-        );
+    client_id.set_raw(&raw).map_err(|e| {
+        let what = "Failed to set DHCP client ID from JSON field";
+        json::json_log_errno!(v, flags, e, "{what} '{name}'")
     })
 }

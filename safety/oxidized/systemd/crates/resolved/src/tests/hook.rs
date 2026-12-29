@@ -44,7 +44,7 @@ fn serve(stream: UnixStream, replies: Replies, delay: Duration) {
         match replies(method.rsplit('.').next().unwrap(), &call["parameters"]) {
             Ok(parameters) => {
                 reply = reply.pair("parameters", parameters);
-                if call["more"] == Value::Bool(true) {
+                if call["more"] == Value::from(true) {
                     reply = reply.boolean("continues", true);
                 }
             }

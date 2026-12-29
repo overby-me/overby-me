@@ -1,11 +1,11 @@
 //! The vectors of upstream's `test-json.c`. What it tests about memory management, source
 //! positions and types that do not exist here is left out.
 
-use super::parse::ParseFlags;
 use super::*;
+use sd_basic::json::json;
 use sd_basic::log::{LOG_DEBUG, LOG_NULL};
 use sd_basic::time::DualTimestamp;
-use serde_json::json;
+use sd_basic::{Errno, Result};
 use std::cmp::Ordering;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -58,7 +58,7 @@ fn scalars() {
     }
     assert_eq!(p("true"), json!(true));
     assert_eq!(p("false"), json!(false));
-    assert_eq!(p("null"), Value::Null);
+    assert_eq!(p("null"), Value::NULL);
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn code_points_that_are_no_characters() {
         for v in [
             json!(s),
             json!(["ok", s]),
-            json!({ s.as_str(): 1 }),
+            json!({ (s.as_str()): 1 }),
             json!({"a": [{"b": s}]}),
         ] {
             assert_eq!(check_strings(&v), Err(Errno::EUCLEAN));
@@ -130,9 +130,9 @@ fn code_points_that_are_no_characters() {
     }
     for n in [0xfdcf, 0xfdf0, 0xfffd, 0x1fffd, 0x20000, 0x10fffd] {
         let c = char::from_u32(n).unwrap();
-        assert_eq!(p(&format!("\"{c}\"")), json!(c));
-        assert_eq!(p(&format!("\"{}\"", as_escape(c))), json!(c));
-        assert_eq!(f(&json!(c)), format!("\"{c}\""));
+        assert_eq!(p(&format!("\"{c}\"")), json!(c.to_string()));
+        assert_eq!(p(&format!("\"{}\"", as_escape(c))), json!(c.to_string()));
+        assert_eq!(f(&json!(c.to_string())), format!("\"{c}\""));
     }
     assert_eq!(check_strings(&json!("a\0b")), Err(Errno::EINVAL));
 }
@@ -265,7 +265,7 @@ fn build() {
         .string("n", None)
         .string_non_empty("empty", "")
         .strv_non_empty::<&str>("none", [])
-        .non_null("null", Value::Null)
+        .non_null("null", Value::NULL)
         .unsigned_non_zero("zero", 0u32)
         .finite_usec("forever", u64::MAX)
         .strv_env_pair_non_empty("env", [("A", "1"), ("B", "")])
@@ -291,13 +291,13 @@ fn build() {
             monotonic,
         })
     };
-    assert_eq!(ts(0, u64::MAX), Value::Null);
+    assert_eq!(ts(0, u64::MAX), Value::NULL);
     assert_eq!(ts(5, 0), json!({"realtime": 5, "monotonic": 0}));
 }
 
 #[test]
 fn files() {
-    let parse_bytes = |text: &[u8]| parse_file(&mut &text[..], ParseFlags::empty());
+    let parse_bytes = |text: &[u8]| parse_file(&mut &text[..], None, ParseFlags::empty());
     assert_eq!(parse_bytes(b"").unwrap_err().errno, Errno::ENODATA);
     assert_eq!(parse_bytes(b"kookoo").unwrap_err().errno, Errno::EINVAL);
     assert_eq!(parse_bytes(b"1\x002").unwrap_err().errno, Errno::EBADMSG);
@@ -392,18 +392,18 @@ fn conversions_only_without_loss() {
 
 #[test]
 fn editing_objects_and_arrays() {
-    let mut v = Value::Null;
-    assert_eq!(set_field(&mut v, "foo", Value::Null), Ok(()));
+    let mut v = Value::NULL;
+    assert_eq!(set_field(&mut v, "foo", Value::NULL), Ok(()));
     assert_eq!(v, json!({"foo": null}));
     assert_eq!(set_field(&mut v, "bar", json!("quux")), Ok(()));
     assert_eq!(set_field(&mut v, "foo", json!("quux2")), Ok(()));
     assert_eq!(v.to_string(), r#"{"bar":"quux","foo":"quux2"}"#);
     assert_eq!(
-        set_field(&mut json!(1), "foo", Value::Null),
+        set_field(&mut json!(1), "foo", Value::NULL),
         Err(Errno::EINVAL)
     );
 
-    let mut w = Value::Null;
+    let mut w = Value::NULL;
     for (k, x) in [("b", "x"), ("c", "y"), ("a", "z")] {
         merge_object(&mut w, &json!({k: x})).unwrap();
     }
@@ -412,7 +412,7 @@ fn editing_objects_and_arrays() {
     assert_eq!(w, json!({"b": "x"}));
 
     let l = json!(["foo", "bar", "baz", "bar", "baz", "foo", "qux", "baz"]);
-    let (mut wd, mut nd) = (Value::Null, Value::Null);
+    let (mut wd, mut nd) = (Value::NULL, Value::NULL);
     for i in l.as_array().unwrap() {
         append_array(&mut wd, i.clone()).unwrap();
         append_array_nodup(&mut nd, i.clone()).unwrap();
@@ -423,11 +423,56 @@ fn editing_objects_and_arrays() {
 
 #[test]
 fn duplicate_keys_are_reported() {
-    let parsed = parse_full(r#"{"a":[{"b":1,"c":2,"b":3}],"a":4}"#, ParseFlags::empty()).unwrap();
-    assert_eq!(parsed.value, json!({"a": [{"b": 1, "c": 2}]}));
-    assert_eq!(parsed.duplicate.unwrap(), ["a", "b"]);
-    let parsed = parse_full(r#"{"a":1,"b":{"a":2}}"#, ParseFlags::empty()).unwrap();
-    assert_eq!(parsed.duplicate, None);
+    let text = r#"{"a":[{"b":1,"b":2,"c":3,"d":4,"b":5}],"a":4}"#;
+    let v = parse(text, ParseFlags::empty()).unwrap();
+    assert_eq!(v, json!({"a": [{"b": 1, "c": 3, "d": 4}]}));
+    assert!(v.has_repeated_fields());
+    assert_eq!(v.to_string(), text);
+    let v = parse(r#"{"a":1,"b":{"a":2}}"#, ParseFlags::empty()).unwrap();
+    assert!(!v.has_repeated_fields());
+
+    #[derive(Debug, Default, PartialEq)]
+    struct Both {
+        a: u32,
+        b: u32,
+    }
+    let table: &[DispatchField<Both>] = crate::dispatch_table! { Both;
+        "a", VariantType::Unsigned, dispatch_uint32, a, 0;
+        "b", VariantType::Unsigned, dispatch_uint32, b, 0;
+    };
+    let go = |text: &str, flags| {
+        let mut both = Both::default();
+        let r = dispatch(
+            &parse(text, ParseFlags::empty()).unwrap(),
+            table,
+            flags,
+            &mut both,
+        );
+        (
+            r.map_err(|e| (e.errno, e.bad_field.unwrap_or_default())),
+            both,
+        )
+    };
+    let twice = r#"{"a":1,"b":2,"a":3,"b":4}"#;
+    let error = Err((Errno::ENOTUNIQ, "a".to_owned()));
+    assert_eq!(
+        go(twice, DispatchFlags::empty()),
+        (error, Both { a: 1, b: 2 })
+    );
+    let lax = DispatchFlags::PERMISSIVE;
+    assert_eq!(go(twice, lax), (Ok(2), Both { a: 1, b: 2 }));
+    assert_eq!(go(r#"{"a":"x","a":3}"#, lax), (Ok(1), Both { a: 3, b: 0 }));
+
+    // Null is no object, unlike no value at all.
+    let error = Err((Errno::EINVAL, String::new()));
+    assert_eq!(go("null", DispatchFlags::empty()), (error, Both::default()));
+    let r = dispatch(
+        &Value::NULL,
+        table,
+        DispatchFlags::empty(),
+        &mut Both::default(),
+    );
+    assert_eq!(r, Ok(0));
 }
 
 #[test]
@@ -675,7 +720,7 @@ fn dispatching_with_flags() {
 
     let mut d = Data::default();
     assert_eq!(
-        dispatch(&Value::Null, table!(_, 0; _, 0), none, &mut d),
+        dispatch(&Value::NULL, table!(_, 0; _, 0), none, &mut d),
         Ok(0)
     );
     let e = dispatch(&json!([]), table!(_, 0; _, 0), none, &mut d).unwrap_err();
@@ -775,7 +820,7 @@ fn dispatching_access_modes() {
     let m = |v: Value, flags| one!(dispatch_access_mode, u32, 1, flags, v);
     assert_eq!(m(json!("0755"), 0), Ok(0o755));
     assert_eq!(m(json!(448), 0), Ok(0o700));
-    assert_eq!(m(Value::Null, 0), Ok(u32::MAX));
+    assert_eq!(m(Value::NULL, 0), Ok(u32::MAX));
     assert_eq!(m(json!("01755"), 0), Ok(0o1755));
     assert_eq!(m(json!("01755"), STRICT), Err(Errno::ERANGE));
 }
@@ -785,7 +830,7 @@ fn dispatching_job_ids() {
     let id = |v: Value| one!(dispatch_job_id, u32, 99, 0, v);
     assert_eq!(id(json!(1)), Ok(1));
     assert_eq!(id(json!(4294967295u32)), Ok(u32::MAX));
-    assert_eq!(id(Value::Null), Ok(0));
+    assert_eq!(id(Value::NULL), Ok(0));
     assert_eq!(id(json!(0)), Err(Errno::EINVAL));
     assert_eq!(id(json!(-1)), Err(Errno::EINVAL));
 }
@@ -824,7 +869,7 @@ fn dispatching_processes() {
 
     let error = |v: Value, flags| pid(v, flags).unwrap_err();
     assert!(pidref_is_automatic(&pid(json!({"pid": 0}), RELAX).unwrap()));
-    assert!(!pidref_is_set(&pid(Value::Null, 0).unwrap()));
+    assert!(!pidref_is_set(&pid(Value::NULL, 0).unwrap()));
     assert_eq!(error(json!({"pid": 0}), 0), Errno::EINVAL);
     assert_eq!(error(json!(-1), 0), Errno::EINVAL);
     assert_eq!(error(json!({"pidfdId": 1}), 0), Errno::ENXIO);
@@ -850,7 +895,7 @@ fn dispatching_addresses() {
     let address = Ipv4Addr::new(192, 168, 1, 1);
     assert_eq!(v4(json!([192, 168, 1, 1])), Ok(address));
     assert_eq!(v4(json!("192.168.1.1")), Ok(address));
-    assert_eq!(v4(Value::Null), Ok(Ipv4Addr::UNSPECIFIED));
+    assert_eq!(v4(Value::NULL), Ok(Ipv4Addr::UNSPECIFIED));
     for bad in [
         json!([192, 168, 1]),
         json!([192, 168, 1, 1, 1]),
@@ -869,13 +914,13 @@ fn dispatching_addresses() {
         Ok(Ipv6Addr::LOCALHOST)
     );
     assert_eq!(v6(json!("::1")), Ok(Ipv6Addr::LOCALHOST));
-    assert_eq!(v6(Value::Null), Ok(Ipv6Addr::UNSPECIFIED));
+    assert_eq!(v6(Value::NULL), Ok(Ipv6Addr::UNSPECIFIED));
     assert_eq!(v6(json!([192, 168, 1, 1])), Err(Errno::EINVAL));
 
     let any = |v: Value| one!(dispatch_in_addr_data, Option<IpAddr>, None, 0, v);
     assert_eq!(any(json!("192.168.1.1")), Ok(Some(address.into())));
     assert_eq!(any(json!("::1")), Ok(Some(Ipv6Addr::LOCALHOST.into())));
-    assert_eq!(any(Value::Null), Ok(None));
+    assert_eq!(any(Value::NULL), Ok(None));
     assert_eq!(any(json!([1, 2])), Err(Errno::EINVAL));
 }
 
@@ -883,10 +928,10 @@ fn dispatching_addresses() {
 fn dispatching_the_rest() {
     let level = |v: Value, flags| one!(dispatch_log_level, i32, 0, flags, v);
     assert_eq!(level(json!(7), 0), Ok(LOG_DEBUG));
-    assert_eq!(level(Value::Null, 0), Ok(libc::LOG_INFO));
-    assert_eq!(level(Value::Null, RELAX), Ok(LOG_NULL));
+    assert_eq!(level(Value::NULL, 0), Ok(libc::LOG_INFO));
+    assert_eq!(level(Value::NULL, RELAX), Ok(LOG_NULL));
     assert_eq!(level(json!(-5), RELAX), Ok(LOG_NULL));
-    assert_eq!(level(Value::Null, STRICT), Err(Errno::EINVAL));
+    assert_eq!(level(Value::NULL, STRICT), Err(Errno::EINVAL));
     assert_eq!(level(json!(8), 0), Err(Errno::EINVAL));
 
     assert_eq!(one!(dispatch_signal, i32, 0, 0, "SIGTERM"), Ok(15));
@@ -923,4 +968,38 @@ fn dispatching_the_rest() {
     );
     let v = one!(dispatch_dual_timestamp, DualTimestamp, DualTimestamp::NULL, 0, {"realtime": 1, "monotonic": 2});
     assert_eq!(v.map(|t| (t.realtime, t.monotonic)), Ok((1, 2)));
+}
+
+/// `test_source()` of upstream, without its output.
+#[test]
+fn values_know_where_they_were() {
+    let text =
+        "{\n\"foo\" : \"bar\",\n\"qüüx\" : [ 1, 2,\n-3,\n4 ,  5 , null, {} ],\n  \"q\" : true}";
+    let v = parse_with_source(text, "waldo", ParseFlags::empty()).unwrap();
+    let at = |v: &Value| v.position().to_string();
+    assert_eq!(at(&v), "waldo:1:1");
+    assert_eq!(at(&v["foo"]), "waldo:2:9");
+    assert_eq!(at(&v["qüüx"]), "waldo:3:10");
+    assert_eq!(at(&v["qüüx"][1]), "waldo:3:15");
+    assert_eq!(at(&v["qüüx"][2]), "waldo:4:1");
+    assert_eq!(at(&v["qüüx"][5]), "waldo:5:10");
+    assert_eq!(at(&v["qüüx"][6]), "waldo:5:16");
+    assert_eq!(at(&v["q"]), "waldo:6:9");
+
+    let same = parse(text, ParseFlags::empty()).unwrap();
+    assert_eq!(at(&same["q"]), "(string):6:9");
+    assert_eq!(v, same);
+
+    // What is changed is not what was there, but its parts are.
+    let mut changed = v;
+    let mut other = changed.clone();
+    assert_eq!(filter(&mut changed, &["nothing"]), Ok(0));
+    assert_eq!(at(&changed), "waldo:1:1");
+    assert_eq!(filter(&mut changed, &["q"]), Ok(1));
+    set_field(&mut other, "x", json!(1)).unwrap();
+    for v in [&changed, &other] {
+        assert_eq!(at(v), "");
+        assert_eq!(at(&v["foo"]), "waldo:2:9");
+    }
+    assert_eq!(at(&other["x"]), "");
 }

@@ -1699,7 +1699,7 @@ pub fn dns_scope_to_json(scope: &DnsScope, with_cache: bool) -> Result<Value> {
     let cache = if with_cache {
         dns_cache_dump_to_json(&scope.cache.borrow())?
     } else {
-        Value::Null
+        Value::NULL
     };
 
     let dns = scope.protocol == DnsProtocol::Dns;

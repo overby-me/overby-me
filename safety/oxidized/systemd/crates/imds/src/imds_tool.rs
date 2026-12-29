@@ -47,7 +47,7 @@ use sd_shared::verbs::{Cli, CommandDescription, Item, command};
 use sd_shared::{log_error_synthetic, log_full_synthetic};
 use sd_tpm2::pcrextend_util::pcrextend_imds_userdata_now;
 use sd_varlink::json::{
-    self, Builder, DispatchField, DispatchFlags, FormatFlags, MANDATORY, ParseFlags, Value,
+    self, Builder, DispatchField, DispatchFlags, FormatFlags, Kind, MANDATORY, ParseFlags, Value,
     VariantType, dispatch, dispatch_string, dispatch_unbase64, dispatch_variant,
 };
 use sd_varlink::{InvocationFlags, Varlink, dispatch_table, error_to_errno, invocation};
@@ -309,7 +309,7 @@ fn acquire_imds_vendor(link: &mut Varlink) -> Result<Option<String>> {
     }];
 
     let reply = link
-        .call_full("io.systemd.InstanceMetadata.GetVendorInfo", Value::Null)
+        .call_full("io.systemd.InstanceMetadata.GetVendorInfo", Value::NULL)
         .map_err(|e| {
             log_error_errno!(
                 e,
@@ -537,7 +537,7 @@ fn import_credentials(text: &[u8]) -> Result {
         }
     };
 
-    let mut creds = Value::Null;
+    let mut creds = Value::NULL;
     dispatch(
         &j,
         TOP_TABLE,
@@ -547,7 +547,7 @@ fn import_credentials(text: &[u8]) -> Result {
 
     let mut n_imported = 0;
     let mut ret = Ok(());
-    if let Value::Array(creds) = &creds {
+    if let Kind::Array(creds) = &creds.kind() {
         log_debug!("Found 'systemd.credentials' field");
         for c in creds {
             match import_credential(c) {
@@ -587,7 +587,7 @@ fn import_imds_public_addresses(link: &mut Varlink, freshness: &Freshness) -> Re
         return Ok(());
     }
 
-    let text = json::format(&Value::Array(aj), FormatFlags::NEWLINE)
+    let text = json::format(&Value::from(aj), FormatFlags::NEWLINE)
         .map_err(|e| log_error_errno!(e, "Failed to format JSON text"))?;
     write_string_file(
         "/run/systemd/resolve/static.d/imds-public.rr",

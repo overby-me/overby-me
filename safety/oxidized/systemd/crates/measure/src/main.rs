@@ -44,7 +44,7 @@ use sd_shared::verbs::{
 };
 use sd_tpm2::tpm2_util::*;
 use sd_tpm2::tss::{TPM2_ALG_ID, TPM2_SHA256_DIGEST_SIZE, hash};
-use sd_varlink::json::{self, Builder, FormatFlags, Map, ParseFlags, Value};
+use sd_varlink::json::{self, Builder, FormatFlags, Kind, Map, ParseFlags, Value};
 
 struct Args {
     /// By the index in `UNIFIED_SECTIONS`
@@ -370,9 +370,9 @@ fn set_field(object: &mut Map<String, Value>, name: &str, v: Value) {
 
 /// Adds an element to the array in the field, which becomes the last one.
 fn append_to_field(object: &mut Map<String, Value>, name: &str, v: Value, nodup: bool) -> Result {
-    let mut array = match object.get(name) {
+    let mut array = match object.get(name).map(Value::kind) {
         None => Vec::new(),
-        Some(Value::Array(a)) => a.clone(),
+        Some(Kind::Array(a)) => a.clone(),
         Some(_) => {
             return Err(log_error_errno!(
                 Errno::EINVAL,
@@ -383,7 +383,7 @@ fn append_to_field(object: &mut Map<String, Value>, name: &str, v: Value, nodup:
     if !nodup || !array.contains(&v) {
         array.push(v);
     }
-    set_field(object, name, Value::Array(array));
+    set_field(object, name, Value::from(array));
     Ok(())
 }
 
@@ -395,7 +395,7 @@ fn dump_object(args: &Args, object: Map<String, Value>) {
     {
         pager_open(args.pager_flags);
     }
-    let v = (!object.is_empty()).then_some(Value::Object(object));
+    let v = (!object.is_empty()).then_some(Value::from(object));
     let _ = json::dump(
         v.as_ref(),
         args.json_format_flags,
@@ -638,9 +638,8 @@ fn build_policy_digest(args: &mut Args, sign: bool) -> Result<i32> {
     if let Some(append) = &args.append {
         let failed = |e: Errno| log_error_errno!(e, "Failed to parse JSON object '{append}'");
         let mut f = File::open(append).map_err(|e| failed(sd_basic::errno::errno_of(&e)))?;
-        if let Value::Object(o) =
-            json::parse_file(&mut f, ParseFlags::MUST_BE_OBJECT).map_err(|e| failed(e.errno))?
-        {
+        let object = json::parse_file(&mut f, Some(append), ParseFlags::MUST_BE_OBJECT);
+        if let Kind::Object(o) = object.map_err(|e| failed(e.errno))?.into_kind() {
             v = o;
         }
     }

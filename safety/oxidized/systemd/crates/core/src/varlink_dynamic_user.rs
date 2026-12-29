@@ -92,7 +92,7 @@ fn lookup(
     };
     match found {
         Ok((name, id)) if p.matches(&name, id) => link.reply(build_json(&name, id)),
-        Ok(_) => link.error(ERROR_CONFLICTING_RECORD_FOUND, Value::Null),
+        Ok(_) => link.error(ERROR_CONFLICTING_RECORD_FOUND, Value::NULL),
         Err(Errno::ESRCH) => Ok(()),
         Err(e) => Err(e),
     }
@@ -113,7 +113,7 @@ pub fn vl_method_get_user_record(
     link.dispatch(parameters, DISPATCH_TABLE, &mut p)?;
 
     if p.service.as_deref() != Some(SERVICE) {
-        return link.error(ERROR_BAD_SERVICE, Value::Null);
+        return link.error(ERROR_BAD_SERVICE, Value::NULL);
     }
     link.set_sentinel(Some(ERROR_NO_RECORD_FOUND))?;
     lookup(m, link, &p, build_user_json)
@@ -135,7 +135,7 @@ pub fn vl_method_get_group_record(
 
     link.set_sentinel(Some(ERROR_NO_RECORD_FOUND))?;
     if p.service.as_deref() != Some(SERVICE) {
-        return link.error(ERROR_BAD_SERVICE, Value::Null);
+        return link.error(ERROR_BAD_SERVICE, Value::NULL);
     }
     lookup(m, link, &p, build_group_json)
 }
@@ -161,8 +161,8 @@ pub fn vl_method_get_memberships(
     link.dispatch(parameters, DISPATCH_TABLE, &mut p)?;
 
     if p.service.as_deref() != Some(SERVICE) {
-        return link.error(ERROR_BAD_SERVICE, Value::Null);
+        return link.error(ERROR_BAD_SERVICE, Value::NULL);
     }
     // Dynamic users have no auxiliary groups.
-    link.error(ERROR_NO_RECORD_FOUND, Value::Null)
+    link.error(ERROR_NO_RECORD_FOUND, Value::NULL)
 }

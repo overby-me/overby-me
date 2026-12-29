@@ -147,7 +147,7 @@ fn dispatch_transient_exec_command(
         "arguments", VariantType::Array,  json::dispatch_strv,   arguments, 0;
     };
     let Some(elements) = v.as_array() else {
-        json::json_log(flags, format_args!("Expected JSON array for ExecStart."));
+        json::json_log!(v, flags, "Expected JSON array for ExecStart.");
         return Err(Errno::EINVAL);
     };
     for element in elements {
@@ -795,7 +795,7 @@ pub fn vl_method_start_transient_unit(
         return link.error_invalid_parameter_name("context");
     };
     if !unit_type_vtable(t).can_transient {
-        return link.error(VARLINK_ERROR_UNIT_TYPE_NOT_SUPPORTED, Value::Null);
+        return link.error(VARLINK_ERROR_UNIT_TYPE_NOT_SUPPORTED, Value::NULL);
     }
 
     let details = [
@@ -829,7 +829,7 @@ pub fn vl_method_start_transient_unit(
 
     if p.context.exec.present {
         if m[u].exec_context.is_none() {
-            return link.error(VARLINK_ERROR_UNIT_TYPE_NOT_SUPPORTED, Value::Null);
+            return link.error(VARLINK_ERROR_UNIT_TYPE_NOT_SUPPORTED, Value::NULL);
         }
         if let Err((e, field)) = transient_exec_context_apply_properties(m, u, &p.context.exec) {
             return reply_apply_error(link, e, field.unwrap_or("Exec"));
@@ -841,7 +841,7 @@ pub fn vl_method_start_transient_unit(
             return reply_apply_error(link, e, field);
         }
     } else if p.context.service.present {
-        return link.error(VARLINK_ERROR_UNIT_TYPE_NOT_SUPPORTED, Value::Null);
+        return link.error(VARLINK_ERROR_UNIT_TYPE_NOT_SUPPORTED, Value::NULL);
     }
 
     unit_add_to_load_queue(m, u);
@@ -850,7 +850,7 @@ pub fn vl_method_start_transient_unit(
         return link.error_invalid_parameter_name("context");
     }
     if !m[u].load_state.is_complete() {
-        return link.error(VARLINK_ERROR_UNIT_NO_SUCH_UNIT, Value::Null);
+        return link.error(VARLINK_ERROR_UNIT_NO_SUCH_UNIT, Value::NULL);
     }
 
     let mode = p.mode.unwrap_or(JobMode::Replace);

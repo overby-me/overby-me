@@ -65,7 +65,7 @@ fn vl_method_sign(_: &mut (), link: &Link<()>, parameters: &Value, _: MethodFlag
             vec![v.build()]
         }
     };
-    link.reply(Builder::new().pair("data", Value::Array(data)))
+    link.reply(Builder::new().pair("data", Value::from(data)))
 }
 
 fn vl_server() -> Result<i32> {

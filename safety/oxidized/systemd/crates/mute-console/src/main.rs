@@ -212,7 +212,7 @@ fn vl_method_mute(
     r?;
     // The call stays open until the client disconnects.
     link.defer();
-    link.notify(Value::Null)
+    link.notify(Value::NULL)
 }
 
 fn vl_server() -> Result {

@@ -706,7 +706,7 @@ fn encrypt_luks_token(
         .map_err(|_e| log_error_synthetic!(Errno::EINVAL, "Failed to encrypt JSON record."))?;
     let v = Builder::new()
         .string("type", "systemd-homed")
-        .pair("keyslots", Value::Array(Vec::new()))
+        .pair("keyslots", json::json!([]))
         .string("record", base64mem(encrypted).as_str())
         .string("iv", base64mem(iv).as_str())
         .build();

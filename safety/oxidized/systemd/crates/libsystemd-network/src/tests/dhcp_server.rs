@@ -608,7 +608,7 @@ fn lease_file() {
     assert_eq!(loaded.get_bound_leases(), server.get_bound_leases()[..2]);
     loaded.stop(m);
 
-    let mut v = Value::Null;
+    let mut v = Value::NULL;
     loaded.bound_leases_append_json(&m.event, &mut v).unwrap();
     loaded.static_leases_append_json(&mut v).unwrap();
     let keys: Vec<_> = v["Leases"][0]

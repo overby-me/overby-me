@@ -82,9 +82,9 @@ fn build_pairs<'a>(names: [&str; 2], pairs: impl Iterator<Item = (&'a str, &'a s
         })
         .collect();
     if l.is_empty() {
-        Value::Null
+        Value::NULL
     } else {
-        Value::Array(l)
+        Value::from(l)
     }
 }
 

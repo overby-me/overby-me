@@ -22,7 +22,7 @@ fn stream(fd: impl Into<OwnedFd>) -> JsonStream {
 }
 
 fn parse(s: &mut JsonStream) -> Option<Value> {
-    s.parse().unwrap().map(|p| p.value)
+    s.parse().unwrap()
 }
 
 fn eventfd(value: u32) -> OwnedFd {

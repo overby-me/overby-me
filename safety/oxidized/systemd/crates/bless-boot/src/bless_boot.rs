@@ -329,10 +329,10 @@ fn booted_via_kexec() -> Result<bool> {
     };
     let mut link = Varlink::connect_address("/run/systemd/io.systemd.Manager")
         .map_err(|e| log_error_errno!(e, "Failed to connect to service manager"))?;
-    let reply = varlink_call_and_log(&mut link, "io.systemd.Manager.Describe", Value::Null)?;
+    let reply = varlink_call_and_log(&mut link, "io.systemd.Manager.Describe", Value::NULL)?;
     let mut runtime = Runtime { kexec_count: 0 };
     json::dispatch(
-        reply.get("runtime").unwrap_or(&Value::Null),
+        reply.get("runtime").unwrap_or(&Value::NULL),
         TABLE,
         DispatchFlags::LOG | DispatchFlags::ALLOW_EXTENSIONS,
         &mut runtime,

@@ -20,11 +20,9 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   in both: such a line is ignored with a message. Elsewhere invalid bytes become U+FFFD: in command line arguments (so a file
   with such a name cannot be named), in lines of other text files such as `/etc/clonetab`, in messages. `systemd-run` refuses
   such arguments. Fields of journal entries are bytes in both and unaffected.
-- **Gap**: messages about JSON lack the position that C puts in front of them, `FILE:LINE:COLUMN:` or `(string):LINE:COLUMN:`,
-  since our values do not know where they come from. Concerns all programs that read JSON: user records, OCI manifests,
-  Varlink replies.
-- **Accepted**: a JSON object cannot hold a key twice. The first value is kept and the key remembered: a Varlink call that has
-  a parameter twice is refused with `InvalidParameter`.
+- **Fixed**: a JSON value that should be a list of strings but is a number, a boolean or an object is always an error, and its message
+  has the usual level. In C two arguments are the wrong way around, see the [last entry](#mistakes-of-upstream-that-ours-has-as-well)
+  about libsystemd.
 - **Accepted**: a JSON value has no mark "sensitive". Whoever logs or prints a record names the fields to leave out.
 - **Accepted**: what C keeps in a hash table comes out in another order each time. Ours comes in the order it was added, or
   sorted. Seen in lists of units, machines, images, homes, inhibitors, sessions, links and tags of devices, features and

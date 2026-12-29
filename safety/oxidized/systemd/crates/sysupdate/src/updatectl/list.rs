@@ -9,7 +9,7 @@ use sd_shared::ansi_color::ansi_normal;
 use sd_shared::format_table::{Cell, CellData, Table};
 use sd_shared::pretty_print::{terminal_urlify, urlify_enabled};
 use sd_varlink::dispatch_table;
-use sd_varlink::json::{self, DispatchField, DispatchFlags, ParseFlags, Value, VariantType};
+use sd_varlink::json::{self, DispatchField, DispatchFlags, Kind, ParseFlags, Value, VariantType};
 
 use crate::sysupdate_update_set_flags::{
     UpdateSetFlags as F, update_set_flags_to_color, update_set_flags_to_glyph,
@@ -172,14 +172,14 @@ fn list_versions(args: &Arguments, target_path: &str) -> Result {
 fn content_cell(key: &str, value: &Value) -> Result<Cell> {
     let number = || json::unsigned(value).ok_or(Errno::EINVAL);
     let small = |n: u64| u32::try_from(n).map_err(|_e| Errno::ERANGE);
-    Ok(match (key, value) {
-        (_, Value::Null) => Cell::empty(),
+    Ok(match (key, value.kind()) {
+        (_, Kind::Null) => Cell::empty(),
         ("ptflags", _) => Cell::new(CellData::Uint64Hex(number()?)),
         ("size", _) => Cell::new(CellData::Size(number()?)),
         ("mode", _) => Cell::new(CellData::Mode(small(number()?)?)),
         ("mtime", _) => Cell::new(CellData::Timestamp(number()?)),
-        (_, Value::String(s)) => Cell::string(s.as_str()),
-        (_, Value::Bool(b)) => Cell::boolean(*b),
+        (_, Kind::String(s)) => Cell::string(s.as_str()),
+        (_, Kind::Bool(b)) => Cell::boolean(*b),
         _ => Cell::uint(number()?),
     })
 }

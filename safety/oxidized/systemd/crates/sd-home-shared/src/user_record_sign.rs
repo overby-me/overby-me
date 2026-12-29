@@ -34,7 +34,7 @@ pub fn user_record_sign(ur: &UserRecord, private_key: &Pkey) -> Result<UserRecor
     let entry = Builder::new()
         .base64("data", &signature)
         .string("key", key.as_str());
-    json::set_field(&mut v, "signature", Value::Array(vec![entry.build()]))?;
+    json::set_field(&mut v, "signature", Value::from(vec![entry.build()]))?;
 
     if log_enabled(LOG_DEBUG) {
         let flags = FormatFlags::PRETTY | FormatFlags::COLOR_AUTO;

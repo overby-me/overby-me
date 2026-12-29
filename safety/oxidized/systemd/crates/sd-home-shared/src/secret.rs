@@ -1,11 +1,11 @@
 //! Records with passwords in plain text. Upstream marks such JSON values as sensitive, and has them erased when they
-//! are freed. `serde_json` knows nothing like that.
+//! are freed. Ours know nothing like that.
 
 use std::ops::{Deref, DerefMut};
 
 use sd_basic::memory_util::explicit_bzero_safe;
 use sd_userdb::UserRecord;
-use sd_varlink::json::{self, FormatFlags, Value};
+use sd_varlink::json::{self, FormatFlags, Kind, Value};
 
 pub fn erase_string(s: &mut str) {
     // SAFETY: zeros are valid UTF-8.
@@ -14,10 +14,10 @@ pub fn erase_string(s: &mut str) {
 
 /// Overwrites all strings in the value.
 pub fn erase_json(v: &mut Value) {
-    match v {
-        Value::String(s) => erase_string(s),
-        Value::Array(a) => a.iter_mut().for_each(erase_json),
-        Value::Object(o) => o.values_mut().for_each(erase_json),
+    match v.kind_mut() {
+        Kind::String(s) => erase_string(s),
+        Kind::Array(a) => a.iter_mut().for_each(erase_json),
+        Kind::Object(o) => o.values_mut().for_each(erase_json),
         _ => {}
     }
 }
@@ -36,8 +36,8 @@ pub fn format_record_for_log(record: &Value, flags: FormatFlags) -> sd_basic::Re
     if SENSITIVE.iter().any(|field| record.get(field).is_some()) {
         return json::format(&HIDDEN.into(), flags);
     }
-    match record {
-        Value::Object(fields) if fields.contains_key("secret") => {
+    match record.kind() {
+        Kind::Object(fields) if fields.contains_key("secret") => {
             let visible: json::Map<String, Value> = fields
                 .iter()
                 .map(|(k, v)| {
@@ -45,7 +45,7 @@ pub fn format_record_for_log(record: &Value, flags: FormatFlags) -> sd_basic::Re
                     (k.clone(), if hide { HIDDEN.into() } else { v.clone() })
                 })
                 .collect();
-            json::format(&Value::Object(visible), flags)
+            json::format(&Value::from(visible), flags)
         }
         _ => json::format(record, flags),
     }

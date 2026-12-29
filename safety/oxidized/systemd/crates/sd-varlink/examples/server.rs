@@ -1,6 +1,7 @@
 //! A Varlink server in an event loop of its own: `server ADDRESS`. Without an address it serves
 //! whoever started it, as with `varlinkctl call ./server ...`.
 
+use sd_basic::json::{Value, json};
 use sd_basic::time::now;
 use sd_basic::{Errno, Result};
 use sd_varlink::idl::{self, FieldType, Interface};
@@ -9,7 +10,6 @@ use sd_varlink::{
     ERROR_EXPECTED_MORE, Link, LinkId, MODE_INVALID, MethodFlags, MethodFn, Server, ServerFlags,
     Source,
 };
-use serde_json::{Value, json};
 use std::io::Write;
 
 static INTERFACE: Interface = idl::interface(

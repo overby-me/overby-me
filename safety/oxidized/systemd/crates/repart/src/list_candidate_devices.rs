@@ -1,6 +1,7 @@
 //! `src/repart/repart-list-candidate-devices.c`
 
 use crate::varlink::{Link, Service};
+use sd_basic::json::json;
 use sd_basic::{Errno, Result, log_error_errno};
 use sd_device::{Device, DeviceAction, DeviceMonitor};
 use sd_dissect::blockdev_list::{
@@ -10,7 +11,6 @@ use sd_dissect::blockdev_list::{
 use sd_event::HasEventLoop;
 use sd_varlink::json::{self, DispatchField, Value, VariantType};
 use sd_varlink::{MethodFlags, dispatch_table};
-use serde_json::json;
 use std::cell::RefCell;
 use std::os::fd::AsRawFd;
 use std::rc::Rc;
@@ -23,7 +23,7 @@ fn send_remove(link: &Link, dev: &Device) -> Result {
 }
 
 fn device_to_json(d: &BlockDevice, with_action: bool) -> Value {
-    let mut v = serde_json::Map::new();
+    let mut v = sd_basic::json::Map::new();
     // Older clients that just enumerate don't know this field.
     if with_action {
         v.insert("action".into(), "add".into());

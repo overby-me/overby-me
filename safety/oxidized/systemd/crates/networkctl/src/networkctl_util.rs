@@ -25,7 +25,7 @@ pub fn varlink_connect_networkd() -> Result<Varlink> {
         log_error_errno!(e, "Failed to allow passing file descriptor through varlink")
     })?;
 
-    let reply = varlink_call_and_log(&mut vl, "io.systemd.Network.GetNamespaceId", Value::Null)?;
+    let reply = varlink_call_and_log(&mut vl, "io.systemd.Network.GetNamespaceId", Value::NULL)?;
 
     #[derive(Default)]
     struct Parameters {
@@ -108,7 +108,7 @@ pub fn reload_udevd() -> Result {
         r => r.map_err(|e| log_error_errno!(e, "Failed to connect to udev"))?,
     };
     vl.set_description("udev");
-    varlink_call_and_log(&mut vl, "io.systemd.service.Reload", Value::Null).map(drop)
+    varlink_call_and_log(&mut vl, "io.systemd.service.Reload", Value::NULL).map(drop)
 }
 
 pub fn networkd_is_running() -> bool {

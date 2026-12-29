@@ -165,7 +165,7 @@ fn clock_info_to_json(clock_info: &TpmsClockInfo) -> Value {
 /// Without sizeOfSelect, as the specification wants it. An empty list is null.
 fn pcr_selection_to_json(pcrs: &TpmlPcrSelection) -> Value {
     fn non_empty(v: Vec<Value>) -> Value {
-        if v.is_empty() { Value::Null } else { v.into() }
+        if v.is_empty() { Value::NULL } else { v.into() }
     }
     let one = |s: &TpmsPcrSelection| {
         let pcr_select = pcrs_in_mask(tpm2_tpms_pcr_selection_to_mask(s))

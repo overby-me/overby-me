@@ -1,7 +1,7 @@
 //! Moves JSON messages over a pair of descriptors: buffers, framing, descriptor passing, peer
 //! credentials and the timeout for replies. What the messages mean is up to `sd_varlink.rs`.
 
-use crate::json::{self, FormatFlags, ParseFlags, Parsed, Value};
+use crate::json::{self, FormatFlags, ParseFlags, Value};
 use crate::socket_util::{self, UCred, borrow, getpeercred, recv_with_fds, send_with_fds};
 use nix::poll::{PollFd, PollFlags, ppoll};
 use nix::sys::socket::{AddressFamily, SockFlag, SockType, socket};
@@ -753,7 +753,7 @@ impl JsonStream {
     }
 
     /// The next message from the buffer, if there is a whole one.
-    pub fn parse(&mut self) -> Result<Option<Parsed>> {
+    pub fn parse(&mut self) -> Result<Option<Value>> {
         if self.input_unscanned == 0 {
             return Ok(None);
         }
@@ -765,13 +765,13 @@ impl JsonStream {
         };
         let end = scanned + end;
 
-        let r = json::parse_full(&used[..end], ParseFlags::MUST_BE_OBJECT);
+        let r = json::parse(&used[..end], ParseFlags::MUST_BE_OBJECT);
         match r {
-            Ok(parsed) => {
+            Ok(v) => {
                 self.input.consume(end + self.delimiter.len());
                 self.input_unscanned = self.input.size;
-                self.log_message("Received", &parsed.value, self.input_sensitive);
-                Ok(Some(parsed))
+                self.log_message("Received", &v, self.input_sensitive);
+                Ok(Some(v))
             }
             Err(e) => {
                 let all = self.input.size;

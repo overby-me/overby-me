@@ -12,7 +12,9 @@ use sd_daemon_shared::bus_polkit::varlink_verify_polkit_async;
 use sd_daemon_shared::varlink_event::varlink_server_loop_auto;
 use sd_daemon_shared::{Daemon, VarlinkLink, VarlinkServer, application};
 use sd_varlink::interfaces::varlink_io_systemd_credentials::VL_INTERFACE_IO_SYSTEMD_CREDENTIALS;
-use sd_varlink::json::{self, Builder, DispatchField, DispatchFlags, Value, VariantType};
+use sd_varlink::json::{
+    self, Builder, DispatchField, DispatchFlags, Value, VariantType, json_log_errno_field,
+};
 use sd_varlink::varlink_util::varlink_server_new;
 use sd_varlink::{MethodFlags, ServerFlags, dispatch_table};
 
@@ -119,18 +121,20 @@ fn cred_key_type_from_string_harder(s: &str) -> Option<CredKeyType> {
 }
 
 fn dispatch_credential_key_type(
-    _: &str,
+    name: &str,
     v: &Value,
-    _: DispatchFlags,
+    flags: DispatchFlags,
     key: &mut Option<Id128>,
 ) -> Result {
     *key = match v.as_str() {
         None | Some("") => None,
-        Some(s) => Some(
-            cred_key_type_from_string_harder(s)
-                .ok_or(Errno::EINVAL)?
-                .id(),
-        ),
+        Some(s) => {
+            let t = cred_key_type_from_string_harder(s).ok_or(Errno::EINVAL);
+            let t = t.map_err(|e| {
+                json_log_errno_field!(v, flags, e, "JSON field '{name}' is not a valid key type.")
+            })?;
+            Some(t.id())
+        }
     };
     Ok(())
 }
@@ -247,7 +251,7 @@ fn vl_method_encrypt(
             link.set_output_sensitive();
             link.reply(Builder::new().base64("blob", &output))
         }
-        Err(Errno::ESRCH) => link.error("io.systemd.Credentials.NoSuchUser", Value::Null),
+        Err(Errno::ESRCH) => link.error("io.systemd.Credentials.NoSuchUser", Value::NULL),
         Err(e) => Err(e),
     }
 }
@@ -336,10 +340,10 @@ fn vl_method_decrypt(
             link.reply(reply)
         }
         Err(e) if errno_is_tpm2_unseal_bad_pcr(e) => {
-            link.error("io.systemd.Credentials.UnexpectedPCRState", Value::Null)
+            link.error("io.systemd.Credentials.UnexpectedPCRState", Value::NULL)
         }
         Err(e) => match credentials_varlink_error_by_errno(e) {
-            Some(error) => link.error(error.id, Value::Null),
+            Some(error) => link.error(error.id, Value::NULL),
             None => Err(e),
         },
     }

@@ -1,7 +1,9 @@
-use super::{Map, Value, check_string};
-use sd_basic::Errno;
-use sd_basic::utf8::utf8_encoded_valid_unichar;
+use super::value::Repeated;
+use super::{Kind, Map, Position, Value, check_string};
+use crate::Errno;
+use crate::utf8::utf8_encoded_valid_unichar;
 use std::io::Read;
+use std::sync::Arc;
 
 const DEPTH_MAX: usize = 2048;
 
@@ -31,14 +33,6 @@ impl From<ParseError> for Errno {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct Parsed {
-    pub value: Value,
-    /// Where an object had a key twice: the path of keys to the object, and the key itself.
-    /// `value` has the first of the two, which is also what a lookup finds in upstream's objects.
-    pub duplicate: Option<Vec<String>>,
-}
-
 enum Token {
     End,
     Colon,
@@ -61,6 +55,8 @@ struct Tokenizer<'a> {
     state: TokenizerState,
     line: u32,
     column: u32,
+    /// Where the last token was.
+    token: (u32, u32),
 }
 
 type Result<T> = std::result::Result<T, Errno>;
@@ -74,6 +70,7 @@ impl<'a> Tokenizer<'a> {
             state: TokenizerState::Value,
             line: 1,
             column: 1,
+            token: (0, 0),
         }
     }
 
@@ -100,6 +97,7 @@ impl<'a> Tokenizer<'a> {
             .take_while(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r'))
             .count();
         self.advance(n);
+        self.token = (self.line, self.column);
 
         let Some(c) = self.rest.first() else {
             return Ok(Token::End);
@@ -126,16 +124,16 @@ impl<'a> Tokenizer<'a> {
     fn scalar(&self) -> Result<(Value, usize)> {
         let text = self.rest;
         for (word, value) in [
-            ("true", Value::Bool(true)),
-            ("false", Value::Bool(false)),
-            ("null", Value::Null),
+            ("true", Value::from(true)),
+            ("false", Value::from(false)),
+            ("null", Value::NULL),
         ] {
             if text.starts_with(word.as_bytes()) {
                 return Ok((value, word.len()));
             }
         }
         match text[0] {
-            b'"' => parse_string(text).map(|(s, n)| (Value::String(s), n)),
+            b'"' => parse_string(text).map(|(s, n)| (Value::from(s), n)),
             b'-' | b'0'..=b'9' => parse_number(text),
             _ => Err(Errno::EINVAL),
         }
@@ -290,7 +288,11 @@ fn parse_number(text: &[u8]) -> Result<(Value, usize)> {
 
 enum Container {
     Array(Vec<Value>),
-    Object(Map<String, Value>, Option<String>),
+    Object {
+        map: Map,
+        repeated: Vec<Repeated>,
+        key: String,
+    },
 }
 
 /// The token expected next.
@@ -308,11 +310,19 @@ enum Expect {
     ArrayComma,
 }
 
+struct Level {
+    container: Container,
+    /// What comes after it.
+    after: Expect,
+    /// Where it began.
+    token: (u32, u32),
+}
+
 struct Parser<'a> {
+    source: Option<Arc<str>>,
     tokenizer: Tokenizer<'a>,
-    stack: Vec<(Container, Expect)>,
+    stack: Vec<Level>,
     top: Option<Value>,
-    duplicate: Option<Vec<String>>,
 }
 
 impl Parser<'_> {
@@ -326,27 +336,26 @@ impl Parser<'_> {
         }
     }
 
-    fn add(&mut self, value: Value) {
-        let path = |stack: &[(Container, Expect)]| -> Vec<String> {
-            stack
-                .iter()
-                .filter_map(|(c, _)| match c {
-                    Container::Object(_, key) => key.clone(),
-                    Container::Array(_) => None,
-                })
-                .collect()
-        };
-        match self.stack.last_mut() {
+    fn add(&mut self, value: Value, (line, column): (u32, u32)) {
+        let value = value.at(Position {
+            source: self.source.clone(),
+            line,
+            column,
+        });
+        match self.stack.last_mut().map(|l| &mut l.container) {
             None => self.top = Some(value),
-            Some((Container::Array(a), _)) => a.push(value),
-            Some((Container::Object(m, key), _)) => {
-                let k = key.clone().unwrap_or_default();
-                if m.contains_key(&k) {
-                    if self.duplicate.is_none() {
-                        self.duplicate = Some(path(&self.stack));
-                    }
+            Some(Container::Array(a)) => a.push(value),
+            Some(Container::Object { map, repeated, key }) => {
+                let name = std::mem::take(key);
+                // The first one counts, also in upstream's lookups.
+                if map.contains_key(&name) {
+                    repeated.push(Repeated {
+                        before: map.len(),
+                        name,
+                        value,
+                    });
                 } else {
-                    m.insert(k, value);
+                    map.insert(name, value);
                 }
             }
         }
@@ -390,11 +399,20 @@ impl Parser<'_> {
                         return Err(Errno::ELNRNG);
                     }
                     let (container, first) = if is_object {
-                        (Container::Object(Map::new(), None), Expect::FirstKey)
+                        let container = Container::Object {
+                            map: Map::new(),
+                            repeated: Vec::new(),
+                            key: String::new(),
+                        };
+                        (container, Expect::FirstKey)
                     } else {
                         (Container::Array(Vec::new()), Expect::FirstElement)
                     };
-                    self.stack.push((container, after));
+                    self.stack.push(Level {
+                        container,
+                        after,
+                        token: self.tokenizer.token,
+                    });
                     expect = first;
                 }
                 t @ (Token::ObjectClose | Token::ArrayClose) => {
@@ -404,24 +422,28 @@ impl Parser<'_> {
                         }
                         _ => matches!(expect, Expect::FirstElement | Expect::ArrayComma),
                     };
-                    let (true, Some((container, after))) = (ok, self.stack.pop()) else {
+                    let (true, Some(level)) = (ok, self.stack.pop()) else {
                         return Err(Errno::EINVAL);
                     };
-                    self.add(match container {
-                        Container::Array(a) => Value::Array(a),
-                        Container::Object(m, _) => Value::Object(m),
-                    });
-                    expect = after;
+                    let value = match level.container {
+                        Container::Array(a) => Kind::Array(a).into(),
+                        Container::Object { map, repeated, .. } => {
+                            Value::from(map).with_repeated(repeated)
+                        }
+                    };
+                    self.add(value, level.token);
+                    expect = level.after;
                 }
                 Token::Scalar(value) => {
                     if matches!(expect, Expect::FirstKey | Expect::NextKey) {
-                        let (Value::String(s), Some((Container::Object(_, key), _))) =
-                            (value, self.stack.last_mut())
+                        let container = self.stack.last_mut().map(|l| &mut l.container);
+                        let (Kind::String(s), Some(Container::Object { key, .. })) =
+                            (value.into_kind(), container)
                         else {
                             return Err(Errno::EINVAL);
                         };
                         check_string(&s)?;
-                        *key = Some(s);
+                        *key = s;
                         expect = Expect::Colon;
                         continue;
                     }
@@ -429,10 +451,10 @@ impl Parser<'_> {
                     if toplevel && restricted {
                         return Err(Errno::EINVAL);
                     }
-                    if let Value::String(s) = &value {
+                    if let Some(s) = value.as_str() {
                         check_string(s)?;
                     }
-                    self.add(value);
+                    self.add(value, self.tokenizer.token);
                     expect = after;
                 }
             }
@@ -442,16 +464,17 @@ impl Parser<'_> {
 
 /// Parses the value at the start of `text` and returns it with the text after it. With
 /// `continue_end` that may be anything, otherwise only whitespace.
-fn parse_internal(
-    text: &[u8],
+fn parse_internal<'a>(
+    text: &'a [u8],
+    source: Option<&str>,
     flags: ParseFlags,
     continue_end: bool,
-) -> std::result::Result<(Parsed, &[u8]), ParseError> {
+) -> std::result::Result<(Value, &'a [u8]), ParseError> {
     let mut p = Parser {
+        source: source.map(Arc::from),
         tokenizer: Tokenizer::new(text),
         stack: Vec::new(),
         top: None,
-        duplicate: None,
     };
     let r = p.run(flags, continue_end);
     let error = |errno| ParseError {
@@ -461,20 +484,14 @@ fn parse_internal(
     };
     r.map_err(error)?;
     let value = p.top.take().ok_or_else(|| error(Errno::EINVAL))?;
-    Ok((
-        Parsed {
-            value,
-            duplicate: p.duplicate,
-        },
-        p.tokenizer.rest,
-    ))
+    Ok((value, p.tokenizer.rest))
 }
 
-pub fn parse_full(
-    text: impl AsRef<[u8]>,
+fn parse_whole(
+    text: &[u8],
+    source: Option<&str>,
     flags: ParseFlags,
-) -> std::result::Result<Parsed, ParseError> {
-    let text = text.as_ref();
+) -> std::result::Result<Value, ParseError> {
     if text.first().is_none_or(|c| *c == 0) {
         return Err(ParseError {
             errno: Errno::ENODATA,
@@ -482,11 +499,20 @@ pub fn parse_full(
             column: 0,
         });
     }
-    parse_internal(text, flags, false).map(|(p, _)| p)
+    parse_internal(text, source, flags, false).map(|(v, _)| v)
 }
 
 pub fn parse(text: impl AsRef<[u8]>, flags: ParseFlags) -> std::result::Result<Value, ParseError> {
-    parse_full(text, flags).map(|p| p.value)
+    parse_whole(text.as_ref(), None, flags)
+}
+
+/// `source` is what messages about the values call the text.
+pub fn parse_with_source(
+    text: impl AsRef<[u8]>,
+    source: &str,
+    flags: ParseFlags,
+) -> std::result::Result<Value, ParseError> {
+    parse_whole(text.as_ref(), Some(source), flags)
 }
 
 /// Parses one value and moves `text` to what follows it, for a text of several values.
@@ -494,15 +520,20 @@ pub fn parse_continue(
     text: &mut &[u8],
     flags: ParseFlags,
 ) -> std::result::Result<Value, ParseError> {
-    let (parsed, rest) = parse_internal(text, flags, true)?;
+    let (value, rest) = parse_internal(text, None, flags, true)?;
     *text = rest;
-    Ok(parsed.value)
+    Ok(value)
 }
 
-pub fn parse_file(f: &mut impl Read, flags: ParseFlags) -> std::result::Result<Value, ParseError> {
+/// `path` is what messages call the file.
+pub fn parse_file(
+    f: &mut impl Read,
+    path: Option<&str>,
+    flags: ParseFlags,
+) -> std::result::Result<Value, ParseError> {
     let mut text = Vec::new();
     f.read_to_end(&mut text).map_err(|e| ParseError {
-        errno: sd_basic::errno::errno_of(&e),
+        errno: crate::errno::errno_of(&e),
         line: 0,
         column: 0,
     })?;
@@ -514,5 +545,5 @@ pub fn parse_file(f: &mut impl Read, flags: ParseFlags) -> std::result::Result<V
             column: 0,
         });
     }
-    parse(text, flags)
+    parse_whole(&text, path, flags)
 }

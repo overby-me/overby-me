@@ -476,7 +476,7 @@ impl<M: HasEventLoop + 'static> QmpClient<M> {
         let r = self.0.stream.borrow_mut().parse().map(|parsed| {
             let found = parsed.is_some();
             if let Some(parsed) = parsed {
-                *self.0.current.borrow_mut() = Some(parsed.value);
+                *self.0.current.borrow_mut() = Some(parsed);
             }
             found
         });

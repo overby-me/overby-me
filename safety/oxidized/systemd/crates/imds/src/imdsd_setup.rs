@@ -186,7 +186,7 @@ pub fn setup_address_rrs(args: &Args) -> Result {
         return Ok(());
     }
 
-    let text = json::format(&Value::Array(aj), FormatFlags::NEWLINE)
+    let text = json::format(&Value::from(aj), FormatFlags::NEWLINE)
         .map_err(|e| log_error_errno!(e, "Failed to format JSON text"))?;
     write_string_file(
         "/run/systemd/resolve/static.d/imds-endpoint.rr",

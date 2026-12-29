@@ -192,7 +192,7 @@ impl Context {
         let fp = x509_fingerprint(certificate)
             .map_err(|e| log_error_errno!(e, "Unable to calculate X509 certificate fingerprint"))?;
 
-        let mut v = serde_json::Map::new();
+        let mut v = sd_basic::json::Map::new();
         v.insert("rootHash".into(), hexmem(roothash).into());
         v.insert("certificateFingerprint".into(), hexmem(fp).into());
         v.insert("signature".into(), base64mem(&signature).into());

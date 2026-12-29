@@ -5,6 +5,7 @@ use std::os::fd::AsFd;
 
 use sd_basic::errno::errno_is_disconnect;
 use sd_basic::id128::Id128;
+use sd_basic::json::json;
 use sd_basic::log::{LOG_DEBUG, LOG_INFO};
 use sd_basic::path_lookup::runtime_directory_generic;
 use sd_basic::pidref::{PidRef, pidref_is_set};
@@ -19,7 +20,6 @@ use sd_bus_shared::bus_locator::{BUS_MACHINE_MGR, bus_call_method, bus_message_n
 use sd_bus_shared::bus_util::bus_log_create_error;
 use sd_varlink::json::{Builder, json_variant_new_pidref};
 use sd_varlink::{Varlink, error_to_errno};
-use serde_json::json;
 
 /// The numbers up to 2 are for the hypervisor, the local machine and the host.
 fn vsock_cid_is_regular(cid: u32) -> bool {

@@ -186,7 +186,7 @@ fn dump_lldp_neighbors_json(c: &Context, reply: &Value, patterns: &[String]) -> 
 pub fn verb_link_lldp_status(args: &[String], _: usize, c: &mut Context) -> Result<i32> {
     let patterns = &args[1..];
     let mut vl = varlink_connect_networkd()?;
-    let reply = varlink_call_and_log(&mut vl, GET_LLDP_NEIGHBORS, Value::Null)?;
+    let reply = varlink_call_and_log(&mut vl, GET_LLDP_NEIGHBORS, Value::NULL)?;
 
     if c.json_format_flags.enabled() {
         return dump_lldp_neighbors_json(c, &reply, patterns).map(|()| 0);

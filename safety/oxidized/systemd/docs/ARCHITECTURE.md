@@ -14,11 +14,11 @@ Each line only depends on lines above it, and all depend on sd-basic.
 
 | Crate | Upstream | Contents |
 |-|-|-|
-| `sd-basic` | `src/basic`, `src/fundamental`, the part of `src/shared` that needs no event loop, bus or Varlink | strings, files, processes, mounts, logging, unit files, parsers, namespaces, seccomp, credentials |
+| `sd-basic` | `src/basic`, `src/fundamental`, the part of `src/shared` that needs no event loop, bus or Varlink | strings, files, processes, mounts, logging, unit files, parsers, namespaces, seccomp, credentials, JSON |
 | `sd-compress` | `src/basic/compress.c`, and the libraries it needs | xz, LZ4, Zstandard, gzip, bzip2 |
 | `sd-event` | `sd-event` | the event loop |
 | `sd-bus` | `sd-bus` | D-Bus: connections, messages, objects, introspection |
-| `sd-varlink` | `sd-varlink`, `sd-json` | Varlink, its interface definitions, JSON |
+| `sd-varlink` | `sd-varlink`, the dispatcher of `sd-json` | Varlink, its interface definitions, `sd_basic::json` with what takes objects apart |
 | `sd-bpf` | libbpf's role | a BPF assembler, a loader, ring buffers, type information |
 | `sd-netlink` | `sd-netlink`, `firewall-util` | rtnetlink, generic netlink, nftables, sock_diag |
 | `sd-shared` | `src/shared` for command line tools | options, verbs, tables, pager, generators, bindings of C libraries |
@@ -254,6 +254,7 @@ says that. No em dashes.
 - `log_full_errno_field!(level, e, "...")` is for messages without `%m` that have an errno in C: only `ERRNO=`, no text.
 - `log_error_synthetic!(Errno::EINVAL, "...")` of sd-shared is for `SYNTHETIC_ERRNO()`: it returns the errno and logs neither text nor field.
 - PID 1 has `log_unit_*!(m, u, ...)`, sd-device `log_device_*!`, both in all of these forms.
+- `json_log!(v, flags, "...")` is for messages about a JSON value, and puts the place where the value came from in front.
 - Upstream's tests search the journal for texts, so a changed word can fail one.
 
 ### Printing

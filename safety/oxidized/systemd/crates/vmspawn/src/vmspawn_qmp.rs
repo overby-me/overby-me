@@ -14,6 +14,7 @@ use nix::sys::uio::pread;
 use sd_basic::errno::errno_is_disconnect;
 use sd_basic::ether_addr_util::{EtherAddr, ether_addr_to_string};
 use sd_basic::format_util::format_bytes;
+use sd_basic::json::json;
 use sd_basic::log::{LOG_DEBUG, LOG_ERR};
 use sd_basic::stat_util::stat_verify_regular;
 use sd_basic::time::USEC_INFINITY;
@@ -29,7 +30,6 @@ use sd_machine_shared::qmp_client::{
 };
 use sd_shared::log_error_synthetic;
 use sd_varlink::json::{Builder, Value};
-use serde_json::json;
 
 use crate::vmspawn::VirtualMachine;
 use crate::vmspawn_util::{ARCHITECTURE_NEEDS_PCIE_ROOT_PORTS, QEMU_FDSET_MAX};
@@ -543,7 +543,7 @@ fn qmp_setup_ephemeral_drive(
 
 fn reply_qmp_error(link: &Link, error: &QmpError) -> Result {
     if errno_is_disconnect(error.errno) {
-        return link.error("io.systemd.MachineInstance.NotConnected", Value::Null);
+        return link.error("io.systemd.MachineInstance.NotConnected", Value::NULL);
     }
     if let Some(desc) = &error.desc {
         log_warning!("QMP error: {desc}");
@@ -693,7 +693,7 @@ fn on_add_device_add_complete(
             return Ok(());
         }
         if let Some(link) = d.link.take() {
-            let _ = link.reply(Value::Null);
+            let _ = link.reply(Value::NULL);
         }
         log_info!("Block device '{}' attached", d.id());
         Ok(())
@@ -824,7 +824,7 @@ fn removable_drive(
     id: &str,
     check: impl FnOnce(&DriveInfo) -> Result,
 ) -> Result<Drive> {
-    let refuse = |error_id: &str| link.error(error_id, Value::Null).and(Err(Errno::EIO));
+    let refuse = |error_id: &str| link.error(error_id, Value::NULL).and(Err(Errno::EIO));
     let Some(drive) = m.bridge.block_devices.get(id) else {
         return refuse("io.systemd.MachineInstance.NoSuchStorage");
     };
@@ -860,7 +860,7 @@ pub fn vmspawn_qmp_remove_block_device(m: &mut VirtualMachine, link: &Link, id: 
             return Ok(());
         };
         match r {
-            Ok(_) => link.reply(Value::Null),
+            Ok(_) => link.reply(Value::NULL),
             // It can be tried again.
             Err(e) => {
                 d.borrow_mut()
@@ -992,7 +992,7 @@ fn on_replace_blockdev_reopen_complete(
             );
         }
         if let Some(link) = replace_done(&ctx) {
-            let _ = link.reply(Value::Null);
+            let _ = link.reply(Value::NULL);
         }
         log_info!(
             "Block device '{}' backing replaced",
@@ -1006,7 +1006,7 @@ fn on_replace_blockdev_reopen_complete(
             "Failed to queue blockdev-del for orphaned file node '{old_file_node_name}'"
         );
         if let Some(link) = replace_done(&ctx.borrow()) {
-            let _ = link.reply(Value::Null);
+            let _ = link.reply(Value::NULL);
         }
     }
     Ok(())

@@ -282,7 +282,7 @@ fn print_all_attributes_in_json(device: &Device, is_parent: bool, flags: FormatF
     v.insert(
         key("ATTR"),
         if attributes.is_empty() {
-            Value::Null
+            Value::NULL
         } else {
             attributes.into()
         },

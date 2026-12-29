@@ -73,9 +73,9 @@ fn vl_method_make_policy(
     let mut p = MethodMakePolicyParameters::default();
     link.dispatch(parameters, TABLE, &mut p)?;
     if !policy::make_policy(args, p.force, RecoveryPinMode::Hide)? {
-        return link.error("io.systemd.PCRLock.NoChange", Value::Null);
+        return link.error("io.systemd.PCRLock.NoChange", Value::NULL);
     }
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 fn vl_method_remove_policy(
@@ -86,7 +86,7 @@ fn vl_method_remove_policy(
 ) -> Result {
     link.dispatch_empty(parameters)?;
     policy::remove_policy(args)?;
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 string_table! {
@@ -132,7 +132,7 @@ fn vl_method_lock(args: &mut Args, link: &Link<()>, parameters: &Value, _: Metho
         (LockCategory::SecurebootAuthority, true) => lock::lock_secureboot_authority(args),
         (LockCategory::SecurebootAuthority, false) => lock::unlock_secureboot_authority(args),
     }?;
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 /// systemd-sysupdate calls this after an update. What it says about that does not matter: whatever changed, there
@@ -145,7 +145,7 @@ fn vl_method_on_completed_update(
 ) -> Result {
     varlink_check_privileged_peer(link)?;
     policy::make_policy(args, false, RecoveryPinMode::Hide)?;
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 pub fn vl_server(args: &mut Args) -> Result {

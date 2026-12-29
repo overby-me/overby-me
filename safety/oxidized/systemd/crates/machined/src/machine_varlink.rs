@@ -75,7 +75,7 @@ fn machine_name(_: &str, v: &Value, flags: DispatchFlags, name: &mut String) -> 
         .as_str()
         .filter(|s| hostname_is_valid(s, ValidHostnameFlags::empty()))
     else {
-        json::json_log(flags, format_args!("Invalid machine name"));
+        json::json_log!(v, flags, "Invalid machine name");
         return Err(Errno::EINVAL);
     };
     *name = s.to_owned();
@@ -95,17 +95,15 @@ fn machine_pidref(name: &str, v: &Value, flags: DispatchFlags, pidref: &mut PidR
     let mut temp = PidRef::NULL;
     json::dispatch_pidref(name, v, flags, &mut temp)?;
     if temp.pid == 1 {
-        json::json_log(
-            flags,
-            format_args!("JSON field '{name}' is not a valid PID."),
-        );
+        json::json_log!(v, flags, "JSON field '{name}' is not a valid PID.");
         return Err(Errno::EINVAL);
     }
     // There are two fields for the leader.
     if pidref_is_set(pidref) && !pidref_equal(pidref, &temp) {
-        json::json_log(
+        json::json_log!(
+            v,
             flags,
-            format_args!("JSON field '{name}' conflicts with already dispatched PID."),
+            "JSON field '{name}' conflicts with already dispatched PID."
         );
         return Err(Errno::EINVAL);
     }
@@ -115,7 +113,7 @@ fn machine_pidref(name: &str, v: &Value, flags: DispatchFlags, pidref: &mut PidR
 
 fn machine_ifindices(name: &str, v: &Value, flags: DispatchFlags, netif: &mut Vec<i32>) -> Result {
     let refuse = |message: std::fmt::Arguments| {
-        json::json_log(flags, message);
+        json::json_log!(v, flags, "{message}");
         Err(Errno::EINVAL)
     };
     let Some(elements) = v.as_array() else {
@@ -141,10 +139,7 @@ fn machine_cid(name: &str, v: &Value, flags: DispatchFlags, c: &mut u32) -> Resu
     let mut cid = 0;
     json::dispatch_uint32(name, v, flags, &mut cid)?;
     if !vsock_cid_is_regular(cid) {
-        json::json_log(
-            flags,
-            format_args!("JSON field '{name}' is not a regular VSOCK CID."),
-        );
+        json::json_log!(v, flags, "JSON field '{name}' is not a regular VSOCK CID.");
         return Err(Errno::EINVAL);
     }
     *c = cid;
@@ -226,12 +221,12 @@ pub fn vl_method_register(
         && !sender_is_admin
         && !process_is_owned_by_uid(&machine.leader, machine.uid)?
     {
-        return link.error(ERROR_PERMISSION_DENIED, Value::Null);
+        return link.error(ERROR_PERMISSION_DENIED, Value::NULL);
     }
 
     let allocate_unit = machine.allocate_unit;
     let id = match machine_link(m, machine) {
-        Err(Errno::EEXIST) => return link.error(EXISTS, Value::Null),
+        Err(Errno::EEXIST) => return link.error(EXISTS, Value::NULL),
         r => r?,
     };
     let r = if allocate_unit {
@@ -312,7 +307,7 @@ impl MachineLookup {
 
 /// Replies with an error, and returns what is closest to it.
 pub fn error(link: &Link, id: &str) -> Errno {
-    link.error(id, Value::Null).err().unwrap_or(Errno::EINVAL)
+    link.error(id, Value::NULL).err().unwrap_or(Errno::EINVAL)
 }
 
 pub fn invalid_parameter(link: &Link, name: &str) -> Errno {
@@ -477,7 +472,7 @@ pub fn vl_method_open(m: &mut Manager, link: &Link, parameters: &Value, _: Metho
     let (name, uid) = (m[id].name.clone(), m[id].uid);
     if m.runtime_scope != RuntimeScope::User {
         if machine_is_in_root_userns(m, id)? {
-            return link.error(ERROR_PERMISSION_DENIED, Value::Null);
+            return link.error(ERROR_PERMISSION_DENIED, Value::NULL);
         }
         let mut details = vec![("machine", name.as_str())];
         match mode {
@@ -497,7 +492,7 @@ pub fn vl_method_open(m: &mut Manager, link: &Link, parameters: &Value, _: Metho
     }
 
     let (ptmx_fd, ptmx_name) = match machine_openpt(&m[id], PTY_FLAGS) {
-        Err(e) if errno_is_not_supported(e) => return link.error(NOT_SUPPORTED, Value::Null),
+        Err(e) if errno_is_not_supported(e) => return link.error(NOT_SUPPORTED, Value::NULL),
         r => r.map_err(|e| log_debug_errno!(e, "Failed to open pseudo terminal"))?,
     };
     let (what, r) = match mode {
@@ -512,8 +507,8 @@ pub fn vl_method_open(m: &mut Manager, link: &Link, parameters: &Value, _: Metho
         }
     };
     match r.map_err(|e| e.errno()) {
-        Err(Errno::ENOENT) => return link.error(NO_IPC, Value::Null),
-        Err(e) if errno_is_not_supported(e) => return link.error(NOT_SUPPORTED, Value::Null),
+        Err(Errno::ENOENT) => return link.error(NO_IPC, Value::NULL),
+        Err(e) if errno_is_not_supported(e) => return link.error(NOT_SUPPORTED, Value::NULL),
         r => r.map_err(|e| log_debug_errno!(e, "Failed to start {what} for machine '{name}'"))?,
     }
 
@@ -581,13 +576,13 @@ pub fn vl_method_map_from(
     let id = p.machine.find_or_reply(m, link)?;
     let machine = &m[id];
     if machine.class != Some(MachineClass::Container) {
-        return link.error(NOT_SUPPORTED, Value::Null);
+        return link.error(NOT_SUPPORTED, Value::NULL);
     }
 
     let mut reply = Builder::new();
     if p.uid != UID_INVALID {
         match machine_translate_uid(machine, p.uid) {
-            Err(Errno::ESRCH) => return link.error(NO_SUCH_USER, Value::Null),
+            Err(Errno::ESRCH) => return link.error(NO_SUCH_USER, Value::NULL),
             Err(e) => {
                 let name = &machine.name;
                 return Err(log_debug_errno!(
@@ -601,7 +596,7 @@ pub fn vl_method_map_from(
     }
     if p.gid != UID_INVALID {
         match machine_translate_gid(machine, p.gid) {
-            Err(Errno::ESRCH) => return link.error(NO_SUCH_GROUP, Value::Null),
+            Err(Errno::ESRCH) => return link.error(NO_SUCH_GROUP, Value::NULL),
             Err(e) => {
                 let name = &machine.name;
                 return Err(log_debug_errno!(
@@ -637,7 +632,7 @@ pub fn vl_method_map_to(
             return link.error_invalid_parameter_name(name);
         }
         if id < 0x10000 {
-            return link.error(in_host_range, Value::Null);
+            return link.error(in_host_range, Value::NULL);
         }
     }
 
@@ -646,14 +641,14 @@ pub fn vl_method_map_to(
         by_uid = manager_find_machine_for_uid(m, p.uid)
             .map_err(|e| log_debug_errno!(e, "Failed to find machine for uid={}", p.uid))?;
         if by_uid.is_none() {
-            return link.error(NO_SUCH_USER, Value::Null);
+            return link.error(NO_SUCH_USER, Value::NULL);
         }
     }
     if p.gid != UID_INVALID {
         by_gid = manager_find_machine_for_gid(m, p.gid)
             .map_err(|e| log_debug_errno!(e, "Failed to find machine for gid={}", p.gid))?;
         if by_gid.is_none() {
-            return link.error(NO_SUCH_GROUP, Value::Null);
+            return link.error(NO_SUCH_GROUP, Value::NULL);
         }
     }
 
@@ -661,10 +656,10 @@ pub fn vl_method_map_to(
         (Some((a, _)), Some((b, _))) if a != b => {
             let (uid, gid) = (p.uid, p.gid);
             log_debug!("Mapping of UID {uid} and GID {gid} resulted in two different machines");
-            return link.error(NO_SUCH_MACHINE, Value::Null);
+            return link.error(NO_SUCH_MACHINE, Value::NULL);
         }
         (Some((id, _)), _) | (None, Some((id, _))) => id,
-        (None, None) => return link.error(NO_SUCH_MACHINE, Value::Null),
+        (None, None) => return link.error(NO_SUCH_MACHINE, Value::NULL),
     };
     let mut reply = Builder::new();
     if let Some((_, uid)) = by_uid {
@@ -703,7 +698,7 @@ pub fn vl_method_bind_mount(
 
     let id = p.machine.find_or_reply(m, link)?;
     if m[id].class != Some(MachineClass::Container) {
-        return link.error(NOT_SUPPORTED, Value::Null);
+        return link.error(NOT_SUPPORTED, Value::NULL);
     }
     // Not for the owner of the machine without authentication, for now.
     let name = m[id].name.clone();
@@ -721,7 +716,7 @@ pub fn vl_method_bind_mount(
         .map_err(|e| log_debug_errno!(e, "Failed to get machine UID shift"))?;
     if uid_shift != 0 {
         log_debug!("Can't bind mount on container '{name}' with user namespacing applied");
-        return link.error(NOT_SUPPORTED, Value::Null);
+        return link.error(NOT_SUPPORTED, Value::NULL);
     }
     let mut flags = MountInNamespaceFlags::empty();
     flags.set(MountInNamespaceFlags::READ_ONLY, p.read_only);
@@ -740,8 +735,8 @@ fn copy_done(_: &mut Manager, operation: &mut Operation, r: Result) -> BusResult
         return Ok(());
     };
     let _ = match r {
-        Err(e) if errno_is_privilege(e) => link.error(ERROR_PERMISSION_DENIED, Value::Null),
-        Err(e) if errno_is_not_supported(e) => link.error(NOT_SUPPORTED, Value::Null),
+        Err(e) if errno_is_privilege(e) => link.error(ERROR_PERMISSION_DENIED, Value::NULL),
+        Err(e) if errno_is_not_supported(e) => link.error(NOT_SUPPORTED, Value::NULL),
         Err(e) => link.error_errno(e),
         Ok(()) => link.reply(()),
     };
@@ -767,7 +762,7 @@ fn vl_method_copy_internal(
         "replace", VariantType::Boolean, json::dispatch_bool, replace, 0;
     };
     if m.operations.len() >= OPERATIONS_MAX {
-        return link.error(TOO_MANY_OPERATIONS, Value::Null);
+        return link.error(TOO_MANY_OPERATIONS, Value::NULL);
     }
     let mut p = Parameters::default();
     link.dispatch(parameters, TABLE, &mut p)?;
@@ -779,7 +774,7 @@ fn vl_method_copy_internal(
 
     let id = p.machine.find_or_reply(m, link)?;
     if m[id].class != Some(MachineClass::Container) {
-        return link.error(NOT_SUPPORTED, Value::Null);
+        return link.error(NOT_SUPPORTED, Value::NULL);
     }
     // Not for the owner of the machine without authentication, for now.
     let name = m[id].name.clone();
@@ -837,7 +832,7 @@ pub fn vl_method_open_root_directory(
         return Ok(());
     }
     let fd = match machine_open_root_directory(&m[id]) {
-        Err(e) if errno_is_not_supported(e) => return link.error(NOT_SUPPORTED, Value::Null),
+        Err(e) if errno_is_not_supported(e) => return link.error(NOT_SUPPORTED, Value::NULL),
         r => {
             r.map_err(|e| log_debug_errno!(e, "Failed to open root directory of machine '{name}'"))?
         }
@@ -853,7 +848,7 @@ mod tests {
     #[test]
     fn register_fields() {
         let parse = |s: &str| {
-            let v: Value = serde_json::from_str(s).unwrap();
+            let v: Value = sd_basic::json::parse(s, sd_basic::json::ParseFlags::empty()).unwrap();
             let mut m = machine_new(None, "");
             json::dispatch_full(
                 &v,

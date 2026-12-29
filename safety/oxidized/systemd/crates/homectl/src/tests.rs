@@ -103,7 +103,7 @@ fn recovery_key_is_in_all_sections() {
         eprintln!("libcrypt is not installed, not testing recovery keys.");
         return;
     }
-    let mut v = Value::Null;
+    let mut v = Value::NULL;
     let key = identity_add_recovery_key(&mut v).unwrap();
     identity_add_recovery_key(&mut v).unwrap();
     assert_eq!(

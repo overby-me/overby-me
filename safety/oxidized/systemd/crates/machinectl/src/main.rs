@@ -103,7 +103,7 @@ use sd_shared::verbs::{
     Cli, CommandDescription, Item, VERB_ANY, VerbFlags, command, verb, verb_default_noarg,
     verb_group,
 };
-use sd_varlink::json::{Builder, FormatFlags, Value};
+use sd_varlink::json::{Builder, FormatFlags, Kind, Value};
 use sd_varlink::{Varlink, error_to_errno};
 
 sd_basic::string_table! {
@@ -1006,8 +1006,8 @@ fn machine_get_control_address(c: &Context, machine_name: &str) -> Result<String
             "Failed to look up machine '{machine_name}': {error_id}"
         ));
     }
-    match reply.parameters.get("controlAddress") {
-        Some(Value::String(address)) => Ok(address.clone()),
+    match reply.parameters.get("controlAddress").map(Value::kind) {
+        Some(Kind::String(address)) => Ok(address.clone()),
         _ => Err(Errno::EOPNOTSUPP),
     }
 }

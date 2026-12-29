@@ -167,7 +167,7 @@ fn userdb_flags_from_service(link: &Link, service: Option<&str>) -> Result<UserD
         Some("io.systemd.DropIn") => UserDBFlags::DROPIN_ONLY,
         Some("io.systemd.Multiplexer") => UserDBFlags::empty(),
         _ => {
-            link.error("io.systemd.UserDatabase.BadService", Value::Null)?;
+            link.error("io.systemd.UserDatabase.BadService", Value::NULL)?;
             return Err(Errno::EINVAL);
         }
     };
@@ -180,11 +180,11 @@ fn lookup_failed(link: &Link, e: Errno, what: &str) -> Result {
         Errno::ESRCH => Ok(()),
         Errno::ENOEXEC => link.error(
             "io.systemd.UserDatabase.NonMatchingRecordFound",
-            Value::Null,
+            Value::NULL,
         ),
         e => {
             log_debug_errno!(e, "{what} lookup failed abnormally");
-            link.error("io.systemd.UserDatabase.ServiceNotAvailable", Value::Null)
+            link.error("io.systemd.UserDatabase.ServiceNotAvailable", Value::NULL)
         }
     }
 }
@@ -229,7 +229,7 @@ fn vl_method_get_user_record(
     {
         return link.error(
             "io.systemd.UserDatabase.ConflictingRecordFound",
-            Value::Null,
+            Value::NULL,
         );
     }
     link.reply(build_user_json(link, &hr)?)
@@ -274,7 +274,7 @@ fn vl_method_get_group_record(
     {
         return link.error(
             "io.systemd.UserDatabase.ConflictingRecordFound",
-            Value::Null,
+            Value::NULL,
         );
     }
     link.reply(build_group_json(link, &g)?)

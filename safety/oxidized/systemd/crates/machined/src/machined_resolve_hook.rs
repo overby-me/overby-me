@@ -117,11 +117,11 @@ fn dispatch_question(
         "key", VariantType::Object, dispatch_resource_key, key, MANDATORY;
     };
     let Some(elements) = v.as_array() else {
-        json::json_log(flags, format_args!("JSON field '{name}' is not an array."));
+        json::json_log!(v, flags, "JSON field '{name}' is not an array.");
         return Err(Errno::EINVAL);
     };
     if elements.len() > DNS_QUESTION_ITEMS_MAX {
-        json::json_log(flags, format_args!("Too many questions in a single query."));
+        json::json_log!(v, flags, "Too many questions in a single query.");
         return Err(Errno::E2BIG);
     }
     let mut keys = Vec::new();
@@ -304,7 +304,7 @@ mod tests {
     fn questions() {
         let parse = |s: &str| {
             let mut q = Vec::new();
-            let v: Value = serde_json::from_str(s).unwrap();
+            let v: Value = sd_basic::json::parse(s, sd_basic::json::ParseFlags::empty()).unwrap();
             dispatch_question("question", &v, DispatchFlags::empty(), &mut q).map(|()| q)
         };
         let q = parse(

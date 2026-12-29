@@ -24,9 +24,9 @@ fn socket_listen_build_json(s: &Socket) -> Result<Value> {
         );
     }
     Ok(if v.is_empty() {
-        Value::Null
+        Value::NULL
     } else {
-        Value::Array(v)
+        Value::from(v)
     })
 }
 

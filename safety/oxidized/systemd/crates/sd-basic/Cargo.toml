@@ -17,7 +17,6 @@ bitflags = "2"
 indexmap = "2"
 libc = "0.2"
 nix = { version = "0.31", features = ["dir", "event", "fs", "hostname", "inotify", "ioctl", "mount", "net", "poll", "process", "reboot", "resource", "sched", "signal", "socket", "term", "time", "uio", "user"] }
-serde_json = { version = "1.0", features = ["preserve_order"] }
 
 [dev-dependencies]
 fuzz-harness = { path = "../fuzz-harness" }

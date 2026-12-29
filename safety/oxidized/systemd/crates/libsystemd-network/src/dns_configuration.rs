@@ -8,6 +8,7 @@ use sd_basic::{Errno, Result};
 use sd_varlink::dispatch_table;
 use sd_varlink::json::{
     self, DispatchField, DispatchFlags, MANDATORY, RELAX, Value, VariantType, json_log,
+    json_log_errno_field,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -86,13 +87,12 @@ fn dispatch_dns_server(
         _ => <[u8; 16]>::try_from(p.addr.as_slice()).map(IpAddr::from),
     };
     p.server.address = Some(address.ok().ok_or_else(|| {
-        json_log(
+        json_log!(
+            v,
             flags,
-            format_args!(
-                "Dispatched address size ({}) is incompatible with the family ({}).",
-                p.addr.len(),
-                af_to_ipv4_ipv6(p.family).unwrap_or("(null)")
-            ),
+            "Dispatched address size ({}) is incompatible with the family ({}).",
+            p.addr.len(),
+            af_to_ipv4_ipv6(p.family).unwrap_or("(null)")
         );
         Errno::EINVAL
     })?);
@@ -149,11 +149,8 @@ fn dispatch_array<T>(
     let mut l = Vec::new();
     for v in v.as_array().into_iter().flatten() {
         let mut one = None;
-        dispatch_one(name, v, flags, &mut one).inspect_err(|_| {
-            json_log(
-                flags,
-                format_args!("JSON array element is not a valid {what}."),
-            )
+        dispatch_one(name, v, flags, &mut one).map_err(|e| {
+            json_log_errno_field!(v, flags, e, "JSON array element is not a valid {what}.")
         })?;
         l.extend(one);
     }

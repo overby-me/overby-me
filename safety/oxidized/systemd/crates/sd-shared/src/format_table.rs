@@ -268,14 +268,14 @@ impl CellData {
     fn to_json(&self) -> Value {
         use CellData::*;
         match self {
-            Empty => Value::Null,
+            Empty => Value::NULL,
             String(s) | Path(s) | PathBasename(s) | Field(s) | Header(s) | Version(s) => {
                 s.as_str().into()
             }
             StringWithAnsi(s) => strip_tab_ansi(s, None).into(),
             Strv(l) | StrvWrapped(l) => l.clone().into(),
             Boolean(b) | BooleanCheckmark(b) | Tristate(Some(b)) => (*b).into(),
-            Tristate(None) => Value::Null,
+            Tristate(None) => Value::NULL,
             Timestamp(USEC_INFINITY)
             | TimestampUtc(USEC_INFINITY)
             | TimestampRelative(USEC_INFINITY)
@@ -291,7 +291,7 @@ impl CellData {
             | ModeInodeType(u32::MAX)
             | Uid(u32::MAX | 0xffff)
             | Gid(u32::MAX | 0xffff)
-            | Devnum(0) => Value::Null,
+            | Devnum(0) => Value::NULL,
             Timestamp(u)
             | TimestampUtc(u)
             | TimestampRelative(u)
@@ -311,8 +311,8 @@ impl CellData {
                 (*u).into()
             }
             Percent(p) => (*p).into(),
-            Ifindex(p) | Pid(p) if *p <= 0 => Value::Null,
-            Signal(p) if !(1..=64).contains(p) => Value::Null,
+            Ifindex(p) | Pid(p) if *p <= 0 => Value::NULL,
+            Signal(p) if !(1..=64).contains(p) => Value::NULL,
             Ifindex(p) | Pid(p) | Signal(p) => (*p).into(),
             InAddr(IpAddr::V4(a)) => a.octets().to_vec().into(),
             InAddr(IpAddr::V6(a)) => a.octets().to_vec().into(),

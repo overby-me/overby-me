@@ -86,7 +86,7 @@ fn add_locales_from_archive(locales: &mut BTreeSet<String>) -> Result {
     let word = |b: &[u8], i: usize| {
         u32::from_ne_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]])
     };
-    let read = |offset: u32, len: usize| {
+    let read = |offset: u32, len: usize| -> Result<Vec<u8>> {
         let mut buf = vec![0; len];
         file.read_exact_at(&mut buf, offset.into())
             .map_err(|_e| Errno::EBADMSG)?;

@@ -422,7 +422,7 @@ fn load_firmware_data(path: &str) -> Result<(FirmwareData, Value)> {
     ];
 
     let mut f = File::open(path).map_err(|e| errno_of(&e))?;
-    let json = parse_file(&mut f, ParseFlags::MUST_BE_OBJECT)?;
+    let json = parse_file(&mut f, Some(path), ParseFlags::MUST_BE_OBJECT)?;
     let mut fwd = FirmwareData::default();
     json::dispatch(&json, TABLE, DispatchFlags::ALLOW_EXTENSIONS, &mut fwd)?;
     Ok((fwd, json))

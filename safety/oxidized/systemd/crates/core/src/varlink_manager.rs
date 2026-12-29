@@ -280,7 +280,7 @@ pub fn vl_method_reload_manager(
     // Only for those who are authorized, so that others cannot use up the limit.
     if !m.reload_reexec_ratelimit.below() {
         log_warning!("Reloading request rejected due to rate limit.");
-        return link.error(VARLINK_ERROR_MANAGER_RATE_LIMIT_REACHED, Value::Null);
+        return link.error(VARLINK_ERROR_MANAGER_RATE_LIMIT_REACHED, Value::NULL);
     }
     m.varlink.pending_reload_message = Some(link.clone());
     m.objective = ManagerObjective::Reload;
@@ -298,7 +298,7 @@ pub fn vl_method_reexecute_manager(
     }
     if !m.reload_reexec_ratelimit.below() {
         log_warning!("Reexecution request rejected due to rate limit.");
-        return link.error(VARLINK_ERROR_MANAGER_RATE_LIMIT_REACHED, Value::Null);
+        return link.error(VARLINK_ERROR_MANAGER_RATE_LIMIT_REACHED, Value::NULL);
     }
     // There is no reply, the client waits for the connection to be closed.
     link.defer();
@@ -403,7 +403,7 @@ fn manager_do_set_objective(
     };
 
     if !m.is_system() {
-        return link.error(ERROR_METHOD_NOT_IMPLEMENTED, Value::Null);
+        return link.error(ERROR_METHOD_NOT_IMPLEMENTED, Value::NULL);
     }
     let mut p = Parameters::default();
     link.dispatch(
@@ -420,7 +420,7 @@ fn manager_do_set_objective(
         m.switch_root = p.root.as_deref().map(path_simplify);
     }
     m.objective = objective;
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 pub fn vl_method_poweroff(

@@ -177,10 +177,10 @@ fn send_control_commands(args: &Args) -> Result {
     };
 
     if args.exit {
-        return call("io.systemd.Udev.Exit", Value::Null);
+        return call("io.systemd.Udev.Exit", Value::NULL);
     }
     if args.revert {
-        call("io.systemd.Udev.Revert", Value::Null)?;
+        call("io.systemd.Udev.Revert", Value::NULL)?;
     }
     if let Some(level) = args.log_level {
         call(
@@ -194,10 +194,10 @@ fn send_control_commands(args: &Args) -> Result {
         } else {
             "io.systemd.Udev.StopExecQueue"
         };
-        call(method, Value::Null)?;
+        call(method, Value::NULL)?;
     }
     if args.reload {
-        call("io.systemd.service.Reload", Value::Null)?;
+        call("io.systemd.service.Reload", Value::NULL)?;
     }
     if !args.env.is_empty() {
         call(
@@ -212,7 +212,7 @@ fn send_control_commands(args: &Args) -> Result {
         )?;
     }
     if args.ping {
-        call("io.systemd.service.Ping", Value::Null)?;
+        call("io.systemd.service.Ping", Value::NULL)?;
     }
     if let Some(trace) = args.trace {
         call(

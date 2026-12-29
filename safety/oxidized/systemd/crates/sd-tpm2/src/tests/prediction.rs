@@ -36,7 +36,7 @@ fn json_and_back() {
     );
     assert_eq!(
         tpm2_pcr_prediction_to_json(&p, TPM2_ALG_SHA1).unwrap(),
-        Value::Array(Vec::new())
+        json::json!([])
     );
 
     let mut q = Tpm2PCRPrediction::default();

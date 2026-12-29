@@ -12,7 +12,8 @@ use crate::analyze_inspect_elf::open_and_parse_elf;
 /// `sd_json_variant_strv()`: nothing for null.
 fn strv(v: Option<&Value>) -> Result<Vec<String>> {
     match v {
-        None | Some(Value::Null) => Ok(Vec::new()),
+        None => Ok(Vec::new()),
+        Some(v) if v.is_null() => Ok(Vec::new()),
         Some(v) => v
             .as_array()
             .and_then(|a| a.iter().map(|s| s.as_str().map(Into::into)).collect())

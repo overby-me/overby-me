@@ -81,7 +81,7 @@ pub fn prompt_loop(prompt: Prompt<'_>) -> Result<Option<String>> {
         Some(Glyph::TriangularBullet)
     };
 
-    let show = |menu: &[String]| {
+    let show = |menu: &[String]| -> Result {
         show_menu(
             menu,
             n_columns,

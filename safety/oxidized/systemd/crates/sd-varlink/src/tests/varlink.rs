@@ -10,9 +10,9 @@ use crate::{
 };
 use nix::sys::memfd::{MFdFlags, memfd_create};
 use nix::sys::socket::{Shutdown, shutdown};
+use sd_basic::json::{Value, json};
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::{Errno, Result};
-use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -861,7 +861,7 @@ fn raw(server: &Server<App, u32>, m: &mut App, text: &str) -> Vec<Value> {
     }
     out.split(|c| *c == 0)
         .filter(|s| !s.is_empty())
-        .map(|s| serde_json::from_slice(s).unwrap())
+        .map(|s| sd_basic::json::parse(s, sd_basic::json::ParseFlags::empty()).unwrap())
         .collect()
 }
 
@@ -901,10 +901,10 @@ fn malformed_messages_close_the_connection() {
     ] {
         assert_eq!(raw(bad), [json!("closed")], "{bad}");
     }
-    assert_eq!(
-        raw("{\"method\":\"io.test.Again\",\"parameters\":{\"a\":1,\"b\":{\"c\":1,\"c\":2}}}\0"),
-        [json!({"error": ERROR_INVALID_PARAMETER, "parameters": {"parameter": "c"}})]
-    );
+    // It is up to the method to look at its parameters.
+    let twice = r#"{"parameters":{"a":1,"b":{"c":1,"c":2}}}"#;
+    let call = twice.replacen('{', r#"{"method":"io.test.Again","#, 1) + "\0";
+    assert_eq!(raw(&call)[0].to_string(), twice);
 }
 
 #[test]
@@ -1151,7 +1151,7 @@ fn execute_directory() {
         varlink_execute_directory(
             path,
             "io.test.ExecDirPing",
-            &Value::Null,
+            &Value::NULL,
             false,
             USEC_INFINITY,
             |_, r| {
@@ -1464,12 +1464,12 @@ fn methods_of_all_services() {
         )
         .into_result()
     };
-    assert_eq!(go("Ping", Value::Null), Ok(json!({})));
-    let level = go("GetLogLevel", Value::Null).unwrap();
+    assert_eq!(go("Ping", Value::NULL), Ok(json!({})));
+    let level = go("GetLogLevel", Value::NULL).unwrap();
     assert_eq!(level, json!({"level": sd_basic::log::log_get_max_level()}));
     assert_eq!(go("SetLogLevel", level), Ok(json!({})));
     assert_eq!(go("SetLogLevel", json!({"level": 9})), Err(Errno::EINVAL));
-    let environment = go("GetEnvironment", Value::Null).unwrap();
+    let environment = go("GetEnvironment", Value::NULL).unwrap();
     let path = format!("PATH={}", std::env::var("PATH").unwrap());
     assert!(
         json::variant_strv(&environment["environment"])

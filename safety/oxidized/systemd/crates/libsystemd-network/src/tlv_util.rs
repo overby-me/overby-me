@@ -260,7 +260,7 @@ impl Tlv {
     /// An array of objects, or null if there is nothing.
     pub fn build_json(&self) -> Value {
         if self.is_empty() {
-            return Value::Null;
+            return Value::NULL;
         }
         self.iter()
             .flat_map(|(tag, entries)| entries.iter().map(move |e| (tag, e)))

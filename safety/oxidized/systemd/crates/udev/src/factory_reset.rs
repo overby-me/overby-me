@@ -7,7 +7,7 @@ use sd_basic::id128::{Id128, sd_id128_from_string, sd_id128_get_boot};
 use sd_basic::os_util::parse_os_release;
 use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_get_bool};
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, string_table};
-use sd_varlink::json::{ParseFlags, Value};
+use sd_varlink::json::{Kind, ParseFlags, Value};
 
 string_table! {
     pub enum FactoryResetMode {
@@ -38,9 +38,9 @@ fn factory_reset_supported() -> bool {
 /// ID and image ID of the system that is to be reset, and the boot in which that was asked for.
 fn parse_request(text: &str) -> Result<(String, Option<String>, Id128)> {
     let v = sd_varlink::json::parse(text, ParseFlags::empty())?;
-    let field = |name: &str| match v.get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.clone())),
+    let field = |name: &str| match v.get(name).map(Value::kind) {
+        None | Some(Kind::Null) => Ok(None),
+        Some(Kind::String(s)) => Ok(Some(s.clone())),
         Some(_) => Err(Errno::EINVAL),
     };
     let id = field("osReleaseId")?.ok_or(Errno::ENXIO)?;

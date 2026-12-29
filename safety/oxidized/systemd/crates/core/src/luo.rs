@@ -10,6 +10,7 @@ use sd_basic::errno::errno_is_device_absent;
 use sd_basic::fd_util::fd_cloexec;
 use sd_basic::fdset::FdSet;
 use sd_basic::fileio::{ReadFullFileFlags, read_full_fd};
+use sd_basic::json::{Kind, Map, ParseFlags, Value, json, parse_with_source};
 use sd_basic::log::LOG_DEBUG;
 use sd_basic::luo_util::{
     LUO_MAPPING_INDEX, LUO_PROTOCOL_VERSION, LUO_SESSION_NAME, fd_get_luo_session_name,
@@ -23,7 +24,6 @@ use sd_basic::{
     Errno, Result, log_debug, log_error_errno, log_full_errno_field, log_info, log_warning,
     log_warning_errno,
 };
-use serde_json::{Map, Value, json};
 
 use crate::execute::ExecPreserveMode;
 use crate::manager::{Manager, ManagerTimestamp, manager_dispatch_external_fd_to_unit};
@@ -44,9 +44,11 @@ fn luo_read_mapping(session: &Session) -> Result<Map<String, Value>> {
     // From the start, no matter where the previous kernel left the offset.
     let text =
         read_full_fd(fd.as_fd(), Some(0), None, ReadFullFileFlags::empty()).map_err(invalid)?;
-    serde_json::from_slice(&text)
-        .ok()
-        .ok_or_else(|| invalid(Errno::EINVAL))
+    let v = parse_with_source(&text, "luo-mapping", ParseFlags::MUST_BE_OBJECT);
+    match v.map_err(|e| invalid(e.errno))?.into_kind() {
+        Kind::Object(m) => Ok(m),
+        _ => Err(Errno::EINVAL),
+    }
 }
 
 /// Large integers may be written as strings.
@@ -56,7 +58,8 @@ fn as_u64(v: &Value) -> Option<u64> {
 
 fn read_timestamp(state: &Map<String, Value>, name: &str) -> Result<DualTimestamp> {
     let t = match state.get(name) {
-        None | Some(Value::Null) => return Ok(DualTimestamp::NULL),
+        None => return Ok(DualTimestamp::NULL),
+        Some(t) if t.is_null() => return Ok(DualTimestamp::NULL),
         Some(t) => t.as_object().ok_or(Errno::EINVAL)?,
     };
     let usec = |clock: &str| t.get(clock).map_or(Some(0), as_u64).ok_or(Errno::EINVAL);

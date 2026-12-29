@@ -1010,7 +1010,11 @@ fn parse_from_file(arg: &str) -> Result<Option<Value>> {
     let (name, r) = if arg == "-" {
         (
             "<stdin>",
-            json::parse_file(&mut std::io::stdin().lock(), ParseFlags::MUST_BE_OBJECT),
+            json::parse_file(
+                &mut std::io::stdin().lock(),
+                Some("<stdin>"),
+                ParseFlags::MUST_BE_OBJECT,
+            ),
         )
     } else {
         let r = File::open(arg)
@@ -1019,7 +1023,7 @@ fn parse_from_file(arg: &str) -> Result<Option<Value>> {
                 line: 0,
                 column: 0,
             })
-            .and_then(|mut f| json::parse_file(&mut f, ParseFlags::MUST_BE_OBJECT));
+            .and_then(|mut f| json::parse_file(&mut f, Some(arg), ParseFlags::MUST_BE_OBJECT));
         (arg, r)
     };
     r.map(Some).map_err(|e| {

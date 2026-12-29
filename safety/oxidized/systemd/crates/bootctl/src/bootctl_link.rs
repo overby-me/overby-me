@@ -825,7 +825,7 @@ impl Default for LinkParameters {
             entry_commit: 0,
             kernel_filename: None,
             kernel_fd_index: u32::MAX,
-            extra_files: Value::Null,
+            extra_files: Value::NULL,
             tries_left: u32::MAX,
             keep_free: u64::MAX,
         }
@@ -872,7 +872,8 @@ fn dispatch_resource_filename(
     json::dispatch_filename(name, v, flags, target)?;
     match target {
         Some(filename) if !efi_loader_entry_resource_filename_valid(filename) => {
-            log_debug!("JSON field '{name}' is not a valid boot entry resource filename.");
+            let what = "a valid boot entry resource filename";
+            json::json_log!(v, flags, "JSON field '{name}' is not {what}.");
             Err(Errno::EINVAL)
         }
         _ => Ok(()),
@@ -1000,7 +1001,7 @@ fn vl_link_finish(
         Ok(b) => from(BootEntrySource::Xbootldr, b),
         Err(Errno::ENOKEY) => match find_esp_and_warn_at(rfd, p.esp_path.as_deref(), Some(false)) {
             Err(Errno::ENOKEY) => {
-                return link.error("io.systemd.BootControl.NoDollarBootFound", Value::Null);
+                return link.error("io.systemd.BootControl.NoDollarBootFound", Value::NULL);
             }
             r => from(BootEntrySource::Esp, r?),
         },
@@ -1011,7 +1012,7 @@ fn vl_link_finish(
         Err(Errno::EUNATCH) => {
             return link.error(
                 "io.systemd.BootControl.BootEntryTokenUnavailable",
-                Value::Null,
+                Value::NULL,
             );
         }
         r => r?,
@@ -1019,7 +1020,7 @@ fn vl_link_finish(
     if with_ids {
         link.reply(Builder::new().strv("ids", &c.linked_ids).build())
     } else {
-        link.reply(Value::Null)
+        link.reply(Value::NULL)
     }
 }
 
@@ -1045,7 +1046,7 @@ pub fn vl_method_link(_: &mut Args, link: &Link<()>, parameters: &Value, _: Meth
     match inspect_kernel(fd.as_fd(), "") {
         Err(e) if e != Errno::EBADMSG => return Err(e),
         Ok(k) if k.kind == KernelImageType::Uki => {}
-        _ => return link.error("io.systemd.BootControl.InvalidKernelImage", Value::Null),
+        _ => return link.error("io.systemd.BootControl.InvalidKernelImage", Value::NULL),
     }
     let kernel = Kernel {
         filename: p.kernel_filename.clone().unwrap_or_default(),
@@ -1081,7 +1082,7 @@ pub fn vl_method_on_completed_update(
     let mut p = LinkParameters::default();
     let mut c = vl_link_prepare(link, &mut p, Vec::new())?;
     let Some(kernel) = link_context_discover_resources(&mut c)? else {
-        return link.reply(Value::Null);
+        return link.reply(Value::NULL);
     };
     vl_link_finish(link, &p, &mut c, &kernel, false)
 }

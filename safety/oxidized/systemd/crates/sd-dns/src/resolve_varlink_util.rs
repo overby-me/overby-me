@@ -116,10 +116,7 @@ fn dispatch_resolved_address_array(
                 address,
             }),
             _ => {
-                json::json_log(
-                    flags,
-                    format_args!("'{name}' address and family are inconsistent."),
-                );
+                json::json_log!(v, flags, "'{name}' address and family are inconsistent.");
                 Err(Errno::EINVAL)
             }
         }

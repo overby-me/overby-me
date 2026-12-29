@@ -18,7 +18,7 @@ use sd_basic::{
 };
 use sd_varlink::dispatch_table;
 use sd_varlink::json::{
-    Builder, DispatchField, DispatchFlags, FormatFlags, MANDATORY, Map, ParseFlags, Value,
+    Builder, DispatchField, DispatchFlags, FormatFlags, Kind, MANDATORY, Map, ParseFlags, Value,
     VariantType, dispatch, dispatch_int32, dispatch_string, format, merge_object, parse, set_field,
 };
 
@@ -97,9 +97,9 @@ pub fn luo_parse_serialization() -> Result<LuoSerialization> {
 
     let mut fds = Vec::new();
     for unit_json in units.into_iter().flat_map(Map::values) {
-        let entries = match unit_json.get("fdstore") {
+        let entries = match unit_json.get("fdstore").map(Value::kind) {
             None => continue,
-            Some(Value::Array(entries)) => entries,
+            Some(Kind::Array(entries)) => entries,
             Some(_) => {
                 log_warning!("LUO serialization 'fdstore' field is not an array, skipping.");
                 continue;
@@ -142,7 +142,7 @@ pub fn luo_serialization_add_shutdown_timestamps(
     let mut new_state = json
         .get("state")
         .cloned()
-        .unwrap_or_else(|| Value::Object(Map::new()));
+        .unwrap_or_else(|| Value::from(Map::new()));
     let timestamps = Builder::new()
         .dual_timestamp_non_null("ShutdownLateStartTimestamp", shutdown_late_start)
         .dual_timestamp_non_null("ShutdownLateFinishTimestamp", shutdown_late_finish)
@@ -246,7 +246,7 @@ pub fn luo_preserve_fd_stores(serialization: &LuoSerialization) -> Result<Option
     let mut token = LUO_MAPPING_INDEX + 1;
     let mut units = Map::new();
     for (unit_id, unit_json) in unit_object.into_iter().flatten() {
-        let Some(Value::Array(entries)) = unit_json.get("fdstore") else {
+        let Some(Kind::Array(entries)) = unit_json.get("fdstore").map(Value::kind) else {
             log_warning!("LUO mapping fdstore for unit '{unit_id}' is not a JSON array, skipping.");
             continue;
         };
@@ -259,7 +259,10 @@ pub fn luo_preserve_fd_stores(serialization: &LuoSerialization) -> Result<Option
         }
     }
 
-    let Some(version) = serialization.get("version").filter(|v| v.is_u64()) else {
+    let Some(version) = serialization
+        .get("version")
+        .filter(|v| v.as_u64().is_some())
+    else {
         log_warning!("LUO serialization 'version' field is missing or not an unsigned integer");
         return Err(Errno::EINVAL);
     };

@@ -20,7 +20,7 @@ pub fn context_build_report(context: &Context) -> Value {
                 .unwrap_or_default()
                 .as_str(),
         )
-        .pair("metrics", Value::Array(context.metrics.clone()))
+        .pair("metrics", Value::from(context.metrics.clone()))
         .build()
 }
 

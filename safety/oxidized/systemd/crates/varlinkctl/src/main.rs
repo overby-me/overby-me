@@ -834,7 +834,7 @@ fn verb_call(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
         let jp = match parameter {
             Some(p) => json::parse(p, ParseFlags::MUST_BE_OBJECT)
                 .map_err(|e| log_error_errno!(e.errno, "Failed to parse parameters"))?,
-            None => Value::Null,
+            None => Value::NULL,
         };
         return call_and_upgrade(args, address, method, jp, cmdline);
     }
@@ -850,24 +850,27 @@ fn verb_call(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
 
     let (source, parsed) = match parameter {
         // Counted from the program name, as the user does.
-        Some(p) => ("<argv[4]>", json::parse(p, ParseFlags::MUST_BE_OBJECT)),
+        Some(p) => {
+            let source = "<argv[4]>";
+            let v = json::parse_with_source(p, source, ParseFlags::MUST_BE_OBJECT);
+            (source, v)
+        }
         None => {
             if isatty_safe(stdio(libc::STDIN_FILENO)) && !args.quiet {
                 log_notice!(
                     "Expecting method call parameter JSON object on standard input. (Provide empty string or {{}} for no parameters.)"
                 );
             }
-            let mut stdin = std::io::stdin();
-            (
-                "<stdin>",
-                json::parse_file(&mut stdin, ParseFlags::MUST_BE_OBJECT),
-            )
+            let source = "<stdin>";
+            let stdin = &mut std::io::stdin();
+            let v = json::parse_file(stdin, Some(source), ParseFlags::MUST_BE_OBJECT);
+            (source, v)
         }
     };
     let jp = match parsed {
         Ok(v) => v,
         // Nothing at all is as good as an empty object.
-        Err(e) if e.errno == Errno::ENODATA => Value::Null,
+        Err(e) if e.errno == Errno::ENODATA => Value::NULL,
         Err(e) => {
             return Err(log_error_errno!(
                 e.errno,

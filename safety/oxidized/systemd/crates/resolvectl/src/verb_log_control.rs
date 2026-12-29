@@ -16,7 +16,7 @@ pub fn varlink_get_log_level_string(vl: &mut Varlink) -> Result<String> {
     const TABLE: &[DispatchField<Reply>] = dispatch_table! { Reply;
         "level", _, json::dispatch_log_level, level, MANDATORY | STRICT;
     };
-    let v = varlink_call_and_log(vl, "io.systemd.service.GetLogLevel", Value::Null)?;
+    let v = varlink_call_and_log(vl, "io.systemd.service.GetLogLevel", Value::NULL)?;
     let mut reply = Reply::default();
     let flags = DispatchFlags::LOG | DispatchFlags::ALLOW_EXTENSIONS;
     json::dispatch(&v, TABLE, flags, &mut reply)?;

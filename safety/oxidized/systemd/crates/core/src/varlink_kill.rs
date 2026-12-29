@@ -6,7 +6,7 @@ use sd_varlink::json::{Builder, Value};
 use crate::kill::KillContext;
 
 pub fn unit_kill_context_build_json(c: Option<&KillContext>) -> Value {
-    let Some(c) = c else { return Value::Null };
+    let Some(c) = c else { return Value::NULL };
     Builder::new()
         .enumeration("KillMode", c.kill_mode.as_str())
         .pair("KillSignal", signal_to_string(c.kill_signal))

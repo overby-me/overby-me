@@ -24,8 +24,8 @@ fn add_privileged(v: &mut Value, hashed: &str) -> Result {
         .string("type", "modhex64")
         .string("hashedPassword", hashed)
         .build();
-    let mut w = v.get("privileged").cloned().unwrap_or(Value::Null);
-    let mut l = w.get("recoveryKey").cloned().unwrap_or(Value::Null);
+    let mut w = v.get("privileged").cloned().unwrap_or(Value::NULL);
+    let mut l = w.get("recoveryKey").cloned().unwrap_or(Value::NULL);
     json::append_array(&mut l, e)
         .map_err(|e| log_error_errno!(e, "Failed to append recovery key"))?;
     json::set_field(&mut w, "recoveryKey", l)
@@ -35,7 +35,7 @@ fn add_privileged(v: &mut Value, hashed: &str) -> Result {
 }
 
 fn add_public(v: &mut Value) -> Result {
-    let mut types = json::variant_strv(v.get("recoveryKeyType").unwrap_or(&Value::Null))
+    let mut types = json::variant_strv(v.get("recoveryKeyType").unwrap_or(&Value::NULL))
         .map_err(|e| log_error_errno!(e, "Failed to parse recovery key type list"))?;
     types.push("modhex64".into());
     json::set_field(v, "recoveryKeyType", json::strv(&types))
@@ -43,8 +43,8 @@ fn add_public(v: &mut Value) -> Result {
 }
 
 fn add_secret(v: &mut Value, password: &str) -> Result {
-    let mut w = v.get("secret").cloned().unwrap_or(Value::Null);
-    let mut passwords = json::variant_strv(w.get("password").unwrap_or(&Value::Null))
+    let mut w = v.get("secret").cloned().unwrap_or(Value::NULL);
+    let mut passwords = json::variant_strv(w.get("password").unwrap_or(&Value::NULL))
         .map_err(|e| log_error_errno!(e, "Failed to convert password array"))?;
     passwords.push(password.into());
     json::set_field(&mut w, "password", json::strv(&passwords))

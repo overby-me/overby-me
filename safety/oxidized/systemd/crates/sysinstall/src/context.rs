@@ -738,7 +738,7 @@ mod tests {
             m.append_to(Builder::new()).build().to_string(),
             r#"{"needFreeBytes":7,"minimalSizeBytes":5}"#
         );
-        assert_eq!(RepartMetrics::read(&Value::Null), RepartMetrics::default());
+        assert_eq!(RepartMetrics::read(&Value::NULL), RepartMetrics::default());
     }
 
     #[test]

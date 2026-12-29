@@ -39,7 +39,7 @@ fn dispatch(
     };
     link.dispatch(parameters, table, &mut p)?;
     if p.service != m.userdb_service {
-        link.error(BAD_SERVICE, Value::Null)?;
+        link.error(BAD_SERVICE, Value::NULL)?;
         return Ok(None);
     }
     link.set_sentinel(Some(NO_RECORD_FOUND))?;
@@ -108,7 +108,7 @@ fn get_records(
         return Ok(());
     };
     if !matches(h, name, id) {
-        return link.error(CONFLICTING_RECORD_FOUND, Value::Null);
+        return link.error(CONFLICTING_RECORD_FOUND, Value::NULL);
     }
     link.reply(build(link, h)?)
 }

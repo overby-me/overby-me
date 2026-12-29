@@ -15,12 +15,12 @@ use sd_basic::dlfcn_util::Library;
 use sd_basic::escape::cescape;
 use sd_basic::fileio::{ReadFullFileFlags, read_full_fd};
 use sd_basic::io_util::loop_write;
+use sd_basic::json::{Value, json};
 use sd_basic::log::LOG_DEBUG;
 use sd_basic::path_util::empty_or_root;
 use sd_basic::process_util::{ForkFlags, ForkResult, pidref_safe_fork_full, report_errno_and_exit};
 use sd_basic::{Errno, Result, log_error, log_error_errno, log_warning, log_warning_errno};
-use sd_varlink::json::{self, Builder, ParseFlags, merge_object};
-use serde_json::{Value, json};
+use sd_varlink::json::{self, Builder, Kind, ParseFlags, merge_object};
 
 use crate::log_full_synthetic;
 
@@ -269,7 +269,7 @@ impl StackContext {
             elf: None,
             n_thread: 0,
             n_frame: 0,
-            package_metadata: Value::Null,
+            package_metadata: Value::NULL,
             dlopen_metadata: want
                 .contains(ElfObjectWants::DLOPEN_METADATA)
                 .then(Vec::new),
@@ -609,7 +609,7 @@ fn parse_metadata(
                 })?;
                 package_metadata_found = true;
             } else if let Some(dlopen_metadata) = &mut c.dlopen_metadata
-                && let Value::Array(v) = v
+                && let Kind::Array(v) = v.into_kind()
             {
                 dlopen_metadata.extend(v);
             }
@@ -902,7 +902,7 @@ fn parse_elf(
             .dlopen_metadata
             .take()
             .filter(|v| !v.is_empty())
-            .map(Value::Array),
+            .map(Value::from),
     })
 }
 

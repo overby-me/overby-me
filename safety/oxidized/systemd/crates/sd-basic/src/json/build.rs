@@ -1,16 +1,16 @@
-use super::{Map, Value};
-use sd_basic::errno::errno_is_not_supported;
-use sd_basic::escape;
-use sd_basic::hexdecoct::{base32hexmem, base64mem, hexmem};
-use sd_basic::id128::{Id128, sd_id128_get_boot};
-use sd_basic::pidref::{PidRef, pidref_acquire_pidfd_id, pidref_is_remote, pidref_is_set};
-use sd_basic::time::{DualTimestamp, RateLimit};
-use sd_basic::{Errno, Result};
+use super::{Kind, Map, Value};
+use crate::errno::errno_is_not_supported;
+use crate::escape;
+use crate::hexdecoct::{base32hexmem, base64mem, hexmem};
+use crate::id128::{Id128, sd_id128_get_boot};
+use crate::pidref::{PidRef, pidref_acquire_pidfd_id, pidref_is_remote, pidref_is_set};
+use crate::time::{DualTimestamp, RateLimit};
+use crate::{Errno, Result};
 
 /// Builds an object field by field, with the conditional fields upstream has macros for.
 ///
 /// ```
-/// use sd_varlink::json::{Builder, format, FormatFlags};
+/// use sd_basic::json::{Builder, format, FormatFlags};
 /// let v = Builder::new()
 ///     .string("name", "foo")
 ///     .unsigned_non_zero("pid", 0u32)
@@ -27,7 +27,7 @@ impl Builder {
     }
 
     pub fn build(self) -> Value {
-        Value::Object(self.0)
+        self.0.into()
     }
 
     pub fn pair(mut self, name: &str, value: impl Into<Value>) -> Self {
@@ -206,11 +206,11 @@ impl From<Builder> for Value {
     }
 }
 
-pub(crate) fn is_blank(v: &Value) -> bool {
-    match v {
-        Value::Null => true,
-        Value::Array(a) => a.is_empty(),
-        Value::Object(m) => m.is_empty(),
+pub fn is_blank(v: &Value) -> bool {
+    match v.kind() {
+        Kind::Null => true,
+        Kind::Array(a) => a.is_empty(),
+        Kind::Object(m) => m.is_empty(),
         _ => false,
     }
 }
@@ -264,7 +264,7 @@ pub fn uuid(id: &[u8; 16]) -> Value {
 /// An object with both clocks, or null if neither is set.
 pub fn dual_timestamp(ts: &DualTimestamp) -> Value {
     if !ts.is_set() {
-        return Value::Null;
+        return Value::NULL;
     }
     Builder::new()
         .unsigned("realtime", ts.realtime)
@@ -275,7 +275,7 @@ pub fn dual_timestamp(ts: &DualTimestamp) -> Value {
 /// Null if the limit is turned off.
 pub fn ratelimit(rl: &RateLimit) -> Value {
     if !rl.configured() {
-        return Value::Null;
+        return Value::NULL;
     }
     Builder::new()
         .unsigned("intervalUSec", rl.interval)
@@ -287,7 +287,7 @@ pub fn ratelimit(rl: &RateLimit) -> Value {
 /// and the boot ID. Null for an unset reference.
 pub fn json_variant_new_pidref(pidref: &PidRef) -> Result<Value> {
     if !pidref_is_set(pidref) {
-        return Ok(Value::Null);
+        return Ok(Value::NULL);
     }
     let mut boot_id = Id128::NULL;
     if !pidref_is_remote(pidref) {
@@ -309,7 +309,7 @@ pub fn json_variant_new_pidref(pidref: &PidRef) -> Result<Value> {
 /// Null for 0, which is not a device.
 pub fn devnum(devnum: u64) -> Value {
     if devnum == 0 {
-        return Value::Null;
+        return Value::NULL;
     }
     Builder::new()
         .unsigned("major", libc::major(devnum))

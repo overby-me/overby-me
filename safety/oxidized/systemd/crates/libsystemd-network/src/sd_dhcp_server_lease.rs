@@ -152,7 +152,7 @@ fn set_leases(v: &mut Value, name: &str, leases: Vec<Value>) -> Result {
     if leases.is_empty() {
         Ok(())
     } else {
-        json::set_field(v, name, Value::Array(leases)).map(drop)
+        json::set_field(v, name, Value::from(leases)).map(drop)
     }
 }
 
@@ -430,12 +430,12 @@ fn load_leases_file(dir_fd: BorrowedFd<'_>, path: &str) -> Result<SavedInfo> {
     };
 
     let mut f = std::fs::File::from(xopenat(dir_fd, path, OFlag::O_RDONLY | OFlag::O_CLOEXEC)?);
-    let v = json::parse_file(&mut f, ParseFlags::MUST_BE_OBJECT)?;
+    let v = json::parse_file(&mut f, Some(path), ParseFlags::MUST_BE_OBJECT)?;
     let mut info = SavedInfo {
         boot_id: Id128::NULL,
         address: Ipv4Addr::UNSPECIFIED,
         prefixlen: 0,
-        leases: Value::Null,
+        leases: Value::NULL,
     };
     json::dispatch(&v, TABLE, DispatchFlags::ALLOW_EXTENSIONS, &mut info)?;
     Ok(info)

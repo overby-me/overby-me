@@ -88,9 +88,7 @@ fn lldp_neighbors(link: &Link) -> Value {
     link.lldp_rx
         .borrow()
         .as_ref()
-        .map_or(Value::Array(Vec::new()), |lldp_rx| {
-            lldp_rx.build_neighbors_json()
-        })
+        .map_or(json::json!([]), |lldp_rx| lldp_rx.build_neighbors_json())
 }
 
 fn link_append_lldp_neighbors(link: &Link, v: Value, array: &mut Vec<Value>) {

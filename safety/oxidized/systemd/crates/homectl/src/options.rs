@@ -683,11 +683,11 @@ impl Context {
             destination,
             offline: false,
             identity: None,
-            identity_extra: Value::Null,
-            identity_extra_privileged: Value::Null,
-            identity_extra_this_machine: Value::Null,
-            identity_extra_other_machines: Value::Null,
-            identity_extra_rlimits: Value::Null,
+            identity_extra: Value::NULL,
+            identity_extra_privileged: Value::NULL,
+            identity_extra_this_machine: Value::NULL,
+            identity_extra_other_machines: Value::NULL,
+            identity_extra_rlimits: Value::NULL,
             identity_filter: Vec::new(),
             identity_filter_rlimits: Vec::new(),
             disk_size: u64::MAX,
@@ -972,7 +972,7 @@ impl Context {
         if arg.is_empty() {
             self.drop_from_identity(&[field])?;
             self.identity_filter_rlimits.clear();
-            self.identity_extra_rlimits = Value::Null;
+            self.identity_extra_rlimits = Value::NULL;
             return Ok(());
         }
 
@@ -999,7 +999,7 @@ impl Context {
         })?;
         let v = |l: libc::rlim_t| {
             if l == libc::RLIM_INFINITY {
-                Value::Null
+                Value::NULL
             } else {
                 l.into()
             }

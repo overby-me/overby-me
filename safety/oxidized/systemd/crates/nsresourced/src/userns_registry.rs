@@ -37,7 +37,7 @@ use sd_netlink::netlink_types_rtnl::{IFLA_IFNAME, RTM_DELLINK};
 use sd_netlink::{Message, Netlink};
 use sd_varlink::dispatch_table;
 use sd_varlink::json::{
-    self, Builder, DispatchFlags, FormatFlags, MANDATORY, ParseFlags, Value, VariantType,
+    self, Builder, DispatchFlags, FormatFlags, Kind, MANDATORY, ParseFlags, Value, VariantType,
     dispatch_string, dispatch_strv, dispatch_tristate, dispatch_uid_gid, dispatch_uint32,
     dispatch_uint64, json_log,
 };
@@ -134,18 +134,18 @@ pub fn userns_registry_lock(dir_fd: BorrowedFd<'_>) -> Result<OwnedFd> {
 }
 
 fn elements<'a>(name: &str, v: &'a Value, flags: DispatchFlags) -> Result<&'a [Value]> {
-    match v {
-        Value::Null => Ok(&[]),
-        Value::Array(a) => Ok(a),
+    match v.kind() {
+        Kind::Null => Ok(&[]),
+        Kind::Array(a) => Ok(a),
         _ => {
-            json_log(flags, format_args!("JSON field '{name}' is not an array."));
+            json_log!(v, flags, "JSON field '{name}' is not an array.");
             Err(Errno::EINVAL)
         }
     }
 }
 
-fn refuse<T>(flags: DispatchFlags, e: Errno, message: &str) -> Result<T> {
-    json_log(flags, format_args!("{message}"));
+fn refuse<T>(v: &Value, flags: DispatchFlags, e: Errno, message: &str) -> Result<T> {
+    json_log!(v, flags, "{message}");
     Err(e)
 }
 
@@ -158,7 +158,12 @@ fn dispatch_cgroups_array(
     let mut found = Vec::new();
     for e in elements(name, v, flags)? {
         let Some(cg) = json::unsigned(e) else {
-            return refuse(flags, Errno::EINVAL, "JSON array element is not a number.");
+            return refuse(
+                e,
+                flags,
+                Errno::EINVAL,
+                "JSON array element is not a number.",
+            );
         };
         if !found.contains(&cg) {
             found.push(cg);
@@ -176,7 +181,7 @@ fn dispatch_delegates_array(
 ) -> Result {
     let elements = elements(name, v, flags)?;
     if elements.len() > USER_NAMESPACE_DELEGATIONS_MAX {
-        return refuse(flags, Errno::E2BIG, "Too many delegations.");
+        return refuse(v, flags, Errno::E2BIG, "Too many delegations.");
     }
     let mut found = Vec::with_capacity(elements.len());
     for e in elements {
@@ -193,10 +198,10 @@ fn dispatch_delegates_array(
             &mut d,
         )?;
         if !uid_is_valid(d.start_uid) || !gid_is_valid(d.start_gid) {
-            return refuse(flags, Errno::EINVAL, "Invalid delegate UID/GID.");
+            return refuse(e, flags, Errno::EINVAL, "Invalid delegate UID/GID.");
         }
         if d.size == 0 {
-            return refuse(flags, Errno::EINVAL, "Invalid delegate size.");
+            return refuse(e, flags, Errno::EINVAL, "Invalid delegate size.");
         }
         found.push(d);
     }
@@ -215,12 +220,13 @@ fn dispatch_ancestor_userns_array(
         match json::unsigned(e) {
             None => {
                 return refuse(
+                    e,
                     flags,
                     Errno::EINVAL,
                     "JSON array element is not an unsigned integer.",
                 );
             }
-            Some(0) => return refuse(flags, Errno::EINVAL, "Invalid ancestor userns inode 0."),
+            Some(0) => return refuse(e, flags, Errno::EINVAL, "Invalid ancestor userns inode 0."),
             Some(v) => found.push(v),
         }
     }
@@ -235,7 +241,11 @@ fn parse_file_at(dir_fd: BorrowedFd<'_>, name: &str) -> Result<Value> {
         OFlag::O_RDONLY | OFlag::O_CLOEXEC,
         Mode::empty(),
     )?;
-    Ok(json::parse_file(&mut File::from(fd), ParseFlags::empty())?)
+    Ok(json::parse_file(
+        &mut File::from(fd),
+        Some(name),
+        ParseFlags::empty(),
+    )?)
 }
 
 fn userns_registry_load(dir_fd: BorrowedFd<'_>, name: &str) -> Result<UserNamespaceInfo> {

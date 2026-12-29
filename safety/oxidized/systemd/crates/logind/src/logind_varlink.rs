@@ -137,7 +137,7 @@ pub fn session_send_create_reply_varlink(
         return Ok(());
     };
     if error.is_some() {
-        return link.error("io.systemd.Login.UnitAllocationFailed", Value::Null);
+        return link.error("io.systemd.Login.UnitAllocationFailed", Value::NULL);
     }
 
     let session = &m[s];
@@ -231,7 +231,7 @@ fn vl_method_create_session(
     if let Some(name) = &p.seat {
         seat = m.seats.find(name);
         if seat.is_none() {
-            return link.error(ERROR_NO_SUCH_SEAT, Value::Null);
+            return link.error(ERROR_NO_SUCH_SEAT, Value::NULL);
         }
     }
 
@@ -275,7 +275,7 @@ fn vl_method_create_session(
             .map_err(|e| log_debug_errno!(e, "Failed to get peer pidref"))?;
     }
     if p.pid.fd.is_none() {
-        return link.error("io.systemd.Login.NoSessionPIDFD", Value::Null);
+        return link.error("io.systemd.Login.NoSessionPIDFD", Value::NULL);
     }
 
     let r = manager_create_session(
@@ -302,12 +302,12 @@ fn vl_method_create_session(
     let session = match r {
         Ok(session) => session,
         Err(Errno::EBUSY) => {
-            return link.error("io.systemd.Login.AlreadySessionMember", Value::Null);
+            return link.error("io.systemd.Login.AlreadySessionMember", Value::NULL);
         }
         Err(Errno::EADDRNOTAVAIL) => {
-            return link.error("io.systemd.Login.VirtualTerminalAlreadyTaken", Value::Null);
+            return link.error("io.systemd.Login.VirtualTerminalAlreadyTaken", Value::NULL);
         }
-        Err(Errno::EUSERS) => return link.error("io.systemd.Login.TooManySessions", Value::Null),
+        Err(Errno::EUSERS) => return link.error("io.systemd.Login.TooManySessions", Value::NULL),
         Err(e) => return Err(e),
     };
 
@@ -324,7 +324,7 @@ fn vl_method_create_session(
 /// Without a filter there can be any number of replies, which the client has to agree to.
 fn begin_list(link: &VarlinkLink, flags: MethodFlags) -> Result {
     if !flags.contains(MethodFlags::MORE) {
-        return link.error(ERROR_EXPECTED_MORE, Value::Null);
+        return link.error(ERROR_EXPECTED_MORE, Value::NULL);
     }
     link.set_sentinel(None)
 }
@@ -511,18 +511,18 @@ fn vl_method_release_session(
     let session =
         match manager_varlink_get_session_by_name_or_pidref(m, link, id.as_deref(), &no_pid) {
             Ok(session) => session,
-            Err(Errno::ESRCH) => return link.error(ERROR_NO_SUCH_SESSION, Value::Null),
+            Err(Errno::ESRCH) => return link.error(ERROR_NO_SUCH_SESSION, Value::NULL),
             Err(e) => return Err(e),
         };
     match manager_varlink_get_session_by_peer(m, link, false)? {
-        None => return link.error(ERROR_NO_SUCH_SESSION, Value::Null),
+        None => return link.error(ERROR_NO_SUCH_SESSION, Value::NULL),
         Some(peer_session) if peer_session != session => {
-            return link.error(ERROR_PERMISSION_DENIED, Value::Null);
+            return link.error(ERROR_PERMISSION_DENIED, Value::NULL);
         }
         Some(_) => (),
     }
     session_release(m, session)?;
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 fn manager_do_shutdown_action(
@@ -556,7 +556,7 @@ fn manager_do_shutdown_action(
     log_shutdown_caller(&caller, action.as_str());
 
     if m.delayed_action.is_some() {
-        return link.error("io.systemd.Shutdown.AlreadyInProgress", Value::Null);
+        return link.error("io.systemd.Shutdown.AlreadyInProgress", Value::NULL);
     }
     if let Err(e) = bus_manager_shutdown_or_sleep_now_or_later(m, a) {
         return link.error_errno(log_bus_error!(LOG_WARNING, e, "Failed to execute {action}"));
@@ -572,7 +572,7 @@ fn manager_do_shutdown_action(
     m.scheduled_shutdown_tty = link.peer_pid().and_then(get_ctty).ok().map(|(_, tty)| tty);
     let _ = manager_setup_wall_message_timer(m);
 
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 macro_rules! shutdown_method {

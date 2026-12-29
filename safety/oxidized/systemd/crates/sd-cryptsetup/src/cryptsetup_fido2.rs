@@ -13,7 +13,7 @@ use sd_shared::cryptsetup_util::{
     errno_is_cryptsetup_token_skip,
 };
 use sd_shared::log_error_synthetic;
-use sd_varlink::json::Value;
+use sd_varlink::json::{Kind, Value};
 
 use crate::fido2_util::fido2_read_salt_file;
 use crate::libfido2_util::{Fido2EnrollFlags, fido2_have_device, fido2_use_hmac_hash};
@@ -120,10 +120,10 @@ fn requirement(
     flag: Fido2EnrollFlags,
     unset: Fido2EnrollFlags,
 ) -> Result<Fido2EnrollFlags> {
-    match v.get(field) {
+    match v.get(field).map(Value::kind) {
         None => Ok(unset),
-        Some(Value::Bool(true)) => Ok(flag),
-        Some(Value::Bool(false)) => Ok(Fido2EnrollFlags::empty()),
+        Some(Kind::Bool(true)) => Ok(flag),
+        Some(Kind::Bool(false)) => Ok(Fido2EnrollFlags::empty()),
         Some(_) => Err(log_error_synthetic!(
             Errno::EINVAL,
             "FIDO2 token data's '{field}' field is not a boolean."

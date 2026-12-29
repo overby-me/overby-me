@@ -326,7 +326,7 @@ fn context_fail_full(c: &mut Context, e: Errno, varlink_error: Option<&str>) {
     }
 
     match (&c.current_link, varlink_error) {
-        (Some(link), Some(id)) => drop(link.error(id, Value::Null)),
+        (Some(link), Some(id)) => drop(link.error(id, Value::NULL)),
         (Some(link), None) => drop(link.error_errno(e)),
         (None, _) => c.daemon.exit_on_failure(Err(e)),
     }
@@ -1440,7 +1440,7 @@ fn context_spawn_child(c: &mut Context, ifindex: i32) -> Result<AttachedClient> 
         .integer("refreshUSec", c.refresh_usec.cast_signed())
         .boolean("cache", c.cache)
         // Null turns the mark off.
-        .pair("firewallMark", c.fwmark.map_or(Value::Null, Value::from))
+        .pair("firewallMark", c.fwmark.map_or(Value::NULL, Value::from))
         .build();
     let r = link
         .varlink()
@@ -1767,7 +1767,7 @@ fn vl_method_get(
     }
 
     if imds_configured(&c.args, LOG_DEBUG).is_err() {
-        return link.error(VL_NOT_SUPPORTED, Value::Null);
+        return link.error(VL_NOT_SUPPORTED, Value::NULL);
     }
 
     // From here on the request is under way, and has to end with success or failure.
@@ -1817,7 +1817,7 @@ fn vl_method_get_vendor_info(
     // This is no secret, so polkit is not asked.
     let args = &c.args;
     if imds_configured(args, LOG_DEBUG).is_err() {
-        return link.error(VL_NOT_SUPPORTED, Value::Null);
+        return link.error(VL_NOT_SUPPORTED, Value::NULL);
     }
 
     let mut wkj = Builder::new();

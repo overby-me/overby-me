@@ -57,21 +57,21 @@ pub fn action_flush_to_var(args: &Args) -> Result {
     }
 
     let mut link = varlink_connect_journal(args).map_err(connect_failed)?;
-    varlink_call_and_log(&mut link, "io.systemd.Journal.FlushToVar", Value::Null).map(drop)
+    varlink_call_and_log(&mut link, "io.systemd.Journal.FlushToVar", Value::NULL).map(drop)
 }
 
 pub fn action_relinquish_var(args: &Args) -> Result {
     refuse(args, "--(smart-)relinquish-var", true)?;
 
     let mut link = varlink_connect_journal(args).map_err(connect_failed)?;
-    varlink_call_and_log(&mut link, "io.systemd.Journal.RelinquishVar", Value::Null).map(drop)
+    varlink_call_and_log(&mut link, "io.systemd.Journal.RelinquishVar", Value::NULL).map(drop)
 }
 
 pub fn action_rotate(args: &Args) -> Result {
     refuse(args, "--rotate", false)?;
 
     let mut link = varlink_connect_journal(args).map_err(connect_failed)?;
-    varlink_call_and_log(&mut link, "io.systemd.Journal.Rotate", Value::Null).map(drop)
+    varlink_call_and_log(&mut link, "io.systemd.Journal.Rotate", Value::NULL).map(drop)
 }
 
 pub fn action_vacuum(args: &Args) -> Result {
@@ -105,5 +105,5 @@ pub fn action_sync(args: &Args) -> Result {
         Err(e) if errno_is_disconnect(e) && args.namespace.is_some() => return Ok(()),
         r => r.map_err(connect_failed)?,
     };
-    varlink_call_and_log(&mut link, "io.systemd.Journal.Synchronize", Value::Null).map(drop)
+    varlink_call_and_log(&mut link, "io.systemd.Journal.Synchronize", Value::NULL).map(drop)
 }

@@ -881,8 +881,9 @@ impl EventLog {
 
         let j = match File::open(path)
             .map_err(|e| sd_basic::errno::errno_of(&e))
-            .and_then(|mut f| json::parse_file(&mut f, ParseFlags::empty()).map_err(Errno::from))
-        {
+            .and_then(|mut f| {
+                json::parse_file(&mut f, Some(path), ParseFlags::empty()).map_err(Errno::from)
+            }) {
             Ok(j) => j,
             Err(e) => {
                 log_warning_errno!(e, "Failed to parse component file {path}, ignoring");

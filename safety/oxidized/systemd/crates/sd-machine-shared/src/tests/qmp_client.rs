@@ -8,8 +8,8 @@ use std::os::unix::net::UnixStream;
 use std::thread::JoinHandle;
 
 use sd_basic::errno::errno_is_disconnect;
+use sd_basic::json::json;
 use sd_event::{EventLoop, PRIORITY_NORMAL};
-use serde_json::json;
 
 use super::*;
 
@@ -37,7 +37,7 @@ impl Mock {
     fn recv(&mut self) -> Value {
         loop {
             if let Some(parsed) = self.0.parse().unwrap() {
-                return parsed.value;
+                return parsed;
             }
             if !self.0.read().unwrap() {
                 self.0.wait(Phase::Reading, USEC_INFINITY).unwrap();
@@ -338,7 +338,7 @@ fn qmp_schema() {
         &schema,
         "definitely-not-a-real-field"
     ));
-    assert!(!qmp_schema_has_member(&Value::Null, "discard-no-unref"));
+    assert!(!qmp_schema_has_member(&Value::NULL, "discard-no-unref"));
 }
 
 /// Of our own: what upstream's coroutines are for. Commands that wait at the same time do not get into each other's way,

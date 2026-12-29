@@ -157,7 +157,7 @@ fn load_registry_rules(registry: Option<&str>, image: &str) -> Result<RegistryRu
         }
     };
 
-    let v = json::parse_file(&mut f, ParseFlags::empty()).map_err(|e| {
+    let v = json::parse_file(&mut f, Some(&path), ParseFlags::empty()).map_err(|e| {
         log_debug_errno!(e.errno, "Parse failure at {path}:{}:{}", e.line, e.column)
     })?;
     json::dispatch(

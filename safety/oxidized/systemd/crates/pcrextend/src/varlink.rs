@@ -98,16 +98,16 @@ fn vl_method_extend(
     match &p.nvpcr {
         Some(nvpcr) => match extend_nvpcr_now(None, nvpcr, data, &p.secret, p.event_type) {
             Err(Errno::ENOENT | Errno::ENODEV | Errno::ENETDOWN) => {
-                return link.error("io.systemd.PCRExtend.NoSuchNvPCR", Value::Null);
+                return link.error("io.systemd.PCRExtend.NoSuchNvPCR", Value::NULL);
             }
             Err(Errno::ENOBUFS) => {
-                return link.error("io.systemd.PCRExtend.NvPCRSpaceExhausted", Value::Null);
+                return link.error("io.systemd.PCRExtend.NvPCRSpaceExhausted", Value::NULL);
             }
             r => r?,
         },
         None => extend_pcr_now(None, &[], 1 << p.pcr, data, &p.secret, p.event_type)?,
     }
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 pub fn vl_server() -> Result {

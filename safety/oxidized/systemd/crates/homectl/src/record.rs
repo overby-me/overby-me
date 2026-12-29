@@ -33,14 +33,18 @@ use crate::{Context, failed, is_blank_object};
 /// `sd_json_parse_file()` of an object, "-" being standard input.
 pub fn parse_object_file(path: &str) -> std::result::Result<Value, ParseError> {
     if path == "-" {
-        return json::parse_file(&mut std::io::stdin(), ParseFlags::MUST_BE_OBJECT);
+        return json::parse_file(
+            &mut std::io::stdin(),
+            Some("<stdin>"),
+            ParseFlags::MUST_BE_OBJECT,
+        );
     }
     let mut f = File::open(path).map_err(|e| ParseError {
         errno: sd_basic::errno::errno_of(&e),
         line: 0,
         column: 0,
     })?;
-    json::parse_file(&mut f, ParseFlags::MUST_BE_OBJECT)
+    json::parse_file(&mut f, Some(path), ParseFlags::MUST_BE_OBJECT)
 }
 
 fn parse_identity(path: &str) -> Result<Value> {
@@ -112,7 +116,7 @@ fn set_or_drop_object(v: &mut Value, field: &str, value: Value) -> Result {
 fn apply_per_machine_changes(c: &Context, per_machine: Option<&Value>) -> Result<Value> {
     let mid =
         sd_id128_get_machine().map_err(|e| log_error_errno!(e, "Failed to acquire machine ID"))?;
-    let mmid = Value::String(mid.to_string());
+    let mmid = Value::from(mid.to_string());
 
     let set_match = |v: &mut Value, field: &str| {
         json::set_field(v, field, mmid.clone())
@@ -131,7 +135,7 @@ fn apply_per_machine_changes(c: &Context, per_machine: Option<&Value>) -> Result
             .map_err(|e| log_error_errno!(e, "Failed to update resource limits of identity"))?;
         }
 
-        let mut array = Value::Null;
+        let mut array = Value::NULL;
         for (v, field) in [
             (&mut positive, "matchMachineId"),
             (&mut negative, "matchNotMachineId"),
@@ -149,8 +153,8 @@ fn apply_per_machine_changes(c: &Context, per_machine: Option<&Value>) -> Result
         log_error_synthetic!(Errno::EINVAL, "perMachine field is not an array, refusing.")
     })?;
     let mut array = Vec::new();
-    let mut positive = Value::Null;
-    let mut negative = Value::Null;
+    let mut positive = Value::NULL;
+    let mut negative = Value::NULL;
     for z in per_machine {
         if !z.is_object() {
             return Err(log_error_synthetic!(
@@ -193,7 +197,7 @@ fn apply_per_machine_changes(c: &Context, per_machine: Option<&Value>) -> Result
         let mut rlv = positive
             .get("resourceLimits")
             .cloned()
-            .unwrap_or(Value::Null);
+            .unwrap_or(Value::NULL);
         filter(
             &mut rlv,
             &c.identity_filter_rlimits,
@@ -213,7 +217,7 @@ fn apply_per_machine_changes(c: &Context, per_machine: Option<&Value>) -> Result
             array.push(v);
         }
     }
-    Ok(Value::Array(array))
+    Ok(Value::from(array))
 }
 
 fn apply_identity_changes(c: &Context, v: &mut Value) -> Result {
@@ -231,7 +235,7 @@ fn apply_identity_changes(c: &Context, v: &mut Value) -> Result {
     }
 
     if !c.identity_extra_privileged.is_null() || !c.identity_filter.is_empty() {
-        let mut privileged = v.get("privileged").cloned().unwrap_or(Value::Null);
+        let mut privileged = v.get("privileged").cloned().unwrap_or(Value::NULL);
         filter(
             &mut privileged,
             &c.identity_filter,
@@ -244,7 +248,7 @@ fn apply_identity_changes(c: &Context, v: &mut Value) -> Result {
 
     if !c.identity_filter_rlimits.is_empty() {
         // Resource limits are only filtered here, new ones go into the perMachine section.
-        let mut rlv = v.get("resourceLimits").cloned().unwrap_or(Value::Null);
+        let mut rlv = v.get("resourceLimits").cloned().unwrap_or(Value::NULL);
         filter(
             &mut rlv,
             &c.identity_filter_rlimits,
@@ -306,7 +310,7 @@ pub fn acquire_new_home_record(
             ));
         }
         (Some(identity), None) => parse_identity(identity)?,
-        (None, input) => input.cloned().unwrap_or(Value::Null),
+        (None, input) => input.cloned().unwrap_or(Value::NULL),
     };
 
     apply_identity_changes(c, &mut v)?;

@@ -371,7 +371,7 @@ fn output_boot(f: &mut Vec<u8>, boot: &LogId, boot_display_index: i32) -> Result
     o.insert("boot_id".into(), boot.id.to_string().into());
     o.insert("first_entry".into(), boot.first_usec.into());
     o.insert("last_entry".into(), boot.last_usec.into());
-    f.extend_from_slice(json::format(&Value::Object(o), FormatFlags::SEQ)?.as_bytes());
+    f.extend_from_slice(json::format(&Value::from(o), FormatFlags::SEQ)?.as_bytes());
     Ok(())
 }
 

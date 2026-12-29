@@ -1,7 +1,7 @@
 //! The state machine of a connection, which clients and servers share, and the client.
 
 use crate::idl::{self, Interface, Symbol};
-use crate::json::{self, Builder, Map, Value};
+use crate::json::{self, Builder, Kind, Map, Value};
 use crate::json_stream::{JsonStream, Phase};
 use crate::process::{self, Child};
 use crate::socket_util::{SCM_MAX_FD, UCred, borrow, mark_varlink_socket};
@@ -111,9 +111,8 @@ pub(crate) type Symbols = HashMap<String, (&'static Interface, &'static Symbol)>
 
 /// A message that was read and is being processed.
 pub(crate) struct Message {
-    pub object: Map<String, Value>,
-    /// The key of `object` that was there twice, or the path to one inside of it.
-    pub duplicate: Option<Vec<String>>,
+    pub object: Map,
+    pub has_repeated_fields: bool,
 }
 
 /// A connection, for either side.
@@ -169,7 +168,7 @@ fn method_message(method: &str, parameters: Value) -> Result<Builder> {
 /// Whether receivers have to treat parameters as an object without fields, which null, a missing
 /// field and an empty object all are.
 pub(crate) fn empty_object() -> Value {
-    Value::Object(Map::new())
+    Value::from(Map::new())
 }
 
 /// The functions that send something check its text before anything else, as upstream has the
@@ -266,15 +265,16 @@ impl Connection {
         if self.current.is_some() {
             return Ok(false);
         }
-        let Some(parsed) = self.stream.parse()? else {
+        let Some(v) = self.stream.parse()? else {
             return Ok(false);
         };
-        let Value::Object(object) = parsed.value else {
+        let has_repeated_fields = v.has_repeated_fields();
+        let Kind::Object(object) = v.into_kind() else {
             return Err(Errno::EINVAL);
         };
         self.current = Some(Message {
             object,
-            duplicate: parsed.duplicate,
+            has_repeated_fields,
         });
         Ok(true)
     }
@@ -332,7 +332,7 @@ impl Connection {
     fn enqueue_previous(&mut self, continues: bool) -> Result {
         if let Some((mut m, sensitive, fds)) = self.previous.take() {
             if continues {
-                json::set_field(&mut m, "continues", Value::Bool(true))?;
+                json::set_field(&mut m, "continues", Value::from(true))?;
             }
             self.stream.enqueue(m, sensitive, fds).inspect_err(|e| {
                 varlink_log_errno!(self, *e, "Failed to enqueue json message");
@@ -486,7 +486,7 @@ impl Connection {
         }
         self.check_connected()?;
         if matches!(self.state, State::ProcessingMethod | State::PendingMethod) {
-            return self.error(ERROR_EXPECTED_MORE, Value::Null);
+            return self.error(ERROR_EXPECTED_MORE, Value::NULL);
         }
         if !self.is_more() {
             return Err(self.busy());
@@ -551,9 +551,9 @@ impl Connection {
         match self.sentinel.take() {
             None => Ok(()),
             // Not validated, as nothing is not what the definition of a reply says.
-            Some(Sentinel::Empty) => self.reply_internal(Value::Null, true),
+            Some(Sentinel::Empty) => self.reply_internal(Value::NULL, true),
             Some(Sentinel::Error(id)) => {
-                let r = self.error(&id, Value::Null);
+                let r = self.error(&id, Value::NULL);
                 // The errno only stands for the error. Whether it was sent shows in the state.
                 if matches!(self.state, State::ProcessedMethod | State::IdleServer) {
                     return Ok(());
@@ -1331,7 +1331,7 @@ impl Varlink {
             collected.push(reply.parameters);
             if !continues {
                 return Ok(Reply {
-                    parameters: Value::Array(collected),
+                    parameters: Value::from(collected),
                     error_id: None,
                     flags: reply.flags,
                     fds,
@@ -1343,10 +1343,11 @@ impl Varlink {
 
     /// [`collect_full`](Self::collect_full) with an errno in place of an error.
     pub fn collect(&mut self, method: &str, parameters: impl Into<Value>) -> Result<Vec<Value>> {
-        match self.collect_full(method, parameters)?.into_result()? {
-            Value::Array(a) => Ok(a),
-            v => Ok(vec![v]),
-        }
+        let v = self.collect_full(method, parameters)?.into_result()?;
+        Ok(match v.into_kind() {
+            Kind::Array(a) => a,
+            other => vec![other.into()],
+        })
     }
 
     /// Attaches a descriptor to the next message, and returns its index there. Needs
@@ -1443,20 +1444,20 @@ pub(crate) fn peer_pid(v: &mut Connection) -> Result<libc::pid_t> {
 
 /// Takes the fields of a reply apart. Unknown ones and those that are there twice are errors.
 fn parse_reply(m: &mut Message) -> Result<(Value, Option<String>, ReplyFlags)> {
-    if m.duplicate.as_ref().is_some_and(|d| d.len() == 1) {
+    if m.has_repeated_fields {
         return Err(Errno::EINVAL);
     }
-    let mut parameters = Value::Null;
+    let mut parameters = Value::NULL;
     let mut error_id = None;
     let mut flags = ReplyFlags::empty();
     for (k, e) in &mut m.object {
-        match (k.as_str(), e) {
-            ("error", Value::String(s)) => {
+        match (k.as_str(), e.kind()) {
+            ("error", Kind::String(s)) => {
                 error_id = Some(s.clone());
                 flags |= ReplyFlags::ERROR;
             }
-            ("parameters", e @ (Value::Object(_) | Value::Null)) => parameters = e.take(),
-            ("continues", Value::Bool(b)) => flags.set(ReplyFlags::CONTINUES, *b),
+            ("parameters", Kind::Object(_) | Kind::Null) => parameters = e.take(),
+            ("continues", Kind::Bool(b)) => flags.set(ReplyFlags::CONTINUES, *b),
             _ => return Err(Errno::EINVAL),
         }
     }
@@ -1469,25 +1470,25 @@ fn parse_reply(m: &mut Message) -> Result<(Value, Option<String>, ReplyFlags)> {
 /// Takes a call apart: the method, its parameters and flags, of which there may be only one.
 /// The parameters are moved out of the message, and are not there if it is dispatched again.
 pub(crate) fn parse_call(m: &mut Message) -> Result<(String, Value, MethodFlags)> {
-    if m.duplicate.as_ref().is_some_and(|d| d.len() == 1) {
+    if m.has_repeated_fields {
         return Err(Errno::EINVAL);
     }
     let mut method = None;
-    let mut parameters = Value::Null;
+    let mut parameters = Value::NULL;
     let mut flags = MethodFlags::empty();
     for (k, e) in &mut m.object {
-        let flag = match (k.as_str(), e) {
-            ("method", Value::String(s)) => {
+        let flag = match (k.as_str(), e.kind()) {
+            ("method", Kind::String(s)) => {
                 method = Some(s.clone());
                 continue;
             }
-            ("parameters", e @ (Value::Object(_) | Value::Null)) => {
+            ("parameters", Kind::Object(_) | Kind::Null) => {
                 parameters = e.take();
                 continue;
             }
-            ("oneway", Value::Bool(b)) => (MethodFlags::ONEWAY, *b),
-            ("more", Value::Bool(b)) => (MethodFlags::MORE, *b),
-            ("upgrade", Value::Bool(b)) => (MethodFlags::UPGRADE, *b),
+            ("oneway", Kind::Bool(b)) => (MethodFlags::ONEWAY, *b),
+            ("more", Kind::Bool(b)) => (MethodFlags::MORE, *b),
+            ("upgrade", Kind::Bool(b)) => (MethodFlags::UPGRADE, *b),
             _ => return Err(Errno::EINVAL),
         };
         if !flags.is_empty() {

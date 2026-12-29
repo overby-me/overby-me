@@ -1,21 +1,21 @@
 //! Upstream's `fuzz-json.c`, `fuzz-varlink.c` and `fuzz-varlink-idl.c`, see `fuzz-harness`.
 
 use super::socketpair;
-use crate::json::{self, FormatFlags, ParseFlags, Value, VariantType};
+use crate::json::{self, FormatFlags, Kind, ParseFlags, Value, VariantType};
 use crate::sd_varlink_idl::{format, parse, varlink_idl_consistent};
 use crate::{Server, ServerFlags, Step, Varlink};
 use fuzz_harness::Target;
 use nix::errno::Errno as SysErrno;
 use nix::unistd::{read, write};
+use sd_basic::json::json;
 use sd_basic::log::{LOG_DEBUG, fuzz_setup_logging};
-use serde_json::json;
 use std::os::fd::OwnedFd;
 
 fn has_real(v: &Value) -> bool {
-    match v {
-        Value::Number(n) => n.is_f64(),
-        Value::Array(a) => a.iter().any(has_real),
-        Value::Object(m) => m.values().any(has_real),
+    match v.kind() {
+        Kind::Number(n) => n.is_f64(),
+        Kind::Array(a) => a.iter().any(has_real),
+        Kind::Object(m) => m.values().any(has_real),
         _ => false,
     }
 }

@@ -379,7 +379,7 @@ fn call_collect(context: &mut Context, id: usize, name: &str, path: &str) -> Res
         Action::DescribeMetrics => "io.systemd.Metrics.Describe",
         _ => "io.systemd.Metrics.List",
     };
-    vl.observe(method, Value::Null)
+    vl.observe(method, Value::NULL)
         .map_err(|e| log_error_errno!(e, "Failed to issue {method}() call"))?;
     let handler = Rc::new(move |context: &mut Context, _: &AttachedClient, reply| {
         on_query_reply(context, id, reply);

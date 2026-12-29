@@ -7,7 +7,7 @@ use crate::dns_answer::{
 use crate::dns_question::{dns_question_contains_key, dns_question_size};
 use sd_basic::hexdecoct::unbase64mem;
 use sd_basic::terminal_util::columns;
-use sd_varlink::json::{self, Value};
+use sd_varlink::json::{self};
 
 #[path = "dns_packet_append.rs"]
 mod append;
@@ -308,10 +308,7 @@ pub(super) fn dns_packet(data: &[u8]) {
     let p = dns_packet_new_from_data(DnsProtocol::Dns, data).unwrap();
     if dns_packet_extract(&p).is_ok() {
         p.answer().iter().for_each(|i| use_record(&i.rr));
-        assert!(matches!(
-            dns_answer_to_json(&p.answer()),
-            Ok(Value::Array(_))
-        ));
+        assert!(dns_answer_to_json(&p.answer()).unwrap().is_array());
     }
 }
 

@@ -22,7 +22,7 @@ use sd_bus::bus_type::{SD_BUS_TYPE_ARRAY, SD_BUS_TYPE_STRUCT};
 use sd_bus::names::SD_BUS_ERROR_INTERACTIVE_AUTHORIZATION_REQUIRED;
 use sd_bus::{Bus, BusResult, DictEntry, Error, Message, UnixFd, Variant};
 use sd_event::{Enabled, PRIORITY_IDLE, SourceId};
-use sd_varlink::json::{Value, VariantType};
+use sd_varlink::json::{Kind, Value, VariantType};
 use sd_varlink::{
     ERROR_INTERACTIVE_AUTHENTICATION_REQUIRED, ERROR_PERMISSION_DENIED, Link, dispatch_table,
 };
@@ -427,9 +427,12 @@ fn varlink_allow_interactive_authentication<U>(link: &Link<U>) -> bool {
             return false;
         }
     };
-    match parameters.get("allowInteractiveAuthentication") {
+    match parameters
+        .get("allowInteractiveAuthentication")
+        .map(Value::kind)
+    {
         None => false,
-        Some(Value::Bool(b)) => *b,
+        Some(Kind::Bool(b)) => *b,
         Some(_) => {
             log_debug!(
                 "Incoming 'allowInteractiveAuthentication' field is not a boolean, ignoring."
@@ -517,9 +520,9 @@ pub fn varlink_verify_polkit_async_full<M: HasBus, U: 'static>(
             Err(e) => {
                 if !flags.contains(PolkitFlags::DONT_REPLY) {
                     if e.has_name(SD_BUS_ERROR_INTERACTIVE_AUTHORIZATION_REQUIRED) {
-                        let _ = link.error(ERROR_INTERACTIVE_AUTHENTICATION_REQUIRED, Value::Null);
+                        let _ = link.error(ERROR_INTERACTIVE_AUTHENTICATION_REQUIRED, Value::NULL);
                     } else if errno_is_privilege(e.errno()) {
-                        let _ = link.error(ERROR_PERMISSION_DENIED, Value::Null);
+                        let _ = link.error(ERROR_PERMISSION_DENIED, Value::NULL);
                     }
                 }
                 return Err(e.errno());

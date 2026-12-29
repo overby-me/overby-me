@@ -22,7 +22,7 @@ use sd_basic::seccomp_bpf::{
 use sd_basic::syscall_list::{NATIVE_ARCH, seccomp_syscall_resolve_name};
 use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, Usec};
 use sd_basic::user_util::{GID_INVALID, UID_INVALID, uid_is_valid};
-use sd_basic::{Errno, Result, log_error_errno, log_full, log_full_errno};
+use sd_basic::{Errno, Result, log_error_errno, log_full};
 use sd_bus::{Encode, Variant};
 use sd_bus_shared::bus_util::bus_log_create_error;
 use sd_device::devname_from_devnum;
@@ -31,7 +31,8 @@ use sd_varlink::dispatch_table;
 use sd_varlink::json::{
     self, DispatchField, DispatchFlags, DispatchFn, MANDATORY, PERMISSIVE, ParseFlags, Value,
     VariantType, dispatch_full, dispatch_path, dispatch_string, dispatch_strv,
-    dispatch_strv_environment, dispatch_tristate, dispatch_uid_gid, json_log,
+    dispatch_strv_environment, dispatch_tristate, dispatch_uid_gid, json_log, json_log_errno,
+    json_log_errno_field,
 };
 
 use crate::nspawn_mount::{CustomMount, CustomMountType};
@@ -42,8 +43,8 @@ use crate::nspawn_settings::{
 
 /// `return json_log(v, flags, SYNTHETIC_ERRNO(EINVAL), ...)`
 macro_rules! refuse {
-    ($flags:expr, $errno:ident, $($arg:tt)+) => {{
-        json_log($flags, format_args!($($arg)+));
+    ($v:expr, $flags:expr, $errno:ident, $($arg:tt)+) => {{
+        json_log!($v, $flags, $($arg)+);
         return Err(Errno::$errno);
     }};
 }
@@ -63,6 +64,7 @@ const CGROUP_BLKIO_WEIGHT_DEFAULT: u64 = 500;
 
 fn oci_unexpected<T>(name: &str, v: &Value, flags: DispatchFlags, _: &mut T) -> Result {
     refuse!(
+        v,
         flags,
         EINVAL,
         "Unexpected OCI element '{name}' of type '{}'.",
@@ -72,6 +74,7 @@ fn oci_unexpected<T>(name: &str, v: &Value, flags: DispatchFlags, _: &mut T) -> 
 
 fn oci_unsupported<T>(name: &str, v: &Value, flags: DispatchFlags, _: &mut T) -> Result {
     refuse!(
+        v,
         flags,
         EOPNOTSUPP,
         "Unsupported OCI element '{name}' of type '{}'.",
@@ -130,11 +133,21 @@ fn oci_terminal(_name: &str, v: &Value, _flags: DispatchFlags, s: &mut Settings)
 fn oci_console_dimension(name: &str, v: &Value, flags: DispatchFlags, u: &mut u32) -> Result {
     let k = json::unsigned(v).unwrap_or_default();
     if k == 0 {
-        refuse!(flags, ERANGE, "Console size field '{name}' is too small.");
+        refuse!(
+            v,
+            flags,
+            ERANGE,
+            "Console size field '{name}' is too small."
+        );
     }
     // The kernel has 16 bits for each.
     if k > u16::MAX.into() {
-        refuse!(flags, ERANGE, "Console size field '{name}' is too large.");
+        refuse!(
+            v,
+            flags,
+            ERANGE,
+            "Console size field '{name}' is too large."
+        );
     }
     *u = k as u32;
     Ok(())
@@ -148,14 +161,14 @@ fn oci_console_size(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settin
     oci_dispatch(v, TABLE, flags, s)
 }
 
-fn oci_args(name: &str, v: &Value, flags: DispatchFlags, value: &mut Vec<String>) -> Result {
-    let mut l = Vec::new();
-    dispatch_strv(name, v, flags, &mut l)?;
+fn oci_args(_name: &str, v: &Value, flags: DispatchFlags, value: &mut Vec<String>) -> Result {
+    let l = json::variant_strv(v)
+        .map_err(|e| json_log_errno!(v, flags, e, "Cannot parse arguments as list of strings"))?;
     if l.is_empty() {
-        refuse!(flags, EINVAL, "Argument list empty, refusing.");
+        refuse!(v, flags, EINVAL, "Argument list empty, refusing.");
     }
     if l[0].is_empty() {
-        refuse!(flags, EINVAL, "Executable name is empty, refusing.");
+        refuse!(v, flags, EINVAL, "Executable name is empty, refusing.");
     }
     *value = l;
     Ok(())
@@ -173,17 +186,23 @@ fn oci_rlimit_type(
     flags: DispatchFlags,
     type_: &mut Option<u32>,
 ) -> Result {
-    let v = string(v);
-    let Some(z) = v.strip_prefix("RLIMIT_") else {
+    let s = string(v);
+    let Some(z) = s.strip_prefix("RLIMIT_") else {
         refuse!(
+            v,
             flags,
             EINVAL,
-            "rlimit entry's name does not begin with 'RLIMIT_', refusing: {v}"
+            "rlimit entry's name does not begin with 'RLIMIT_', refusing: {s}"
         );
     };
     *type_ = rlimit_from_string(z);
     if type_.is_none() {
-        refuse!(flags, EINVAL, "rlimit name unknown: {v}");
+        return Err(json_log_errno_field!(
+            v,
+            flags,
+            Errno::EINVAL,
+            "rlimit name unknown: {s}"
+        ));
     }
     Ok(())
 }
@@ -199,7 +218,7 @@ fn oci_rlimit_value(
     } else if let Some(u) = json::unsigned(v) {
         u
     } else {
-        refuse!(flags, ERANGE, "rlimits limit not unsigned, refusing.");
+        refuse!(v, flags, ERANGE, "rlimits limit not unsigned, refusing.");
     };
     Ok(())
 }
@@ -221,6 +240,7 @@ fn oci_rlimits(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings) -
         let limit = &mut s.rlimit[type_ as usize];
         if limit.is_some() {
             refuse!(
+                v,
                 flags,
                 EINVAL,
                 "rlimits array contains duplicate entry, refusing."
@@ -239,13 +259,14 @@ fn oci_capability_array(_name: &str, v: &Value, flags: DispatchFlags, mask: &mut
     for e in elements(v) {
         let Some(n) = e.as_str() else {
             refuse!(
+                v,
                 flags,
                 EINVAL,
                 "Entry in capabilities array is not a string."
             );
         };
         let Ok(cap) = capability_from_name(n) else {
-            refuse!(flags, EINVAL, "Unknown capability: {n}");
+            refuse!(v, flags, EINVAL, "Unknown capability: {n}");
         };
         m |= 1 << cap;
     }
@@ -282,7 +303,7 @@ fn oci_oom_score_adj(
 ) -> Result {
     let k = json::integer(v).unwrap_or_default();
     if !(OOM_SCORE_ADJ_MIN..=OOM_SCORE_ADJ_MAX).contains(&k) {
-        refuse!(flags, EINVAL, "oomScoreAdj value out of range: {k}");
+        refuse!(v, flags, EINVAL, "oomScoreAdj value out of range: {k}");
     }
     *oom_score_adjust = Some(k as i32);
     Ok(())
@@ -296,7 +317,7 @@ fn oci_supplementary_gids(
 ) -> Result {
     for e in elements(v) {
         if json::unsigned(e).is_none() {
-            refuse!(flags, EINVAL, "Supplementary GID entry is not a UID.");
+            refuse!(v, flags, EINVAL, "Supplementary GID entry is not a UID.");
         }
         let mut gid = GID_INVALID;
         dispatch_uid_gid(name, e, flags, &mut gid)?;
@@ -379,6 +400,7 @@ fn oci_hostname(
     let n = string(v);
     if !hostname_is_valid(n, ValidHostnameFlags::empty()) {
         refuse!(
+            v,
             flags,
             EINVAL,
             "Hostname string is not a valid hostname: {n}"
@@ -450,6 +472,7 @@ fn oci_mounts(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings) ->
         let destination = data.destination.unwrap_or_default();
         if !path_is_absolute(&destination) {
             refuse!(
+                e,
                 flags,
                 EINVAL,
                 "Mount destination not an absolute path: {destination}"
@@ -495,7 +518,7 @@ fn oci_namespace_type(_name: &str, v: &Value, flags: DispatchFlags, nsflags: &mu
         "uts" => libc::CLONE_NEWUTS,
         "user" => libc::CLONE_NEWUSER,
         "cgroup" => libc::CLONE_NEWCGROUP,
-        n => refuse!(flags, EINVAL, "Unknown namespace type, refusing: {n}"),
+        n => refuse!(v, flags, EINVAL, "Unknown namespace type, refusing: {n}"),
     };
     Ok(())
 }
@@ -513,6 +536,7 @@ fn oci_namespaces(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings
         if let Some(path) = data.path {
             if data.type_ != libc::CLONE_NEWNET {
                 refuse!(
+                    e,
                     flags,
                     EOPNOTSUPP,
                     "Specifying namespace path for non-network namespace is not supported."
@@ -520,6 +544,7 @@ fn oci_namespaces(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings
             }
             if s.network_namespace_path.is_some() {
                 refuse!(
+                    e,
                     flags,
                     EINVAL,
                     "Network namespace path specified more than once, refusing."
@@ -529,6 +554,7 @@ fn oci_namespaces(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings
         }
         if n & data.type_ != 0 {
             refuse!(
+                e,
                 flags,
                 EINVAL,
                 "Duplicate namespace specification, refusing."
@@ -539,6 +565,7 @@ fn oci_namespaces(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings
 
     if n & libc::CLONE_NEWNS == 0 {
         refuse!(
+            v,
             flags,
             EOPNOTSUPP,
             "Containers without a mount namespace aren't supported."
@@ -565,8 +592,8 @@ fn oci_uid_gid_range(
 ) -> Result {
     let k = json::unsigned(v).unwrap_or_default();
     match u32::try_from(k) {
-        Err(_) => refuse!(flags, ERANGE, "UID/GID out of range: {k}"),
-        Ok(0) => refuse!(flags, ERANGE, "UID/GID range can't be zero."),
+        Err(_) => refuse!(v, flags, ERANGE, "UID/GID out of range: {k}"),
+        Ok(0) => refuse!(v, flags, ERANGE, "UID/GID range can't be zero."),
         Ok(u) => *uid = u,
     }
     Ok(())
@@ -588,6 +615,7 @@ fn oci_uid_gid_mappings(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Se
         [] => return Ok(()),
         [e] => e,
         _ => refuse!(
+            v,
             flags,
             EOPNOTSUPP,
             "UID/GID mappings with more than one entry are not supported."
@@ -606,6 +634,7 @@ fn oci_uid_gid_mappings(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Se
 
     if data.range > u32::MAX - data.host_id || data.range > u32::MAX - data.container_id {
         refuse!(
+            v,
             flags,
             EINVAL,
             "UID/GID range goes beyond UID/GID validity range, refusing."
@@ -613,21 +642,22 @@ fn oci_uid_gid_mappings(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Se
     }
     if data.container_id != 0 {
         refuse!(
+            v,
             flags,
             EOPNOTSUPP,
             "UID/GID mappings with a non-zero container base are not supported."
         );
     }
     if data.range < 0x10000 {
-        json_log(
+        json_log!(
+            v,
             flags | DispatchFlags::WARNING,
-            format_args!(
-                "UID/GID mapping with less than 65536 UID/GIDS set up, you are looking for trouble."
-            ),
+            "UID/GID mapping with less than 65536 UID/GIDS set up, you are looking for trouble."
         );
     }
     if s.uid_range != UID_INVALID && (s.uid_shift != data.host_id || s.uid_range != data.range) {
         refuse!(
+            v,
             flags,
             EOPNOTSUPP,
             "Non-matching UID and GID mappings are not supported."
@@ -648,7 +678,7 @@ fn oci_device_type(
         "c" | "u" => libc::S_IFCHR,
         "b" => libc::S_IFBLK,
         "p" => libc::S_IFIFO,
-        t => refuse!(flags, EINVAL, "Unknown device type: {t}"),
+        t => refuse!(v, flags, EINVAL, "Unknown device type: {t}"),
     };
     *mode = *mode & !libc::S_IFMT | kind;
     Ok(())
@@ -658,7 +688,7 @@ fn oci_device_type(
 fn oci_device_major(_name: &str, v: &Value, flags: DispatchFlags, u: &mut u32) -> Result {
     let k = json::unsigned(v).unwrap_or_default();
     if k >= 1 << 12 {
-        refuse!(flags, ERANGE, "Device major {k} out of range.");
+        refuse!(v, flags, ERANGE, "Device major {k} out of range.");
     }
     *u = k as u32;
     Ok(())
@@ -667,7 +697,7 @@ fn oci_device_major(_name: &str, v: &Value, flags: DispatchFlags, u: &mut u32) -
 fn oci_device_minor(_name: &str, v: &Value, flags: DispatchFlags, u: &mut u32) -> Result {
     let k = json::unsigned(v).unwrap_or_default();
     if k >= 1 << 20 {
-        refuse!(flags, ERANGE, "Device minor {k} out of range.");
+        refuse!(v, flags, ERANGE, "Device minor {k} out of range.");
     }
     *u = k as u32;
     Ok(())
@@ -681,7 +711,7 @@ fn oci_device_file_mode(
 ) -> Result {
     let k = json::unsigned(v).unwrap_or_default();
     if k & !0o7777 != 0 {
-        refuse!(flags, ERANGE, "fileMode out of range, refusing.");
+        refuse!(v, flags, ERANGE, "fileMode out of range, refusing.");
     }
     *mode = *mode & !0o7777 | k as libc::mode_t;
     Ok(())
@@ -720,6 +750,7 @@ fn oci_devices(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings) -
             let (major, minor) = (node.major, node.minor);
             if major == u32::MAX || minor == u32::MAX {
                 refuse!(
+                    e,
                     flags,
                     EINVAL,
                     "Major/minor required when device node is device node."
@@ -727,17 +758,19 @@ fn oci_devices(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings) -
             }
             match devname_from_devnum(node.mode, makedev(major.into(), minor.into())) {
                 Ok(path) if oci_implicit_device(&path) => {
-                    log_full!(
-                        LOG_DEBUG,
+                    json_log!(
+                        e,
+                        flags | DispatchFlags::DEBUG,
                         "Ignoring devices item for device '{path}', as it is implicitly created anyway."
                     );
                     continue;
                 }
                 Ok(_) => {}
-                Err(e) => {
-                    log_full_errno!(
-                        LOG_DEBUG,
+                Err(errno) => {
+                    json_log_errno!(
                         e,
+                        flags | DispatchFlags::DEBUG,
+                        errno,
                         "Failed to resolve device node {major}:{minor}, ignoring"
                     );
                 }
@@ -768,13 +801,7 @@ fn oci_implicit_device(path: &str) -> bool {
 /// Only a path that stands for a slice.
 fn oci_cgroups_path(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings) -> Result {
     let p = string(v);
-    let log = |e: Errno, message: String| {
-        json_log(
-            flags,
-            format_args!("{message}: {}", sd_basic::errno::strerror(e)),
-        );
-        e
-    };
+    let log = |e: Errno, message: String| json_log_errno!(v, flags, e, "{message}");
     let slice = cg_path_get_slice(p).map_err(|e| {
         log(
             e,
@@ -789,6 +816,7 @@ fn oci_cgroups_path(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settin
     })?;
     if !path_equal(&backwards, p) {
         refuse!(
+            v,
             flags,
             EINVAL,
             "Control group path '{p}' does not refer to slice unit, refusing."
@@ -870,7 +898,7 @@ fn oci_cgroup_device_type(
     *mode = match string(v) {
         "c" => libc::S_IFCHR,
         "b" => libc::S_IFBLK,
-        n => refuse!(flags, EINVAL, "Control group device type unknown: {n}"),
+        n => refuse!(v, flags, EINVAL, "Control group device type unknown: {n}"),
     };
     Ok(())
 }
@@ -883,7 +911,7 @@ fn oci_cgroup_device_access(
 ) -> Result {
     let s = string(v);
     if let Some(c) = s.chars().find(|c| !"rwm".contains(*c)) {
-        refuse!(flags, EINVAL, "Unknown device access character '{c}'.");
+        refuse!(v, flags, EINVAL, "Unknown device access character '{c}'.");
     }
     (d.r, d.w, d.m) = (s.contains('r'), s.contains('w'), s.contains('m'));
     Ok(())
@@ -929,25 +957,26 @@ fn oci_cgroup_devices(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Sett
             // from it, so there is nothing to remove. The rule that takes the default of the kernel away
             // is usual, all others are worth a message.
             if !all || data.type_ != 0 || data.major != u32::MAX || data.minor != u32::MAX {
-                json_log(
+                json_log!(
+                    v,
                     flags | DispatchFlags::WARNING,
-                    format_args!(
-                        "Devices cgroup allow list with arbitrary 'allow' entries not supported, ignoring."
-                    ),
+                    "Devices cgroup allow list with arbitrary 'allow' entries not supported, ignoring."
                 );
             }
             continue;
         }
 
         if !data.r && !data.w && !data.m {
-            json_log(
+            json_log!(
+                v,
                 flags | DispatchFlags::LOG,
-                format_args!("Device cgroup allow list entry with no effect found, ignoring."),
+                "Device cgroup allow list entry with no effect found, ignoring."
             );
             continue;
         }
         if data.minor != u32::MAX && data.major == u32::MAX {
             refuse!(
+                v,
                 flags,
                 EOPNOTSUPP,
                 "Device cgroup allow list entries with minors but no majors not supported."
@@ -955,6 +984,7 @@ fn oci_cgroup_devices(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Sett
         }
         if data.major != u32::MAX && data.type_ == 0 {
             refuse!(
+                v,
                 flags,
                 EOPNOTSUPP,
                 "Device cgroup allow list entries with majors but no device node type not supported."
@@ -963,6 +993,7 @@ fn oci_cgroup_devices(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Sett
         if data.type_ == 0 {
             if !all {
                 refuse!(
+                    v,
                     flags,
                     EOPNOTSUPP,
                     "Device cgroup allow list entries with no type not supported."
@@ -991,10 +1022,10 @@ fn oci_cgroup_memory_limit(_name: &str, v: &Value, flags: DispatchFlags, m: &mut
         return Ok(());
     }
     let Some(k) = json::unsigned(v) else {
-        refuse!(flags, EINVAL, "Memory limit is not an unsigned integer.");
+        refuse!(v, flags, EINVAL, "Memory limit is not an unsigned integer.");
     };
     if k == u64::MAX {
-        refuse!(flags, ERANGE, "Memory limit too large: {k}");
+        refuse!(v, flags, ERANGE, "Memory limit too large: {k}");
     }
     *m = k;
     Ok(())
@@ -1043,8 +1074,7 @@ fn oci_cgroup_memory(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Setti
 
     if data.swap != u64::MAX {
         // Their limit is for memory and swap together, ours for swap alone.
-        let ignored =
-            |why: &str| json_log(flags | DispatchFlags::LOG, format_args!("{why}, ignoring."));
+        let ignored = |why: &str| json_log!(v, flags | DispatchFlags::LOG, "{why}, ignoring.");
         if data.limit == u64::MAX {
             ignored("swap limit without memory limit is not supported");
         } else if data.swap < data.limit {
@@ -1077,7 +1107,7 @@ struct CpuData {
 fn oci_cgroup_cpu_shares(_name: &str, v: &Value, flags: DispatchFlags, u: &mut u64) -> Result {
     let k = json::unsigned(v).unwrap_or_default();
     if !CGROUP_CPU_SHARES.contains(&k) {
-        refuse!(flags, ERANGE, "shares value out of range.");
+        refuse!(v, flags, ERANGE, "shares value out of range.");
     }
     *u = to_cgroup_weight(k, CGROUP_CPU_SHARES_DEFAULT);
     Ok(())
@@ -1086,7 +1116,7 @@ fn oci_cgroup_cpu_shares(_name: &str, v: &Value, flags: DispatchFlags, u: &mut u
 fn oci_cgroup_cpu_quota(_name: &str, v: &Value, flags: DispatchFlags, u: &mut u64) -> Result {
     let k = json::unsigned(v).unwrap_or_default();
     if k == 0 || k == u64::MAX {
-        refuse!(flags, ERANGE, "period/quota value out of range.");
+        refuse!(v, flags, ERANGE, "period/quota value out of range.");
     }
     *u = k;
     Ok(())
@@ -1099,11 +1129,8 @@ fn oci_cgroup_cpu_cpus(
     cpu_set: &mut CpuSet,
 ) -> Result {
     let n = string(v);
-    *cpu_set = parse_cpu_set(n).inspect_err(|_| {
-        json_log(
-            flags,
-            format_args!("Failed to parse CPU set specification: {n}"),
-        );
+    *cpu_set = parse_cpu_set(n).map_err(|e| {
+        json_log_errno_field!(v, flags, e, "Failed to parse CPU set specification: {n}")
     })?;
     Ok(())
 }
@@ -1161,7 +1188,7 @@ fn oci_cgroup_cpu(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings
             append_property(s, "CPUQuotaPeriodUSec", data.period)?;
         }
         (false, false) => {}
-        _ => refuse!(flags, EINVAL, "CPU quota and period not used together."),
+        _ => refuse!(v, flags, EINVAL, "CPU quota and period not used together."),
     }
     Ok(())
 }
@@ -1174,7 +1201,7 @@ fn oci_cgroup_block_io_weight(
 ) -> Result {
     let k = json::unsigned(v).unwrap_or_default();
     if !CGROUP_BLKIO_WEIGHT.contains(&k) {
-        refuse!(flags, ERANGE, "Block I/O weight out of range.");
+        refuse!(v, flags, ERANGE, "Block I/O weight out of range.");
     }
     append_property(
         s,
@@ -1206,12 +1233,9 @@ impl BlockDeviceData {
         Ok(data)
     }
 
-    fn path(&self, flags: DispatchFlags) -> Result<String> {
+    fn path(&self, v: &Value, flags: DispatchFlags) -> Result<String> {
         device_path_make_major_minor(libc::S_IFBLK, makedev(self.major.into(), self.minor.into()))
-            .inspect_err(|e| {
-                let e = sd_basic::errno::strerror(*e);
-                json_log(flags, format_args!("Failed to build device path: {e}"));
-            })
+            .map_err(|e| json_log_errno!(v, flags, e, "Failed to build device path"))
     }
 }
 
@@ -1249,10 +1273,10 @@ fn oci_cgroup_block_io_weight_device(
             continue;
         }
         if !CGROUP_BLKIO_WEIGHT.contains(&data.value) {
-            refuse!(flags, ERANGE, "Block I/O device weight out of range.");
+            refuse!(v, flags, ERANGE, "Block I/O device weight out of range.");
         }
         let weight = to_cgroup_weight(data.value, CGROUP_BLKIO_WEIGHT_DEFAULT);
-        append_property(s, "IODeviceWeight", [(data.path(flags)?, weight)])?;
+        append_property(s, "IODeviceWeight", [(data.path(v, flags)?, weight)])?;
     }
     Ok(())
 }
@@ -1293,9 +1317,9 @@ fn oci_cgroup_block_io_throttle(
     for e in elements(v) {
         let data = BlockDeviceData::dispatch(e, TABLE, flags, 0)?;
         if data.value == u64::MAX {
-            refuse!(flags, ERANGE, "Block I/O device rate out of range.");
+            refuse!(v, flags, ERANGE, "Block I/O device rate out of range.");
         }
-        append_property(s, pname, [(data.path(flags)?, data.value)])?;
+        append_property(s, pname, [(data.path(v, flags)?, data.value)])?;
     }
     Ok(())
 }
@@ -1345,7 +1369,12 @@ fn oci_pids_limit(_name: &str, v: &Value, flags: DispatchFlags, m: &mut u64) -> 
     } else if let Some(m) = json::unsigned(v) {
         m
     } else {
-        refuse!(flags, EINVAL, "pids limit not unsigned integer, refusing.");
+        refuse!(
+            v,
+            flags,
+            EINVAL,
+            "pids limit not unsigned integer, refusing."
+        );
     };
     Ok(())
 }
@@ -1385,10 +1414,15 @@ fn sysctl_key_valid(s: &str) -> bool {
 fn oci_sysctl(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings) -> Result {
     for (k, w) in v.as_object().into_iter().flatten() {
         let Some(m) = w.as_str() else {
-            refuse!(flags, EINVAL, "sysctl parameter is not a string, refusing.");
+            refuse!(
+                v,
+                flags,
+                EINVAL,
+                "sysctl parameter is not a string, refusing."
+            );
         };
         if !sysctl_key_valid(k) {
-            refuse!(flags, EINVAL, "sysctl key invalid, refusing: {k}");
+            refuse!(v, flags, EINVAL, "sysctl key invalid, refusing: {k}");
         }
         s.sysctl.extend([k.clone(), m.to_string()]);
     }
@@ -1461,10 +1495,11 @@ fn oci_seccomp_archs(
 ) -> Result {
     for e in elements(v) {
         let Some(name) = e.as_str() else {
-            refuse!(flags, EINVAL, "Architecture entry is not a string.");
+            refuse!(e, flags, EINVAL, "Architecture entry is not a string.");
         };
         let Some(a) = oci_seccomp_arch_from_string(name) else {
-            refuse!(flags, EINVAL, "Unknown architecture: {name}");
+            let e = json_log_errno_field!(e, flags, Errno::EINVAL, "Unknown architecture: {name}");
+            return Err(e);
         };
         sc.add_arch(a);
     }
@@ -1479,13 +1514,10 @@ struct SyscallRule {
 }
 
 fn oci_seccomp_action(_name: &str, v: &Value, flags: DispatchFlags, action: &mut u32) -> Result {
-    let v = string(v);
-    let Some(a) = oci_seccomp_action_from_string(v) else {
-        refuse!(
-            flags,
-            EINVAL,
-            "Unknown system call action '{v}': Invalid argument"
-        );
+    let s = string(v);
+    let Some(a) = oci_seccomp_action_from_string(s) else {
+        let what = "Unknown system call action";
+        return Err(json_log_errno!(v, flags, Errno::EINVAL, "{what} '{s}'"));
     };
     *action = a;
     Ok(())
@@ -1505,14 +1537,11 @@ fn oci_seccomp_op(
     flags: DispatchFlags,
     op: &mut Option<CompareFn>,
 ) -> Result {
-    let v = string(v);
-    *op = oci_seccomp_compare_from_string(v);
+    let s = string(v);
+    *op = oci_seccomp_compare_from_string(s);
     if op.is_none() {
-        refuse!(
-            flags,
-            EINVAL,
-            "Unknown seccomp operator '{v}': Invalid argument"
-        );
+        let what = "Unknown seccomp operator";
+        return Err(json_log_errno!(v, flags, Errno::EINVAL, "{what} '{s}'"));
     }
     Ok(())
 }
@@ -1557,9 +1586,10 @@ fn oci_seccomp_args(
         let compare = op(p.datum_a, p.datum_b.unwrap_or_default());
         // Not an error: buildah for example gives only one value where there should be two.
         if matches!(compare, Compare::MaskedEq(..)) != p.datum_b.is_some() {
-            json_log(
+            json_log!(
+                e,
                 flags | DispatchFlags::WARNING,
-                format_args!("Wrong number of system call arguments for JSON data, ignoring."),
+                "Wrong number of system call arguments for JSON data, ignoring."
             );
         }
         arguments.push((p.arg as usize, compare));
@@ -1582,7 +1612,7 @@ fn oci_seccomp_syscalls(
         let mut rule = SyscallRule::default();
         oci_dispatch(e, TABLE, flags, &mut rule)?;
         if rule.names.is_empty() {
-            refuse!(flags, EINVAL, "System call name list is empty.");
+            refuse!(e, flags, EINVAL, "System call name list is empty.");
         }
         for i in &rule.names {
             let Some(nr) = seccomp_syscall_resolve_name(i) else {
@@ -1612,13 +1642,14 @@ fn oci_seccomp(
         whole("syscalls", VariantType::Array, oci_seccomp_syscalls, 0),
     ];
     let Some(def) = v.get("defaultAction") else {
-        refuse!(flags, EINVAL, "defaultAction element missing.");
+        refuse!(v, flags, EINVAL, "defaultAction element missing.");
     };
-    let Some(def) = def.as_str() else {
-        refuse!(flags, EINVAL, "defaultAction is not a string.");
+    let Some(s) = def.as_str() else {
+        refuse!(def, flags, EINVAL, "defaultAction is not a string.");
     };
-    let Some(d) = oci_seccomp_action_from_string(def) else {
-        refuse!(flags, EINVAL, "Unknown default action: {def}");
+    let Some(d) = oci_seccomp_action_from_string(s) else {
+        let e = json_log_errno_field!(def, flags, Errno::EINVAL, "Unknown default action: {s}");
+        return Err(e);
     };
 
     // What seccomp_init() makes.
@@ -1637,9 +1668,10 @@ fn oci_rootfs_propagation(
 ) -> Result {
     let s = string(v);
     if s != "shared" {
-        json_log(
+        json_log!(
+            v,
             flags | DispatchFlags::DEBUG,
-            format_args!("Ignoring rootfsPropagation setting '{s}'."),
+            "Ignoring rootfsPropagation setting '{s}'."
         );
     }
     Ok(())
@@ -1650,10 +1682,10 @@ fn paths_of(v: &Value, flags: DispatchFlags) -> Result<Vec<&str>> {
     let mut paths = Vec::new();
     for e in elements(v) {
         let Some(p) = e.as_str() else {
-            refuse!(flags, EINVAL, "Path is not a string, refusing.");
+            refuse!(v, flags, EINVAL, "Path is not a string, refusing.");
         };
         if !path_is_absolute(p) {
-            refuse!(flags, EINVAL, "Path is not absolute, refusing: {p}");
+            refuse!(v, flags, EINVAL, "Path is not absolute, refusing: {p}");
         }
         if !oci_exclude_mount(p) {
             paths.push(p);
@@ -1728,7 +1760,7 @@ fn oci_linux(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings) -> 
 fn oci_hook_timeout(_name: &str, v: &Value, flags: DispatchFlags, u: &mut Usec) -> Result {
     let k = json::unsigned(v).unwrap_or_default();
     if k == 0 || k > (u64::MAX - 1) / USEC_PER_SEC {
-        refuse!(flags, ERANGE, "Hook timeout value out of range.");
+        refuse!(v, flags, ERANGE, "Hook timeout value out of range.");
     }
     *u = k * USEC_PER_SEC;
     Ok(())
@@ -1770,14 +1802,20 @@ fn oci_hooks(_name: &str, v: &Value, flags: DispatchFlags, s: &mut Settings) -> 
 fn oci_annotations(_name: &str, v: &Value, flags: DispatchFlags, _: &mut Settings) -> Result {
     for (k, w) in v.as_object().into_iter().flatten() {
         if k.is_empty() {
-            refuse!(flags, EINVAL, "Annotation with empty key, refusing.");
+            refuse!(v, flags, EINVAL, "Annotation with empty key, refusing.");
         }
-        let Some(w) = w.as_str() else {
-            refuse!(flags, EINVAL, "Annotation has non-string value, refusing.");
+        let Some(value) = w.as_str() else {
+            refuse!(
+                w,
+                flags,
+                EINVAL,
+                "Annotation has non-string value, refusing."
+            );
         };
-        json_log(
+        json_log!(
+            w,
             flags | DispatchFlags::DEBUG,
-            format_args!("Ignoring annotation '{k}' with value '{w}'."),
+            "Ignoring annotation '{k}' with value '{value}'."
         );
     }
     Ok(())
@@ -1809,11 +1847,11 @@ pub fn oci_load(text: Option<&str>, bundle: &str) -> Result<Settings> {
 
     let path = format!("{bundle}/config.json");
     let oci = match text {
-        Some(text) => json::parse(text, ParseFlags::empty()),
+        Some(text) => json::parse_with_source(text, &path, ParseFlags::empty()),
         None => {
             let mut f = std::fs::File::open(&path)
                 .map_err(|e| log_error_errno!(e, "Failed to parse '{path}'"))?;
-            json::parse_file(&mut f, ParseFlags::empty())
+            json::parse_file(&mut f, Some(&path), ParseFlags::empty())
         }
     }
     .map_err(|e| {
@@ -1861,7 +1899,7 @@ pub fn oci_load(text: Option<&str>, bundle: &str) -> Result<Settings> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use sd_basic::json::json;
 
     fn load(v: Value) -> Result<Settings> {
         oci_load(Some(&v.to_string()), "/bundle")

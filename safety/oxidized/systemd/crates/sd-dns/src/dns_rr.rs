@@ -19,7 +19,7 @@ use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, Usec, localtime_or_gmtime_usec
 use sd_basic::{Errno, Result, log_debug};
 use sd_varlink::dispatch_table;
 use sd_varlink::json::{
-    self, Builder, DispatchField, DispatchFlags, MANDATORY, Value, VariantType,
+    self, Builder, DispatchField, DispatchFlags, MANDATORY, Value, VariantType, json_log,
 };
 
 use crate::dns_answer::DnsAnswerFlags;
@@ -1224,7 +1224,7 @@ fn type_bitmap_to_json(types: &Bitmap) -> Value {
 /// Null if there is none.
 fn svc_params_to_json(params: &[DnsSvcParam]) -> Value {
     if params.is_empty() {
-        return Value::Null;
+        return Value::NULL;
     }
     params
         .iter()
@@ -1328,7 +1328,7 @@ pub fn dns_resource_record_to_json(rr: &DnsResourceRecord) -> Value {
         DnsRData::Generic(data) if rr.key.type_ == DNS_TYPE_OPENPGPKEY && !rr.unparsable => {
             b.base64("data", data)
         }
-        DnsRData::Generic(_) => return Value::Null,
+        DnsRData::Generic(_) => return Value::NULL,
     };
     b.build()
 }
@@ -1411,9 +1411,10 @@ pub fn dns_json_dispatch_resource_key(
     key: &mut Option<Rc<DnsResourceKey>>,
 ) -> Result {
     *key = Some(dns_resource_key_from_json(v).map_err(|_e| {
-        sd_varlink::json::json_log(
+        json_log!(
+            v,
             flags,
-            format_args!("JSON field '{name}' is not a valid resource record key."),
+            "JSON field '{name}' is not a valid resource record key."
         );
         Errno::EINVAL
     })?);

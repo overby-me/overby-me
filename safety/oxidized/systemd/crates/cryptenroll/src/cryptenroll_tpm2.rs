@@ -51,8 +51,9 @@ fn search_policy_hash(cd: &CryptDevice, policy_hash: &[Vec<u8>]) -> Result<Optio
                     "TPM2 token data lacks 'tpm2-policy-hash' field."
                 ));
             }
-            Some(Value::Array(a)) => a.as_slice(),
-            Some(single) => std::slice::from_ref(single),
+            Some(v) => v
+                .as_array()
+                .map_or(std::slice::from_ref(v), |a| a.as_slice()),
         };
         if hashes.len() != policy_hash.len() {
             continue;

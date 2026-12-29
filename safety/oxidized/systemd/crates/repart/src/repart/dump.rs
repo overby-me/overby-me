@@ -117,7 +117,7 @@ impl Context {
         }
 
         if let Some(link) = &self.link {
-            let mut parameters = serde_json::Map::new();
+            let mut parameters = sd_basic::json::Map::new();
             // Varlink has no dashes in the names of enums.
             parameters.insert("phase".into(), phase.as_str().replace('-', "_").into());
             if let Some(object) = object.filter(|o| !o.is_empty()) {
@@ -126,7 +126,7 @@ impl Context {
             if let Some(percent) = percent {
                 parameters.insert("progress".into(), percent.into());
             }
-            if let Err(e) = link.notify(Value::Object(parameters)) {
+            if let Err(e) = link.notify(Value::from(parameters)) {
                 log_debug_errno!(
                     e,
                     "Failed to send varlink notify progress notification, ignoring"

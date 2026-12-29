@@ -117,7 +117,7 @@ fn varlink_error_for_enroll(link: &VarlinkLink<Service>, e: Errno) -> Result {
         Errno::ENOSTR => "FidoActionTimeout",
         e => return link.error_errno(e),
     };
-    link.error(&format!("io.systemd.CryptEnroll.{name}"), Value::Null)
+    link.error(&format!("io.systemd.CryptEnroll.{name}"), Value::NULL)
 }
 
 /// A device by its path, `None` for "auto".
@@ -276,10 +276,7 @@ fn vl_method_enroll(
 
     let mut reply = Builder::new().integer("slot", slot);
     if !wiped.is_empty() {
-        reply = reply.pair(
-            "wipedSlots",
-            Value::Array(wiped.into_iter().map(Value::from).collect()),
-        );
+        reply = reply.pair("wipedSlots", Value::from_iter(wiped));
     }
     if let Some(key) = &recovery_key {
         link.set_output_sensitive();
@@ -298,7 +295,7 @@ fn vl_method_list_slots(
     flags: MethodFlags,
 ) -> Result {
     if !flags.contains(MethodFlags::MORE) {
-        return link.error(ERROR_EXPECTED_MORE, Value::Null);
+        return link.error(ERROR_EXPECTED_MORE, Value::NULL);
     }
     const TABLE: &[DispatchField<Option<String>>] = &[DispatchField {
         name: "node",
@@ -330,7 +327,7 @@ fn vl_method_list_slots(
                 .string_non_empty("type", kind.as_deref()),
         )?;
     }
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 pub fn cryptenroll_varlink_server() -> Result {

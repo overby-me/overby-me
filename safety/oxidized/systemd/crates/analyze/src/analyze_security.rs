@@ -2274,7 +2274,7 @@ fn load_policy(args: &Args) -> Result<Option<Value>> {
         let failed =
             |e, line, column| log_error_errno!(e, "Failed to parse '{path}' at {line}:{column}");
         let mut f = File::open(path).map_err(|e| failed(errno_of(&e), 0, 0))?;
-        return parse_file(&mut f, ParseFlags::MUST_BE_OBJECT)
+        return parse_file(&mut f, Some(path), ParseFlags::MUST_BE_OBJECT)
             .map(Some)
             .map_err(|e| failed(e.errno, e.line, e.column));
     }
@@ -2285,7 +2285,7 @@ fn load_policy(args: &Args) -> Result<Option<Value>> {
         Err(Errno::ENOENT) => return Ok(None),
         Err(e) => return Err(e),
     };
-    parse_file(&mut f, ParseFlags::MUST_BE_OBJECT)
+    parse_file(&mut f, Some(&pp), ParseFlags::MUST_BE_OBJECT)
         .map(Some)
         .map_err(|e| {
             log_error_errno!(

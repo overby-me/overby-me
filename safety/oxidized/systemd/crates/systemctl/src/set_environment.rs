@@ -31,7 +31,7 @@ pub fn verb_show_environment(_args: &[String], _data: usize, c: &mut Context) ->
             let (name, value) = split_assignment(text)?;
             v.insert(name.into(), value.into());
         }
-        let v = (!v.is_empty()).then_some(Value::Object(v));
+        let v = (!v.is_empty()).then_some(Value::from(v));
         json::dump_stdout(v.as_ref(), c.output.to_json_format_flags())?;
     } else {
         for text in &environment {

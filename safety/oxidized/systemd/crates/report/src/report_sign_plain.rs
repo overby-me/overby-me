@@ -200,7 +200,7 @@ fn vl_method_sign(_: &mut (), link: &Link<()>, parameters: &Value, _: MethodFlag
         .base64("signature", &signature)
         .string("key", public_key(&pkey)?.as_str())
         .build();
-    link.reply(Builder::new().pair("data", Value::Array(vec![data])))
+    link.reply(Builder::new().pair("data", Value::from(vec![data])))
 }
 
 fn public_key_generate(mf: &MetricFamily<(), ()>, link: &Link<()>, _: &mut ()) -> Result {

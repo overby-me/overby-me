@@ -8,6 +8,7 @@ use sd_basic::env_util::secure_getenv;
 use sd_basic::extract_word::ExtractFlags;
 use sd_basic::fdset::FdSet;
 use sd_basic::fileio::{ReadFullFileFlags, read_full_fd};
+use sd_basic::json::{ParseFlags, Value, parse_with_source};
 use sd_basic::parse_util::{parse_pid, safe_atou, safe_atou64};
 use sd_basic::pidfd_util::pidfd_get_inode_id_self_cached;
 use sd_basic::process_util::getpid_cached;
@@ -15,7 +16,6 @@ use sd_basic::sd_daemon::SD_LISTEN_FDS_START;
 use sd_basic::strv::strv_split_full;
 use sd_basic::unit_name::{UnitNameFlags, unit_name_is_valid};
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_warning, log_warning_errno};
-use serde_json::Value;
 use systemd_core::manager::ListenFdsTag;
 use systemd_core::service::{SERVICE_FDSTORE_MAPPING_FDNAME, SERVICE_FDSTORE_SUB_FDNAME_PREFIX};
 
@@ -71,18 +71,11 @@ fn parse_listen_fds_env() -> Result<Vec<String>> {
 
 /// `{ "unit-name.service": [ { "name": "fdname1", "index": 1 }, ... ], ... }`, by index.
 fn parse_listen_fds_mapping(data: &[u8]) -> Result<HashMap<u64, ListenFdsTag>> {
-    let root = match serde_json::from_slice(data) {
-        Ok(Value::Object(root)) => root,
-        _ => {
-            return Err(log_warning_errno!(
-                Errno::EINVAL,
-                "Failed to parse fdstore-mapping JSON"
-            ));
-        }
-    };
+    let root = parse_with_source(data, "fdstore-mapping", ParseFlags::MUST_BE_OBJECT)
+        .map_err(|e| log_warning_errno!(e.errno, "Failed to parse fdstore-mapping JSON"))?;
 
     let mut index_to_tag = HashMap::new();
-    for (unit_id, fds_json) in &root {
+    for (unit_id, fds_json) in root.as_object().into_iter().flatten() {
         if !unit_name_is_valid(unit_id, UnitNameFlags::ANY) {
             log_warning!("fdstore-mapping has invalid unit name '{unit_id}', skipping.");
             continue;

@@ -192,7 +192,7 @@ const OPTIONAL_FIELDS: &[&str] = &[
 
 fn user_group_data(parameters: &Value) -> Result<UserGroupData> {
     let mut data = UserGroupData {
-        record: Value::Null,
+        record: Value::NULL,
         incomplete: false,
     };
     json::dispatch(
@@ -234,7 +234,7 @@ impl UserDBIterator {
             flags,
             links: VecDeque::new(),
             method: "",
-            query: Value::Null,
+            query: Value::NULL,
             more: false,
             nss_covered: false,
             nss_iterating: None,
@@ -943,7 +943,7 @@ pub fn userdb_by_uid(
 
 /// All users, except the 64K foreign ones. See [`userdb_iterator_get`].
 pub fn userdb_all(m: Option<&UserDBMatch>, flags: UserDBFlags) -> Result<UserDBIterator> {
-    let query = query_append_uid_match(Value::Null, m)?;
+    let query = query_append_uid_match(Value::NULL, m)?;
     let mut iterator = UserDBIterator::new(LookupWhat::User, flags);
     let qr = iterator.start_query(GET_USER_RECORD, true, &query, None);
     if iterator.use_nss(qr.is_ok() && iterator.nss_covered) {
@@ -1204,7 +1204,7 @@ pub fn groupdb_by_gid(
 
 /// All groups, except the 64K foreign ones. See [`groupdb_iterator_get`].
 pub fn groupdb_all(m: Option<&UserDBMatch>, flags: UserDBFlags) -> Result<UserDBIterator> {
-    let query = query_append_gid_match(Value::Null, m)?;
+    let query = query_append_gid_match(Value::NULL, m)?;
     let mut iterator = UserDBIterator::new(LookupWhat::Group, flags);
     let qr = iterator.start_query(GET_GROUP_RECORD, true, &query, None);
     if iterator.use_nss(qr.is_ok() && iterator.nss_covered) {
@@ -1358,7 +1358,7 @@ pub fn membershipdb_by_group(name: &str, flags: UserDBFlags) -> Result<UserDBIte
 /// All memberships. See [`membershipdb_iterator_get`].
 pub fn membershipdb_all(flags: UserDBFlags) -> Result<UserDBIterator> {
     let mut iterator = UserDBIterator::new(LookupWhat::Membership, flags);
-    let (qr, nss) = membershipdb_start(&mut iterator, &Value::Null)?;
+    let (qr, nss) = membershipdb_start(&mut iterator, &Value::NULL)?;
     if nss {
         iterator.nss_iterating = Some(NssIterator::Group(GroupIterator::new()));
     }

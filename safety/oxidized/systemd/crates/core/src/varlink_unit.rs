@@ -61,7 +61,7 @@ const VARLINK_ERROR_UNIT_PROPERTY_NOT_SUPPORTED: &str = "io.systemd.Unit.Propert
 
 fn emergency_action_build_json(action: EmergencyAction) -> Value {
     if action == EmergencyAction::None {
-        return Value::Null;
+        return Value::NULL;
     }
     Value::from(json::json_underscorify(action.as_str()))
 }
@@ -69,7 +69,7 @@ fn emergency_action_build_json(action: EmergencyAction) -> Value {
 fn unit_dependencies_build_json(m: &Manager, u: UnitIdx, d: UnitDependency) -> Value {
     match m[u].dependencies.get(&d) {
         Some(others) => list_build_json(others.keys(), |other| Value::from(m[*other].id.as_str())),
-        None => Value::Null,
+        None => Value::NULL,
     }
 }
 
@@ -248,7 +248,7 @@ fn markers_build_json(markers: u32) -> Value {
 
 fn activation_details_build_json(details: Option<&ActivationDetails>) -> Value {
     let Some(details) = details else {
-        return Value::Null;
+        return Value::NULL;
     };
     list_build_json(activation_details_append_pair(details), |(key, value)| {
         Builder::new().pair("type", key).pair("name", value).build()
@@ -356,10 +356,10 @@ fn load_unit_and_check(m: &mut Manager, link: &VarlinkLink, name: &str) -> Resul
     // That gives us an object whether or not there is such a unit.
     match m[u].load_state {
         UnitLoadState::NotFound | UnitLoadState::Stub | UnitLoadState::Merged => {
-            varlink_error_sent(link.error(VARLINK_ERROR_UNIT_NO_SUCH_UNIT, Value::Null))
+            varlink_error_sent(link.error(VARLINK_ERROR_UNIT_NO_SUCH_UNIT, Value::NULL))
         }
         UnitLoadState::BadSetting => {
-            varlink_error_sent(link.error("io.systemd.Unit.UnitError", Value::Null))
+            varlink_error_sent(link.error("io.systemd.Unit.UnitError", Value::NULL))
         }
         UnitLoadState::Error => {
             // Upstream sends its negative errno, and its error ID in place of the name.
@@ -375,7 +375,7 @@ fn load_unit_and_check(m: &mut Manager, link: &VarlinkLink, name: &str) -> Resul
             )
         }
         UnitLoadState::Masked => {
-            varlink_error_sent(link.error("io.systemd.Unit.UnitMasked", Value::Null))
+            varlink_error_sent(link.error("io.systemd.Unit.UnitMasked", Value::NULL))
         }
         _ => Ok(u),
     }
@@ -474,7 +474,7 @@ fn list_unit_one_with_selinux_access_check(
     u: UnitIdx,
 ) -> Result {
     if mac_selinux_unit_access_check_varlink!(m, u, link, "status").is_err() {
-        return link.error(ERROR_PERMISSION_DENIED, Value::Null);
+        return link.error(ERROR_PERMISSION_DENIED, Value::NULL);
     }
     list_unit_one(m, link, u)
 }
@@ -500,7 +500,7 @@ pub fn vl_method_list_units(
     }
 
     if !flags.contains(MethodFlags::MORE) {
-        return link.error(ERROR_EXPECTED_MORE, Value::Null);
+        return link.error(ERROR_EXPECTED_MORE, Value::NULL);
     }
     link.set_sentinel(Some(VARLINK_ERROR_UNIT_NO_SUCH_UNIT))?;
     for u in m.all_units() {
@@ -575,32 +575,31 @@ fn parse_unit_markers(
     flags: DispatchFlags,
     markers: &mut Option<(u32, u32)>,
 ) -> Result {
-    let refuse = |message: std::fmt::Arguments<'_>, e: Errno| {
-        json::json_log(flags, message);
-        Err(e)
-    };
     let (mut some_plus_minus, mut some_absolute) = (false, false);
     let (mut settings, mut mask) = (0, 0);
 
     let words = v.as_array().map_or(&[][..], Vec::as_slice);
     for e in words {
         let Some(word) = e.as_str() else {
-            return refuse(
-                format_args!("Marker is not an array of strings."),
-                Errno::EINVAL,
-            );
+            json::json_log!(v, flags, "Marker is not an array of strings.");
+            return Err(Errno::EINVAL);
         };
         match parse_unit_marker(word, &mut settings, &mut mask) {
             Ok(true) => some_plus_minus = true,
             Ok(false) => some_absolute = true,
-            Err(e) => return refuse(format_args!("Failed to parse marker '{word}'."), e),
+            Err(e) => {
+                let what = "Failed to parse marker";
+                return Err(json::json_log_errno_field!(v, flags, e, "{what} '{word}'."));
+            }
         }
     }
     if some_plus_minus && some_absolute {
-        return refuse(
-            format_args!("Absolute and non-absolute markers in the same setting."),
-            Errno::EINVAL,
+        json::json_log!(
+            v,
+            flags,
+            "Absolute and non-absolute markers in the same setting."
         );
+        return Err(Errno::EINVAL);
     }
     if some_absolute || words.is_empty() {
         mask = u32::MAX;
@@ -664,7 +663,7 @@ pub fn vl_method_set_unit_properties(
 
     let u = load_unit_and_check(m, link, p.name.as_deref().unwrap_or_default())?;
     if mac_selinux_unit_access_check_varlink!(m, u, link, "start").is_err() {
-        return link.error(ERROR_PERMISSION_DENIED, Value::Null);
+        return link.error(ERROR_PERMISSION_DENIED, Value::NULL);
     }
     if !varlink_verify_polkit_async(m, link, "org.freedesktop.systemd1.manage-units", &[])? {
         return Ok(());
@@ -673,5 +672,5 @@ pub fn vl_method_set_unit_properties(
     if let Some((markers, mask)) = p.properties.markers {
         m[u].markers = unit_normalize_markers(m[u].markers & !mask, markers);
     }
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }

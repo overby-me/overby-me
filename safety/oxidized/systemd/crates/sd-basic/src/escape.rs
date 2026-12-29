@@ -143,7 +143,7 @@ pub fn cunescape_one(p: &[u8], accept_nul: bool) -> Result<Unescaped> {
         }
         b'0'..=b'7' => {
             let digits = p.get(..3).ok_or(Errno::EINVAL)?;
-            let value = digits.iter().try_fold(0u32, |v, c| {
+            let value = digits.iter().try_fold(0u32, |v, c| -> Result<u32> {
                 Ok(v << 3 | u32::from(unoctchar(*c).ok_or(Errno::EINVAL)?))
             })?;
             if (value == 0 && !accept_nul) || value > 255 {

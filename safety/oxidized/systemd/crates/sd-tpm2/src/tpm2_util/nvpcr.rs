@@ -69,7 +69,7 @@ fn nvpcr_data_load(name: &str) -> Result<NvPCRData> {
     let fname = format!("{name}.nvpcr");
     let (mut f, path) = search_and_fopen(&fname, None, &conf_paths("nvpcr"))
         .map_err(|e| log_debug_errno!(e, "Failed to open NvPCR definition '{fname}'"))?;
-    let v = json::parse_file(&mut f, json::ParseFlags::empty())
+    let v = json::parse_file(&mut f, Some(&path), json::ParseFlags::empty())
         .map_err(|e| log_debug_errno!(e.errno, "Failed to load '{path}'"))?;
     let mut p = NvPCRData {
         name: None,

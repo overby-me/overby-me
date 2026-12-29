@@ -829,7 +829,7 @@ impl DhcpMessage {
         // Fields that contain only zeroes, or options, are left out.
         let field = |flag: u8, data: &[u8]| {
             let used = overload & flag == 0 && data.iter().any(|b| *b != 0);
-            if used { json::hex(data) } else { Value::Null }
+            if used { json::hex(data) } else { Value::NULL }
         };
         json::Builder::new()
             .unsigned("op", h.op)

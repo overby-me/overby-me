@@ -390,7 +390,7 @@ pub fn manager_deserialize(m: &mut Manager) -> Result {
     };
     log_debug!("Deserializing...");
 
-    let v = json::parse_file(&mut File::from(fd), ParseFlags::empty()).map_err(|e| {
+    let v = json::parse_file(&mut File::from(fd), None, ParseFlags::empty()).map_err(|e| {
         log_debug_errno!(
             e.errno,
             "Failed to parse json (line={}, column={})",

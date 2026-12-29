@@ -49,9 +49,11 @@ pub fn json_dispatch_tpm2_algorithm(
             Ok(())
         }
         _ => {
-            json::json_log(
+            json::json_log!(
+                v,
                 flags,
-                format_args!("Invalid hash algorithm: {}", s.unwrap_or("(null)")),
+                "Invalid hash algorithm: {}",
+                s.unwrap_or("(null)")
             );
             Err(Errno::EINVAL)
         }
@@ -396,12 +398,14 @@ pub fn tpm2_pcrlock_policy_load(path: Option<&str>) -> Result<Option<Tpm2PCRLock
         Err(Errno::ENOENT) => return Ok(None),
         r => r.map_err(|e| log_error_errno!(e, "Failed to load TPM2 pcrlock policy file"))?,
     };
-    let v = json::parse_file(&mut f, json::ParseFlags::empty()).map_err(|e| {
-        log_error_errno!(
-            e.errno,
-            "Failed to parse existing pcrlock policy file '{discovered_path}'"
-        )
-    })?;
+    let v = json::parse_file(&mut f, Some(&discovered_path), json::ParseFlags::empty()).map_err(
+        |e| {
+            log_error_errno!(
+                e.errno,
+                "Failed to parse existing pcrlock policy file '{discovered_path}'"
+            )
+        },
+    )?;
     tpm2_pcrlock_policy_from_json(&v).map(Some)
 }
 

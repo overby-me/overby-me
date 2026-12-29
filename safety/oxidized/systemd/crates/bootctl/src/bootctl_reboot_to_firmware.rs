@@ -62,9 +62,9 @@ pub fn vl_method_set_reboot_to_firmware(
     link.dispatch(parameters, SET_DISPATCH_TABLE, &mut p)?;
     varlink_check_privileged_peer(link)?;
     match efi_set_reboot_to_firmware(p.state) {
-        Err(e) if errno_is_not_supported(e) => link.error(NOT_SUPPORTED, Value::Null),
+        Err(e) if errno_is_not_supported(e) => link.error(NOT_SUPPORTED, Value::NULL),
         Err(e) => Err(e),
-        Ok(()) => link.reply(Value::Null),
+        Ok(()) => link.reply(Value::NULL),
     }
 }
 
@@ -76,7 +76,7 @@ pub fn vl_method_get_reboot_to_firmware(
 ) -> Result {
     link.dispatch_empty(parameters)?;
     match efi_get_reboot_to_firmware() {
-        Err(e) if errno_is_not_supported(e) => link.error(NOT_SUPPORTED, Value::Null),
+        Err(e) if errno_is_not_supported(e) => link.error(NOT_SUPPORTED, Value::NULL),
         r => link.reply(Builder::new().boolean("state", r?).build()),
     }
 }

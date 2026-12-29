@@ -134,7 +134,7 @@ fn read_event_log() -> Result<Vec<Value>> {
     let mut vl = Varlink::connect_address("/run/systemd/io.systemd.PCRLock")
         .map_err(|e| log_debug_errno!(e, "Failed to connect to pcrlock"))?;
     let replies = vl
-        .collect("io.systemd.PCRLock.ReadEventLog", Value::Null)
+        .collect("io.systemd.PCRLock.ReadEventLog", Value::NULL)
         .map_err(|e| {
             log_debug_errno!(
                 e,

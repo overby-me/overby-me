@@ -160,7 +160,7 @@ fn build_group_json(info: &UserNamespaceInfo, offset: u32) -> Value {
 
 /// Tells the client, and returns the errno that the method has to end with.
 fn error(link: &Link, id: &str) -> Errno {
-    link.error(id, Value::Null)
+    link.error(id, Value::NULL)
         .err()
         .unwrap_or(Errno::ENOTRECOVERABLE)
 }
@@ -173,7 +173,7 @@ fn lookup(
     start: fn(&UserNamespaceInfo) -> u32,
 ) -> Result<(UserNamespaceInfo, u32)> {
     if p.service.as_deref() != Some(SERVICE) {
-        link.error("io.systemd.UserDatabase.BadService", Value::Null)?;
+        link.error("io.systemd.UserDatabase.BadService", Value::NULL)?;
     }
     let not_found = || error(link, "io.systemd.UserDatabase.NoRecordFound");
     let load = |r: Result<UserNamespaceInfo>| {
@@ -209,7 +209,7 @@ fn lookup(
     } else {
         link.error(
             "io.systemd.UserDatabase.EnumerationNotSupported",
-            Value::Null,
+            Value::NULL,
         )?;
         return Err(Errno::EOPNOTSUPP);
     };
@@ -219,7 +219,7 @@ fn lookup(
     if p.name.is_some() && uid_is_valid(p.id) && p.id != start(&info) + offset {
         link.error(
             "io.systemd.UserDatabase.ConflictingRecordFound",
-            Value::Null,
+            Value::NULL,
         )?;
     }
     Ok((info, offset))
@@ -282,10 +282,10 @@ fn vl_method_get_memberships(
         &mut p,
     )?;
     if p.service.as_deref() != Some(SERVICE) {
-        return link.error("io.systemd.UserDatabase.BadService", Value::Null);
+        return link.error("io.systemd.UserDatabase.BadService", Value::NULL);
     }
     // There are no auxiliary groups for namespaces.
-    link.error("io.systemd.UserDatabase.NoRecordFound", Value::Null)
+    link.error("io.systemd.UserDatabase.NoRecordFound", Value::NULL)
 }
 
 /// UIDs or GIDs, which are looked for in the same way.
@@ -790,7 +790,7 @@ fn test_userns_api_support(link: &Link) -> Result {
     if !supported {
         link.error(
             "io.systemd.NamespaceResource.UserNamespaceInterfaceNotSupported",
-            Value::Null,
+            Value::NULL,
         )?;
     }
     Ok(())
@@ -961,7 +961,7 @@ fn fdstore_push(userns_inode: u64, fd: BorrowedFd<'_>) -> Result {
     sd_pid_notify_with_fds(
         0,
         false,
-        &format!("FDSTORE=1\nFDNAME=userns-{userns_inode}\n"),
+        format!("FDSTORE=1\nFDNAME=userns-{userns_inode}\n"),
         &[fd],
     )
     .map(drop)
@@ -1041,7 +1041,7 @@ fn vl_method_allocate_user_range(
     if p.delegate_container_ranges as usize > USER_NAMESPACE_DELEGATIONS_MAX {
         return link.error(
             "io.systemd.NamespaceResource.TooManyDelegations",
-            Value::Null,
+            Value::NULL,
         );
     }
 
@@ -1133,7 +1133,7 @@ fn vl_method_allocate_user_range(
                 Errno::EEXIST => "NameExists",
                 e => return Err(e),
             };
-            return link.error(&format!("io.systemd.NamespaceResource.{id}"), Value::Null);
+            return link.error(&format!("io.systemd.NamespaceResource.{id}"), Value::NULL);
         }
     };
     userns_registry_store(dir_fd, &info)?;
@@ -1255,11 +1255,11 @@ fn vl_method_register_user_namespace(
     if !inode_slot_is_available(dir_fd, userns_fd, c.bpf.as_ref(), userns_inode)? {
         return link.error(
             "io.systemd.NamespaceResource.UserNamespaceExists",
-            Value::Null,
+            Value::NULL,
         );
     }
     if !name_is_available(dir_fd, &userns_name)? {
-        return link.error("io.systemd.NamespaceResource.NameExists", Value::Null);
+        return link.error("io.systemd.NamespaceResource.NameExists", Value::NULL);
     }
     let info = UserNamespaceInfo {
         name: Some(userns_name),
@@ -1438,19 +1438,19 @@ fn vl_method_add_cgroup_to_user_namespace(
     if info.size == 0 {
         return link.error(
             "io.systemd.NamespaceResource.UserNamespaceWithoutUserRange",
-            Value::Null,
+            Value::NULL,
         );
     }
     if info.cgroups.contains(&cgroup_id) {
         return link.error(
             "io.systemd.NamespaceResource.ControlGroupAlreadyAdded",
-            Value::Null,
+            Value::NULL,
         );
     }
     if info.cgroups.len() > USER_NAMESPACE_CGROUPS_DELEGATE_MAX {
         return link.error(
             "io.systemd.NamespaceResource.TooManyControlGroups",
-            Value::Null,
+            Value::NULL,
         );
     }
     // Both the user namespace and the cgroup have to be the client's, unless that is root.
@@ -1458,7 +1458,7 @@ fn vl_method_add_cgroup_to_user_namespace(
         .peer_uid()
         .map_err(|e| log_debug_errno!(e, "Failed to get connection peer"))?;
     if peer_uid != 0 && (peer_uid != info.owner || cgroup_st.st_uid != info.owner) {
-        return link.error(ERROR_PERMISSION_DENIED, Value::Null);
+        return link.error(ERROR_PERMISSION_DENIED, Value::NULL);
     }
 
     info.add_cgroup(cgroup_id);
@@ -1733,12 +1733,12 @@ fn vl_method_add_netif_to_user_namespace(
     if info.netifs.len() > USER_NAMESPACE_NETIFS_DELEGATE_MAX {
         return link.error(
             "io.systemd.NamespaceResource.TooManyNetworkInterfaces",
-            Value::Null,
+            Value::NULL,
         );
     }
     let peer_uid = link.peer_uid()?;
     if peer_uid != 0 && peer_uid != info.owner {
-        return link.error(ERROR_PERMISSION_DENIED, Value::Null);
+        return link.error(ERROR_PERMISSION_DENIED, Value::NULL);
     }
 
     // There is no space for a readable name that nobody else can take, so it is a hash. The alternative name says more.

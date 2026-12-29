@@ -19,7 +19,7 @@ use sd_basic::path_util::{last_path_component, path_join};
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_full_errno, log_info};
 use sd_shared::crypto_util::{Argon2IdParameters, kdf_argon2id_derive, kdf_hkdf_sha256};
 use sd_shared::format_table::{Cell, Table};
-use sd_varlink::json::{self, Builder, ParseFlags, Value};
+use sd_varlink::json::{self, Builder, Kind, ParseFlags, Value};
 
 use super::*;
 use crate::log_debug_synthetic;
@@ -82,7 +82,7 @@ impl Default for Tpm2Luks2 {
 }
 
 pub fn tpm2_make_pcr_json_array(mask: u32) -> Value {
-    Value::Array(pcrs_in_mask(mask).map(Value::from).collect())
+    pcrs_in_mask(mask).collect()
 }
 
 pub fn tpm2_parse_pcr_json_array(v: &Value) -> Result<u32> {
@@ -115,7 +115,7 @@ pub fn tpm2_parse_pcr_json_array(v: &Value) -> Result<u32> {
 fn tpm2_make_shard_array(data: &[Vec<u8>], encode: fn(&[u8]) -> Value) -> Value {
     match data {
         [single] => encode(single),
-        _ => Value::Array(data.iter().map(|d| encode(d)).collect()),
+        _ => data.iter().map(|d| encode(d)).collect(),
     }
 }
 
@@ -196,15 +196,15 @@ fn tpm2_parse_shard_array(
     name: &str,
     decode: fn(&Value) -> Result<Vec<u8>>,
 ) -> Result<Vec<Vec<u8>>> {
-    let items = match v {
-        Value::Array(a) if a.is_empty() => {
+    let items = match v.kind() {
+        Kind::Array(a) if a.is_empty() => {
             return Err(log_debug_synthetic!(
                 Errno::EINVAL,
                 "TPM2 token data contains empty '{name}' array."
             ));
         }
-        Value::Array(a) => a.as_slice(),
-        single => std::slice::from_ref(single),
+        Kind::Array(a) => a.as_slice(),
+        _ => std::slice::from_ref(v),
     };
     items
         .iter()
@@ -503,7 +503,7 @@ fn open_pcr_file(path: Option<&str>, default: &str, what: &str) -> Result<(std::
 /// The JSON file with signatures of PCR policies.
 pub fn tpm2_load_pcr_signature(path: Option<&str>) -> Result<Value> {
     let (mut f, path) = open_pcr_file(path, "tpm2-pcr-signature.json", "TPM PCR signature")?;
-    json::parse_file(&mut f, ParseFlags::empty()).map_err(|e| {
+    json::parse_file(&mut f, Some(&path), ParseFlags::empty()).map_err(|e| {
         log_debug_errno!(
             e.errno,
             "Failed to parse TPM PCR signature JSON object '{path}'"

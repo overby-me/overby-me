@@ -1505,7 +1505,7 @@ pub fn vl_method_install(
     };
     let root = p.root.open(link)?;
     let esp = match find_esp_and_warn_at(root.fd(), p.esp_path.as_deref(), Some(false)) {
-        Err(Errno::ENOKEY) => return link.error("io.systemd.BootControl.NoESPFound", Value::Null),
+        Err(Errno::ENOKEY) => return link.error("io.systemd.BootControl.NoESPFound", Value::NULL),
         r => r?,
     };
     let xbootldr =
@@ -1534,9 +1534,9 @@ pub fn vl_method_install(
     match run_install(args, &mut c) {
         Err(Errno::EUNATCH) => link.error(
             "io.systemd.BootControl.BootEntryTokenUnavailable",
-            Value::Null,
+            Value::NULL,
         ),
         Err(e) => Err(e),
-        Ok(()) => link.reply(Value::Null),
+        Ok(()) => link.reply(Value::NULL),
     }
 }

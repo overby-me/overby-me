@@ -165,7 +165,7 @@ fn verb_request(_: &[String], _: usize, args: &mut Args) -> Result<i32> {
         }
     }
     v.insert("bootId".into(), boot_id.to_string().into());
-    let formatted = json::format(&Value::Object(v), FormatFlags::empty())
+    let formatted = json::format(&Value::from(v), FormatFlags::empty())
         .map_err(|e| log_error_errno!(e, "Failed to format JSON object"))?;
 
     efi_set_variable_string(&efi_systemd_variable("FactoryResetRequest"), &formatted)
@@ -281,7 +281,7 @@ fn vl_method_get_factory_reset_mode(
 ) -> Result {
     link.dispatch(parameters, &[], &mut ())?;
     let f = factory_reset_mode()?;
-    link.reply(serde_json::json!({ "mode": f.to_string() }))
+    link.reply(sd_basic::json::json!({ "mode": f.to_string() }))
 }
 
 fn vl_method_can_request_factory_reset(
@@ -291,7 +291,7 @@ fn vl_method_can_request_factory_reset(
     _: MethodFlags,
 ) -> Result {
     link.dispatch(parameters, &[], &mut ())?;
-    link.reply(serde_json::json!({ "supported": is_efi_boot() }))
+    link.reply(sd_basic::json::json!({ "supported": is_efi_boot() }))
 }
 
 fn varlink_service(args: &mut Args) -> Result<i32> {

@@ -355,7 +355,7 @@ fn load_credential_one(
         line: 0,
         column: 0,
     })
-    .and_then(|fd| json::parse_file(&mut File::from(fd), ParseFlags::MUST_BE_OBJECT));
+    .and_then(|fd| json::parse_file(&mut File::from(fd), Some(name), ParseFlags::MUST_BE_OBJECT));
     let v = parsed.map_err(|e| {
         log_error_errno!(
             e.errno,

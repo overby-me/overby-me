@@ -97,7 +97,7 @@ fn job_parse_child_output(stdout: &mut File) -> Result<Option<Value>> {
     stdout
         .rewind()
         .map_err(|e| log_debug_errno!(e, "Failed to stat stdout fd"))?;
-    json::parse_file(stdout, ParseFlags::empty())
+    json::parse_file(stdout, Some("stdout"), ParseFlags::empty())
         .map(Some)
         .map_err(|e| log_debug_errno!(e.errno, "Failed to parse child output as JSON"))
 }

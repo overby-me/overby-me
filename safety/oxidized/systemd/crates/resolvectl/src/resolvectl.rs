@@ -88,7 +88,8 @@ use sd_shared::verbs::{
     Cli, CommandDescription, VERB_ANY, VerbFlags, command, invoked_as, verb, verb_noarg,
 };
 use sd_varlink::json::{
-    self, Builder, DispatchField, DispatchFlags, FormatFlags, MANDATORY, RELAX, Value, VariantType,
+    self, Builder, DispatchField, DispatchFlags, FormatFlags, Kind, MANDATORY, RELAX, Value,
+    VariantType,
 };
 use sd_varlink::varlink_util::varlink_call_and_log;
 use sd_varlink::{ERROR_DISCONNECTED, Reply, Step, Varlink, dispatch_table, error_to_errno};
@@ -1113,10 +1114,14 @@ fn varlink_dump_dns_configuration() -> Result<Vec<Value>> {
     let mut reply = varlink_call_and_log(
         &mut vl,
         "io.systemd.Resolve.DumpDNSConfiguration",
-        Value::Null,
+        Value::NULL,
     )?;
-    match reply.get_mut("configuration").map(Value::take) {
-        Some(Value::Array(v)) => Ok(v),
+    match reply
+        .get_mut("configuration")
+        .map(Value::take)
+        .map(Value::into_kind)
+    {
+        Some(Kind::Array(v)) => Ok(v),
         _ => Err(log_error_synthetic!(
             Errno::ENODATA,
             "DumpDNSConfiguration() response missing 'configuration' key."
@@ -1703,9 +1708,9 @@ fn monitor_query_dump(v: &Value) {
         "extendedDNSErrorMessage", VariantType::String, json::dispatch_string,  ede_msg,             0;
     };
     let mut p = MonitorQueryParams {
-        question: Value::Null,
-        answer: Value::Null,
-        collected_questions: Value::Null,
+        question: Value::NULL,
+        answer: Value::NULL,
+        collected_questions: Value::NULL,
         rcode: -1,
         error: 0,
         ede_code: -1,

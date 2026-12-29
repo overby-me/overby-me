@@ -66,14 +66,14 @@ fn dispatch_target_identifier(
     let class = p.class.ok_or(Errno::EINVAL)?;
 
     if (class == TargetClass::Host) != p.name.is_none() {
-        json_log(flags, format_args!("Target name does not match class."));
+        json_log!(v, flags, "Target name does not match class.");
         return Err(Errno::ENXIO);
     }
     if let Some(name) = &p.name
         && class == TargetClass::Component
         && !component_name_valid(name)
     {
-        json_log(flags, format_args!("Component name invalid: {name}"));
+        json_log!(v, flags, "Component name invalid: {name}");
         return Err(Errno::EINVAL);
     }
     *target = Some(TargetIdentifier {
@@ -129,7 +129,7 @@ fn vl_method_list_features(
         context_load_offline(&mut c, true, ReadDefinitionsFlags::REQUIRES_ANY_TRANSFERS)
     });
     match r {
-        Err(Errno::ENOENT) => return link.error(NO_SUCH_TARGET, Value::Null),
+        Err(Errno::ENOENT) => return link.error(NO_SUCH_TARGET, Value::NULL),
         r => r?,
     }
     let features: Vec<Value> = c
@@ -168,14 +168,14 @@ fn vl_method_check_new(s: &mut Server, link: &Link, parameters: &Value, _: Metho
         )
     });
     match r {
-        Err(Errno::ENOENT) => return link.error(NO_SUCH_TARGET, Value::Null),
+        Err(Errno::ENOENT) => return link.error(NO_SUCH_TARGET, Value::NULL),
         r => r?,
     }
     match c.candidate {
         Some(n) => {
             link.reply(Builder::new().string("available", c.update_sets[n].version.as_str()))
         }
-        None => link.error("io.systemd.SysUpdate.NoUpdateNeeded", Value::Null),
+        None => link.error("io.systemd.SysUpdate.NoUpdateNeeded", Value::NULL),
     }
 }
 

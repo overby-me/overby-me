@@ -1,9 +1,9 @@
-use super::{Value, as_real, check_strings};
-use sd_basic::ansi_color::{
+use super::{Kind, Value, as_real, check_strings};
+use crate::ansi_color::{
     ANSI_HIGHLIGHT, ANSI_NORMAL, ansi_green, ansi_highlight_blue, ansi_red, colors_enabled, on_tty,
 };
-use sd_basic::errno::errno_of;
-use sd_basic::{Errno, Result};
+use crate::errno::errno_of;
+use crate::{Errno, Result};
 use std::io::Write;
 
 bitflags::bitflags! {
@@ -115,12 +115,12 @@ impl Formatter<'_> {
         if self.sensitive.contains(&self.path.as_str()) {
             return self.colored(ansi_red(), "\"<sensitive data>\"");
         }
-        match v {
-            Value::Null => self.colored(ANSI_HIGHLIGHT, "null"),
-            Value::Bool(b) => {
+        match v.kind() {
+            Kind::Null => self.colored(ANSI_HIGHLIGHT, "null"),
+            Kind::Bool(b) => {
                 self.colored(ANSI_HIGHLIGHT, if *b { "true" } else { "false" });
             }
-            Value::Number(n) => {
+            Kind::Number(n) => {
                 let text = if n.is_f64() {
                     format_real(as_real(v).unwrap_or_default())
                 } else {
@@ -128,20 +128,26 @@ impl Formatter<'_> {
                 };
                 self.colored(ansi_highlight_blue(), &text);
             }
-            Value::String(s) => self.string(s),
-            Value::Array(a) => self.container(('[', ']'), a.iter(), prefix, |f, e, prefix| {
+            Kind::String(s) => self.string(s),
+            Kind::Array(a) => self.container(('[', ']'), a.iter(), prefix, |f, e, prefix| {
                 f.value(e, prefix);
             }),
-            Value::Object(m) => {
-                self.container(('{', '}'), m.iter(), prefix, |f, (k, e), prefix| {
-                    f.string(k);
-                    f.out.push_str(if f.pretty() { " : " } else { ":" });
+            Kind::Object(_) => {
+                let fields: Vec<_> = v.fields().collect();
+                self.container(
+                    ('{', '}'),
+                    fields.into_iter(),
+                    prefix,
+                    |f, (k, e), prefix| {
+                        f.string(k);
+                        f.out.push_str(if f.pretty() { " : " } else { ":" });
 
-                    let parent = f.path.len();
-                    f.path.extend(["/", k]);
-                    f.value(e, prefix);
-                    f.path.truncate(parent);
-                });
+                        let parent = f.path.len();
+                        f.path.extend(["/", k]);
+                        f.value(e, prefix);
+                        f.path.truncate(parent);
+                    },
+                );
             }
         }
     }
@@ -173,8 +179,12 @@ pub fn format_censored(v: &Value, flags: FormatFlags, sensitive: &[&str]) -> Res
     format_full(v, flags, sensitive)
 }
 
-fn format_full(v: &Value, mut flags: FormatFlags, sensitive: &[&str]) -> Result<String> {
+fn format_full(v: &Value, flags: FormatFlags, sensitive: &[&str]) -> Result<String> {
     check_strings(v)?;
+    Ok(format_unchecked(v, flags, sensitive))
+}
+
+pub(super) fn format_unchecked(v: &Value, mut flags: FormatFlags, sensitive: &[&str]) -> String {
     if flags.contains(FormatFlags::COLOR_AUTO) && colors_enabled() {
         flags |= FormatFlags::COLOR;
     }
@@ -207,7 +217,7 @@ fn format_full(v: &Value, mut flags: FormatFlags, sensitive: &[&str]) -> Result<
     if flags.contains(FormatFlags::SSE) {
         f.out.push('\n');
     }
-    Ok(f.out)
+    f.out
 }
 
 /// Writes a value the way the options of a command line tool ask for.
@@ -219,7 +229,7 @@ pub fn dump(v: Option<&Value>, flags: FormatFlags, f: &mut impl Write) -> Result
 pub fn dump_stdout(v: Option<&Value>, flags: FormatFlags) -> Result {
     let mut text = Vec::new();
     dump(v, flags, &mut text)?;
-    let mut stdout = sd_basic::stdio::stdout();
+    let mut stdout = crate::stdio::stdout();
     let r = stdout.write_all(&text);
     if flags.contains(FormatFlags::FLUSH) {
         r.and_then(|()| stdout.flush()).map_err(|e| errno_of(&e))?;
@@ -238,11 +248,11 @@ pub fn dump_censored(
     let v = match v {
         Some(v) => v,
         None if flags.contains(FormatFlags::EMPTY_ARRAY) => {
-            empty = Value::Array(Vec::new());
+            empty = Value::from(Vec::<Value>::new());
             &empty
         }
         None if flags.contains(FormatFlags::EMPTY_OBJECT) => {
-            empty = Value::Object(super::Map::new());
+            empty = Value::from(super::Map::new());
             &empty
         }
         None => return Ok(()),

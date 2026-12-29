@@ -131,7 +131,7 @@ pub fn vl_method_clone_image(
         "allowInteractiveAuthentication", VariantType::Boolean;
     };
     if m.operations.len() >= OPERATIONS_MAX {
-        return link.error(TOO_MANY_OPERATIONS, Value::Null);
+        return link.error(TOO_MANY_OPERATIONS, Value::NULL);
     }
     let mut p = ImageUpdateParameters::default();
     link.dispatch(parameters, TABLE, &mut p)?;
@@ -167,7 +167,7 @@ pub fn vl_method_remove_image(
         "allowInteractiveAuthentication", VariantType::Boolean;
     };
     if m.operations.len() >= OPERATIONS_MAX {
-        return link.error(TOO_MANY_OPERATIONS, Value::Null);
+        return link.error(TOO_MANY_OPERATIONS, Value::NULL);
     }
     let mut p = ImageUpdateParameters::default();
     link.dispatch(parameters, TABLE, &mut p)?;
@@ -209,7 +209,7 @@ pub fn vl_method_set_pool_limit(
     }
     image_setup_pool(m.runtime_scope, ImageClass::Machine, true, true)?;
     match image_set_pool_limit(m.runtime_scope, ImageClass::Machine, p.limit) {
-        Err(e) if errno_is_not_supported(e) => link.error(NOT_SUPPORTED, Value::Null),
+        Err(e) if errno_is_not_supported(e) => link.error(NOT_SUPPORTED, Value::NULL),
         Err(e) => Err(e),
         Ok(()) => link.reply(()),
     }
@@ -237,7 +237,7 @@ fn clean_pool_done_internal(
     }
     match previous {
         Some(last) => link.reply(entry(&last)),
-        None => link.error(NO_SUCH_IMAGE, Value::Null),
+        None => link.error(NO_SUCH_IMAGE, Value::NULL),
     }
 }
 
@@ -279,7 +279,7 @@ pub fn vl_method_clean_pool(
         "allowInteractiveAuthentication", VariantType::Boolean;
     };
     if m.operations.len() >= OPERATIONS_MAX {
-        return link.error(TOO_MANY_OPERATIONS, Value::Null);
+        return link.error(TOO_MANY_OPERATIONS, Value::NULL);
     }
     let mut p = Parameters::default();
     link.dispatch(parameters, TABLE, &mut p)?;

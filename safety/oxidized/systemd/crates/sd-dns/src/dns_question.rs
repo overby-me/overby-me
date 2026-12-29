@@ -364,11 +364,11 @@ pub fn dns_json_dispatch_question(
     };
 
     let Some(elements) = v.as_array() else {
-        json_log(flags, format_args!("JSON field '{name}' is not an array."));
+        json_log!(v, flags, "JSON field '{name}' is not an array.");
         return Err(Errno::EINVAL);
     };
     if elements.len() > DNS_QUESTION_ITEMS_MAX {
-        json_log(flags, format_args!("Too many questions in a single query."));
+        json_log!(v, flags, "Too many questions in a single query.");
         return Err(Errno::E2BIG);
     }
 

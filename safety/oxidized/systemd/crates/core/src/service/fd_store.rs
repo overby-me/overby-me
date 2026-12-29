@@ -9,12 +9,12 @@ use sd_basic::errno::errno_is_device_absent;
 use sd_basic::fd_util::same_fd;
 use sd_basic::fdset::FdSet;
 use sd_basic::id128::id128_digest;
+use sd_basic::json::{Map, Value, json};
 use sd_basic::luo_util::{fd_is_luo_session, luo_create_session, luo_open_device};
 use sd_basic::memfd_util::memfd_new_and_seal_string;
 use sd_basic::unit_def::{ServiceState, UnitLoadState, UnitType};
 use sd_basic::{Errno, Result, log_warning_errno};
 use sd_event::{Fired, SourceId};
-use serde_json::{Map, Value, json};
 
 use super::*;
 use crate::manager::Manager;
@@ -345,7 +345,7 @@ pub fn service_propagate_fd_store_mapping_upstream(m: &mut Manager) -> Result {
             .map(|fs| json!({ "name": fs.fdname, "index": fs.index }))
             .collect();
         if !entries.is_empty() {
-            root.insert(unit.id.clone(), Value::Array(entries));
+            root.insert(unit.id.clone(), Value::from(entries));
         }
     }
 
@@ -359,7 +359,7 @@ pub fn service_propagate_fd_store_mapping_upstream(m: &mut Manager) -> Result {
 
     let fd = memfd_new_and_seal_string(
         Some(SERVICE_FDSTORE_MAPPING_FDNAME),
-        &Value::Object(root).to_string(),
+        &Value::from(root).to_string(),
     )
     .map_err(|e| log_warning_errno!(e, "Failed to create fdstore-mapping memfd"))?;
     notify_push_fd(fd.as_fd(), SERVICE_FDSTORE_MAPPING_FDNAME)

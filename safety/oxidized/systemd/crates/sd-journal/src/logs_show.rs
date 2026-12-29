@@ -1009,11 +1009,11 @@ fn update_json_data(
     let v = if !flags.contains(OutputFlags::SHOW_ALL)
         && name.len() + 1 + value.len() >= JSON_THRESHOLD
     {
-        Value::Null
+        Value::NULL
     } else {
         match std::str::from_utf8(value) {
             Ok(s) if is_printable(value) => s.into(),
-            _ if flags.contains(OutputFlags::SKIP_UNPRINTABLE) => Value::Null,
+            _ if flags.contains(OutputFlags::SKIP_UNPRINTABLE) => Value::NULL,
             _ => byte_array(value),
         }
     };
@@ -1101,12 +1101,12 @@ pub fn journal_entry_to_json(
             let value = if values.len() == 1 {
                 values.remove(0)
             } else {
-                Value::Array(values)
+                Value::from(values)
             };
             (name, value)
         })
         .collect();
-    Ok(Some(Value::Object(object)))
+    Ok(Some(Value::from(object)))
 }
 
 fn output_json(

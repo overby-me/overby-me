@@ -116,6 +116,7 @@ pub mod io_util;
 pub mod ioprio_util;
 pub mod ip_protocol_list;
 pub mod journal_util;
+pub mod json;
 pub mod kbd_util;
 pub mod killall;
 pub mod label_util;

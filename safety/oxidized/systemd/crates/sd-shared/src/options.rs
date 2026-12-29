@@ -7,9 +7,9 @@
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
+use sd_basic::json::{Map, Value};
 use sd_basic::log::{LOG_ERR, program_name};
 use sd_basic::{Errno, Result};
-use serde_json::{Map, Value};
 
 use crate::format_table::{Cell, Table};
 use crate::{log_error_synthetic, log_full_synthetic};
@@ -773,7 +773,7 @@ pub fn options_build_json(
             array.push(opt.build_json(group));
         }
     }
-    Ok((!array.is_empty()).then_some(Value::Array(array)))
+    Ok((!array.is_empty()).then_some(Value::from(array)))
 }
 
 #[cfg(test)]

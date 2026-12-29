@@ -135,17 +135,14 @@ fn dispatch_filter_domains(
     filter_domains: &mut Option<IndexSet<DnsName>>,
 ) -> Result {
     let Some(array) = v.as_array() else {
-        json_log(flags, format_args!("JSON field '{name}' is not an array."));
+        json_log!(v, flags, "JSON field '{name}' is not an array.");
         return Err(Errno::EINVAL);
     };
 
     let set = filter_domains.get_or_insert_default();
     for i in array {
         let Some(s) = i.as_str() else {
-            json_log(
-                flags,
-                format_args!("Element of JSON field '{name}' is not a string."),
-            );
+            json_log!(v, flags, "Element of JSON field '{name}' is not a string.");
             return Err(Errno::EINVAL);
         };
         set.insert(DnsName::from(s));
@@ -480,9 +477,10 @@ fn dispatch_rcode(name: &str, v: &Value, flags: DispatchFlags, u: &mut i32) -> R
     json::dispatch_int32(name, v, flags, &mut rcode)?;
 
     if !(0..DNS_RCODE_MAX).contains(&rcode) {
-        json_log(
+        json_log!(
+            v,
             flags,
-            format_args!("JSON field '{name}' contains an invalid DNS rcode."),
+            "JSON field '{name}' contains an invalid DNS rcode."
         );
         return Err(Errno::ERANGE);
     }
@@ -508,14 +506,14 @@ fn dispatch_answer(name: &str, v: &Value, flags: DispatchFlags, a: &mut DnsAnswe
     }
 
     let Some(array) = v.as_array() else {
-        json_log(flags, format_args!("JSON field '{name}' is not an array."));
+        json_log!(v, flags, "JSON field '{name}' is not an array.");
         return Err(Errno::EINVAL);
     };
 
     let mut l = DnsAnswer::default();
     for e in array {
         if !e.is_object() {
-            json_log(flags, format_args!("JSON array element is not an object"));
+            json_log!(e, flags, "JSON array element is not an object");
             return Err(Errno::EINVAL);
         }
 
@@ -528,9 +526,10 @@ fn dispatch_answer(name: &str, v: &Value, flags: DispatchFlags, a: &mut DnsAnswe
         )?;
 
         let Ok(rr) = dns_resource_record_new_from_raw(&record.raw) else {
-            json_log(
+            json_log!(
+                v,
                 flags,
-                format_args!("JSON field '{name}' contains an invalid resource record."),
+                "JSON field '{name}' contains an invalid resource record."
             );
             return Err(Errno::EINVAL);
         };

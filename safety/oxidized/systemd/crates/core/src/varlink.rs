@@ -257,13 +257,13 @@ fn vl_method_subscribe_managed_oom_cgroups(
 
     // A deterrent rather than security: finding out about the user of systemd-oomd would block.
     if manager_get_unit_by_pidref(m, &pidref).is_none_or(|u| m[u].id != "systemd-oomd.service") {
-        return link.error(ERROR_PERMISSION_DENIED, Value::Null);
+        return link.error(ERROR_PERMISSION_DENIED, Value::NULL);
     }
     link.dispatch_empty(parameters)?;
 
     let more = flags.contains(MethodFlags::MORE);
     if more && m.varlink.managed_oom_link.is_some() {
-        return link.error("io.systemd.ManagedOOM.SubscriptionTaken", Value::Null);
+        return link.error("io.systemd.ManagedOOM.SubscriptionTaken", Value::NULL);
     }
 
     let v = Builder::new().pair("cgroups", build_managed_oom_cgroups(m)?);
@@ -527,7 +527,7 @@ pub fn manager_varlink_done(m: &mut Manager) {
 
 pub fn manager_varlink_send_pending_reload_message(m: &mut Manager) {
     if let Some(link) = m.varlink.pending_reload_message.take()
-        && let Err(e) = link.reply(Value::Null)
+        && let Err(e) = link.reply(Value::NULL)
     {
         log_warning_errno!(e, "Failed to send queued reload message, ignoring");
     }

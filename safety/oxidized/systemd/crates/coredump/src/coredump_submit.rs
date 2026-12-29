@@ -13,6 +13,7 @@ use sd_basic::coredump_util::{Auxv, ELFCLASS32, ELFCLASS64, parse_auxv};
 use sd_basic::escape::xescape;
 use sd_basic::id128::sd_id128_get_boot;
 use sd_basic::io_util::loop_read;
+use sd_basic::json::Value;
 use sd_basic::log::{LOG_ERR, LOG_INFO, LOG_WARNING, Record, log_dispatch};
 use sd_basic::memory_util::page_size;
 use sd_basic::missing_syscall::{MountAttr, mount_setattr, move_mount, open_tree};
@@ -41,7 +42,6 @@ use sd_shared::elf_util::{
     ElfObject, ElfObjectWants, dlopen_dw_has_dwfl_set_sysroot, parse_elf_object,
 };
 use sd_shared::{log_error_synthetic, log_full_synthetic};
-use serde_json::Value;
 
 use crate::coredump_config::{CoredumpConfig, CoredumpStorage, coredump_storage_size_max};
 use crate::coredump_context::{
@@ -647,7 +647,7 @@ pub fn coredump_submit(config: &CoredumpConfig, context: &mut CoredumpContext) -
         iovw_put_string_field(iovw, "COREDUMP_PACKAGE_JSON=", json_metadata.to_string());
 
         // Separate fields are only there for the main module, if we know which one that is.
-        if let (Some(exe), Value::Object(modules)) = (&context.exe, json_metadata) {
+        if let (Some(exe), Some(modules)) = (&context.exe, json_metadata.as_object()) {
             for (_, module) in modules
                 .iter()
                 .filter(|(name, _)| path_equal_filename(name, exe))

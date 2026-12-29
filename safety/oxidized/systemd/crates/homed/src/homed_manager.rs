@@ -514,7 +514,7 @@ fn manager_add_home_by_record(m: &mut Manager, name: &str, dir: &Dir, file: &str
     let mut f: std::fs::File = openat(dir, file, OFlag::O_RDONLY | OFlag::O_CLOEXEC, Mode::empty())
         .map_err(|e| log_error_errno!(e, "Failed to parse identity record at {file}:0:0"))?
         .into();
-    let v = json::parse_file(&mut f, ParseFlags::MUST_BE_OBJECT).map_err(|e| {
+    let v = json::parse_file(&mut f, Some(file), ParseFlags::MUST_BE_OBJECT).map_err(|e| {
         log_error_errno!(
             e.errno,
             "Failed to parse identity record at {file}:{}:{}",

@@ -73,9 +73,9 @@ use sd_machine_shared::discover_image::image_search_path;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_varlink::interfaces::varlink_io_systemd_mount_file_system::VL_INTERFACE_IO_SYSTEMD_MOUNT_FILE_SYSTEM;
 use sd_varlink::json::{
-    Builder, DispatchFlags, MANDATORY, STRICT, Value, VariantType, dispatch_access_mode,
+    Builder, DispatchFlags, Kind, MANDATORY, STRICT, Value, VariantType, dispatch_access_mode,
     dispatch_bool, dispatch_enum, dispatch_filename, dispatch_string, dispatch_tristate,
-    dispatch_uint32, dispatch_unbase64, dispatch_unhex, json_log,
+    dispatch_uint32, dispatch_unbase64, dispatch_unhex, json_log, json_log_errno_field,
 };
 use sd_varlink::varlink_util::{varlink_get_peer_pidref, varlink_server_new};
 use sd_varlink::{MethodFlags, MethodFn, ServerFlags, dispatch_table};
@@ -97,9 +97,9 @@ const NO_FD: u32 = u32::MAX;
 /// For images that nobody vouches for: only what is signed.
 const IMAGE_POLICY_UNTRUSTED: ImagePolicy = IMAGE_POLICY_SYSEXT_STRICT;
 
-fn refuse(flags: DispatchFlags, e: Errno, message: &str) -> Result {
-    json_log(flags, format_args!("{message}"));
-    Err(e)
+fn refuse(v: &Value, flags: DispatchFlags, message: &str) -> Result {
+    json_log!(v, flags, "{message}");
+    Err(Errno::EINVAL)
 }
 
 fn json_dispatch_image_options(
@@ -108,32 +108,25 @@ fn json_dispatch_image_options(
     flags: DispatchFlags,
     options: &mut Option<MountOptions>,
 ) -> Result {
-    let object = match v {
-        Value::Null => {
+    let object = match v.kind() {
+        Kind::Null => {
             *options = None;
             return Ok(());
         }
-        Value::Object(object) => object,
+        Kind::Object(object) => object,
         _ => {
-            return refuse(
-                flags,
-                Errno::EINVAL,
-                &format!("JSON field '{name}' is not an object."),
-            );
+            let message = format!("JSON field '{name}' is not an object.");
+            return refuse(v, flags, &message);
         }
     };
     let mut found: Option<MountOptions> = None;
     for (k, e) in object {
         let Some(pd) = PartitionDesignator::from_string(k) else {
-            return refuse(
-                flags,
-                Errno::EINVAL,
-                &format!("Invalid partition designator '{k}'."),
-            );
+            return refuse(v, flags, &format!("Invalid partition designator '{k}'."));
         };
         let Some(s) = e.as_str() else {
             let message = format!("Mount option for partition '{k}' is not a string.");
-            return refuse(flags, Errno::EINVAL, &message);
+            return refuse(e, flags, &message);
         };
         found.get_or_insert_default().set(pd, Some(s.to_owned()));
     }
@@ -147,24 +140,22 @@ fn json_dispatch_image_policy(
     flags: DispatchFlags,
     policy: &mut Option<ImagePolicy>,
 ) -> Result {
-    *policy = match v {
-        Value::Null => None,
-        Value::String(s) => match image_policy_from_string(s, false) {
+    *policy = match v.kind() {
+        Kind::Null => None,
+        Kind::String(s) => match image_policy_from_string(s, false) {
             Ok(q) => Some(q),
             Err(e) => {
-                return refuse(
+                let what = "is not a valid image policy";
+                return Err(json_log_errno_field!(
+                    v,
                     flags,
                     e,
-                    &format!("JSON field '{name}' is not a valid image policy."),
-                );
+                    "JSON field '{name}' {what}."
+                ));
             }
         },
         _ => {
-            return refuse(
-                flags,
-                Errno::EINVAL,
-                &format!("JSON field '{name}' is not a string."),
-            );
+            return refuse(v, flags, &format!("JSON field '{name}' is not a string."));
         }
     };
     Ok(())
@@ -359,7 +350,7 @@ fn peek_fd(link: &Link, idx: u32, what: &str) -> Result<Option<OwnedFd>> {
 }
 
 fn error(link: &Link, id: &str) -> Result {
-    link.error(&format!("io.systemd.MountFileSystem.{id}"), Value::Null)
+    link.error(&format!("io.systemd.MountFileSystem.{id}"), Value::NULL)
 }
 
 fn error_bad_flags(link: &Link, parameter: &str) -> Errno {
@@ -682,7 +673,7 @@ fn vl_method_mount_image(
     loop_device_relinquish(&loop_device);
 
     let partitions = if partitions.is_empty() {
-        Value::Null
+        Value::NULL
     } else {
         Value::from(partitions)
     };

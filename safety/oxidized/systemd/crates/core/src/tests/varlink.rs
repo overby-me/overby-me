@@ -4,11 +4,11 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use sd_basic::config::HAVE_APPARMOR;
+use sd_basic::json::json;
 use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::time::USEC_PER_MSEC;
 use sd_varlink::json::{self, merge_object};
 use sd_varlink::{Reply, Step};
-use serde_json::json;
 
 use super::*;
 use crate::job::{JobIdx, JobType, job_install, job_new};
@@ -492,7 +492,9 @@ fn comparable(mut context: Value) -> String {
         "/Exec/LogFilterPatterns",
     ]) {
         // One that is missing shows up as a difference.
-        if let Some(list) = context.pointer_mut(pointer).and_then(Value::as_array_mut) {
+        let mut path = pointer.split('/').skip(1);
+        let list = path.try_fold(&mut context, |v, key| v.get_mut(key));
+        if let Some(list) = list.and_then(Value::as_array_mut) {
             list.sort_by_key(Value::to_string);
         }
     }
@@ -530,7 +532,7 @@ fn the_context_of_a_unit_is_that_of_upstream() {
         json::filter(&mut ours["Exec"], &["AppArmorProfile"]).unwrap();
     }
     let ours = comparable(ours);
-    let theirs: Value = serde_json::from_str(include_str!("varlink/full.json")).unwrap();
+    let theirs: Value = include_str!("varlink/full.json").parse().unwrap();
     let theirs = comparable(theirs);
     let differences: Vec<_> = ours
         .lines()

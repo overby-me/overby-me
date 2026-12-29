@@ -38,7 +38,7 @@ use sd_varlink::json::{
     self, DispatchField, DispatchFlags, FormatFlags, MANDATORY, ParseFlags, Value, VariantType,
     dispatch, dispatch_path, dispatch_signal, dispatch_string, dispatch_strv,
     dispatch_strv_environment, dispatch_uint32, dispatch_uint64, dispatch_unbase64,
-    dispatch_user_group_name, dispatch_variant, json_log,
+    dispatch_user_group_name, dispatch_variant, json_log, json_log_errno_field,
 };
 use systemd_import::import_common::{
     ImportFlags, import_make_foreign_userns, import_remove_tree, import_validate_local,
@@ -209,20 +209,18 @@ fn json_dispatch_oci_digest(
     dispatch_string(name, v, flags, &mut s)?;
     let s = s.unwrap_or_default();
     let Some(h) = s.strip_prefix("sha256:") else {
-        json_log(
+        json_log!(
+            v,
             flags,
-            format_args!("Unsupported hash algorithm used in '{s}', refusing."),
+            "Unsupported hash algorithm used in '{s}', refusing."
         );
         return Err(Errno::EOPNOTSUPP);
     };
-    let d = unhexmem(h).inspect_err(|_| {
-        json_log(
-            flags,
-            format_args!("Failed to decode hash '{s}', refusing."),
-        );
+    let d = unhexmem(h).map_err(|e| {
+        json_log_errno_field!(v, flags, e, "Failed to decode hash '{s}', refusing.")
     })?;
     if d.len() != SHA256_DIGEST_SIZE {
-        json_log(flags, format_args!("Hash '{s}' has wrong size, refusing."));
+        json_log!(v, flags, "Hash '{s}' has wrong size, refusing.");
         return Err(Errno::EINVAL);
     }
     *field = d;
@@ -283,12 +281,11 @@ fn json_dispatch_oci_index_entry(v: &Value) -> Result<Option<OciDescriptor>> {
     let mut entry = OciDescriptor::default();
     dispatch(v, TABLE, DISPATCH_FLAGS, &mut entry)?;
     if entry.media_type() != "application/vnd.oci.image.manifest.v1+json" {
-        json_log(
+        json_log!(
+            v,
             DispatchFlags::LOG,
-            format_args!(
-                "Unexpected manifest index entry with media type '{}', skipping.",
-                entry.media_type()
-            ),
+            "Unexpected manifest index entry with media type '{}', skipping.",
+            entry.media_type()
         );
         return Ok(None);
     }
@@ -467,12 +464,11 @@ fn json_dispatch_oci_manifest_layer(v: &Value) -> Result<Option<OciDescriptor>> 
             | "application/vnd.oci.image.layer.v1.tar+gzip"
             | "application/vnd.oci.image.layer.v1.tar+zstd"
     ) {
-        json_log(
+        json_log!(
+            v,
             DispatchFlags::LOG,
-            format_args!(
-                "Unexpected manifest layer with media type '{}', skipping.",
-                layer.media_type()
-            ),
+            "Unexpected manifest layer with media type '{}', skipping.",
+            layer.media_type()
         );
         return Ok(None);
     }
@@ -516,12 +512,11 @@ fn json_dispatch_oci_manifest_config(v: &Value) -> Result<OciDescriptor> {
     dispatch(v, TABLE, DISPATCH_FLAGS, &mut config)?;
 
     if config.media_type() != "application/vnd.oci.image.config.v1+json" {
-        json_log(
+        json_log!(
+            v,
             DispatchFlags::LOG,
-            format_args!(
-                "Unexpected manifest config with media type '{}', skipping.",
-                config.media_type()
-            ),
+            "Unexpected manifest config with media type '{}', skipping.",
+            config.media_type()
         );
         // It is not skipped, but downloaded, by upstream as well.
         return Ok(config);
@@ -529,7 +524,7 @@ fn json_dispatch_oci_manifest_config(v: &Value) -> Result<OciDescriptor> {
 
     if !config.data.is_empty() {
         let refuse = |message: &str| {
-            json_log(DispatchFlags::LOG, format_args!("{message}"));
+            json_log!(v, DispatchFlags::LOG, "{message}");
             Err(Errno::EBADMSG)
         };
         if config.data.len() as u64 != config.size {
@@ -656,12 +651,11 @@ struct OciConfiguration {
     stop_signal: i32,
 }
 
-fn dispatch_unsupported<T>(name: &str, _: &Value, flags: DispatchFlags, _: &mut T) -> Result {
-    json_log(
+fn dispatch_unsupported<T>(name: &str, v: &Value, flags: DispatchFlags, _: &mut T) -> Result {
+    json_log!(
+        v,
         flags | DispatchFlags::WARNING,
-        format_args!(
-            "OCI image specification field '{name}' cannot be be translated to any corresponding .nspawn setting, skipping."
-        ),
+        "OCI image specification field '{name}' cannot be be translated to any corresponding .nspawn setting, skipping."
     );
     Ok(())
 }
@@ -726,14 +720,11 @@ fn nspawn_settings(config: Option<&Value>) -> Result<String> {
         stop_signal: libc::SIGTERM,
     };
     if config.is_some_and(Value::is_null) {
-        json_log(
-            DispatchFlags::LOG,
-            format_args!("JSON variant is not an object."),
-        );
+        json_log!(config, DispatchFlags::LOG, "JSON variant is not an object.");
         return Err(Errno::EINVAL);
     }
     dispatch(
-        config.unwrap_or(&Value::Null),
+        config.unwrap_or(&Value::NULL),
         TABLE,
         DISPATCH_FLAGS,
         &mut c,
@@ -1147,7 +1138,7 @@ pub fn oci_pull_start(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use sd_basic::json::json;
 
     use super::*;
 
@@ -1201,7 +1192,7 @@ mod tests {
                 "{config}"
             );
         }
-        assert_eq!(nspawn_settings(Some(&Value::Null)), Err(Errno::EINVAL));
+        assert_eq!(nspawn_settings(Some(&Value::NULL)), Err(Errno::EINVAL));
         assert_eq!(
             nspawn_settings(None),
             Ok(format!("{HEAD}KillSignal=TERM\n"))

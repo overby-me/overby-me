@@ -4,7 +4,7 @@ use crate::MethodFlags;
 use crate::idl::{self, Interface, SymbolType};
 use crate::interfaces::varlink_io_systemd::VL_INTERFACE_IO_SYSTEMD;
 use crate::interfaces::varlink_org_varlink_service::VL_INTERFACE_ORG_VARLINK_SERVICE;
-use crate::json::{self, Builder, DispatchField, DispatchFlags, Value};
+use crate::json::{self, Builder, DispatchField, DispatchFlags, Kind, Value};
 use crate::sd_varlink::{
     Connection, ERROR_EXPECTED_MORE, ERROR_EXPECTED_UPGRADE, ERROR_INTERFACE_NOT_FOUND,
     ERROR_INVALID_PARAMETER, ERROR_METHOD_NOT_FOUND, ERROR_SYSTEM, Sentinel, State, Symbols,
@@ -263,9 +263,9 @@ impl<U> Link<U> {
 
     /// The same for the first of `parameters`, for methods that take none.
     pub fn error_invalid_parameter(&self, parameters: &Value) -> Result {
-        let parameter = match parameters {
-            Value::String(_) => parameters.clone(),
-            Value::Object(m) => m
+        let parameter = match parameters.kind() {
+            Kind::String(_) => parameters.clone(),
+            Kind::Object(m) => m
                 .keys()
                 .next()
                 .map(|k| Value::from(k.as_str()))
@@ -1388,11 +1388,11 @@ impl<M: 'static, U: Default + 'static> Server<M, U> {
                 v,
                 "No interface description defined for method '{method}', not validating."
             );
-            return Self::refuse_duplicate(link, v);
+            return Ok(true);
         };
         let r = idl::varlink_idl_validate_method_call(interface, symbol, parameters, flags);
         let Err(e) = r else {
-            return Self::refuse_duplicate(link, v);
+            return Ok(true);
         };
 
         if e.errno == Errno::EBADE {
@@ -1433,30 +1433,6 @@ impl<M: 'static, U: Default + 'static> Server<M, U> {
             ERROR_INVALID_PARAMETER,
             Builder::new().string("parameter", bad_field),
         )
-    }
-
-    /// Refuses a call that has a parameter twice. Upstream leaves that to the dispatcher, but
-    /// objects here do not have both of them.
-    fn refuse_duplicate(link: &Link<U>, v: RefMut<'_, Connection>) -> Result<bool> {
-        let duplicate = v
-            .current
-            .as_ref()
-            .and_then(|m| m.duplicate.as_ref())
-            .and_then(|d| d.last())
-            .cloned();
-        let Some(key) = duplicate else {
-            return Ok(true);
-        };
-        varlink_log!(v, "Duplicate object field '{key}'.");
-        if !v.state().wants_reply() {
-            return Ok(false);
-        }
-        drop(v);
-        let r = link.error_invalid_parameter_name(&key);
-        if link.connection().state().wants_reply() {
-            r?;
-        }
-        Ok(false)
     }
 
     fn get_info(&self, link: &Link<U>, parameters: &Value) -> Result {

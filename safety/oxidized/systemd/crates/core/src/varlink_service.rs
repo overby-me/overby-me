@@ -17,7 +17,7 @@ use crate::varlink_common::{
 
 fn exit_status_set_build_json(set: &ExitStatusSet) -> Value {
     if set.is_empty() {
-        return Value::Null;
+        return Value::NULL;
     }
     Builder::new()
         .non_null("statuses", list_build_json(set.status.iter(), Value::from))

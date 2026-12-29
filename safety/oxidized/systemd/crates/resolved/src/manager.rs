@@ -1750,7 +1750,7 @@ fn dns_configuration_to_json(c: &DnsConfiguration) -> Result<Value> {
     /// Null instead of an empty array.
     fn array<T>(items: &[Rc<T>], f: impl Fn(&T) -> Result<Value>) -> Result<Value> {
         if items.is_empty() {
-            return Ok(Value::Null);
+            return Ok(Value::NULL);
         }
         let items: Result<Vec<Value>> = items.iter().map(|i| f(i)).collect();
         items.map(Value::from)

@@ -26,7 +26,7 @@ use sd_bus::{BusResult, Error, Message, Vtable};
 use sd_daemon_shared::bus_object::BusObjectImplementation;
 use sd_daemon_shared::bus_polkit::bus_verify_polkit_async;
 use sd_machine_shared::discover_image::ImageType;
-use sd_varlink::json::{self, FormatFlags, ParseFlags, Value, variant_strv};
+use sd_varlink::json::{self, FormatFlags, Kind, ParseFlags, Value, variant_strv};
 
 use crate::sysupdate_target::TargetClass;
 use crate::sysupdate_util::{SD_SYSUPDATE_FLAGS_ALL, SD_SYSUPDATE_OFFLINE, feature_name_valid};
@@ -104,7 +104,7 @@ fn sysupdate_run_simple(t: Option<&Target>, arguments: &[&str]) -> Result<Value>
         }
     };
     drop(write);
-    let r = json::parse_file(&mut File::from(read), ParseFlags::empty());
+    let r = json::parse_file(&mut File::from(read), Some("stdout"), ParseFlags::empty());
     drop(child);
     r.map_err(|e| log_debug_errno!(e.errno, "Failed to parse JSON"))
 }
@@ -246,9 +246,10 @@ fn target_method_check_new_finish(msg: &Message, v: Option<&Value>) -> BusResult
     let available = output(v)?
         .get("available")
         .ok_or_else(|| bad_json(LOG_ERR, "check-new", "Missing key 'available'"))?;
-    let reply = match available {
-        Value::Null => "",
-        v => v.as_str().ok_or(Errno::EINVAL)?,
+    let reply = if available.is_null() {
+        ""
+    } else {
+        available.as_str().ok_or(Errno::EINVAL)?
     };
     Ok(msg.reply_method_return(&(reply,))?)
 }
@@ -388,9 +389,9 @@ fn target_method_get_version(_: &mut Manager, o: &Object, msg: &Message) -> BusR
                 "Missing key 'current' or 'current+pending'",
             )
         })?;
-    let version = match version {
-        Value::Null => "",
-        Value::String(s) => s,
+    let version = match version.kind() {
+        Kind::Null => "",
+        Kind::String(s) => s,
         _ => {
             return Err(bad_json(LOG_ERR, "list", "Key 'current' should be a string").into());
         }

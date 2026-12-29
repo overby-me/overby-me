@@ -75,9 +75,9 @@ impl ListCandidateDevices {
             None => {}
             Some("io.systemd.Repart.NoCandidateDevices") => {
                 let id = "io.systemd.SysInstall.NoCandidateDevices";
-                return self.link.error(id, Value::Null);
+                return self.link.error(id, Value::NULL);
             }
-            Some(id) => return self.link.error(id, Value::Null),
+            Some(id) => return self.link.error(id, Value::NULL),
         }
 
         let mut p = DevicesResponse::default();
@@ -283,7 +283,7 @@ fn vl_method_run(m: &mut Service, link: &Link, parameters: &Value, flags: Method
         copy_locale: false,
         copy_keymap: false,
         copy_timezone: false,
-        credentials: Value::Null,
+        credentials: Value::NULL,
     };
     link.dispatch(parameters, TABLE, &mut p)?;
 
@@ -304,7 +304,7 @@ fn vl_method_run(m: &mut Service, link: &Link, parameters: &Value, flags: Method
     context.read_credentials()?;
     context.settle_kernel_image(p.kernel_image.as_deref())?;
     context.run(&mut None)?;
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 pub fn vl_server() -> Result {
@@ -334,7 +334,7 @@ mod tests {
 
     #[test]
     fn credentials() {
-        let v = Value::Array(vec![
+        let v = Value::from(vec![
             Builder::new()
                 .string("id", "a.b")
                 .base64("value", b"xyz")
@@ -344,10 +344,10 @@ mod tests {
         assert_eq!(c.credentials.len(), 1);
         assert_eq!(c.credentials[0].id, "a.b");
         assert_eq!(&*c.credentials[0].data, b"xyz");
-        let bad = Value::Array(vec![Builder::new().string("id", "a.b").build()]);
+        let bad = Value::from(vec![Builder::new().string("id", "a.b").build()]);
         assert!(credentials_from_json_array(&bad).is_err());
         assert!(
-            credentials_from_json_array(&Value::Null)
+            credentials_from_json_array(&Value::NULL)
                 .unwrap()
                 .credentials
                 .is_empty()

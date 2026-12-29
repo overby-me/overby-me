@@ -28,6 +28,7 @@ use sd_basic::fileio::LONG_LINE_MAX;
 use sd_basic::fileio::read_stripped_line;
 use sd_basic::glob_util::fnmatch;
 use sd_basic::glyph_util::{Glyph, glyph};
+use sd_basic::json::{Value, json};
 use sd_basic::log::{LOG_ERR, LOG_WARNING, SyntaxLocation};
 use sd_basic::parse_util::safe_atou_full;
 use sd_basic::path_util::{
@@ -46,7 +47,6 @@ use sd_basic::{
 use sd_shared::log_error_synthetic;
 use sd_shared::pretty_print::terminal_urlify_path;
 use sd_varlink::json::{Builder, FormatFlags, dump_stdout};
-use serde_json::{Value, json};
 
 use crate::find_esp::{find_esp_and_warn, find_xbootldr_and_warn};
 use crate::pe_binary::{
@@ -1542,7 +1542,7 @@ pub fn boot_entry_to_json(c: &BootConfig, i: usize) -> Option<Value> {
         }
     }
     let addons = if array.is_empty() {
-        Value::Null
+        Value::NULL
     } else {
         json!(array)
     };

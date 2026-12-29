@@ -36,8 +36,7 @@ fn authenticate() {
     let recovery_key = Builder::new()
         .string("type", "modhex64")
         .string("hashedPassword", hash_password(key).unwrap().as_str());
-    let h =
-        privileged(Builder::new().pair("recoveryKey", Value::Array(vec![recovery_key.build()])));
+    let h = privileged(Builder::new().pair("recoveryKey", Value::from(vec![recovery_key.build()])));
     assert_eq!(
         check(&h, &secret(&[&key.to_uppercase().replace('-', "")]), true),
         Ok(true)
@@ -124,7 +123,7 @@ fn blob_descriptors() {
     json::set_field(
         &mut v,
         HOMEWORK_BLOB_FDMAP_FIELD,
-        Value::Object(json::Map::new()),
+        Value::from(json::Map::new()),
     )
     .unwrap();
     assert!(take_blobs(&mut v).unwrap().unwrap().is_empty());

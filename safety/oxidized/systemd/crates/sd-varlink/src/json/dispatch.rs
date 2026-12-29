@@ -24,23 +24,29 @@
 //! assert_eq!((p.name.as_deref(), p.pid, p.force), (Some("foo"), 7, false));
 //! ```
 
-use super::{Value, VariantType, has_type, integer, type_to_string, unsigned};
+use super::{Kind, Value, VariantType, has_type, integer, type_to_string, unsigned};
 use sd_basic::env_util::env_assignment_is_valid;
 use sd_basic::errno::errno_is_not_supported;
 use sd_basic::hexdecoct::{unbase64mem, unhexmem};
 use sd_basic::id128::{Id128, sd_id128_from_string, sd_id128_get_boot};
-use sd_basic::log::{LOG_DEBUG, LOG_ERR, LOG_NULL, LOG_WARNING};
+use sd_basic::log::{LOG_DEBUG, LOG_ERR, LOG_NULL, LOG_WARNING, log_enabled, log_internal};
 use sd_basic::parse_util::{parse_mode, safe_atod, safe_atoi64, safe_atou64};
 use sd_basic::path_util::{filename_is_valid, path_is_normalized, path_is_valid};
 use sd_basic::pidref::{PidRef, pidref_acquire_pidfd_id, pidref_set_pid};
+use sd_basic::sd_messages::SD_MESSAGE_INVALID_CONFIGURATION;
 use sd_basic::signal_util::signal_from_string;
 use sd_basic::string_util::{StringSafeFlags, VersionFlags, string_is_safe, version_is_valid};
 use sd_basic::time::DualTimestamp;
 use sd_basic::unit_name::{UnitNameFlags, unit_name_is_valid};
 use sd_basic::user_util::{ValidUserFlags, uid_is_valid, valid_user_group_name};
-use sd_basic::{Errno, Result, log_full};
+use sd_basic::{Errno, Result};
+
+use sd_basic::glyph_util::{Glyph, glyph};
 use std::cell::Cell;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::str::FromStr;
+
+pub use crate::{json_log, json_log_errno, json_log_errno_field};
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -135,14 +141,77 @@ fn json_dispatch_level(flags: DispatchFlags) -> i32 {
     }
 }
 
-pub fn json_log(flags: DispatchFlags, message: std::fmt::Arguments<'_>) {
-    log_full!(json_dispatch_level(flags), "{message}");
+/// Behind the macros. With the errno goes whether the message says what it means.
+pub fn json_log_internal(
+    v: Option<&Value>,
+    flags: DispatchFlags,
+    error: Option<(Errno, bool)>,
+    code: (&'static str, u32, &'static str),
+    message: std::fmt::Arguments<'_>,
+) {
+    let level = json_dispatch_level(flags);
+    if !log_enabled(level) {
+        return;
+    }
+    let mut fields: Vec<(&str, &dyn std::fmt::Display)> =
+        vec![("MESSAGE_ID", &SD_MESSAGE_INVALID_CONFIGURATION)];
+    let (number, appended) = match error {
+        Some((e, appended)) => (Some(e as i32), appended.then_some(e)),
+        None => (None, None),
+    };
+    if let (Some(e), None) = (&number, appended) {
+        fields.push(("ERRNO", e));
+    }
+    let Some(at) = v.map(Value::position).filter(|p| p.line > 0) else {
+        return log_internal(level, appended, code, &fields, message);
+    };
+    if let Some(source) = &at.source {
+        fields.push(("CONFIG_FILE", source));
+    }
+    fields.push(("CONFIG_LINE", &at.line));
+    fields.push(("CONFIG_COLUMN", &at.column));
+    let message = format_args!("{at}: {message}");
+    log_internal(level, appended, code, &fields, message);
+}
+
+/// `json_log!(value, flags, "format", args...)`: what is wrong with a value, with the place where it was in front. Without a value
+/// (`None`) it is a message like others.
+#[macro_export]
+macro_rules! json_log {
+    ($v:expr, $flags:expr, $($arg:tt)+) => {
+        $crate::json::json_log_internal(
+            ::core::convert::Into::into($v), $flags, None, (file!(), line!(), module_path!()), format_args!($($arg)+))
+    };
+}
+
+/// `json_log!(value, flags, error, "format", args...)` with an error that is appended, and returned.
+#[macro_export]
+macro_rules! json_log_errno {
+    ($v:expr, $flags:expr, $error:expr, $($arg:tt)+) => {{
+        let error = ::sd_basic::log::ToErrno::to_errno(&$error);
+        $crate::json::json_log_internal(
+            ::core::convert::Into::into($v), $flags, Some((error, true)), (file!(), line!(), module_path!()),
+            format_args!($($arg)+));
+        error
+    }};
+}
+
+/// The same for messages that do not say which error it is. It is only in the field `ERRNO=`.
+#[macro_export]
+macro_rules! json_log_errno_field {
+    ($v:expr, $flags:expr, $error:expr, $($arg:tt)+) => {{
+        let error = ::sd_basic::log::ToErrno::to_errno(&$error);
+        $crate::json::json_log_internal(
+            ::core::convert::Into::into($v), $flags, Some((error, false)), (file!(), line!(), module_path!()),
+            format_args!($($arg)+));
+        error
+    }};
 }
 
 /// Logs and returns the errno, for the common case of a value a dispatch function refuses.
 macro_rules! refuse {
-    ($flags:expr, $errno:ident, $($arg:tt)*) => {{
-        json_log($flags, format_args!($($arg)*));
+    ($v:expr, $flags:expr, $errno:ident, $($arg:tt)*) => {{
+        json_log!($v, $flags, $($arg)*);
         return Err(Errno::$errno);
     }};
 }
@@ -160,7 +229,7 @@ pub fn dispatch<T: ?Sized>(
 /// [`dispatch`], with a function for the fields that are not in the table.
 ///
 /// Fails with `EINVAL` for a value of the wrong type, `EADDRNOTAVAIL` for an unknown field,
-/// `ENXIO` for a missing one, and whatever the function of a field returned.
+/// `ENOTUNIQ` for one that is there twice, `ENXIO` for a missing one, and whatever the function of a field returned.
 pub fn dispatch_full<T: ?Sized>(
     v: &Value,
     table: &[DispatchField<T>],
@@ -175,25 +244,20 @@ pub fn dispatch_full<T: ?Sized>(
         })
     };
 
-    let empty;
-    let object = match v {
-        Value::Object(m) => m,
-        Value::Null => {
-            empty = super::Map::new();
-            &empty
+    // One without a place in a text stands for upstream's null pointer.
+    let nothing = v.is_null() && v.position().line == 0;
+    if !v.is_object() && !nothing {
+        json_log!(v, flags, "JSON variant is not an object.");
+        if flags.contains(DispatchFlags::PERMISSIVE) {
+            return Ok(0);
         }
-        _ => {
-            json_log(flags, format_args!("JSON variant is not an object."));
-            if flags.contains(DispatchFlags::PERMISSIVE) {
-                return Ok(0);
-            }
-            return fail(Errno::EINVAL, None);
-        }
-    };
+        return fail(Errno::EINVAL, None);
+    }
 
+    let mut found = vec![false; table.len()];
     let mut done = 0;
-    for (key, value) in object {
-        let Some(p) = table.iter().find(|p| p.name == key) else {
+    for (key, value) in v.fields() {
+        let Some(i) = table.iter().position(|p| p.name == key) else {
             if let Some(bad) = bad {
                 match bad(key, value, flags, target) {
                     Ok(()) => done += 1,
@@ -205,13 +269,13 @@ pub fn dispatch_full<T: ?Sized>(
             if flags.contains(DispatchFlags::ALLOW_EXTENSIONS) {
                 continue;
             }
-            json_log(flags, format_args!("Unexpected object field '{key}'."));
+            json_log!(value, flags, "Unexpected object field '{key}'.");
             if flags.contains(DispatchFlags::PERMISSIVE) {
                 continue;
             }
             return fail(Errno::EADDRNOTAVAIL, Some(key));
         };
-
+        let p = &table[i];
         let merged_flags = flags | p.flags;
         let permissive = merged_flags.contains(DispatchFlags::PERMISSIVE);
 
@@ -219,13 +283,12 @@ pub fn dispatch_full<T: ?Sized>(
             && !has_type(value, t)
             && !(merged_flags.contains(DispatchFlags::NULLABLE) && value.is_null())
         {
-            json_log(
+            json_log!(
+                value,
                 merged_flags,
-                format_args!(
-                    "Object field '{key}' has wrong type {}, expected {}.",
-                    type_to_string(value),
-                    t.as_str()
-                ),
+                "Object field '{key}' has wrong type {}, expected {}.",
+                type_to_string(value),
+                t.as_str()
             );
             if permissive {
                 continue;
@@ -234,14 +297,19 @@ pub fn dispatch_full<T: ?Sized>(
         }
 
         if merged_flags.contains(DispatchFlags::REFUSE_NULL) && value.is_null() {
-            json_log(
-                merged_flags,
-                format_args!("Object field '{key}' may not be null."),
-            );
+            json_log!(value, merged_flags, "Object field '{key}' may not be null.");
             if permissive {
                 continue;
             }
             return fail(Errno::EINVAL, Some(key));
+        }
+
+        if std::mem::replace(&mut found[i], true) {
+            json_log!(value, merged_flags, "Duplicate object field '{key}'.");
+            if permissive {
+                continue;
+            }
+            return fail(Errno::ENOTUNIQ, Some(key));
         }
 
         if let Some(callback) = p.callback
@@ -255,13 +323,10 @@ pub fn dispatch_full<T: ?Sized>(
         done += 1;
     }
 
-    for p in table {
-        if p.flags.contains(DispatchFlags::MANDATORY) && !object.contains_key(p.name) {
+    for (p, _) in table.iter().zip(found).filter(|(_, found)| !found) {
+        if p.flags.contains(DispatchFlags::MANDATORY) {
             let merged_flags = flags | p.flags;
-            json_log(
-                merged_flags,
-                format_args!("Missing object field '{}'.", p.name),
-            );
+            json_log!(v, merged_flags, "Missing object field '{}'.", p.name);
             if merged_flags.contains(DispatchFlags::PERMISSIVE) {
                 continue;
             }
@@ -273,10 +338,10 @@ pub fn dispatch_full<T: ?Sized>(
 
 /// Null is false.
 pub fn dispatch_bool(name: &str, v: &Value, flags: DispatchFlags, b: &mut bool) -> Result {
-    match v {
-        Value::Null => *b = false,
-        Value::Bool(x) => *b = *x,
-        _ => refuse!(flags, EINVAL, "JSON field '{name}' is not a boolean."),
+    match v.kind() {
+        Kind::Null => *b = false,
+        Kind::Bool(x) => *b = *x,
+        _ => refuse!(v, flags, EINVAL, "JSON field '{name}' is not a boolean."),
     }
     Ok(())
 }
@@ -288,10 +353,10 @@ pub fn dispatch_tristate(
     flags: DispatchFlags,
     b: &mut Option<bool>,
 ) -> Result {
-    match v {
-        Value::Null => *b = None,
-        Value::Bool(x) => *b = Some(*x),
-        _ => refuse!(flags, EINVAL, "JSON field '{name}' is not a boolean."),
+    match v.kind() {
+        Kind::Null => *b = None,
+        Kind::Bool(x) => *b = Some(*x),
+        _ => refuse!(v, flags, EINVAL, "JSON field '{name}' is not a boolean."),
     }
     Ok(())
 }
@@ -329,6 +394,7 @@ pub fn dispatch_int64(name: &str, v: &Value, flags: DispatchFlags, i: &mut i64) 
         *i = x;
     } else {
         refuse!(
+            v,
             flags,
             EINVAL,
             "JSON field '{name}' is not an integer, nor one formatted as decimal string."
@@ -347,6 +413,7 @@ pub fn dispatch_uint64(name: &str, v: &Value, flags: DispatchFlags, u: &mut u64)
         *u = x;
     } else {
         refuse!(
+            v,
             flags,
             EINVAL,
             "JSON field '{name}' is not an unsigned integer, nor one formatted as decimal string."
@@ -367,7 +434,7 @@ macro_rules! narrow {
             $wide(name, v, flags, &mut wide)?;
             match <$type>::try_from(wide) {
                 Ok(x) => *target = x,
-                Err(_) => refuse!(flags, ERANGE, "JSON field '{name}' out of bounds."),
+                Err(_) => refuse!(v, flags, ERANGE, "JSON field '{name}' out of bounds."),
             }
             Ok(())
         }
@@ -399,6 +466,7 @@ pub fn dispatch_double(name: &str, v: &Value, flags: DispatchFlags, d: &mut f64)
         *d = x;
     } else {
         refuse!(
+            v,
             flags,
             EINVAL,
             "JSON field '{name}' is not a floating point value, nor one formatted as string."
@@ -415,9 +483,9 @@ fn is_safe(s: &str) -> bool {
 }
 
 fn string<'a>(name: &str, v: &'a Value, flags: DispatchFlags) -> Result<&'a str> {
-    match v {
-        Value::String(s) => Ok(s),
-        _ => refuse!(flags, EINVAL, "JSON field '{name}' is not a string."),
+    match v.kind() {
+        Kind::String(s) => Ok(s),
+        _ => refuse!(v, flags, EINVAL, "JSON field '{name}' is not a string."),
     }
 }
 
@@ -436,7 +504,7 @@ pub fn dispatch_validated(
     }
     let x = string(name, v, flags)?;
     if !valid(x) {
-        refuse!(flags, EINVAL, "JSON field '{name}' is not {what}.");
+        refuse!(v, flags, EINVAL, "JSON field '{name}' is not {what}.");
     }
     *s = Some(x.to_owned());
     Ok(())
@@ -456,6 +524,7 @@ pub fn dispatch_string(
     let x = string(name, v, flags)?;
     if flags.contains(DispatchFlags::STRICT) && !is_safe(x) {
         refuse!(
+            v,
             flags,
             EINVAL,
             "JSON field '{name}' contains unsafe characters, refusing."
@@ -467,19 +536,20 @@ pub fn dispatch_string(
 
 /// Null is the empty list, and a single string a list of one. `STRICT` is as for strings.
 pub fn dispatch_strv(name: &str, v: &Value, flags: DispatchFlags, l: &mut Vec<String>) -> Result {
-    let elements = match v {
-        Value::Null => &[],
-        Value::String(_) => std::slice::from_ref(v),
-        Value::Array(a) => a.as_slice(),
-        _ => refuse!(flags, EINVAL, "JSON field '{name}' is not an array."),
+    let elements = match v.kind() {
+        Kind::Null => &[],
+        Kind::String(_) => std::slice::from_ref(v),
+        Kind::Array(a) => a.as_slice(),
+        _ => refuse!(v, flags, EINVAL, "JSON field '{name}' is not an array."),
     };
     let mut n = Vec::with_capacity(elements.len());
     for e in elements {
         let Some(s) = e.as_str() else {
-            refuse!(flags, EINVAL, "JSON array element is not a string.");
+            refuse!(e, flags, EINVAL, "JSON array element is not a string.");
         };
         if flags.contains(DispatchFlags::STRICT) && !is_safe(s) {
             refuse!(
+                e,
                 flags,
                 EINVAL,
                 "JSON field '{name}' contains unsafe characters, refusing."
@@ -502,8 +572,9 @@ pub fn dispatch_variant(
 }
 
 /// For fields that exist, but not in this object.
-pub fn dispatch_unsupported<T>(name: &str, _v: &Value, flags: DispatchFlags, _: &mut T) -> Result {
+pub fn dispatch_unsupported<T>(name: &str, v: &Value, flags: DispatchFlags, _: &mut T) -> Result {
     refuse!(
+        v,
         flags,
         EINVAL,
         "JSON field '{name}' is not allowed in this object."
@@ -526,7 +597,12 @@ pub fn dispatch_uid_gid(name: &str, v: &Value, flags: DispatchFlags, uid: &mut u
     let mut k = 0;
     dispatch_uint32(name, v, flags, &mut k)?;
     if !v.is_null() && !uid_is_valid(k) {
-        refuse!(flags, EINVAL, "JSON field '{name}' is not a valid UID/GID.");
+        refuse!(
+            v,
+            flags,
+            EINVAL,
+            "JSON field '{name}' is not a valid UID/GID."
+        );
     }
     *uid = k;
     Ok(())
@@ -539,10 +615,9 @@ pub fn dispatch_id128(name: &str, v: &Value, flags: DispatchFlags, id: &mut Id12
         return Ok(());
     }
     let s = string(name, v, flags)?;
-    match sd_id128_from_string(s) {
-        Ok(x) => *id = x,
-        Err(_) => refuse!(flags, EINVAL, "JSON field '{name}' is not a valid UID."),
-    }
+    *id = sd_id128_from_string(s).map_err(|e| {
+        json_log_errno_field!(v, flags, e, "JSON field '{name}' is not a valid UID.")
+    })?;
     Ok(())
 }
 
@@ -552,7 +627,7 @@ pub fn dispatch_signal(name: &str, v: &Value, flags: DispatchFlags, signo: &mut 
         *signo = -1;
         return Ok(());
     }
-    let k = if let Value::String(s) = v {
+    let k = if let Kind::String(s) = v.kind() {
         signal_from_string(s).ok()
     } else {
         let mut k = 0;
@@ -561,7 +636,12 @@ pub fn dispatch_signal(name: &str, v: &Value, flags: DispatchFlags, signo: &mut 
     };
     match k {
         Some(k) => *signo = k,
-        None => refuse!(flags, EINVAL, "JSON field '{name}' is not a valid signal."),
+        None => refuse!(
+            v,
+            flags,
+            EINVAL,
+            "JSON field '{name}' is not a valid signal."
+        ),
     }
     Ok(())
 }
@@ -585,6 +665,7 @@ pub fn dispatch_enum<E>(
     let e = from_string(s).or_else(|| from_string(&super::json_dashify(s)));
     if e.is_none() {
         refuse!(
+            v,
             flags,
             EINVAL,
             "Value of JSON field '{name}' not recognized: {s}"
@@ -607,11 +688,8 @@ fn dispatch_bytes(
         return Ok(());
     }
     let s = string(name, v, flags)?;
-    *target = decode(s).inspect_err(|_| {
-        json_log(
-            flags,
-            format_args!("JSON field '{name}' is not valid {what} data."),
-        );
+    *target = decode(s).map_err(|e| {
+        json_log_errno_field!(v, flags, e, "JSON field '{name}' is not valid {what} data.")
     })?;
     Ok(())
 }
@@ -629,6 +707,35 @@ pub fn dispatch_unhex(name: &str, v: &Value, flags: DispatchFlags, target: &mut 
     dispatch_bytes(name, v, flags, target, "hex", |s| unhexmem(s))
 }
 
+/// The bytes of an array, whose elements `what` describes.
+fn byte_array(name: &str, v: &Value, flags: DispatchFlags, what: &str) -> Result<Vec<u8>> {
+    let Some(elements) = v.as_array() else {
+        refuse!(v, flags, EINVAL, "JSON field '{name}' is not an array.");
+    };
+    let mut bytes = Vec::with_capacity(elements.len());
+    for (k, e) in elements.iter().enumerate() {
+        if unsigned(e).is_none() && !(what == "an integer" && integer(e).is_some()) {
+            refuse!(
+                v,
+                flags,
+                EINVAL,
+                "Element {k} of JSON field '{name}' is not {what}."
+            );
+        }
+        let Some(b) = unsigned(e).and_then(|b| u8::try_from(b).ok()) else {
+            let ellipsis = glyph(Glyph::Ellipsis);
+            refuse!(
+                v,
+                flags,
+                EINVAL,
+                "Element {k} of JSON field '{name}' is out of range 0{ellipsis}255."
+            );
+        };
+        bytes.push(b);
+    }
+    Ok(bytes)
+}
+
 /// An array of integers up to 255.
 pub fn dispatch_byte_array(
     name: &str,
@@ -636,31 +743,39 @@ pub fn dispatch_byte_array(
     flags: DispatchFlags,
     target: &mut Vec<u8>,
 ) -> Result {
-    let elements = match v {
-        Value::Null => &[],
-        Value::Array(a) => a.as_slice(),
-        _ => refuse!(flags, EINVAL, "JSON field '{name}' is not an array."),
+    *target = if v.is_null() {
+        Vec::new()
+    } else {
+        byte_array(name, v, flags, "an unsigned integer")?
     };
-    let mut bytes = Vec::with_capacity(elements.len());
-    for (k, e) in elements.iter().enumerate() {
-        let Some(b) = unsigned(e) else {
-            refuse!(
-                flags,
-                EINVAL,
-                "Element {k} of JSON field '{name}' is not an unsigned integer."
-            );
-        };
-        let Ok(b) = u8::try_from(b) else {
-            refuse!(
-                flags,
-                EINVAL,
-                "Element {k} of JSON field '{name}' is out of range 0…255."
-            );
-        };
-        bytes.push(b);
-    }
-    *target = bytes;
     Ok(())
+}
+
+fn address<T: FromStr + From<[u8; N]>, const N: usize>(
+    name: &str,
+    v: &Value,
+    flags: DispatchFlags,
+    what: &str,
+) -> Result<T> {
+    if let Some(s) = v.as_str() {
+        return s.parse().map_err(|_e| {
+            json_log_errno_field!(
+                v,
+                flags,
+                Errno::EINVAL,
+                "JSON field '{name}' is not a valid {what} address string: {s}"
+            )
+        });
+    }
+    match <[u8; N]>::try_from(byte_array(name, v, flags, "an unsigned integer")?) {
+        Ok(bytes) => Ok(bytes.into()),
+        Err(_) => refuse!(
+            v,
+            flags,
+            EINVAL,
+            "Expected JSON field '{name}' to be an array of {N} bytes."
+        ),
+    }
 }
 
 /// Accepts "192.168.1.1" and an array of bytes. Null is 0.0.0.0.
@@ -668,21 +783,13 @@ pub fn dispatch_in_addr(
     name: &str,
     v: &Value,
     flags: DispatchFlags,
-    address: &mut Ipv4Addr,
+    target: &mut Ipv4Addr,
 ) -> Result {
-    let mut a = None;
-    dispatch_in_addr_data(name, v, flags, &mut a)?;
-    match a {
-        None => *address = Ipv4Addr::UNSPECIFIED,
-        Some(IpAddr::V4(a)) => *address = a,
-        Some(IpAddr::V6(_)) => {
-            refuse!(
-                flags,
-                EINVAL,
-                "Expected JSON field '{name}' to be an array of 4 bytes."
-            )
-        }
-    }
+    *target = if v.is_null() {
+        Ipv4Addr::UNSPECIFIED
+    } else {
+        address(name, v, flags, "IPv4")?
+    };
     Ok(())
 }
 
@@ -691,59 +798,50 @@ pub fn dispatch_in6_addr(
     name: &str,
     v: &Value,
     flags: DispatchFlags,
-    address: &mut Ipv6Addr,
+    target: &mut Ipv6Addr,
 ) -> Result {
-    let mut a = None;
-    dispatch_in_addr_data(name, v, flags, &mut a)?;
-    match a {
-        None => *address = Ipv6Addr::UNSPECIFIED,
-        Some(IpAddr::V6(a)) => *address = a,
-        Some(IpAddr::V4(_)) => {
-            refuse!(
-                flags,
-                EINVAL,
-                "Expected JSON field '{name}' to be an array of 16 bytes."
-            )
-        }
-    }
+    *target = if v.is_null() {
+        Ipv6Addr::UNSPECIFIED
+    } else {
+        address(name, v, flags, "IPv6")?
+    };
     Ok(())
 }
 
-/// An address of either family, as a string or an array of bytes. Null is `None`.
+/// An address of either family, as a string or an array of 4 or 16 bytes. Null is `None`.
 pub fn dispatch_in_addr_data(
     name: &str,
     v: &Value,
     flags: DispatchFlags,
-    address: &mut Option<IpAddr>,
+    target: &mut Option<IpAddr>,
 ) -> Result {
     if v.is_null() {
-        *address = None;
+        *target = None;
         return Ok(());
     }
-    if let Value::String(s) = v {
-        let Ok(a) = s.parse() else {
-            refuse!(
+    if let Some(s) = v.as_str() {
+        let what = "a valid IPv4 or IPv6 address string";
+        *target = Some(s.parse().map_err(|_e| {
+            json_log_errno_field!(
+                v,
                 flags,
-                EINVAL,
-                "JSON field '{name}' is not a valid IPv4 or IPv6 address string: {s}"
-            );
-        };
-        *address = Some(a);
+                Errno::EINVAL,
+                "JSON field '{name}' is not {what}: {s}"
+            )
+        })?);
         return Ok(());
     }
-    let mut bytes = Vec::new();
-    dispatch_byte_array(name, v, flags, &mut bytes)?;
-    *address = if let Ok(a) = <[u8; 4]>::try_from(bytes.as_slice()) {
-        Some(IpAddr::from(a))
-    } else if let Ok(a) = <[u8; 16]>::try_from(bytes.as_slice()) {
-        Some(IpAddr::from(a))
-    } else {
+    if v.as_array().is_some_and(|a| !matches!(a.len(), 4 | 16)) {
         refuse!(
+            v,
             flags,
             EINVAL,
             "JSON field '{name}' is array of unexpected size."
         );
-    };
+    }
+    let bytes = byte_array(name, v, flags, "an integer")?;
+    let v4 = <[u8; 4]>::try_from(&bytes[..]).ok().map(IpAddr::from);
+    *target = v4.or_else(|| <[u8; 16]>::try_from(bytes).ok().map(IpAddr::from));
     Ok(())
 }
 
@@ -756,6 +854,7 @@ pub fn dispatch_address_family(
 ) -> Result {
     if super::is_negative(v) {
         refuse!(
+            v,
             flags,
             EINVAL,
             "JSON field '{name}' for an address family cannot be negative."
@@ -769,6 +868,7 @@ pub fn dispatch_address_family(
         && !(flags.contains(DispatchFlags::RELAX) && k == libc::AF_UNSPEC)
     {
         refuse!(
+            v,
             flags,
             ERANGE,
             "JSON field '{name}' out of range for an address family."
@@ -794,7 +894,7 @@ pub fn dispatch_dual_timestamp(
         return Ok(());
     }
     if !v.is_object() {
-        refuse!(flags, EINVAL, "JSON field '{name}' is not an object.");
+        refuse!(v, flags, EINVAL, "JSON field '{name}' is not an object.");
     }
     dispatch_nested(v, TABLE, flags, ts)
 }
@@ -816,6 +916,7 @@ pub fn dispatch_path(
     })?;
     if path.as_ref().is_some_and(|p| !p.starts_with('/')) {
         refuse!(
+            v,
             flags,
             EINVAL,
             "JSON field '{name}' is not an absolute file system path."
@@ -831,10 +932,10 @@ pub fn dispatch_strv_path(
     flags: DispatchFlags,
     l: &mut Vec<String>,
 ) -> Result {
-    let elements = match v {
-        Value::Null => &[],
-        Value::Array(a) => a.as_slice(),
-        _ => refuse!(flags, EINVAL, "JSON field '{name}' is not an array."),
+    let elements = match v.kind() {
+        Kind::Null => &[],
+        Kind::Array(a) => a.as_slice(),
+        _ => refuse!(v, flags, EINVAL, "JSON field '{name}' is not an array."),
     };
     let mut n = Vec::with_capacity(elements.len());
     for e in elements {
@@ -926,6 +1027,7 @@ pub fn dispatch_ifindex(name: &str, v: &Value, flags: DispatchFlags, ifindex: &m
     dispatch_int32(name, v, flags, &mut t)?;
     if t < i32::from(!flags.contains(DispatchFlags::RELAX)) {
         refuse!(
+            v,
             flags,
             EINVAL,
             "JSON field '{name}' is out of bounds for an interface index."
@@ -946,7 +1048,7 @@ pub fn dispatch_log_level(
     let relax = flags.contains(DispatchFlags::RELAX);
     if v.is_null() {
         if flags.contains(DispatchFlags::STRICT) {
-            refuse!(flags, EINVAL, "JSON field '{name}' may not be null.");
+            refuse!(v, flags, EINVAL, "JSON field '{name}' may not be null.");
         }
         *log_level = if relax { LOG_NULL } else { libc::LOG_INFO };
         return Ok(());
@@ -957,6 +1059,7 @@ pub fn dispatch_log_level(
         t = LOG_NULL;
     } else if !(libc::LOG_EMERG..=libc::LOG_DEBUG).contains(&t) {
         refuse!(
+            v,
             flags,
             EINVAL,
             "JSON field '{name}' is not a valid log level."
@@ -985,6 +1088,7 @@ pub fn dispatch_devnum(name: &str, v: &Value, flags: DispatchFlags, devnum: &mut
     dispatch_nested(v, TABLE, flags, &mut data)?;
     if data.major >= 1 << 12 || data.minor >= 1 << 20 {
         refuse!(
+            v,
             flags,
             EINVAL,
             "JSON field '{name}' is not a valid device number."
@@ -1003,18 +1107,24 @@ pub fn dispatch_strv_environment(
 ) -> Result {
     const ENVIRONMENT_ASSIGNMENTS_MAX: usize = 1024;
 
-    let elements = match v {
-        Value::Null => &[],
-        Value::Array(a) => a.as_slice(),
-        _ => refuse!(flags, EINVAL, "JSON field '{name}' is not an array."),
+    let elements = match v.kind() {
+        Kind::Null => &[],
+        Kind::Array(a) => a.as_slice(),
+        _ => refuse!(v, flags, EINVAL, "JSON field '{name}' is not an array."),
     };
     if elements.len() > ENVIRONMENT_ASSIGNMENTS_MAX {
-        refuse!(flags, E2BIG, "Too many environment variable assignments.");
+        refuse!(
+            v,
+            flags,
+            E2BIG,
+            "Too many environment variable assignments."
+        );
     }
     let mut n: Vec<String> = Vec::with_capacity(elements.len());
     for e in elements {
         let Some(e) = e.as_str() else {
             refuse!(
+                v,
                 flags,
                 EINVAL,
                 "JSON field '{name}' is not an array of strings."
@@ -1022,6 +1132,7 @@ pub fn dispatch_strv_environment(
         };
         if !env_assignment_is_valid(e) {
             refuse!(
+                v,
                 flags,
                 EINVAL,
                 "JSON field '{name}' contains invalid environment variable assignment."
@@ -1045,17 +1156,19 @@ pub fn dispatch_access_mode(name: &str, v: &Value, flags: DispatchFlags, mode: &
     } else {
         0o7777
     };
-    let m = match v {
-        Value::Null => {
+    let m = match v.kind() {
+        Kind::Null => {
             *mode = u32::MAX;
             return Ok(());
         }
-        Value::String(s) => match parse_mode(s) {
+        Kind::String(s) => match parse_mode(s) {
             Ok(m) => u64::from(m),
             Err(e) => {
-                json_log(
+                let e = json_log_errno_field!(
+                    v,
                     flags,
-                    format_args!("JSON field '{name}' is not a valid access mode string."),
+                    e,
+                    "JSON field '{name}' is not a valid access mode string."
                 );
                 return Err(e);
             }
@@ -1063,6 +1176,7 @@ pub fn dispatch_access_mode(name: &str, v: &Value, flags: DispatchFlags, mode: &
         _ => match unsigned(v) {
             Some(u) => u,
             None => refuse!(
+                v,
                 flags,
                 EINVAL,
                 "JSON field '{name}' is neither a number nor a string."
@@ -1071,9 +1185,11 @@ pub fn dispatch_access_mode(name: &str, v: &Value, flags: DispatchFlags, mode: &
     };
     if m > limit {
         refuse!(
+            v,
             flags,
             ERANGE,
-            "JSON field '{name}' outside of valid range 0…0{limit:o}."
+            "JSON field '{name}' outside of valid range 0{}0{limit:o}.",
+            glyph(Glyph::Ellipsis)
         );
     }
     *mode = m as u32;
@@ -1089,7 +1205,12 @@ pub fn dispatch_job_id(name: &str, v: &Value, flags: DispatchFlags, id: &mut u32
     let mut k = 0;
     dispatch_uint32(name, v, flags, &mut k)?;
     if k == 0 {
-        refuse!(flags, EINVAL, "JSON field '{name}' is not a valid job ID.");
+        refuse!(
+            v,
+            flags,
+            EINVAL,
+            "JSON field '{name}' is not a valid job ID."
+        );
     }
     *id = k;
     Ok(())
@@ -1123,17 +1244,15 @@ pub fn dispatch_pidref(name: &str, v: &Value, flags: DispatchFlags, p: &mut PidR
     if let Some(i) = integer(v) {
         // A negative number becomes one that is out of range below.
         data.pid = i as u64;
-    } else if let Value::String(s) = v {
-        data.pid = safe_atou64(s).inspect_err(|_| {
-            json_log(
-                flags,
-                format_args!("JSON field '{name}' is not a numeric PID."),
-            );
+    } else if let Kind::String(s) = v.kind() {
+        data.pid = safe_atou64(s).map_err(|e| {
+            json_log_errno_field!(v, flags, e, "JSON field '{name}' is not a numeric PID.")
         })?;
     } else if v.is_object() {
         dispatch_nested(v, TABLE, flags, &mut data)?;
     } else {
         refuse!(
+            v,
             flags,
             EINVAL,
             "JSON field '{name}' is neither a numeric PID nor a PID object."
@@ -1150,6 +1269,7 @@ pub fn dispatch_pidref(name: &str, v: &Value, flags: DispatchFlags, p: &mut PidR
     }
     let Some(pid) = libc::pid_t::try_from(data.pid).ok().filter(|p| *p > 0) else {
         refuse!(
+            v,
             flags,
             EINVAL,
             "JSON field '{name}' does not contain a valid PID."
@@ -1167,19 +1287,19 @@ pub fn dispatch_pidref(name: &str, v: &Value, flags: DispatchFlags, p: &mut PidR
     if !data.boot_id.is_null() {
         match sd_id128_get_boot() {
             Err(e) => {
-                json_log(
-                    quiet,
-                    format_args!("Unable to get local boot ID to validate JSON field '{name}'."),
-                );
+                let what = "Unable to get local boot ID to validate JSON field";
+                json_log_errno!(v, quiet, e, "{what} '{name}'");
                 if strict {
                     return Err(e);
                 }
             }
             Ok(boot_id) if boot_id == data.boot_id => {}
             Ok(_) => {
-                json_log(
+                let tail = if strict { "" } else { ", proceeding" };
+                json_log!(
+                    v,
                     quiet,
-                    format_args!("JSON field '{name}' refers to non-local PID."),
+                    "JSON field '{name}' refers to non-local PID{tail}."
                 );
                 if strict {
                     return Err(Errno::ESRCH);
@@ -1198,9 +1318,11 @@ pub fn dispatch_pidref(name: &str, v: &Value, flags: DispatchFlags, p: &mut PidR
     let np = match pidref_set_pid(pid) {
         Ok(np) => np,
         Err(e) => {
-            json_log(
+            json_log_errno!(
+                v,
                 quiet,
-                format_args!("Unable to get fd for PID in JSON field '{name}'."),
+                e,
+                "Unable to get fd for PID in JSON field '{name}'"
             );
             if strict {
                 return Err(e);
@@ -1213,24 +1335,25 @@ pub fn dispatch_pidref(name: &str, v: &Value, flags: DispatchFlags, p: &mut PidR
             if let Err(e) = pidref_acquire_pidfd_id(&np)
                 && !errno_is_not_supported(e)
             {
-                json_log(
-                    flags,
-                    format_args!("Unable to get pidfd ID to validate JSON field '{name}'."),
-                );
-                return Err(e);
+                let what = "Unable to get pidfd ID to validate JSON field";
+                return Err(json_log_errno!(v, flags, e, "{what} '{name}'"));
             }
             if np.fd_id.get() != data.fd_id {
-                json_log(
+                json_log!(
+                    v,
                     quiet,
-                    format_args!(
-                        "JSON field '{name}' references PID with non-matching inode number."
-                    ),
+                    "JSON field '{name}' references PID with non-matching inode number."
                 );
                 if strict {
                     return Err(Errno::ESRCH);
                 }
             }
         } else {
+            json_log!(
+                v,
+                flags | DispatchFlags::DEBUG,
+                "Not validating PID inode number on JSON field '{name}', because operating without pidfd."
+            );
             np.fd_id.set(data.fd_id);
         }
     }

@@ -3,12 +3,12 @@
 
 use std::fmt::Write;
 
+use sd_basic::json::Value;
 use sd_basic::log::{LOG_EMERG, log_set_max_level};
 use sd_basic::unit_def::UnitType;
 use sd_bus::bus_signature::signature_element_length;
 use sd_bus::names::BUS_ERROR_BAD_UNIT_SETTING;
 use sd_bus::{Basic, BusResult, DumpFlags, Message, MessageType, VtableEntry};
-use serde_json::Value;
 
 use crate::dbus_unit::{bus_unit_set_properties, bus_unit_validate_load_state};
 use crate::dbus_util::{BusObject, BusVtable};
@@ -192,7 +192,8 @@ fn as_upstream() {
     for (n, line) in include_str!("dbus_props.jsonl").lines().enumerate() {
         // Units of all probes live side by side.
         let line = line.replace("pN", &format!("p{n}"));
-        let probe: Value = serde_json::from_str(&line).unwrap();
+        let probe: Value =
+            sd_basic::json::parse(&line, sd_basic::json::ParseFlags::empty()).unwrap();
         let text = |field: &str| probe[field].as_str().unwrap();
         let kind = text("kind");
         // Several properties are separated by ";;", the value is that of the last one.

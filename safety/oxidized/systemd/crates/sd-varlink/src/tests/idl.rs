@@ -3,7 +3,7 @@ use crate::idl::*;
 use crate::json::Value;
 use crate::{ERROR_INVALID_PARAMETER, MethodFlags, ReplyFlags, Server, ServerFlags};
 use sd_basic::Errno;
-use serde_json::json;
+use sd_basic::json::json;
 
 const ENUM_TEST: Symbol = enum_type(
     "EnumTest",
@@ -222,7 +222,7 @@ fn validate_json() {
     assert_eq!(with("e", json!({"q": 1})), medium("e"));
     assert_eq!(with("f", json!("puff")), medium("f"));
     assert_eq!(with("g", json!({"f": true})), medium("g"));
-    assert_eq!(with("a", Value::Null), Err((Errno::ENOANO, "a".into())));
+    assert_eq!(with("a", Value::NULL), Err((Errno::ENOANO, "a".into())));
     assert_eq!(with("z", json!(1)), Err((Errno::EBUSY, "z".into())));
 }
 

@@ -6,6 +6,7 @@ use crate::repart::sources::Restrict;
 use crate::repart::types::{Context, EmptyMode};
 use nix::fcntl::OFlag;
 use sd_basic::id128::Id128;
+use sd_basic::json::json;
 use sd_basic::log::LOG_DEBUG;
 use sd_basic::{Errno, Result, log_error_errno};
 use sd_daemon_shared::varlink_event::varlink_server_loop_auto;
@@ -14,7 +15,6 @@ use sd_varlink::interfaces::varlink_io_systemd_repart::VL_INTERFACE_IO_SYSTEMD_R
 use sd_varlink::json::{self, DispatchField, DispatchFlags, Value, VariantType};
 use sd_varlink::varlink_util::varlink_server_new;
 use sd_varlink::{MethodFlags, ServerFlags, dispatch_table};
-use serde_json::json;
 
 pub struct Service {
     daemon: Daemon<Self>,
@@ -98,7 +98,7 @@ fn vl_method_run(_: &mut Service, link: &Link, parameters: &Value, flags: Method
         context.backing_fd = fd;
         context.from_scratch = match context.context_load_partition_table() {
             Err(Errno::EHWPOISON) => {
-                return link.error("io.systemd.Repart.ConflictingDiskLabelPresent", Value::Null);
+                return link.error("io.systemd.Repart.ConflictingDiskLabelPresent", Value::NULL);
             }
             r => r?,
         };
@@ -141,7 +141,7 @@ fn vl_method_run(_: &mut Service, link: &Link, parameters: &Value, flags: Method
     context.context_write_partition_table()?;
     context.context_write_eltorito()?;
     context.disarm_auto_removal();
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 /// Whether the disk as a whole is too small, or there is just not enough space on it that is free.
@@ -157,7 +157,7 @@ fn reply_no_space(link: &Link, context: &Context) -> Result {
             }),
         );
     }
-    let mut parameters = serde_json::Map::new();
+    let mut parameters = sd_basic::json::Map::new();
     parameters.insert("currentSizeBytes".into(), context.total.into());
     let need_free = size.minimal.saturating_sub(size.current);
     if need_free > 0 {
@@ -166,7 +166,7 @@ fn reply_no_space(link: &Link, context: &Context) -> Result {
     parameters.insert("minimalSizeBytes".into(), size.minimal.into());
     link.error(
         "io.systemd.Repart.InsufficientFreeSpace",
-        Value::Object(parameters),
+        Value::from(parameters),
     )
 }
 

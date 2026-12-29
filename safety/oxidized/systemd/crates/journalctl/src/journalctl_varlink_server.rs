@@ -128,7 +128,7 @@ pub fn vl_method_get_entries(
         &p.user_units,
     ) {
         Err(Errno::ENODATA) => {
-            return link.error("io.systemd.JournalAccess.NoMatches", Value::Null);
+            return link.error("io.systemd.JournalAccess.NoMatches", Value::NULL);
         }
         r => r?,
     }

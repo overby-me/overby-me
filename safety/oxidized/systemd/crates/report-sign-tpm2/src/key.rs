@@ -76,7 +76,7 @@ fn load_signing_key_data(dir_fd: BorrowedFd<'_>) -> Result<SigningKeyData> {
         Errno::ENOENT => e,
         _ => log_error_errno!(e, "Failed to open TPM signing key data"),
     })?;
-    let v = json::parse_file(&mut &text[..], ParseFlags::empty())
+    let v = json::parse_file(&mut &text[..], None, ParseFlags::empty())
         .map_err(|e| log_error_errno!(e.errno, "Failed to load TPM signing key data"))?;
     let mut data = SigningKeyData::default();
     json::dispatch(

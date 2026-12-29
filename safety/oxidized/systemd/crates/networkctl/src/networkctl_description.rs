@@ -9,7 +9,7 @@ use crate::networkctl_link_info::check_matched_patterns;
 use crate::networkctl_util::{dump_json, varlink_connect_networkd};
 
 fn describe(vl: &mut Varlink) -> Result<Value> {
-    varlink_call_and_log(vl, "io.systemd.Network.Describe", Value::Null)
+    varlink_call_and_log(vl, "io.systemd.Network.Describe", Value::NULL)
 }
 
 fn dump_manager_description(c: &Context, vl: &mut Varlink) -> Result {

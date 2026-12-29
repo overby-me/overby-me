@@ -54,7 +54,7 @@ use sd_shared::cryptsetup_util::{CryptDevice, dlopen_cryptsetup};
 use sd_shared::main_func::log_setup;
 use sd_shared::{log_error_synthetic, log_full_synthetic};
 use sd_userdb::{UserRecord, UserRecordLoadFlags as L, UserStorage};
-use sd_varlink::json::{self, FormatFlags, ParseFlags, Value};
+use sd_varlink::json::{self, FormatFlags, Kind, ParseFlags, Value};
 
 use crate::homework_blob::{home_apply_new_blob_dir, home_reconcile_blob_dirs};
 use crate::homework_cifs::{home_activate_cifs, home_create_cifs, home_setup_cifs};
@@ -218,9 +218,10 @@ pub fn exit_child(status: i32) -> ! {
 }
 
 fn is_blank_object(v: Option<&Value>) -> bool {
-    match v {
-        None | Some(Value::Null) => true,
-        Some(v) => v.as_object().is_some_and(json::Map::is_empty),
+    match v.map(Value::kind) {
+        None | Some(Kind::Null) => true,
+        Some(Kind::Object(m)) => m.is_empty(),
+        Some(_) => false,
     }
 }
 
@@ -664,16 +665,19 @@ fn read_identity_file(root_fd: BorrowedFd<'_>) -> Result<Value> {
         libc::mode_t::MAX,
     )
     .map_err(|e| log_error_errno!(e, "Failed to open .identity file in home directory"))?;
-    let v = json::parse_file(&mut File::from(identity_fd), ParseFlags::MUST_BE_OBJECT).map_err(
-        |e| {
-            log_error_errno!(
-                e.errno,
-                "[.identity:{}:{}] Failed to parse JSON data",
-                e.line,
-                e.column
-            )
-        },
-    )?;
+    let v = json::parse_file(
+        &mut File::from(identity_fd),
+        Some(".identity"),
+        ParseFlags::MUST_BE_OBJECT,
+    )
+    .map_err(|e| {
+        log_error_errno!(
+            e.errno,
+            "[.identity:{}:{}] Failed to parse JSON data",
+            e.line,
+            e.column
+        )
+    })?;
     log_info!("Read embedded .identity file.");
     Ok(v)
 }
@@ -1779,9 +1783,9 @@ pub fn run(args: &[OsString]) -> Result<i32> {
         Some(path) => {
             let mut f =
                 File::open(path).map_err(|e| log_error_errno!(e, "Failed to open {path}"))?;
-            json::parse_file(&mut f, flags)
+            json::parse_file(&mut f, Some(path), flags)
         }
-        None => json::parse_file(&mut std::io::stdin().lock(), flags),
+        None => json::parse_file(&mut std::io::stdin().lock(), Some("<stdin>"), flags),
     };
     let mut v = r.map_err(|e| {
         let path = json_path.map_or("<stdin>", String::as_str);

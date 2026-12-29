@@ -281,7 +281,7 @@ pub fn user_record_add_binding(h: &mut UserRecord, b: &UserBinding<'_>) -> Resul
     }
     let mut new_binding_entry = entry.build();
 
-    let mut binding = h.json.get("binding").cloned().unwrap_or(Value::Null);
+    let mut binding = h.json.get("binding").cloned().unwrap_or(Value::NULL);
     if let Some(be) = binding.get(&mid) {
         let mut be = be.clone();
         json::merge_object(&mut be, &new_binding_entry)?;
@@ -499,8 +499,8 @@ fn set_per_machine_field(h: &mut UserRecord, field: &str, value: Value) -> Resul
     if h.json.is_null() {
         return Err(Errno::EUNATCH);
     }
-    let midv = Value::String(sd_id128_get_machine()?.to_string());
-    let midav = Value::Array(vec![midv.clone()]);
+    let midv = Value::from(sd_id128_get_machine()?.to_string());
+    let midav = Value::from(vec![midv.clone()]);
 
     let mut array = match h.json.get("perMachine") {
         Some(v) => v.as_array().ok_or(Errno::EINVAL)?.clone(),
@@ -524,7 +524,7 @@ fn set_per_machine_field(h: &mut UserRecord, field: &str, value: Value) -> Resul
         array.len() - 1
     });
     json::set_field(&mut array[idx], field, value)?;
-    json::set_field(&mut h.json, "perMachine", Value::Array(array))?;
+    json::set_field(&mut h.json, "perMachine", Value::from(array))?;
     h.mask |= M::PER_MACHINE;
     Ok(())
 }
@@ -576,7 +576,7 @@ pub fn user_record_make_hashed_password(
         np.push(hash_password(i)?);
     }
 
-    let mut privileged = h.json.get("privileged").cloned().unwrap_or(Value::Null);
+    let mut privileged = h.json.get("privileged").cloned().unwrap_or(Value::NULL);
     if np.is_empty() {
         json::filter(&mut privileged, &["hashedPassword"])?;
     } else {
@@ -608,7 +608,7 @@ fn set_secret_strv(
         return Ok(None);
     }
 
-    let mut w = h.json.get("secret").cloned().unwrap_or(Value::Null);
+    let mut w = h.json.get("secret").cloned().unwrap_or(Value::NULL);
     if e.is_empty() {
         json::filter(&mut w, &[field])?;
     } else {
@@ -640,7 +640,7 @@ pub fn user_record_set_token_pin(h: &mut UserRecord, pin: &[String], prepend: bo
 }
 
 fn set_secret_tristate(h: &mut UserRecord, field: &str, b: Option<bool>) -> Result {
-    let mut w = h.json.get("secret").cloned().unwrap_or(Value::Null);
+    let mut w = h.json.get("secret").cloned().unwrap_or(Value::NULL);
     match b {
         None => {
             json::filter(&mut w, &[field])?;
@@ -697,7 +697,7 @@ pub fn user_record_set_password_change_now(h: &mut UserRecord, b: Option<bool>) 
     if let Some(per_machine) = w.get("perMachine") {
         let mut array = Vec::new();
         for e in per_machine.as_array().into_iter().flatten() {
-            let mut z = Value::Object(e.as_object().ok_or(Errno::EINVAL)?.clone());
+            let mut z = Value::from(e.as_object().ok_or(Errno::EINVAL)?.clone());
             json::filter(&mut z, &["passwordChangeNow"])?;
             let empty = z.as_object().is_some_and(|z| {
                 z.keys()
@@ -711,7 +711,7 @@ pub fn user_record_set_password_change_now(h: &mut UserRecord, b: Option<bool>) 
         if array.is_empty() {
             json::filter(&mut w, &["perMachine"])?;
         } else {
-            json::set_field(&mut w, "perMachine", Value::Array(array))?;
+            json::set_field(&mut w, "perMachine", Value::from(array))?;
         }
     }
     h.password_change_now = b;
@@ -736,8 +736,8 @@ pub fn user_record_merge_secret(h: &mut UserRecord, secret: &UserRecord) -> Resu
 
 fn set_status_fields(h: &mut UserRecord, fields: [(&str, u64); 2]) -> Result {
     let mid = sd_id128_get_machine()?.to_string();
-    let mut w = h.json.get("status").cloned().unwrap_or(Value::Null);
-    let mut z = w.get(&mid).cloned().unwrap_or(Value::Null);
+    let mut w = h.json.get("status").cloned().unwrap_or(Value::NULL);
+    let mut z = w.get(&mid).cloned().unwrap_or(Value::NULL);
     for (field, value) in fields {
         json::set_field(&mut z, field, value.into())?;
     }
@@ -868,7 +868,7 @@ pub fn user_record_shall_rebalance(h: &UserRecord) -> bool {
 pub fn user_record_set_rebalance_weight(h: &mut UserRecord, weight: u64) -> Result {
     // An explicit null overrides the setting outside of perMachine.
     let value = if weight == REBALANCE_WEIGHT_UNSET {
-        Value::Null
+        Value::NULL
     } else {
         weight.into()
     };
@@ -894,7 +894,7 @@ pub fn user_record_ensure_blob_manifest(
     }
 
     let mut manifest = IndexMap::new();
-    let mut v = Value::Null;
+    let mut v = Value::NULL;
     let mut total_size: u64 = 0;
     for (filename, fd) in blobs {
         let hash = (|| {

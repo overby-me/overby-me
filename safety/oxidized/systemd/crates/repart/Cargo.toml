@@ -22,7 +22,6 @@ sd-event = { path = "../sd-event" }
 sd-shared = { path = "../sd-shared" }
 sd-tpm2 = { path = "../sd-tpm2" }
 sd-varlink = { path = "../sd-varlink" }
-serde_json = { version = "1.0", features = ["preserve_order"] }
 
 [target."cfg(systemd_shared)".dependencies]
 systemd-shared = { path = "../systemd-shared" }

@@ -5,9 +5,9 @@ use crate::bus_message::{Basic, Message};
 use crate::bus_type::*;
 use sd_basic::errno::errno_of;
 use sd_basic::hexdecoct::base64mem;
+use sd_basic::json::{Kind, Map, Value, json};
 use sd_basic::time::now;
 use sd_basic::{Errno, Result, log_debug};
-use serde_json::{Map, Value, json};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
@@ -27,7 +27,7 @@ fn fd_info(fd: BorrowedFd<'_>) -> Result<Value> {
     let st = f.metadata().map_err(|e| errno_of(&e))?;
 
     let devnum = |d: u64| match d {
-        0 => Value::Null,
+        0 => Value::NULL,
         d => json!({"major": libc::major(d), "minor": libc::minor(d)}),
     };
     let t = st.file_type();
@@ -83,7 +83,7 @@ fn fd_info(fd: BorrowedFd<'_>) -> Result<Value> {
                 json!({ "type": type_, "handle": base64mem(handle) }),
             ),
         ]),
-        None => pairs.push(("fileHandle", Value::Null)),
+        None => pairs.push(("fileHandle", Value::NULL)),
     }
     Ok(build(pairs))
 }
@@ -160,12 +160,11 @@ fn json_transform_dict_array(m: &Message) -> Result<Value> {
     while !m.at_end(false)? {
         m.enter_container(SD_BUS_TYPE_DICT_ENTRY, None)?;
         // Keys can be of any basic type, but JSON only has strings.
-        let key = match json_transform_one(m)? {
-            Value::String(s) => s,
-            v @ (Value::Bool(_) | Value::Number(_)) => match v.as_f64().filter(|_| v.is_f64()) {
-                Some(d) => format!("{d:e}"),
-                None => v.to_string(),
-            },
+        let key = match json_transform_one(m)?.into_kind() {
+            Kind::String(s) => s,
+            Kind::Bool(b) => b.to_string(),
+            Kind::Number(n) if n.is_f64() => format!("{:e}", n.as_f64()),
+            Kind::Number(n) => n.to_string(),
             _ => return Err(Errno::EINVAL),
         };
         object.insert(key, json_transform_one(m)?);
@@ -235,7 +234,7 @@ impl Message {
         let pairs = [
             (
                 "type",
-                Some(self.type_().as_str().map_or(Value::Null, Into::into)),
+                Some(self.type_().as_str().map_or(Value::NULL, Into::into)),
             ),
             ("endian", Some((self.endian() as char).to_string().into())),
             ("flags", Some(self.flags().into())),

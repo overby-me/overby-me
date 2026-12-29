@@ -289,9 +289,9 @@ fn vl_method_ask(
             link.reply(o)
         }
         Err(Errno::EUNATCH) => {
-            link.error("io.systemd.AskPassword.NoPasswordAvailable", Value::Null)
+            link.error("io.systemd.AskPassword.NoPasswordAvailable", Value::NULL)
         }
-        Err(Errno::ETIME) => link.error("io.systemd.AskPassword.TimeoutReached", Value::Null),
+        Err(Errno::ETIME) => link.error("io.systemd.AskPassword.TimeoutReached", Value::NULL),
         // The client is gone.
         Err(Errno::ECONNRESET) => {
             link.close();

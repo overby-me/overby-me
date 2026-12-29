@@ -21,8 +21,8 @@ pub fn identity_add_token_pin(v: &mut Value, pin: Option<&[u8]>) -> Result {
             "Failed to allocate new PIN array JSON"
         ));
     };
-    let mut w = v.get("secret").cloned().unwrap_or(Value::Null);
-    let mut pins = json::variant_strv(w.get("tokenPin").unwrap_or(&Value::Null))
+    let mut w = v.get("secret").cloned().unwrap_or(Value::NULL);
+    let mut pins = json::variant_strv(w.get("tokenPin").unwrap_or(&Value::NULL))
         .map_err(|e| log_error_errno!(e, "Failed to convert PIN array"))?;
     if pins.iter().any(|p| p == pin) {
         return Ok(());
@@ -36,7 +36,7 @@ pub fn identity_add_token_pin(v: &mut Value, pin: Option<&[u8]>) -> Result {
 }
 
 fn add_pkcs11_token_uri(v: &mut Value, uri: &str) -> Result {
-    let mut l = json::variant_strv(v.get("pkcs11TokenUri").unwrap_or(&Value::Null))
+    let mut l = json::variant_strv(v.get("pkcs11TokenUri").unwrap_or(&Value::NULL))
         .map_err(|e| log_error_errno!(e, "Failed to parse PKCS#11 token list"))?;
     if l.iter().any(|u| u == uri) {
         return Ok(());
@@ -66,8 +66,8 @@ fn add_pkcs11_encrypted_key(
         b = b.string("padding", padding.as_str());
     }
 
-    let mut w = v.get("privileged").cloned().unwrap_or(Value::Null);
-    let mut l = w.get("pkcs11EncryptedKey").cloned().unwrap_or(Value::Null);
+    let mut w = v.get("privileged").cloned().unwrap_or(Value::NULL);
+    let mut l = w.get("pkcs11EncryptedKey").cloned().unwrap_or(Value::NULL);
     json::append_array(&mut l, b.build())
         .map_err(|e| log_error_errno!(e, "Failed to append PKCS#11 encrypted key"))?;
     json::set_field(&mut w, "pkcs11EncryptedKey", l)

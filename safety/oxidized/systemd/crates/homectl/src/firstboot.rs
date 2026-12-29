@@ -22,7 +22,7 @@ use sd_shared::prompt_util::mute_console;
 use sd_userdb::user_record::disposition_bit;
 use sd_userdb::userdb::{UserDBFlags, userdb_all, userdb_by_name, userdb_iterator_get};
 use sd_userdb::{UserDBMatch, UserDisposition};
-use sd_varlink::json::{self, ParseError, ParseFlags, Value};
+use sd_varlink::json::{self, Kind, ParseError, ParseFlags, Value};
 
 use crate::homectl_prompts::{prompt_groups, prompt_shell};
 use crate::signing_keys::{add_signing_keys_from_credentials, enumerate_credentials};
@@ -58,7 +58,9 @@ fn create_or_register_from_credentials(c: &Context) -> Result<i32> {
                 line: 0,
                 column: 0,
             })
-            .and_then(|f| json::parse_file(&mut File::from(f), ParseFlags::MUST_BE_OBJECT));
+            .and_then(|f| {
+                json::parse_file(&mut File::from(f), Some(name), ParseFlags::MUST_BE_OBJECT)
+            });
         let mut identity = match identity {
             Ok(identity) => identity,
             Err(e) => {
@@ -72,9 +74,9 @@ fn create_or_register_from_credentials(c: &Context) -> Result<i32> {
             }
         };
 
-        match identity.get("userName") {
-            Some(Value::String(un)) if un == e => {}
-            Some(Value::String(un)) => {
+        match identity.get("userName").map(Value::kind) {
+            Some(Kind::String(un)) if un == e => {}
+            Some(Kind::String(un)) => {
                 log_warning!(
                     "User record from credential '{name}' contains 'userName' field ({un}) that doesn't match credential name ({e}), ignoring."
                 );

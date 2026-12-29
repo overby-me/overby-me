@@ -67,9 +67,10 @@ fn dns_json_dispatch_resource_key(
     if json::dispatch(v, TABLE, DispatchFlags::empty(), &mut k).is_err()
         || !dns_name_is_valid(k.name())
     {
-        json::json_log(
+        json::json_log!(
+            v,
             flags,
-            format_args!("JSON field '{name}' is not a valid resource record key."),
+            "JSON field '{name}' is not a valid resource record key."
         );
         return Err(Errno::EINVAL);
     }
@@ -91,11 +92,11 @@ fn dns_json_dispatch_question(
         "key", VariantType::Object, dns_json_dispatch_resource_key, key, MANDATORY;
     };
     let Some(elements) = v.as_array() else {
-        json::json_log(flags, format_args!("JSON field '{name}' is not an array."));
+        json::json_log!(v, flags, "JSON field '{name}' is not an array.");
         return Err(Errno::EINVAL);
     };
     if elements.len() > DNS_QUESTION_ITEMS_MAX {
-        json::json_log(flags, format_args!("Too many questions in a single query."));
+        json::json_log!(v, flags, "Too many questions in a single query.");
         return Err(Errno::E2BIG);
     }
     let mut keys: Vec<DnsResourceKey> = Vec::new();

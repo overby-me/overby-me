@@ -232,7 +232,7 @@ fn vl_method_get_memberships(
     };
     UserdbParameters::dispatch(link, parameters, TABLE)?;
     // Machines have no auxiliary groups.
-    link.error(NO_RECORD_FOUND, Value::Null)
+    link.error(NO_RECORD_FOUND, Value::NULL)
 }
 
 // Machines and images
@@ -356,7 +356,7 @@ fn vl_method_list(m: &mut Manager, link: &Link, parameters: &Value, flags: Metho
         };
     }
     if !flags.contains(MethodFlags::MORE) {
-        return link.error(ERROR_EXPECTED_MORE, Value::Null);
+        return link.error(ERROR_EXPECTED_MORE, Value::NULL);
     }
     m.machines()
         .try_for_each(|(_, machine)| list_machine_one_and_maybe_read_metadata(link, machine, am))
@@ -446,7 +446,7 @@ fn vl_method_list_images(
         };
     }
     if !flags.contains(MethodFlags::MORE) {
-        return link.error(ERROR_EXPECTED_MORE, Value::Null);
+        return link.error(ERROR_EXPECTED_MORE, Value::NULL);
     }
     let mut images = image_discover(scope, ImageClass::Machine, None)
         .map_err(|e| log_debug_errno!(e, "Failed to discover images"))?;

@@ -139,7 +139,7 @@ fn vl_method_list_volumes(
 
 /// There are none here.
 fn vl_method_list_templates(_: &mut Service, link: &Link, _: &Value, _: MethodFlags) -> Result {
-    link.error("io.systemd.StorageProvider.NoSuchTemplate", Value::Null)
+    link.error("io.systemd.StorageProvider.NoSuchTemplate", Value::NULL)
 }
 
 /// The descriptor, and whether it is only for reading, which is found out if `read_only` does not say.
@@ -166,12 +166,12 @@ fn vl_method_acquire(m: &mut Service, link: &Link, parameters: &Value, _: Method
     if !storage_volume_name_is_valid(&p.name) {
         return link.error_invalid_parameter_name("name");
     }
-    let no_such_volume = || link.error("io.systemd.StorageProvider.NoSuchVolume", Value::Null);
+    let no_such_volume = || link.error("io.systemd.StorageProvider.NoSuchVolume", Value::NULL);
     if path_startswith(&p.name, "/dev").is_none() || !path_is_normalized(&p.name) {
         return no_such_volume();
     }
     if !matches!(p.create_mode, Some(CreateMode::Any | CreateMode::Open)) {
-        return link.error("io.systemd.StorageProvider.CreateNotSupported", Value::Null);
+        return link.error("io.systemd.StorageProvider.CreateNotSupported", Value::NULL);
     }
     if !p.create_size_is_valid() {
         return link.error_invalid_parameter_name("createSizeBytes");
@@ -180,10 +180,10 @@ fn vl_method_acquire(m: &mut Service, link: &Link, parameters: &Value, _: Method
         if !storage_template_name_is_valid(template) {
             return link.error_invalid_parameter_name("template");
         }
-        return link.error("io.systemd.StorageProvider.NoSuchTemplate", Value::Null);
+        return link.error("io.systemd.StorageProvider.NoSuchTemplate", Value::NULL);
     }
     if p.request_as.is_some_and(|t| t != VolumeType::Blk) {
-        return link.error("io.systemd.StorageProvider.TypeNotSupported", Value::Null);
+        return link.error("io.systemd.StorageProvider.TypeNotSupported", Value::NULL);
     }
 
     let action = "io.systemd.storage.block.acquire";
@@ -199,7 +199,7 @@ fn vl_method_acquire(m: &mut Service, link: &Link, parameters: &Value, _: Method
         return no_such_volume();
     }
 
-    let read_only_volume = || link.error("io.systemd.StorageProvider.ReadOnlyVolume", Value::Null);
+    let read_only_volume = || link.error("io.systemd.StorageProvider.ReadOnlyVolume", Value::NULL);
     // What opening it says is not always conclusive, a medium that is read-only may look like a lack of permissions.
     if p.read_only != Some(true) {
         match d.sysattr_bool("ro") {

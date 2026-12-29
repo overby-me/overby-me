@@ -580,7 +580,7 @@ fn maybe_reboot(args: &Args) -> Result {
     log_notice_with(Glyph::CircleArrow, "Initiating reboot.");
     let mut link = Varlink::connect_address("/run/systemd/io.systemd.Shutdown")
         .map_err(|e| log_error_errno!(e, "Failed to connect to systemd-logind"))?;
-    varlink_call_and_log(&mut link, "io.systemd.Shutdown.Reboot", Value::Null).map(drop)
+    varlink_call_and_log(&mut link, "io.systemd.Shutdown.Reboot", Value::NULL).map(drop)
 }
 
 /// Leaves the terminal tidy, however the program ends.

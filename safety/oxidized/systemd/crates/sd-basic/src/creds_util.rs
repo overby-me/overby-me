@@ -27,6 +27,7 @@ use crate::hmac::hmac_sha256;
 use crate::id128::{Id128, sd_id128_get_machine, sd_id128_get_machine_app_specific};
 use crate::initrd_util::in_first_boot;
 use crate::io_util::loop_write;
+use crate::json::{Map, ParseFlags, Value, json};
 use crate::memory_util::Erased;
 use crate::mkdir::{mkdir_p_label, mkdir_parents};
 use crate::parse_util::parse_boolean;
@@ -473,7 +474,7 @@ pub struct Tpm2UnsealRequest<'a> {
     pub pcr_bank: u16,
     pub pubkey: &'a [u8],
     pub pubkey_pcr_mask: u32,
-    pub signature: Option<&'a serde_json::Value>,
+    pub signature: Option<&'a Value>,
     pub primary_alg: u16,
     pub blob: &'a [u8],
     pub policy_hash: &'a [u8],
@@ -486,7 +487,7 @@ pub struct Tpm2Hook {
     /// Logs errors.
     pub unseal: fn(&Tpm2UnsealRequest<'_>) -> Result<Erased>,
     /// The JSON object in this file, or in the default one. `ENOENT` if there is none.
-    pub load_pcr_signature: fn(Option<&str>) -> Result<serde_json::Value>,
+    pub load_pcr_signature: fn(Option<&str>) -> Result<Value>,
 }
 
 static TPM2_HOOK: OnceLock<Tpm2Hook> = OnceLock::new();
@@ -1121,7 +1122,7 @@ pub fn decrypt_credential_and_warn(
     )
 }
 
-fn load_pcr_signature(path: Option<&str>) -> Result<serde_json::Value> {
+fn load_pcr_signature(path: Option<&str>) -> Result<Value> {
     (tpm2_hook()?.load_pcr_signature)(path).map_err(|e| match e {
         Errno::ENOENT => {
             crate::log_error_errno!(Errno::EHOSTDOWN, "Couldn't find PCR signature file")
@@ -1140,7 +1141,7 @@ fn unseal_tpm2_key(
     input: &[u8],
     mut p: usize,
     device: Option<&str>,
-    signature: Option<&serde_json::Value>,
+    signature: Option<&Value>,
 ) -> Result<(Erased, usize)> {
     let bad = |why: &str| {
         crate::log_error!("{why}");
@@ -1497,12 +1498,9 @@ fn ipc_exchange(mut s: UnixStream, message: &[u8]) -> std::io::Result<Vec<u8>> {
 }
 
 /// Calls a method of the service, and returns one field of the reply, decoded.
-fn ipc_call(
-    method: &str,
-    parameters: &serde_json::Map<String, serde_json::Value>,
-    field: &str,
-) -> Result<Vec<u8>> {
-    let call = serde_json::json!({ "method": format!("io.systemd.Credentials.{method}"), "parameters": parameters });
+fn ipc_call(method: &str, parameters: &Map, field: &str) -> Result<Vec<u8>> {
+    let call =
+        json!({ "method": format!("io.systemd.Credentials.{method}"), "parameters": parameters });
     let message = Erased::from(call.to_string().into_bytes());
     let stream = UnixStream::connect("/run/systemd/io.systemd.Credentials")
         .map_err(|e| crate::log_error_errno!(e, "Failed to connect to io.systemd.Credentials"))?;
@@ -1514,8 +1512,8 @@ fn ipc_call(
         )
     };
     let reply = Erased::from(ipc_exchange(stream, &message).map_err(|e| failed(errno_of(&e)))?);
-    let reply: serde_json::Value =
-        serde_json::from_slice(&reply).map_err(|_e| failed(Errno::EPROTO))?;
+    let reply: Value =
+        crate::json::parse(&reply, ParseFlags::empty()).map_err(|_e| failed(Errno::EPROTO))?;
 
     if let Some(id) = reply["error"].as_str() {
         if let Some(e) = credentials_varlink_error_by_id(id) {
@@ -1540,8 +1538,8 @@ fn ipc_parameters(
     timestamp: Usec,
     uid: libc::uid_t,
     flags: CredentialFlags,
-) -> serde_json::Map<String, serde_json::Value> {
-    let mut p = serde_json::Map::new();
+) -> Map {
+    let mut p = Map::new();
     if let Some(name) = name {
         p.insert("name".to_owned(), name.into());
     }

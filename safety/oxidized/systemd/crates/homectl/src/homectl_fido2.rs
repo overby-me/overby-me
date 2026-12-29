@@ -13,7 +13,7 @@ use crate::homectl_pkcs11::identity_add_token_pin;
 
 fn add_fido2_credential_id(v: &mut Value, cid: &[u8]) -> Result {
     let escaped = base64mem(cid);
-    let mut l = json::variant_strv(v.get("fido2HmacCredential").unwrap_or(&Value::Null))
+    let mut l = json::variant_strv(v.get("fido2HmacCredential").unwrap_or(&Value::NULL))
         .map_err(|e| log_error_errno!(e, "Failed to parse FIDO2 credential ID list"))?;
     if l.contains(&escaped) {
         return Ok(());
@@ -42,8 +42,8 @@ fn add_fido2_salt(
         .boolean("clientPin", lock_with.contains(Fido2EnrollFlags::PIN))
         .build();
 
-    let mut w = v.get("privileged").cloned().unwrap_or(Value::Null);
-    let mut l = w.get("fido2HmacSalt").cloned().unwrap_or(Value::Null);
+    let mut w = v.get("privileged").cloned().unwrap_or(Value::NULL);
+    let mut l = w.get("fido2HmacSalt").cloned().unwrap_or(Value::NULL);
     json::append_array(&mut l, e)
         .map_err(|e| log_error_errno!(e, "Failed to append FIDO2 salt"))?;
     json::set_field(&mut w, "fido2HmacSalt", l)

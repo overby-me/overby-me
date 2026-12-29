@@ -1,6 +1,6 @@
 //! `src/core/varlink-common.c`: JSON that several of the interfaces use.
 //!
-//! Upstream's callbacks return null for "leave the field out". Here that is [`Value::Null`],
+//! Upstream's callbacks return null for "leave the field out". Here that is [`Value::NULL`],
 //! to be passed to [`Builder::non_null`].
 
 use indexmap::IndexSet;
@@ -37,7 +37,7 @@ pub fn varlink_error_id_from_bus_error(e: &sd_bus::Error) -> Option<&'static str
 /// Always fails, like [`VarlinkLink::error`].
 pub fn varlink_reply_bus_error(link: &VarlinkLink, e: &sd_bus::Error) -> Result {
     match varlink_error_id_from_bus_error(e) {
-        Some(error_id) => link.error(error_id, Value::Null),
+        Some(error_id) => link.error(error_id, Value::NULL),
         None => link.error_errno(e.errno()),
     }
 }
@@ -53,9 +53,9 @@ pub fn varlink_error_sent<T>(r: Result) -> Result<T> {
 pub fn list_build_json<T>(items: impl IntoIterator<Item = T>, f: impl Fn(T) -> Value) -> Value {
     let v: Vec<Value> = items.into_iter().map(f).collect();
     if v.is_empty() {
-        Value::Null
+        Value::NULL
     } else {
-        Value::Array(v)
+        Value::from(v)
     }
 }
 
@@ -73,11 +73,11 @@ pub fn rlimit_build_json(resource: u32, rl: Option<&rlimit>) -> Value {
         Err(e) => {
             let name = rlimit_to_string(resource).unwrap_or_default();
             log_debug_errno!(e, "Failed to getrlimit({name}), ignoring");
-            return Value::Null;
+            return Value::NULL;
         }
     };
     if rl.rlim_cur == RLIM_INFINITY && rl.rlim_max == RLIM_INFINITY {
-        return Value::Null;
+        return Value::NULL;
     }
     Builder::new()
         .unsigned_not_equal("soft", rl.rlim_cur, RLIM_INFINITY)
@@ -101,7 +101,7 @@ pub fn rlimit_table_build_json(rl: &[Option<rlimit>; RLIMIT_MAX]) -> Value {
 pub fn cpuset_build_json(cpuset: &CpuSet) -> Value {
     let array = cpu_set_to_dbus(cpuset);
     if array.is_empty() {
-        Value::Null
+        Value::NULL
     } else {
         json::byte_array(&array)
     }
@@ -109,7 +109,7 @@ pub fn cpuset_build_json(cpuset: &CpuSet) -> Value {
 
 pub fn exec_command_build_json(cmd: &ExecCommand) -> Value {
     if cmd.path.is_empty() {
-        return Value::Null;
+        return Value::NULL;
     }
     let flag = |f| cmd.flags.contains(f);
     Builder::new()
@@ -129,7 +129,7 @@ pub fn exec_command_list_build_json(list: &[ExecCommand]) -> Value {
 
 pub fn exec_command_status_build_json(status: &ExecStatus) -> Result<Value> {
     if status.pid <= 0 {
-        return Ok(Value::Null);
+        return Ok(Value::NULL);
     }
     let pid = json::json_variant_new_pidref(&PidRef::from_pid(status.pid))?;
     Ok(Builder::new()
@@ -150,16 +150,16 @@ pub fn exec_command_status_list_build_json(list: &[ExecCommand]) -> Result<Value
         .map(|c| exec_command_status_build_json(&c.exec_status))
         .collect::<Result<Vec<_>>>()?;
     Ok(if v.iter().all(Value::is_null) {
-        Value::Null
+        Value::NULL
     } else {
-        Value::Array(v)
+        Value::from(v)
     })
 }
 
 /// For values that may not be available: `ENODATA` and the maximum mean that.
 pub fn counter_build_json(name: &str, value: Result<u64>) -> Result<Value> {
     match value {
-        Ok(u64::MAX) | Err(Errno::ENODATA) => Ok(Value::Null),
+        Ok(u64::MAX) | Err(Errno::ENODATA) => Ok(Value::NULL),
         Ok(value) => Ok(Value::from(value)),
         Err(e) => Err(log_debug_errno!(e, "Failed to get value for '{name}'")),
     }

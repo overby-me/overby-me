@@ -19,4 +19,3 @@ sd-netlink = { path = "../sd-netlink" }
 sd-shared = { path = "../sd-shared" }
 sd-userdb = { path = "../sd-userdb" }
 sd-varlink = { path = "../sd-varlink" }
-serde_json = { version = "1.0", features = ["preserve_order"] }

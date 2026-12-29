@@ -5,6 +5,7 @@ use std::io::BufReader;
 
 use nix::fcntl::OFlag;
 use sd_basic::chase::{ChaseFlags, chase_and_open};
+use sd_basic::json::{Map, Value, json};
 use sd_basic::path_util::path_join;
 use sd_basic::user_util::{
     MAP_UID_MAX, MAP_UID_MIN, fgetgrent_sane, fgetpwent_sane, strerror_group, strerror_user,
@@ -14,7 +15,6 @@ use sd_basic::{Errno, Result, log_error, log_error_errno};
 use sd_shared::log_error_synthetic;
 use sd_userdb::userdb::{UserDBFlags, groupdb_by_gid, userdb_by_name};
 use sd_userdb::{GroupRecord, UserRecord};
-use serde_json::{Map, Value, json};
 
 pub struct MachineBindUserData {
     /// The host's version of the user.

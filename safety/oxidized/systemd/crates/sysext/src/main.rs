@@ -392,7 +392,7 @@ fn vl_method_merge(
         );
     }
     merge(&c, &images)?;
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 #[derive(Default)]
@@ -425,7 +425,7 @@ fn vl_method_unmerge(
         return Ok(());
     }
     unmerge(&c)?;
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 fn vl_method_refresh(
@@ -438,7 +438,7 @@ fn vl_method_refresh(
         return Ok(());
     };
     refresh(&c)?;
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 /// systemd-sysupdate has installed something. It only tells systemd-sysext, but that can have been either kind of
@@ -456,7 +456,7 @@ fn vl_method_on_completed_update(
         r = r.and(context_from_cmdline(&s.args, class).and_then(|c| refresh(&c)));
     }
     r?;
-    link.reply(Value::Null)
+    link.reply(Value::NULL)
 }
 
 fn vl_method_list(

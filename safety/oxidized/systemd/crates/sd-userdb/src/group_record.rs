@@ -118,7 +118,7 @@ impl GroupRecord {
             service: None,
             administrators: Vec::new(),
             hashed_password: Vec::new(),
-            json: Value::Null,
+            json: Value::NULL,
         }
     }
 
@@ -130,6 +130,7 @@ impl GroupRecord {
             .intersects(UserRecordMask::SECRET | UserRecordMask::PRIVILEGED)
         {
             refuse!(
+                v,
                 json_flags,
                 EINVAL,
                 "Secret and privileged section currently not available for groups, refusing."
@@ -169,7 +170,12 @@ impl GroupRecord {
         h.json = json;
         if h.mask.contains(UserRecordMask::REGULAR) {
             let Some(group_name) = &h.group_name else {
-                refuse!(json_flags, EINVAL, "Group name field missing, refusing.");
+                refuse!(
+                    &h.json,
+                    json_flags,
+                    EINVAL,
+                    "Group name field missing, refusing."
+                );
             };
             if let Some(realm) = &h.realm {
                 h.group_name_and_realm_auto = Some(format!("{group_name}@{realm}"));

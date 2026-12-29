@@ -1359,12 +1359,12 @@ fn build_describe_response(c: &mut Context, privileged: bool) -> Result<Value> {
         .pair(
             "ProductUUID",
             if product_uuid == Id128::NULL {
-                Value::Null
+                Value::NULL
             } else {
                 json::id128(&product_uuid.bytes)
             },
         )
-        .pair("VSockCID", local_cid.map_or(Value::Null, Into::into));
+        .pair("VSockCID", local_cid.map_or(Value::NULL, Into::into));
     Ok(v.build())
 }
 

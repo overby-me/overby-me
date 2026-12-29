@@ -5,9 +5,9 @@ use std::os::fd::AsFd;
 use nix::pty::openpty;
 use nix::unistd::dup2_stdout;
 use sd_basic::ansi_color::{ANSI_HIGHLIGHT_RED, ANSI_RED};
+use sd_basic::json::json;
 use sd_basic::terminal_util::{FALLBACK_TERM, reset_terminal_feature_caches};
 use sd_basic::time::now;
-use serde_json::json;
 
 use super::*;
 
@@ -849,7 +849,7 @@ fn every_type(utf8: bool) -> Vec<Row> {
         add(make(usec), text, json!(usec));
         // Not the ersatz string, and only one of them is null.
         add(make(0), "-", json!(0));
-        add(make(USEC_INFINITY), "-", Value::Null);
+        add(make(USEC_INFINITY), "-", Value::NULL);
     }
     for (make, text) in [
         (Timespan as fn(Usec) -> CellData, "1h 2min 3.456789s"),
@@ -859,7 +859,7 @@ fn every_type(utf8: bool) -> Vec<Row> {
     ] {
         add(make(SPAN), text, json!(SPAN));
         add(make(0), "0", json!(0));
-        add(make(USEC_INFINITY), "infinity", Value::Null);
+        add(make(USEC_INFINITY), "infinity", Value::NULL);
     }
     add(TimespanDay(FAR), "3d", json!(FAR));
 
@@ -926,9 +926,9 @@ fn every_type(utf8: bool) -> Vec<Row> {
         json!(libc::SIGRTMIN() + 2),
     );
     // There is always a text for these.
-    add(Signal(0), "SIG0", Value::Null);
-    add(Signal(-1), "SIG-1", Value::Null);
-    add(Signal(65), "SIG65", Value::Null);
+    add(Signal(0), "SIG0", Value::NULL);
+    add(Signal(-1), "SIG-1", Value::NULL);
+    add(Signal(65), "SIG65", Value::NULL);
     add(Mode(0o104755), "4755", json!(0o104755));
     add(Mode(0), "0000", json!(0));
     for (kind, text) in [
@@ -951,30 +951,30 @@ fn every_type(utf8: bool) -> Vec<Row> {
 
     let nothing = |data, json| (data, None, json, "");
     rows.extend([
-        nothing(Tristate(None), Value::Null),
-        nothing(Size(u64::MAX), Value::Null),
-        nothing(Bps(u64::MAX), Value::Null),
-        nothing(Uid(u32::MAX), Value::Null),
-        nothing(Uid(65535), Value::Null),
-        nothing(Gid(u32::MAX), Value::Null),
-        nothing(Gid(65535), Value::Null),
-        nothing(Pid(0), Value::Null),
-        nothing(Pid(-1), Value::Null),
-        nothing(Mode(u32::MAX), Value::Null),
-        nothing(ModeInodeType(u32::MAX), Value::Null),
+        nothing(Tristate(None), Value::NULL),
+        nothing(Size(u64::MAX), Value::NULL),
+        nothing(Bps(u64::MAX), Value::NULL),
+        nothing(Uid(u32::MAX), Value::NULL),
+        nothing(Uid(65535), Value::NULL),
+        nothing(Gid(u32::MAX), Value::NULL),
+        nothing(Gid(65535), Value::NULL),
+        nothing(Pid(0), Value::NULL),
+        nothing(Pid(-1), Value::NULL),
+        nothing(Mode(u32::MAX), Value::NULL),
+        nothing(ModeInodeType(u32::MAX), Value::NULL),
         // As that of an eventfd, which has no name.
         nothing(ModeInodeType(0o644), json!(0o644)),
-        nothing(Devnum(0), Value::Null),
+        nothing(Devnum(0), Value::NULL),
     ]);
     // Only these are "empty", and thus grey.
     rows.extend([
-        (Empty, None, Value::Null, ANSI_GREY),
+        (Empty, None, Value::NULL, ANSI_GREY),
         (Strv(Vec::new()), None, json!([]), ANSI_GREY),
         (StrvWrapped(Vec::new()), None, json!([]), ANSI_GREY),
         (
-            Json(Value::Null),
+            Json(Value::NULL),
             Some("null".into()),
-            Value::Null,
+            Value::NULL,
             ANSI_GREY,
         ),
     ]);
