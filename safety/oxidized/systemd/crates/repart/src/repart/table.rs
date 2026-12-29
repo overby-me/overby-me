@@ -13,7 +13,8 @@ use sd_basic::sha256::SHA256_DIGEST_SIZE;
 use sd_basic::stat_util::fd_verify_regular_or_block;
 use sd_basic::{Errno, Result, log_debug, log_error_errno, log_notice};
 use sd_dissect::dissect_image::probe_sector_size_prefer_ioctl;
-use sd_dissect::fdisk_util::{FDISK_DISKLABEL_GPT, FdiskContext, FdiskPartition};
+use sd_dissect::fdisk_util::{fdisk_new_context_at, fdisk_partition_get_attrs};
+use sd_fdisk::{FdiskContext, FdiskPartition};
 use sd_shared::log_error_synthetic;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
@@ -64,16 +65,17 @@ fn determine_current_padding(
     secsz: u64,
     grainsz: u64,
 ) -> Result<(u64, bool)> {
-    if !p.has_end() {
+    let Some(end) = p.end() else {
         return Err(log_error_synthetic!(Errno::EIO, "Partition has no end."));
-    }
+    };
     // The end is one sector before the next partition or padding.
-    let offset = (p.get_end() + 1) * secsz;
+    let offset = end.checked_add(1).and_then(|end| end.checked_mul(secsz));
+    let offset =
+        offset.ok_or_else(|| log_error_synthetic!(Errno::EIO, "Partition end beyond disk end."))?;
 
     let next = t
         .iter()
-        .filter(|q| q.is_used() && q.has_start())
-        .map(|q| q.get_start() * secsz)
+        .filter_map(|q| q.start?.checked_mul(secsz))
         .filter(|&start| start >= offset)
         .min();
     let is_last_partition = next.is_none();
@@ -81,7 +83,7 @@ fn determine_current_padding(
         Some(next) => next,
         None => {
             // No later partition? In that case check the end of the usable area.
-            let end = (c.get_last_lba() + 1) * secsz;
+            let end = (c.last_lba() + 1) * secsz;
             if offset > end {
                 return Err(log_error_synthetic!(
                     Errno::EIO,
@@ -107,34 +109,24 @@ struct TableEntry {
 }
 
 fn read_partitions(c: &FdiskContext) -> Result<Vec<FdiskPartition>> {
-    c.get_partitions()
-        .map_err(|e| log_error_errno!(e, "Failed to acquire partition table"))?
-        .into_iter()
-        .map(|p| {
-            p.ok().ok_or_else(|| {
-                log_error_synthetic!(Errno::EIO, "Failed to read partition metadata.")
-            })
-        })
-        .collect()
+    c.partitions()
+        .map_err(|e| log_error_errno!(e, "Failed to acquire partition table"))
 }
 
 fn read_entry(p: &FdiskPartition, secsz: u64) -> Result<TableEntry> {
-    if !p.has_start() || !p.has_size() || !p.has_partno() {
+    let bytes = |sectors: Option<u64>| sectors?.checked_mul(secsz);
+    let (Some(start), Some(size)) = (bytes(p.start), bytes(p.size)) else {
         return Err(log_error_synthetic!(
             Errno::EINVAL,
             "Found a partition without a position, size or number."
         ));
-    }
+    };
     Ok(TableEntry {
-        type_: p
-            .get_type()
-            .map_err(|e| log_error_errno!(e, "Failed to query partition type UUID"))?,
-        uuid: p
-            .get_uuid()
-            .map_err(|e| log_error_errno!(e, "Failed to query partition UUID"))?,
-        label: p.get_name(),
-        size: p.get_size() * secsz,
-        start: p.get_start() * secsz,
+        type_: p.type_.unwrap_or_default(),
+        uuid: p.uuid.unwrap_or_default(),
+        label: p.label(),
+        size,
+        start,
     })
 }
 
@@ -144,12 +136,12 @@ impl Context {
         fd_verify_regular_or_block(fd.as_fd())
             .map_err(|e| log_error_errno!(e, "'{src}' is not a file nor a block device"))?;
 
-        let c = FdiskContext::new_at(fd.as_fd(), None, true, None)
+        let c = fdisk_new_context_at(fd.as_fd(), None, true, None)
             .map_err(|e| log_error_errno!(e, "Failed to create fdisk context"))?;
-        let secsz = c.get_sector_size();
+        let secsz = c.sector_size();
         verify_sector_size(secsz)?;
 
-        if !c.is_labeltype(FDISK_DISKLABEL_GPT) {
+        if !c.is_gpt() {
             return Err(log_error_synthetic!(
                 Errno::EHWPOISON,
                 "Cannot copy from disk {src} with no GPT disk label."
@@ -159,7 +151,7 @@ impl Context {
         let t = read_partitions(&c)?;
         // Those of the last image come first.
         let mut position = 0;
-        for p in t.iter().filter(|p| p.is_used()) {
+        for p in &t {
             let e = read_entry(p, secsz)?;
             let type_ = gpt_partition_type_from_uuid(e.type_);
             if partition_type_exclude(&type_) {
@@ -188,8 +180,7 @@ impl Context {
             })?);
             np.copy_blocks_offset = e.start;
             np.copy_blocks_size = e.size;
-            np.gpt_flags = p
-                .get_attrs()
+            np.gpt_flags = fdisk_partition_get_attrs(p)
                 .map_err(|e| log_error_errno!(e, "Failed to get partition flags"))?;
 
             self.insert(position, np);
@@ -286,27 +277,19 @@ impl Context {
     )]
     fn starts_from_scratch(&self, c: &FdiskContext) -> Result<bool> {
         let node = self.node();
-        let has_label = || {
-            c.has_label().map_err(|e| {
-                log_error_errno!(
-                    e,
-                    "Failed to determine whether disk {node} has a disk label"
-                )
-            })
-        };
-        let is_gpt = c.is_labeltype(FDISK_DISKLABEL_GPT);
+        let is_gpt = c.is_gpt();
         match self.empty {
             EmptyMode::Refuse if !is_gpt => {
                 log_notice!("Disk {node} has no GPT disk label, not repartitioning.");
                 Err(Errno::EHWPOISON)
             }
             EmptyMode::Refuse => Ok(false),
-            EmptyMode::Require if has_label()? => {
+            EmptyMode::Require if c.has_label() => {
                 log_notice!("Disk {node} already has a disk label, refusing.");
                 Err(Errno::EHWPOISON)
             }
             EmptyMode::Require => Ok(true),
-            EmptyMode::Allow if !has_label()? => Ok(true),
+            EmptyMode::Allow if !c.has_label() => Ok(true),
             EmptyMode::Allow if !is_gpt => {
                 log_notice!("Disk {node} has non-GPT disk label, not repartitioning.");
                 Err(Errno::EHWPOISON)
@@ -322,15 +305,10 @@ impl Context {
         self.context_notify(ProgressPhase::LoadingTable, None, None);
 
         let node = self.node().to_owned();
-        let c = FdiskContext::new()
-            .map_err(|e| log_error_errno!(e, "Failed to create fdisk context"))?;
-
         let (secsz, fs_secsz) = match u32::try_from(arg().sector_size) {
             Ok(size) if size > 0 => (size, size.into()),
             _ => self.detect_sector_size()?,
         };
-        c.save_user_sector_size(0, secsz)
-            .map_err(|e| log_error_errno!(e, "Failed to set sector size"))?;
 
         let opened = if self.backing_fd.is_none() {
             let mode = self.context_open_mode() | OFlag::O_CLOEXEC;
@@ -346,30 +324,31 @@ impl Context {
             .or(self.backing_fd.as_ref())
             .ok_or(Errno::EBADF)?;
 
-        if let Err(e) = c.assign_device_by_fd(device.as_fd(), &node, self.dry_run) {
-            // This is how libfdisk refuses a file of size zero, which is fine if its size is to be
-            // determined.
-            if e == Errno::EINVAL && arg().size_auto {
-                let st = fstat(device)
-                    .map_err(|e| log_error_errno!(e, "Failed to stat block device '{node}'"))?;
-                if st.st_mode & libc::S_IFMT == libc::S_IFREG && st.st_size == 0 {
-                    self.sector_size = c.get_sector_size();
-                    self.default_fs_sector_size = fs_secsz;
-                    self.grain_size = determine_grain_size(self.sector_size);
-                    return Ok(true);
+        let mut c = match FdiskContext::from_fd(device.as_fd(), &node, self.dry_run, secsz) {
+            Ok(c) => c,
+            Err(e) => {
+                // A file of size zero is refused like this, which is fine if its size is to be determined.
+                if e == Errno::EINVAL && arg().size_auto {
+                    let st = fstat(device)
+                        .map_err(|e| log_error_errno!(e, "Failed to stat block device '{node}'"))?;
+                    if st.st_mode & libc::S_IFMT == libc::S_IFREG && st.st_size == 0 {
+                        self.sector_size = secsz.into();
+                        self.default_fs_sector_size = fs_secsz;
+                        self.grain_size = determine_grain_size(self.sector_size);
+                        return Ok(true);
+                    }
                 }
+                return Err(log_error_errno!(e, "Failed to open device '{node}'"));
             }
-            return Err(log_error_errno!(e, "Failed to open device '{node}'"));
-        }
+        };
 
         if self.backing_fd.is_none() {
-            let path = format!("/proc/self/fd/{}", c.get_devfd().as_raw_fd());
+            let path = format!("/proc/self/fd/{}", c.fd().as_raw_fd());
             self.open_and_lock(&path)?;
         }
 
-        // What libfdisk returns is in multiples of the sector size of the device, but the values we
-        // use ourselves always are in bytes.
-        let secsz = c.get_sector_size();
+        // The context counts in sectors of the device, but the values we use ourselves always are in bytes.
+        let secsz = c.sector_size();
         verify_sector_size(secsz)?;
         let grainsz = determine_grain_size(secsz);
         log_debug!(
@@ -377,25 +356,26 @@ impl Context {
         );
 
         let from_scratch = self.starts_from_scratch(&c)?;
-        let set_disk_uuid = || {
-            c.set_disklabel_id(derive_uuid(self.seed, "disk-uuid"))
+        let disk_uuid = derive_uuid(self.seed, "disk-uuid");
+        let set_disk_uuid = |c: &mut FdiskContext| {
+            c.set_disk_id(disk_uuid)
                 .map_err(|e| log_error_errno!(e, "Failed to set GPT disk label"))
         };
         let mut left_boundary = u64::MAX;
         if from_scratch {
-            c.create_disklabel("gpt")
+            c.create_gpt()
                 .map_err(|e| log_error_errno!(e, "Failed to create GPT disk label"))?;
-            set_disk_uuid()?;
+            set_disk_uuid(&mut c)?;
         } else {
-            let disk_uuid = c
-                .get_disklabel_id()
+            let current = c
+                .disk_id()
                 .map_err(|e| log_error_errno!(e, "Failed to get current GPT disk label UUID"))?;
-            if disk_uuid.is_null() {
-                set_disk_uuid()?;
+            if current.is_null() {
+                set_disk_uuid(&mut c)?;
             }
 
             let t = read_partitions(&c)?;
-            for p in t.iter().filter(|p| p.is_used()) {
+            for p in &t {
                 let start = self.assign_existing_partition(&c, &t, p, secsz, grainsz)?;
                 left_boundary = left_boundary.min(start);
             }
@@ -409,8 +389,8 @@ impl Context {
             }
         }
 
-        let first_lba = round_up_size(c.get_first_lba() * secsz, grainsz);
-        let last_lba = round_down_size((c.get_last_lba() + 1) * secsz, grainsz);
+        let first_lba = round_up_size(c.first_lba() * secsz, grainsz);
+        let last_lba = round_down_size((c.last_lba() + 1) * secsz, grainsz);
         // Without partitions the whole disk is up for grabs, else what is left of the first one.
         let boundary = if left_boundary == u64::MAX {
             last_lba
@@ -423,12 +403,11 @@ impl Context {
 
         self.start = first_lba;
         self.end = last_lba;
-        self.total = c.get_nsectors() * secsz;
+        self.total = c.sectors() * secsz;
         self.sector_size = secsz;
         self.default_fs_sector_size = fs_secsz;
         self.grain_size = grainsz;
         self.fdisk_context = Some(c);
-        self.fdisk_context_fd = opened;
         Ok(from_scratch)
     }
 
@@ -463,7 +442,7 @@ impl Context {
         pp.current_uuid = e.uuid;
         pp.current_size = e.size;
         pp.offset = e.start;
-        pp.partno = p.get_partno() as u64;
+        pp.partno = p.partno.map_or(u64::MAX, |n| n as u64);
         pp.current_label = e.label;
         pp.current_partition = Some(p.clone());
         pp.current_padding = padding;
@@ -490,7 +469,6 @@ impl Context {
             p.partno = u64::MAX;
             p.offset = u64::MAX;
             p.current_partition = None;
-            p.new_partition = None;
             p.padding_area = None;
             p.allocated_to_area = None;
             p.current_uuid = Id128::NULL;
@@ -507,7 +485,6 @@ impl Context {
         self.end = u64::MAX;
         self.total = u64::MAX;
         self.fdisk_context = None;
-        self.fdisk_context_fd = None;
         self.context_free_free_areas();
     }
 }

@@ -6,9 +6,11 @@ use nix::errno::Errno;
 use sd_basic::fd_util::AT_FDCWD;
 use sd_basic::gpt::{SD_GPT_FLAG_GROWFS, SD_GPT_FLAG_NO_AUTO, SD_GPT_FLAG_READ_ONLY};
 use sd_basic::id128::{Id128, sd_id128_get_app_specific};
-use sd_basic::log::LOG_DEBUG;
-use sd_basic::{Result, log_error, log_error_errno};
-use sd_dissect::fdisk_util::{FDISK_DISKLABEL_GPT, FdiskContext, FdiskPartition, dlopen_fdisk};
+use sd_basic::{Result, log_error_errno};
+use sd_dissect::fdisk_util::{
+    fdisk_new_context_at, fdisk_partition_get_attrs, fdisk_partition_set_attrs,
+};
+use sd_fdisk::{FdiskContext, FdiskPartition};
 use sd_shared::gpt::gpt_partition_type_from_uuid;
 use sd_shared::log_error_synthetic;
 
@@ -74,76 +76,47 @@ impl Default for PartitionInfo {
     }
 }
 
-/// `None` for an entry that is not used.
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "upstream asserts the same about what libfdisk returns"
-)]
-fn read_partition_info(
-    c: &FdiskContext,
-    p: Result<FdiskPartition>,
-) -> Result<Option<PartitionInfo>> {
-    let p = p.inspect_err(|_e| log_error!("Failed to read partition metadata."))?;
-    if !p.is_used() {
-        return Ok(None);
-    }
-    if !p.has_partno() || !p.has_start() || !p.has_size() {
+fn read_partition_info(c: &FdiskContext, p: &FdiskPartition) -> Result<PartitionInfo> {
+    let bytes = |sectors: Option<u64>| sectors?.checked_mul(c.sector_size());
+    let (Some(partno), Some(start), Some(size)) = (p.partno, bytes(p.start), bytes(p.size)) else {
         return Err(log_error_synthetic!(
             Errno::EINVAL,
             "Found a partition without a number, position or size."
         ));
-    }
-
-    let ssz = c.get_sector_size();
-    let (start, size) = (p.get_start(), p.get_size());
-    assert!(
-        start <= u64::MAX / ssz && size <= u64::MAX / ssz,
-        "a partition cannot be larger than what fits into 64 bits"
-    );
-
-    let Some(label) = p.get_name() else {
+    };
+    let Some(label) = p.label() else {
         return Err(log_error_synthetic!(
             Errno::EINVAL,
             "Found a partition without a label."
         ));
     };
-    let ptid = p
-        .get_type()
-        .map_err(|e| log_error_errno!(e, "Failed to read partition type UUID"))?;
-    let id = p
-        .get_uuid()
-        .map_err(|e| log_error_errno!(e, "Failed to read partition UUID"))?;
-    let flags = p
-        .get_attrs()
+    let ptid = p.type_.unwrap_or_default();
+    let flags = fdisk_partition_get_attrs(p)
         .map_err(|e| log_error_errno!(e, "Failed to get partition flags"))?;
-    let device = p
-        .get_device(c)
-        .map_err(|e| log_error_errno!(e, "Failed to get partition device name"))?;
 
     let t = gpt_partition_type_from_uuid(ptid);
-    Ok(Some(PartitionInfo {
-        partno: p.get_partno(),
-        start: start * ssz,
-        size: size * ssz,
+    Ok(PartitionInfo {
+        partno,
+        start,
+        size,
         flags,
         partition_type: ptid,
-        uuid: id,
+        uuid: p.uuid.unwrap_or_default(),
         label: Some(label),
-        device,
+        device: c.partition_device(p),
         no_auto: flags & SD_GPT_FLAG_NO_AUTO != 0 && t.knows_no_auto(),
         read_only: flags & SD_GPT_FLAG_READ_ONLY != 0 && t.knows_read_only(),
         growfs: flags & SD_GPT_FLAG_GROWFS != 0 && t.knows_growfs(),
-    }))
+    })
 }
 
 fn open_gpt(device: &str, read_only: bool) -> Result<FdiskContext> {
-    dlopen_fdisk(LOG_DEBUG)?;
-    FdiskContext::new_at(AT_FDCWD, Some(device), read_only, None)
+    fdisk_new_context_at(AT_FDCWD, Some(device), read_only, None)
         .map_err(|e| log_error_errno!(e, "Failed to create fdisk context from '{device}'"))
 }
 
 fn verify_gpt(c: &FdiskContext, device: &str) -> Result {
-    if !c.is_labeltype(FDISK_DISKLABEL_GPT) {
+    if !c.is_gpt() {
         return Err(log_error_synthetic!(
             Errno::EHWPOISON,
             "Disk {device} has no GPT disk label, not suitable."
@@ -157,12 +130,9 @@ pub(crate) fn read_partitions(device: &str) -> Result<Vec<PartitionInfo>> {
     let c = open_gpt(device, true)?;
     verify_gpt(&c, device)?;
     let table = c
-        .get_partitions()
+        .partitions()
         .map_err(|e| log_error_errno!(e, "Failed to acquire partition table"))?;
-    table
-        .into_iter()
-        .filter_map(|p| read_partition_info(&c, p).transpose())
-        .collect()
+    table.iter().map(|p| read_partition_info(&c, p)).collect()
 }
 
 pub fn find_suitable_partition(
@@ -202,12 +172,12 @@ pub fn patch_partition(device: &str, info: &PartitionInfo, change: PartitionChan
     if change.is_empty() {
         return Ok(());
     }
-    let c = open_gpt(device, false)?;
-    lock_device(c.get_devfd())
+    let mut c = open_gpt(device, false)?;
+    lock_device(c.fd())
         .map_err(|e| log_error_errno!(e, "Failed to lock block device '{device}'"))?;
     verify_gpt(&c, device)?;
 
-    let pa = c.get_partition(info.partno).map_err(|e| {
+    let mut pa = c.partition(info.partno).map_err(|e| {
         log_error_errno!(
             e,
             "Failed to read partition {} of GPT label of '{device}'",
@@ -216,16 +186,13 @@ pub fn patch_partition(device: &str, info: &PartitionInfo, change: PartitionChan
     })?;
 
     if change.contains(PartitionChange::LABEL) {
-        pa.set_name(info.label.as_deref().unwrap_or_default())
-            .map_err(|e| log_error_errno!(e, "Failed to update partition label"))?;
+        pa.name = Some(info.label.clone().unwrap_or_default().into());
     }
     if change.contains(PartitionChange::UUID) {
-        pa.set_uuid(info.uuid)
-            .map_err(|e| log_error_errno!(e, "Failed to update partition UUID"))?;
+        pa.uuid = Some(info.uuid);
     }
     if change.contains(PartitionChange::TYPE) {
-        pa.set_type(info.partition_type)
-            .map_err(|e| log_error_errno!(e, "Failed to update partition type"))?;
+        pa.type_ = Some(info.partition_type);
     }
 
     // Tweak a flag only if the partition type supports it.
@@ -261,20 +228,18 @@ pub fn patch_partition(device: &str, info: &PartitionInfo, change: PartitionChan
     let new_flags = if change.contains(PartitionChange::FLAGS) {
         Some(tweak(info.flags))
     } else if tweaks.iter().any(|(enabled, ..)| *enabled) {
-        let old_flags = pa
-            .get_attrs()
+        let old_flags = fdisk_partition_get_attrs(&pa)
             .map_err(|e| log_error_errno!(e, "Failed to get old partition flags"))?;
         Some(tweak(old_flags)).filter(|new_flags| *new_flags != old_flags)
     } else {
         None
     };
     if let Some(flags) = new_flags {
-        pa.set_attrs(flags)
-            .map_err(|e| log_error_errno!(e, "Failed to update partition flags"))?;
+        fdisk_partition_set_attrs(&mut pa, flags);
     }
 
     c.set_partition(info.partno, &pa)
         .map_err(|e| log_error_errno!(e, "Failed to update partition"))?;
-    c.write_disklabel()
+    c.write()
         .map_err(|e| log_error_errno!(e, "Failed to write updated partition table"))
 }

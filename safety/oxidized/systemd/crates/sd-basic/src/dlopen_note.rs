@@ -66,9 +66,6 @@ macro_rules! __dlopen_library {
         $crate::__dlopen_emit! { $kind elf $p "elf"
             "Support for backtraces and reading ELF package metadata from core files" "libelf.so.1" }
     };
-    ($kind:ident $p:ident "libfdisk.so.1") => {
-        $crate::__dlopen_emit! { $kind fdisk $p "fdisk" "Support for reading and writing partition tables" "libfdisk.so.1" }
-    };
     ($kind:ident $p:ident "libfido2.so.1") => {
         $crate::__dlopen_emit! { $kind fido2 $p "fido2" "Support fido2 for encryption and authentication" "libfido2.so.1" }
     };

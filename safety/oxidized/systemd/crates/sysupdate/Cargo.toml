@@ -34,6 +34,7 @@ sd-daemon-shared = { path = "../sd-daemon-shared" }
 sd-device = { path = "../sd-device" }
 sd-dissect = { path = "../sd-dissect" }
 sd-event = { path = "../sd-event" }
+sd-fdisk = { path = "../sd-fdisk" }
 sd-machine-shared = { path = "../sd-machine-shared" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }

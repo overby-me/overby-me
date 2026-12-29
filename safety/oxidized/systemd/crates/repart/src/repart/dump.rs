@@ -13,7 +13,7 @@ use sd_basic::sd_daemon::sd_notify;
 use sd_basic::terminal_util::columns;
 use sd_basic::utf8::utf8_console_width;
 use sd_basic::{Errno, Result, log_debug_errno, log_info};
-use sd_dissect::fdisk_util::fdisk_partname;
+use sd_fdisk::fdisk_partname;
 use sd_shared::format_table::{Cell, CellData, Table};
 use sd_shared::log_error_synthetic;
 use sd_varlink::json::Value;
@@ -80,7 +80,7 @@ impl Partition {
             return Ok(label.to_owned());
         }
         if self.partno != u64::MAX {
-            return fdisk_partname(node, self.partno as usize + 1);
+            return Ok(fdisk_partname(node, self.partno as usize + 1));
         }
         let id = if self.new_uuid_is_set {
             self.new_uuid
@@ -144,9 +144,8 @@ impl Context {
     fn partition_row(&self, id: PartitionId, last: bool, sums: (u64, u64)) -> Vec<Cell> {
         let p = &self.partitions[id];
         let label = p.label().filter(|l| !l.is_empty());
-        let partname = (p.partno != u64::MAX)
-            .then(|| fdisk_partname(self.node(), p.partno as usize + 1).ok())
-            .flatten();
+        let partname =
+            (p.partno != u64::MAX).then(|| fdisk_partname(self.node(), p.partno as usize + 1));
         let activity = if p.current_size == u64::MAX {
             "create"
         } else if p.current_size != p.new_size {

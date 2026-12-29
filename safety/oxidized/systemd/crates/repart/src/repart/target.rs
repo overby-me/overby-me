@@ -20,10 +20,10 @@ use sd_dissect::blockdev_util::{
     block_device_add_partition, block_device_remove_partition, block_device_resize_partition,
     blockdev_partscan_enabled_fd,
 };
-use sd_dissect::fdisk_util::fdisk_partname;
 use sd_dissect::loop_util::{
     LoopDevice, loop_device_make, loop_device_refresh_size, loop_device_sync,
 };
+use sd_fdisk::fdisk_partname;
 use sd_shared::cryptsetup_util::{CRYPT_DEACTIVATE_FORCE, CryptDevice};
 use sd_shared::log_error_synthetic;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
@@ -139,7 +139,7 @@ impl Context {
         } else if let Some(fd) = &t.fd {
             fd.as_fd()
         } else {
-            self.fdisk().get_devfd()
+            self.fdisk().fd()
         }
     }
 
@@ -152,7 +152,7 @@ impl Context {
         let temp = t.path.insert(temp).clone();
 
         if let Some(c) = &self.fdisk_context {
-            let attrs = match read_attr_fd(c.get_devfd()) {
+            let attrs = match read_attr_fd(c.fd()) {
                 Ok(attrs) => attrs,
                 Err(e) => {
                     if !errno_is_not_supported(e) {
@@ -198,7 +198,7 @@ impl Context {
             ));
         };
         let offset = p.offset;
-        let node = fdisk_partname(self.node(), nr as usize)?;
+        let node = fdisk_partname(self.node(), nr as usize);
         let align = |v: u64| {
             if v == 0 {
                 0
@@ -211,14 +211,14 @@ impl Context {
             align(offset),
             align(size)
         );
-        block_device_add_partition(self.fdisk().get_devfd(), nr, offset, size)
+        block_device_add_partition(self.fdisk().fd(), nr, offset, size)
             .map_err(|e| log_error_errno!(e, "Failed to create new partition '{node}'"))?;
         self.needs_rescan = true;
 
         // No need to flock for udev, the whole disk is locked already.
         let flags = OFlag::O_RDWR | OFlag::O_CLOEXEC | OFlag::O_NOCTTY;
         let fd = open(node.as_str(), flags, Mode::empty()).map_err(|e| {
-            if let Err(q) = block_device_remove_partition(self.fdisk().get_devfd(), nr) {
+            if let Err(q) = block_device_remove_partition(self.fdisk().fd(), nr) {
                 log_warning_errno!(
                     q,
                     "Error while removing block device partition '{node}', ignoring"
@@ -250,7 +250,7 @@ impl Context {
         }
 
         if arg().offline != Some(true) {
-            let partscan = blockdev_partscan_enabled_fd(self.fdisk().get_devfd());
+            let partscan = blockdev_partscan_enabled_fd(self.fdisk().fd());
             if partscan == Ok(true) {
                 t.block_partition = Some(self.block_partition_new(id, size)?);
                 return Ok(t);
@@ -267,7 +267,7 @@ impl Context {
             // Loopback block devices are not only useful to turn regular files into block devices,
             // but also to cut out sections of block devices into new block devices.
             match loop_device_make(
-                self.fdisk().get_devfd(),
+                self.fdisk().fd(),
                 Some(OFlag::O_RDWR),
                 offset,
                 size,
@@ -304,7 +304,7 @@ impl Context {
     }
 
     fn seek_to_partition(&self, offset: u64) -> Result {
-        lseek(self.fdisk().get_devfd(), offset as i64, Whence::SeekSet)
+        lseek(self.fdisk().fd(), offset as i64, Whence::SeekSet)
             .map(drop)
             .map_err(|e| log_error_errno!(e, "Failed to seek to partition offset"))
     }
@@ -340,14 +340,13 @@ impl Context {
             }
             copy_bytes(
                 fd.as_fd(),
-                self.fdisk().get_devfd(),
+                self.fdisk().fd(),
                 u64::MAX,
                 CopyFlags::HOLES | CopyFlags::FSYNC | CopyFlags::SEEK0_SOURCE,
             )
             .map_err(|e| log_error_errno!(e, "Failed to copy bytes to partition"))?;
         } else {
-            fsync(self.fdisk().get_devfd())
-                .map_err(|e| log_error_errno!(e, "Failed to sync changes"))?;
+            fsync(self.fdisk().fd()).map_err(|e| log_error_errno!(e, "Failed to sync changes"))?;
         }
         Ok(())
     }

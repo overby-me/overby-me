@@ -662,7 +662,7 @@ impl Context {
             .filter(|p| p.exists() && p.partno != u64::MAX && p.type_.uuid == type_)
             .map(|p| p.partno + 1)
             .fold(0, u64::max);
-        let nents = self.fdisk().get_npartitions() as u64;
+        let nents = self.fdisk().max_partitions() as u64;
 
         if let Some(partno) = (after_same_type..nents).find(|&partno| !used(partno)) {
             return partno;

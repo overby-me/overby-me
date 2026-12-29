@@ -61,7 +61,7 @@ use sd_blkid::{PartitionFlags, Probe, SuperblockFlags};
 use sd_device::{Device, DeviceAction, DeviceMonitor, device_open_from_devnum};
 use sd_dissect::blockdev_util::blockdev_get_device_size;
 use sd_dissect::dissect_image::probe_sector_size;
-use sd_dissect::fdisk_util::{FDISK_DISKLABEL_GPT, FdiskContext, FdiskPartition, dlopen_fdisk};
+use sd_dissect::fdisk_util::fdisk_new_context_at;
 use sd_dissect::loop_util::{
     loop_device_get_range, loop_device_make, loop_device_open_from_path, loop_device_refresh_size,
     loop_device_relinquish,
@@ -71,6 +71,7 @@ use sd_dissect::resize_fs::{
     BTRFS_MINIMAL_SIZE, EXT4_MINIMAL_SIZE, XFS_MINIMAL_SIZE, fs_can_online_shrink_and_grow,
     minimal_size_by_fs_magic, minimal_size_by_fs_name, resize_fs,
 };
+use sd_fdisk::FdiskPartition;
 use sd_home_shared::{
     USER_DISK_SIZE_DEFAULT_PERCENT, USER_DISK_SIZE_MAX, USER_DISK_SIZE_MIN, UserBinding,
     UserReconcileMode, supported_fstype, user_record_add_binding,
@@ -1440,10 +1441,6 @@ fn luks_format(
 }
 
 /// Writes a GPT with one partition that takes all the space, and returns its offset and size.
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "upstream has the same assertions"
-)]
 fn make_partition_table(
     fd: BorrowedFd<'_>,
     sector_size: Option<u32>,
@@ -1452,57 +1449,47 @@ fn make_partition_table(
 ) -> Result<(u64, u64)> {
     let overflow = |message: &str| log_error_synthetic!(Errno::ERANGE, "{message}");
 
-    let c = FdiskContext::new_at(fd, None, false, sector_size)
+    let mut c = fdisk_new_context_at(fd, None, false, sector_size)
         .map_err(|e| log_error_errno!(e, "Failed to open device"))?;
-    c.create_disklabel("gpt")
+    c.create_gpt()
         .map_err(|e| log_error_errno!(e, "Failed to create GPT disk label"))?;
 
-    let p = FdiskPartition::new()?;
-    p.set_type(SD_GPT_USER_HOME)
-        .map_err(|e| log_error_errno!(e, "Failed to set partition type"))?;
-    p.partno_follow_default(true).map_err(|e| {
-        log_error_errno!(e, "Failed to place partition at first free partition index")
-    })?;
-
-    let fdisk_sector_size = c.get_sector_size();
-    let start = disk_size_round_up(c.get_first_lba() * fdisk_sector_size);
+    let sector_size = c.sector_size();
+    let start = disk_size_round_up(c.first_lba() * sector_size);
     log_debug!("Starting partition at offset {start}");
     if start == u64::MAX {
         return Err(overflow("Overflow while rounding up start LBA."));
     }
-    let end = disk_size_round_down((c.get_last_lba() + 1) * fdisk_sector_size);
+    let end = disk_size_round_down((c.last_lba() + 1) * sector_size);
     if end <= start {
         return Err(overflow("Resulting partition size zero or negative."));
     }
 
-    p.set_start(start / fdisk_sector_size)
-        .map_err(|e| log_error_errno!(e, "Failed to place partition at offset {start}"))?;
-    p.set_size((end - start) / fdisk_sector_size)
-        .map_err(|e| log_error_errno!(e, "Failed to end partition at offset {end}"))?;
-    p.set_name(label)
-        .map_err(|e| log_error_errno!(e, "Failed to set partition name"))?;
-    p.set_uuid(uuid)
-        .map_err(|e| log_error_errno!(e, "Failed to set partition UUID"))?;
-    c.add_partition(&p)
+    let partno = c
+        .add_partition(&FdiskPartition {
+            type_: Some(SD_GPT_USER_HOME),
+            partno_follow_default: true,
+            start: Some(start / sector_size),
+            size: Some((end - start) / sector_size),
+            name: Some(label.into()),
+            uuid: Some(uuid),
+            ..FdiskPartition::default()
+        })
         .map_err(|e| log_error_errno!(e, "Failed to add partition"))?;
-    c.write_disklabel()
+    c.write()
         .map_err(|e| log_error_errno!(e, "Failed to write disk label"))?;
 
     let q = c
-        .get_partition(0)
+        .partition(partno)
         .map_err(|e| log_error_errno!(e, "Failed to read created partition metadata"))?;
-    assert!(
-        q.has_start() && q.has_size(),
-        "libfdisk has placed the partition"
-    );
-    let bytes = |sectors: u64, message: &str| {
+    let bytes = |sectors: Option<u64>, message: &str| {
         sectors
-            .checked_mul(fdisk_sector_size)
+            .and_then(|n| n.checked_mul(sector_size))
             .ok_or_else(|| overflow(message))
     };
     Ok((
-        bytes(q.get_start(), "Partition offset too large.")?,
-        bytes(q.get_size(), "Partition size too large.")?,
+        bytes(q.start, "Partition offset too large.")?,
+        bytes(q.size, "Partition size too large.")?,
     ))
 }
 
@@ -1804,7 +1791,6 @@ pub fn home_create_luks(
         setup.temporary_image_path.is_none() && setup.image_fd.is_none(),
         "no image is open yet"
     );
-    dlopen_fdisk(LOG_DEBUG)?;
     dlopen_cryptsetup(LOG_DEBUG)?;
     let ip = h.image_path().ok_or(Errno::EINVAL)?;
 
@@ -2166,39 +2152,31 @@ fn prepare_resize_partition(
         return Ok(None);
     }
 
-    let c = FdiskContext::new_at(fd, None, false, None)
+    let c = fdisk_new_context_at(fd, None, false, None)
         .map_err(|e| log_error_errno!(e, "Failed to open device"))?;
-    if !c.is_labeltype(FDISK_DISKLABEL_GPT) {
+    if !c.is_gpt() {
         return Err(log_error_synthetic!(
             Errno::ENOMEDIUM,
             "Disk has no GPT partition table."
         ));
     }
     let disk_uuid = c
-        .get_disklabel_id()
+        .disk_id()
         .map_err(|e| log_error_errno!(e, "Failed to acquire disk UUID"))?;
     let partitions = c
-        .get_partitions()
-        .map_err(|e| log_error_errno!(e, "Failed to acquire partition table"))?
-        .into_iter()
-        .collect::<Result<Vec<_>>>()
-        .map_err(|_e| log_error_synthetic!(Errno::EIO, "Failed to read partition metadata."))?;
+        .partitions()
+        .map_err(|e| log_error_errno!(e, "Failed to acquire partition table"))?;
 
-    let sector_size = c.get_sector_size();
+    let sector_size = c.sector_size();
     let mut found = None;
     for (i, p) in partitions.iter().enumerate() {
-        if !p.is_used() {
-            continue;
-        }
-        if !p.has_start() || !p.has_size() || !p.has_end() {
+        let (Some(start), Some(size), Some(end)) = (p.start, p.size, p.end()) else {
             return Err(log_error_synthetic!(
                 Errno::EINVAL,
                 "Found partition without a size."
             ));
-        }
-        if p.get_start() == partition_offset / sector_size
-            && p.get_size() == old_partition_size / sector_size
-        {
+        };
+        if start == partition_offset / sector_size && size == old_partition_size / sector_size {
             if found.is_some() {
                 return Err(log_error_synthetic!(
                     Errno::ENOTUNIQ,
@@ -2206,7 +2184,7 @@ fn prepare_resize_partition(
                 ));
             }
             found = Some(i);
-        } else if p.get_end() > partition_offset / sector_size {
+        } else if end > partition_offset / sector_size {
             return Err(log_error_synthetic!(
                 Errno::EINVAL,
                 "Can't extend, not last partition in image."
@@ -2227,11 +2205,12 @@ fn prepare_resize_partition(
 }
 
 fn get_maximum_partition_size(fd: BorrowedFd<'_>, p: &FdiskPartition) -> Result<u64> {
-    let c = FdiskContext::new_at(fd, None, true, None)
+    let c = fdisk_new_context_at(fd, None, true, None)
         .map_err(|e| log_error_errno!(e, "Failed to create fdisk context"))?;
-    let sector_size = c.get_sector_size();
-    let start = p.get_start() * sector_size;
-    let end = disk_size_round_down((c.get_last_lba() + 1) * sector_size);
+    let sector_size = c.sector_size();
+    let start = p.start.and_then(|n| n.checked_mul(sector_size));
+    let start = start.unwrap_or(u64::MAX);
+    let end = disk_size_round_down((c.last_lba() + 1) * sector_size);
     if start > end {
         return Err(log_error_synthetic!(
             Errno::EBADMSG,
@@ -2250,24 +2229,23 @@ fn apply_resize_partition(
     let Some(table) = table else { return Ok(false) };
     let (ssz, _) = probe_sector_size(fd)
         .map_err(|e| log_error_errno!(e, "Failed to determine current sector size"))?;
-    let c = FdiskContext::new_at(fd, None, false, Some(ssz))
+    let mut c = fdisk_new_context_at(fd, None, false, Some(ssz))
         .map_err(|e| log_error_errno!(e, "Failed to open device"))?;
 
-    let p = &table.partitions[table.index];
-    p.size_explicit(true)
-        .map_err(|e| log_error_errno!(e, "Failed to enable explicit partition size"))?;
-    p.set_size(new_partition_size / u64::from(ssz))
-        .map_err(|e| log_error_errno!(e, "Failed to change partition size"))?;
-    c.create_disklabel("gpt")
+    let mut partitions = table.partitions.clone();
+    let p = &mut partitions[table.index];
+    p.size_explicit = true;
+    p.size = Some(new_partition_size / u64::from(ssz));
+    c.create_gpt()
         .map_err(|e| log_error_errno!(e, "Failed to create GPT disk label"))?;
     // fdisk_apply_table() does the same.
-    for p in table.partitions.iter().filter(|p| p.has_start()) {
+    for p in partitions.iter().filter(|p| p.start.is_some()) {
         c.add_partition(p)
             .map_err(|e| log_error_errno!(e, "Failed to apply partition table"))?;
     }
-    c.set_disklabel_id(table.disk_uuid)
+    c.set_disk_id(table.disk_uuid)
         .map_err(|e| log_error_errno!(e, "Failed to change disklabel ID"))?;
-    c.write_disklabel()
+    c.write()
         .map_err(|e| log_error_errno!(e, "Failed to write disk label"))?;
     Ok(true)
 }
@@ -2511,7 +2489,6 @@ pub fn home_resize_luks(
 ) -> Result<Option<UserRecord>> {
     use HomeSetupFlags as F;
 
-    dlopen_fdisk(LOG_DEBUG)?;
     dlopen_cryptsetup(LOG_DEBUG)?;
     let sync_identities = !flags.contains(F::RESIZE_DONT_SYNC_IDENTITIES);
     let minimize = flags.contains(F::RESIZE_MINIMIZE);

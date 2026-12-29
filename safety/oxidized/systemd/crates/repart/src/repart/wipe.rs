@@ -21,7 +21,7 @@ impl Context {
     /// Erases all signatures of file systems and partition tables that anybody knows.
     pub fn context_wipe_range(&self, offset: u64, size: u64) -> Result {
         // The errors are not shown, as in C, whose messages have no %m.
-        let mut probe = Probe::new(self.fdisk().get_devfd(), offset, size)
+        let mut probe = Probe::new(self.fdisk().fd(), offset, size)
             .inspect_err(|_| log_error!("Failed to allocate device probe for wiping."))?;
         probe.set_superblock_flags(SuperblockFlags::MAGIC | SuperblockFlags::BADCSUM);
         probe.enable_partitions(true);
@@ -70,7 +70,7 @@ impl Context {
             }
         };
 
-        let fd = self.fdisk().get_devfd();
+        let fd = self.fdisk().fd();
         match fstat(fd)?.st_mode & libc::S_IFMT {
             libc::S_IFREG => {
                 let flags =
@@ -155,7 +155,7 @@ impl Context {
             Some(p) => p.offset + p.new_size,
             // Not the start of the context, which is rounded up to the grain, since existing
             // partitions may be before that.
-            None => self.fdisk().get_first_lba() * self.sector_size,
+            None => self.fdisk().first_lba() * self.sector_size,
         };
         let next = self
             .iter()
@@ -165,7 +165,7 @@ impl Context {
         let next = match next {
             Some(next) => next,
             None => {
-                let end = (self.fdisk().get_last_lba() + 1) * self.sector_size;
+                let end = (self.fdisk().last_lba() + 1) * self.sector_size;
                 if gap > end {
                     return Err(log_error_synthetic!(
                         Errno::EIO,

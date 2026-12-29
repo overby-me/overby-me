@@ -208,7 +208,7 @@ impl Context {
         }
         text.resize(p.new_size as usize, 0);
 
-        let whole_fd = self.fdisk().get_devfd();
+        let whole_fd = self.fdisk().fd();
         pwrite_full(whole_fd, &text, p.offset).map_err(|e| {
             log_error_errno!(e, "Failed to write verity signature to partition {hint}")
         })?;

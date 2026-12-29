@@ -28,8 +28,9 @@ use sd_basic::{
     log_warning, log_warning_errno,
 };
 use sd_dissect::blockdev_util::blockdev_partscan_enabled_fd;
-use sd_dissect::fdisk_util::FdiskPartition;
+use sd_dissect::fdisk_util::fdisk_partition_set_attrs;
 use sd_dissect::reread_partition_table::{RereadPartitionTableFlags, reread_partition_table_fd};
+use sd_fdisk::FdiskPartition;
 use sd_shared::install_file::parse_source_date_epoch;
 use sd_shared::log_error_synthetic;
 use std::os::fd::AsFd;
@@ -235,12 +236,10 @@ impl Context {
                 p.definition_path.as_deref(),
                 None,
             );
-            match &p.current_partition {
-                Some(current) => self.adjust_partition(p, current)?,
-                None => {
-                    let q = self.add_partition(p)?;
-                    self.partitions[id].new_partition = Some(q);
-                }
+            if self.partitions[id].exists() {
+                self.adjust_partition(id)?;
+            } else {
+                self.add_partition(id)?;
             }
         }
         Ok(())
@@ -250,39 +249,31 @@ impl Context {
         clippy::panic_in_result_fn,
         reason = "a safety check of upstream: better crash than change what is not ours"
     )]
-    fn adjust_partition(&self, p: &Partition, current: &FdiskPartition) -> Result {
+    fn adjust_partition(&mut self, id: PartitionId) -> Result {
+        let p = &self.partitions[id];
+        let partno = p.partno;
+        let mut current = p.current_partition.clone().ok_or(Errno::ENOENT)?;
         let mut changed = false;
         if p.new_size != p.current_size {
-            current
-                .size_explicit(true)
-                .map_err(|e| log_error_errno!(e, "Failed to enable explicit sizing"))?;
-            current
-                .set_size(p.new_size / self.sector_size)
-                .map_err(|e| log_error_errno!(e, "Failed to grow partition"))?;
-            log_info!("Growing existing partition {}.", p.partno);
+            current.size_explicit = true;
+            current.size = Some(p.new_size / self.sector_size);
+            log_info!("Growing existing partition {partno}.");
             changed = true;
         }
         if p.new_uuid != p.current_uuid {
-            current
-                .set_uuid(p.new_uuid)
-                .map_err(|e| log_error_errno!(e, "Failed to set partition UUID"))?;
-            log_info!("Initializing UUID of existing partition {}.", p.partno);
+            current.uuid = Some(p.new_uuid);
+            log_info!("Initializing UUID of existing partition {partno}.");
             changed = true;
         }
         if p.new_label != p.current_label {
-            current
-                .set_name(p.new_label.as_deref().unwrap_or_default())
-                .map_err(|e| log_error_errno!(e, "Failed to set partition label"))?;
-            log_info!(
-                "Setting partition label of existing partition {}.",
-                p.partno
-            );
+            current.name = Some(p.new_label.clone().unwrap_or_default().into());
+            log_info!("Setting partition label of existing partition {partno}.");
             changed = true;
         }
         if changed {
             assert!(!p.is_foreign(), "never touch foreign partitions");
-            self.fdisk()
-                .set_partition(p.partno as usize, current)
+            self.fdisk_mut()
+                .set_partition(partno as usize, &current)
                 .map_err(|e| log_error_errno!(e, "Failed to update partition"))?;
         }
         Ok(())
@@ -292,36 +283,31 @@ impl Context {
         clippy::panic_in_result_fn,
         reason = "upstream asserts the same, partitions would overlap otherwise"
     )]
-    fn add_partition(&self, p: &Partition) -> Result<FdiskPartition> {
+    fn add_partition(&mut self, id: PartitionId) -> Result {
+        let p = &self.partitions[id];
         assert!(
             p.new_size.is_multiple_of(self.sector_size)
                 && p.offset.is_multiple_of(self.sector_size),
             "sizes and places are multiples of the grain, which is one of the sector size"
         );
 
-        let q = FdiskPartition::new()?;
-        q.set_type(p.type_.uuid)
-            .map_err(|e| log_error_errno!(e, "Failed to set partition type"))?;
-        q.size_explicit(true)
-            .map_err(|e| log_error_errno!(e, "Failed to enable explicit sizing"))?;
-        q.set_start(p.offset / self.sector_size)
-            .map_err(|e| log_error_errno!(e, "Failed to position partition"))?;
-        q.set_size(p.new_size / self.sector_size)
-            .map_err(|e| log_error_errno!(e, "Failed to grow partition"))?;
-        q.set_partno(p.partno as usize)
-            .map_err(|e| log_error_errno!(e, "Failed to set partition number"))?;
-        q.set_uuid(p.new_uuid)
-            .map_err(|e| log_error_errno!(e, "Failed to set partition UUID"))?;
-        q.set_name(p.new_label.as_deref().unwrap_or_default())
-            .map_err(|e| log_error_errno!(e, "Failed to set partition label"))?;
-        q.set_attrs(p.merge_flags())
-            .map_err(|e| log_error_errno!(e, "Failed to set GPT partition flags"))?;
+        let mut q = FdiskPartition {
+            partno: Some(p.partno as usize),
+            start: Some(p.offset / self.sector_size),
+            size: Some(p.new_size / self.sector_size),
+            type_: Some(p.type_.uuid),
+            uuid: Some(p.new_uuid),
+            name: Some(p.new_label.clone().unwrap_or_default().into()),
+            size_explicit: true,
+            ..FdiskPartition::default()
+        };
+        fdisk_partition_set_attrs(&mut q, p.merge_flags());
 
         log_info!("Adding new partition {} to partition table.", p.partno);
-        self.fdisk()
+        self.fdisk_mut()
             .add_partition(&q)
-            .map_err(|e| log_error_errno!(e, "Failed to add partition"))?;
-        Ok(q)
+            .map(drop)
+            .map_err(|e| log_error_errno!(e, "Failed to add partition"))
     }
 
     fn split_name_resolve(&mut self) -> Result {
@@ -387,7 +373,7 @@ impl Context {
                 continue;
             }
 
-            let fd = self.fdisk().get_devfd();
+            let fd = self.fdisk().fd();
             let attrs = *attrs.get_or_insert_with(|| {
                 read_attr_fd(fd).unwrap_or_else(|e| {
                     if !errno_is_not_supported(e) {
@@ -458,7 +444,7 @@ impl Context {
 
     fn context_partscan(&mut self) -> Result {
         self.needs_rescan = false;
-        let fd = self.fdisk().get_devfd();
+        let fd = self.fdisk().fd();
         match blockdev_partscan_enabled_fd(fd) {
             Err(Errno::ENOTBLK) => log_debug!(
                 "Not telling kernel to reread partition table, since we are not operating on a block device."
@@ -489,7 +475,7 @@ impl Context {
 
         // Wiping the partition table does not remove the kernel's partition devices, which would
         // cause EBUSY later.
-        let fd = self.fdisk().get_devfd();
+        let fd = self.fdisk().fd();
         match reread_partition_table_fd(fd, RereadPartitionTableFlags::empty()) {
             Ok(()) | Err(Errno::ENOTBLK | Errno::ENOTTY) => {}
             Err(e) => {
@@ -525,8 +511,8 @@ impl Context {
 
         log_info!("Writing new partition table.");
         self.context_notify(ProgressPhase::WritingTable, None, None);
-        self.fdisk()
-            .write_disklabel()
+        self.fdisk_mut()
+            .write()
             .map_err(|e| log_error_errno!(e, "Failed to write partition table"))
     }
 
@@ -566,7 +552,7 @@ impl Context {
             return Ok(());
         }
         // A protective MBR, the header, and entries of 128 bytes each
-        let nents = self.fdisk().get_npartitions() as u64;
+        let nents = self.fdisk().max_partitions() as u64;
         let first_free_offset = 2 * self.sector_size + round_up_size(nents * 128, self.sector_size);
         if first_free_offset > ISO9660_START * ISO9660_BLOCK_SIZE {
             return Err(log_error_synthetic!(
@@ -575,7 +561,7 @@ impl Context {
             ));
         }
         // Also if there is no partition there yet, one could be added later.
-        if self.fdisk().get_first_lba() * self.sector_size
+        if self.fdisk().first_lba() * self.sector_size
             < (ISO9660_START + ISO9660_SIZE) * ISO9660_BLOCK_SIZE
         {
             return Err(log_error_synthetic!(
@@ -628,7 +614,7 @@ impl Context {
             volume: arg().eltorito_volume.as_deref(),
             publisher: arg().eltorito_publisher.as_deref(),
         };
-        write_eltorito(self.fdisk().get_devfd(), usec, utc, esp_block, names)
+        write_eltorito(self.fdisk().fd(), usec, utc, esp_block, names)
             .map_err(|e| log_error_errno!(e, "Failed to write El Torito boot catalog"))
     }
 
@@ -670,12 +656,17 @@ impl Context {
 
         log_info!("Applying factory reset.");
         let mut n = 0;
-        for p in self.iter().filter(|p| p.factory_reset && p.exists()) {
-            assert!(p.partno != u64::MAX, "existing partitions have a number");
-            log_info!("Removing partition {} for factory reset.", p.partno);
-            self.fdisk()
-                .delete_partition(p.partno as usize)
-                .map_err(|e| log_error_errno!(e, "Failed to remove partition {}", p.partno))?;
+        let reset: Vec<u64> = self
+            .iter()
+            .filter(|p| p.factory_reset && p.exists())
+            .map(|p| p.partno)
+            .collect();
+        for partno in reset {
+            assert!(partno != u64::MAX, "existing partitions have a number");
+            log_info!("Removing partition {partno} for factory reset.");
+            self.fdisk_mut()
+                .delete_partition(partno as usize)
+                .map_err(|e| log_error_errno!(e, "Failed to remove partition {partno}"))?;
             n += 1;
         }
         if n == 0 {
@@ -683,8 +674,8 @@ impl Context {
             return Ok(false);
         }
 
-        self.fdisk()
-            .write_disklabel()
+        self.fdisk_mut()
+            .write()
             .map_err(|e| log_error_errno!(e, "Failed to write disk label"))?;
         // Errors are no reason to stop.
         let _ = self.context_partscan();

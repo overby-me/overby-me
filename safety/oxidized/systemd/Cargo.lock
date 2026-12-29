@@ -952,6 +952,7 @@ dependencies = [
  "sd-device",
  "sd-dissect",
  "sd-event",
+ "sd-fdisk",
  "sd-shared",
  "sd-tpm2",
  "sd-varlink",
@@ -1206,6 +1207,7 @@ dependencies = [
  "sd-basic",
  "sd-blkid",
  "sd-device",
+ "sd-fdisk",
  "sd-shared",
  "sd-varlink",
 ]
@@ -1233,6 +1235,16 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+]
+
+[[package]]
+name = "sd-fdisk"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-blkid",
 ]
 
 [[package]]
@@ -1978,6 +1990,7 @@ dependencies = [
  "sd-cryptsetup",
  "sd-device",
  "sd-dissect",
+ "sd-fdisk",
  "sd-home-shared",
  "sd-shared",
  "sd-userdb",
@@ -2758,6 +2771,7 @@ dependencies = [
  "sd-dissect",
  "sd-dns",
  "sd-event",
+ "sd-fdisk",
  "sd-home-shared",
  "sd-hwdb",
  "sd-journal",
@@ -2956,6 +2970,7 @@ dependencies = [
  "sd-device",
  "sd-dissect",
  "sd-event",
+ "sd-fdisk",
  "sd-machine-shared",
  "sd-shared",
  "sd-varlink",

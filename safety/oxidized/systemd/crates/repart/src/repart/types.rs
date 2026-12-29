@@ -12,7 +12,7 @@ use sd_basic::sha256::SHA256_DIGEST_SIZE;
 use sd_basic::string_table;
 use sd_basic::time::{RateLimit, USEC_PER_MSEC};
 use sd_basic::{Errno, Result};
-use sd_dissect::fdisk_util::{FdiskContext, FdiskPartition};
+use sd_fdisk::{FdiskContext, FdiskPartition};
 use sd_shared::crypto_util::{PrivateKey, X509};
 use sd_tpm2::tpm2_util::Tpm2PCRValue;
 use std::cell::Cell;
@@ -219,7 +219,6 @@ pub struct Partition {
     pub offset: u64,
 
     pub current_partition: Option<FdiskPartition>,
-    pub new_partition: Option<FdiskPartition>,
     pub padding_area: Option<FreeAreaId>,
     pub allocated_to_area: Option<FreeAreaId>,
 
@@ -328,7 +327,6 @@ impl Partition {
             partno: u64::MAX,
             offset: u64::MAX,
             current_partition: None,
-            new_partition: None,
             padding_area: None,
             allocated_to_area: None,
             copy_blocks_path: None,
@@ -451,7 +449,6 @@ pub struct Context {
     pub total: u64,
 
     pub fdisk_context: Option<FdiskContext>,
-    pub fdisk_context_fd: Option<OwnedFd>,
     pub sector_size: u64,
     pub grain_size: u64,
     pub default_fs_sector_size: u64,
@@ -495,7 +492,6 @@ impl Context {
             end: u64::MAX,
             total: u64::MAX,
             fdisk_context: None,
-            fdisk_context_fd: None,
             sector_size: 0,
             grain_size: 0,
             default_fs_sector_size: 0,
@@ -643,6 +639,14 @@ impl Context {
     )]
     pub fn fdisk(&self) -> &FdiskContext {
         self.fdisk_context.as_ref().expect("partition table loaded")
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "only used between loading and unloading the partition table"
+    )]
+    pub fn fdisk_mut(&mut self) -> &mut FdiskContext {
+        self.fdisk_context.as_mut().expect("partition table loaded")
     }
 
     pub fn node(&self) -> &str {

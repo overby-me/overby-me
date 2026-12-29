@@ -160,10 +160,6 @@ fn bisection() {
 /// On a plain file, which takes no privileges.
 #[test]
 fn partition_table() {
-    if dlopen_fdisk(LOG_DEBUG).is_err() {
-        eprintln!("libfdisk is not available, nothing tested");
-        return;
-    }
     let id = Id128::make("7a5b8e6d15b04cf7a5d3b1a0c4f4e002");
     let file = open_tmpfile_unlinkable(None, OFlag::O_RDWR | OFlag::O_CLOEXEC).unwrap();
     let fd = file.as_fd();
@@ -200,8 +196,8 @@ fn partition_table() {
         );
         let r = luks_validate(fd, "foobar", id, sector_size);
         assert_eq!(r, Ok((id, offset, 126 * U64_MB)));
-        let c = FdiskContext::new_at(fd, None, true, None).unwrap();
-        assert_eq!(c.get_disklabel_id(), Ok(table.disk_uuid));
+        let c = fdisk_new_context_at(fd, None, true, None).unwrap();
+        assert_eq!(c.disk_id(), Ok(table.disk_uuid));
         assert_eq!(
             prepare_resize_partition(fd, offset, size).map(drop),
             Err(Errno::EINVAL)

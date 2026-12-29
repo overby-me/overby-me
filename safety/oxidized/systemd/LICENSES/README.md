@@ -24,8 +24,8 @@ The files of upstream's package that are installed next to the programs, such as
 ## Copyright
 
 Upstream's sources carry these notices. Most of its files have none and belong to their many authors, who are in the history of its repository.
-`crates/sd-blkid` is a translation from util-linux, whose notices are [below](#util-linux), and `libmount_util.rs` and `mount_monitor.rs`
-follow its libmount.
+`crates/sd-blkid` and `crates/sd-fdisk` are translations from util-linux, whose notices are [below](#util-linux), and `libmount_util.rs`
+and `mount_monitor.rs` follow its libmount.
 
 - Copyright © 2000, 2005 Red Hat, Inc.
 - Copyright © 2003-2004 Greg Kroah-Hartman \<greg@kroah.com\>
@@ -138,3 +138,9 @@ follow its libmount.
 - Copyright © 2020 Western Digital Corporation or its affiliates
 - Copyright © 2022 Milan Broz \<gmazyland@gmail.com\>
 - Copyright © 2025 Versity, Inc
+
+`crates/sd-fdisk` is libfdisk (LGPL-2.1-or-later) in Rust, as far as systemd uses it. The files that it is from carry these notices:
+
+- Copyright © 2007 Karel Zak \<kzak@redhat.com\>
+- Copyright © 2012 Davidlohr Bueso \<dave@gnu.org\>
+- Copyright © 2012 Karel Zak \<kzak@redhat.com\>

@@ -29,6 +29,7 @@ sd-device = { path = "../sd-device" }
 sd-dissect = { path = "../sd-dissect" }
 sd-dns = { path = "../sd-dns" }
 sd-event = { path = "../sd-event" }
+sd-fdisk = { path = "../sd-fdisk" }
 sd-home-shared = { path = "../sd-home-shared" }
 sd-hwdb = { path = "../sd-hwdb" }
 sd-journal = { path = "../sd-journal" }

@@ -49,8 +49,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 ### Libraries and features
 
 - **Accepted**: these libraries are not used, ours does the work: libacl, libaudit, libbpf, libkmod, libseccomp, the TSS
-  libraries, libqrencode, libpcre2, libmount, liblzma, liblz4, libzstd, zlib, libbz2, libmicrohttpd, GnuTLS, libdevmapper, libblkid.
-  libcurl is used by some programs only: see [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time).
+  libraries, libqrencode, libpcre2, libmount, liblzma, liblz4, libzstd, zlib, libbz2, libmicrohttpd, GnuTLS, libdevmapper, libblkid,
+  libfdisk. libcurl is used by some programs only: see [ARCHITECTURE.md](ARCHITECTURE.md#libraries-loaded-at-run-time).
 - **Accepted**: what is compressed with gzip and LZ4 is not the same as with zlib and liblz4: for a system image it is 3% longer with gzip,
   which takes half the time, and 0.2% longer with LZ4. With gzip some tables of numbers can be 30% longer. xz and bzip2 give the same
   bytes, zstd as well up to some megabytes, and after that a little less.
@@ -238,6 +238,13 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Fixed**: nothing is found in an area that begins behind the end of a device. libblkid finds a RAID at the end of the device then, and
   would wipe it there.
 - **Fixed**: logical partitions behind 2 TiB of an MBR for larger sectors are where the table says. libblkid cuts off their start.
+- **Fixed**: if only the backup of a GPT is valid, the primary table is written first. libfdisk overwrites the backup first, so that for a
+  moment there is no valid table at all.
+- **Fixed**: what somebody can put into a GPT so that libfdisk reads behind its memory, aborts or does not end is refused: a
+  backup header for an array of another size (a new one is made), two copies that overlap (nothing is written), a backup alone that
+  does not belong to a header in sector 1 (that is no GPT), partitions at the end of the 64 bits.
+- **Accepted**: of the partition tables of DOS, BSD, SGI and Sun `systemd-repart` only knows that they are there. libfdisk corrects wrong
+  checksums in those of SGI and Sun if repart makes the disk image larger, before it refuses them.
 - **Accepted**: of an MBR no more than 4096 partitions are read. libblkid has no limit, and takes hours for a disk that is made for that.
 - **Accepted**: verity devices for images are set up without libcryptsetup, so its messages about a wrong root hash are missing.
 - **Accepted**: waiting for a token polls the device monitor without an event loop.

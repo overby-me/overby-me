@@ -3,7 +3,6 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    required: "libfdisk.so.1";
     recommended: "libcrypto.so.4", "libcryptsetup.so.12", "libselinux.so.1";
 }
 
@@ -20,13 +19,12 @@ use repart::types::Context;
 use sd_basic::ask_password_api::AskPasswordRequest;
 use sd_basic::constants::conf_paths;
 use sd_basic::initrd_util::in_initrd;
-use sd_basic::log::{LOG_ERR, LOG_INFO};
+use sd_basic::log::LOG_INFO;
 use sd_basic::mount_util::umount_recursive;
 use sd_basic::time::USEC_INFINITY;
 use sd_basic::{Errno, Result, log_error_errno, log_notice};
 use sd_dissect::dissect_image::{DissectImageFlags, mount_image_privately_interactively};
 use sd_dissect::factory_reset::{FactoryResetMode, factory_reset_mode};
-use sd_dissect::fdisk_util::dlopen_fdisk;
 use sd_dissect::loop_util::LoopDevice;
 use sd_shared::crypto_util::{
     CertificateSourceType, KeySourceType, openssl_load_private_key_with_request,
@@ -130,7 +128,6 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     let Some(mut a) = parse_argv(argv)? else {
         return Ok(0);
     };
-    dlopen_fdisk(LOG_ERR)?;
 
     if a.varlink {
         set_arg(a);

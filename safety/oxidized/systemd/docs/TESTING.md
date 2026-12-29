@@ -49,6 +49,7 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | Variable | What for |
 |-|-|
 | `LIBBLKID=.../lib/libblkid.so.1`, `BLKID_IMAGES=DIRECTORY` | the C library and images for sd-blkid, see [below](#file-systems-and-partition-tables) |
+| `LIBFDISK=.../lib/libfdisk.so.1`, `FDISK_IMAGES=DIRECTORY`, `FDISK_DEVICES=/dev/X:/dev/Y` | the C library, images and block devices for sd-fdisk, which overwrites the devices |
 | `BOOT_LOADER=.../lib/boot-loader.so` | upstream's boot loader as a library for Linux, for boot: compares random input. `nix build .#checks.x86_64-linux.oxidized-systemd-unit-tests.bootLoader` builds it |
 | `LIBMOUNT=.../lib/libmount.so.1` | the original of our parsers and of the monitor, for sd-basic and systemd-core: `-- --ignored libmount` compares random tables, and what is noticed of random changes |
 | `LIBPCRE2=.../lib/libpcre2-8.so.0` | the original of our matcher, for sd-basic: `-- --ignored pcre2` compares 200,000 random patterns, or as many as `$N` says |
@@ -105,6 +106,11 @@ LIBBLKID=.../lib/libblkid.so.1 BLKID_IMAGES=IMAGES cargo test -p sd-blkid -- --i
 what there is no program for. One test changes a few places of each at random (`$ROUNDS`, `$SEED`), and one tries all values for every
 byte that matters: that one only runs with `$STEP`, which is 1 for all of them, and takes hours (`$PART` of `$PARTS` for several processes).
 After a change to a prober run that for its images, with `ONLY=NAME`: random damage seldom hits a limit.
+
+`crates/sd-fdisk/tests/versus_libfdisk.rs` takes random steps with libfdisk and with ours, on new disks and on damaged ones, and compares
+all results and the bytes of the disks afterwards. `$ROUNDS` and `$SEED` say how many there are, and which. Plain files have no
+topology, so what depends on that is only tested on `$FDISK_DEVICES`, for example of `modprobe scsi_debug physblk_exp=3
+lowest_aligned=7`, in a VM.
 
 ### Privileged unit tests in a virtual machine
 

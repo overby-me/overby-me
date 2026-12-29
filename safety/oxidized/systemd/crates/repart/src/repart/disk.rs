@@ -23,7 +23,7 @@ use sd_basic::{
 };
 use sd_device::devname_from_devnum;
 use sd_dissect::blockdev_util::blockdev_get_device_size;
-use sd_dissect::fdisk_util::FdiskContext;
+use sd_dissect::fdisk_util::fdisk_new_context_at;
 use sd_dissect::loop_util::{LoopDevice, loop_device_refresh_size};
 use sd_shared::log_error_synthetic;
 use std::collections::VecDeque;
@@ -111,18 +111,13 @@ pub fn acquire_root_devno(
 /// table take possession of the enlarged file.
 fn resize_pt(fd: &OwnedFd, sector_size: u64) -> Result {
     let name = format!("/proc/self/fd/{}", fd.as_raw_fd());
-    let c = FdiskContext::new_at(fd.as_fd(), None, false, Some(sector_size as u32))
+    let mut c = fdisk_new_context_at(fd.as_fd(), None, false, Some(sector_size as u32))
         .map_err(|e| log_error_errno!(e, "Failed to open device '{name}'"))?;
-    if !c.has_label().map_err(|e| {
-        log_error_errno!(
-            e,
-            "Failed to determine whether disk '{name}' has a disk label"
-        )
-    })? {
+    if !c.has_label() {
         log_debug!("Not resizing partition table, as there currently is none.");
         return Ok(());
     }
-    c.write_disklabel()
+    c.write()
         .map_err(|e| log_error_errno!(e, "Failed to write resized partition table"))?;
     log_info!("Resized partition table.");
     Ok(())

@@ -51,10 +51,21 @@ def main [source: path, logs: path, images: path] {
     ^chown --recursive $"($USER):users" $"($source)/crates"
 
     let interfaces = (mktemp --directory --tmpdir-path /run bus-interfaces.XXXXXX)
+    # Disks that are not aligned to their physical sectors, for sd-fdisk
+    ^modprobe scsi_debug dev_size_mb=9 physblk_exp=3 lowest_aligned=7
+    ^udevadm settle
+    let disks = (
+        ls --short-names /sys/block
+        | get name
+        | where {|name| $name starts-with "sd" and (open --raw $"/sys/block/($name)/device/model" | str trim) == "scsi_debug" }
+        | each {|name| $"/dev/($name)" }
+    )
     let environment = {
         LD_LIBRARY_PATH: $env.UNIT_TEST_LIBRARIES
         DUMP_BUS_INTERFACES: $interfaces
         BLKID_IMAGES: $images
+        FDISK_IMAGES: $images
+        FDISK_DEVICES: ($disks | str join ":")
         FUZZ_OUTPUT: $logs
         NSS_NAMES: "root nobody alice systemd-network nosuch wheel users"
         NSS_IDS: "0 65534 1000 100 1 61500 4294967294"

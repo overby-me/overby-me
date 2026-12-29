@@ -79,7 +79,7 @@ All code in this repository is. There are three things to know:
 
 - One dependency compiles code that is not Rust: `ring`, which rustls needs, has C and assembly. That concerns the journal's
   network programs and systemd-report.
-- Libraries that are not reimplemented are loaded when they are needed, as upstream does it: OpenSSL, libcryptsetup, libfdisk,
+- Libraries that are not reimplemented are loaded when they are needed, as upstream does it: OpenSSL, libcryptsetup,
   libcurl, libarchive, PAM and others. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#libraries-loaded-at-run-time) has the list.
   What they do with data from outside is as safe as they are.
 - System calls and these libraries take `unsafe` blocks, about 2,300 of them. Each has a comment that says why it is sound.

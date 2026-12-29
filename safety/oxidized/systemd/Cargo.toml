@@ -126,6 +126,7 @@ members = [
   "crates/sd-dissect",
   "crates/sd-dns",
   "crates/sd-event",
+  "crates/sd-fdisk",
   "crates/sd-home-shared",
   "crates/sd-hwdb",
   "crates/sd-journal",

@@ -154,6 +154,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 1 | sd-machine-shared | root in a VM |
 | 1 | nss-resolve | a sandbox with a fake resolved |
 | 7 | sd-blkid, compared with libblkid | `$LIBBLKID`, `$BLKID_IMAGES`, and one `$STEP` |
+| 4 | sd-fdisk, compared with libfdisk | `$LIBFDISK`, and one `$FDISK_DEVICES` |
 | 1 | nspawn | `/run/systemd` |
 
 Tests that need a C library, or root in a VM, and are not ignored print that they skip and count as passed. Plain `cargo test` therefore

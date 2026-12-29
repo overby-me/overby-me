@@ -15,6 +15,7 @@ nix = { version = "0.31", features = ["dir", "event", "fs", "ioctl", "mount", "n
 sd-basic = { path = "../sd-basic" }
 sd-blkid = { path = "../sd-blkid" }
 sd-device = { path = "../sd-device" }
+sd-fdisk = { path = "../sd-fdisk" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }
 

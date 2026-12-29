@@ -153,7 +153,7 @@ impl Context {
         let mut t = self.partition_target_prepare(id, new_size - keep_free, true)?;
 
         if encrypted && t.is_block_device() {
-            t.grow(self.fdisk().get_devfd(), new_size)?;
+            t.grow(self.fdisk().fd(), new_size)?;
             self.partition_encrypt(id, &mut t, false, true)
                 .map_err(|e| log_error_errno!(e, "Failed to encrypt device"))?;
         }
@@ -211,7 +211,7 @@ impl Context {
         drop(root);
 
         if encrypted && !t.is_block_device() {
-            t.grow(self.fdisk().get_devfd(), new_size)?;
+            t.grow(self.fdisk().fd(), new_size)?;
             self.partition_encrypt(id, &mut t, true, true)
                 .map_err(|e| log_error_errno!(e, "Failed to encrypt device"))?;
         }
