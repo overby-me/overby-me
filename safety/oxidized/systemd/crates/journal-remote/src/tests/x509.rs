@@ -327,6 +327,7 @@ fn work_is_bounded() {
 /// A server can send what it wants, and so can a client.
 #[test]
 #[ignore = "takes long"]
+#[allow(deprecated)]
 fn fuzz_x509() {
     let seeds: Vec<_> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/pki"))
         .unwrap()

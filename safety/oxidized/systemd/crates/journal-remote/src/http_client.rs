@@ -775,6 +775,7 @@ impl Answer {
                     continue;
                 }
                 let Some(lf) = input.iter().position(|c| *c == b'\n') else {
+                    // Curl keeps none of an extension, and 4096 bytes of a trailer.
                     if input.len() > RESPONSE_HEAD_MAX {
                         return Err("Too long line in chunked-encoding".into());
                     }

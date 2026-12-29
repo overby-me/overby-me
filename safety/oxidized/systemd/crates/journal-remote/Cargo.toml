@@ -7,7 +7,7 @@ license = "LGPL-2.1-or-later"
 
 # What journal-upload and journal-gatewayd need as well.
 [package.metadata.fuzz]
-targets = ["systemd-journal-remote"]
+targets = ["lib", "systemd-journal-remote"]
 
 [lib]
 name = "journal_remote"
