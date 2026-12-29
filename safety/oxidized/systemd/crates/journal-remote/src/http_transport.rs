@@ -114,6 +114,8 @@ pub enum Progress {
 pub struct Transport {
     carrier: Carrier,
     tls: Option<Connection>,
+    /// The peer was gone without a word, which TLS has one for.
+    truncated: bool,
 }
 
 fn again(e: &io::Error) -> bool {
@@ -125,6 +127,7 @@ impl Transport {
         Self {
             carrier: Carrier::Socket(socket),
             tls: None,
+            truncated: false,
         }
     }
 
@@ -132,6 +135,7 @@ impl Transport {
         Self {
             carrier: Carrier::Socket(socket),
             tls: Some(tls.into()),
+            truncated: false,
         }
     }
 
@@ -142,11 +146,24 @@ impl Transport {
                 Self {
                     carrier: carrier @ Carrier::Socket(_),
                     tls: None,
+                    ..
                 } => carrier,
                 t => Carrier::Tunnel(Box::new(t), Vec::new()),
             },
             tls: Some(tls.into()),
+            truncated: false,
         }
+    }
+
+    /// Whether both sides want that, once the handshake is over.
+    pub fn is_http2(&self) -> bool {
+        self.tls
+            .as_ref()
+            .is_some_and(|t| t.alpn_protocol() == Some(b"h2"))
+    }
+
+    pub fn is_truncated(&self) -> bool {
+        self.truncated
     }
 
     pub fn fd(&self) -> BorrowedFd<'_> {
@@ -213,7 +230,10 @@ impl Transport {
             return Ok(Progress::Done);
         };
         match tls.read_tls(&mut self.carrier) {
-            Ok(0) => return Ok(Progress::End),
+            Ok(0) => {
+                self.truncated = true;
+                return Ok(Progress::End);
+            }
             Ok(_) => {}
             Err(e) if again(&e) => return Ok(Progress::Blocked),
             Err(e) => return Err(e.into()),
@@ -274,7 +294,10 @@ impl Transport {
                     // The peer has said that it is done.
                     Ok(_) => return Ok(Progress::End),
                     // Many do not bother to say so.
-                    Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(Progress::End),
+                    Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
+                        self.truncated = true;
+                        return Ok(Progress::End);
+                    }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                     Err(e) => return Err(e.into()),
                 }

@@ -373,6 +373,7 @@ pub fn client_config(
     host: &str,
     key: Option<(&[u8], &[u8])>,
     trust: Option<TrustStore>,
+    http2: bool,
 ) -> Result<Arc<ClientConfig>, KeyPairError> {
     let builder = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
@@ -388,7 +389,10 @@ pub fn client_config(
         ))),
         None => builder.with_no_client_auth(),
     };
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    if http2 {
+        config.alpn_protocols.push(b"h2".to_vec());
+    }
+    config.alpn_protocols.push(b"http/1.1".to_vec());
     Ok(Arc::new(config))
 }
 

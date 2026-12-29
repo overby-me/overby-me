@@ -19,6 +19,7 @@ use sd_basic::{Errno, log_debug};
 use crate::http_proxy::{Proxy, ProxyKind, detect_proxy};
 use crate::http_socks;
 use crate::http_transport::{Progress, Transport, TransportError};
+use crate::http2;
 use crate::tls::{KeyPairError, ServerCertificateError, client_config};
 use crate::x509::TrustStore;
 
@@ -29,9 +30,14 @@ const EXPECT_100_TIMEOUT_USEC: Usec = USEC_PER_SEC;
 const EXPECT_100_THRESHOLD: usize = 1024 * 1024;
 /// How much the body may write at once, `CURL_CHUNKED_MAXLEN` without the overhead.
 const CHUNK_SIZE: usize = 64 * 1024 - 12;
-const RESPONSE_HEAD_MAX: usize = 300 * 1024;
+pub(crate) const RESPONSE_HEAD_MAX: usize = 300 * 1024;
 /// More of an answer than this nobody wants to see.
 const ANSWER_MAX: usize = 16 * 1024;
+/// When the other side does not say that it is done.
+pub(crate) const TRUNCATED: &str =
+    "OpenSSL SSL_read: error:0A000126:SSL routines::unexpected eof while reading, errno 0";
+/// How often a request is sent again that nobody has looked at.
+const RETRIES_MAX: usize = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Url {
@@ -117,7 +123,7 @@ impl Url {
     }
 
     /// The value of the Host: header.
-    fn host_header(&self) -> String {
+    pub(crate) fn host_header(&self) -> String {
         let host = self.host.split('%').next().unwrap_or_default();
         let host = if host.contains(':') {
             format!("[{host}]")
@@ -183,7 +189,7 @@ pub enum Upload {
 #[derive(Debug, Default)]
 pub struct Response {
     pub status: u16,
-    headers: Vec<(String, String)>,
+    pub(crate) headers: Vec<(String, String)>,
     /// The beginning of what the server had to say.
     pub body: Vec<u8>,
 }
@@ -204,20 +210,82 @@ impl Response {
             .filter(|(n, _)| n.eq_ignore_ascii_case(name));
         headers.any(|(_, v)| v.split(',').any(|t| t.trim().eq_ignore_ascii_case(token)))
     }
+
+    /// Takes a piece of the body.
+    pub(crate) fn keep(
+        &mut self,
+        write: &mut Option<WriteFunction<'_>>,
+        data: &[u8],
+    ) -> Result<(), String> {
+        match write {
+            Some(_) if data.is_empty() => {}
+            Some(write) => {
+                if !write(data) {
+                    let n = data.len();
+                    return Err(format!(
+                        "Failure writing output to destination, passed {n} returned 0"
+                    ));
+                }
+            }
+            None => {
+                let room = ANSWER_MAX.saturating_sub(self.body.len());
+                self.body.extend_from_slice(&data[..data.len().min(room)]);
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Connection {
+    url: Url,
+    transport: Transport,
+    /// If it speaks HTTP/2
+    session: Option<http2::Session>,
+}
+
+impl Connection {
+    /// Whether it leads to `url` and is still open.
+    fn is_usable(&mut self, url: &Url) -> bool {
+        self.url.host == url.host
+            && self.url.port == url.port
+            && self.url.tls == url.tls
+            && match &mut self.session {
+                Some(s) => s.is_alive(&mut self.transport),
+                // Closed in the meantime, or it said something we did not ask for.
+                None => !poll(&self.transport, libc::POLLIN, 0),
+            }
+    }
+
+    fn close(self) {
+        match self.session {
+            Some(s) => s.close(self.transport),
+            None => self.transport.shutdown(),
+        }
+    }
 }
 
 /// A server that we may still be connected to.
 pub struct Client {
     options: ClientOptions,
-    connection: Option<(Url, Transport)>,
+    connection: Option<Connection>,
 }
 
-enum Failure {
+impl Drop for Client {
+    fn drop(&mut self) {
+        if let Some(c) = self.connection.take() {
+            c.close();
+        }
+    }
+}
+
+pub(crate) enum Failure {
     Error(String),
     /// The server had closed the connection before we used it again.
     Stale,
     /// It does not know `Expect:`.
     ExpectationFailed,
+    /// It does not want this with HTTP/2.
+    Http1Required,
 }
 
 impl From<String> for Failure {
@@ -227,7 +295,7 @@ impl From<String> for Failure {
 }
 
 /// The body of a request.
-enum Body<'a> {
+pub(crate) enum Body<'a> {
     /// In chunks
     Upload(&'a mut dyn FnMut(usize) -> Upload),
     /// All of it, whose length the header tells, and what takes the answer
@@ -349,41 +417,105 @@ impl Client {
             Body::Upload(_) => true,
             Body::Data(d, _) => d.len() > EXPECT_100_THRESHOLD,
         };
+        let mut retries = 0;
+        let mut http2 = true;
         loop {
-            let reused = self.connection.take().filter(|(u, t)| {
-                // Closed in the meantime, or it said something we did not ask for.
-                u.host == url.host
-                    && u.port == url.port
-                    && u.tls == url.tls
-                    && !poll(t, libc::POLLIN, 0)
-            });
-            let (mut transport, is_reused) = match reused {
-                Some((_, t)) => (t, true),
-                None => (self.connect(&url, start, deadline)?, false),
+            let mut reused = self.connection.take();
+            reused = reused.and_then(|mut c| c.is_usable(&url).then_some(c));
+            let is_reused = reused.is_some();
+            let mut c = match reused {
+                Some(c) => c,
+                None => {
+                    let transport = self.connect(&url, http2, start, deadline)?;
+                    Connection {
+                        url: url.clone(),
+                        session: transport.is_http2().then(http2::Session::new),
+                        transport,
+                    }
+                }
             };
-            let request = self.request(&url, headers, expect)?;
-            match exchange(
-                &mut transport,
-                &request,
-                expect,
-                is_reused,
-                body,
-                start,
-                deadline,
-            ) {
+            let r = match &mut c.session {
+                Some(s) => {
+                    let request = self.request_http2(&url, headers);
+                    s.exchange(&mut c.transport, &request, is_reused, body, start, deadline)
+                }
+                None => exchange(
+                    &mut c.transport,
+                    &self.request(&url, headers, expect)?,
+                    expect,
+                    is_reused,
+                    body,
+                    start,
+                    deadline,
+                ),
+            };
+            match r {
                 Ok((response, keep)) => {
                     if keep {
-                        self.connection = Some((url, transport));
+                        self.connection = Some(c);
                     } else {
-                        transport.shutdown();
+                        c.close();
                     }
                     return Ok(response);
                 }
-                Err(Failure::Error(e)) => return Err(e),
-                Err(Failure::Stale) => log_debug!("Connection died, retrying a fresh connect"),
+                Err(Failure::Error(e)) => {
+                    if c.session.is_some() {
+                        c.close();
+                    }
+                    return Err(e);
+                }
+                Err(Failure::Stale) => {
+                    if retries == RETRIES_MAX {
+                        return Err(format!(
+                            "Connection died, tried {RETRIES_MAX} times before giving up"
+                        ));
+                    }
+                    retries += 1;
+                    log_debug!("Connection died, retrying a fresh connect");
+                    if c.session.is_some() {
+                        c.close();
+                    }
+                }
                 Err(Failure::ExpectationFailed) => expect = false,
+                Err(Failure::Http1Required) => {
+                    log_debug!("Downgrades to HTTP/1.1");
+                    c.close();
+                    http2 = false;
+                }
             }
         }
+    }
+
+    /// The headers, with what has become of the request line.
+    fn request_http2(&self, url: &Url, headers: &[String]) -> Vec<(String, String)> {
+        // What is about the connection has no meaning here.
+        const DROPPED: [&str; 8] = [
+            "connection",
+            "expect",
+            "host",
+            "http2-settings",
+            "keep-alive",
+            "proxy-connection",
+            "transfer-encoding",
+            "upgrade",
+        ];
+        let line = |l: &str| {
+            let (name, value) = l.split_once(':')?;
+            Some((name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        };
+        let mut request: Vec<(String, String)> = [
+            (":method", "POST"),
+            (":scheme", "https"),
+            (":authority", &url.host_header()),
+            (":path", &url.target),
+        ]
+        .map(|(n, v)| (n.to_owned(), v.to_owned()))
+        .into();
+        request.extend(line(&authorization("Authorization", url)));
+        request.push(("user-agent".into(), self.options.user_agent.clone()));
+        let headers = headers.iter().filter_map(|h| line(h));
+        request.extend(headers.filter(|(n, _)| !DROPPED.contains(&n.as_str())));
+        request
     }
 
     fn request(&self, url: &Url, headers: &[String], expect: bool) -> Result<String, String> {
@@ -419,14 +551,21 @@ impl Client {
         Ok(r)
     }
 
-    fn connect(&self, url: &Url, start: Usec, deadline: Usec) -> Result<Transport, String> {
+    fn connect(
+        &self,
+        url: &Url,
+        http2: bool,
+        start: Usec,
+        deadline: Usec,
+    ) -> Result<Transport, String> {
         let proxy = detect_proxy(url)?;
         let connect_deadline = deadline.min(usec_add(start, CONNECT_TIMEOUT_USEC));
         let socket = Self::connect_socket(url, proxy.as_ref(), start, connect_deadline)?;
         let mut transport = Transport::new(socket);
         if let Some(p) = &proxy {
             if p.kind == ProxyKind::Https {
-                let tls = tls_connection(&p.url, &TlsFiles::default(), Some(system_trust()))?;
+                let trust = Some(system_trust());
+                let tls = tls_connection(&p.url, &TlsFiles::default(), trust, false)?;
                 transport = Transport::client(transport, tls);
                 handshake(&mut transport, &p.url, start, connect_deadline)?;
             }
@@ -448,7 +587,7 @@ impl Client {
                         })?)
                     }
                 };
-            let tls = tls_connection(url, &self.options.tls, trust)?;
+            let tls = tls_connection(url, &self.options.tls, trust, http2)?;
             transport = Transport::client(transport, tls);
             handshake(&mut transport, url, start, connect_deadline)?;
         }
@@ -568,6 +707,7 @@ fn tls_connection(
     url: &Url,
     files: &TlsFiles,
     trust: Option<TrustStore>,
+    http2: bool,
 ) -> Result<ClientConnection, String> {
     let (key, certificate) = files.client.clone().unwrap_or_default();
     let bad_certificate = |e: &str| {
@@ -594,6 +734,7 @@ fn tls_connection(
         &url.host,
         files.as_ref().map(|(k, c)| (&k[..], &c[..])),
         trust,
+        http2,
     );
     let config = config.map_err(|e| match e {
         KeyPairError::BadCertificate => {
@@ -787,22 +928,7 @@ impl Answer {
         data: &[u8],
     ) -> Result<(), String> {
         self.received += data.len() as u64;
-        match write {
-            Some(_) if data.is_empty() => {}
-            Some(write) => {
-                if !write(data) {
-                    let n = data.len();
-                    return Err(format!(
-                        "Failure writing output to destination, passed {n} returned 0"
-                    ));
-                }
-            }
-            None => {
-                let room = ANSWER_MAX.saturating_sub(r.body.len());
-                r.body.extend_from_slice(&data[..data.len().min(room)]);
-            }
-        }
-        Ok(())
+        r.keep(write, data)
     }
 
     /// Consumes the input, returns whether that was the end.
@@ -1015,7 +1141,16 @@ fn exchange(
                     poll(t, t.events(wanted as u32) as i16, until);
                 }
                 if now(libc::CLOCK_MONOTONIC) >= deadline {
-                    return Err(Failure::Error(timed_out(start, response.as_ref())));
+                    let (received, length) = match &response {
+                        Some((_, a)) => (a.received, a.length),
+                        None => (0, Length::UntilClose),
+                    };
+                    let length = if let Length::Known(n) = length {
+                        Some(n)
+                    } else {
+                        None
+                    };
+                    return Err(Failure::Error(timed_out(start, received, length)));
                 }
                 continue;
             }
@@ -1023,11 +1158,9 @@ fn exchange(
                 if !anything && reused && !body_used {
                     return Err(Failure::Stale);
                 }
-                return Err(Failure::Error(send_error.unwrap_or_else(|| match &e {
-                    TransportError::Io(e) => format!("Recv failure: {}", io_error(e)),
-                    // For example the alert of a server that does not like our certificate.
-                    TransportError::Tls(e) => format!("OpenSSL SSL_read: {e}"),
-                })));
+                return Err(Failure::Error(
+                    send_error.unwrap_or_else(|| receive_error(&e)),
+                ));
             }
         };
         anything |= !input.is_empty();
@@ -1067,8 +1200,9 @@ fn exchange(
                 Body::Data(_, write) => Some(write),
                 Body::Upload(_) => None,
             };
+            // Somebody else may have cut it off, if the server does not say that it is done.
             answer.complete |= answer.parse(r, &mut write, &mut input)?
-                || end && answer.length == Length::UntilClose;
+                || end && answer.length == Length::UntilClose && !t.is_truncated();
             if r.status >= 300 && (sending != Sending::Done || !output.is_empty()) {
                 // Whatever is left of the request, nobody wants it.
                 output.clear();
@@ -1082,6 +1216,9 @@ fn exchange(
         if end {
             return Err(match &response {
                 None if !anything && reused && !body_used => Failure::Stale,
+                _ if t.is_truncated() => {
+                    Failure::Error(send_error.unwrap_or_else(|| TRUNCATED.into()))
+                }
                 None => {
                     Failure::Error(send_error.unwrap_or_else(|| "Empty reply from server".into()))
                 }
@@ -1096,21 +1233,18 @@ fn exchange(
     }
 }
 
-fn timed_out(start: Usec, response: Option<&(Response, Answer)>) -> String {
-    let elapsed = since_ms(start);
-    match response.map(|(_, a)| (a.length, a.received)) {
-        Some((Length::Known(n), received)) => {
-            format!(
-                "Operation timed out after {elapsed} milliseconds with {received} out of {n} bytes received"
-            )
-        }
-        r => {
-            let received = r.map_or(0, |(_, n)| n);
-            format!(
-                "Operation timed out after {elapsed} milliseconds with {received} bytes received"
-            )
-        }
+pub(crate) fn receive_error(e: &TransportError) -> String {
+    match e {
+        TransportError::Io(e) => format!("Recv failure: {}", io_error(e)),
+        // For example the alert of a server that does not like our certificate.
+        TransportError::Tls(e) => format!("OpenSSL SSL_read: {e}"),
     }
+}
+
+pub(crate) fn timed_out(start: Usec, received: u64, length: Option<u64>) -> String {
+    let elapsed = since_ms(start);
+    let of = length.map(|n| format!("out of {n} ")).unwrap_or_default();
+    format!("Operation timed out after {elapsed} milliseconds with {received} {of}bytes received")
 }
 
 #[cfg(test)]

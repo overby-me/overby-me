@@ -58,7 +58,6 @@ can show, with the hardware that QEMU and the kernel emulate, is in the tests in
 ## 4. Worse than C
 
 - `--grep=` and `LogFilterPatterns=` lack PCRE2's UTF mode.
-- The journal's network programs: HTTP/2.
 - Messages about JSON do not say where the mistake is. `sd_varlink::json::Value` would have to carry positions.
 - `ERRNO=` is missing in some messages.
 - Size: 54 MB for all programs and their shared library, C has 29.
@@ -70,10 +69,11 @@ All of these are entries in [DEVIATIONS.md](DEVIATIONS.md) with the mark "Gap".
 ## 5. Keeping it right
 
 - **Security.** Memory safety covers what is Rust. What was written anew instead of using a library that many eyes have seen deserves
-  a review by a person who knows the subject: the seccomp compiler, the X.509 code, the TPM command layer, the PKCS#7 writer, the boot
-  loader, and the 2,400 `unsafe` blocks. An automated review on 2026-12-29 went through the boot loader and the stub, certificates, seccomp
-  filters, the two C libraries and 100 of the `unsafe` blocks. It found six mistakes, all fixed: a changed copy of a trusted certificate was
-  accepted, for example, and conditions on socket calls were missing in filters for 32-bit programs. Left from it:
+  a review by a person who knows the subject: the seccomp compiler, the X.509 code, the HTTP servers and clients, the TPM command layer,
+  the PKCS#7 writer, the boot loader, and the 2,400 `unsafe` blocks. An automated review on 2026-12-29 went through the boot loader and
+  the stub, certificates, seccomp filters, the two C libraries and 100 of the `unsafe` blocks. It found six mistakes, all fixed: a changed
+  copy of a trusted certificate was accepted, for example, and conditions on socket calls were missing in filters for 32-bit programs. Left
+  from it:
   - The order of overlapping seccomp rules with different actions is not libseccomp's. Only OCI bundles can have such rules.
   - Some functions should be `unsafe` as they rely on their caller: `bpf()` in `sd-bpf`, `own_fd()` in journald, `borrow()` in `sd-varlink`.
   - Not looked at: `sd-compress`, the patterns of `--grep=`, and most of `sd-tpm2` above the command layer.

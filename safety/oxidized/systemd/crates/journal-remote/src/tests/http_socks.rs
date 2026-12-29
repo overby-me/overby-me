@@ -155,7 +155,7 @@ fn tls_within_tls() {
     };
     let client = || {
         let trust = TrustStore::from_pem(ca);
-        let config = client_config("localhost", None, trust).unwrap();
+        let config = client_config("localhost", None, trust, false).unwrap();
         rustls::ClientConnection::new(config, "localhost".try_into().unwrap()).unwrap()
     };
     let server = |fd| Transport::server(fd, ServerConnection::new(tls.config.clone()).unwrap());

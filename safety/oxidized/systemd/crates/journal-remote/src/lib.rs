@@ -2,6 +2,8 @@
 //! HTTP server and client, which stand in for libmicrohttpd and libcurl, and the helpers around them.
 
 pub mod event_util;
+mod hpack;
+mod http2;
 pub mod http_client;
 pub mod http_proxy;
 pub mod http_request;
