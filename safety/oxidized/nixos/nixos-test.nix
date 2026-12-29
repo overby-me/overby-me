@@ -42,6 +42,13 @@ pkgs.testers.nixosTest {
       script = "echo hello from $USER";
     };
 
+    # Things for which upstream's PID 1 loads a library.
+    systemd.services.filtered = {
+      wantedBy = ["multi-user.target"];
+      serviceConfig.LogFilterPatterns = ["(?i)^LOUD \\d++$" "~quiet"];
+      script = "echo loud 1; echo quiet 1; exec sleep infinity";
+    };
+
     # `switch-to-configuration switch` restarts what differs, and executes the manager again.
     specialisation.other.configuration = {
       environment.etc."other".text = "other";
@@ -57,6 +64,13 @@ pkgs.testers.nixosTest {
     def is_ours(pid):
         machine.succeed(f"readlink /proc/{pid}/exe | grep oxidized-systemd")
 
+    def is_alone(pid):
+        """No library is loaded but libc and what is ours."""
+        files = machine.succeed(f"cut -d/ -f2- /proc/{pid}/maps | grep '\\.so' | sort -u").split()
+        libraries = {file.split("/")[-1] for file in files}
+        ours = {"libsystemd-shared-262.so"}
+        assert ours <= libraries <= ours | {"ld-linux-x86-64.so.2", "libc.so.6", "libgcc_s.so.1", "libm.so.6"}, libraries
+
     machine.wait_for_unit("multi-user.target")
     is_ours(1)
     machine.succeed("journalctl -b -t systemd | grep 'Running in initrd'")
@@ -64,6 +78,17 @@ pkgs.testers.nixosTest {
 
     with subtest("The journal goes to the disk without a directory being there for it"):
         machine.wait_until_succeeds("journalctl --header | grep -E \"^File path: /var/log/journal/[0-9a-f]+/system.journal\"")
+
+    with subtest("PID 1 needs no C libraries"):
+        machine.wait_for_unit("filtered.service")
+        messages = machine.wait_until_succeeds("journalctl -b -o cat _SYSTEMD_UNIT=filtered.service | grep .")
+        assert messages == "loud 1\n", messages
+        machine.succeed("mkdir -p /mnt; mount -t tmpfs -o _netdev,x-something=else tmpfs /mnt")
+        machine.wait_until_succeeds("systemctl show -P Options mnt.mount | grep ',_netdev,x-something=else$'")
+        machine.succeed("systemctl show -P After mnt.mount | grep remote-fs-pre.target")
+        machine.succeed("umount /mnt")
+        machine.wait_until_fails("systemctl is-active mnt.mount")
+        is_alone(1)
 
     with subtest("Daemons"):
         for service in ["journald", "udevd", "logind", "networkd", "resolved", "timesyncd", "oomd"]:
@@ -98,6 +123,7 @@ pkgs.testers.nixosTest {
         machine.succeed("systemctl show -P DefaultTimeoutStopUSec | grep '1min 17s'")
         machine.succeed("systemctl daemon-reexec")
         is_ours(1)
+        is_alone(1)
         assert before == machine.succeed("systemctl show -P MainPID systemd-logind"), "logind was restarted"
         machine.succeed("loginctl --no-legend list-sessions | grep alice")
 
