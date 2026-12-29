@@ -21,6 +21,7 @@
 
 mod ffi;
 mod origin_id;
+pub mod sd_bus;
 pub mod sd_daemon;
 pub mod sd_device;
 pub mod sd_event;

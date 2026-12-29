@@ -177,6 +177,11 @@ impl Formatted {
     pub(crate) const fn as_ptr(&self) -> *const c_char {
         self.0
     }
+
+    /// For the caller to free.
+    pub(crate) fn into_raw(self) -> *mut c_char {
+        ManuallyDrop::new(self).0
+    }
 }
 
 impl Drop for Formatted {

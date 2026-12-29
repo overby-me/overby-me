@@ -16,8 +16,9 @@ path = "src/lib.rs"
 [dependencies]
 indexmap = "2"
 libc = "0.2"
-nix = { version = "0.31", features = ["fs", "inotify"] }
+nix = { version = "0.31", features = ["fs", "inotify", "poll", "process", "socket", "uio", "user"] }
 sd-basic = { path = "../sd-basic" }
+sd-bus = { path = "../sd-bus" }
 sd-device = { path = "../sd-device" }
 sd-event = { path = "../sd-event" }
 sd-hwdb = { path = "../sd-hwdb" }

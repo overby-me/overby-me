@@ -1882,7 +1882,7 @@ fn parse_uid(s: &str) -> Result<u32> {
 }
 
 /// `bus_set_address_system_remote()`
-fn address_system_remote(host: &str) -> Result<String> {
+pub fn address_system_remote(host: &str) -> Result<String> {
     let mut e = None;
     // Colons in IPv6 addresses do not separate a port.
     let mut rest = host;
@@ -1949,7 +1949,7 @@ fn address_system_remote(host: &str) -> Result<String> {
 }
 
 /// `bus_set_address_machine()`
-fn address_machine(scope: RuntimeScope, machine: &str) -> Result<String> {
+pub fn address_machine(scope: RuntimeScope, machine: &str) -> Result<String> {
     let (u, h) = split_user_at_host(machine)?;
     let with_at = machine.contains('@');
 
@@ -1990,7 +1990,7 @@ fn address_machine(scope: RuntimeScope, machine: &str) -> Result<String> {
 
 /// Whether the specification is a complicated way to name ourselves. Connecting directly then works
 /// without privileges, and the peer sees who we are.
-fn machine_spec_is_current_identity(user_and_machine: &str) -> bool {
+pub fn machine_spec_is_current_identity(user_and_machine: &str) -> bool {
     if matches!(user_and_machine, "@.host" | "@") {
         return true;
     }

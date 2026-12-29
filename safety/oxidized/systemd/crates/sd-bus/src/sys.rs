@@ -361,14 +361,14 @@ impl SockAddr {
 
 /// Undoes what the parent did to signals, for a child about to do something of its own. Only async
 /// signal safe calls. Errors are of no interest.
-pub(crate) fn reset_signals() {
+pub fn reset_signals() {
     let _ = reset_all_signal_handlers();
     let _ = reset_signal_mask();
 }
 
 /// Runs `f` in a child process and returns what it did. Used where credentials or namespaces have to
 /// change for a moment. `f` must restrict itself to async signal safe calls.
-pub(crate) fn run_in_child(name: &std::ffi::CStr, f: impl FnOnce() -> Result) -> Result {
+pub fn run_in_child(name: &std::ffi::CStr, f: impl FnOnce() -> Result) -> Result {
     let mut p = [0; 2];
     // SAFETY: the array has room for two descriptors.
     check(unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) })?;

@@ -470,6 +470,7 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-bus",
  "sd-device",
  "sd-event",
  "sd-hwdb",
