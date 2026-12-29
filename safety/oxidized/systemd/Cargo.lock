@@ -474,6 +474,7 @@ dependencies = [
  "sd-event",
  "sd-hwdb",
  "sd-journal",
+ "sd-varlink",
 ]
 
 [[package]]

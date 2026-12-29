@@ -30,3 +30,5 @@ pub mod sd_journal;
 pub mod sd_json;
 pub mod sd_login;
 pub mod sd_path;
+pub mod sd_varlink;
+pub mod sd_varlink_idl;

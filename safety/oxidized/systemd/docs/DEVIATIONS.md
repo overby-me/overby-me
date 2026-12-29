@@ -71,10 +71,10 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 ## Not there at all
 
 - **Gap**: the C library `libsystemd.so.0`. Programs of others that link to it need upstream's, which works with our daemons.
-  `crates/libsystemd` is the beginning of ours: `sd-event.h`, `sd-device.h`, `sd-journal.h`, `sd-json.h`, `sd-id128.h`, `sd-daemon.h`,
-  `sd-login.h`, `sd-path.h` and `sd-hwdb.h` are complete, the rest is missing, so the package does not install it.
-  `tools/build-c-libraries.nu` builds it, `tools/check-symbols.nu` says what is missing, and `c-tests/compare.nu` compares it with
-  upstream's.
+  `crates/libsystemd` is the beginning of ours: `sd-event.h`, `sd-device.h`, `sd-journal.h`, `sd-json.h`, `sd-varlink.h`,
+  `sd-varlink-idl.h`, `sd-id128.h`, `sd-daemon.h`, `sd-login.h`, `sd-path.h` and `sd-hwdb.h` are complete, the rest is missing, so the
+  package does not install it. `tools/build-c-libraries.nu` builds it, `tools/check-symbols.nu` says what is missing, and
+  `c-tests/compare.nu` compares it with upstream's.
 - **Gap**: `crates/libudev` has all of `libudev.so.1`, but the package does not install it yet.
 - **Gap**: the boot loader and the stubs (`systemd-bootx64.efi`, `linuxx64.efi.stub`, `addonx64.efi.stub`). `crates/sd-boot` and
   `crates/sd-stub` are from before the rewrite, do not follow upstream's sources, and no test boots them.
@@ -94,6 +94,14 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   `sd_hwdb_new_from_path()`, and as the suffix in `sd-path.h`. A journal can still be opened by a descriptor.
 - **Accepted**: data of the journal that was compressed stays readable a little longer than in C, where the next look at any field
   overwrites it.
+- **Fixed**: `sd_json_variant_equal()` compares objects with an empty key. C crashes, unless they were parsed: it marks the key that it
+  has seen, and an empty string is a constant.
+- **Fixed**: `sd_json_variant_by_key_full()` also returns the key of an object that is part of a parsed one. C leaves `ret_key` alone then.
+- **Accepted**: `sd_json_build()` returns `EINVAL` for commands that are not in `sd-json.h`. C ignores those that it does not know, and has more
+  of them for its own programs.
+- **Fixed**: the connect callback of a Varlink server may close the connection and return an error. C uses it after it was freed, and
+  crashes.
+- **Fixed**: `sd_varlink_get_peer_uid()` and its siblings return `EBADF` for a connection that is closed. C fails an assertion.
 
 ## PID 1 and systemd-executor
 
@@ -256,16 +264,6 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
   is no device.
 - **Accepted**: `systemd-timedated` and `systemd-localed` are those of the reference build: nobody runs `locale-gen`.
 
-## The C library
-
-`libsystemd.so.0`, for programs of others. What a program gets from it is the same as from upstream's, but for this.
-
-- **Fixed**: `sd_json_variant_equal()` compares objects with an empty key. C crashes, unless they were parsed: it marks the key that it
-  has seen, and an empty string is a constant.
-- **Fixed**: `sd_json_variant_by_key_full()` also returns the key of an object that is part of a parsed one. C leaves `ret_key` alone then.
-- **Accepted**: `sd_json_build()` returns `EINVAL` for commands that are not in `sd-json.h`. C ignores those that it does not know, and has more
-  of them for its own programs.
-
 ## Mistakes of upstream that ours has as well
 
 They look wrong, but scripts and other programs may rely on them, or a client would see a difference. All but those marked
@@ -300,3 +298,4 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
 - libsystemd: `sd_json_dispatch_strv()` takes its flags for the errno if the field is neither an array nor a string. So without flags it
   returns 0 and leaves the list as it was, and it logs a warning in any case. `sd_json_variant_normalize()` also sorts arrays that contain
   something to normalize, two elements at a time, by the first of them if these are strings.
+  Each comment counts as one line too many in the line numbers of `sd_varlink_idl_parse()`.

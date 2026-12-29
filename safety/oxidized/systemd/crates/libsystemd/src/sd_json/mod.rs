@@ -483,7 +483,7 @@ unsafe fn bytes<'a>(p: *const c_void, n: usize) -> &'a [u8] {
     }
 }
 
-unsafe fn new_integer(i: i64) -> CResult<Variant> {
+pub(crate) unsafe fn new_integer(i: i64) -> CResult<Variant> {
     if i == 0 {
         return Ok(Variant(MAGIC_ZERO_INTEGER));
     }
@@ -711,7 +711,7 @@ unsafe fn strv_length(l: *const *mut c_char) -> usize {
         .unwrap_or_default()
 }
 
-unsafe fn new_array_strv(l: *const *mut c_char) -> CResult<Variant> {
+pub(crate) unsafe fn new_array_strv(l: *const *mut c_char) -> CResult<Variant> {
     let n = strv_length(l);
     if n == 0 {
         return Ok(Variant(MAGIC_EMPTY_ARRAY));
@@ -773,6 +773,20 @@ unsafe fn new_object(array: *const Ptr, n: usize) -> CResult<Variant> {
     set_flag(v.0, SORTED, sorted);
     set_flag(v.0, NORMALIZED, sorted && normalized);
     Ok(v)
+}
+
+/// Of keys and their values.
+pub(crate) unsafe fn object(pairs: &[(&CStr, Ptr)]) -> CResult<Variant> {
+    let keys = pairs
+        .iter()
+        .map(|(key, _)| Variant::string(key))
+        .collect::<CResult<Vec<_>>>()?;
+    let elements: Vec<Ptr> = keys
+        .iter()
+        .zip(pairs)
+        .flat_map(|(key, (_, value))| [key.as_ptr(), *value])
+        .collect();
+    new_object(elements.as_ptr(), elements.len())
 }
 
 #[unsafe(no_mangle)]
@@ -967,7 +981,7 @@ pub unsafe extern "C" fn sd_json_variant_is_negative(v: Ptr) -> c_int {
 }
 
 /// NULL, `null`, or without elements, and nothing else.
-unsafe fn is_blank(v: Ptr, type_: sd_json_variant_type_t) -> bool {
+pub(crate) unsafe fn is_blank(v: Ptr, type_: sd_json_variant_type_t) -> bool {
     v.is_null() || has_type(v, NULL) || (has_type(v, type_) && sd_json_variant_elements(v) == 0)
 }
 

@@ -28,7 +28,7 @@ def main [
         let results = ([$reference $ours] | each {|libraries|
             # Always the same path, since LD_LIBRARY_PATH is one of the results.
             ^ln -sfn ($libraries | path expand) $"($work)/lib"
-            with-env {LD_LIBRARY_PATH: $"($work)/lib"} { ^timeout 300 $"($work)/($name)" | complete }
+            with-env {LD_LIBRARY_PATH: $"($work)/lib", REFERENCE: ($reference | path expand)} { ^timeout 300 $"($work)/($name)" | complete }
         })
         let lines = ($results | each {|r| $r.stdout | normalize | lines })
         let different = ($lines.0 | zip $lines.1 | where {|l| $l.0 != $l.1 })

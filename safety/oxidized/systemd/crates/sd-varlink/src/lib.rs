@@ -4,7 +4,7 @@
 pub mod interfaces;
 pub mod json;
 pub mod json_stream;
-mod process;
+pub mod process;
 mod sd_varlink;
 pub mod sd_varlink_idl;
 mod socket_util;

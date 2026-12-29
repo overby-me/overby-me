@@ -153,9 +153,12 @@ fn c_string(s: impl Into<Vec<u8>>) -> Result<CString> {
 }
 
 /// Starts a program, looked up in `$PATH` unless its name has a slash.
-pub fn spawn(command: &str, argv: &[&str], fds: Fds<'_>) -> Result<Child> {
+pub fn spawn<S: AsRef<[u8]>>(command: impl AsRef<[u8]>, argv: &[S], fds: Fds<'_>) -> Result<Child> {
     let listen = matches!(fds, Fds::Listen(_));
-    let argv: Vec<CString> = argv.iter().map(|a| c_string(*a)).collect::<Result<_>>()?;
+    let argv: Vec<CString> = argv
+        .iter()
+        .map(|a| c_string(a.as_ref()))
+        .collect::<Result<_>>()?;
 
     let mut environment: Vec<CString> = std::env::vars_os()
         .filter(|(k, _)| {
@@ -194,7 +197,7 @@ pub fn spawn(command: &str, argv: &[&str], fds: Fds<'_>) -> Result<Child> {
             .into_iter()
             .zip(sources.iter().map(AsRawFd::as_raw_fd))
             .collect(),
-        file: c_string(command)?,
+        file: c_string(command.as_ref())?,
         argv: argv
             .iter()
             .map(|a| a.as_ptr())

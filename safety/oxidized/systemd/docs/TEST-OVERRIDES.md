@@ -112,6 +112,11 @@ library, in a virtual machine except for `test-libudev-sym`, which only compares
 | `test-libsystemd-sym` | cannot start before all of `libsystemd.so.0` is there |
 | `test-journal-init`, `test-sd-device`, `test-sd-device-monitor`, `test-device-util`, `test-journal`, `test-journal-match`, `test-journal-stream`, `test-journal-flush`, `test-journal-verify` | not possible: they look into C's structs or call private functions for them. All have a counterpart in the crates below |
 
+`test-json`, `test-varlink-idl` and `test-varlink` do not test ours if they are linked like this. Upstream's own programs ran with our
+functions in front of upstream's (`LD_PRELOAD`): 36 of 36, 15 of 15 and 22 of 22 functions pass. 9 of the 22 use fibers, which are
+private to upstream, and ran with a stand-in that starts threads. `sd_json_build()` and the four other variadic functions of
+`sd-json.h` were upstream's, since its programs pass commands that are not in the header. For these there is only `c-tests/sd-json.c`.
+
 ### Ignored unit tests
 
 They are `#[ignore]`d since they need something that a plain `cargo test` must not or cannot use. The check `oxidized-systemd-unit-tests`

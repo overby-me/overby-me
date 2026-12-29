@@ -25,10 +25,14 @@ pub fn errno_to_string(e: i32) -> String {
     String::from_utf8_lossy(&buf[..n]).into_owned()
 }
 
+/// Too new for the crate libc.
+const EFTYPE: i32 = 134;
+
 macro_rules! errno_table {
     ($($name:ident)*) => {
         /// The symbolic name, e.g. `ENOENT`.
         pub fn errno_to_name(e: i32) -> Option<&'static str> {
+            if e == EFTYPE { return Some("EFTYPE"); }
             $(if e == libc::$name { return Some(stringify!($name)); })*
             None
         }
@@ -36,6 +40,7 @@ macro_rules! errno_table {
         /// Knows the aliases too, for which [`errno_to_name`] prefers the other name.
         pub fn errno_from_name(name: &str) -> Option<i32> {
             match name {
+                "EFTYPE" => Some(EFTYPE),
                 "EWOULDBLOCK" => Some(libc::EWOULDBLOCK),
                 "EDEADLOCK" => Some(libc::EDEADLOCK),
                 "ENOTSUP" => Some(libc::ENOTSUP),

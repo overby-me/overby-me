@@ -241,7 +241,7 @@ unsafe fn append_in_place(v: *mut Ptr, element: Ptr) -> CResult {
     Ok(())
 }
 
-unsafe fn append_array(v: *mut Ptr, element: Ptr) -> CResult {
+pub(crate) unsafe fn append_array(v: *mut Ptr, element: Ptr) -> CResult {
     assert_return!(!v.is_null(), Err(EINVAL));
     assert_return!(!element.is_null(), Err(EINVAL));
     if !(*v).is_null() && !has_type(*v, NULL) && !has_type(*v, ARRAY) {

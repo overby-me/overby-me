@@ -25,7 +25,7 @@ use crate::sd_id128::{sd_id128_from_string, sd_id128_t};
 pub type sd_json_dispatch_flags_t = i64;
 
 const PERMISSIVE: i64 = 1 << 0;
-const MANDATORY: i64 = 1 << 1;
+pub(crate) const MANDATORY: i64 = 1 << 1;
 const LOG: i64 = 1 << 2;
 const DEBUG: i64 = 1 << 3;
 const WARNING: i64 = 1 << 4;
@@ -46,6 +46,32 @@ pub struct sd_json_dispatch_field {
     callback: sd_json_dispatch_callback_t,
     offset: usize,
     flags: sd_json_dispatch_flags_t,
+}
+
+impl sd_json_dispatch_field {
+    pub(crate) const END: Self = Self {
+        name: ptr::null(),
+        type_: 0,
+        callback: None,
+        offset: 0,
+        flags: 0,
+    };
+
+    /// For a variable that `userdata` points to.
+    pub(crate) const fn new(
+        name: &'static CStr,
+        type_: sd_json_variant_type_t,
+        callback: sd_json_dispatch_callback_t,
+        flags: sd_json_dispatch_flags_t,
+    ) -> Self {
+        Self {
+            name: name.as_ptr(),
+            type_,
+            callback,
+            offset: 0,
+            flags,
+        }
+    }
 }
 
 /// Text of the caller for a message.
