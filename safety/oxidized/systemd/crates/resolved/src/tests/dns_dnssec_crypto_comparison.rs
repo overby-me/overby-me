@@ -137,6 +137,8 @@ fn comparison_of_dnssec() {
             let which = random.below(4);
             a[which] = random.damage(&a[which]);
         }
+        // dnssec_ecdsa_verify() writes this byte. With 6 or 7 it would be another form of the same point, which only OpenSSL knows.
+        a[3][0] = 4;
         let l = library::dnssec_ecdsa_verify_raw(d, curve, &a[0], &a[1], &a[2], &a[3]);
         same(
             l,
