@@ -74,13 +74,15 @@ fn read_efivar_secret() -> Result<Erase<Secret>> {
     let (data, attributes) = efivar_get_raw_full(&LOADER_GUID, BOOT_SECRET_VARIABLE)
         .map_err(|err| log_debug_status!(err, "Failed to read LoaderBootSecret EFI variable"))?;
     let data = Erase(data);
-    let secret = Secret::try_from(&data[..]).map_err(|_e| {
-        log_debug_synthetic!(
+    // Not through a variable of its own, which would leave another copy behind.
+    let mut secret = Erase([0; BOOT_SECRET_SIZE]);
+    if data.len() != secret.len() {
+        return Err(log_debug_synthetic!(
             EFI_PROTOCOL_ERROR,
             "Unexpected size of BootSecret EFI variable, ignoring."
-        )
-    })?;
-    let secret = Erase(secret);
+        ));
+    }
+    secret.copy_from_slice(&data);
     let known =
         EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS;
     if attributes & known != EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS {

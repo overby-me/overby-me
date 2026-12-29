@@ -75,7 +75,6 @@ All of these are entries in [DEVIATIONS.md](DEVIATIONS.md) with the mark "Gap".
   accepted, for example, and conditions on socket calls were missing in filters for 32-bit programs. Left from it:
   - The order of overlapping seccomp rules with different actions is not libseccomp's. Only OCI bundles can have such rules.
   - Some functions should be `unsafe` as they rely on their caller: `bpf()` in `sd-bpf`, `own_fd()` in journald, `borrow()` in `sd-varlink`.
-  - A copy of the boot secret stays on the stack of the stub.
   - Not looked at: the xz and zstd encoders, the patterns of `--grep=`, and most of `sd-tpm2` above the command layer.
 - **Fuzzing.** Unit tests replay 16 of upstream's 43 corpora. Those of unit files, calendar expressions, D-Bus messages, JSON,
   Varlink and user records are missing, and nothing generates new input.
