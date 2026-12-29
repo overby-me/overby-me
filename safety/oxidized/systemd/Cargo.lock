@@ -2908,6 +2908,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-vmspawn"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-boot-shared",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-daemon-shared",
+ "sd-dissect",
+ "sd-event",
+ "sd-machine-shared",
+ "sd-net-shared",
+ "sd-shared",
+ "sd-tpm2",
+ "sd-varlink",
+ "serde_json",
+ "systemd-shared",
+]
+
+[[package]]
 name = "systemd-volatile-root"
 version = "0.1.0"
 dependencies = [

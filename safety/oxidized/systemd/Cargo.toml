@@ -171,6 +171,7 @@ members = [
   "crates/varlinkctl",
   "crates/vconsole-setup",
   "crates/veritysetup",
+  "crates/vmspawn",
   "crates/volatile-root",
   "crates/vpick",
   "crates/xdg-autostart-generator",

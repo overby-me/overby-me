@@ -22,7 +22,6 @@ under C's PID 1 and leave it at that. Decide it then, by the list of faults, and
 | Boot loader and stubs             | nobody who keeps upstream's                                                                   | `crates/sd-boot` and `crates/sd-stub` are from before the rewrite. Either port `src/boot` or remove them    |
 | SELinux                           | Fedora, CentOS and their relatives cannot use the port                                        | the calls are in place (`selinux_access.rs`), the library is not                                            |
 | AppArmor                          | Debian, Ubuntu, openSUSE and NixOS lose `AppArmorProfile=`                                    | one setting, and loading a policy at boot                                                                   |
-| `systemd-vmspawn`                 | users of virtual machines through machined. The systemd of nixpkgs has it                     | 9,000 lines of C, and upstream's coroutines                                                                 |
 
 ## 3. Never seen to work
 
@@ -41,8 +40,10 @@ Ported and compared by reading, but no test or comparison has reached it. The fi
   `/dev/root`.
 - **Shutdown**: a hanging unmount, remount or sync, a swap that is in use, a hardware watchdog.
 - **Homes** on CIFS.
-- **Machines**: a virtual machine behind machined's control socket, `machinectl login`, `restart`, pause and resume, vsock names of
-  machines that are VMs, `/run/host/unix-export` in a real container.
+- **Machines**: `machinectl login`, `restart`, vsock names of machines that are VMs, `/run/host/unix-export` in a real container.
+- **vmspawn**: `--coco=` on a host with SEV-SNP or TDX (TEST-94-COCO wants one). QEMU's command line is the same as with C, but no
+  confidential machine was ever started. `--console=gui` with a window, a directory that belongs to the foreign UID range, and other
+  architectures than x86-64.
 - **Clouds**: imds with a real provider, attestation reports from confidential virtual machines, credentials in SMBIOS data.
 - **Remote hosts**: `--host=` over ssh, and `systemd-stdio-bridge --machine=` with a container.
 - **Services**: host names that need DNS, and the watchdog, in socket-proxyd. Upload targets of systemd-report.

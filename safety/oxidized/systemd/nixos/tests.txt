@@ -6,6 +6,7 @@ systemd
 systemd-cryptenroll
 systemd-homed
 systemd-initrd-simple
+systemd-machinectl
 systemd-networkd
 systemd-nspawn
 systemd-timesyncd

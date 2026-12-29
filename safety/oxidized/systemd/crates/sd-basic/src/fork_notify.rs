@@ -12,8 +12,13 @@ use crate::io_util::ppoll_usec;
 use crate::notify_recv::notify_recv_with_fds_strv;
 use crate::parse_util::safe_atoi;
 use crate::path_util::{find_executable, find_executable_full};
-use crate::pidref::{KillOnDrop, PidRef, pidref_equal, pidref_wait_for_terminate_full};
-use crate::process_util::{ForkFlags, ForkResult, is_main_thread, pidref_safe_fork_full};
+use crate::pidref::{
+    KillOnDrop, PidRef, pidref_equal, pidref_is_set, pidref_kill, pidref_wait_for_terminate_full,
+};
+use crate::process_util::{
+    ForkFlags, ForkResult, WaitFlags, is_main_thread, pidref_safe_fork_full,
+    pidref_wait_for_terminate_and_check,
+};
 use crate::runtime_scope::RuntimeScope;
 use crate::signal_util::signal_to_string;
 use crate::socket_address::setsockopt_int;
@@ -128,8 +133,7 @@ pub fn fork_notify(argv: &[String], child_handler: Option<&dyn Fn()>) -> Result<
         | ForkFlags::DEATHSIG_SIGTERM
         | ForkFlags::CLOSE_ALL_FDS
         | ForkFlags::REARRANGE_STDIO;
-    let mut child = match pidref_safe_fork_full("(fork-notify)", Some([-1, 1, 2]), &mut [], flags)?
-    {
+    let child = match pidref_safe_fork_full("(fork-notify)", Some([-1, 1, 2]), &mut [], flags)? {
         ForkResult::Parent(child) => KillOnDrop {
             pidref: child,
             signal: libc::SIGKILL,
@@ -167,7 +171,6 @@ pub fn fork_notify(argv: &[String], child_handler: Option<&dyn Fn()>) -> Result<
             return Err(Errno::EPROTO);
         }
     }
-    child.signal = libc::SIGTERM;
     Ok(ForkNotify(child))
 }
 
@@ -177,9 +180,32 @@ fn exit_child(status: i32) -> ! {
 }
 
 /// `fork_notify_terminate()`: the child gets SIGTERM and is waited for when this is dropped.
-pub struct ForkNotify(#[allow(dead_code)] KillOnDrop);
+pub struct ForkNotify(KillOnDrop);
+
+impl Drop for ForkNotify {
+    fn drop(&mut self) {
+        let child = std::mem::take(&mut self.0.pidref);
+        if !pidref_is_set(&child) {
+            return;
+        }
+        if let Err(e) = pidref_kill(&child, libc::SIGTERM)
+            && e != Errno::ESRCH
+        {
+            log_debug_errno!(e, "Failed to send SIGTERM to child {}, ignoring", child.pid);
+        }
+        let _ = pidref_wait_for_terminate_and_check(None, &child, WaitFlags::empty());
+    }
+}
 
 impl ForkNotify {
+    /// The same for a child that was started in another way.
+    pub fn new(child: PidRef) -> Self {
+        Self(KillOnDrop {
+            pidref: child,
+            signal: libc::SIGTERM,
+        })
+    }
+
     pub fn pidref(&self) -> &PidRef {
         &self.0.pidref
     }

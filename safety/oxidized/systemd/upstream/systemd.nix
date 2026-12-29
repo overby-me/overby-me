@@ -64,6 +64,8 @@ in
         "-Dsbat-distro-version=${systemd.version}"
         "-Dsysupdate=enabled"
         "-Dsysupdated=enabled"
+        # Release mode leaves it out unless asked. nixpkgs' systemd has it too.
+        "-Dvmspawn=enabled"
         "-Dcreate-log-dirs=false"
         "-Dsshconfdir=/etc/ssh/ssh_config.d"
         "-Dsshdconfdir=/etc/ssh/sshd_config.d"

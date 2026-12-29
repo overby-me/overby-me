@@ -11,8 +11,6 @@
   upstream = systemd.override {
     # For the units and D-Bus files of nsresourced and mountfsd.
     vmlinux-btf = linuxPackages_latest.ebpf-headers;
-    # Upstream only builds it in developer mode, and we have none.
-    withVmspawn = false;
   };
 
   # The options of nixpkgs that programs have compiled in. The rest decides about files.

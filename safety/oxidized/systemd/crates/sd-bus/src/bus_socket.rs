@@ -7,6 +7,7 @@ use crate::sys::{self, SockAddr};
 use nix::unistd::{Gid, Uid, getgid, getpid, getuid, setgroups, setresgid, setresuid};
 use sd_basic::errno::errno_is_transient;
 use sd_basic::escape::{ShellEscapeFlags, quote_command_line};
+use sd_basic::fd_util::fd_nonblock;
 use sd_basic::hexdecoct::unhexmem;
 use sd_basic::id128::Id128;
 use sd_basic::inotify_util::inotify_add_watch;
@@ -615,6 +616,8 @@ impl Inner {
             )
         })?;
         let (ours, theirs) = (sys::owned(s[0])?, sys::owned(s[1])?);
+        // A program does not expect that of its standard input and output.
+        let _ = fd_nonblock(theirs.as_fd(), false);
         let theirs2 = theirs
             .try_clone()
             .map_err(|e| sd_basic::errno::errno_of(&e))?;

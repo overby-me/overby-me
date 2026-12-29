@@ -103,6 +103,8 @@ fn erase(p: &mut [u8]) {
 
 pub struct JsonStream {
     description: Option<String>,
+    /// What ends a message.
+    delimiter: &'static [u8],
     fds: Fds,
     /// The input is no socket, so `read()` has to do instead of `recv()`.
     prefer_read: bool,
@@ -143,6 +145,7 @@ impl JsonStream {
     pub fn new(timeout: Usec) -> Self {
         JsonStream {
             description: None,
+            delimiter: b"\0",
             fds: Fds::None,
             prefer_read: false,
             prefer_write: false,
@@ -168,8 +171,19 @@ impl JsonStream {
         }
     }
 
+    /// For protocols other than Varlink, which ends its messages with a NUL byte.
+    pub fn with_delimiter(mut self, delimiter: &'static [u8]) -> Self {
+        self.delimiter = delimiter;
+        self
+    }
+
     pub fn description(&self) -> &str {
         self.description.as_deref().unwrap_or("varlink")
+    }
+
+    /// The same for messages about the stream as such.
+    fn name(&self) -> &str {
+        self.description.as_deref().unwrap_or("json-stream")
     }
 
     pub fn set_description(&mut self, description: String) {
@@ -227,7 +241,7 @@ impl JsonStream {
                 return Err(log_debug_errno!(
                     e,
                     "{}: Failed to set socket address '{address}'",
-                    self.description()
+                    self.name()
                 ));
             }
         };
@@ -238,7 +252,7 @@ impl JsonStream {
                 return Err(log_debug_errno!(
                     e,
                     "{}: Failed to connect to {address}",
-                    self.description()
+                    self.name()
                 ));
             }
         }
@@ -277,11 +291,7 @@ impl JsonStream {
             Fds::None => return Err(Errno::EBADF),
             Fds::Same(fd) => {
                 let copy = fd_dup(fd.as_fd()).inspect_err(|e| {
-                    log_debug_errno!(
-                        e,
-                        "{}: Failed to dup upgraded connection fd",
-                        self.description()
-                    );
+                    log_debug_errno!(e, "{}: Failed to dup upgraded connection fd", self.name());
                 })?;
                 (fd, copy)
             }
@@ -292,7 +302,7 @@ impl JsonStream {
                 log_debug_errno!(
                     e,
                     "{}: Failed to set upgraded fd to blocking mode",
-                    self.description()
+                    self.name()
                 );
             })?;
         }
@@ -354,13 +364,13 @@ impl JsonStream {
         if self.connecting {
             // Whether it worked is what the next read or write will tell.
             if revents.intersects(PollFlags::POLLOUT | PollFlags::POLLHUP) {
-                log_debug!("{}: Asynchronous connection completed.", self.description());
+                log_debug!("{}: Asynchronous connection completed.", self.name());
                 self.connecting = false;
             }
             return;
         }
         if revents.contains(PollFlags::POLLHUP) {
-            log_debug!("{}: Got POLLHUP from socket.", self.description());
+            log_debug!("{}: Got POLLHUP from socket.", self.name());
             self.got_pollhup = true;
         }
     }
@@ -417,7 +427,7 @@ impl JsonStream {
             }
             self.wait_events(PollFlags::POLLOUT, USEC_INFINITY)
                 .inspect_err(|e| {
-                    log_debug_errno!(e, "{}: Poll failed on fd", self.description());
+                    log_debug_errno!(e, "{}: Poll failed on fd", self.name());
                 })?;
         }
         Ok(did_something)
@@ -452,7 +462,7 @@ impl JsonStream {
             .ok_or(Errno::EBADF)
             .and_then(getpeercred)
             .inspect_err(|e| {
-                log_debug_errno!(e, "{}: Failed to acquire credentials", self.description());
+                log_debug_errno!(e, "{}: Failed to acquire credentials", self.name());
             })?;
         self.ucred = Some(u);
         Ok(u)
@@ -465,7 +475,7 @@ impl JsonStream {
                 .ok_or(Errno::EBADF)
                 .and_then(|fd| getpeerpidfd(borrow(fd)))
                 .inspect_err(|e| {
-                    log_debug_errno!(e, "{}: Failed to acquire pidfd of peer", self.description());
+                    log_debug_errno!(e, "{}: Failed to acquire pidfd of peer", self.name());
                 })?;
             self.peer_pidfd = Some(fd);
         }
@@ -508,7 +518,7 @@ impl JsonStream {
                     log_debug_errno!(
                         e,
                         "{}: Failed to set SO_PASSRIGHTS socket option",
-                        self.description()
+                        self.name()
                     );
                 }
             }
@@ -534,14 +544,14 @@ impl JsonStream {
         }
         let censored: &[&str] = if sensitive { &["/parameters"] } else { &[] };
         if let Ok(text) = json::format_censored(m, FormatFlags::empty(), censored) {
-            log_debug!("{}: {what} message: {text}", self.description());
+            log_debug!("{}: {what} message: {text}", self.name());
         }
     }
 
     /// Puts the text of a message into the output buffer.
     fn format_json(&mut self, m: &Value, sensitive: bool) -> Result {
         let mut text = json::format(m, FormatFlags::empty())?.into_bytes();
-        text.push(0);
+        text.extend_from_slice(self.delimiter);
         if self.output.size + text.len() > BUFFER_MAX {
             return Err(Errno::ENOBUFS);
         }
@@ -654,18 +664,24 @@ impl JsonStream {
         match socket_util::recv(fd, &mut self.input.data[from..], libc::MSG_PEEK) {
             // The read that follows sees the same and deals with it.
             Ok(0) => Ok(available),
-            Ok(n) => Ok(self.input.data[from..from + n]
-                .iter()
-                .position(|c| *c == 0)
-                .map_or(n, |i| i + 1)),
+            Ok(n) => {
+                let rescan = self.rescan();
+                let new = &self.input.data[from - rescan..from + n];
+                Ok(find(new, self.delimiter).map_or(n, |i| i + self.delimiter.len() - rescan))
+            }
             Err(e) if errno_is_disconnect(e) => Ok(available),
             Err(e) if errno_is_transient(e) => Ok(1),
             Err(e) => Err(log_debug_errno!(
                 e,
                 "{}: Failed to peek message boundary",
-                self.description()
+                self.name()
             )),
         }
+    }
+
+    /// How many bytes at the end of the input may be the start of a delimiter that is not complete.
+    fn rescan(&self) -> usize {
+        self.input.size.min(self.delimiter.len() - 1)
     }
 
     /// Reads what there is, and returns whether anything happened.
@@ -703,7 +719,7 @@ impl JsonStream {
                     // closed connection.
                     log_debug!(
                         "{}: SCM_RIGHTS truncated on inbound message, dropping received file descriptors.",
-                        self.description.as_deref().unwrap_or("varlink")
+                        self.description.as_deref().unwrap_or("json-stream")
                     );
                 }
                 Ok(received.n)
@@ -730,8 +746,9 @@ impl JsonStream {
             }
             self.input_fds.extend(fds.into_iter().map(Some));
         }
+        let rescan = self.rescan();
         self.input.size += n;
-        self.input_unscanned = n;
+        self.input_unscanned = rescan + n;
         Ok(true)
     }
 
@@ -742,7 +759,7 @@ impl JsonStream {
         }
         let used = self.input.used();
         let scanned = used.len() - self.input_unscanned;
-        let Some(end) = used[scanned..].iter().position(|c| *c == 0) else {
+        let Some(end) = find(&used[scanned..], self.delimiter) else {
             self.input_unscanned = 0;
             return Ok(None);
         };
@@ -751,7 +768,7 @@ impl JsonStream {
         let r = json::parse_full(&used[..end], ParseFlags::MUST_BE_OBJECT);
         match r {
             Ok(parsed) => {
-                self.input.consume(end + 1);
+                self.input.consume(end + self.delimiter.len());
                 self.input_unscanned = self.input.size;
                 self.log_message("Received", &parsed.value, self.input_sensitive);
                 Ok(Some(parsed))
@@ -763,10 +780,17 @@ impl JsonStream {
                 Err(log_debug_errno!(
                     e.errno,
                     "{}: Failed to parse JSON object",
-                    self.description()
+                    self.name()
                 ))
             }
         }
+    }
+}
+
+fn find(data: &[u8], delimiter: &[u8]) -> Option<usize> {
+    match delimiter {
+        [byte] => data.iter().position(|c| c == byte),
+        _ => data.windows(delimiter.len()).position(|w| w == delimiter),
     }
 }
 

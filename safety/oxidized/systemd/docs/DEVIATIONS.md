@@ -46,6 +46,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   states of a Varlink connection, what a TSS library prints to standard error. The parameters of a Varlink service that is marked
   sensitive are left out of "Received message", C shows them.
 - **Gap**: "Successfully acquired requested service name." is logged twice at debug level.
+- **Gap**: `systemd.log_level=` and its siblings on the kernel command line are read by PID 1, journald, coredump, shutdown and the
+  generators. In C each program that the service manager starts reads them.
 
 ### Libraries and features
 
@@ -73,7 +75,6 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   work with our daemons.
 - **Gap**: the boot loader and the stubs (`systemd-bootx64.efi`, `linuxx64.efi.stub`, `addonx64.efi.stub`). `crates/sd-boot` and
   `crates/sd-stub` are from before the rewrite, do not follow upstream's sources, and no test boots them.
-- **Gap**: `systemd-vmspawn`, which the reference build does not have either.
 - **Accepted**: what is no C in upstream is used as it is: units, rules, configuration, hwdb, catalogs, `ukify` (Python), the
   plugins of kernel-install and `systemd-update-helper` (shell).
 
@@ -165,8 +166,13 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Fixed**: `.v` as the name of an image is "not found", C fails an assertion.
 - **Fixed**: images that are read-only btrfs subvolumes are listed as read-only. C looks at the wrong bit of their description.
 - **Accepted**: at the end of a container with a read-only console the terminal is reset once, in C twice. The same goes for
-  `systemd-pty-forward --read-only`.
+  `systemd-vmspawn --console=read-only` and `systemd-pty-forward --read-only`.
 - **Accepted**: an error while a netlink message is put together gives one message, not one per attribute.
+- **Fixed**: `systemd-vmspawn --directory= --image=` is an error, C fails an assertion.
+- **Fixed**: systemd-vmspawn does not wake up without need between the end of the connection to QEMU and that of QEMU (read).
+- **Accepted**: commands to QEMU that are left without a reply when it ends fail in the order in which they were sent. In C
+  the order is that of a hash table, and with it that of the messages. The same goes for the clients that get an event. The
+  message about `--extra-drive=` without a path names `''` instead of `(null)`.
 - **Gap**: machined does not give `.host` a CID, and hostnamed reports none, on machines whose own CID is a special value: a host
   with vhost-vsock (machined), a guest of Hyper-V (both).
 
@@ -243,6 +249,10 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
   without a `LinkLocalAddressing=` before it.
 - resolved: on a CNAME loop the stub sends its reply twice (read).
 - machinectl: `start` reports a failed job only with `--quiet`.
+- vmspawn: with a console, `--console=headless` and `gui` excepted, the exit status is 0 even if QEMU is killed or a helper dies, and
+  often there is no message either. `--ephemeral` with `--image-disk-type=virtio-scsi` fails, since nobody adds the SCSI controller.
+  Storage that is added to a running machine as `virtio-blk`, the default, or `nvme` fails, as it gets no port that can be plugged.
+  At the end the scope is not terminated, since the calls name the machine instead of the scope. It goes away with its last process.
 - repart: `Flags=` with one of the lower 48 bits loses all flags without a message.
 - homework: updating an active home of storage `subvolume` leaves `.identity` with the wrong owner, and later updates fail with
   `EOVERFLOW`. Homes on block devices cannot be resized.

@@ -108,6 +108,7 @@ pub mod ima_util;
 pub mod image_policy;
 pub mod in_addr_prefix_util;
 pub mod in_addr_util;
+pub mod initrd_cpio;
 pub mod initrd_util;
 pub mod inotify_util;
 pub mod install;

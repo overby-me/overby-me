@@ -43,15 +43,15 @@ runs upstream's compiled unit tests, which test C code.
 
 On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daemons, these pass:
 
-- All 87 tests that nixpkgs has for its systemd (`systemd.nixosTests`), unmodified, and two more of nixpkgs. The boot loader in them is
-  upstream's. `systemd-machinectl`, which is not one of the 87, cannot run: it wants `systemd-vmspawn`.
+- All 87 tests that nixpkgs has for its systemd (`systemd.nixosTests`), unmodified, and three more of nixpkgs. The boot loader in them is
+  upstream's.
 - A test of our own that boots, logs in, starts a container, switches to another configuration and executes PID 1 again.
 - One with upstream's PID 1 and five of our programs: networkd, resolved, timesyncd, sysusers and tmpfiles.
 
 In numbers:
 
-- 175 crates with about 800,000 lines, unit tests and generated tables included
-- About 3,430 unit tests, and 94 more that need privileges, a TPM or upstream's programs and are ignored by `cargo test`. A Nix check
+- 176 crates with about 800,000 lines, unit tests and generated tables included
+- About 3,460 unit tests, and 94 more that need privileges, a TPM or upstream's programs and are ignored by `cargo test`. A Nix check
   runs all of them in a virtual machine
 - The programs were compared with C directly as well, over tens of thousands of command lines and calls. That is not part of the
   suite and does not run by itself, see [docs/TESTING.md](docs/TESTING.md#comparing-with-c)
@@ -63,7 +63,7 @@ It runs in virtual machines. Nobody has used it on a real machine for any length
 - `libsystemd.so` and `libudev.so`, the C libraries for programs of others. Upstream's work together with these daemons.
 - The boot loader and the stubs for unified kernel images. `crates/sd-boot` and `crates/sd-stub` are older, incomplete and not
   tested.
-- `systemd-vmspawn`, SELinux and AppArmor. The build of upstream that this was compared with does not have them either.
+- SELinux and AppArmor. The build of upstream that this was compared with does not have them either.
 
 Known differences are in [docs/DEVIATIONS.md](docs/DEVIATIONS.md), what was never tested is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -100,8 +100,7 @@ files, manual pages and what else is no program come from the build of upstream'
 systemd.package = inputs.overby-me.packages.x86_64-linux.oxidized-systemd;
 ```
 
-A NixOS container has a configuration of its own, which needs the line as well. Compared with nixpkgs' systemd, `systemd-vmspawn` and
-AppArmor are missing.
+A NixOS container has a configuration of its own, which needs the line as well. Compared with nixpkgs' systemd, AppArmor is missing.
 
 To replace single services only, and keep upstream's PID 1, see `rung1.nix` in
 [`safety/oxidized/nixos`](https://tangled.org/overby.me/overby.me/tree/main/safety/oxidized/nixos).

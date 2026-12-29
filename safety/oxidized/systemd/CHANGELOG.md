@@ -31,7 +31,7 @@ journal had a second file format. What is below this entry describes that code.
   `kernel-install`, `systemd-bless-boot`, `systemd-imdsd` and `systemd-imds`, `systemd-cryptenroll`, `systemd-pcrlock`, `systemd-pcrextend`,
   `systemd-measure`, the `systemd-tpm2-*` programs, `systemd-sbsign`, `systemd-keyutil`, `systemd-hwdb`, `systemd-growfs`, `systemd-makefs`,
   `systemd-validatefs`, `systemd-factory-reset`, `systemd-clonesetup`, `systemd-pty-forward`, `systemd-socket-proxyd`,
-  `systemd-stdio-bridge`, the ssh helpers, `systemd-fsck`, `systemd-quotacheck`, `systemd-remount-fs`, `systemd-volatile-root`,
+  `systemd-vmspawn`, `systemd-stdio-bridge`, the ssh helpers, `systemd-fsck`, `systemd-quotacheck`, `systemd-remount-fs`, `systemd-volatile-root`,
   `systemd-update-utmp`, `systemd-hibernate-resume`, `systemd-time-wait-sync`, `systemd-user-runtime-dir`, udev's helpers, and all
   generators but those for fstab and the network, which were there.
 - NSS modules `nss-systemd`, `nss-resolve`, `nss-myhostname`, `nss-mymachines`, PAM modules `pam_systemd_home` and `pam_systemd_loadkey`,

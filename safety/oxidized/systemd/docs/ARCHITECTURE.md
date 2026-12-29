@@ -33,7 +33,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-boot-shared` | `bootspec`, `find-esp`, `pe-binary` ... | boot entries, kernel images |
 | `sd-home-shared` | `home-util`, `user-record-sign` ... | what homed, homework, homectl and the PAM module share |
 | `libsystemd-network` | `src/libsystemd-network`, `sd-network` | DHCP, NDisc, RADV, LLDP, IPv4LL, IPv4ACD |
-| `sd-machine-shared` | `discover-image`, `machine-util` ... | images and machines |
+| `sd-machine-shared` | `discover-image`, `machine-util`, `qmp-client` ... | images and machines, the protocol of QEMU |
 | `sd-dns` | `src/shared/dns-*`, `resolve-util` ... | DNS records and packets |
 
 ### Programs
@@ -67,6 +67,12 @@ indices, never references. An error turns the source off, as in upstream.
 `sd-bus` and `sd-varlink` know nothing of the loop, they have `process()`. Two layers put them into it: `bus_event` and
 `varlink_event`, once in `sd-daemon-shared` for all daemons and once in `core`. A daemon is a struct with a field
 `daemon: Daemon<Self>` and `application!(Manager, daemon)`.
+
+Upstream 262 has coroutines as well (`sd-future.h`, "fibers"), and these are left out. No program uses them yet: `sd_fiber_new()`, the
+flags for handlers in fibers and `qmp_client_call()` only occur in the code that provides them and in tests. systemd-vmspawn sends
+commands to QEMU and goes on in a callback when the reply is there. So does ours: the callback is an `FnOnce(&mut M, ...)` that owns
+what it needs, and replies are handled in the order in which they come. A program that waits in fibers would have to be cut at each
+wait, or bring an executor for `async` functions into `sd-event`.
 
 Threads exist where upstream has them: `getaddrinfo()` in timesyncd and networkd, the writeback of journal files, and modules-load.
 PID 1 has one thread.

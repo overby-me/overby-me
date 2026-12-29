@@ -3,7 +3,7 @@
 
 pub mod interfaces;
 pub mod json;
-mod json_stream;
+pub mod json_stream;
 mod process;
 mod sd_varlink;
 pub mod sd_varlink_idl;

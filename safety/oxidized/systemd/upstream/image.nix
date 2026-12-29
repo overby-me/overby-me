@@ -34,6 +34,25 @@
     mesonFlags = (old.mesonFlags or []) ++ ["-Dwith-pkg-config-dir=/usr/lib/pkgconfig"];
   });
 
+  # For the guests that TEST-87-AUX-UTILS-VM boots with systemd-vmspawn. Without display and sound, as in the package that
+  # distributions have for that, or else the libraries of a desktop would come along.
+  qemu = pkgs.qemu.override {
+    hostCpuOnly = true;
+    enableDocs = false;
+    alsaSupport = false;
+    brlttySupport = false;
+    gtkSupport = false;
+    jackSupport = false;
+    libiscsiSupport = false;
+    ncursesSupport = false;
+    pipewireSupport = false;
+    pulseSupport = false;
+    sdlSupport = false;
+    smartcardSupport = false;
+    spiceSupport = false;
+    vncSupport = false;
+  };
+
   python = pkgs.python3.withPackages (ps: with ps; [cryptography packaging pefile pexpect psutil pytest]);
 
   locales = pkgs.glibcLocales.override {
@@ -107,6 +126,7 @@
     procps
     psmisc
     python
+    qemu
     qrencode
     quota
     radvd
@@ -123,6 +143,7 @@
     tpm2-tools
     pkgs.tree # not ours
     util-linux
+    virtiofsd
     which
     wireguard-tools
     xfsprogs
@@ -168,6 +189,9 @@ in
     cp -rL --no-preserve=mode ${pkgs.cacert}/etc/ssl/certs $root/etc/ssl/certs
     cp --no-preserve=mode ${pkgs.openssl.out}/etc/ssl/openssl.cnf $root/etc/ssl/openssl.cnf
     cp -r --no-preserve=mode ${pkgs.tgt}/etc/tgt ${programs.dfuzzer}/etc/dfuzzer.conf $root/etc/
+    # The descriptions by which systemd-vmspawn finds OVMF. They name the files in QEMU's store path.
+    mkdir -p $root/usr/share/qemu
+    cp -r --no-preserve=mode ${qemu}/share/qemu/firmware $root/usr/share/qemu/firmware
     # test-recurse-dir walks through the manual pages.
     cp -r --no-preserve=mode ${pkgs.util-linux.man}/share/man $root/usr/share/man
     # What libdw.pc requires.

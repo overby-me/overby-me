@@ -126,6 +126,7 @@ kernel also creates loop devices on demand only and supports 6rd tunnels, as tho
 distributions do that upstream tests on. Drivers for hardware that QEMU does not have are
 off, which keeps the image small. No binary cache has this kernel, so a new version of
 nixpkgs costs a kernel build: half an hour on an idle machine, more than one on a busy one.
+The QEMU in the image, for systemd-vmspawn, is built without a desktop and adds some minutes.
 
 `boot` of `run.nix` is a script that runs a test outside of a Nix build:
 
@@ -170,13 +171,13 @@ with `skipped:` are the last ones it printed.
 |------|-----|
 | TEST-06-SELINUX | Wants the policy of CentOS, Fedora or openSUSE. Upstream's wrapper skips it on all others. |
 | TEST-88-UPGRADE | Wants two sets of the distribution's rpm or deb packages to upgrade between. |
-| TEST-94-COCO | Wants a host with confidential computing (SEV-SNP or TDX), and `systemd-vmspawn`. |
+| TEST-94-COCO | Wants a host with confidential computing (SEV-SNP or TDX). |
 
 Some tests pass but leave a part out, with upstream's systemd too:
 
 | Test | Part | Why |
 |------|------|-----|
-| TEST-02-UNITTESTS (6 of 378 programs) | `test-btrfs` | Wants a root file system on btrfs. |
+| TEST-02-UNITTESTS (6 of 382 programs) | `test-btrfs` | Wants a root file system on btrfs. |
 | | `test-tpm2`, `test-boot-timestamps` | Upstream registers the test without a TPM and UEFI. |
 | | `test-barrier`, `test-copy`, `test-pe-binary` | Some of their cases are only for `SYSTEMD_SLOW_TESTS=1`. |
 | TEST-13-NSPAWN, TEST-85-NETWORK | SELinux and NetLabel | See TEST-06-SELINUX. |
@@ -186,7 +187,6 @@ Some tests pass but leave a part out, with upstream's systemd too:
 | | cryptsetup's token plugins | A stray `)` in the script makes it look for a file that cannot exist. |
 | TEST-73-LOCALE | `locale-gen` | Only for distributions that have it, and set it at build time. |
 | TEST-85-NETWORK | `test_rps_cpu_multi` | Wants 4 CPUs. |
-| TEST-87-AUX-UTILS-VM | `bind-volume`, `replace-storage`, `vmspawn*` | Want `systemd-vmspawn`, which upstream does not build in release mode. |
 
 To find such parts, search `console.txt` for "skip" after a new release. A program that
 nixpkgs has belongs in `image.nix`.
@@ -273,8 +273,7 @@ nixpkgs has 87 tests for its systemd package. All of them passed with ours on 20
 are `nixosTests` of our package too. In the tests of the boot loader, `systemd-boot-*`, that loader is upstream's; bootctl, the units
 and everything after it are ours.
 
-Checks of the flake are only those in `nixos/tests.txt`: 10 of the 87, `login`, and `containers-imperative`, whose containers run
-upstream's systemd under our nspawn. Each one more costs everybody who checks the flake the evaluation of a whole NixOS. All 87 in one
-process take 15 GB, which is why `run.nu` starts a process for each.
-
-`systemd-machinectl` of nixpkgs, which is not one of the 87, cannot run: it wants `systemd-vmspawn`.
+Checks of the flake are only those in `nixos/tests.txt`: 10 of the 87, `login`, `containers-imperative`, whose containers run
+upstream's systemd under our nspawn, and `systemd-machinectl`, where vmspawn boots two NixOS systems and nspawn others. Each one more
+costs everybody who checks the flake the evaluation of a whole NixOS. All 87 in one process take 15 GB, which is why `run.nu` starts a
+process for each.
