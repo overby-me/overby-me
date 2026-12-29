@@ -50,4 +50,4 @@ pub use sd_bus::{
     BUS_DEFAULT_TIMEOUT, Bus, BusState, DEFAULT_SYSTEM_BUS_ADDRESS, PeerCreds, Processed, WeakBus,
     address_machine, address_system_remote, machine_spec_is_current_identity,
 };
-pub use sys::{reset_signals, run_in_child};
+pub use sys::{fork_for_child, reset_signals, run_in_child};

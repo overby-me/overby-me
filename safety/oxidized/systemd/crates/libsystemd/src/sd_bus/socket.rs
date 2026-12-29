@@ -829,10 +829,10 @@ pub(super) unsafe fn bus_socket_exec(b: *mut sd_bus) -> c_int {
         (*b).exec_argv
     };
 
-    let pid = libc::fork();
-    if pid < 0 {
-        return -errno();
-    }
+    let pid = match ::sd_bus::fork_for_child() {
+        Ok(pid) => pid,
+        Err(e) => return -(e as c_int),
+    };
     if pid == 0 {
         // Another thread may have had any lock, so only what is async-signal-safe is allowed here.
         libc::prctl(libc::PR_SET_NAME, c"(sd-busexec)".as_ptr());

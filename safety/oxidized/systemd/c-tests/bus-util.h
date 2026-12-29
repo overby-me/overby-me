@@ -25,12 +25,19 @@
 #define N(s) ((s) ?: "(null)")
 #define ELEMENTS(x) (sizeof(x) / sizeof((x)[0]))
 
-static inline void flush(int signal) { fflush(stdout); }
+static inline void flush(int s) {
+        fflush(stdout);
+        signal(s, SIG_DFL);
+        if (s == SIGTERM)
+                raise(s);
+}
 
-/* First in main(): no write() for each line, and yet no lost lines if the library aborts. */
+/* First in main(): no write() for each line, and yet no lost lines if the program crashes or timeout(1) ends it. */
 static inline void begin(void) {
         setvbuf(stdout, NULL, _IOFBF, 1 << 20);
         signal(SIGABRT, flush);
+        signal(SIGSEGV, flush);
+        signal(SIGTERM, flush);
         signal(SIGPIPE, SIG_IGN);
 }
 
@@ -157,10 +164,13 @@ static inline void pair_settle(sd_bus *a, sd_bus *b) {
 static inline void describe(sd_bus_message *m) {
         uint8_t type = 99;
         uint64_t u = 42;
-        printf("type %d %d\n", sd_bus_message_get_type(m, &type), type);
-        printf("cookie %d %" PRIu64 "\n", sd_bus_message_get_cookie(m, &u), u);
+        int r = sd_bus_message_get_type(m, &type);
+        printf("type %d %d\n", r, type);
+        r = sd_bus_message_get_cookie(m, &u);
+        printf("cookie %d %" PRIu64 "\n", r, u);
         u = 42;
-        printf("reply cookie %d %" PRIu64 "\n", sd_bus_message_get_reply_cookie(m, &u), u);
+        r = sd_bus_message_get_reply_cookie(m, &u);
+        printf("reply cookie %d %" PRIu64 "\n", r, u);
         printf("flags %d %d %d\n", sd_bus_message_get_expect_reply(m), sd_bus_message_get_auto_start(m), sd_bus_message_get_allow_interactive_authorization(m));
         printf("path=%s interface=%s member=%s destination=%s sender=%s signature=%s/%s empty=%d\n", N(sd_bus_message_get_path(m)), N(sd_bus_message_get_interface(m)),
                N(sd_bus_message_get_member(m)), N(sd_bus_message_get_destination(m)), N(sd_bus_message_get_sender(m)), N(sd_bus_message_get_signature(m, 1)),

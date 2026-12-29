@@ -366,6 +366,31 @@ pub fn reset_signals() {
     let _ = reset_signal_mask();
 }
 
+/// `fork()` with all signals blocked, so that no handler of the parent runs in the child, which has to
+/// call [`reset_signals`].
+///
+/// # Safety
+///
+/// The child may only do what is async signal safe, and has to end with `_exit()` or `exec()`.
+pub unsafe fn fork_for_child() -> Result<libc::pid_t> {
+    let mut all = std::mem::MaybeUninit::uninit();
+    let mut saved = std::mem::MaybeUninit::uninit();
+    // SAFETY: both sets are written before they are read.
+    unsafe {
+        libc::sigfillset(all.as_mut_ptr());
+        check(libc::sigprocmask(
+            libc::SIG_BLOCK,
+            all.as_ptr(),
+            saved.as_mut_ptr(),
+        ))?;
+        let pid = check(libc::fork());
+        if pid != Ok(0) {
+            libc::sigprocmask(libc::SIG_SETMASK, saved.as_ptr(), std::ptr::null_mut());
+        }
+        pid
+    }
+}
+
 /// Runs `f` in a child process and returns what it did. Used where credentials or namespaces have to
 /// change for a moment. `f` must restrict itself to async signal safe calls.
 pub fn run_in_child(name: &std::ffi::CStr, f: impl FnOnce() -> Result) -> Result {
@@ -375,7 +400,7 @@ pub fn run_in_child(name: &std::ffi::CStr, f: impl FnOnce() -> Result) -> Result
     let (rd, wr) = (owned(p[0])?, owned(p[1])?);
 
     // SAFETY: the child only runs `f` and exits without unwinding or running destructors.
-    let pid = check(unsafe { libc::fork() })?;
+    let pid = unsafe { fork_for_child() }?;
     if pid == 0 {
         // SAFETY: a terminated string.
         unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr()) };
