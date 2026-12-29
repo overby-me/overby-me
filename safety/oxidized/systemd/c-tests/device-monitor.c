@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <libudev.h>
 #include <systemd/sd-device.h>
+#include <systemd/sd-event.h>
 
 #define P(call) printf("%-90s = %lld\n", #call, (long long) (call))
 #define ELEMENTS(a) (sizeof(a) / sizeof(*(a)))
@@ -216,6 +217,99 @@ static void null_monitor(void) {
         P(sd_device_monitor_filter_add_match_parent(m, NULL, 1)); P(sd_device_monitor_unref(m));
 }
 
+struct state {
+        sd_event *event;
+        int n, stop_at, free_at, fail_at;
+};
+
+static int handler(sd_device_monitor *m, sd_device *d, void *userdata) {
+        struct state *s = userdata;
+        const char *path = NULL;
+        sd_device_get_syspath(d, &path);
+        printf("  callback %d: %s, running %d\n", ++s->n, path, sd_device_monitor_is_running(m));
+        P(sd_device_monitor_get_event(m) == s->event);
+        if (s->n == s->stop_at) {
+                P(sd_device_monitor_stop(m)); P(sd_device_monitor_is_running(m));
+        }
+        if (s->n == s->free_at) {
+                P(sd_device_monitor_unref(m));
+                P(sd_device_get_syspath(d, &path)); puts(path);
+        }
+        return s->n == s->fail_at ? -EIO : 7;
+}
+
+static int other_handler(sd_device_monitor *m, sd_device *d, void *userdata) {
+        printf("  the other callback, userdata %d\n", *(int *) userdata);
+        return 0;
+}
+
+static void run(sd_event *e) {
+        for (int r; (r = sd_event_run(e, 0)) != 0;) {
+                printf("  run = %d\n", r);
+                if (r < 0)
+                        return;
+        }
+}
+
+/* The monitor in an event loop: callbacks that stop and free it, errors of theirs, and everything out of order. */
+static void loop(void) {
+        char buf[8192];
+        size_t l = message(buf, "net", NULL, NULL, "ACTION=add|SEQNUM=1|" LO);
+        sd_event *e = NULL;
+        sd_device_monitor *m = NULL;
+        const char *description = NULL;
+        int number = 42, enabled = 0;
+
+        P(sd_device_monitor_attach_event(NULL, NULL)); P(sd_device_monitor_detach_event(NULL)); P(sd_device_monitor_get_event(NULL)); P(sd_device_monitor_get_event_source(NULL));
+        P(sd_device_monitor_is_running(NULL)); P(sd_device_monitor_start(NULL, NULL, NULL)); P(sd_device_monitor_stop(NULL));
+
+        P(sd_event_new(&e)); P(sd_device_monitor_new(&m));
+        struct state s = { .event = e };
+        P(sd_device_monitor_get_event(m)); P(sd_device_monitor_get_event_source(m)); P(sd_device_monitor_is_running(m)); P(sd_device_monitor_detach_event(m));
+        P(sd_device_monitor_attach_event(m, e)); P(sd_device_monitor_attach_event(m, e)); P(sd_device_monitor_attach_event(m, NULL)); P(sd_device_monitor_get_event(m) == e);
+        P(sd_device_monitor_start(m, handler, &s)); P(sd_device_monitor_is_running(m));
+        P(sd_event_source_get_description(sd_device_monitor_get_event_source(m), &description)); puts(or_null(description));
+        P(sd_device_monitor_set_description(m, "renamed")); P(sd_event_source_get_description(sd_device_monitor_get_event_source(m), &description)); puts(or_null(description));
+        P(sd_event_source_get_io_fd(sd_device_monitor_get_event_source(m)) == sd_device_monitor_get_fd(m)); P(sd_event_source_get_userdata(sd_device_monitor_get_event_source(m)) == m);
+        send_to(0, 2, buf, l); send_to(0, 2, buf, l); run(e);
+        send_to(0, 2, "nonsense that is long enough to be read", 40); run(e);
+
+        puts("stopped");
+        P(sd_device_monitor_stop(m)); P(sd_device_monitor_stop(m)); P(sd_device_monitor_is_running(m));
+        send_to(0, 2, buf, l); run(e);
+        P(sd_device_monitor_start(m, other_handler, &number)); P(sd_device_monitor_is_running(m)); run(e);
+        send_to(0, 2, buf, l); run(e);
+        P(sd_device_monitor_start(m, handler, &s)); send_to(0, 2, buf, l); run(e);
+        puts("without a callback");
+        P(sd_device_monitor_start(m, NULL, NULL)); send_to(0, 2, buf, l); run(e);
+        puts("turned off behind its back");
+        P(sd_event_source_set_enabled(sd_device_monitor_get_event_source(m), SD_EVENT_OFF)); send_to(0, 2, buf, l); P(sd_device_monitor_start(m, handler, &s)); run(e);
+        send_to(0, 2, buf, l); run(e);
+        puts("detached");
+        P(sd_device_monitor_detach_event(m)); P(sd_device_monitor_is_running(m)); P(sd_device_monitor_get_event(m)); P(sd_device_monitor_get_event_source(m)); send_to(0, 2, buf, l); run(e);
+        P(sd_device_monitor_attach_event(m, e)); P(sd_device_monitor_start(m, handler, &s)); run(e);
+        puts("stopped in its callback");
+        s.stop_at = s.n + 1; send_to(0, 2, buf, l); send_to(0, 2, buf, l); run(e); P(sd_device_monitor_is_running(m));
+        P(sd_device_monitor_start(m, handler, &s)); run(e);
+        puts("an error of the callback");
+        s.fail_at = s.n + 1; send_to(0, 2, buf, l); run(e);
+        P(sd_event_source_get_enabled(sd_device_monitor_get_event_source(m), &enabled)); P(enabled);
+        P(sd_device_monitor_start(m, handler, &s)); send_to(0, 2, buf, l); run(e);
+        puts("freed in its callback");
+        s.free_at = s.n + 1; send_to(0, 2, buf, l); send_to(0, 2, buf, l); run(e);
+
+        puts("stopped before it was started");
+        P(sd_device_monitor_new(&m)); P(sd_device_monitor_attach_event(m, e)); P(sd_device_monitor_stop(m)); P(sd_device_monitor_start(m, handler, &s)); P(sd_device_monitor_is_running(m));
+        send_to(0, 2, buf, l); run(e);
+        P(sd_device_monitor_stop(m)); P(sd_device_monitor_start(m, handler, &s)); send_to(0, 2, buf, l); run(e);
+        P(sd_device_monitor_unref(m));
+        puts("the default loop, and one that outlives the reference to its loop");
+        P(sd_device_monitor_new(&m)); P(sd_device_monitor_start(m, other_handler, &number));
+        sd_event *d = NULL;
+        P(sd_event_default(&d)); P(sd_device_monitor_get_event(m) == d); send_to(0, 2, buf, l); run(d); P(sd_event_unref(d)); P(sd_event_unref(e));
+        P(sd_device_monitor_is_running(m)); P(sd_device_monitor_unref(m)); P(sd_event_default(NULL));
+}
+
 /* The kernel's own events, which only libudev can listen to. */
 static void show_kernel(struct udev_monitor *m) {
         struct pollfd p = { .fd = udev_monitor_get_fd(m), .events = POLLIN };
@@ -368,6 +462,7 @@ int main(void) {
         out = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
         null_monitor();
         filters();
+        loop();
         writes();
         database();
         return 0;
