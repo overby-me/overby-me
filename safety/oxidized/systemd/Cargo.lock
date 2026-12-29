@@ -1553,6 +1553,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-archive"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sd-basic",
+ "sd-compress",
+]
+
+[[package]]
 name = "sd-basic"
 version = "0.1.0"
 dependencies = [
@@ -1963,6 +1972,7 @@ dependencies = [
  "bitflags",
  "libc",
  "nix",
+ "sd-archive",
  "sd-basic",
  "sd-crypt",
  "sd-crypto",
@@ -3450,6 +3460,7 @@ name = "systemd-shared"
 version = "0.1.0"
 dependencies = [
  "libsystemd-network",
+ "sd-archive",
  "sd-basic",
  "sd-blkid",
  "sd-boot-shared",

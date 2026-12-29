@@ -112,6 +112,7 @@ members = [
   "crates/run",
   "crates/run-generator",
   "crates/sbsign",
+  "crates/sd-archive",
   "crates/sd-basic",
   "crates/sd-blkid",
   "crates/sd-boot-shared",

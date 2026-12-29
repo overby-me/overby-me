@@ -40,7 +40,6 @@ use sd_shared::format_table::{Cell, CellData, Table, TableErsatz};
 use sd_shared::import_util::{
     ImportVerify, import_url_last_component, raw_strip_suffixes, tar_strip_suffixes,
 };
-use sd_shared::libarchive_util::setlocale_from_environment;
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{
@@ -954,7 +953,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
 }
 
 fn run(argv: Vec<OsString>) -> Result<i32> {
-    setlocale_from_environment();
+    sd_shared::tar_util::setlocale_from_environment();
     log_setup();
 
     let mut args = Args {

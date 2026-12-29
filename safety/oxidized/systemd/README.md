@@ -81,7 +81,7 @@ All code in this repository is. There are three things to know:
   network programs, systemd-report, systemd-pull and systemd-imdsd. A [build option](docs/ARCHITECTURE.md#cryptography) does without it, and
   without OpenSSL, but experts have to look at that first.
 - Libraries that are not reimplemented are loaded when they are needed, as upstream does it: OpenSSL, libcryptsetup,
-  libarchive, PAM and others. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#libraries-loaded-at-run-time) has the list.
+  PAM and others. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#libraries-loaded-at-run-time) has the list.
   What they do with data from outside is as safe as they are.
 - System calls and these libraries take `unsafe` blocks, about 2,300 of them. Each has a comment that says why it is sound.
 

@@ -8,6 +8,7 @@ it has the licenses of the sources that it comes from.
 | Everything that nothing else is said about, `libsystemd.so.0` and `libudev.so.1` included | [LGPL-2.1-or-later](../LICENSE) |
 | `crates/udev`: `systemd-udevd`, `udevadm` and the programs of udev | [GPL-2.0-or-later](GPL-2.0-or-later.txt) |
 | `chid.rs`, computer hardware IDs | [BSD-3-Clause](BSD-3-Clause.txt) |
+| `crates/sd-archive`, from libarchive | [BSD-2-Clause](../crates/sd-archive/LICENSE-libarchive) |
 | `crates/sd-compress/src/zstd`, from libzstd | [BSD-3-Clause](../crates/sd-compress/src/zstd/LICENSE) |
 | `crates/sd-fido2/src/rust`, from libfido2 | [BSD-2-Clause](../crates/sd-fido2/LICENSE) |
 | `crates/sd-http`: some functions are from curl | [LGPL-2.1-or-later](../LICENSE), and that of [curl](../crates/sd-http/src/LICENSE) |

@@ -19,7 +19,6 @@ use sd_basic::fileio::xopendirat;
 use sd_basic::format_util::format_bytes;
 use sd_basic::fs_util::{fchmod_and_chown, rename_noreplace};
 use sd_basic::glyph_util::{Glyph, glyph};
-use sd_basic::log::LOG_ERR;
 use sd_basic::memory_util::memeqzero;
 use sd_basic::namespace_util::{NamespaceFds, detach_mount_namespace_userns, namespace_enter};
 use sd_basic::os_util::{fd_is_os_tree, image_name_is_valid};
@@ -43,7 +42,6 @@ use sd_dissect::blockdev_util::blockdev_zero_out;
 use sd_dissect::dissect_image::remove_tree_foreign;
 use sd_dissect::nsresource::{NSRESOURCE_UIDS_64K, nsresource_allocate_userns};
 use sd_event::{Enabled, EventLoop, Handler, SourceId};
-use sd_shared::libarchive_util::dlopen_libarchive;
 use sd_shared::pretty_print::draw_progress_bar;
 use sd_shared::tar_util::{TarFlags, tar_c, tar_hardlink_db_new, tar_x};
 
@@ -182,7 +180,6 @@ pub fn import_fork_tar_x(
     tree_fd: BorrowedFd,
     userns_fd: Option<BorrowedFd>,
 ) -> Result<(OwnedFd, PidRef)> {
-    dlopen_libarchive(LOG_ERR)?;
     let flags = tar_flags(userns_fd);
     let (read, write) = tar_pipe()?;
 
@@ -210,7 +207,6 @@ pub fn import_fork_tar_c(
     tree_fd: BorrowedFd,
     userns_fd: Option<BorrowedFd>,
 ) -> Result<(OwnedFd, PidRef)> {
-    dlopen_libarchive(LOG_ERR)?;
     let flags = tar_flags(userns_fd);
     let (read, write) = tar_pipe()?;
 

@@ -26,7 +26,6 @@ use sd_basic::{Errno, Result, log_error_errno, log_error_errno_field, log_info, 
 use sd_machine_shared::discover_image::{image_exists, image_root_pick};
 use sd_shared::import_util::import_assign_pool_quota_and_warn;
 use sd_shared::install_file::{InstallFileFlags, install_file};
-use sd_shared::libarchive_util::setlocale_from_environment;
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, SYSTEM, USER, VERSION, option_long};
@@ -404,7 +403,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<Option<Vec<String>
 }
 
 fn run(argv: Vec<OsString>) -> Result<i32> {
-    setlocale_from_environment();
+    sd_shared::tar_util::setlocale_from_environment();
     log_setup();
 
     let mut args = Args {

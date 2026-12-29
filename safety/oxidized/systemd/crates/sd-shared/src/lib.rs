@@ -20,7 +20,6 @@ pub mod import_util;
 pub mod install_file;
 pub mod journal_send;
 pub mod key_loader;
-pub mod libarchive_util;
 pub mod main_func;
 pub mod metrics;
 pub mod mkfs_util;

@@ -350,6 +350,11 @@ libcryptsetup 2.8.8 then.
 - **Fixed**: `systemd.pull=oci,...` on the kernel command line is refused with C's message for a missing type, C's generator
   crashes.
 - **Fixed**: a client of `systemd-imdsd` gets a real errno if the data is larger than 4M.
+- **Fixed**: an archive stays readable if a file with holes becomes empty while it is packed. C leaves out the list of its parts.
+- **Accepted**: in archives an entry has at most 4 million parts with holes in between, 64 MiB of extended attributes and 65536 entries in
+  its ACL, and a cpio archive 256 MiB of names of files that wait for further links. C goes on until there is no memory left.
+- **Accepted**: `systemd-dissect --make-archive` compresses with zlib-rs for `.tar.gz` and `.zip`. The contents are the same, the bytes are not.
+- **Gap**: `systemd-dissect --make-archive` does not write `.iso` and `.7z`.
 - **Gap**: Network Time Security, which the old timesyncd of this port had, is gone. Upstream has no such thing.
 
 ## Small programs

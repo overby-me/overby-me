@@ -2,7 +2,6 @@
 //! extended attributes, file flags, holes and hard links.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -22,7 +21,6 @@ use sd_basic::fs_util::{
     SymlinkFlags, fchmod_and_chown_with_fallback, futimens_opath, mknodat_atomic, open_mkdir_at,
     readlinkat_bytes, symlinkat_atomic_full, var_tmp_dir,
 };
-use sd_basic::log::LOG_DEBUG;
 use sd_basic::missing_syscall::{
     FSCONFIG_CMD_CREATE, FSMOUNT_CLOEXEC, FSOPEN_CLOEXEC, MOUNT_ATTR_NODEV, MOUNT_ATTR_NOEXEC,
     MOUNT_ATTR_NOSUID, fsconfig_cmd, fsconfig_set, fsmount, fsopen,
@@ -50,7 +48,8 @@ use sd_basic::{
     log_warning, log_warning_errno,
 };
 
-use crate::libarchive_util::*;
+use sd_archive::{AclEntry as ArchiveAcl, AclTag as ArchiveTag, AclType as ArchiveAclType};
+use sd_archive::{ArchiveFormat, Entry, Reader, Writer};
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -79,10 +78,6 @@ fn maybe_squash_id(id: u32, flags: TarFlags) -> u32 {
 
 /// So deep may a tree be that is extracted.
 const DEPTH_MAX: usize = 128;
-
-fn log_oom() -> Errno {
-    sd_basic::log_oom!()
-}
 
 enum InodeFd<'a> {
     /// The directory that everything is extracted to.
@@ -124,75 +119,57 @@ impl InodeAttributes {
     }
 
     /// `archive_entry_read_stat()`: leaves alone what the entry does not say anything about.
-    fn read_stat(&mut self, entry: &ReadEntry, flags: TarFlags) -> Result {
+    fn read_stat(&mut self, entry: &Entry, flags: TarFlags) {
         self.filetype = entry.filetype();
-        self.mode = entry.mode();
-        if let Some(mtime) = entry.mtime() {
-            self.mtime = mtime;
+        self.mode = entry.mode;
+        if let Some((tv_sec, ns)) = entry.mtime {
+            self.mtime = libc::timespec {
+                tv_sec,
+                tv_nsec: ns.into(),
+            };
         }
-        if let Some(uid) = entry.uid() {
-            self.uid = maybe_squash_id(uid, flags);
+        if let Some(uid) = entry.uid {
+            self.uid = maybe_squash_id(uid as u32, flags);
         }
-        if let Some(gid) = entry.gid() {
-            self.gid = maybe_squash_id(gid, flags);
+        if let Some(gid) = entry.gid {
+            self.gid = maybe_squash_id(gid as u32, flags);
         }
-        self.fflags = entry.fflags() & CHATTR_TAR_FL;
+        self.fflags = entry.fflags.0 & !entry.fflags.1 & CHATTR_TAR_FL;
 
         for (name, value) in entry.xattrs() {
-            if xattr_is_acl(&name)
-                || (!flags.contains(TarFlags::SELINUX) && xattr_is_selinux(&name))
+            if xattr_is_acl(name)
+                || (!flags.contains(TarFlags::SELINUX) && xattr_is_selinux(name))
                 || self.xattrs.iter().any(|(n, _)| *n == name)
             {
                 continue;
             }
-            self.xattrs.push((name, value));
+            self.xattrs.push((name.to_owned(), value.to_vec()));
         }
 
-        if let Some(acl) = archive_entry_read_acl(entry, AclType::Access, flags)? {
+        if let Some(acl) = archive_entry_read_acl(entry, AclType::Access, flags) {
             self.acl_access = Some(acl);
         }
-        if let Some(acl) = archive_entry_read_acl(entry, AclType::Default, flags)? {
+        if let Some(acl) = archive_entry_read_acl(entry, AclType::Default, flags) {
             self.acl_default = Some(acl);
         }
-        Ok(())
     }
 }
 
-fn archive_entry_read_acl(
-    entry: &ReadEntry,
-    ntype: AclType,
-    flags: TarFlags,
-) -> Result<Option<Acl>> {
-    let type_ = match ntype {
-        AclType::Access => ARCHIVE_ENTRY_ACL_TYPE_ACCESS,
-        AclType::Default => ARCHIVE_ENTRY_ACL_TYPE_DEFAULT,
-    };
-    if entry.acl_reset(type_) == 0 {
-        return Ok(None);
-    }
-    let mut acl = Acl {
-        entries: Vec::new(),
-    };
-    loop {
-        let Ok(next) = entry.acl_next(type_) else {
-            log_error!("Unexpected error while iterating through ACLs.");
-            return Err(Errno::ENOTRECOVERABLE);
-        };
-        let Some(next) = next else {
-            return Ok(Some(acl));
-        };
+fn archive_entry_read_acl(entry: &Entry, ntype: AclType, flags: TarFlags) -> Option<Acl> {
+    let of_archive = entry.acl(archive_acl_type(ntype))?;
+    let mut entries = Vec::new();
+    for next in of_archive {
         let tag = match next.tag {
-            ARCHIVE_ENTRY_ACL_USER => AclTag::User,
-            ARCHIVE_ENTRY_ACL_GROUP => AclTag::Group,
-            ARCHIVE_ENTRY_ACL_USER_OBJ => AclTag::UserObj,
-            ARCHIVE_ENTRY_ACL_GROUP_OBJ => AclTag::GroupObj,
-            ARCHIVE_ENTRY_ACL_MASK => AclTag::Mask,
-            ARCHIVE_ENTRY_ACL_OTHER => AclTag::Other,
-            _ => continue,
+            ArchiveTag::User => AclTag::User,
+            ArchiveTag::Group => AclTag::Group,
+            ArchiveTag::UserObj => AclTag::UserObj,
+            ArchiveTag::GroupObj => AclTag::GroupObj,
+            ArchiveTag::Mask => AclTag::Mask,
+            ArchiveTag::Other => AclTag::Other,
         };
         let mut id = UID_INVALID;
         if matches!(tag, AclTag::User | AclTag::Group) {
-            id = next.qual as u32;
+            id = next.id as u32;
             if !uid_is_valid(id)
                 || (flags.contains(TarFlags::SQUASH_UIDS_ABOVE_64K) && id >= UIDS_64K)
             {
@@ -200,13 +177,25 @@ fn archive_entry_read_acl(
             }
         }
         let mut perm = AclPerm::empty();
-        perm.set(AclPerm::READ, next.permset & ARCHIVE_ENTRY_ACL_READ != 0);
-        perm.set(AclPerm::WRITE, next.permset & ARCHIVE_ENTRY_ACL_WRITE != 0);
-        perm.set(
-            AclPerm::EXECUTE,
-            next.permset & ARCHIVE_ENTRY_ACL_EXECUTE != 0,
-        );
-        acl.entries.push(AclEntry { tag, perm, id });
+        for (bit, p) in ACL_PERMS {
+            perm.set(p, next.permset & bit != 0);
+        }
+        entries.push(AclEntry { tag, perm, id });
+    }
+    Some(Acl { entries })
+}
+
+/// As in a mode.
+const ACL_PERMS: [(u8, AclPerm); 3] = [
+    (4, AclPerm::READ),
+    (2, AclPerm::WRITE),
+    (1, AclPerm::EXECUTE),
+];
+
+fn archive_acl_type(type_: AclType) -> ArchiveAclType {
+    match type_ {
+        AclType::Access => ArchiveAclType::Access,
+        AclType::Default => ArchiveAclType::Default,
     }
 }
 
@@ -355,7 +344,7 @@ fn install_tmpfile(
 }
 
 fn archive_unpack_regular(
-    entry: &ReadEntry,
+    archive: &mut Reader,
     parent_fd: BorrowedFd,
     filename: &[u8],
     path: &str,
@@ -368,7 +357,7 @@ fn archive_unpack_regular(
         chattr_or_warn(fd.as_fd(), fflags, CHATTR_EARLY_FL, path)?;
     }
 
-    entry.read_data_into_fd(fd.as_fd()).map_err(|message| {
+    archive.read_data_into_fd(fd.as_fd()).map_err(|message| {
         log_error!("Failed to unpack regular file '{path}': {message}");
         Errno::ENOTRECOVERABLE
     })?;
@@ -450,7 +439,7 @@ fn open_path_nofollow(parent_fd: BorrowedFd, filename: &[u8]) -> Result<OwnedFd>
 }
 
 fn archive_unpack_symlink(
-    entry: &ReadEntry,
+    entry: &Entry,
     parent_fd: BorrowedFd,
     filename: &[u8],
     path: &str,
@@ -461,19 +450,19 @@ fn archive_unpack_symlink(
             "Failed to get symlink target for '{path}'"
         ));
     };
-    match str::from_utf8(&target) {
+    match str::from_utf8(target) {
         Ok(target) => create_inode(parent_fd, filename, |filename| {
             symlinkat_atomic_full(target, parent_fd, filename, SymlinkFlags::empty())
         }),
         Err(_) => tempfn_random(&ascii(filename), None).and_then(|tmp| {
-            symlinkat(target.as_slice(), parent_fd, tmp.as_str())?;
+            symlinkat(target, parent_fd, tmp.as_str())?;
             renameat(parent_fd, tmp.as_str(), parent_fd, filename).inspect_err(|_| {
                 let _ = unlinkat(parent_fd, tmp.as_str(), UnlinkatFlags::NoRemoveDir);
             })
         }),
     }
     .map_err(|e| {
-        let target = text(&target);
+        let target = text(target);
         log_error_errno!(e, "Failed to create symlink '{path}' → '{target}'")
     })?;
     let fd = open_path_nofollow(parent_fd, filename)
@@ -484,14 +473,14 @@ fn archive_unpack_symlink(
 }
 
 fn archive_unpack_special_inode(
-    entry: &ReadEntry,
+    entry: &Entry,
     parent_fd: BorrowedFd,
     filename: &[u8],
     path: &str,
     filetype: libc::mode_t,
 ) -> Result<OwnedFd> {
     let (major, minor) = match filetype {
-        libc::S_IFCHR | libc::S_IFBLK => entry.rdev(),
+        libc::S_IFCHR | libc::S_IFBLK => entry.rdev.unwrap_or_default(),
         _ => (0, 0),
     };
     create_inode(parent_fd, filename, |filename| {
@@ -533,10 +522,10 @@ fn components(path: &[u8]) -> Vec<&[u8]> {
         .collect()
 }
 
-/// `None` for the root. The library puts "./" in front of all paths.
-fn archive_entry_pathname_safe(entry: &ReadEntry) -> Result<Option<Vec<u8>>> {
-    let p = entry.pathname().ok_or(Errno::EBADMSG)?;
-    let e = p.strip_prefix(b"./").unwrap_or(&p);
+/// `None` for the root. Our archives have "./" in front of all paths.
+fn archive_entry_pathname_safe(entry: &Entry) -> Result<Option<Vec<u8>>> {
+    let p = entry.pathname.as_deref().ok_or(Errno::EBADMSG)?;
+    let e = p.strip_prefix(b"./").unwrap_or(p);
     if e.is_empty() {
         return Ok(None);
     }
@@ -569,7 +558,7 @@ fn open_inode<'a>(
 }
 
 fn archive_unpack_hardlink(
-    entry: &ReadEntry,
+    entry: &Entry,
     tree_fd: BorrowedFd,
     parent_fd: BorrowedFd,
     filename: &[u8],
@@ -579,7 +568,7 @@ fn archive_unpack_hardlink(
         log_error!("No hardlink target in hardlink entry, refusing.");
         return Err(Errno::EBADMSG);
     };
-    let h = h.strip_prefix(b"./").unwrap_or(&h);
+    let h = h.strip_prefix(b"./").unwrap_or(h);
     let target = &text(h);
     if !is_safe(h) {
         log_error!("Invalid hardlink path name '{target}' in entry, refusing.");
@@ -620,14 +609,17 @@ fn archive_unpack_hardlink(
 
 /// Creates the inode that an entry is about. `None` for a whiteout, which removes one.
 fn archive_unpack_inode(
-    entry: &ReadEntry,
-    parent_fd: BorrowedFd,
-    parent_path: Option<&str>,
+    archive: &mut Reader,
+    entry: &Entry,
+    parent: &OpenInode,
     filename: &[u8],
     path: &str,
     attributes: &InodeAttributes,
     flags: TarFlags,
 ) -> Result<Option<OwnedFd>> {
+    let parent_fd = parent.fd();
+    let parent_path = parent.path.as_deref().map(text);
+    let parent_path = parent_path.as_deref();
     let filetype = attributes.filetype;
     match filetype {
         libc::S_IFREG => {
@@ -646,7 +638,7 @@ fn archive_unpack_inode(
                     return Ok(None);
                 }
             }
-            archive_unpack_regular(entry, parent_fd, filename, path, attributes.fflags)
+            archive_unpack_regular(archive, parent_fd, filename, path, attributes.fflags)
         }
         libc::S_IFDIR => archive_unpack_directory(parent_fd, filename, path, attributes.fflags),
         libc::S_IFLNK => archive_unpack_symlink(entry, parent_fd, filename, path),
@@ -663,17 +655,8 @@ fn archive_unpack_inode(
 
 /// Extracts an archive in one of the formats of tar or cpio, not compressed, into a directory.
 pub fn tar_x(input_fd: BorrowedFd, tree_fd: BorrowedFd, flags: TarFlags) -> Result {
-    let lib = dlopen_libarchive(LOG_DEBUG)?;
-    let mut archive = ArchiveReader::new(lib).map_err(|_e| log_oom())?;
-    archive
-        .support_format_tar()
-        .map_err(failed("Failed to enable tar unpacking"))?;
-    archive
-        .support_format_cpio()
-        .map_err(failed("Failed to enable cpio unpacking"))?;
-    archive
-        .open_fd(input_fd, 64 * 1024)
-        .map_err(failed("Failed to initialize archive context"))?;
+    let mut archive =
+        Reader::new(input_fd).map_err(failed("Failed to initialize archive context"))?;
 
     // From the root to the inode of the last entry.
     let mut open_inodes = vec![OpenInode {
@@ -683,26 +666,25 @@ pub fn tar_x(input_fd: BorrowedFd, tree_fd: BorrowedFd, flags: TarFlags) -> Resu
     }];
 
     loop {
-        let next = archive.next_header().map_err(|message| {
+        let next = archive.next_entry().map_err(|message| {
             log_error!("Failed to parse archive: {message}");
             Errno::EBADMSG
         })?;
-        let Some((entry, warn)) = next else {
+        let Some((entry, warning)) = next else {
             break;
         };
         let p = archive_entry_pathname_safe(&entry).inspect_err(|r| {
             log_error_errno_field!(r, "Invalid path name in entry, refusing.");
         })?;
-        if warn {
+        if let Some(warning) = warning {
             log_warning!(
-                "Non-critical error found while parsing '{}' from the archive, ignoring: {}",
-                text(p.as_deref().unwrap_or(b".")),
-                entry.error_string()
+                "Non-critical error found while parsing '{}' from the archive, ignoring: {warning}",
+                text(p.as_deref().unwrap_or(b"."))
             );
         }
         let Some(p) = p else {
             let root = &mut open_inodes[0].attributes;
-            root.read_stat(&entry, flags)?;
+            root.read_stat(&entry, flags);
             if root.filetype != libc::S_IFDIR {
                 log_error!("Archives root inode is not a directory, refusing.");
                 return Err(Errno::EBADMSG);
@@ -733,27 +715,17 @@ pub fn tar_x(input_fd: BorrowedFd, tree_fd: BorrowedFd, flags: TarFlags) -> Resu
                 return Err(Errno::E2BIG);
             }
             let parent = &open_inodes[open_inodes.len() - 1];
-            let parent_path = parent.path.as_deref();
             let path = elements[..=at].join(&b'/');
             let j = text(&path);
 
             let mut attributes = InodeAttributes::new(libc::S_IFDIR);
             let fd = if at + 1 == elements.len() {
-                if entry.hardlink_is_set() {
+                if entry.is_hardlink() {
                     archive_unpack_hardlink(&entry, tree_fd, parent.fd(), e, &j)?;
                     continue;
                 }
-                attributes.read_stat(&entry, flags)?;
-                let parent_path = parent_path.map(text);
-                archive_unpack_inode(
-                    &entry,
-                    parent.fd(),
-                    parent_path.as_deref(),
-                    e,
-                    &j,
-                    &attributes,
-                    flags,
-                )?
+                attributes.read_stat(&entry, flags);
+                archive_unpack_inode(&mut archive, &entry, parent, e, &j, &attributes, flags)?
             } else {
                 // The archive has not mentioned it so far.
                 let fd = open_directory(parent.fd(), e)
@@ -843,8 +815,8 @@ impl HardlinkDb<'_> {
     }
 }
 
-/// Messages of the library are not about an errno.
-fn failed(what: &str) -> impl Fn(String) -> Errno + '_ {
+/// These messages are not about an errno.
+fn failed(what: &str) -> impl Fn(sd_archive::Error) -> Errno + '_ {
     move |message| {
         log_error!("{what}: {message}");
         Errno::ENOTRECOVERABLE
@@ -852,16 +824,15 @@ fn failed(what: &str) -> impl Fn(String) -> Errno + '_ {
 }
 
 struct MakeArchiveData<'a> {
-    lib: &'static LibArchive,
-    archive: ArchiveWriter,
+    archive: Writer<'a>,
     flags: TarFlags,
-    hardlink_db: RefCell<HardlinkDb<'a>>,
+    hardlink_db: HardlinkDb<'a>,
 }
 
 impl MakeArchiveData<'_> {
     /// The path under which the inode is in the archive already. If it is not it is remembered for the next time.
     fn hardlink_lookup(
-        &self,
+        &mut self,
         inode_fd: BorrowedFd,
         sx: &libc::statx,
         path: &[u8],
@@ -883,7 +854,7 @@ impl MakeArchiveData<'_> {
             sha256_direct_hex(&h.handle.bytes)
         );
 
-        let mut db = self.hardlink_db.borrow_mut();
+        let db = &mut self.hardlink_db;
         match db.fd() {
             None => *db = HardlinkDb::new_own()?,
             Some(fd) => match readlinkat_bytes(fd, &name) {
@@ -905,7 +876,7 @@ impl MakeArchiveData<'_> {
         Ok(None)
     }
 
-    fn archive_item(&self, event: RecurseDirEvent, item: &RecurseDirItem) -> Result {
+    fn archive_item(&mut self, event: RecurseDirEvent, item: &RecurseDirItem) -> Result {
         if !matches!(event, RecurseDirEvent::Enter | RecurseDirEvent::Entry) {
             return Ok(());
         }
@@ -922,10 +893,10 @@ impl MakeArchiveData<'_> {
         let has = |mask| sx.stx_mask & mask != 0;
 
         log_debug!("Archiving '{path}'...");
-        let entry = ArchiveEntry::new(self.lib)?;
-        entry.set_pathname(path_bytes)?;
+        let mut entry = Entry::new();
+        entry.pathname = Some(path_bytes.into());
         if let Some(hardlink) = self.hardlink_lookup(inode_fd, sx, path_bytes)? {
-            entry.set_hardlink(&hardlink)?;
+            entry.set_hardlink(&hardlink);
             return self
                 .archive
                 .write_header(&entry)
@@ -937,50 +908,49 @@ impl MakeArchiveData<'_> {
             entry.set_perm(mode);
         }
         if has(libc::STATX_UID) {
-            entry.set_uid(maybe_squash_id(sx.stx_uid, self.flags));
+            entry.uid = Some(maybe_squash_id(sx.stx_uid, self.flags).into());
         }
         if has(libc::STATX_GID) {
-            entry.set_gid(maybe_squash_id(sx.stx_gid, self.flags));
+            entry.gid = Some(maybe_squash_id(sx.stx_gid, self.flags).into());
         }
         if kind == libc::S_IFREG {
             if !has(libc::STATX_SIZE) {
                 log_error!("Unable to determine file size of '{path}'.");
                 return Err(Errno::EIO);
             }
-            entry.set_size(sx.stx_size);
+            entry.set_size(sx.stx_size as i64);
         }
         if matches!(kind, libc::S_IFCHR | libc::S_IFBLK) {
-            entry.set_rdev(sx.stx_rdev_major, sx.stx_rdev_minor);
+            entry.rdev = Some((sx.stx_rdev_major, sx.stx_rdev_minor));
         }
         // Not the times of access and creation, so that the result can be reproduced to some degree.
         if has(libc::STATX_MTIME) {
-            entry.set_mtime(&sx.stx_mtime);
+            entry.mtime = Some((sx.stx_mtime.tv_sec, sx.stx_mtime.tv_nsec));
         }
         if has(libc::STATX_CTIME) {
-            entry.set_ctime(&sx.stx_ctime);
+            entry.ctime = Some((sx.stx_ctime.tv_sec, sx.stx_ctime.tv_nsec));
         }
         if kind == libc::S_IFLNK {
             let target = readlinkat_bytes(inode_fd, "")
                 .map_err(|e| log_error_errno!(e, "Failed to read symlink target of '{path}'"))?;
-            entry.set_symlink(&target)?;
+            entry.set_symlink(&target);
         }
         if inode_type_can_acl(mode) {
-            self.add_acls(&entry, inode_fd, mode, path)?;
+            self.add_acls(&mut entry, inode_fd, mode, path)?;
         }
-        self.add_xattrs(&entry, inode_fd, path)?;
+        self.add_xattrs(&mut entry, inode_fd, path)?;
 
         let mut data = None;
         if kind == libc::S_IFREG {
             let fd = fd_reopen(inode_fd, OFlag::O_RDONLY | OFlag::O_CLOEXEC)
                 .map_err(|e| log_error_errno!(e, "Failed to open '{path}'"))?;
-            archive_generate_sparse(&entry, fd.as_fd())?;
+            archive_generate_sparse(&mut entry, fd.as_fd())?;
             data = Some(File::from(fd));
         }
         if inode_type_can_chattr(mode) {
             let fd = data.as_ref().map_or(inode_fd, |f| f.as_fd());
             match read_attr_fd(fd) {
-                Ok(f) if f & CHATTR_TAR_FL != 0 => entry.set_fflags(f & CHATTR_TAR_FL),
-                Ok(_) => {}
+                Ok(f) => entry.fflags = (f & CHATTR_TAR_FL, 0),
                 Err(e) if errno_is_not_supported(e) => {}
                 Err(e) => {
                     return Err(log_error_errno!(e, "Failed to read file flags of '{path}'"));
@@ -1008,7 +978,7 @@ impl MakeArchiveData<'_> {
 
     fn add_acls(
         &self,
-        entry: &ArchiveEntry,
+        entry: &mut Entry,
         inode_fd: BorrowedFd,
         mode: libc::mode_t,
         path: &str,
@@ -1032,14 +1002,14 @@ impl MakeArchiveData<'_> {
         if access.entries.len() <= 3 && default.entries.is_empty() {
             return Ok(());
         }
-        archive_write_acl(entry, ARCHIVE_ENTRY_ACL_TYPE_ACCESS, &access, self.flags)?;
+        archive_write_acl(entry, AclType::Access, &access, self.flags)?;
         if is_dir {
-            archive_write_acl(entry, ARCHIVE_ENTRY_ACL_TYPE_DEFAULT, &default, self.flags)?;
+            archive_write_acl(entry, AclType::Default, &default, self.flags)?;
         }
         Ok(())
     }
 
-    fn add_xattrs(&self, entry: &ArchiveEntry, inode_fd: BorrowedFd, path: &str) -> Result {
+    fn add_xattrs(&self, entry: &mut Entry, inode_fd: BorrowedFd, path: &str) -> Result {
         let names = match listxattr_at_bytes(inode_fd, "", libc::AT_EMPTY_PATH) {
             Ok(l) => l,
             Err(e) if errno_is_not_supported(e) || e == Errno::ENODATA => return Ok(()),
@@ -1054,7 +1024,7 @@ impl MakeArchiveData<'_> {
                 continue;
             }
             match fgetxattr_malloc(inode_fd, &name) {
-                Ok(value) => entry.xattr_add_entry(&name, &value)?,
+                Ok(value) => entry.add_xattr(&name, &value),
                 Err(Errno::ENODATA) => {} // deleted meanwhile
                 Err(e) => {
                     let name = text(&name);
@@ -1089,7 +1059,7 @@ fn filter_item(inode_fd: BorrowedFd, sx: &libc::statx, path: &str) -> Result<boo
 }
 
 /// Tells which parts of the file have data, unless that is all of it.
-fn archive_generate_sparse(entry: &ArchiveEntry, fd: BorrowedFd) -> Result {
+fn archive_generate_sparse(entry: &mut Entry, fd: BorrowedFd) -> Result {
     let end = lseek(fd, 0, Whence::SeekEnd)
         .map_err(|e| log_error_errno!(e, "Failed to issue SEEK_END"))?;
     let mut c = 0;
@@ -1099,7 +1069,7 @@ fn archive_generate_sparse(entry: &ArchiveEntry, fd: BorrowedFd) -> Result {
             Err(Errno::ENXIO) => {
                 if end > c && c != 0 {
                     log_debug!("final sparse block {c}…{end}");
-                    entry.sparse_add_entry(c, end - c);
+                    entry.add_sparse(c, end - c);
                 }
                 break;
             }
@@ -1107,7 +1077,7 @@ fn archive_generate_sparse(entry: &ArchiveEntry, fd: BorrowedFd) -> Result {
         };
         if h > c {
             log_debug!("inner sparse block {c}…{h} ({})", h - c);
-            entry.sparse_add_entry(c, h - c);
+            entry.add_sparse(c, h - c);
         }
         c = match lseek(fd, h, Whence::SeekData) {
             Ok(c) => c,
@@ -1120,15 +1090,15 @@ fn archive_generate_sparse(entry: &ArchiveEntry, fd: BorrowedFd) -> Result {
     Ok(())
 }
 
-fn archive_write_acl(entry: &ArchiveEntry, type_: i32, acl: &Acl, flags: TarFlags) -> Result {
+fn archive_write_acl(entry: &mut Entry, type_: AclType, acl: &Acl, flags: TarFlags) -> Result {
     for e in &acl.entries {
         let tag = match e.tag {
-            AclTag::UserObj => ARCHIVE_ENTRY_ACL_USER_OBJ,
-            AclTag::User => ARCHIVE_ENTRY_ACL_USER,
-            AclTag::GroupObj => ARCHIVE_ENTRY_ACL_GROUP_OBJ,
-            AclTag::Group => ARCHIVE_ENTRY_ACL_GROUP,
-            AclTag::Mask => ARCHIVE_ENTRY_ACL_MASK,
-            AclTag::Other => ARCHIVE_ENTRY_ACL_OTHER,
+            AclTag::UserObj => ArchiveTag::UserObj,
+            AclTag::User => ArchiveTag::User,
+            AclTag::GroupObj => ArchiveTag::GroupObj,
+            AclTag::Group => ArchiveTag::Group,
+            AclTag::Mask => ArchiveTag::Mask,
+            AclTag::Other => ArchiveTag::Other,
         };
         let mut qualifier = UID_INVALID;
         if matches!(e.tag, AclTag::User | AclTag::Group) {
@@ -1139,17 +1109,13 @@ fn archive_write_acl(entry: &ArchiveEntry, type_: i32, acl: &Acl, flags: TarFlag
                 continue;
             }
         }
-        let mut permset = 0;
-        for (perm, bit) in [
-            (AclPerm::READ, ARCHIVE_ENTRY_ACL_READ),
-            (AclPerm::WRITE, ARCHIVE_ENTRY_ACL_WRITE),
-            (AclPerm::EXECUTE, ARCHIVE_ENTRY_ACL_EXECUTE),
-        ] {
-            if e.perm.contains(perm) {
-                permset |= bit;
-            }
-        }
-        if !entry.acl_add_entry(type_, permset, tag, qualifier) {
+        let bits = ACL_PERMS.iter().filter(|(_, p)| e.perm.contains(*p));
+        let entry_of_acl = ArchiveAcl {
+            tag,
+            permset: bits.map(|(bit, _)| bit).sum(),
+            id: qualifier as i32,
+        };
+        if !entry.add_acl(archive_acl_type(type_), entry_of_acl) {
             log_error!("Failed to add ACL entry.");
             return Err(Errno::ENOTRECOVERABLE);
         }
@@ -1166,20 +1132,15 @@ pub fn tar_c(
     hardlink_db_fd: Option<BorrowedFd>,
     flags: TarFlags,
 ) -> Result {
-    let lib = dlopen_libarchive(LOG_DEBUG)?;
-    let archive = ArchiveWriter::new(lib)?;
-    archive
-        .set_format(filename)
-        .map_err(failed("Failed to set libarchive output format"))?;
-    archive
-        .open_fd(output_fd)
+    let archive = ArchiveFormat::new(filename)
+        .map_err(failed("Failed to set libarchive output format"))?
+        .open(output_fd)
         .map_err(failed("Failed to set libarchive output file"))?;
 
-    let data = MakeArchiveData {
-        lib,
+    let mut data = MakeArchiveData {
         archive,
         flags,
-        hardlink_db: RefCell::new(hardlink_db_fd.map_or(HardlinkDb::None, HardlinkDb::Borrowed)),
+        hardlink_db: hardlink_db_fd.map_or(HardlinkDb::None, HardlinkDb::Borrowed),
     };
     let mask = libc::STATX_TYPE
         | libc::STATX_MODE
@@ -1201,8 +1162,15 @@ pub fn tar_c(
     )
     .map_err(|e| log_error_errno!(e, "Failed to make archive"))?;
     data.archive
-        .close()
+        .finish()
         .map_err(failed("Unable to finish writing archive"))
+}
+
+/// Names in archives are converted to and from the character set of the environment, else those that are not ASCII are an error.
+/// For the start of a program, as long as there is only one thread.
+pub fn setlocale_from_environment() {
+    // SAFETY: an empty string is valid, and no other thread exists.
+    unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
 }
 
 #[cfg(test)]

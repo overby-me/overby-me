@@ -16,6 +16,7 @@ test = false
 # Without the cfg this is an empty library that nobody uses, so that it does not get in the way of ordinary builds.
 [target."cfg(systemd_shared)".dependencies]
 libsystemd-network = { path = "../libsystemd-network" }
+sd-archive = { path = "../sd-archive" }
 sd-basic = { path = "../sd-basic" }
 sd-blkid = { path = "../sd-blkid" }
 sd-boot-shared = { path = "../sd-boot-shared" }

@@ -6,7 +6,6 @@ extern crate sd_basic;
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libarchive.so.13";
     suggested: "libcrypto.so.4", "libcryptsetup.so.12";
 }
 
@@ -27,7 +26,6 @@ use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::fileio::read_full_file;
 use sd_basic::hexdecoct::{unbase64mem, unhexmem};
 use sd_basic::image_policy::{ImagePolicy, parse_image_policy_argument};
-use sd_basic::log::LOG_ERR;
 use sd_basic::memory_util::explicit_bzero_safe;
 use sd_basic::parse_util::parse_boolean;
 use sd_basic::path_util::{path_extract_filename, path_startswith};
@@ -55,7 +53,6 @@ use sd_dissect::loop_util::{
     loop_device_make_by_path, loop_device_make_by_path_memory, loop_device_set_filename,
 };
 use sd_dissect::nsresource::{NSRESOURCE_UIDS_64K, nsresource_allocate_userns};
-use sd_shared::libarchive_util::dlopen_libarchive;
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{
@@ -684,10 +681,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<bool> {
                 args.flags |= F::READ_ONLY;
             }
             "copy-to" => args.action = Action::CopyTo,
-            "make-archive" => {
-                dlopen_libarchive(LOG_ERR)?;
-                args.action = Action::MakeArchive;
-            }
+            "make-archive" => args.action = Action::MakeArchive,
             "discover" => args.action = Action::Discover,
             "validate" => args.action = Action::Validate,
             "shift" => args.action = Action::Shift,

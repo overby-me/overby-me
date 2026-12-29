@@ -2,10 +2,6 @@
 
 sd_basic::link_shared_library!();
 
-sd_basic::dlopen_notes! {
-    recommended: "libarchive.so.13";
-}
-
 mod import_raw;
 mod import_tar;
 
@@ -32,7 +28,6 @@ use sd_daemon_shared::{Daemon, application};
 use sd_event::Handler;
 use sd_machine_shared::discover_image::{image_exists, image_root_pick};
 use sd_shared::import_util::{raw_strip_suffixes, tar_strip_suffixes};
-use sd_shared::libarchive_util::setlocale_from_environment;
 use sd_shared::log_error_synthetic;
 use sd_shared::main_func::{log_setup, main_function};
 use sd_shared::options::{HELP, INTROSPECT_CLI, Opt, SYSTEM, USER, VERSION, option_long};
@@ -455,7 +450,7 @@ fn parse_env(args: &mut Args) {
 }
 
 fn run(argv: Vec<OsString>) -> Result<i32> {
-    setlocale_from_environment();
+    sd_shared::tar_util::setlocale_from_environment();
     log_setup();
 
     let mut args = Args {

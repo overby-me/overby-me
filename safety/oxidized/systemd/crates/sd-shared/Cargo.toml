@@ -9,6 +9,7 @@ license = "LGPL-2.1-or-later"
 bitflags = "2"
 libc = "0.2"
 nix = { version = "0.31", features = ["dir", "fs", "hostname", "ioctl", "mount", "poll", "process", "signal", "socket", "term", "time", "uio", "user", "zerocopy"] }
+sd-archive = { path = "../sd-archive" }
 sd-basic = { path = "../sd-basic" }
 sd-crypt = { path = "../sd-crypt" }
 sd-device = { path = "../sd-device" }

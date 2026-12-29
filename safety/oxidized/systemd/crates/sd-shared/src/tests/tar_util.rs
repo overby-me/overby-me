@@ -30,10 +30,6 @@ fn entries(tar: &[u8]) -> Vec<(String, char, usize)> {
 
 #[test]
 fn tree_with_links() {
-    if dlopen_libarchive(LOG_DEBUG).is_err() {
-        eprintln!("There is no libarchive, nothing tested.");
-        return;
-    }
     let (dir_fd, dir) = mkdtemp_open(None, OFlag::empty()).unwrap();
     let path = |name: &str| format!("{dir}/{name}");
     std::fs::create_dir(path("sub")).unwrap();
@@ -97,10 +93,6 @@ impl TempDir {
 
 #[test]
 fn there_and_back() {
-    if dlopen_libarchive(LOG_DEBUG).is_err() {
-        eprintln!("There is no libarchive, skipping.");
-        return;
-    }
     use std::os::unix::fs::PermissionsExt;
     let from = TempDir::new();
     std::fs::create_dir_all(from.path("a/b")).unwrap();
@@ -173,10 +165,6 @@ fn ustar_entry(name: &[u8], kind: u8, link: &[u8], data: &[u8]) -> Vec<u8> {
 
 #[test]
 fn names_that_are_not_utf8() {
-    if dlopen_libarchive(LOG_DEBUG).is_err() {
-        eprintln!("There is no libarchive, skipping.");
-        return;
-    }
     let mut tar = File::from(tmpfile());
     let long = [b"\xe4".as_slice(); 99].concat();
     for entry in [
@@ -243,24 +231,21 @@ fn names_that_are_not_utf8() {
 
 /// An archive made of names, types and contents, or the targets of links.
 fn archive(entries: &[(&str, char, &str)]) -> OwnedFd {
-    let lib = dlopen_libarchive(LOG_DEBUG).unwrap();
     let fd = tmpfile();
-    let w = ArchiveWriter::new(lib).unwrap();
-    w.set_format(None).unwrap();
-    w.open_fd(fd.as_fd()).unwrap();
+    let mut w = ArchiveFormat::new(None).unwrap().open(fd.as_fd()).unwrap();
     for (name, kind, data) in entries {
-        let e = ArchiveEntry::new(lib).unwrap();
-        e.set_pathname(name.as_bytes()).unwrap();
+        let mut e = Entry::new();
+        e.pathname = Some(name.as_bytes().to_vec());
         e.set_perm(0o755);
-        e.set_uid(nix::unistd::getuid().as_raw());
-        e.set_gid(nix::unistd::getgid().as_raw());
+        e.uid = Some(nix::unistd::getuid().as_raw().into());
+        e.gid = Some(nix::unistd::getgid().as_raw().into());
         match kind {
             'd' => e.set_filetype(libc::S_IFDIR),
             'p' => e.set_filetype(libc::S_IFIFO),
-            'h' => e.set_hardlink(data.as_bytes()).unwrap(),
+            'h' => e.set_hardlink(data.as_bytes()),
             _ => {
                 e.set_filetype(libc::S_IFREG);
-                e.set_size(data.len() as u64);
+                e.set_size(data.len() as i64);
             }
         }
         w.write_header(&e).unwrap();
@@ -268,7 +253,7 @@ fn archive(entries: &[(&str, char, &str)]) -> OwnedFd {
             w.write_data(data.as_bytes()).unwrap();
         }
     }
-    w.close().unwrap();
+    w.finish().unwrap();
     drop(w);
     lseek(&fd, 0, Whence::SeekSet).unwrap();
     fd
@@ -276,10 +261,6 @@ fn archive(entries: &[(&str, char, &str)]) -> OwnedFd {
 
 #[test]
 fn hostile_archives() {
-    if dlopen_libarchive(LOG_DEBUG).is_err() {
-        eprintln!("There is no libarchive, skipping.");
-        return;
-    }
     let extract = |entries: &[(&str, char, &str)], flags| {
         let to = TempDir::new();
         let r = tar_x(archive(entries).as_fd(), to.0.as_fd(), flags);

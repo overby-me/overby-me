@@ -17,6 +17,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-basic` | `src/basic`, `src/fundamental`, the part of `src/shared` that needs no event loop, bus or Varlink | strings, files, processes, mounts, logging, unit files, parsers, namespaces, seccomp, credentials, JSON |
 | `sd-compress` | `src/basic/compress.c`, and the libraries it needs | xz, LZ4, Zstandard, gzip, bzip2 |
 | `sd-crypto` | libcrypto's role, with one of the [build options](#build-options) | digests, ciphers, keys, certificates and PKCS#7, from [crates](#cryptography) |
+| `sd-archive` | the part of libarchive that `tar-util.c` uses | reads tar and cpio, writes tar and zip |
 | `sd-event` | `sd-event` | the event loop |
 | `sd-bus` | `sd-bus` | D-Bus: connections, messages, objects, introspection |
 | `sd-varlink` | `sd-varlink`, the dispatcher of `sd-json` | Varlink, its interface definitions, `sd_basic::json` with what takes objects apart |
@@ -151,7 +152,6 @@ not there.
 | `libcrypto.so.4` or `.3`, unless `CRYPTO=rust` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup, and imdsd and the journal's network programs for keys that ring does not know |
 | `libssl.so.4` or `.3`, unless `CRYPTO=rust` | resolved (DNS over TLS) |
 | `libcryptsetup.so.12` | cryptsetup, veritysetup, integritysetup, cryptenroll, growfs, homework, repart, and whatever opens an encrypted image |
-| `libarchive.so.13` | import, export, pull, `systemd-dissect --make-archive` |
 | `libcrypt.so.2` or `.1` | sysusers, firstboot, homectl, homed, homework |
 | `libpwquality.so.1` | firstboot, homectl, homed |
 | `libfido2.so.1`, unless `CRYPTO=rust` | cryptsetup, cryptenroll, homectl, homework, the token plugin |
@@ -162,17 +162,16 @@ not there.
 | `libtss2-tcti-NAME.so.0` | whatever uses a TPM, if `$SYSTEMD_TPM2_DEVICE` says `NAME:...` for a transport other than `device` and `swtpm` |
 
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
-(`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID 1),
-libqrencode (`qrencode`), PCRE2 (`pcre2_util`), libselinux (`selinux`), libapparmor (`apparmor_util`), the TSS (`sd_tpm2::tss`),
+(`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID
+1), libqrencode (`qrencode`), PCRE2 (`pcre2_util`), libselinux (`selinux`), libapparmor (`apparmor_util`), the TSS (`sd_tpm2::tss`),
 libmicrohttpd (`journal-remote`), libcurl (`sd-http`), libpam (`sd-pam`), libp11-kit (`sd-pkcs11`), liblzma, liblz4 and libzstd
-(`sd-compress`, where crates stand in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`). rustls stands in for GnuTLS and
-OpenSSL where there is HTTP, `sd-tls`. What is security relevant and new here is worth a second look: the seccomp compiler,
-`sd_basic::selinux`, the X.509 code of `sd-tls`, `sd-http`, `sd-pam`, and `sd_tpm2::tss`.
+(`sd-compress`, where crates stand in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`), libarchive (`sd-archive`).
+rustls stands in for GnuTLS and OpenSSL where there is HTTP, `sd-tls`. What is security relevant and new here is worth a second
+look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of `sd-tls`, `sd-http`, `sd-pam`, and `sd_tpm2::tss`.
 
-The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
-source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`. The same goes for the translation of libfido2, whose
-license is BSD-2-Clause: `crates/sd-fido2/LICENSE`, and of the parts of p11-kit that systemd uses, whose license is BSD-3-Clause:
-`crates/sd-pkcs11/src/LICENSE`.
+Some are translations, whose license has to stay with the source and to go along with the programs: the encoder for zstd and parts
+of the decoder of libzstd (`src/zstd/LICENSE` of `sd-compress`), `sd-fido2` of libfido2 (`LICENSE`), `sd-archive` of libarchive
+(`LICENSE-libarchive`).
 
 ### In use by default
 
