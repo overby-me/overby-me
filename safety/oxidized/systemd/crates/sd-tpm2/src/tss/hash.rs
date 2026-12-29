@@ -163,7 +163,7 @@ pub fn kdfe(
 type BlockCipher = Box<dyn Fn(&mut [u8; 16])>;
 
 fn aes_block(key: &[u8]) -> Option<BlockCipher> {
-    use aes::cipher::{BlockEncrypt, KeyInit};
+    use aes::cipher::{BlockCipherEncrypt, KeyInit};
     macro_rules! with {
         ($t:ty) => {{
             let c = <$t>::new_from_slice(key).ok()?;

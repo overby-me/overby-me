@@ -22,7 +22,7 @@ sd-dissect = { path = "../sd-dissect" }
 sd-shared = { path = "../sd-shared" }
 sd-tpm2 = { path = "../sd-tpm2" }
 sd-varlink = { path = "../sd-varlink" }
-sha2 = "0.10"
+sha2 = { version = "=0.11.3", default-features = false, features = ["alloc", "zeroize"] }
 
 [dev-dependencies]
 fuzz-harness = { path = "../fuzz-harness" }

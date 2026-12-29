@@ -7,8 +7,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use aes_gcm::aead::AeadInPlace;
-use aes_gcm::{Aes256Gcm, KeyInit};
+use aes_gcm::aead::AeadInOut;
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce, Tag};
 use nix::fcntl::OFlag;
 use nix::sys::stat::{Mode, fstat};
 
@@ -1019,8 +1019,9 @@ pub fn encrypt_credential_full(
     data.extend_from_slice(input);
 
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_e| Errno::EINVAL)?;
+    let nonce = Nonce::try_from(&iv[..]).map_err(|_e| Errno::EINVAL)?;
     let tag = cipher
-        .encrypt_in_place_detached(iv.as_slice().into(), &output, &mut data)
+        .encrypt_inout_detached(&nonce, &output, data.as_mut_slice().into())
         .map_err(|_e| {
             crate::log_error!("Failed to encrypt data");
             Errno::EIO
@@ -1369,8 +1370,10 @@ pub fn decrypt_credential_full(
     let iv = &input[HEADER_SIZE..HEADER_SIZE + IV_SIZE];
     let mut plaintext = Erased::from(data.to_vec());
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_e| Errno::EINVAL)?;
+    let nonce = Nonce::try_from(iv).map_err(|_e| Errno::EINVAL)?;
+    let tag = Tag::try_from(tag).map_err(|_e| Errno::EINVAL)?;
     if cipher
-        .decrypt_in_place_detached(iv.into(), aad, &mut plaintext, tag.into())
+        .decrypt_inout_detached(&nonce, aad, (&mut plaintext[..]).into(), &tag)
         .is_err()
     {
         return refuse(Errno::EBADMSG, "Decryption failed (incorrect key?)");
