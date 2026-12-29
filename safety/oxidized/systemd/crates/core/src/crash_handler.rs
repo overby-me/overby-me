@@ -163,8 +163,8 @@ fn crash_log(
         }
         // A newline would need another encoding.
         let _ = write!(entry, "MESSAGE=");
-        for part in text.split('\n') {
-            let _ = write!(entry, "{part} ");
+        for (i, part) in text.split('\n').enumerate() {
+            let _ = write!(entry, "{}{part}", if i > 0 { " " } else { "" });
         }
         let _ = writeln!(entry);
         if send_to_journal(entry.as_bytes()) {
