@@ -222,9 +222,9 @@ pub fn unit_status_string_short(m: &Manager, u: UnitIdx) -> &str {
 /// Drops all dependencies of the unit, in both directions.
 fn unit_clear_dependencies(m: &mut Manager, u: UnitIdx) {
     while let Some((_, deps)) = m[u].dependencies.pop_first() {
-        for other in deps.into_keys() {
+        for other in deps.keys() {
             for other_deps in m[other].dependencies.values_mut() {
-                other_deps.shift_remove(&u);
+                other_deps.remove(u);
             }
             unit_add_to_gc_queue(m, other);
             m[other].dependency_generation += 1;
@@ -389,11 +389,11 @@ fn unit_merge_names(m: &mut Manager, u: UnitIdx, other: UnitIdx) {
 }
 
 fn unit_merge_dependencies(m: &mut Manager, u: UnitIdx, other: UnitIdx) {
-    for dt in m[u].dependencies.keys().copied().collect::<Vec<_>>() {
-        let Some(deps) = m[u].dependencies.get_mut(&dt) else {
+    for dt in m[u].dependencies.keys().collect::<Vec<_>>() {
+        let Some(deps) = m[u].dependencies.get_mut(dt) else {
             continue;
         };
-        let removed = deps.shift_remove(&other).is_some();
+        let removed = deps.remove(other).is_some();
         let is_empty = deps.is_empty();
         if removed && unit_should_warn_about_dependency(dt) {
             log_unit_warning!(
@@ -406,12 +406,12 @@ fn unit_merge_dependencies(m: &mut Manager, u: UnitIdx, other: UnitIdx) {
             );
         }
         if is_empty {
-            m[u].dependencies.remove(&dt);
+            m[u].dependencies.remove(dt);
         }
     }
 
     while let Some((dt, other_deps)) = m[other].dependencies.pop_first() {
-        for (back, di_back) in other_deps {
+        for (back, di_back) in other_deps.iter() {
             if back == u {
                 if unit_should_warn_about_dependency(dt) {
                     log_unit_warning!(
@@ -429,11 +429,11 @@ fn unit_merge_dependencies(m: &mut Manager, u: UnitIdx, other: UnitIdx) {
 
             // Whatever pointed to `other` points to `u` from now on.
             for back_deps in m[back].dependencies.values_mut() {
-                if let Some(di_move) = back_deps.shift_remove(&other) {
+                if let Some(di_move) = back_deps.remove(other) {
                     merge_dependency_info(back_deps, u, di_move);
                 }
             }
-            merge_dependency_info(m[u].dependencies.entry(dt).or_default(), back, di_back);
+            merge_dependency_info(m[u].dependencies.get_or_insert(dt), back, *di_back);
         }
     }
 

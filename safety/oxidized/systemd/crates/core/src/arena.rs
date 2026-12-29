@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 
 pub struct Idx<T> {
-    index: usize,
+    index: u32,
     generation: u32,
     marker: PhantomData<fn() -> T>,
 }
@@ -71,7 +71,8 @@ impl<T> Arena<T> {
         let slot = &mut self.slots[index];
         slot.value = Some(Box::new(value));
         Idx {
-            index,
+            // The memory ends before the numbers do.
+            index: index as u32,
             generation: slot.generation,
             marker: PhantomData,
         }
@@ -80,17 +81,17 @@ impl<T> Arena<T> {
     pub fn remove(&mut self, idx: Idx<T>) -> Option<Box<T>> {
         let slot = self
             .slots
-            .get_mut(idx.index)
+            .get_mut(idx.index as usize)
             .filter(|s| s.generation == idx.generation)?;
         let value = slot.value.take()?;
         slot.generation = slot.generation.wrapping_add(1);
-        self.free.push(idx.index);
+        self.free.push(idx.index as usize);
         Some(value)
     }
 
     pub fn get(&self, idx: Idx<T>) -> Option<&T> {
         self.slots
-            .get(idx.index)
+            .get(idx.index as usize)
             .filter(|s| s.generation == idx.generation)?
             .value
             .as_deref()
@@ -98,7 +99,7 @@ impl<T> Arena<T> {
 
     pub fn get_mut(&mut self, idx: Idx<T>) -> Option<&mut T> {
         self.slots
-            .get_mut(idx.index)
+            .get_mut(idx.index as usize)
             .filter(|s| s.generation == idx.generation)?
             .value
             .as_deref_mut()
@@ -113,7 +114,7 @@ impl<T> Arena<T> {
             let value = slot.value.as_deref()?;
             Some((
                 Idx {
-                    index,
+                    index: index as u32,
                     generation: slot.generation,
                     marker: PhantomData,
                 },

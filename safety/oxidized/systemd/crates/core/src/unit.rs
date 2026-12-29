@@ -1,7 +1,5 @@
 //! `src/core/unit.c`: what all unit types have in common.
 
-use std::collections::BTreeMap;
-
 use bitflags::bitflags;
 use indexmap::{IndexMap, IndexSet};
 use sd_basic::condition::Condition;
@@ -40,6 +38,7 @@ use sd_basic::fdset::FdSet;
 
 mod activation_details;
 mod bus_names;
+mod dependency_table;
 mod deps;
 mod freezer;
 mod life;
@@ -55,6 +54,7 @@ mod tests;
 
 pub use activation_details::*;
 pub use bus_names::*;
+pub use dependency_table::*;
 pub use deps::*;
 pub use freezer::*;
 pub use life::*;
@@ -229,7 +229,7 @@ pub struct Unit {
     pub aliases: IndexSet<String>,
 
     /// Use [`Manager::unit_dependencies`] to act on them.
-    pub dependencies: BTreeMap<UnitDependency, IndexMap<UnitIdx, UnitDependencyInfo>>,
+    pub dependencies: DependencyTable,
     /// Changes with every change of the former.
     pub dependency_generation: u64,
 
@@ -420,7 +420,7 @@ impl Unit {
             id: String::new(),
             instance: None,
             aliases: IndexSet::new(),
-            dependencies: BTreeMap::new(),
+            dependencies: DependencyTable::default(),
             dependency_generation: 0,
             mounts_for: Default::default(),
             description: None,
@@ -603,14 +603,14 @@ impl Unit {
     pub fn dependencies_with(&self, atom: UnitDependencyAtom) -> Vec<UnitIdx> {
         self.dependencies
             .iter()
-            .filter(|(d, _)| unit_dependency_to_atom(**d).intersects(atom))
-            .flat_map(|(_, others)| others.keys().copied())
+            .filter(|(d, _)| unit_dependency_to_atom(*d).intersects(atom))
+            .flat_map(|(_, others)| others.keys())
             .collect()
     }
 
     pub fn has_dependency(&self, atom: UnitDependencyAtom, other: UnitIdx) -> bool {
         self.dependencies.iter().any(|(d, others)| {
-            unit_dependency_to_atom(*d).intersects(atom) && others.contains_key(&other)
+            unit_dependency_to_atom(d).intersects(atom) && others.contains(other)
         })
     }
 
@@ -618,8 +618,8 @@ impl Unit {
     pub fn first_dependency(&self, atom: UnitDependencyAtom) -> Option<UnitIdx> {
         self.dependencies
             .iter()
-            .filter(|(d, _)| unit_dependency_to_atom(**d).intersects(atom))
-            .find_map(|(_, others)| others.keys().next().copied())
+            .filter(|(d, _)| unit_dependency_to_atom(*d).intersects(atom))
+            .find_map(|(_, others)| others.keys().next())
     }
 
     /// `UNIT_TRIGGER()`: what this path, socket, timer or automount activates.

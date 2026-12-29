@@ -16,8 +16,8 @@ fn targets<const N: usize>(m: &mut Manager, names: [&str; N]) -> [UnitIdx; N] {
 
 fn info(m: &Manager, u: UnitIdx, d: UnitDependency, other: UnitIdx) -> Option<UnitDependencyInfo> {
     m[u].dependencies
-        .get(&d)
-        .and_then(|deps| deps.get(&other))
+        .get(d)
+        .and_then(|deps| deps.get(other))
         .copied()
 }
 
@@ -118,8 +118,8 @@ fn an_alias_hands_everything_to_the_other_unit() {
     for u in [a, c, d] {
         assert!(
             m[u].dependencies
-                .values()
-                .all(|deps| !deps.contains_key(&b) && !deps.contains_key(&u))
+                .iter()
+                .all(|(_, deps)| !deps.contains(b) && !deps.contains(u))
         );
     }
 

@@ -39,11 +39,11 @@ pub(super) fn unit_should_warn_about_dependency(dependency: UnitDependency) -> b
 
 /// `unit_per_dependency_type_hashmap_update()`
 pub(super) fn merge_dependency_info(
-    deps: &mut IndexMap<UnitIdx, UnitDependencyInfo>,
+    deps: &mut Dependencies,
     other: UnitIdx,
     info: UnitDependencyInfo,
 ) {
-    let entry = deps.entry(other).or_default();
+    let entry = deps.get_or_insert(other);
     entry.origin_mask |= info.origin_mask;
     entry.destination_mask |= info.destination_mask;
 }
@@ -94,13 +94,7 @@ fn add_to_mask(
     select: fn(&mut UnitDependencyInfo) -> &mut UnitDependencyMask,
     mask: UnitDependencyMask,
 ) -> bool {
-    let current = select(
-        m[u].dependencies
-            .entry(d)
-            .or_default()
-            .entry(other)
-            .or_default(),
-    );
+    let current = select(m[u].dependencies.get_or_insert(d).get_or_insert(other));
     if current.contains(mask) {
         return false;
     }
@@ -588,33 +582,34 @@ pub fn unit_remove_dependencies(m: &mut Manager, u: UnitIdx, mask: UnitDependenc
     if mask.is_empty() {
         return;
     }
-    for d in m[u].dependencies.keys().copied().collect::<Vec<_>>() {
-        for other in m[u].dependencies[&d].keys().copied().collect::<Vec<_>>() {
-            let Some(deps) = m[u].dependencies.get_mut(&d) else {
+    for d in m[u].dependencies.keys().collect::<Vec<_>>() {
+        let others = m[u].dependencies.get(d).into_iter();
+        for other in others.flat_map(Dependencies::keys).collect::<Vec<_>>() {
+            let Some(deps) = m[u].dependencies.get_mut(d) else {
                 continue;
             };
             let Some(info) = deps
-                .get_mut(&other)
+                .get_mut(other)
                 .filter(|i| i.origin_mask.intersects(mask))
             else {
                 continue;
             };
             info.origin_mask -= mask;
             if info.origin_mask.is_empty() && info.destination_mask.is_empty() {
-                deps.shift_remove(&other);
+                deps.remove(other);
             }
 
             // Whatever points back to us because of the same settings.
             for other_deps in m[other].dependencies.values_mut() {
                 let Some(info) = other_deps
-                    .get_mut(&u)
+                    .get_mut(u)
                     .filter(|i| i.destination_mask.intersects(mask))
                 else {
                     continue;
                 };
                 info.destination_mask -= mask;
                 if info.origin_mask.is_empty() && info.destination_mask.is_empty() {
-                    other_deps.shift_remove(&u);
+                    other_deps.remove(u);
                 }
             }
 

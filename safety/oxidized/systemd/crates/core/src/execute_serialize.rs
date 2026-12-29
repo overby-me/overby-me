@@ -1174,7 +1174,7 @@ fn exec_context_serialize(c: &ExecContext, out: &mut Vec<u8>) -> Result {
     serialize_item_escaped(f, "exec-context-root-image", c.root_image.as_deref())?;
     if c.root_image_options.is_some() {
         let mut options = String::new();
-        serialize_mount_options(c.root_image_options.as_ref(), &mut options);
+        serialize_mount_options(c.root_image_options.as_deref(), &mut options);
         serialize_item(
             f,
             "exec-context-root-image-options",
@@ -1844,7 +1844,9 @@ fn exec_context_deserialize_one(c: &mut ExecContext, key: &str, val: &str) -> Re
         "working-directory-home" => c.working_directory_home = parse_boolean(val)?,
         "root-directory" => c.root_directory = unescape(val)?,
         "root-image" => c.root_image = unescape(val)?,
-        "root-image-options" => c.root_image_options = deserialize_mount_options(Some(val))?,
+        "root-image-options" => {
+            c.root_image_options = deserialize_mount_options(Some(val))?.map(Box::new)
+        }
         "root-verity" => c.root_verity = Some(val.into()),
         "root-hash-path" => c.root_hash_path = Some(val.into()),
         "root-hash-sig-path" => c.root_hash_sig_path = Some(val.into()),

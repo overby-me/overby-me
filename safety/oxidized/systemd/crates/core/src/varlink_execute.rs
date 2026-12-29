@@ -290,7 +290,7 @@ pub fn unit_exec_context_build_json(m: &Manager, u: UnitIdx) -> Result<Value> {
         .string_non_empty("RootMStack", c.root_mstack.as_deref())
         .non_null(
             "RootImageOptions",
-            mount_options_build_json(c.root_image_options.as_ref()),
+            mount_options_build_json(c.root_image_options.as_deref()),
         )
         .boolean("RootEphemeral", c.root_ephemeral)
         .base64_non_empty("RootHash", &c.root_hash)

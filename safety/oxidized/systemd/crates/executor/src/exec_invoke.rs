@@ -2648,7 +2648,7 @@ fn apply_mount_namespace(s: &mut Sandbox, params: &ExecParameters, ids: (u32, u3
         runtime_scope,
 
         rootfs: Some(&mut s.rootfs),
-        root_image_options: context.root_image_options.as_ref(),
+        root_image_options: context.root_image_options.as_deref(),
         root_image_policy: context.root_image_policy.as_ref().or(Some(&SERVICE)),
 
         read_write_paths: &read_write_paths,

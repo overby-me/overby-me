@@ -836,7 +836,7 @@ pub fn config_parse_root_image_options(
             .get_or_insert_with(MountOptions::default)
             .set(designator, Some(resolved));
     }
-    m[u].exec_mut().root_image_options = options;
+    m[u].exec_mut().root_image_options = options.map(Box::new);
     Ok(false)
 }
 

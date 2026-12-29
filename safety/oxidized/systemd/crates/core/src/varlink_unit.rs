@@ -67,8 +67,8 @@ fn emergency_action_build_json(action: EmergencyAction) -> Value {
 }
 
 fn unit_dependencies_build_json(m: &Manager, u: UnitIdx, d: UnitDependency) -> Value {
-    match m[u].dependencies.get(&d) {
-        Some(others) => list_build_json(others.keys(), |other| Value::from(m[*other].id.as_str())),
+    match m[u].dependencies.get(d) {
+        Some(others) => list_build_json(others.keys(), |other| Value::from(m[other].id.as_str())),
         None => Value::NULL,
     }
 }

@@ -87,10 +87,10 @@ fn property_get_dependencies(
 ) -> BusResult {
     let others: Vec<_> = m[u]
         .dependencies
-        .get(&d)
+        .get(d)
         .into_iter()
         .flat_map(|l| l.keys())
-        .map(|o| &m[*o].id)
+        .map(|o| &m[o].id)
         .collect();
     Ok(reply.append(&others)?)
 }

@@ -277,8 +277,13 @@ fn devices(m: &mut Manager) {
         ["foo@sys-devices-virtual-net-lo.service"]
     );
     let wanted = m.unit("foo@sys-devices-virtual-net-lo.service").unwrap();
-    assert!(m[u].dependencies[&UnitDependency::Wants].contains_key(&wanted));
-    assert!(!m[other].dependencies.contains_key(&UnitDependency::Wants));
+    assert!(
+        m[u].dependencies
+            .get(UnitDependency::Wants)
+            .unwrap()
+            .contains(wanted)
+    );
+    assert!(m[other].dependencies.get(UnitDependency::Wants).is_none());
     assert_eq!(
         m.devices_by_sysfs["/sys/devices/virtual/net/lo"],
         [other, u]

@@ -4,9 +4,6 @@
 //! beyond that: the numbers for x32, system calls the kernel dropped, and the negative numbers that
 //! stand for system calls an architecture does not have.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
 macro_rules! architectures {
     ($($name:ident = $token:literal,)*) => {
         $(pub const $name: u32 = $token;)*
@@ -77,57 +74,90 @@ pub const NATIVE_ARCH: u32 = if cfg!(all(target_arch = "x86_64", target_pointer_
     panic!("the numbers of system calls are not known for this architecture")
 };
 
+const TEXT: &str = include_str!("syscall_list.txt");
+
+/// Without pointers, which every process would have to relocate.
+#[derive(Clone, Copy)]
 struct Row {
-    name: &'static str,
+    /// Where the name is in the text.
+    start: u16,
+    length: u8,
     /// The negative number for architectures that do not have it, 0 if they all do.
     pseudo: i32,
     /// By architecture, -1 if there is none.
     numbers: [i32; ARCHITECTURES.len()],
 }
 
-struct Table {
-    rows: Vec<Row>,
-    by_name: HashMap<&'static str, usize>,
-    /// Per architecture, the real numbers only.
-    by_number: Vec<HashMap<i32, usize>>,
-    by_pseudo: HashMap<i32, usize>,
+impl Row {
+    fn name(&self) -> &'static str {
+        let start = usize::from(self.start);
+        TEXT.get(start..start + usize::from(self.length))
+            .unwrap_or_default()
+    }
 }
 
-fn table() -> &'static Table {
-    static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut t = Table {
-            rows: Vec::new(),
-            by_name: HashMap::new(),
-            by_number: vec![HashMap::new(); ARCHITECTURES.len()],
-            by_pseudo: HashMap::new(),
-        };
-        // It has fchroot, which libseccomp 2.6.2 lacks: the sets name it and the kernel has it.
-        for line in include_str!("syscall_list.txt").lines().skip(1) {
-            let mut words = line.split(' ');
-            let mut row = Row {
-                name: words.next().unwrap_or_default(),
-                pseudo: 0,
-                numbers: [-1; _],
-            };
-            row.pseudo = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
-            let i = t.rows.len();
-            for (arch, word) in words.take(ARCHITECTURES.len()).enumerate() {
-                if let Ok(nr) = word.parse() {
-                    row.numbers[arch] = nr;
-                    t.by_number[arch].entry(nr).or_insert(i);
-                }
-            }
-            if row.pseudo != 0 {
-                // libseccomp gave switch_endian and sys_debug_setcontext the same one, by mistake,
-                // and takes it for the latter. Only filters for other architectures would tell.
-                t.by_pseudo.insert(row.pseudo, i);
-            }
-            t.by_name.insert(row.name, i);
-            t.rows.push(row);
+/// Sorted by name. It has fchroot, which libseccomp 2.6.2 lacks: the sets name it and the kernel has it.
+static ROWS: [Row; n_rows()] = parse();
+
+/// The first line has the names of the columns.
+const fn n_rows() -> usize {
+    let text = TEXT.as_bytes();
+    let (mut i, mut lines) = (0, 0);
+    while i < text.len() {
+        lines += (text[i] == b'\n') as usize;
+        i += 1;
+    }
+    lines - 1
+}
+
+const fn parse() -> [Row; n_rows()] {
+    let text = TEXT.as_bytes();
+    assert!(text.len() <= u16::MAX as usize, "the places fit");
+    let mut rows = [Row {
+        start: 0,
+        length: 0,
+        pseudo: 0,
+        numbers: [-1; _],
+    }; _];
+    let mut i = 0;
+    while text[i] != b'\n' {
+        i += 1;
+    }
+    let mut row = 0;
+    while row < rows.len() {
+        i += 1;
+        let start = i;
+        while text[i] != b' ' {
+            i += 1;
         }
-        t
-    })
+        rows[row].start = start as u16;
+        rows[row].length = (i - start) as u8;
+        let mut column = 0;
+        while text[i] != b'\n' {
+            i += 1;
+            let negative = text[i] == b'-';
+            i += negative as usize;
+            let digits = i;
+            let mut n = 0;
+            while text[i].is_ascii_digit() {
+                n = 10 * n + (text[i] - b'0') as i32;
+                i += 1;
+            }
+            if column == 0 {
+                rows[row].pseudo = if negative { -n } else { n };
+            } else if i > digits {
+                rows[row].numbers[column - 1] = n;
+            }
+            column += 1;
+        }
+        row += 1;
+    }
+    rows
+}
+
+fn row_by_name(name: &str) -> Option<&'static Row> {
+    let i = ROWS.binary_search_by(|r| r.name().cmp(name)).ok()?;
+    ROWS.get(i)
 }
 
 fn column(arch: u32) -> Option<usize> {
@@ -160,15 +190,13 @@ pub(crate) fn is_multiplexable(pseudo: i32) -> bool {
 
 /// The real number, unlike with [`seccomp_syscall_resolve_name_arch`].
 pub(crate) fn syscall_number(arch: u32, name: &str) -> Option<u32> {
-    let t = table();
-    u32::try_from(t.rows[*t.by_name.get(name)?].numbers[column(arch)?]).ok()
+    u32::try_from(row_by_name(name)?.numbers[column(arch)?]).ok()
 }
 
 /// The number of a system call on an architecture. It is negative if the architecture does not have
 /// that system call, or if there is more than one way to make it.
 pub fn seccomp_syscall_resolve_name_arch(arch: u32, name: &str) -> Option<i32> {
-    let t = table();
-    let row = &t.rows[*t.by_name.get(name)?];
+    let row = row_by_name(name)?;
     let arch = if arch == SCMP_ARCH_NATIVE {
         NATIVE_ARCH
     } else {
@@ -190,13 +218,15 @@ pub fn seccomp_syscall_resolve_name(name: &str) -> Option<i32> {
 
 /// The reverse of [`seccomp_syscall_resolve_name_arch`].
 pub fn seccomp_syscall_resolve_num_arch(arch: u32, nr: i32) -> Option<&'static str> {
-    let t = table();
-    let i = if nr < 0 {
-        t.by_pseudo.get(&nr)?
+    let row = if nr < 0 {
+        // libseccomp gave switch_endian and sys_debug_setcontext the same one, by mistake, and takes it for the latter. Only
+        // filters for other architectures would tell.
+        ROWS.iter().rfind(|r| r.pseudo == nr)
     } else {
-        t.by_number[column(arch)?].get(&nr)?
+        let column = column(arch)?;
+        ROWS.iter().find(|r| r.numbers[column] == nr)
     };
-    Some(t.rows[*i].name)
+    row.map(Row::name)
 }
 
 #[cfg(test)]
@@ -218,14 +248,28 @@ mod tests {
     }
 
     #[test]
+    fn the_table_is_that_of_the_text() {
+        assert_eq!(TEXT.lines().skip(1).count(), ROWS.len());
+        for (line, row) in TEXT.lines().skip(1).zip(&ROWS) {
+            let mut words = line.split(' ');
+            assert_eq!(words.next(), Some(row.name()));
+            let mut number = |none| words.next().map(|w| w.parse().unwrap_or(none));
+            assert_eq!(number(0), Some(row.pseudo), "{line}");
+            assert!(row.numbers.iter().all(|n| number(-1) == Some(*n)), "{line}");
+            assert_eq!(number(0), None);
+        }
+        assert!(ROWS.is_sorted_by(|a, b| a.name() < b.name()));
+    }
+
+    #[test]
     fn every_number_resolves_to_its_name() {
-        for row in &table().rows {
+        for row in &ROWS {
             for arch in ARCHITECTURES {
-                if let Some(nr) = seccomp_syscall_resolve_name_arch(*arch, row.name) {
+                if let Some(nr) = seccomp_syscall_resolve_name_arch(*arch, row.name()) {
                     let name = seccomp_syscall_resolve_num_arch(*arch, nr).unwrap();
                     // On arm sync_file_range2() goes by two names, and libseccomp has one pseudo
                     // number for two system calls of ppc.
-                    let expected = match row.name {
+                    let expected = match row.name() {
                         "sync_file_range2" if nr >= 0 && *arch == SCMP_ARCH_ARM => {
                             "arm_sync_file_range"
                         }

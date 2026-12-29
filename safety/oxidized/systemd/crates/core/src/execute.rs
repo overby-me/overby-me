@@ -315,7 +315,8 @@ pub struct ExecContext {
     pub root_hash_sig_path: Option<String>,
     pub root_hash: Vec<u8>,
     pub root_hash_sig: Vec<u8>,
-    pub root_image_options: Option<MountOptions>,
+    /// Boxed, since it is large, hardly ever there, and each mount has an `ExecContext`.
+    pub root_image_options: Option<Box<MountOptions>>,
     pub root_mstack: Option<String>,
     pub root_ephemeral: bool,
     pub working_directory_missing_ok: bool,
@@ -1972,7 +1973,7 @@ pub fn exec_context_dump(c: &ExecContext, f: &mut String, prefix: &str) {
     }
     if let Some(options) = c
         .root_image_options
-        .as_ref()
+        .as_deref()
         .and_then(mount_options_to_string)
     {
         put!(f, "{prefix}RootImageOptions: {options}");

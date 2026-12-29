@@ -478,11 +478,11 @@ fn dump_settings(unit: &Unit, f: &mut String, prefix: &str) {
 
 fn dump_dependencies(m: &Manager, u: UnitIdx, f: &mut String, prefix: &str) {
     for d in UnitDependency::ALL {
-        for (other, info) in m[u].dependencies.get(d).into_iter().flatten() {
+        for (other, info) in m[u].dependencies.get(*d).into_iter().flat_map(|l| l.iter()) {
             let _ = writeln!(
                 f,
                 "{prefix}\t{d}: {} ({})",
-                m[*other].id,
+                m[other].id,
                 dependency_info_to_string(info)
             );
         }

@@ -95,11 +95,8 @@ fn dependencies_by_origin() {
     let m = &mut *manager;
     let [a, b, c] = ["a.service", "b.service", "c.service"].map(|name| load(m, name));
     let reload = |m: &Manager, from: UnitIdx, to: UnitIdx| {
-        let has = |u: UnitIdx, d, other| {
-            m[u].dependencies
-                .get(&d)
-                .is_some_and(|l| l.contains_key(&other))
-        };
+        let has =
+            |u: UnitIdx, d, other| m[u].dependencies.get(d).is_some_and(|l| l.contains(other));
         let both = (
             has(from, UnitDependency::PropagatesReloadTo, to),
             has(to, UnitDependency::ReloadPropagatedFrom, from),

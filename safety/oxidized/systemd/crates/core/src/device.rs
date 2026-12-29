@@ -530,9 +530,9 @@ fn device_is_bound_by_mounts(m: &mut Manager, u: UnitIdx, dev: &UdevDevice) -> b
 fn device_upgrade_mount_deps(m: &mut Manager, u: UnitIdx) {
     let others: Vec<UnitIdx> = m[u]
         .dependencies
-        .get(&UnitDependency::RequiredBy)
+        .get(UnitDependency::RequiredBy)
         .into_iter()
-        .flat_map(|d| d.keys().copied())
+        .flat_map(|d| d.keys())
         .collect();
     for other in others {
         if m[other].unit_type() != UnitType::Mount {

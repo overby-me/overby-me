@@ -262,7 +262,8 @@ fn everything() -> ExecContext {
         root_image_options: options(&[
             (PartitionDesignator::Root, "ro,dev"),
             (PartitionDesignator::Usr, "nosuid"),
-        ]),
+        ])
+        .map(Box::new),
         root_mstack: Some("/m stack".into()),
         root_ephemeral: true,
         working_directory_missing_ok: true,

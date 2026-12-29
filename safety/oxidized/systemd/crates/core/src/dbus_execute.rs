@@ -372,7 +372,7 @@ pub static BUS_EXEC_VTABLE: BusVtable = BusVtable::new(
         exec_property!("RootDirectory", "s", |c| &c.root_directory),
         exec_property!("RootImage", "s", |c| &c.root_image),
         exec_property!("RootImageOptions", "a(ss)", |c| mount_options_to_pairs(
-            c.root_image_options.as_ref()
+            c.root_image_options.as_deref()
         )),
         exec_property!("RootHash", "ay", |c| &c.root_hash),
         exec_property!("RootHashPath", "s", |c| &c.root_hash_path),
@@ -1055,7 +1055,7 @@ fn set_transient_root_image_options(
         let c = m[u].exec_mut();
         if let Some(options) = options {
             match &mut c.root_image_options {
-                None => c.root_image_options = Some(options),
+                None => c.root_image_options = Some(Box::new(options)),
                 Some(current) => {
                     // An empty string unsets.
                     for (current, new) in current.options.iter_mut().zip(options.options) {
