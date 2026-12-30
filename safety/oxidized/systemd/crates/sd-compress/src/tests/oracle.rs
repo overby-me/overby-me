@@ -412,3 +412,52 @@ fn levels() {
     }
     println!("{n} blobs");
 }
+
+/// What a header may ask for: windows and contents of zstd around libzstd's limit, and all dictionaries of xz, for which upstream sets
+/// none. Each stream goes on with a little data, and ends too early.
+#[test]
+#[ignore = "needs $COMPRESSION_LIBRARIES"]
+fn limits_of_memory() {
+    const LIMIT: u32 = 1 << 27;
+    libraries::load();
+    // Refused, and accepted, which is when data came out
+    let mut n = [0; 2];
+    let mut compare = |c: Compression, stream: &[u8], what: &str| {
+        let ours = decompress_ours(c, &[stream], usize::MAX);
+        assert_eq!(ours, decompress_theirs(c, &[stream], usize::MAX), "{what}");
+        n[usize::from(!ours.0.is_empty())] += 1;
+    };
+
+    // A block of one byte that is repeated 1000 times, and not the last one
+    let block = [0x42, 0x1f, 0, b'a'];
+    let zstd = |header: &[u8]| [&[0x28, 0xb5, 0x2f, 0xfd], header, &block].concat();
+    for window in 0..=u8::MAX {
+        let what = format!("window {window:#x}");
+        compare(Compression::Zstd, &zstd(&[0, window]), &what);
+        let size = [&[0x80, window][..], &(LIMIT + 2).to_le_bytes()].concat();
+        compare(Compression::Zstd, &zstd(&size), &what);
+    }
+    for size in [LIMIT - 1, LIMIT, LIMIT + 1, LIMIT + 2, 1 << 31, u32::MAX] {
+        let single_segment = [&[0xa0][..], &size.to_le_bytes()].concat();
+        compare(
+            Compression::Zstd,
+            &zstd(&single_segment),
+            &format!("{size} bytes"),
+        );
+    }
+
+    let xz = compress_theirs(Compression::Xz, &[b"a"]);
+    for dictionary in 0..=u8::MAX {
+        let mut xz = xz[..xz.len() - 12].to_vec();
+        // The properties of LZMA2 in the header of the block, which is behind that of the stream
+        assert_eq!(xz[12..16], [2, 0, 0x21, 1]);
+        xz[16] = dictionary;
+        let crc = crate::xz::crc32(0, &xz[12..20]);
+        xz[20..24].copy_from_slice(&crc.to_le_bytes());
+        compare(Compression::Xz, &xz, &format!("dictionary {dictionary}"));
+    }
+    // Windows of 1 KiB to 128 MiB twice, three contents, and the dictionaries: 41, or less if there is no memory for more than 768 MiB.
+    let without = 2 * 137 + 3;
+    assert_eq!(n[0] + n[1], 774);
+    assert!((without + 36..=without + 41).contains(&n[1]), "{n:?}");
+}

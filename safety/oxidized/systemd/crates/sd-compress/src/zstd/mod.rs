@@ -16,8 +16,8 @@ mod lazy;
 
 const MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 const BLOCK_SIZE_MAX: usize = 128 * 1024;
-/// ZSTD_WINDOWLOG_LIMIT_DEFAULT: what needs more memory than that is refused, unless all of it is wanted.
-const WINDOW_SIZE_MAX: u64 = 1 << 27;
+/// ZSTD_MAXWINDOWSIZE_DEFAULT: what needs more memory than that is refused, unless all of it is wanted.
+const WINDOW_SIZE_MAX: u64 = (1 << 27) + 1;
 /// ZSTD_WINDOWLOG_MAX
 const WINDOW_LOG_MAX: u8 = 31;
 
