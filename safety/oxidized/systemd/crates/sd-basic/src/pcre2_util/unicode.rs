@@ -272,12 +272,15 @@ impl Break {
     }
 }
 
-/// The end of the `\X` that begins at a position before the end. `next` is `char_at()`, or the same for bytes.
+/// The end of the `\X` that begins at a position before the end. `next` is `char_at()`, or the same for bytes. `flags` is where the last
+/// call has counted the halves of flags before a position, and what came out: to count them all each time would take the square of
+/// their number.
 pub fn end_of_grapheme(
     s: &[u8],
     at: usize,
     next: impl Fn(&[u8], usize) -> (u32, usize),
     previous: impl Fn(&[u8], usize) -> usize,
+    flags: &mut (usize, usize),
 ) -> usize {
     let (c, mut at) = next(s, at);
     let mut left = Break::of(c);
@@ -295,13 +298,19 @@ pub fn end_of_grapheme(
             // An even number of them before this one, also of those before the start
             let mut n = 0;
             let mut before = previous(s, at);
+            let position = before;
             while before > 0 {
+                if before == flags.0 {
+                    n += flags.1;
+                    break;
+                }
                 before = previous(s, before);
                 if Break::of(next(s, before).0) != Break::RegionalIndicator {
                     break;
                 }
                 n += 1;
             }
+            *flags = (position, n);
             if n % 2 == 1 {
                 break;
             }

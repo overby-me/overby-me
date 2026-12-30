@@ -1506,24 +1506,39 @@ impl<'a> Parser<'a> {
     }
 
     /// `\d` and the like
-    fn class_escape(&self, c: u8, f: &Flags) -> Option<Set> {
-        let ucp = self.options.ucp;
+    fn class_escape(&mut self, c: u8, f: &Flags) -> Option<Set> {
+        // Those that have to be put together from Unicode's tables once are enough.
+        let key = (vec![b'\\', c], false, false);
+        let is_from_tables = self.options.ucp
+            && match c.to_ascii_lowercase() {
+                b'd' => !f.ascii_digits,
+                b'w' => !f.ascii_words,
+                b's' => !f.ascii_spaces,
+                _ => false,
+            };
+        if is_from_tables && let Some(s) = self.known_properties.get(&key) {
+            return Some(s.clone());
+        }
         let s = match c.to_ascii_lowercase() {
-            b'd' if ucp && !f.ascii_digits => unicode::categories(&["Nd"]),
+            b'd' if is_from_tables => unicode::categories(&["Nd"]),
             b'd' => Set::of(|c| c.is_ascii_digit()),
-            b'w' if ucp && !f.ascii_words => property::word(),
+            b'w' if is_from_tables => property::word(),
             b'w' => Set::of(is_word),
-            b's' if ucp && !f.ascii_spaces => property::space(),
+            b's' if is_from_tables => property::space(),
             b's' => Set::of(is_space),
             b'h' => property::horizontal_space(),
             b'v' => property::vertical_space(),
             _ => return None,
         };
-        Some(if c.is_ascii_uppercase() {
+        let s = if c.is_ascii_uppercase() {
             s.inverted()
         } else {
             s
-        })
+        };
+        if is_from_tables {
+            self.known_properties.insert(key, s.clone());
+        }
+        Some(s)
     }
 
     fn property(&mut self, negate: bool, f: &Flags) -> Parse<Set> {

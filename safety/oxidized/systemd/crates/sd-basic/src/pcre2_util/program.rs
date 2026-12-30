@@ -540,6 +540,18 @@ impl<'a> Compiler<'a> {
         self.program.n_marks - 1
     }
 
+    /// The same `n` times. If nothing comes of it once is enough, or groups with a number of times around each other would take forever.
+    fn times(&mut self, n: u32, node: &'a Node) -> Parse<()> {
+        for _ in 0..n {
+            let before = self.here();
+            self.node(node)?;
+            if self.here() == before {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn repeat(&mut self, node: &'a Node, min: u32, max: Option<u32>, lazy: bool) -> Parse<()> {
         let single = match node {
             Node::Set(s) | Node::Class(s) => Some(Set::clone(s)),
@@ -583,9 +595,7 @@ impl<'a> Compiler<'a> {
             _ => max,
         };
         let Some(max) = max else {
-            for _ in 1..min {
-                self.node(node)?;
-            }
+            self.times(min.saturating_sub(1), node)?;
             let skip = match min {
                 0 => Some(self.push(Inst::Fail)?),
                 _ => None,
@@ -601,13 +611,16 @@ impl<'a> Compiler<'a> {
             }
             return Ok(());
         };
-        for _ in 0..min {
-            self.node(node)?;
-        }
+        self.times(min, node)?;
         let mut splits = Vec::new();
         for _ in min..max {
-            splits.push(self.push(Inst::Fail)?);
+            let split = self.push(Inst::Fail)?;
             self.node(node)?;
+            if self.here() == split + 1 {
+                self.program.code.pop();
+                break;
+            }
+            splits.push(split);
         }
         let end = self.here();
         for s in splits {

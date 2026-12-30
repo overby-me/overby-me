@@ -326,3 +326,35 @@ fn a_pattern_cannot_take_all_memory() {
         "parentheses are too deeply nested"
     );
 }
+
+/// The limits are about steps back, and these did not take many: only what is between them took forever.
+#[test]
+fn what_is_not_a_step_back_counts_as_well() {
+    let find = |pattern: &str, text: &[u8]| {
+        let started = std::time::Instant::now();
+        let result = Pattern::new(pattern.as_bytes(), false).unwrap().find(text);
+        let time = started.elapsed();
+        assert!(time.as_secs() < 60, "{pattern}: {time:?}");
+        result
+    };
+    // Groups that nothing comes of, each repeated on its own
+    let empty = "(?:(?:(?:){65535}){65535}){65535}";
+    assert_eq!(find(empty, b""), Ok(Some(0..0)));
+    assert_eq!(find(&empty.replace('{', "{0,"), b""), Ok(Some(0..0)));
+
+    let limit = "(*LIMIT_MATCH=100000)";
+    let too_much = Err("match limit exceeded");
+    // Many instructions that all match
+    let long = format!(r"{limit}\C*?(?:\B){{20000}}[yz]");
+    assert_eq!(find(&long, &[b'a'; 1000]), too_much);
+    // What was captured is looked at again at the end of each of the groups.
+    let atomic = format!(
+        "{limit}{}(?:(a)|b)*{}[yz]",
+        "(?>".repeat(200),
+        ")".repeat(200)
+    );
+    assert_eq!(find(&atomic, &[b'a'; 1000]), too_much);
+    // For each of these flags all that come before it were counted.
+    let flags = "\u{1f1e6}".repeat(1000);
+    assert_eq!(find(r"(*UTF)\X*[yz]", flags.as_bytes()), Ok(None));
+}

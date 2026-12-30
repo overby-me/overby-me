@@ -3,6 +3,7 @@
 //! Everything that has to be undone for that is on one stack, also where groups, assertions and calls begin and end. So the
 //! depth of a pattern or of its recursions costs memory, which has a limit, but no stack of the program.
 
+use std::cell::Cell;
 use std::ops::Range;
 
 use super::program::{Inst, Program, Starts, compile, required_byte, starts};
@@ -21,8 +22,12 @@ const E_KEEP: Error = "disallowed use of \\K in lookaround";
 const MATCH_LIMIT: u32 = 10_000_000;
 /// In bytes
 const MEMORY_MAX: usize = 20 * 1024 * 1024;
-/// So many bytes that were looked at or copied count as one step back.
+/// What costs time without a step back: so many bytes that were looked at or copied count as one.
 const BYTES_PER_STEP: usize = 1024;
+/// An instruction takes as long as so many bytes, and so does an entry of the stack.
+const BYTES_PER_INST: usize = 16;
+/// To find out what goes with a character takes longer.
+const BYTES_PER_CHARACTER: usize = 128;
 /// The limits are looked at whenever the stack has grown by so many entries.
 const CHECK_INTERVAL: usize = 1024;
 
@@ -151,8 +156,8 @@ struct Context {
 }
 
 struct Call {
-    /// Of a copy of the registers, in steps
-    cost: u32,
+    /// Of a copy of the registers, in bytes
+    cost: usize,
     group: usize,
     /// The list of groups whose contents are not lost
     keep: usize,
@@ -190,6 +195,8 @@ struct State {
     /// Of the subject
     end: usize,
     steps: u32,
+    /// What did not count as a step yet, in bytes
+    work: usize,
     /// How long the stack may become until the limits are looked at
     next_check: usize,
     /// So many `Undo::Registers` there are
@@ -199,12 +206,21 @@ struct State {
     /// How far anything has looked
     last_used: usize,
     ignored_skips: usize,
+    /// So many characters that flags are made of come right before a position. That does not change while one goes forward and back.
+    flags: (usize, usize),
 }
 
 impl State {
     fn charge(&mut self, bytes: usize) {
-        let steps = u32::try_from(bytes / BYTES_PER_STEP).unwrap_or(u32::MAX);
-        self.steps = self.steps.saturating_add(steps);
+        self.work = self.work.saturating_add(bytes);
+    }
+
+    /// After so many instructions the last one did not match.
+    fn step_back(&mut self, n: usize) {
+        self.charge(n * BYTES_PER_INST);
+        let steps = u32::try_from(self.work / BYTES_PER_STEP).unwrap_or(u32::MAX);
+        self.steps = self.steps.saturating_add(1).saturating_add(steps);
+        self.work %= BYTES_PER_STEP;
     }
 
     fn capture(&mut self, group: usize, from: usize, to: usize) {
@@ -280,6 +296,7 @@ impl State {
     /// Forgets about the choices since `base`, but not about how to restore the registers.
     fn commit(&mut self, base: usize) {
         let mut keep = base;
+        self.charge((self.undo.len() - base) * BYTES_PER_INST);
         for i in base..self.undo.len() {
             if matches!(
                 self.undo[i],
@@ -323,7 +340,7 @@ impl State {
     fn return_from_call(&mut self, lists: &[Vec<usize>]) -> usize {
         let c = &self.calls[self.call];
         let mut r = c.registers.clone();
-        self.steps = self.steps.saturating_add(c.cost);
+        self.work = self.work.saturating_add(c.cost);
         for group in std::iter::once(&0).chain(&lists[c.keep]) {
             r.groups[*group] = self.r.groups[*group];
         }
@@ -419,11 +436,13 @@ impl Pattern {
             call: UNSET,
             end: subject.len(),
             steps: 0,
+            work: 0,
             next_check: 0,
             n_registers: 0,
             n_skips: 0,
             last_used: 0,
             ignored_skips: 0,
+            flags: (UNSET, 0),
         };
         let newline = self.options.newline;
         let mut start = 0;
@@ -518,9 +537,16 @@ impl Pattern {
         }
     }
 
-    fn end_of_grapheme(&self, s: &[u8], at: usize) -> usize {
-        let next = |s: &[u8], at| self.next(s, at);
-        unicode::end_of_grapheme(s, at, next, |s, at| self.previous(s, at))
+    fn end_of_grapheme(&self, st: &mut State, s: &[u8], at: usize) -> usize {
+        let n = Cell::new(0);
+        let next = |s: &[u8], at| {
+            n.set(n.get() + 1);
+            self.next(s, at)
+        };
+        let previous = |s: &[u8], at| self.previous(s, at);
+        let end = unicode::end_of_grapheme(s, at, next, previous, &mut st.flags);
+        st.charge(n.get() * BYTES_PER_CHARACTER);
+        end
     }
 
     fn holds(&self, a: Assertion, s: &[u8], at: usize) -> bool {
@@ -551,9 +577,10 @@ impl Pattern {
     }
 
     /// The first group of a list that is set
-    fn first_set(&self, st: &State, list: usize) -> Next {
-        self.program.lists[list]
-            .iter()
+    fn first_set(&self, st: &mut State, list: usize) -> Next {
+        let list = &self.program.lists[list];
+        st.charge(list.len());
+        list.iter()
             .map(|n| st.r.groups[*n])
             .find(|(from, _)| *from != UNSET)
     }
@@ -586,7 +613,9 @@ impl Pattern {
         let limit = self.options.limit_match.unwrap_or(MATCH_LIMIT);
         let limit = limit.min(MATCH_LIMIT);
         let (mut pc, mut at) = (0, at);
+        let mut n = 0;
         loop {
+            n += 1;
             let next = match &self.program.code[pc] {
                 Inst::Match | Inst::Accept(false) if st.call == UNSET => {
                     let start = st.r.groups[0].0;
@@ -619,7 +648,7 @@ impl Pattern {
                 (pc, at) = next;
                 continue;
             }
-            st.steps = st.steps.saturating_add(1);
+            st.step_back(std::mem::take(&mut n));
             st.last_used = st.last_used.max(at);
             if st.steps > limit {
                 return Err(E_MATCH_LIMIT);
@@ -754,6 +783,7 @@ impl Pattern {
             }
             Inst::UnlessCalled(list, otherwise) => {
                 let list = &self.program.lists[*list];
+                st.charge(list.len());
                 let is_called = (st.calls.get(st.call))
                     .is_some_and(|c| list.is_empty() || list.contains(&c.group));
                 Some((if is_called { pc + 1 } else { *otherwise }, at))
@@ -832,21 +862,16 @@ impl Pattern {
         at: usize,
     ) -> Next {
         match inst {
-            Inst::Grapheme if at < s.len() => {
-                let end = self.end_of_grapheme(s, at);
-                st.charge(end - at);
-                Some((pc + 1, end))
-            }
+            Inst::Grapheme if at < s.len() => Some((pc + 1, self.end_of_grapheme(st, s, at))),
             Inst::ManyGraphemes(min, max) => {
-                let (start, mut low, mut at, mut n) = (at, at, at, 0);
+                let (mut low, mut at, mut n) = (at, at, 0);
                 while n < *max && at < s.len() {
-                    at = self.end_of_grapheme(s, at);
+                    at = self.end_of_grapheme(st, s, at);
                     n += 1;
                     if n == *min {
                         low = at;
                     }
                 }
-                st.charge(at - start);
                 if n < *min {
                     return None;
                 }
@@ -932,10 +957,10 @@ impl Pattern {
             outer = st.calls.get(c.outer);
         }
         let registers = 3 * st.r.opens.len() + st.r.marks.len();
-        let steps = st.steps;
-        st.charge(size_of::<usize>() * registers);
+        let cost = size_of::<usize>() * registers;
+        st.charge(cost);
         st.calls.push(Call {
-            cost: st.steps - steps,
+            cost,
             group,
             keep,
             next: pc + 1,
