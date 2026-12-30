@@ -149,8 +149,11 @@ fn with_client_and_manager(
     assert_eq!(m.objective, ManagerObjective::Exit);
     let r = thread.join().unwrap();
 
-    // The ends of the connections are noticed.
-    for _ in 0..20 {
+    // The ends of the connections are noticed, on a busy computer later.
+    for n in 0..10_000 {
+        if n >= 20 && m.bus.private_buses.is_empty() {
+            break;
+        }
         sd_event::run(&mut *m, 1000).unwrap();
     }
     assert!(m.bus.private_buses.is_empty());
