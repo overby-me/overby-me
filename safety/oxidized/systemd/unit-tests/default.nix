@@ -149,6 +149,11 @@ in
       boot.kernelParams = ["dm_verity.keyring_unsealed=1"];
       # One of curl's tests wants that name.
       networking.hosts."::1" = ["ip6-localhost"];
+      # The virtual smart card reader of sd-fido2's tests.
+      services.pcscd = {
+        enable = true;
+        plugins = [pkgs.vsmartcard-vpcd];
+      };
       services.resolved.enable = true;
       services.homed.enable = true;
       services.userdbd.enable = true;

@@ -69,9 +69,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   that OpenSSL or GnuTLS let pass: constraints for names that are empty or not in the certificate of an authority, an excluded name below a wildcard, an
   authority without a name, an extension that is there twice. It also finds a path where they stop at the first one that does not work.
   `crates/sd-tls/src/tests/limbo.rs` has all differences.
-- **Gap**: with the same option FIDO2 tokens are only found at the USB port and at NFC readers that the kernel has a driver for. libfido2, which the
-  default build uses, also asks pcscd, the daemon for smart card readers. A token that says it has more than 256 answers to one question is refused,
-  where libfido2 reserves memory for as many as the token likes.
+- **Accepted**: with the same option a FIDO2 token that says it has more than 256 answers to one question is refused, where libfido2 reserves memory
+  for as many as the token likes. So is a pcscd that says it has more than 1024 smart card readers.
 - **Accepted**: with SELinux, an invalid pattern in `file_contexts` only stops the labels of paths that begin like it, with libselinux those of
   every path that the pattern is tried for. A policy that is newer than the kernel is made older for it, as libsepol does it, but only down to version 33,
   which all kernels have that systemd supports.

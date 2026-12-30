@@ -3,16 +3,23 @@
 use crate::rust::Device;
 use crate::rust::frame::{CMD_CBOR, CMD_INIT, Link, REPORT_MAX, REPORT_MIN, Transport};
 use crate::rust::nfc::Card;
+use crate::rust::pcsc::{Daemon, Reader as SmartCardReader};
 use crate::tests::authenticator::{Authenticator, Fault, Random, Settings};
 use crate::tests::card::{Contactless, Direct};
+use crate::tests::pcscd::{Pcscd, State, Trouble};
 use crate::tests::reader::Reader;
+use crate::tests::vpcd::VirtualCard;
 use crate::{Algorithm, Assertion, Credential, DeviceInfo, Error, Info, Result};
 use sd_basic::memory_util::Erased;
+use std::io::Write;
+use std::os::unix::net::UnixStream;
 
 mod authenticator;
 mod card;
 mod library;
+mod pcscd;
 mod reader;
+mod vpcd;
 mod wiredata;
 
 pub use authenticator::decode;
@@ -229,7 +236,7 @@ fn comparison() {
         let r = library::with_device(&mut a, |d| converse(d, operations));
         (a, r)
     };
-    compare(5000, theirs, run);
+    compare(number("N", 5000), theirs, run);
 }
 
 /// The same at a reader, with a driver of the kernel in between
@@ -263,7 +270,164 @@ fn comparison_at_a_reader() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
-    compare(300, theirs, ours);
+    compare(number("N", 300), theirs, ours);
+}
+
+/// The same at a reader for smart cards. libpcsclite and ours speak to the same daemon, which is not always right.
+#[test]
+#[ignore = "needs libfido2"]
+fn comparison_at_a_smart_card_reader() {
+    let pcscd = Pcscd::new();
+    let state = |a: Authenticator| {
+        let n = a.settings().seed as usize / 2;
+        let part = [256, 240, 100, 17][n % 4];
+        let mut state = State::new([6, 6, 5, 4][n / 4 % 4], Some(Contactless::new(a, part)));
+        let after = 1 + n / 16 % 3;
+        state.trouble = match n / 256 % 32 {
+            0 => Trouble::Protocol,
+            1 => Trouble::Removed(after),
+            2 => Trouble::Short(after, n / 8192 % 4),
+            3 => Trouble::Long(after),
+            _ => Trouble::None,
+        };
+        state
+    };
+    let path = "pcsc://slot0";
+    let theirs = |a: Authenticator, operations: &[Operation]| {
+        let device = || crate::library::Device::open(path);
+        pcscd.with_token(state(a), || converse(device(), operations))
+    };
+    let ours = |a: Authenticator, operations: &[Operation]| {
+        pcscd.with_token(state(a), || converse(Device::open(path), operations))
+    };
+    compare(number("N", 3000), theirs, ours);
+
+    // Somebody has the card for himself every now and then.
+    let busy = |a: Authenticator| {
+        let mut state = state(a);
+        state.trouble = Trouble::Busy;
+        state
+    };
+    let theirs = |a: Authenticator, operations: &[Operation]| {
+        let device = || crate::library::Device::open(path);
+        pcscd.with_token(busy(a), || converse(device(), operations))
+    };
+    let ours = |a: Authenticator, operations: &[Operation]| {
+        pcscd.with_token(busy(a), || converse(Device::open(path), operations))
+    };
+    compare(3, theirs, ours);
+
+    // All that is there
+    let list =
+        |minor, readers: &[Option<&str>], card_at, devices: fn() -> Result<Vec<DeviceInfo>>| {
+            let a = Authenticator::new(&Settings::good(&[2], true));
+            let mut state = State::new(minor, Some(Contactless::new(a, 256)));
+            state.readers = readers.iter().map(|r| r.map(str::to_owned)).collect();
+            state.card_at = card_at;
+            pcscd.with_token(state, devices).1.unwrap()
+        };
+    let nine = ["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(Some);
+    let long = "x".repeat(127);
+    for minor in [4, 5, 6] {
+        for (readers, card_at, found) in [
+            (
+                &[Some("Größe 00 00")][..],
+                0,
+                Some(("pcsc://slot0", "Größe 00 00")),
+            ),
+            (
+                &[Some("a"), None, Some("b")],
+                2,
+                Some(("pcsc://slot1", "b")),
+            ),
+            (&[Some("a"), Some("b")], 0, Some(("pcsc://slot0", "a"))),
+            (&[Some(&long)], 0, Some(("pcsc://slot0", &long))),
+            (&nine, 7, Some(("pcsc://slot7", "h"))),
+            (&nine, 8, None),
+            (&[], 0, None),
+        ] {
+            let theirs = list(minor, readers, card_at, crate::library::devices);
+            assert_eq!(list(minor, readers, card_at, crate::rust::devices), theirs);
+            let found = found.map(|(path, product)| DeviceInfo {
+                path: path.into(),
+                manufacturer: "PC/SC".into(),
+                product: product.into(),
+            });
+            assert_eq!(theirs, Vec::from_iter(found));
+        }
+    }
+    pcscd.state().card = None;
+    for path in [
+        "pcsc://slot0",
+        "pcsc://slot1",
+        "pcsc://slot8",
+        "pcsc://slot",
+        "pcsc://slotx",
+        "pcsc:",
+    ] {
+        for r in [
+            crate::library::Device::open(path).err(),
+            Device::open(path).err(),
+        ] {
+            assert_eq!(r, Some(Error::INTERNAL), "{path}");
+        }
+    }
+}
+
+/// The same with pcscd itself, and with the token in a virtual reader
+#[test]
+#[ignore = "needs libfido2, and pcscd with the driver vpcd in a VM"]
+fn comparison_with_pcscd() {
+    // Another test replaces the daemon for all of its process.
+    const ALONE: &str = "SD_FIDO2_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--ignored", "--exact", "--nocapture"]);
+        c.arg("tests::comparison_with_pcscd").env(ALONE, "1");
+        c.env_remove("PCSCLITE_CSOCK_NAME");
+        assert!(c.status().unwrap().success());
+        return;
+    }
+    let card = VirtualCard::insert();
+    let list = |devices: fn() -> Result<Vec<DeviceInfo>>| {
+        let a = Authenticator::new(&Settings::good(&[2], true));
+        card.with_token(a, 256, devices).1.unwrap()
+    };
+    // pcscd looks for cards every now and then.
+    let mut there = Vec::new();
+    for _ in 0..100 {
+        there = list(crate::library::devices);
+        if !there.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    println!("{there:?}");
+    assert_eq!(there.len(), 1);
+    assert_eq!(there[0].path, "pcsc://slot0");
+    assert_eq!(list(crate::rust::devices), there);
+    // A card that is no token
+    for devices in [crate::rust::devices, crate::library::devices] {
+        assert_eq!(devices(), Ok(vec![]));
+    }
+
+    let path = "pcsc://slot0";
+    let part = |a: &Authenticator| [256, 240, 100, 17][a.settings().seed as usize / 2 % 4];
+    let theirs = |a: Authenticator, operations: &[Operation]| {
+        let part = part(&a);
+        let device = || crate::library::Device::open(path);
+        card.with_token(a, part, || converse(device(), operations))
+    };
+    let ours = |a: Authenticator, operations: &[Operation]| {
+        let part = part(&a);
+        card.with_token(a, part, || converse(Device::open(path), operations))
+    };
+    compare(number("N", 1000), theirs, ours);
+}
+
+/// From the environment
+fn number(name: &str, default: u64) -> u64 {
+    std::env::var(name).map_or(default, |s| s.parse().unwrap())
 }
 
 /// Both get a token, and return it when they are done.
@@ -272,9 +436,6 @@ fn compare(
     theirs: impl Fn(Authenticator, &[Operation]) -> (Authenticator, Conversation),
     ours: impl Fn(Authenticator, &[Operation]) -> (Authenticator, Conversation),
 ) {
-    let number =
-        |name: &str, default: u64| std::env::var(name).map_or(default, |s| s.parse().unwrap());
-    let rounds = number("N", rounds);
     // To look at one again
     let only = std::env::var("ROUND")
         .ok()
@@ -554,6 +715,154 @@ fn reports_of_all_sizes() {
     assert_eq!(link(64, REPORT_MAX + 1).err(), Some(Error::TX));
 }
 
+/// The first reader of the daemon at the other end of a socket
+fn at_smart_card_reader(socket: UnixStream) -> std::io::Result<SmartCardReader> {
+    let mut daemon = Daemon::with(socket)?;
+    let readers = daemon.readers()?;
+    daemon.open(readers.first().ok_or(std::io::ErrorKind::NotFound)?)
+}
+
+/// Does something with a token at a daemon, and returns what this said.
+fn with_pcscd(state: State, f: impl FnOnce(UnixStream)) -> Vec<u8> {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let state = std::sync::Mutex::new(state);
+    let said = std::thread::scope(|s| {
+        let daemon = s.spawn(|| {
+            let mut said = Vec::new();
+            pcscd::serve(&state, theirs, &mut said);
+            said
+        });
+        f(ours);
+        daemon.join().unwrap()
+    });
+    let state = state.into_inner().unwrap();
+    assert!(state.violations.is_empty(), "{:?}", state.violations);
+    assert_eq!(state.open_cards, 0);
+    said
+}
+
+fn secret_of_a_card(minor: u32) -> Vec<u8> {
+    let settings = Settings::good(&[2, 1], true);
+    let expected = Authenticator::new(&settings);
+    let card = Contactless::new(Authenticator::new(&settings), 100);
+    with_pcscd(State::new(minor, Some(card)), |socket| {
+        let card = at_smart_card_reader(socket).unwrap();
+        let mut d = Device::at_reader(Box::new(card)).unwrap();
+        let c = credential();
+        let id = d.make_credential(&c, Some("1234")).unwrap();
+        let mut a = Assertion::new(&[0; 32], c.rp_id, &id).unwrap();
+        a.set_salt(&[5; 32]).unwrap();
+        let secret = d.get_assertion(&a, Some("1234")).unwrap().unwrap();
+        assert_eq!(secret[..], expected.secret(&id, &[5; 32]));
+    })
+}
+
+#[test]
+fn smart_card_readers() {
+    for minor in [4, 5, 6] {
+        secret_of_a_card(minor);
+    }
+    // One without a card, and none
+    for (readers, card_at) in [(vec![Some("a".to_owned())], 1), (vec![], 0)] {
+        let card = Contactless::new(Authenticator::new(&Settings::good(&[2], true)), 256);
+        let mut state = State::new(6, Some(card));
+        (state.readers, state.card_at) = (readers, card_at);
+        with_pcscd(state, |socket| {
+            assert!(at_smart_card_reader(socket).is_err())
+        });
+    }
+}
+
+/// A daemon that says this, whatever it is asked
+fn with_answers<T>(answers: &[u8], f: impl FnOnce(std::io::Result<SmartCardReader>) -> T) -> T {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    theirs.write_all(answers).unwrap();
+    theirs.shutdown(std::net::Shutdown::Write).unwrap();
+    // It has to be there until the end, or the questions would fail.
+    let r = f(at_smart_card_reader(ours));
+    drop(theirs);
+    r
+}
+
+#[test]
+fn daemons_that_lie() {
+    let words = |w: &[u32]| -> Vec<u8> { w.iter().flat_map(|w| w.to_ne_bytes()).collect() };
+    let error =
+        |answers: &[&[u8]]| with_answers(&answers.concat(), |r| r.err().unwrap().to_string());
+    let start = words(&[4, 6, 0, 2, 77, 0]);
+    let mut readers = vec![0; 184];
+    readers[..128].fill(b'x');
+    let readers = [words(&[1]), readers].concat();
+    // Up to the name of the reader
+    let connected = |end: [u32; 5]| [vec![0; 132], words(&end)].concat();
+
+    let eof = "failed to fill whole buffer";
+    assert_eq!(error(&[]), eof);
+    assert_eq!(
+        error(&[&words(&[5, 0, 0x8010_001E])]),
+        "pcscd says 0x8010001e"
+    );
+    // It wants 4.5, but not even that
+    let refused = words(&[4, 5, 0x8010_001E]);
+    assert_eq!(error(&[&refused, &refused]), "pcscd says 0x8010001e");
+    assert_eq!(
+        error(&[&start[..12], &words(&[2, 0, 0x8010_0002])]),
+        "pcscd says 0x80100002"
+    );
+    assert_eq!(error(&[&start, &words(&[1025])]), "pcscd has 1025 readers");
+    assert_eq!(
+        error(&[&start, &words(&[u32::MAX])]),
+        "pcscd has 4294967295 readers"
+    );
+    assert_eq!(error(&[&start, &readers[..100]]), eof);
+    assert_eq!(
+        error(&[&start, &readers, &connected([2, 3, 1, 1, 0x8010_0069])]),
+        "pcscd says 0x80100069"
+    );
+    let what = "the card has the protocol 4";
+    assert_eq!(
+        error(&[&start, &readers, &connected([2, 3, 1, 4, 0])]),
+        what
+    );
+
+    let with_card = |answers: &[&[u8]], f: &dyn Fn(SmartCardReader)| {
+        let good = connected([2, 3, 1, 2, 0]);
+        let all = [&start, &readers, &good, &answers.concat()[..]].concat();
+        with_answers(&all, |r| f(r.unwrap()));
+    };
+    let sizes = |size, status| words(&[1, 2, 16, 1, 3, 16, size, status]);
+    for answer in [
+        &sizes(265, 0)[..],
+        &sizes(u32::MAX, 0),
+        &sizes(2, 0),
+        &sizes(2, 1),
+        &[1],
+    ] {
+        with_card(&[answer], &|mut c| assert_eq!(c.write(&[0]), None));
+    }
+    // libfido2 has 258 bytes for it.
+    with_card(&[&sizes(264, 0), &[7; 264]], &|mut c| {
+        c.write(&[0]).unwrap();
+        assert_eq!(c.read(&mut [0; 258]), None);
+    });
+    with_card(&[&sizes(0, 0), &sizes(3, 0), &[7; 3]], &|mut c| {
+        for size in [None, Some(3)] {
+            c.write(&[0]).unwrap();
+            assert_eq!(c.read(&mut [0; 258]), size);
+        }
+        assert_eq!(c.read(&mut [0; 258]), None);
+    });
+
+    // The end can come anywhere.
+    let said = secret_of_a_card(6);
+    for end in (0..said.len()).step_by(7) {
+        with_answers(&said[..end], |card| {
+            let device = card.ok().and_then(|c| Device::at_reader(Box::new(c)).ok());
+            device.map(|mut d| d.pin_retries())
+        });
+    }
+}
+
 /// Answers whatever the input has: messages with their length before them, or reports.
 struct Answers {
     input: std::vec::IntoIter<u8>,
@@ -631,6 +940,16 @@ fn ask_anything(data: &[u8]) {
     let Some((kind, answers)) = data.split_first() else {
         return;
     };
+    if kind & 0x20 != 0 {
+        with_answers(answers, |card| {
+            let device = card.ok().and_then(|c| Device::at_reader(Box::new(c)).ok());
+            if let Some(mut d) = device {
+                let _ = d.pin_retries();
+                let _ = d.make_credential(&credential(), Some("1234"));
+            }
+        });
+        return;
+    }
     let answers = Answers {
         input: answers.to_vec().into_iter(),
         raw: kind & 1 != 0,
@@ -710,6 +1029,7 @@ fn conversations() -> Vec<Vec<u8>> {
             }
         }
     }
+    all.extend([4, 6].map(|minor| [&[0x20], &secret_of_a_card(minor)[..]].concat()));
     // The first with reports
     all.push([&[1, 0x90, 0, 1][..], &[0; 57]].concat());
     all

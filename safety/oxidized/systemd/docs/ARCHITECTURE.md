@@ -176,7 +176,7 @@ certificates. What is security relevant and new here is worth a second look: the
 `sd-pam`, `sd-crypt-hash`, and `sd_tpm2::tss`.
 
 Some are translations, whose license has to stay with the source and to go along with the programs: the encoder for zstd and parts
-of the decoder of libzstd (`src/zstd/LICENSE` of `sd-compress`), `sd-fido2` of libfido2 (`LICENSE`), `sd-archive` of libarchive
+of the decoder of libzstd (`src/zstd/LICENSE` of `sd-compress`), `sd-fido2` of libfido2 (`LICENSE`) and pcsc-lite (`LICENSE-pcsclite`), `sd-archive` of libarchive
 (`LICENSE-libarchive`), `sd-crypt-hash` of libxcrypt (`LICENSE-libxcrypt`), `sd-pwquality` of libpwquality (`LICENSE-libpwquality`),
 `sd-xkb` of libxkbcommon (`LICENSE-libxkbcommon`). The tables of `sd-idn` come from files with the license of Unicode
 (`LICENSE-unicode`).
@@ -232,7 +232,7 @@ take the best there is, so that everything can be tried and reviewed, and say he
 | Certificates and public keys | `der` 0.8.3, `spki` 0.8.1, and the structures of RFC 5280 in `sd_crypto::x509` | the structures are ours. `x509-cert` has them too, but needs `flagset`, whose license is Apache-2.0 only | a certificate that we understand in another way than whoever signed it |
 | PKCS#7 signatures: dm-verity, Secure Boot | the structures of RFC 2315 in `sd_crypto::pkcs7`, and the signatures of the rows above | ours as well, since `cms` needs `x509-cert` | a disk image whose signature we take for good |
 | Sealing the journal: powers modulo a product of two primes, and finding these (**by default**) | `crypto-bigint` 0.7.12, `crypto-primes` 0.7.2 | never audited. They erase what they return, but not what they had in between | to break in, and to find an old state of the seal in the memory of `journalctl` or systemd-journald. Then older entries can be forged |
-| FIDO2 tokens: what passes between us and one at the USB port or an NFC reader | `p256` 0.14.0, `aes` 0.9.4, `cbc` 0.2.1, `hmac` 0.13.0, `hkdf` 0.13.0, `sha2` 0.11.3 | as above. The protocol is libfido2's, translated in `sd_fido2::rust` | to listen at the USB port, or near the reader, while somebody enters a PIN. Our key is another one each time, so there is only one try to measure anything |
+| FIDO2 tokens: what passes between us and one at the USB port, an NFC reader or one for smart cards | `p256` 0.14.0, `aes` 0.9.4, `cbc` 0.2.1, `hmac` 0.13.0, `hkdf` 0.13.0, `sha2` 0.11.3 | as above. The protocol is libfido2's, translated in `sd_fido2::rust` | to listen at the USB port, or near the reader, while somebody enters a PIN. Our key is another one each time, so there is only one try to measure anything |
 | TLS: the journal's programs, systemd-pull, systemd-imdsd, DNS over TLS | `rustls` 0.23.49, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0. What it leaves out is in `sd_tls`: a limit to what one key encrypts with AES-GCM, refusing an X25519 key that gives 0 and compressed points on the other curves, and whether a certificate belongs to its key. All but the last also know P-521, Ed448, keys for PSS only and short RSA keys, as OpenSSL and GnuTLS do. That goes through `sd_crypto` | to sit in the network, or just to connect |
 
 `sd-crypt`, with an option of its own, takes `blake2`, `ccm`, `ripemd`, `streebog` and `whirlpool` in addition. Nobody has written down here yet what is

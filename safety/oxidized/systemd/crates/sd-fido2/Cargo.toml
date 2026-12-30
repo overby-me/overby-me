@@ -3,8 +3,8 @@ name = "sd-fido2"
 version = "0.1.0"
 authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
-license = "LGPL-2.1-or-later AND BSD-2-Clause"
-description = "What systemd uses of libfido2: security tokens at the USB port, CTAP 2.0 and later"
+license = "LGPL-2.1-or-later AND BSD-2-Clause AND BSD-3-Clause"
+description = "What systemd uses of libfido2: security tokens, CTAP 2.0 and later"
 
 [package.metadata.fuzz]
 targets = ["lib"]

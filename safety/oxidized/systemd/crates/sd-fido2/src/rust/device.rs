@@ -8,6 +8,7 @@ use super::cbor::{Item, Value};
 use super::frame::{Link, Transport};
 use super::hid::Hid;
 use super::nfc::{self, Applet, Card};
+use super::pcsc;
 use super::pin::{Coordinates, Protocol, SharedSecret, authenticate, hash_pin};
 use crate::{Algorithm, Assertion, Credential, Error, Info, Result};
 
@@ -437,12 +438,14 @@ pub struct Device {
 impl Device {
     /// `INTERNAL` if there is no such device. The other errors come from the token.
     pub fn open(path: &str) -> Result<Self> {
-        match path.strip_prefix(nfc::PREFIX) {
-            Some(path) => {
-                let card = nfc::Target::open(path).ok_or(Error::INTERNAL)?;
-                Self::at_reader(Box::new(card))
-            }
-            None => Self::at_port(Box::new(Hid::open(path).ok_or(Error::INTERNAL)?)),
+        if let Some(path) = path.strip_prefix(nfc::PREFIX) {
+            let card = nfc::Target::open(path).ok_or(Error::INTERNAL)?;
+            Self::at_reader(Box::new(card))
+        } else if path.starts_with(pcsc::PREFIX) {
+            let card = pcsc::Reader::open(path).ok_or(Error::INTERNAL)?;
+            Self::at_reader(Box::new(card))
+        } else {
+            Self::at_port(Box::new(Hid::open(path).ok_or(Error::INTERNAL)?))
         }
     }
 

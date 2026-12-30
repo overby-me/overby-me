@@ -1,8 +1,7 @@
-//! Without libfido2, for tokens at the USB port and at NFC readers.
+//! Without libfido2, for tokens at the USB port, at NFC readers and at those for smart cards.
 //!
 //! [`hid`] finds the devices and passes reports to them and back, [`frame`] makes messages of the reports, [`nfc`] does all this for
-//! readers, [`cbor`] is what is in the
-//! messages, [`pin`] what both sides agree on so that nobody at the bus reads a PIN or a secret, and [`Device`] has the commands.
+//! readers of the kernel and [`pcsc`] for those of pcscd, [`cbor`] is what is in the messages, [`pin`] what both sides agree on so that nobody at the bus reads a PIN or a secret, and [`Device`] has the commands.
 //!
 //! It never takes more memory than for one message. A token can keep us waiting for as long as it wants, as with libfido2.
 
@@ -11,6 +10,7 @@ mod device;
 pub mod frame;
 mod hid;
 pub mod nfc;
+pub mod pcsc;
 mod pin;
 
 pub use device::Device;
@@ -40,6 +40,7 @@ pub fn dlopen_libfido2(_log_level: i32) -> sd_basic::Result {
 pub fn devices() -> Result<Vec<DeviceInfo>> {
     Ok(hid::devices()
         .chain(nfc::devices())
+        .chain(pcsc::devices())
         .take(DEVICES_MAX)
         .collect())
 }
