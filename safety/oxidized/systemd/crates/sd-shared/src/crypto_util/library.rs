@@ -173,6 +173,69 @@ symbol_table! {
     }
 }
 
+#[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+enum GENERAL_NAMES {}
+#[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+enum X509_ALGOR {}
+#[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+enum X509_PUBKEY {}
+#[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+enum X509_STORE {}
+#[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+enum X509_STORE_CTX {}
+#[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+enum X509_VERIFY_PARAM {}
+
+// What chain.rs calls. An ASN1_STRING and an entry of a name are declared as c_void.
+symbol_table! {
+    struct ChainFunctions {
+        ASN1_STRING_get0_data: unsafe extern "C" fn(*const c_void) -> *const c_uchar,
+        ASN1_STRING_length: unsafe extern "C" fn(*const c_void) -> c_int,
+        ASN1_STRING_to_UTF8: unsafe extern "C" fn(*mut *mut c_uchar, *const c_void) -> c_int,
+        EVP_PKEY_get_security_bits: unsafe extern "C" fn(*const EVP_PKEY) -> c_int,
+        GENERAL_NAMES_free: unsafe extern "C" fn(*mut GENERAL_NAMES),
+        GENERAL_NAME_get0_value: unsafe extern "C" fn(*const c_void, *mut c_int) -> *const c_void,
+        OPENSSL_sk_num: unsafe extern "C" fn(*const c_void) -> c_int,
+        OPENSSL_sk_value: unsafe extern "C" fn(*const c_void, c_int) -> *const c_void,
+        PEM_read_bio_X509_AUX: ReadPem<X509_st>,
+        X509_NAME_ENTRY_get_data: unsafe extern "C" fn(*const c_void) -> *const c_void,
+        X509_NAME_get_entry: unsafe extern "C" fn(*const X509_NAME, c_int) -> *const c_void,
+        X509_NAME_get_index_by_NID: unsafe extern "C" fn(*const X509_NAME, c_int, c_int) -> c_int,
+        X509_PUBKEY_get0_param: unsafe extern "C" fn(
+            *mut *mut c_void, *mut *const c_uchar, *mut c_int, *mut *const X509_ALGOR, *const X509_PUBKEY) -> c_int,
+        X509_STORE_CTX_free: unsafe extern "C" fn(*mut X509_STORE_CTX),
+        X509_STORE_CTX_get0_param: unsafe extern "C" fn(*const X509_STORE_CTX) -> *mut X509_VERIFY_PARAM,
+        X509_STORE_CTX_get_error: unsafe extern "C" fn(*const X509_STORE_CTX) -> c_int,
+        X509_STORE_CTX_init: unsafe extern "C" fn(
+            *mut X509_STORE_CTX, *mut X509_STORE, *mut X509_st, *mut OPENSSL_STACK) -> c_int,
+        X509_STORE_CTX_new: unsafe extern "C" fn() -> *mut X509_STORE_CTX,
+        X509_STORE_CTX_set_default: unsafe extern "C" fn(*mut X509_STORE_CTX, *const c_char) -> c_int,
+        X509_STORE_add_cert: unsafe extern "C" fn(*mut X509_STORE, *mut X509_st) -> c_int,
+        X509_STORE_free: unsafe extern "C" fn(*mut X509_STORE),
+        X509_STORE_new: unsafe extern "C" fn() -> *mut X509_STORE,
+        X509_VERIFY_PARAM_set_auth_level: unsafe extern "C" fn(*mut X509_VERIFY_PARAM, c_int),
+        X509_VERIFY_PARAM_set_depth: unsafe extern "C" fn(*mut X509_VERIFY_PARAM, c_int),
+        X509_VERIFY_PARAM_set_flags: unsafe extern "C" fn(*mut X509_VERIFY_PARAM, c_ulong) -> c_int,
+        X509_VERIFY_PARAM_set_hostflags: unsafe extern "C" fn(*mut X509_VERIFY_PARAM, c_uint),
+        X509_VERIFY_PARAM_set_time: unsafe extern "C" fn(*mut X509_VERIFY_PARAM, libc::time_t),
+        X509_check_host: unsafe extern "C" fn(
+            *mut X509_st, *const c_char, usize, c_uint, *mut *mut c_char) -> c_int,
+        X509_check_ip: unsafe extern "C" fn(*mut X509_st, *const c_uchar, usize, c_uint) -> c_int,
+        X509_get_X509_PUBKEY: unsafe extern "C" fn(*const X509_st) -> *const X509_PUBKEY,
+        X509_get_ext_d2i: unsafe extern "C" fn(
+            *const X509_st, c_int, *mut c_int, *mut c_int) -> *mut GENERAL_NAMES,
+        X509_get_extension_flags: unsafe extern "C" fn(*mut X509_st) -> u32,
+        X509_get_key_usage: unsafe extern "C" fn(*mut X509_st) -> u32,
+        X509_get_signature_info: unsafe extern "C" fn(
+            *mut X509_st, *mut c_int, *mut c_int, *mut c_int, *mut u32) -> c_int,
+        X509_verify_cert: unsafe extern "C" fn(*mut X509_STORE_CTX) -> c_int,
+        X509_verify_cert_error_string: unsafe extern "C" fn(c_long) -> *const c_char,
+        i2d_X509_ALGOR: ToDer<X509_ALGOR>,
+        i2d_X509_NAME: ToDer<X509_NAME>,
+        i2d_X509_PUBKEY: ToDer<X509_PUBKEY>,
+    }
+}
+
 // Pointers to an OSSL_LIB_CTX or ENGINE are always NULL in these functions, and declared as c_void.
 symbol_table! {
     struct LibCrypto {
@@ -340,12 +403,17 @@ symbol_table! {
         OSSL_set_max_threads: unsafe extern "C" fn(*mut c_void, u64) -> c_int,
     }
     groups {
+        // Whoever needs them fails without them, and nobody else.
+        chain: ChainFunctions,
         // Not in OpenSSL 4
         engine: EngineFunctions,
         // Not in a libcrypto that was built without it
         ui: UiFunctions,
     }
 }
+
+#[path = "chain.rs"]
+pub mod chain;
 
 fn libcrypto(log_level: i32) -> Result<&'static LibCrypto> {
     sd_basic::dlopen_note!("libcrypto.so.4", suggested);
