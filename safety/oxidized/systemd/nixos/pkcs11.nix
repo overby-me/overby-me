@@ -30,6 +30,7 @@ in
       environment.etc."pkcs11/modules/softhsm.module".source = "/run/softhsm.module";
       environment.systemPackages = with pkgs; [
         cryptsetup
+        jq
         opensc
         openssl
         softhsm
@@ -112,6 +113,15 @@ in
                   check(run("homectl activate alice", ("enter password", "wonderland-9")), "Security token not inserted, please enter password.")
                   configure(settings)
                   machine.succeed("homectl deactivate alice; homectl remove alice")
+
+      with subtest("Who has the module"):
+          configure("module: ${module}")
+          # It ends at the empty slot that SoftHSM always has.
+          run("systemd-cryptenroll --pkcs11-token-uri=list", env="-E SYSTEMD_LOG_LEVEL=debug -E SYSTEMD_LOG_TARGET=journal", result="failed")
+          loaded = machine.succeed("journalctl -b -o json --output-fields=MESSAGE,_COMM | jq -r 'select(.MESSAGE | tostring | startswith(\"opened module: \"))._COMM' | sort -u").split()
+          has_host = machine.execute("test -e ${package}/lib/systemd/systemd-driver-host")[0] == 0
+          # Upstream's says nothing.
+          assert loaded == ["systemd-driver-"] if has_host else "systemd-driver-" not in loaded, loaded
 
       with subtest("Too many wrong PINs"):
           out = run("systemd-cryptsetup attach secret /dev/vdb - pkcs11-uri=auto,tries=1", WRONG, (RIGHT[0], "9999"), (RIGHT[0], "9999"), env="-E SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE=0", result="failed")

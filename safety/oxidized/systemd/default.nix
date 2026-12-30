@@ -64,6 +64,7 @@ in {
         "radios"
         "tokens"
         "pkcs11"
+        "drivers"
         "terminal"
         "shutdown"
         "disks"
@@ -75,6 +76,13 @@ in {
         "report"
         "images"
       ]
+      # The same with drivers in a process of their own.
+      ++ map (name:
+        check "${name}-process" (pkgs:
+          import (./nixos + "/${name}.nix") {
+            inherit pkgs;
+            package = pkgs.oxidized-systemd.override {drivers = "process";};
+          })) ["pkcs11" "drivers"]
       ++ [
         (check "unit-tests" (pkgs:
           import ./unit-tests {

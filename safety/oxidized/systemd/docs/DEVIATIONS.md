@@ -291,6 +291,19 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Fixed**: if a module that is marked as critical cannot be started, the others are ended before they are unloaded.
 - **Fixed**: a module without a path is found in a directory that p11-kit was not built with, see [ARCHITECTURE.md](ARCHITECTURE.md#build-options).
 
+### Drivers in a process of their own
+
+`$SYSTEMD_OPTION_DRIVERS=process` puts modules for PKCS#11 and transports to a TPM into systemd-driver-host.
+[ARCHITECTURE.md](ARCHITECTURE.md#drivers-in-a-process-of-their-own) says what is different for a driver then. For the programs:
+
+- **Fixed**: a driver that crashes, exits or hangs is an error, where it takes the program along in C.
+- **Accepted**: a driver that takes longer than 90 seconds for an answer, or five minutes where somebody may have to do something, is ended.
+- **Accepted**: what a module prints is on standard error.
+- **Accepted**: each call takes 30 microseconds more. A module that finds objects without end is given up after a million of them, which takes half a minute
+  here. In C it never ends.
+- **Accepted**: the name of an error can be another one if a module breaks the rules, since p11-kit's protocol has no place for a number like `CKA_CLASS`
+  with more than eight bytes.
+
 ### sd-crypt in place of libcryptsetup
 
 `$SYSTEMD_OPTION_CRYPTSETUP=rust` puts it there, see [ARCHITECTURE.md](ARCHITECTURE.md#build-options). These are the differences from

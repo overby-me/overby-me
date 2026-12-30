@@ -9,6 +9,8 @@
   systemd,
   # "rust" for crates in the place of OpenSSL, see ../docs/ARCHITECTURE.md. Not for a system that matters.
   crypto ? "library",
+  # "process" to load drivers in C, for security tokens and TPMs, in a process of their own.
+  drivers ? "library",
 }: let
   upstream = systemd.override {
     # For the units and D-Bus files of nsresourced and mountfsd.
@@ -78,7 +80,8 @@ in
           "/lib/modules"
         ];
       }
-      // lib.optionalAttrs (crypto != "library") {CRYPTO = crypto;};
+      // lib.optionalAttrs (crypto != "library") {CRYPTO = crypto;}
+      // lib.optionalAttrs (drivers != "library") {DRIVERS = drivers;};
   })
   .overrideAttrs (finalAttrs: old: {
     nativeBuildInputs = old.nativeBuildInputs ++ [makeBinaryWrapper];

@@ -16,6 +16,8 @@ def destination [upstream: table<name: string, file: string>] {
         # A library between our programs, which the version of upstream names. rustc cannot give it a name with a hyphen.
         return "lib/systemd/libsystemd-shared-262.so"
     }
+    # The one that upstream has not, see package/default.nix.
+    if $name == "systemd-driver-host" { return "lib/systemd/systemd-driver-host" }
     let name = (if ($parts | is-empty) {
         $name
     } else {

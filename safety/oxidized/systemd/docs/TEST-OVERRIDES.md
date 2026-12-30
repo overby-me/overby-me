@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 287 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 301 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -174,7 +174,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
 | Number | Where | Needs |
 |-|-|-|
-| 84 | 36 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
+| 87 | 37 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
 | 16 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE` |
 | 7 | sd-http and sd-tls: compared with libcurl, and [curl's own tests](#tests-of-the-c-libraries) | `$LIBCURL`, and some minutes for one, `$CURL_TESTS`, and perl, stunnel, nghttpx and openssl for one |
@@ -183,7 +183,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 3 | sd-fido2: comparisons with libfido2 | libfido2, and one of them root in a VM and `/dev/virtual_nci` |
 | 8 | ukify: comparisons with upstream's program, and [upstream's own tests](#upstreams-tests-of-ukify-and-kernel-install) | `$UKIFY_REFERENCE`, `$UKIFY_TESTS` |
 | 5 | kernel-install, its plugins, and systemd-update-helper: comparisons with upstream's scripts, and upstream's test | `$KERNEL_INSTALL_PLUGINS_REFERENCE`, `$KERNEL_INSTALL_TEST`, `$UPDATE_HELPER_REFERENCE` |
-| 5 | sd-pkcs11: comparisons with libp11-kit, and with p11-kit and SoftHSM | `$P11KIT_LIBRARY`, `$P11KIT_PROGRAM`, `$SOFTHSM_MODULE`, `$SOFTHSM_TOKENS` |
+| 5 | sd-pkcs11: comparisons with libp11-kit, and with p11-kit and SoftHSM | `$P11KIT_LIBRARY`, `$P11KIT_PROGRAM`, `$SOFTHSM_MODULE`, `$SOFTHSM_TOKENS`, `$SYSTEMD_DRIVER_HOST_PATH` |
 | 3 | sd-cryptsetup: modules for PKCS#11 that break the rules, and a token with a PIN pad | the module in the examples of sd-pkcs11, which `cargo test --workspace` builds |
 | 24 | sd-tpm2 | a software TPM |
 | 13 | sd-dissect | root in a VM, mountfsd and nsresourced |

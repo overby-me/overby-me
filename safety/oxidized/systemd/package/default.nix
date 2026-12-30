@@ -59,6 +59,8 @@
     "cryptsetup-token-pkcs11"
     "cryptsetup-token-tpm2"
   ];
+  # Only with the option for it, since upstream has nothing like it, and initrds that list files would lack it.
+  unused = lib.optional (options.DRIVERS or "library" != "process") "systemd-driver-host";
 in
   rustPlatform.buildRustPackage {
     pname = "oxidized-systemd";
@@ -97,7 +99,7 @@ in
       # Everything in one call, since the programs only work with the libsystemd-shared that was built with them. Its RUNPATH is as long
       # as it can become: patchelf would copy megabytes of symbol names to the end of the file to make room for a longer one.
       nu --no-config-file tools/build-shared.nu --rpath ${runpath} \
-        --release --frozen --workspace ${lib.concatMapStringsSep " " (p: "--exclude ${p}") (modules ++ plugins)} --bins -j $NIX_BUILD_CORES
+        --release --frozen --workspace ${lib.concatMapStringsSep " " (p: "--exclude ${p}") (modules ++ plugins ++ unused)} --bins -j $NIX_BUILD_CORES
       # These are loaded into programs of others, and bring everything along.
       cargo build --profile modules --frozen ${lib.concatMapStringsSep " " (p: "-p ${p}") modules} --lib -j $NIX_BUILD_CORES
       cargo build --profile modules --frozen ${lib.concatMapStringsSep " " (p: "-p ${p}") plugins} --bins -j $NIX_BUILD_CORES

@@ -41,6 +41,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-daemon-shared` | `src/shared` for daemons, `sd-resolve` | the bus and Varlink in an event loop, polkit, worker processes |
 | `sd-cryptsetup` | `src/cryptsetup/cryptsetup-tokens`, FIDO2 and PKCS#11 | what is enrolled on security tokens |
 | `sd-pkcs11` | libp11-kit's role | modules for security tokens and their URIs, see [PKCS#11](#pkcs11) |
+| `sd-driver`, `sd-driver-loader` | | drivers in C: [in a process of their own](#drivers-in-a-process-of-their-own), and what loads one |
 | `sd-crypt` | libcryptsetup's role, without LUKS | dm-verity, dm-integrity, dm-crypt, BitLocker, TrueCrypt. Only used with a [build option](#build-options) |
 | `sd-dissect` | `dissect-image`, `loop-util`, `mstack`, `fdisk-util` ... | disk images, partitions, block devices |
 | `sd-net-shared` | `src/shared/netif-*`, `ethtool-util` ... | what udevd and networkd share |
@@ -160,6 +161,8 @@ not there.
 | `libfido2.so.1`, unless `CRYPTO=rust` | cryptsetup, cryptenroll, homectl, homework, the token plugin |
 | modules for PKCS#11, by the makers of tokens | cryptsetup, cryptenroll, homectl, homework, the token plugin for PKCS#11: those that are configured, see [below](#pkcs11) |
 | `libtss2-tcti-NAME.so.0` | whatever uses a TPM, if `$SYSTEMD_TPM2_DEVICE` says `NAME:...` for a transport other than `device` and `swtpm` |
+
+The last two are drivers that others write. With `DRIVERS=process` only [systemd-driver-host](#drivers-in-a-process-of-their-own) loads them.
 
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID
@@ -307,17 +310,56 @@ them: it reads `/etc/pkcs11/pkcs11.conf`, the files `NAME.module` in `/etc/pkcs1
 `/usr/share/p11-kit/modules`, loads and starts the modules, calls them one after the other, and ends them. What a module or a token says is
 checked in the crate: a size, a number of objects or a function that is not there is an error, and nobody outside of it calls C.
 
-**Modules stay outside.** They are C by others, and need the C library in the process that loads them. It is there as long as Rust's standard
-library stands on it.
-
-**When programs have no C library any more** a program that is linked against the C library of the system has to run the modules, as
-systemd-executor-c does for those of PAM. Here it does not have to be the same process: a module changes nothing in the one that calls it. So it is
-one small program for all, `MODULE` in and p11-kit's protocol out, and not a second one of each of the five. The half of it that the programs need is
-there: `sd-pkcs11` speaks this protocol for modules that are configured with `remote:` instead of `module:`. `p11-kit remote MODULE` is such a program,
-which already works: `remote: |p11-kit remote /usr/lib64/pkcs11/opensc-pkcs11.so`. Ours is not written.
+**Modules stay outside.** They are C by others, and need the C library in the process that loads them. That is the program that uses the token, or
+[one for drivers](#drivers-in-a-process-of-their-own).
 
 **An error means no.** Whoever asks for a token gets none from a module that fails, and the others are tried. If one is marked as `critical: yes`, or
 the configuration cannot be read, no module is used.
+
+## Drivers in a process of their own
+
+Modules for PKCS#11 and transports to a TPM (`libtss2-tcti-*.so`) are libraries in C by others, that is by whoever makes a token or runs a service for the
+TPM. They only answer requests, so another process can have them. `$SYSTEMD_OPTION_DRIVERS=process` does that, and is not the default:
+[ROADMAP.md](ROADMAP.md#100--rust) says what is missing for it. A build without a C library has no other way.
+
+`/usr/lib/systemd/systemd-driver-host` loads one driver, and talks to the program that needs it over a socket that it inherits. Nothing else of ours
+loads a driver then: `sd-driver-loader` has the only code that does, and no other program refers to it. A program starts one for each module that is
+configured, and ends it when it is done with the token.
+
+**The protocol** for PKCS#11 is that of `p11-kit remote`, for the functions that systemd calls, so either end works with the other one of p11-kit. That is
+how both are tested. `sd_pkcs11::serve()` is the end with the module. The one for the TPM is our own, in `sd_driver::tcti`: a command, a response with a
+time limit, cancel, and the locality.
+
+**What it is for:**
+
+- A driver that crashes, exits or hangs is an error for the program, `CKR_DEVICE_ERROR` or `TSS2_TCTI_RC_IO_ERROR`, with a message, and what comes next is
+  tried: another token, another key slot, a passphrase. It has 90 seconds for an answer, and five minutes where somebody may have to touch the token or
+  to enter a PIN on it. `$SYSTEMD_DRIVER_TIMEOUT_SEC` stands in for both.
+- A mistake of a driver does not reach the memory of the program, with the passphrase or the key of the disk in it. That is no protection against a
+  driver that means harm: it runs as the same user, often as root.
+- No end trusts the other. Lengths are checked before anything is read, and memory is only taken for what has arrived.
+- PINs and keys are erased from the messages on both ends. The process is not dumpable: no core dumps, and nobody without privileges can attach to it.
+  Its memory is locked if it may do that, so nothing gets into the swap.
+- It dies with the program, or rather with the thread that has opened the driver, by `SIGKILL`.
+
+**What is different for a driver** that is loaded there and not into the program:
+
+| What | In systemd-driver-host |
+|-|-|
+| environment | that of the program, as nobody knows which variables a driver reads. Passwords (`$PASSWORD`, `$PIN`, `$NEWPASSWORD`, `$NEWPIN`) and what service managers say to a service are missing: `$SYSTEMD_*`, `$LISTEN_*`, `$NOTIFY_SOCKET`, `$CREDENTIALS_DIRECTORY` and the like |
+| `getpid()`, `getppid()`, the name | it is a child of the program, named `systemd-driver-` in `ps`. Rules of pcscd or polkit, or a configuration, that ask for `systemd-cryptsetup` do not match |
+| standard input and output | `/dev/null`, and the standard error of the program. `/dev/tty` is the same terminal, and a dialog finds the same display: a driver can ask for a PIN by itself, but not through standard input |
+| other descriptors | none but the socket, which programs that it starts do not get. The program's are never there |
+| `/proc/self` | belongs to root, since the process is not dumpable. Without privileges `/proc/self/fd` and `/proc/self/maps` cannot be read |
+| `C_Initialize()` | the same arguments: functions for locks, `CKF_OS_LOCKING_OK`, and `x-init-reserved`. NULL with `managed: no` |
+| threads | one calls the driver, one call after the other. The driver may have more, which live until the process ends |
+| `fork()` | the program can do that without the driver noticing it, so its handlers for it do not run and it need not be initialized again. Programs that the driver starts are not ended with it, as before |
+| state | it belongs to this process. Two parts of a program that use the same module have one each, and share no login and no session. What a driver only has in memory is gone at the end: `libtpms` needs its file |
+| signals | `SIGHUP`, `SIGINT`, `SIGQUIT` and `SIGTERM` do nothing, since the program decides what they mean. If that is killed there is no `C_Finalize()`, as before |
+| user, groups, capabilities, namespaces, cgroup, limits, working directory | the same. SELinux and AppArmor may put it into another domain, or refuse to start it |
+| descriptors to wait for a TPM (`Tss2_Tcti_GetPollHandles()`) | not there, and systemd does not ask for them |
+
+After `block_dlopen()`, that is in a namespace of others, it is not started, as drivers are not loaded then.
 
 ## The shared library
 
@@ -361,6 +403,7 @@ Programs have upstream's names and places. The exceptions:
 | `libpam_systemd.so`, `libpam_systemd_home.so`, `libpam_systemd_loadkey.so` | `/usr/lib/security/pam_systemd*.so` |
 | `libnss_{myhostname,mymachines,resolve,systemd}.so` | `/usr/lib/libnss_*.so.2` |
 | `kernel-install-50-depmod`, `-60-ukify`, `-90-loaderentry`, `-90-uki-copy` | `/usr/lib/kernel/install.d/50-depmod.install` and so on. kernel-install runs all programs there, and one of the same name in `/etc/kernel/install.d` takes the place of ours |
+| `systemd-driver-host` | `/usr/lib/systemd/systemd-driver-host`, with `DRIVERS=process` only. Upstream has nothing like it, see [above](#drivers-in-a-process-of-their-own) |
 | `test-*` | `/usr/lib/systemd/tests/unit-tests/manual/`, some of upstream's tests call them |
 
 Links that upstream has as well: `systemctl` as `halt`, `poweroff`, `reboot`, `shutdown`; `systemd-run` as `run0`; `systemd-mount` as
@@ -401,6 +444,10 @@ of 62.2, of which 3.3 are in libsystemd-shared. `--version` says `+OPENSSL` in e
 
 `$SYSTEMD_OPTION_PAM_MODULE_DIR` and `$SYSTEMD_OPTION_PAM_VENDORDIR` are what the libpam of the system was built with: where modules without a path are, and
 where `pam.d` is apart from `/etc` and `/usr/lib`. `$SYSTEMD_OPTION_PAM_SCONFIGDIR` is the directory for the files of its modules, `/etc/security`.
+
+`$SYSTEMD_OPTION_DRIVERS=process` has drivers in C for security tokens and TPMs run in
+[systemd-driver-host](#drivers-in-a-process-of-their-own). The default is `library`: the program that needs one loads it, as in upstream, and
+systemd-driver-host is not installed. On NixOS it is `oxidized-systemd.override {drivers = "process";}`.
 
 `$SYSTEMD_OPTION_P11_MODULE_CONFIGS` and `$SYSTEMD_OPTION_P11_MODULE_PATH` are what p11-kit was built with, `pkg-config --variable=p11_module_configs
 p11-kit-1` and `p11_module_path`: where packages describe their modules, and where modules without a path are. Without the second one they are

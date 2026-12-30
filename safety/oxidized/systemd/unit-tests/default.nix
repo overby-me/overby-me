@@ -26,6 +26,7 @@
 
     # Nobody debugs these, and with the information for it they take tens of gigabytes.
     env.CARGO_PROFILE_DEV_DEBUG = "false";
+    env.SYSTEMD_OPTION_DRIVERS = package.SYSTEMD_OPTION_DRIVERS or "library";
 
     buildPhase = ''
       runHook preBuild
@@ -268,6 +269,7 @@ in
         LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";
         P11KIT_LIBRARY = "${lib.getLib pkgs.p11-kit}/lib/libp11-kit.so.0";
         P11KIT_PROGRAM = "${lib.getBin pkgs.p11-kit}/bin/p11-kit";
+        SYSTEMD_DRIVER_HOST_PATH = "${programs}/target/debug/systemd-driver-host";
         LINUX_PAM_TESTS = testsOfLibraries.linux-pam;
         LIBPAM = "${lib.getLib pkgs.linux-pam}/lib/libpam.so.0";
         LIBSECCOMP_TESTS = testsOfLibraries.libseccomp;

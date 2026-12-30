@@ -7,8 +7,9 @@
 
 const USER = "alice"
 
-# A TPM of its own for each program, since the tests change its state. The path of a socket has to be short.
-def with-tpm [name: string, run: closure] {
+# A TPM of its own for each program, since the tests change its state. The path of a socket has to be short. With `through` a driver in C is in
+# between.
+def with-tpm [name: string, through: string, run: closure] {
     let dir = (mktemp --directory --tmpdir-path /run tpm.XXXXXX)
     let localca = (which swtpm_localca | get 0.path)
     [$"create_certs_tool = ($localca)" $"create_certs_tool_config = ($dir)/ca.conf" $"create_certs_tool_options = ($dir)/ca.options" ""]
@@ -26,7 +27,7 @@ def with-tpm [name: string, run: closure] {
             --ctrl $"type=unixio,path=($dir)/s.ctrl" --flags "not-need-init,startup-clear"
     )
     while not ($"($dir)/s.ctrl" | path exists) { sleep 50ms }
-    let result = (with-env {SYSTEMD_TPM2_DEVICE_TEST: $"swtpm:path=($dir)/s"} $run)
+    let result = (with-env {SYSTEMD_TPM2_DEVICE_TEST: $"($through)swtpm:path=($dir)/s", TCTI_PCAP_FILE: /dev/null} $run)
     ^systemctl stop $"swtpm-($name).service"
     $result
 }
@@ -90,7 +91,7 @@ def main [source: path, logs: path, images: path] {
             let directory = ($test.manifest | path dirname)
             let package = ($directory | path basename)
             let name = $"($package).($test.target)"
-            let run = {||
+            let run = {|name|
                 $modes | each {|mode|
                     let log = $"($logs)/($name).($mode.mode).log"
                     let start = (date now)
@@ -113,7 +114,11 @@ def main [source: path, logs: path, images: path] {
                     $result
                 }
             }
-            if $package == "sd-tpm2" { with-tpm $name $run } else { do $run }
+            if $package == "sd-tpm2" {
+                (with-tpm $name "" {|| do $run $name }) ++ (with-tpm $"($name).driver" "pcap:" {|| do $run $"($name).driver" })
+            } else {
+                do $run $name
+            }
         }
         | flatten
     )

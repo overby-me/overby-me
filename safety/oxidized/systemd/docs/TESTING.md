@@ -75,13 +75,14 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | `CERTIFICATES=DIRECTORY:...` | any files with certificates and keys, for the same comparison: each one is read whole and damaged. The sources of BoringSSL and `test/` of those of OpenSSL have thousands |
 | libfido2 in `$LD_LIBRARY_PATH` | the original of `sd-fido2`: `cargo test -p sd-fido2 -- --ignored --nocapture comparison` lets both talk to the same software token, whose answers are right or damaged, and compares every question and result, for `$N` tokens and `$SEED`. `comparison_at_a_reader` puts it in front of an NFC reader that the kernel simulates: that one needs root in a VM, and the module `virtual_ncidev` |
 | `P11KIT_LIBRARY=.../lib/libp11-kit.so.0` | the original of sd-pkcs11: after `cargo build --release -p sd-pkcs11 --examples`, `cargo test --release -p sd-pkcs11 --test compare -- --ignored --nocapture` compares `$N` random URIs, tokens and trees of configuration files, `$SEED` for others. Not as root, for whom the files of a user do not count |
-| `SOFTHSM_MODULE`, `SOFTHSM_TOKENS`, `P11KIT_PROGRAM` | libsofthsm2.so, the directory `tokens` of `upstream/fixtures.nix`, and p11-kit: the same command compares all functions on this token, in the process and with `p11-kit remote`. Needs openssl in `$PATH` |
+| `SOFTHSM_MODULE`, `SOFTHSM_TOKENS`, `P11KIT_PROGRAM`, `SYSTEMD_DRIVER_HOST_PATH` | libsofthsm2.so, the directory `tokens` of `upstream/fixtures.nix`, p11-kit, and what `cargo build -p systemd-driver-host` makes: the same command compares all functions on this token, in the process, with `p11-kit remote`, and with systemd-driver-host in its place. Needs openssl in `$PATH` |
 | `FUZZ_CORPUS=.../test/fuzz` | upstream's corpora, for the tests in [Random input](#random-input): `-- --ignored fuzz` |
 | `CAVP_CCM=.../AES/CCM` | NIST's vectors, for example those in Python's `cryptography_vectors`: `cargo test -p sd-crypt -- --ignored nist` |
 | `LIBCRYPTO=.../libcrypto.so.3` | OpenSSL, which our ciphers are compared with: `cargo test -p sd-crypt -- --ignored openssl` |
 | `SYSTEMD_CRYPTSETUP_TEST_VM=1` | in a virtual machine and as root, `crates/sd-crypt/tests/compare.rs` compares the crate with libcryptsetup: `--ignored --test-threads=1`. With `COMPARE_ONLY=REGEX` only the cases with such a name |
 | `CRYPTSETUP_IMAGES=DIRECTORY` | the same, with the directories `bitlk-images` and `tcrypt-images` from cryptsetup's `tests/*.tar.xz` |
-| `SYSTEMD_TPM2_DEVICE_TEST=swtpm:path=SOCKET` | a software TPM for sd-tpm2: `-- --ignored --test-threads=1`. Never the TPM of your machine |
+| `SYSTEMD_TPM2_DEVICE_TEST=swtpm:path=SOCKET` | a software TPM for sd-tpm2: `-- --ignored --test-threads=1`. Never the TPM of your machine. `pcap:swtpm:path=SOCKET` is the same one behind a driver in C, `libtss2-tcti-pcap.so` in `$LD_LIBRARY_PATH` |
+| `SYSTEMD_OPTION_DRIVERS=process`, `SYSTEMD_DRIVER_HOST_PATH` | the unit tests of sd-pkcs11 and sd-tpm2 with [drivers in a process of their own](ARCHITECTURE.md#drivers-in-a-process-of-their-own): build systemd-driver-host first, with the same option |
 | `TEST_VARLINK_IDL`, `TEST_VARLINKCTL` | upstream's `test-varlink-idl` and `varlinkctl`, for sd-varlink |
 | `UNIT_TESTS` | the directory of upstream's compiled unit tests, for sd-dns: compares mutated records |
 | `NETWORK_GPERF_DIR` | upstream's `src/network`, for networkd: are all settings of the gperf tables there? |
@@ -416,6 +417,7 @@ example, and takes the systemd as an argument: upstream's of nixpkgs passes all 
 | `radios` | wifi with networkd next to iwd and wpa_supplicant, rfkill, `systemd-battery-check`, the type of the chassis |
 | `tokens` | a FIDO2 token (QEMU's CanoKey) with a PIN: cryptenroll, cryptsetup, homed and a login, and a token that is plugged in late |
 | `pkcs11` | a token of SoftHSM with a PIN: cryptenroll, cryptsetup with and without its plugin, and homed, with the module in the process and behind `p11-kit remote`, and wrong PINs |
+| `drivers` | credentials and a disk with a TPM behind a driver in C: `pcap` around another one, `tabrmd` with its service, and `libtpms`. `pkcs11-process` and `drivers-process` are this one and the one before with drivers in a process of their own |
 | `terminal` | questions to somebody at a keyboard: cryptenroll and cryptsetup with the PIN of a TPM, firstboot, polkit, and the password agents on two consoles, with Plymouth and with `--wall` |
 | `shutdown` | a disk that does not answer while the machine goes down, a swap in use, a hardware watchdog, a core dump of PID 1 |
 | `disks` | the names of ATA, SCSI, SAS, NVMe, USB and SD disks, a disc that is taken out, raw flash, BitLocker, btrfs behind `/dev/root`, and what pcrlock says of a disk the firmware has measured |

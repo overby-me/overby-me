@@ -14,8 +14,11 @@ const C_LIBRARY = '^(libc|libm|libgcc_s|ld-linux-.*)\.so'
 const MODULES = [
     [name what];
     ["C_GetFunctionList" "PKCS#11, for security tokens"]
+    ["Tss2_Tcti_Info" "TCTI, for TPMs"]
     ["pam_sm_open_session" "PAM"]
 ]
+# With $SYSTEMD_OPTION_DRIVERS=process only this one loads drivers of others.
+const DRIVER_HOST = "lib/systemd/systemd-driver-host"
 
 def main [package: path, --analyze: path] {
     # find(1) does not follow a link, and nothing would look like nothing left.
@@ -47,9 +50,11 @@ def main [package: path, --analyze: path] {
         | where {|n| $n in $compiled })
 
     # Our own modules for PAM have these names too, as symbols.
-    let modules = ($MODULES | insert files {|m|
-        $files | where kind == "elf" and file !~ '/security/' | where {|f| (^grep --quiet --fixed-strings --text $m.name $f.path | complete).exit_code == 0 } | get file | str join " "
-    } | where files != "" | select what files)
+    let loaders = ($MODULES | insert files {|m|
+        $files | where kind == "elf" and file !~ '/security/' | where {|f| (^grep --quiet --fixed-strings --text $m.name $f.path | complete).exit_code == 0 } | get file
+    })
+    let modules = ($loaders | update files {|m| $m.files | where $it != $DRIVER_HOST | str join " " } | where files != "" | select what files)
+    let drivers = ($loaders | where {|m| $DRIVER_HOST in $m.files } | select what)
 
     let left = [
         [what list];
@@ -57,6 +62,7 @@ def main [package: path, --analyze: path] {
         ["C libraries that are linked, apart from the C library" ($linked | where library !~ $C_LIBRARY)]
         ["Parts of the C library" ($linked | where library =~ $C_LIBRARY)]
         ["Interfaces to modules of others in C" $modules]
+        [$"Drivers of others, in a process of their own \(($DRIVER_HOST | path basename)\)" $drivers]
         ["Scripts" $scripts]
         ["Crates that compile C or assembly" ($crates | wrap crate)]
     ]
