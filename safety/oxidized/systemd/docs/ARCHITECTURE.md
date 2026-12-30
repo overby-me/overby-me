@@ -231,7 +231,7 @@ take the best there is, so that everything can be tried and reviewed, and say he
 | PKCS#7 signatures: dm-verity, Secure Boot | the structures of RFC 2315 in `sd_crypto::pkcs7`, and the signatures of the rows above | ours as well, since `cms` needs `x509-cert` | a disk image whose signature we take for good |
 | Sealing the journal: powers modulo a product of two primes, and finding these (**by default**) | `crypto-bigint` 0.7.12, `crypto-primes` 0.7.2 | never audited. They erase what they return, but not what they had in between | to break in, and to find an old state of the seal in the memory of `journalctl` or systemd-journald. Then older entries can be forged |
 | FIDO2 tokens: what passes between us and one at the USB port or an NFC reader | `p256` 0.14.0, `aes` 0.9.4, `cbc` 0.2.1, `hmac` 0.13.0, `hkdf` 0.13.0, `sha2` 0.11.3 | as above. The protocol is libfido2's, translated in `sd_fido2::rust` | to listen at the USB port, or near the reader, while somebody enters a PIN. Our key is another one each time, so there is only one try to measure anything |
-| TLS: the journal's programs, systemd-pull, systemd-imdsd, DNS over TLS | `rustls` 0.23.49, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0. What it leaves out is in `sd_tls`: a limit to what one key encrypts with AES-GCM, refusing an X25519 key that gives 0, and whether a certificate belongs to its key. All but the last also know P-521, Ed448, keys for PSS only and short RSA keys, as OpenSSL and GnuTLS do. That goes through `sd_crypto` | to sit in the network, or just to connect |
+| TLS: the journal's programs, systemd-pull, systemd-imdsd, DNS over TLS | `rustls` 0.23.49, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0. What it leaves out is in `sd_tls`: a limit to what one key encrypts with AES-GCM, refusing an X25519 key that gives 0 and compressed points on the other curves, and whether a certificate belongs to its key. All but the last also know P-521, Ed448, keys for PSS only and short RSA keys, as OpenSSL and GnuTLS do. That goes through `sd_crypto` | to sit in the network, or just to connect |
 
 `sd-crypt`, with an option of its own, takes `blake2`, `ccm`, `ripemd`, `streebog` and `whirlpool` in addition. Nobody has written down here yet what is
 wrong with these.
@@ -242,15 +242,19 @@ What `rust` does not have, and says `EOPNOTSUPP` to:
 - Keys on other curves, or on a curve that is described by its parameters and not by its name. DSA, ML-DSA, and RSA keys that
   have more than 8192 bits, or whose two primes differ a lot in size.
 - PSS with one digest for the data and another one for the mask, and keys that are restricted to that.
-- Private keys in the old PEM encryption (`Proc-Type: 4,ENCRYPTED`). That of PKCS#8 works.
+- Private keys in the old PEM encryption (`Proc-Type: 4,ENCRYPTED`). That of PKCS#8 works with AES in CBC and a key from scrypt, or from PBKDF2 with SHA-1 or
+  SHA-2, but not with DES or SM4.
 - The two key derivation functions that upstream only has tests for: `kdf_ss_derive()` and `kdf_kb_hmac_derive()`. They are not even there.
 - Ciphers that OpenSSL has beyond those above: other modes, SM4, DES.
 
 A review should go through this in the following order, the most dangerous first. Until somebody turns the option on, only what is marked can do any
-harm: whoever cares for the default build begins with 5, 7 and 9.
+harm: whoever cares for the default build begins with 2, 5, 7 and 9.
 
 1. `rustls-rustcrypto`. Anybody in the network talks to it, and it is a pre-release.
-2. `sd_crypto::x509` and `sd_crypto::pkcs7`, and how `sd_crypto::key` reads keys. They are ours, nobody else has looked at them, and they decide
+2. `sd_tls::x509`, **by default** for every program that downloads or sends something, and for the servers of the journal: it finds the path from a
+   certificate to one that is trusted, and has the rules for names, constraints and purposes. Other rules than those of OpenSSL and GnuTLS are in
+   `src/tests/limbo.rs` and `src/tests/recipes.rs`, each with a reason. Then
+   `sd_crypto::x509` and `sd_crypto::pkcs7`, and how `sd_crypto::key` reads keys. They are ours, nobody else has looked at them, and they decide
    which disk image is trusted, and whether somebody has signed a certificate with an algorithm that `rustls-rustcrypto` does not have.
 3. `rsa` with `crypto-bigint`. A server of the journal with an RSA key signs for everybody who connects, as often as they like, and they can
    measure how long it takes. That is the situation of RUSTSEC-2023-0071. Use a key on P-256 or Ed25519 until this is done.
