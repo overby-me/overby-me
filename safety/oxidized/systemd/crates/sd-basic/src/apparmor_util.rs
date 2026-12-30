@@ -122,6 +122,33 @@ impl Features {
         Ok(())
     }
 
+    /// Whether there is a file or a directory with these names.
+    fn has(&self, path: &[&str]) -> bool {
+        let mut open = Vec::new();
+        let mut name = Vec::new();
+        for c in &self.0 {
+            match c {
+                b'{' => {
+                    open.push(std::mem::take(&mut name));
+                    if open
+                        .iter()
+                        .map(|n| n.trim_ascii())
+                        .eq(path.iter().map(|n| n.as_bytes()))
+                    {
+                        return true;
+                    }
+                }
+                b'}' => {
+                    open.pop();
+                    name.clear();
+                }
+                b'\n' => name.clear(),
+                c => name.push(*c),
+            }
+        }
+        false
+    }
+
     /// The profiles in `directory` that were compiled for a kernel with these features. `ENOENT` if there are none.
     ///
     /// Each set of features has a directory in there, whose name is seen to be `HASH.NUMBER`. aa_features(3) calls the way to that hash "internal
@@ -132,7 +159,10 @@ impl Features {
             .into_iter()
             .filter(|path| is_cache_name(path) && !path.is_symlink())
             .find(|path| read(&path.join(FEATURES)).is_ok_and(|f| f == self.0))
-            .map(PolicyCache)
+            .map(|path| PolicyCache {
+                path,
+                whole_files: self.has(&["policy", "set_load"]),
+            })
             .ok_or(Errno::ENOENT)
     }
 }
@@ -149,7 +179,7 @@ fn is_cache_name(path: &Path) -> bool {
         })
 }
 
-/// A file has one compiled profile after the other. Each begins like this, and the library divides it there: seen.
+/// A file has one compiled profile after the other. Each begins like this, and for an old kernel the library divides it there: seen.
 const PROFILE_START: &[u8] = b"\x04\x08\x00version\x00";
 
 fn profiles(policy: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -170,11 +200,16 @@ fn profiles(policy: &[u8]) -> impl Iterator<Item = &[u8]> {
 
 /// A directory with compiled profiles for a set of features.
 #[derive(Debug)]
-pub struct PolicyCache(PathBuf);
+pub struct PolicyCache {
+    path: PathBuf,
+    /// A kernel with `policy/set_load` takes all profiles of a file at once: seen. It has to, since the bytes that a profile begins with are in
+    /// some of them, too.
+    whole_files: bool,
+}
 
 impl PolicyCache {
     pub fn path(&self) -> String {
-        self.0.to_string_lossy().into_owned()
+        self.path.to_string_lossy().into_owned()
     }
 
     /// Loads all profiles into the kernel, in place of those of the same names.
@@ -182,9 +217,9 @@ impl PolicyCache {
         self.replace_all_in(Path::new(SECURITYFS))
     }
 
-    /// Regular files that are not empty, one after the other until there is an error, in writes to `.replace` with a profile each: seen.
+    /// Regular files that are not empty, one after the other until there is an error, in one write to `.replace` or one for each profile: seen.
     fn replace_all_in(&self, interface: &Path) -> Result {
-        for path in entries(&self.0)? {
+        for path in entries(&self.path)? {
             let st = path.symlink_metadata().map_err(|e| errno_of(&e))?;
             if !st.is_file() || st.len() == 0 {
                 continue;
@@ -194,8 +229,13 @@ impl PolicyCache {
                 .write(true)
                 .open(interface.join(".replace"))
                 .map_err(|e| errno_of(&e))?;
-            for profile in profiles(&policy) {
-                if write(&file, profile)? != profile.len() {
+            let parts: Vec<&[u8]> = if self.whole_files {
+                vec![&policy]
+            } else {
+                profiles(&policy).collect()
+            };
+            for part in parts {
+                if write(&file, part)? != part.len() {
                     return Err(Errno::EIO);
                 }
             }

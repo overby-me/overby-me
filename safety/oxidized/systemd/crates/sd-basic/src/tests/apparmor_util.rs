@@ -78,12 +78,31 @@ fn what_is_loaded() {
     cache.write("c", "");
     cache.write("d/x", "in a directory");
     std::os::unix::fs::symlink("a", cache.0.join("e")).unwrap();
-    let cache = PolicyCache(cache.0.clone());
+    let cache = PolicyCache {
+        path: cache.0.clone(),
+        whole_files: true,
+    };
     assert_eq!(cache.replace_all_in(&interface.0), Err(Errno::ENOENT));
     interface.write(".replace", "");
     assert_eq!(cache.replace_all_in(&interface.0), Ok(()));
     let written = fs::read(interface.0.join(".replace")).unwrap();
     assert_eq!(written, b"secondrst is longer");
+}
+
+#[test]
+fn features_have_names() {
+    let f = Features(b"a {\n}\npolicy {set_load {yes\n}\nversions {v5 {yes\n}\n}\n}\nset {policy {x {1\n}\n}\n}\n".to_vec());
+    for (path, there) in [
+        (&["policy", "set_load"][..], true),
+        (&["policy"], true),
+        (&["policy", "versions", "v5"], true),
+        (&["set_load"], false),
+        (&["policy", "x"], false),
+        (&["policy", "set_load", "yes"], false),
+        (&["policy", "set"], false),
+    ] {
+        assert_eq!(f.has(path), there, "{path:?}");
+    }
 }
 
 #[test]
@@ -153,14 +172,21 @@ mod oracle {
         CString::new(path.as_os_str().as_encoded_bytes()).unwrap()
     }
 
-    /// The text of the features, where the cache would be, and where it is
+    /// How often this process has written something, `syscw` in proc_pid_io(5).
+    fn writes() -> usize {
+        let io = fs::read_to_string("/proc/self/io").unwrap();
+        let line = io.lines().find_map(|l| l.strip_prefix("syscw: ")).unwrap();
+        line.parse().unwrap()
+    }
+
+    /// The text of the features, where the cache would be, where it is, whether it could be loaded, and with how many writes
     fn theirs(
         lib: &LibApparmor,
         features: &Path,
         caches: &Path,
         interface: &Path,
         make: impl FnOnce(&Path),
-    ) -> (Vec<u8>, Result<String>, Result) {
+    ) -> (Vec<u8>, Result<String>, Result<usize>) {
         let mut f = null_mut();
         // SAFETY: a pointer that is valid for the call, and a string.
         let r = unsafe { (lib.aa_features_new)(&raw mut f, libc::AT_FDCWD, c(features).as_ptr()) };
@@ -185,7 +211,7 @@ mod oracle {
         let r = Errno::result(unsafe {
             (lib.aa_policy_cache_new)(&raw mut cache, f, libc::AT_FDCWD, c(caches).as_ptr(), 0)
         });
-        let mut loaded = Ok(());
+        let mut loaded = Ok(0);
         let path = r.map(|_| {
             // SAFETY: the cache is there.
             let p = unsafe { (lib.aa_policy_cache_dir_path)(cache, 0) };
@@ -196,9 +222,10 @@ mod oracle {
             let r =
                 unsafe { (lib.aa_kernel_interface_new)(&raw mut kernel, f, c(interface).as_ptr()) };
             assert_eq!(r, 0);
+            let before = writes();
             // SAFETY: both are there.
             let r = unsafe { (lib.aa_policy_cache_replace_all)(cache, kernel) };
-            loaded = Errno::result(r).map(drop);
+            loaded = Errno::result(r).map(|_| writes() - before);
             // SAFETY: nobody has it after this.
             unsafe { (lib.aa_kernel_interface_unref)(kernel) };
             // SAFETY: likewise.
@@ -213,13 +240,13 @@ mod oracle {
     fn random_tree(random: &mut impl FnMut(usize) -> usize, at: &Path, depth: usize) {
         for _ in 0..random(5) {
             let name = [
-                "a", "b", "B", "caps", "x-y", "x.y", "x_y", "policy", "v8", "10", ".h",
+                "a", "b", "B", "caps", "x-y", "x.y", "x_y", "policy", "set_load", "10", ".h",
             ][random(11)];
             let path = at.join(name);
             if path.exists() {
                 continue;
             }
-            if depth < 3 && random(3) == 0 {
+            if depth < 3 && (random(3) == 0 || (name == "policy" && random(3) > 0)) {
                 fs::create_dir(&path).unwrap();
                 random_tree(random, &path, depth + 1);
             } else {
@@ -308,7 +335,9 @@ mod oracle {
             assert_eq!(cache.as_ref().map(PolicyCache::path).map_err(|e| *e), path);
             if let Ok(cache) = cache {
                 n_found += 1;
-                assert_eq!(cache.replace_all_in(&d.0.join("ours")), loaded);
+                let before = writes();
+                let r = cache.replace_all_in(&d.0.join("ours"));
+                assert_eq!(r.map(|()| writes() - before), loaded);
                 let read = |of: &str| fs::read(d.0.join(of).join(".replace")).unwrap();
                 assert_eq!(read("ours"), read("theirs"));
                 n_loaded += usize::from(!read("theirs").is_empty());
