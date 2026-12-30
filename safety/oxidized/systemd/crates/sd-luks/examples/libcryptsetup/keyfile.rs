@@ -63,6 +63,12 @@ pub fn read(path: Option<&str>, offset: u64, size: usize, stop_at_newline: bool)
     } else {
         file.take(limit as u64).read_to_end(&mut key)
     };
+    if path.is_none() {
+        crate::again::remember_input(&key);
+        if newline {
+            crate::again::remember_input(b"\n");
+        }
+    }
     let key = Erased::from(key);
     if r.is_err() {
         return bad("Error reading passphrase.", Errno::EPIPE);

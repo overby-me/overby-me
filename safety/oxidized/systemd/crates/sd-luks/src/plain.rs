@@ -1,6 +1,7 @@
 //! Volumes of dm-crypt without a header: all about them has to be known, and any passphrase gives a key. From `_crypt_format_plain()` and
 //! `process_key()` of `lib/setup.c`, and `lib/crypt_plain.c`.
 
+use md5::{Digest, Md5};
 use sd_basic::memory_util::Erased;
 use sd_basic::{Errno, Result, log_debug, log_error};
 
@@ -10,6 +11,8 @@ use sd_crypt::device::{Device, SECTOR_SIZE};
 use sd_crypt::hash::Hash;
 use sd_crypt::params::PlainParams;
 use sd_crypt::table::CryptTable;
+
+use crate::cipher;
 
 /// Longer names of hashes are none.
 const HASH_NAME_MAX: usize = 256;
@@ -25,14 +28,48 @@ pub struct Plain {
     pub sector_size: u32,
 }
 
-/// A key of any size: a hash of the passphrase, followed by one of `A` and the passphrase, of `AA` and the passphrase and so on.
-fn hash(hash: Hash, key: &mut [u8], passphrase: &[u8]) {
-    let mut prefix = Vec::new();
-    for piece in key.chunks_mut(hash.size()) {
-        let digest = Erased::from(hash.digest(&[&prefix, passphrase]));
-        let n = piece.len();
-        piece.copy_from_slice(&digest[..n]);
-        prefix.push(b'A');
+/// MD5 is only for old volumes of this type, so it is not in [`Hash`], where headers could ask for it.
+enum PlainHash {
+    Md5,
+    Other(Hash),
+}
+
+impl PlainHash {
+    fn from_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("md5") {
+            Some(Self::Md5)
+        } else {
+            Hash::from_name(name).map(Self::Other)
+        }
+    }
+
+    fn size(&self) -> usize {
+        match self {
+            Self::Md5 => 16,
+            Self::Other(h) => h.size(),
+        }
+    }
+
+    fn digest(&self, prefix: &[u8], passphrase: &[u8]) -> Erased {
+        Erased::from(match self {
+            Self::Md5 => Md5::new()
+                .chain_update(prefix)
+                .chain_update(passphrase)
+                .finalize()
+                .to_vec(),
+            Self::Other(h) => h.digest(&[prefix, passphrase]),
+        })
+    }
+
+    /// A key of any size: a hash of the passphrase, followed by one of `A` and the passphrase, of `AA` and the passphrase and so on.
+    fn fill(&self, key: &mut [u8], passphrase: &[u8]) {
+        let mut prefix = Vec::new();
+        for piece in key.chunks_mut(self.size()) {
+            let digest = self.digest(&prefix, passphrase);
+            let n = piece.len();
+            piece.copy_from_slice(&digest[..n]);
+            prefix.push(b'A');
+        }
     }
 }
 
@@ -77,7 +114,7 @@ impl Plain {
         let table = info.targets.first().and_then(CryptTable::parse);
         let table = table.ok_or(Errno::ENOTSUP)?;
         Ok(Self {
-            cipher: CipherSpec::parse(&table.cipher).ok_or(Errno::EINVAL)?,
+            cipher: cipher::of_table(&table.cipher).ok_or(Errno::EINVAL)?,
             hash: None,
             key_size: table.key.size(),
             offset: table.offset,
@@ -134,11 +171,11 @@ impl Plain {
             part.copy_from_slice(passphrase.get(..size).ok_or_else(failed)?);
             return Ok(key);
         }
-        let algorithm = Hash::from_name(algorithm).ok_or_else(|| {
+        let algorithm = PlainHash::from_name(algorithm).ok_or_else(|| {
             log_error!("Hash algorithm {name} not supported.");
             Errno::EINVAL
         })?;
-        hash(algorithm, part, passphrase);
+        algorithm.fill(part, passphrase);
         Ok(key)
     }
 }

@@ -13,6 +13,7 @@ use crate::{Context, device, done, export, missing};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crypt_status(_cd: *mut Context, name: *const c_char) -> c_int {
     let name = string(name).unwrap_or_default();
+    let name = name.strip_prefix("/dev/mapper/").unwrap_or(name);
     match Dm::open().and_then(|dm| dm.open_count(name)) {
         Err(_e) => 0,
         Ok(None) => 1,
@@ -23,17 +24,18 @@ pub unsafe extern "C" fn crypt_status(_cd: *mut Context, name: *const c_char) ->
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crypt_deactivate_by_name(
-    _cd: *mut Context,
+    cd: *mut Context,
     name: *const c_char,
     flags: u32,
 ) -> c_int {
     if flags & 4 != 0 {
         return missing("CRYPT_DEACTIVATE_DEFERRED_CANCEL");
     }
-    done(sd_luks::crypt_deactivate_by_name(
-        string(name).unwrap_or_default(),
-        flags,
-    ))
+    let name = string(name).unwrap_or_default();
+    done(match unsafe { cd.as_ref() } {
+        Some(cd) => cd.cd.deactivate_by_name(name, flags),
+        None => sd_luks::crypt_deactivate_by_name(name, flags),
+    })
 }
 
 #[unsafe(no_mangle)]

@@ -6,19 +6,24 @@ edition = "2024"
 license = "GPL-2.0-or-later"
 description = "What systemd uses of libcryptsetup for LUKS: headers, key slots and tokens"
 
+[package.metadata.fuzz]
+targets = ["lib"]
+
 [dependencies]
 aes = { version = "0.9", default-features = false, features = ["zeroize"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "parallel", "zeroize"] }
 libc = "0.2"
+md-5 = { version = "=0.11.0", default-features = false, features = ["alloc", "oid", "zeroize"] }
 nix = { version = "0.31", features = ["dir", "fs", "ioctl", "time", "user"] }
 rayon = "1"
 sd-basic = { path = "../sd-basic" }
 sd-blkid = { path = "../sd-blkid" }
 sd-crypt = { path = "../sd-crypt" }
-serde_json = { version = "1.0", features = ["preserve_order"] }
+serde_json = { version = "1.0", features = ["arbitrary_precision", "preserve_order"] }
 xts-mode = { version = "=0.6.0", default-features = false }
 
 [dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }
 sd-shared = { path = "../sd-shared" }
 
 [lints.rust]

@@ -22,6 +22,7 @@
 //! | Crate | For | Audits | Advisories, all fixed before |
 //! |-|-|-|-|
 //! | `xts-mode` 0.6.0, pinned | AES-XTS of key slots, and nothing else | **never audited**, not of the RustCrypto project | none |
+//! | `md-5` 0.11.0, pinned | plain volumes with that hash, and no headers | none known | none |
 //! | `argon2` 0.6.0 | passphrases | none known | none |
 //! | `rayon` 1.12.0 (`crossbeam-epoch` 0.9.21) | the threads of Argon2 | none known | RUSTSEC-2026-0204 |
 //!
@@ -47,3 +48,7 @@ mod volume;
 pub use sd_crypt::crypt_deactivate_by_name;
 pub use sd_crypt::params::*;
 pub use volume::CryptDevice;
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;

@@ -59,6 +59,15 @@ fn key_in_keyring(description: &str) -> Result<Erased> {
 }
 
 impl Context {
+    /// Volumes with LUKS1 are only opened.
+    fn only_luks2(&self, what: &str) -> Result {
+        if self.cd.header_type() == Some(CRYPT_LUKS1) {
+            missing(&format!("{what} for LUKS1"));
+            return Err(Errno::ENOTSUP);
+        }
+        Ok(())
+    }
+
     fn passphrase(&self, s: &Secret) -> Result<Erased> {
         match s {
             Secret::Passphrase(p) => Ok(p.clone()),
@@ -74,10 +83,10 @@ impl Context {
     fn volume_key(&self, s: &Secret, slot: c_int) -> Result<(c_int, Erased)> {
         match s {
             Secret::Key(Some(key)) | Secret::Signed { key, .. } => Ok((0, key.clone())),
-            Secret::Key(None) => self
-                .cd
-                .volume_key_get(CRYPT_ANY_SLOT, b"")
-                .map_err(|_e| Errno::EINVAL),
+            Secret::Key(None) => {
+                let own = self.cd.own_volume_key();
+                own.map(|k| (0, k)).ok_or(Errno::EINVAL)
+            }
             Secret::KeyInKeyring(name) => key_in_keyring(name).map(|k| (0, k)),
             Secret::Token {
                 id,
@@ -171,6 +180,7 @@ impl Context {
             missing("a new slot for a token");
             return Err(Errno::ENOTSUP);
         }
+        self.only_luks2("a new slot")?;
         let (_, key) = self.volume_key(old, old_slot)?;
         self.cd
             .keyslot_add_by_volume_key(slot, &key, &self.passphrase(new)?)
@@ -178,6 +188,7 @@ impl Context {
 
     /// `crypt_keyslot_change_by_passphrase()`: the new slot takes the place of the old one.
     fn change(&self, old: c_int, new: c_int, from: &[u8], to: &[u8]) -> Result<c_int> {
+        self.only_luks2("another passphrase")?;
         let (old, key) = self.cd.volume_key_get(old, from)?;
         let in_place = new == CRYPT_ANY_SLOT || new == old;
         let added = self.cd.keyslot_add_by_volume_key(
@@ -467,18 +478,23 @@ export! {
     }
 
     fn crypt_volume_key_get(cd, slot: c_int, key: *mut c_char, size: *mut usize, passphrase: Str, passphrase_size: usize) -> c_int {
-        code(give_key(cd.cd.volume_key_get(slot, bytes(passphrase, passphrase_size)), key, size))
+        let found = if passphrase.is_null() {
+            cd.volume_key(&Secret::Key(None), slot)
+        } else {
+            cd.cd.volume_key_get(slot, bytes(passphrase, passphrase_size))
+        };
+        code(give_key(found, key, size))
     }
 
     fn crypt_volume_key_get_by_keyslot_context(cd, slot: c_int, key: *mut c_char, size: *mut usize, kc: Kc) -> c_int {
         if kc.is_null() {
-            return code(give_key(cd.cd.volume_key_get(slot, b""), key, size));
+            return code(give_key(cd.volume_key(&Secret::Key(None), slot), key, size));
         }
         with(kc, |s| give_key(cd.volume_key(s, slot), key, size))
     }
 
     fn crypt_volume_key_verify(cd, key: Str, size: usize) -> c_int {
-        done(cd.luks2(|l| l.verify_volume_key(bytes(key, size)).map(drop)))
+        done(cd.cd.verify_volume_key(bytes(key, size)))
     }
 
     // Slots
@@ -530,7 +546,7 @@ export! {
     }
 
     fn crypt_keyslot_destroy(cd, slot: c_int) -> c_int {
-        done(cd.cd.keyslot_destroy(slot))
+        done(cd.only_luks2("destroying a slot").and_then(|()| cd.cd.keyslot_destroy(slot)))
     }
 
     fn crypt_keyslot_status(cd, slot: c_int) -> c_int {

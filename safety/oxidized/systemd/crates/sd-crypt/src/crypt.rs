@@ -303,10 +303,8 @@ pub fn activate(
 
 fn check_sectors(data: &Device, size: u64, sector_size: u32) -> Result {
     if !(size * SECTOR_SIZE).is_multiple_of(sector_size.into()) {
-        log_error!(
-            "{} does not end with a whole sector of this volume.",
-            data.path()
-        );
+        log_debug!("{} has {size} sectors.", data.path());
+        log_error!("Device size is not aligned to requested sector size.");
         return Err(Errno::EINVAL);
     }
     Ok(())

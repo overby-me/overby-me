@@ -246,14 +246,14 @@ impl Metadata {
     /// `parse_and_validate_json()`: what is in the area of a header of this size, and how many bytes of it. Known mistakes are corrected.
     pub fn parse(area: &[u8], header_size: u64) -> Checked<(Self, u64)> {
         if area.first() != Some(&b'{') {
-            return Err("it does not begin with an object".to_owned());
+            return Err("it does not begin with an object".into());
         }
         let (value, end) = json::parse_prefix(area)?;
         if end >= area.len() || area[end..].iter().any(|b| *b != 0) {
-            return Err("there is something behind the object".to_owned());
+            return Err("there is something behind the object".into());
         }
         let Value::Object(root) = value else {
-            return Err("it is no object".to_owned());
+            return Err("it is no object".into());
         };
         let mut m = Self(root);
         if let Err(e) = validate::validate(&m, header_size) {

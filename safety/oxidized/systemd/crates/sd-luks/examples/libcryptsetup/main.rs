@@ -2,6 +2,9 @@
 //! for that, is never installed, and is not a replacement for the library: what systemd does not use is not there. A function that is
 //! missing says so on the standard error output, `not in sd-luks: NAME`, so that a test that wants it is not taken for one that passed.
 //!
+//! With `$SD_LUKS_LOG` a program that needs such a function starts again from the beginning, with the real library, and that file has a
+//! line for each program: `ours` or `library`, what was missing, and the arguments. So the scripts of cryptsetup run as they are.
+//!
 //! It is linked like a shared library, since rustc passes a version script of its own for a `cdylib`: build.rs.
 
 #![no_main]
@@ -15,6 +18,7 @@
 )]
 
 mod abi;
+mod again;
 mod dump;
 mod keyfile;
 mod slots;
@@ -44,6 +48,8 @@ pub struct Context {
     header_device: Option<String>,
     rng: c_int,
     compatibility: u32,
+    /// What somebody has set for the next header
+    sizes: std::cell::Cell<(u64, u64)>,
 }
 
 type Confirm = unsafe extern "C" fn(*const c_char, *mut c_void) -> c_int;
@@ -51,6 +57,7 @@ type Confirm = unsafe extern "C" fn(*const c_char, *mut c_void) -> c_int;
 static LOG: std::sync::Mutex<Option<(LogCallback, usize)>> = std::sync::Mutex::new(None);
 
 pub fn missing(name: &str) -> c_int {
+    again::with_the_library(name);
     eprintln!("not in sd-luks: {name}");
     -libc::ENOTSUP
 }
@@ -74,6 +81,7 @@ impl Context {
             header_device: None,
             rng: 0,
             compatibility: 0,
+            sizes: std::cell::Cell::default(),
         }))
     }
 
@@ -87,7 +95,11 @@ impl Context {
         strings[function].as_ptr()
     }
 
+    /// `EINVAL` without a message for something else
     pub fn luks2<T>(&self, f: impl FnOnce(&mut luks2::Luks2) -> Result<T>) -> Result<T> {
+        if self.cd.header_type() != Some(CRYPT_LUKS2) {
+            return Err(Errno::EINVAL);
+        }
         self.cd.with_luks2(f)
     }
 }
@@ -116,6 +128,7 @@ pub(crate) use export;
 
 fn setup() {
     static ONCE: std::sync::Once = std::sync::Once::new();
+    again::began();
     ONCE.call_once(sd_basic::log::log_setup);
 }
 
@@ -418,6 +431,29 @@ fn load_other(cd: &Context, kind: &CStr, params: *mut c_void) -> Result {
     cd.cd.load(kind)
 }
 
+/// Only as systemd-repart does it: SHA-256, with a header, for a whole device
+fn format_verity(cd: &Context, uuid: Option<&str>, params: *mut c_void) -> c_int {
+    let Some(p) = (unsafe { params.cast::<CryptParamsVerity>().as_ref() }) else {
+        return -libc::EINVAL;
+    };
+    let ours = string(p.hash_name) == Some("sha256")
+        && (p.hash_type, p.hash_area_offset, p.data_size, p.flags) == (1, 0, 0, 0)
+        && p.fec_device.is_null()
+        && (!p.salt.is_null() || p.salt_size == 0);
+    let Some(data) = string(p.data_device).filter(|_| ours) else {
+        return missing("crypt_format() of VERITY as systemd does not do it");
+    };
+    let new = sd_basic::id128::sd_id128_randomize().to_uuid_string();
+    let salt = bytes(p.salt, p.salt_size as usize);
+    done(cd.cd.format_verity(
+        uuid.unwrap_or(&new),
+        data,
+        p.data_block_size,
+        p.hash_block_size,
+        salt,
+    ))
+}
+
 export! {
     fn crypt_load(cd, kind: *const c_char, params: *mut c_void) -> c_int {
         done(match text(kind) {
@@ -428,7 +464,10 @@ export! {
         })
     }
 
-    fn crypt_repair(cd, _kind: *const c_char, _params: *mut c_void) -> c_int {
+    fn crypt_repair(cd, kind: *const c_char, _params: *mut c_void) -> c_int {
+        if text(kind) == Some(CRYPT_LUKS1) {
+            return missing("crypt_repair() of LUKS1");
+        }
         done(cd.cd.repair())
     }
 
@@ -441,7 +480,11 @@ export! {
     }
 
     fn crypt_set_metadata_size(cd, metadata: u64, keyslots: u64) -> c_int {
-        done(cd.cd.set_metadata_size(metadata, keyslots))
+        let r = cd.cd.set_metadata_size(metadata, keyslots);
+        if r.is_ok() {
+            cd.sizes.set((metadata, keyslots));
+        }
+        done(r)
     }
 
     fn crypt_set_uuid(cd, uuid: *const c_char) -> c_int {
@@ -496,6 +539,12 @@ export! {
         params: *mut c_void,
     ) -> c_int {
         let kind = text(kind).unwrap_or_default();
+        if kind == CRYPT_VERITY {
+            return format_verity(cd, string(uuid), params);
+        }
+        if cipher.is_null() || mode.is_null() {
+            return -libc::EINVAL;
+        }
         let (cipher, mode) = (string(cipher).unwrap_or_default(), string(mode).unwrap_or_default());
         if kind == CRYPT_PLAIN {
             let p = unsafe { params.cast::<CryptParamsPlain>().as_ref() };
@@ -568,7 +617,11 @@ export! {
     }
 
     fn crypt_get_metadata_device_name(cd) -> *const c_char {
-        cd.keep("crypt_get_metadata_device_name", cd.header_device.clone())
+        let (Ok(a), Ok(b)) = (cd.cd.metadata_device(), cd.cd.data_device()) else {
+            return null();
+        };
+        let separate = (!a.is_same(&b)).then(|| a.path().to_owned());
+        cd.keep("crypt_get_metadata_device_name", cd.header_device.clone().or(separate))
     }
 
     fn crypt_header_is_detached(cd) -> c_int {
@@ -582,8 +635,8 @@ export! {
         cd.cd.data_offset()
     }
 
-    fn crypt_get_iv_offset(_cd) -> u64 {
-        0
+    fn crypt_get_iv_offset(cd) -> u64 {
+        cd.cd.iv_offset()
     }
 
     fn crypt_get_volume_key_size(cd) -> c_int {
@@ -607,14 +660,20 @@ export! {
     }
 
     fn crypt_get_metadata_size(cd, metadata: *mut u64, keyslots: *mut u64) -> c_int {
-        done(cd.luks2(|l| {
-            if let Some(m) = unsafe { metadata.as_mut() } {
-                *m = l.metadata().metadata_size();
+        let sizes = if cd.cd.header_type().is_none() {
+            Ok(cd.sizes.get())
+        } else if cd.cd.header_type() == Some(CRYPT_LUKS1) {
+            return missing("crypt_get_metadata_size() of LUKS1");
+        } else {
+            cd.luks2(|l| Ok((l.metadata().metadata_size(), l.metadata().keyslots_size())))
+        };
+        done(sizes.map(|(m, k)| {
+            if !metadata.is_null() {
+                unsafe { metadata.write(m) };
             }
-            if let Some(k) = unsafe { keyslots.as_mut() } {
-                *k = l.metadata().keyslots_size();
+            if !keyslots.is_null() {
+                unsafe { keyslots.write(k) };
             }
-            Ok(())
         }))
     }
 

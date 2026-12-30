@@ -14,7 +14,7 @@ use sd_crypt::device::Device;
 use sd_crypt::dm::{Info, TableFlags};
 use sd_crypt::keyring::{self, KeySerial, add_key, parse_keyring};
 use sd_crypt::params::*;
-use sd_crypt::table::CryptKey;
+use sd_crypt::table::{CryptKey, CryptTable};
 
 use crate::luks1::Luks1;
 use crate::luks2::header::{self, Repair};
@@ -90,6 +90,15 @@ struct State {
 }
 
 impl State {
+    /// As long as there is no slot only the context knows how large the key is. The digest cannot tell a key from the same one with zeros at
+    /// its end.
+    fn check_size(&self, key: &[u8]) -> Result {
+        match &self.volume_key {
+            Some(own) if own.len() != key.len() => Err(Errno::EPERM),
+            _ => Ok(()),
+        }
+    }
+
     fn forget_layout(&mut self) {
         self.metadata_size = 0;
         self.keyslots_size = 0;
@@ -144,6 +153,33 @@ fn is_uuid_of(active: &str, uuid: &str) -> bool {
         .strip_prefix("CRYPT-")
         .and_then(|a| a.split_once('-'));
     id.is_some_and(|(_, id)| id.starts_with(&uuid.replace('-', "")))
+}
+
+/// The names of the keys that the kernel took from the keyring for a volume
+fn kernel_keys(name: &str) -> Vec<String> {
+    let info = dm().and_then(|dm| dm.table(name)).ok().flatten();
+    let targets = info.map(|i| i.targets).unwrap_or_default();
+    let tables = targets.iter().filter_map(CryptTable::parse);
+    tables
+        .filter_map(|t| match t.key {
+            CryptKey::Keyring { description, .. } => Some(description),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The device mapper has the UUID of a volume, by which others find it: `EINVAL` if the header has none that is one.
+fn check_uuid(uuid: &str) -> Result {
+    let is_valid = uuid.len() == 36
+        && uuid.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    if is_valid {
+        return Ok(());
+    }
+    log_debug!("Requested UUID {uuid} has invalid format.");
+    Err(Errno::EINVAL)
 }
 
 impl CryptDevice {
@@ -212,7 +248,11 @@ impl CryptDevice {
         let requested = requested_type.into();
         self.state.borrow_mut().forget_layout();
         if requested.is_none_or(|t| t == CRYPT_LUKS2 || t == CRYPT_LUKS1) {
-            if self.base.header_type().is_some() {
+            let other = !matches!(
+                self.state.borrow().volume,
+                Volume::Other | Volume::Luks1(_) | Volume::Luks2(_)
+            );
+            if other || self.base.header_type().is_some() {
                 log_debug!("Context is already initialized to another type");
                 return Err(Errno::EINVAL);
             }
@@ -425,6 +465,12 @@ impl CryptDevice {
         // LUKS1 is only opened here.
         drop(self.luks2_for("LUKS")?);
         let own = self.state.borrow().volume_key.as_ref().map(|k| k.len());
+        self.state
+            .borrow()
+            .check_size(volume_key)
+            .inspect_err(|_e| {
+                log_error!("Volume key does not match the volume.");
+            })?;
         self.init_pbkdf()?;
         let mut state = self.state.borrow_mut();
         let State {
@@ -697,7 +743,10 @@ impl CryptDevice {
                 return self.activate_moving(name, &keys, flags);
             }
             Volume::Luks1(l) => l.verify_volume_key(key).map(|()| 0),
-            Volume::Luks2(l) => l.verify_volume_key(key),
+            Volume::Luks2(l) => state
+                .check_size(key)
+                .and_then(|()| l.verify_volume_key(key)),
+            Volume::Plain(_) if name.is_none() => Err(Errno::EINVAL),
             Volume::Plain(p) if p.key_size == key.len() => Ok(0),
             _ => {
                 log_error!("Incorrect volume key specified for plain device.");
@@ -773,7 +822,8 @@ impl CryptDevice {
     ) -> Result {
         let uuid = l.header.uuid();
         let mapping: Mapping<'_> = l.mapping(cipher, &uuid, in_keyring)?;
-        let flags = flags | l.flags();
+        l.check_journal()?;
+        let flags = l.flags_with(flags);
         if mapping.tags.is_some() && flags & CRYPT_ACTIVATE_ALLOW_DISCARDS != 0 {
             log_error!("Discard/TRIM is not supported.");
             return Err(Errno::EINVAL);
@@ -782,6 +832,9 @@ impl CryptDevice {
     }
 
     fn activate_mapping(&self, name: &str, m: &Mapping<'_>, key: &[u8], flags: u32) -> Result {
+        if let Some(uuid) = m.uuid {
+            check_uuid(uuid)?;
+        }
         // A cipher that does nothing takes no key.
         let key = if m.cipher.is_null() { &[] } else { key };
         self.base.activate_mapping(name, m, key, flags)
@@ -829,6 +882,7 @@ impl CryptDevice {
 
         let in_keyring = KEYRING.load(Ordering::Relaxed) && keyring::is_supported();
         let uuid = l.header.uuid();
+        check_uuid(&uuid)?;
         let mut table_keys = Vec::new();
         for (digest, key) in keys {
             let description = l.key_description(*digest)?;
@@ -848,7 +902,7 @@ impl CryptDevice {
         }
         let data = self.base.data_device()?;
         data.make_block()?;
-        let flags = flags | l.flags();
+        let flags = l.flags_with(flags);
         let (targets, usable) = l.moving_targets(&data, &table_keys, flags)?;
         let linked = match keys {
             [(_, key)] if in_keyring => self.link(&state, key)?,
@@ -885,10 +939,7 @@ impl CryptDevice {
         };
         // libcryptsetup is told to take the first slot, too.
         if initialize_only {
-            let r = l.begin_encryption(&data, 0, passphrase, f.sector_size, shift, pbkdf);
-            return r.inspect_err(|_e| {
-                log_error!("Failed to initialize LUKS2 reencryption in metadata.");
-            });
+            return l.begin_encryption(&data, 0, passphrase, f.sector_size, shift, pbkdf);
         }
         state.encryption = Some(l.resume_encryption(&data, 0, passphrase, shift)?);
         Ok(())
@@ -896,6 +947,7 @@ impl CryptDevice {
 
     /// `crypt_reencrypt_run()`: does what [`Self::reencrypt_init_encrypt()`] has prepared.
     pub fn reencrypt_run(&self) -> Result {
+        drop(self.luks2()?);
         let data = self.base.data_device()?;
         let mut state = self.state.borrow_mut();
         let progress = state.encryption.take().ok_or_else(|| {
@@ -1204,7 +1256,27 @@ impl CryptDevice {
             return Err(Errno::EINVAL);
         }
         self.check_active(&info)?;
-        crypt::suspend(name)
+        let keys = kernel_keys(name);
+        crypt::suspend(name)?;
+        self.forget_keys(&keys);
+        Ok(())
+    }
+
+    fn forget_keys(&self, descriptions: &[String]) {
+        for d in descriptions {
+            self.base.forget_key(d);
+        }
+    }
+
+    pub fn deactivate_by_name(&self, name: &str, flags: u32) -> Result {
+        let keys = kernel_keys(name);
+        self.base.deactivate_by_name(name, flags)?;
+        self.forget_keys(&keys);
+        Ok(())
+    }
+
+    pub fn deactivate(&self, name: &str) -> Result {
+        self.deactivate_by_name(name, 0)
     }
 
     /// The first steps of `crypt_resume_by_keyslot_context()`
@@ -1233,7 +1305,10 @@ impl CryptDevice {
             Volume::Luks2(l) => {
                 l.check_requirements(Requirements::NONE)?;
                 self.check_suspended(name)?;
-                let digest = l.verify_volume_key(volume_key).inspect_err(wrong)?;
+                let digest = state
+                    .check_size(volume_key)
+                    .and_then(|()| l.verify_volume_key(volume_key))
+                    .inspect_err(wrong)?;
                 let encrypted = l.cipher_spec().is_some_and(|c| !c.is_null());
                 let in_keyring = KEYRING.load(Ordering::Relaxed) && encrypted;
                 let description = in_keyring.then(|| l.key_description(digest));
@@ -1248,13 +1323,38 @@ impl CryptDevice {
             Some(_) => self.link(&state, volume_key)?,
             None => Linked(None),
         };
+        // A cipher that does nothing takes no key.
+        let null = self.cipher_spec().flatten().is_some_and(|c| c.is_null());
+        let key = if null { &[] } else { volume_key };
         self.base
-            .resume(name, Some(&uuid), description.as_deref(), volume_key)?;
+            .resume(name, Some(&uuid), description.as_deref(), key)?;
         linked.keep();
         Ok(())
     }
 
     // For the C interface that tests have, `examples/libcryptsetup`
+
+    /// `crypt_get_iv_offset()`
+    pub fn iv_offset(&self) -> u64 {
+        match &self.state.borrow().volume {
+            Volume::Plain(p) => p.skip,
+            _ => 0,
+        }
+    }
+
+    pub fn own_volume_key(&self) -> Option<Erased> {
+        self.state.borrow().volume_key.clone()
+    }
+
+    pub fn verify_volume_key(&self, key: &[u8]) -> Result {
+        let state = self.state.borrow();
+        state.check_size(key)?;
+        match &state.volume {
+            Volume::Luks1(l) => l.verify_volume_key(key),
+            Volume::Luks2(l) => l.verify_volume_key(key).map(drop),
+            _ => Err(Errno::EINVAL),
+        }
+    }
 
     pub fn with_luks2<T>(&self, f: impl FnOnce(&mut Luks2) -> Result<T>) -> Result<T> {
         f(&mut *self.luks2()?)

@@ -136,6 +136,12 @@ impl ThreadKeyring {
     }
 }
 
+impl ThreadKeyring {
+    pub fn forget(&self, kind: &str, description: &str) -> Result {
+        search(self.id, kind, description).and_then(|key| unlink(key, self.id))
+    }
+}
+
 impl Drop for ThreadKeyring {
     fn drop(&mut self) {
         if let Err(e) = unlink(self.id, KEY_SPEC_THREAD_KEYRING) {

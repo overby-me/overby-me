@@ -459,6 +459,16 @@ impl CryptDevice {
         crypt::table_key(&mut state.keyring, uuid, description, key).map(drop)
     }
 
+    /// The key of a volume is not in the keyring any more when nobody needs it: one that is not active, or that is suspended.
+    pub fn forget_key(&self, description: &str) {
+        let Some(ring) = &self.state.borrow().keyring else {
+            return;
+        };
+        if let Err(e) = ring.forget("logon", description) {
+            log_debug_errno!(e, "There is no key {description} to forget");
+        }
+    }
+
     /// Goes on after [`crypt::suspend()`].
     pub fn resume(
         &self,

@@ -1,7 +1,7 @@
 use super::*;
 
 /// With one slot in use, for a key of 32 bytes
-fn header() -> [u8; HEADER] {
+pub fn header() -> [u8; HEADER] {
     let mut b = [0; HEADER];
     let mut put = |at: usize, data: &[u8]| b[at..at + data.len()].copy_from_slice(data);
     put(0, MAGIC);

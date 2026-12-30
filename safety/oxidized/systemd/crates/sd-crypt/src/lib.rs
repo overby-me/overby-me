@@ -15,6 +15,9 @@
 //! libcryptsetup has said in the runs of tests/compare.rs and with the files above, and is in words of our own if it was in neither. The
 //! version numbers are gone.
 //!
+//! Whoever wrote `sd-luks` has read files under the GPL and has also changed this crate since: functions that the other one needs of it, and what
+//! comparisons with the library had shown to be different.
+//!
 //! # What is not here
 //!
 //! What systemd does not ask for: checking the hashes of a verity volume in user space, making parity data for one, making integrity

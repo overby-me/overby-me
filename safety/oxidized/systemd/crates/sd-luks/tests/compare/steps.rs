@@ -81,6 +81,78 @@ fn more_steps(cd: &CryptDevice, f: &[&str]) -> bool {
         "flags" => show(cd.persistent_activation_flags().map(|f| format!("{f:#x}"))),
         "set_flags" => show(cd.set_persistent_activation_flags(n32(1))),
         "link" => show(cd.set_keyring_to_link(f[1], some(f[2]), some(f[3]))),
+        // cipher, mode, hash, size of the key, offset, skip, size of sectors
+        "format_plain" => show(cd.format_plain(&PlainParams {
+            cipher: f[1],
+            cipher_mode: f[2],
+            hash: some(f[3]),
+            volume_key_size: number(f[4]) as usize,
+            offset: number(f[5]),
+            skip: number(f[6]),
+            sector_size: n32(7),
+        })),
+        // passphrase, shift, size of sectors, whether this only writes the header
+        "reencrypt" => {
+            let new = Luks2NewKey {
+                uuid: "0d318174-56b0-4d6e-a324-ac1e7e7d235d",
+                volume_key_size: 64,
+                sector_size: n32(3),
+                label: "",
+                data_device: None,
+                integrity: None,
+            };
+            show(cd.reencrypt_init_encrypt(&bytes(f[1]), &new, number(f[2]), f[4] == "1"));
+        }
+        "reencrypt_run" => show(cd.reencrypt_run()),
+        // What this process has in the keyring of cryptsetup
+        "keys" => {
+            let all = std::fs::read_to_string("/proc/keys").unwrap();
+            let mut names: Vec<String> = all
+                .lines()
+                .filter(|l| l.contains("logon") || l.contains("cryptsetup-"))
+                .map(|l| {
+                    let words: Vec<&str> = l.split_whitespace().skip(7).collect();
+                    let name = words.join(" ");
+                    // The last part of the name of a keyring is random.
+                    if name.starts_with("keyring") {
+                        name[..27].to_owned()
+                    } else {
+                        name
+                    }
+                })
+                .collect();
+            names.sort();
+            println!("keys {names:?}");
+        }
+        // The first of the damaged headers, and how many. The context is another one each time.
+        "damage" => {
+            let bases = crate::damage::bases();
+            for seed in number(f[1])..number(f[1]) + number(f[2]) {
+                crate::damage::write(&bases, seed);
+                let cd = CryptDevice::init("test").unwrap();
+                let what = match cd.load(None) {
+                    Err(e) => format!("{e:?}"),
+                    Ok(()) => {
+                        let slots: Vec<i32> = (0..32).map(|i| cd.keyslot_status(i)).collect();
+                        let tokens: Vec<_> = (0..32).map(|i| cd.token_status(i)).collect();
+                        let tokens: Vec<_> = tokens
+                            .iter()
+                            .filter(|t| t.0 != CRYPT_TOKEN_INACTIVE && t.0 != CRYPT_TOKEN_INVALID)
+                            .collect();
+                        format!(
+                            "ok {:?} {:?} {:?} {:?} {} {slots:?} {tokens:?} {:?}",
+                            cd.header_type(),
+                            cd.uuid().filter(|u| !u.contains('\u{fffd}')),
+                            cd.cipher(),
+                            cd.cipher_mode(),
+                            cd.data_offset(),
+                            cd.persistent_activation_flags().ok()
+                        )
+                    }
+                };
+                println!("seed {seed} {what} {}", crate::damage::now(seed));
+            }
+        }
         "restore" => show(cd.header_restore(f[1])),
         "suspend" => show(cd.suspend(f[1])),
         "resume" => show(cd.resume_by_volume_key(f[1], &bytes(f[2]))),

@@ -22,6 +22,23 @@ pub fn parse(s: &str) -> Option<CipherSpec> {
     }
 }
 
+/// `crypt_capi_to_cipher()`, without the parts for integrity: what a table of dm-crypt calls `capi:xts(aes)-plain64` is
+/// `aes-xts-plain64`.
+pub fn of_table(s: &str) -> Option<CipherSpec> {
+    let own = s.strip_prefix("capi:").and_then(|s| s.split_once('-'));
+    let Some((algorithm, vector)) = own.filter(|(_, v)| !v.contains(')')) else {
+        return parse(s);
+    };
+    let algorithm = algorithm.strip_suffix(')').unwrap_or(algorithm);
+    match algorithm.split_once('(') {
+        Some((mode, cipher)) if !mode.is_empty() && !cipher.is_empty() => {
+            let cipher = cipher.split(')').next().unwrap_or_default();
+            Some(CipherSpec::new(cipher, &format!("{mode}-{vector}")))
+        }
+        _ => parse(&format!("{algorithm}-{vector}")),
+    }
+}
+
 /// `LUKS2_keyslot_cipher_incompatible()`, without the part about tags: whether the area of a slot can be encrypted with it.
 pub fn is_usable_for_slots(cipher: &str) -> bool {
     let Some(spec) = parse(cipher) else {

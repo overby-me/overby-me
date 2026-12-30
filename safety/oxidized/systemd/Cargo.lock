@@ -1974,7 +1974,9 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "argon2",
+ "fuzz-harness",
  "libc",
+ "md-5",
  "nix",
  "rayon",
  "sd-basic",

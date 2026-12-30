@@ -117,7 +117,8 @@ pub(super) fn layout(
             && (headers..headers + keyslots).contains(&size)
             && !device::can_grow(device, headers + keyslots)
         {
-            keyslots = (size - headers) & !4095;
+            // As with libcryptsetup there is no header for a device that does not end with whole 4096 bytes.
+            keyslots = size - headers;
         }
     }
     if data != 0 && headers + keyslots > data {

@@ -7,8 +7,12 @@
 
 #![cfg(not(cryptsetup_in_rust))]
 
+#[path = "compare/damage.rs"]
+mod damage;
 #[path = "../../sd-crypt/tests/compare/harness.rs"]
 mod harness;
+#[path = "compare/volumes.rs"]
+mod volumes;
 
 use harness::*;
 use sd_basic::Errno;
@@ -173,6 +177,7 @@ fn luks2_open() {
          cryptsetup close v"
     ));
     t.steps("persistent flags", "true", &whole("0"));
+    sh(&format!("head -c 16M {d} > header-now"));
     for (what, steps) in [
         (
             "flags are changed",
@@ -189,7 +194,7 @@ fn luks2_open() {
     ] {
         t.steps(
             what,
-            "true",
+            &format!("dd if=header-now of={d} bs=1M conv=notrunc,fsync 2>/dev/null"),
             &format!("init {d}\nload LUKS2\n{steps}\n{}", dump(&d)),
         );
     }
@@ -205,6 +210,11 @@ fn luks2_open() {
         (
             "slots",
             "slots\nkey -1 @pass\nkey -1 @other\nkey 0 @other\nkey 7 @other\nkey 9 @other\nkey 5 @other\nkey 32 @other\nkey -2 @other\nkey -1 -\nkey 0 -",
+        ),
+        (
+            "keys in the keyring",
+            "keys\nactivate_pass - -1 @pass 0\nkeys\nkey -1 @pass\nkeys\nactivate_pass v -1 @pass 0\nkeys\nsuspend v\nkeys\nresume v @vk\nkeys\n\
+             activate_pass - -1 @pass 0\nkeys\ndeactivate v 0\nkeys\nactivate_pass v -1 @pass 0\nactivate_pass v -1 @pass 0\nkeys\nsh dmsetup remove v\nkeys",
         ),
         (
             "checked only",

@@ -7,7 +7,7 @@
 //! Then each piece, beginning with the last one, is encrypted to where it belongs, which is `shift` bytes further on: what is there has
 //! been moved already. The metadata say before each piece what is about to happen, and afterwards what has.
 
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::rc::Rc;
 
 use nix::fcntl::OFlag;
@@ -178,9 +178,28 @@ fn with_flag(mut segment: Value, flag: &str) -> Value {
     segment
 }
 
+/// `device_open_excl()`: `EBUSY` with a message if it is mapped or mounted
+fn open_exclusively(data: &Device, mode: OFlag) -> Result<OwnedFd> {
+    let exclusive = if data.is_block() {
+        OFlag::O_EXCL
+    } else {
+        OFlag::empty()
+    };
+    data.open(mode | exclusive).inspect_err(|e| {
+        if *e == Errno::EBUSY {
+            log_error!(
+                "Failed to open {} in exclusive mode (already mapped or mounted).",
+                data.path()
+            );
+        }
+    })
+}
+
 /// An encryption that can go on
 pub struct Progress {
     key: Erased,
+    /// So that nobody mounts it
+    _in_use: OwnedFd,
     /// Nobody else goes on with it at the same time.
     _lock: Option<Lock>,
 }
@@ -304,6 +323,21 @@ impl Luks2 {
             log_error!("LUKS2 reencryption already initialized in metadata.");
             return Err(Errno::EBUSY);
         }
+        self.move_out_of_the_way(data, slot, passphrase, sector_size, shift, pbkdf)
+            .inspect_err(|_e| {
+                log_error!("Failed to initialize LUKS2 reencryption in metadata.");
+            })
+    }
+
+    fn move_out_of_the_way(
+        &mut self,
+        data: &Rc<Device>,
+        slot: u32,
+        passphrase: &[u8],
+        sector_size: u32,
+        shift: u64,
+        pbkdf: &Pbkdf,
+    ) -> Result {
         if !(512..=4096).contains(&sector_size) || !sector_size.is_power_of_two() {
             log_error!("Unsupported encryption sector size.");
             return Err(Errno::EINVAL);
@@ -393,6 +427,7 @@ impl Luks2 {
             "key_size": 1,
             "mode": "encrypt",
             "direction": "backward",
+            "priority": 0,
         });
         m.insert("keyslots", slot, description)?;
         let keys = [(opened.digest, opened.key)];
@@ -401,23 +436,10 @@ impl Luks2 {
         m.assign(digest, "keyslots", slot, true)?;
         m.set_requirement(Requirements::ONLINE_REENCRYPT, Some(VERSION))?;
 
+        // Nothing may move before it is sure that there can be a header about it.
+        next.check(&self.device)?;
         let _lock = self.write_lock()?;
-        let fd = data.open(
-            OFlag::O_RDWR
-                | if data.is_block() {
-                    OFlag::O_EXCL
-                } else {
-                    OFlag::empty()
-                },
-        );
-        let fd = fd.inspect_err(|e| {
-            if *e == Errno::EBUSY {
-                log_error!(
-                    "Failed to open {} in exclusive mode (already mapped or mounted).",
-                    data.path()
-                );
-            }
-        })?;
+        let fd = open_exclusively(data, OFlag::O_RDWR).map_err(|_e| Errno::EINVAL)?;
         let mut buffer = Erased::from(vec![0; usize::try_from(first).map_err(|_e| Errno::ENOMEM)?]);
         data.read_at(&mut buffer, 0)?;
         log_debug!("Going to write {first} bytes read at offset 0 to new offset {device_size}");
@@ -436,7 +458,8 @@ impl Luks2 {
         shift: u64,
     ) -> Result<Progress> {
         if self.metadata().reencryption() == Status::None {
-            log_error!("Device is not in reencryption.");
+            // libcryptsetup would begin with one here.
+            log_error!("Failed to initialize LUKS2 reencryption in metadata.");
             return Err(Errno::EINVAL);
         }
         let lock = self.lock_reencryption().inspect_err(|e| {
@@ -467,10 +490,15 @@ impl Luks2 {
             return Err(Errno::EINVAL);
         }
         let opened = self.open(slot.cast_signed(), passphrase, false)?;
+        let in_use = open_exclusively(data, OFlag::O_RDONLY)?;
         let keys = [(opened.digest, opened.key)];
         self.verify_reencryption(&keys)?;
         let [(_, key)] = keys;
-        Ok(Progress { key, _lock: lock })
+        Ok(Progress {
+            key,
+            _in_use: in_use,
+            _lock: lock,
+        })
     }
 
     /// `crypt_reencrypt_run()`: encrypts everything that is left.
@@ -486,20 +514,6 @@ impl Luks2 {
         let moved = m.segment_by_flag(MOVED).ok_or(Errno::EINVAL)?.1;
         let moved = (moved.offset(), moved.size().unwrap_or_default());
         let size = data.size()?.checked_sub(begin).ok_or(Errno::EINVAL)?;
-        // Kept open, so that nobody mounts it.
-        let exclusive = if data.is_block() {
-            OFlag::O_EXCL
-        } else {
-            OFlag::empty()
-        };
-        let _in_use = data.open(OFlag::O_RDONLY | exclusive).inspect_err(|e| {
-            if *e == Errno::EBUSY {
-                log_error!(
-                    "Failed to open {} in exclusive mode (already mapped or mounted).",
-                    data.path()
-                );
-            }
-        })?;
         let whole = size - size % u64::from(sector_size);
         let storage = Storage::open_for_data(
             data,
@@ -592,10 +606,6 @@ impl Luks2 {
 
     /// `reencrypt_teardown_ok()`: it is a volume like any other now.
     fn finish(&mut self, data: &Device, moved: (u64, u64)) -> Result {
-        // The first piece of the data is still there as it was.
-        wipe_random(data, moved.0, moved.1).inspect_err(|_e| {
-            log_error!("Failed to wipe unused data device area.");
-        })?;
         let mut next = self.header.clone();
         let m = &mut next.metadata;
         let slots = m.data_offset().saturating_sub(2 * m.metadata_size());
@@ -616,6 +626,11 @@ impl Luks2 {
         let (slot, _) = m.reencryption_slot().ok_or(Errno::EINVAL)?;
         let area = m.area(slot).ok_or(Errno::EINVAL)?;
         m.remove_slot(slot)?;
+        next.check(&self.device)?;
+        // The first piece of the data is still there as it was.
+        wipe_random(data, moved.0, moved.1).inspect_err(|_e| {
+            log_error!("Failed to wipe unused data device area.");
+        })?;
         let _lock = self.write_lock()?;
         device::wipe_secret(&self.device, area.offset, area.size)?;
         self.write(next)

@@ -1,12 +1,53 @@
 //! JSON in the way that LUKS2 has it: numbers of 64 bits are strings, and objects have numbers for names. What is not known stays as it is, and
 //! so does the order.
 
+use std::fmt;
+
 use serde_json::{Map, Value};
 
 pub type Object = Map<String, Value>;
 
 /// What is wrong with a header, for the log
-pub type Checked<T> = Result<T, String>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fault {
+    what: String,
+    /// libcryptsetup would take it, so it is not damage that may be repaired.
+    pub unsupported: bool,
+}
+
+pub type Checked<T> = Result<T, Fault>;
+
+impl Fault {
+    pub fn unsupported(what: impl Into<String>) -> Self {
+        Self {
+            what: what.into(),
+            unsupported: true,
+        }
+    }
+
+    /// With the name of what it is in
+    pub fn within(self, place: &str) -> Self {
+        Self {
+            what: format!("{place}: {}", self.what),
+            ..self
+        }
+    }
+}
+
+impl<T: Into<String>> From<T> for Fault {
+    fn from(what: T) -> Self {
+        Self {
+            what: what.into(),
+            unsupported: false,
+        }
+    }
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.what)
+    }
+}
 
 /// json-c refuses what is nested deeper, and we would write what it could not read.
 const DEPTH_MAX: usize = 32;
@@ -24,12 +65,12 @@ fn depth(v: &Value) -> usize {
 pub fn parse_prefix(b: &[u8]) -> Checked<(Value, usize)> {
     let mut stream = serde_json::Deserializer::from_slice(b).into_iter::<Value>();
     let value = match stream.next() {
-        None => return Err("there is nothing".to_owned()),
-        Some(Err(e)) => return Err(e.to_string()),
+        None => return Err("there is nothing".into()),
+        Some(Err(e)) => return Err(e.to_string().into()),
         Some(Ok(v)) => v,
     };
     if depth(&value) >= DEPTH_MAX {
-        return Err("it is nested too deeply".to_owned());
+        return Err("it is nested too deeply".into());
     }
     let end = stream.byte_offset();
     let space = b[end..].iter().take_while(|b| b" \t\n\r".contains(b));
@@ -51,12 +92,12 @@ pub fn decimal(s: &str) -> Option<u64> {
 
 pub fn object<'a>(o: &'a Object, name: &str) -> Checked<&'a Object> {
     let found = o.get(name).and_then(Value::as_object);
-    found.ok_or_else(|| format!("the object \"{name}\" is missing"))
+    found.ok_or_else(|| format!("the object \"{name}\" is missing").into())
 }
 
 pub fn array<'a>(o: &'a Object, name: &str) -> Checked<&'a Vec<Value>> {
     let found = o.get(name).and_then(Value::as_array);
-    found.ok_or_else(|| format!("the array \"{name}\" is missing"))
+    found.ok_or_else(|| format!("the array \"{name}\" is missing").into())
 }
 
 /// One that is not empty
@@ -65,7 +106,7 @@ pub fn string<'a>(o: &'a Object, name: &str) -> Checked<&'a str> {
         .get(name)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
-    found.ok_or_else(|| format!("the string \"{name}\" is missing"))
+    found.ok_or_else(|| format!("the string \"{name}\" is missing").into())
 }
 
 pub fn integer(o: &Object, name: &str) -> Checked<i64> {
@@ -75,11 +116,11 @@ pub fn integer(o: &Object, name: &str) -> Checked<i64> {
 }
 
 pub fn integer_u32(o: &Object, name: &str) -> Checked<u32> {
-    u32::try_from(integer(o, name)?).map_err(|_e| format!("\"{name}\" is out of range"))
+    u32::try_from(integer(o, name)?).map_err(|_e| format!("\"{name}\" is out of range").into())
 }
 
 pub fn string_u64(o: &Object, name: &str) -> Checked<u64> {
-    decimal(string(o, name)?).ok_or_else(|| format!("\"{name}\" is no number"))
+    decimal(string(o, name)?).ok_or_else(|| format!("\"{name}\" is no number").into())
 }
 
 /// An array of strings, and `None` if there is none.

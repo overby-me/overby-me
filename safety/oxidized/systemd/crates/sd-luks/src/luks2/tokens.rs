@@ -63,7 +63,7 @@ impl Luks2 {
             self.change(|m| m.remove("tokens", id))?;
             return Ok(id);
         };
-        let bad = |e: String| {
+        let bad = |e: json::Fault| {
             log_debug!("The token is not valid: {e}.");
             Errno::EINVAL
         };

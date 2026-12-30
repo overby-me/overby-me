@@ -112,7 +112,11 @@ impl Header {
             digest: std::array::from_fn(|i| b[112 + i]),
             digest_salt: std::array::from_fn(|i| b[132 + i]),
             digest_iterations: be32(b, 164),
-            uuid: field(168..208)?.to_owned(),
+            // A volume can be opened without being activated even if this is damaged.
+            uuid: String::from_utf8_lossy(
+                b[168..207].split(|b| *b == 0).next().unwrap_or_default(),
+            )
+            .into_owned(),
             slots,
         };
         header.check_areas()?;
@@ -279,4 +283,4 @@ impl Luks1 {
 
 #[cfg(test)]
 #[path = "tests/luks1.rs"]
-mod tests;
+pub(crate) mod tests;

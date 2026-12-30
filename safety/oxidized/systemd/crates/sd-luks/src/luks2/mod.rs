@@ -6,7 +6,7 @@ pub mod keyslot;
 pub mod metadata;
 pub mod reencrypt;
 mod tokens;
-mod validate;
+pub(crate) mod validate;
 
 use std::os::fd::AsFd;
 use std::rc::Rc;
@@ -146,9 +146,10 @@ impl Luks2 {
 
     // What the volume is
 
+    /// `LUKS2_get_cipher()`: a part that is not encrypted has one that does nothing.
     pub fn cipher(&self) -> Option<&str> {
         let (_, segment) = self.metadata().default_segment()?;
-        segment.cipher()
+        Some(segment.cipher().unwrap_or("null"))
     }
 
     pub fn cipher_spec(&self) -> Option<CipherSpec> {
@@ -197,6 +198,16 @@ impl Luks2 {
         Ok(format!("cryptsetup:{}-d{digest}", self.header.uuid()))
     }
 
+    /// Volumes whose sectors have tags need a journal that is not encrypted, `EINVAL` for others.
+    pub fn check_journal(&self) -> Result {
+        let segment = self.metadata().default_segment().ok_or(Errno::EINVAL)?.1;
+        if self.tag_size() != 0 && !segment.journal_is_plain() {
+            log_error!("Unsupported device integrity configuration.");
+            return Err(Errno::EINVAL);
+        }
+        Ok(())
+    }
+
     /// What `LUKS2_activate()` makes of the default segment. The names are those of [`Self::cipher_spec()`] and of the header.
     pub fn mapping<'a>(
         &self,
@@ -227,10 +238,6 @@ impl Luks2 {
             kind: kind.to_owned(),
             key_size,
         });
-        if tags.is_some() && !segment.journal_is_plain() {
-            log_error!("Unsupported device integrity configuration.");
-            return Err(Errno::EINVAL);
-        }
         let (size, dynamic) = self.metadata().data_size();
         let digest = self.metadata().digest_of("segments", id);
         Ok(Mapping {
@@ -371,6 +378,8 @@ impl Luks2 {
         }
         let mut next = self.header.clone();
         next.metadata.remove_slot(slot)?;
+        // libcryptsetup finds out only when the key is gone.
+        next.check(&self.device)?;
         let _lock = self.write_lock()?;
         if let Some(area) = self.metadata().area(slot) {
             device::wipe_secret(&self.device, area.offset, area.size).inspect_err(|e| {
@@ -390,6 +399,16 @@ impl Luks2 {
     /// The `CRYPT_ACTIVATE_*` flags that are used whenever the volume is activated. Unknown ones are ignored.
     pub fn flags(&self) -> u32 {
         self.metadata().flags()
+    }
+
+    /// These and what somebody asks for, unless that is to do without these.
+    pub fn flags_with(&self, flags: u32) -> u32 {
+        const IGNORE_PERSISTENT: u32 = 1 << 14;
+        if flags & IGNORE_PERSISTENT == 0 {
+            flags | self.flags()
+        } else {
+            flags
+        }
     }
 
     pub fn set_flags(&mut self, flags: u32) -> Result {

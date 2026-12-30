@@ -52,6 +52,8 @@ struct Copy {
 enum Broken {
     /// The checksum is right, but the metadata are not valid.
     Obsolete,
+    /// As above, but libcryptsetup might think otherwise.
+    Unsupported,
     Bad,
     Io,
 }
@@ -121,7 +123,11 @@ impl Copy {
     fn metadata(&self) -> std::result::Result<(Metadata, u64), Broken> {
         Metadata::parse(&self.json, self.size()).map_err(|e| {
             log_debug!("LUKS2 metadata are not valid: {e}.");
-            Broken::Obsolete
+            if e.unsupported {
+                Broken::Unsupported
+            } else {
+                Broken::Obsolete
+            }
         })
     }
 
@@ -215,6 +221,21 @@ impl Header {
             Ok(c) => c.metadata(),
             Err(e) => Err(*e),
         });
+        // It may well be what the owner wants to have, and not the other copy, which would take its place.
+        let newest = |which: usize, other: usize| {
+            let sequence =
+                |c: &std::result::Result<Copy, Broken>| c.as_ref().map_or(0, Copy::sequence);
+            let copies = [&first, &second];
+            matches!(metadata[which], Err(Broken::Unsupported))
+                && (metadata[other].is_err() || sequence(copies[which]) >= sequence(copies[other]))
+        };
+        if newest(0, 1) || newest(1, 0) {
+            log_error!(
+                "The LUKS2 header on {} has something in it that is not supported here.",
+                device.path()
+            );
+            return Err(Errno::EINVAL);
+        }
         // Only the newer one counts.
         if let ([Ok(_), Ok(_)], Ok(a), Ok(b)) = (&metadata, &first, &second)
             && a.sequence() != b.sequence()
@@ -346,9 +367,8 @@ impl Header {
         nix::unistd::fsync(&fd)
     }
 
-    /// `LUKS2_hdr_write()`: both copies, one after the other. The caller has the lock. Nothing is written that could not be read again. With
-    /// `whole` nothing of a header that was there before is left.
-    pub fn write(&mut self, device: &Device, whole: bool) -> Result {
+    /// Whether it can be written. For whoever has to change something else on the device before that.
+    pub fn check(&mut self, device: &Device) -> Result<String> {
         self.metadata.erase_unused_digests();
         super::validate::validate(&self.metadata, self.size).map_err(|e| {
             log_debug!("The LUKS2 metadata would not be valid: {e}.");
@@ -361,6 +381,13 @@ impl Header {
             log_debug!("JSON is too large ({} bytes).", text.len());
             return Err(Errno::EINVAL);
         }
+        Ok(text)
+    }
+
+    /// `LUKS2_hdr_write()`: both copies, one after the other. The caller has the lock. Nothing is written that could not be read again. With
+    /// `whole` nothing of a header that was there before is left.
+    pub fn write(&mut self, device: &Device, whole: bool) -> Result {
+        let text = self.check(device)?;
         self.sequence = self.sequence.checked_add(1).ok_or(Errno::EOVERFLOW)?;
         for which in [0, 1] {
             self.write_copy(device, which, whole).map_err(|e| {
