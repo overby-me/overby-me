@@ -319,7 +319,7 @@ fn unsupported(dm: &Dm, e: Errno) -> Errno {
 }
 
 /// Some have the node of a volume where its name is meant, `/dev/mapper/NAME` or `/dev/dm-0`.
-fn name_of(name: &str) -> String {
+pub fn name_of(name: &str) -> String {
     let in_directory = name.strip_prefix(DM_DIR).and_then(|n| n.strip_prefix('/'));
     if let Some(name) = in_directory {
         return name.to_owned();
@@ -493,8 +493,8 @@ pub fn resume(
 }
 
 /// Gives an active volume another size in sectors, or that of the device below for `None`. A table with the key in it keeps it, one that
-/// refers to a key needs that key in a keyring: `EPERM` if it is not there.
-pub fn resize(name: &str, size: Option<u64>, data: &Device) -> Result {
+/// refers to a key needs that key in a keyring: `EPERM` if it is not there, unless `loaded` says that it was put there.
+pub fn resize(name: &str, size: Option<u64>, data: &Device, loaded: bool) -> Result {
     let name = &name_of(name);
     let dm = dm()?;
     if name.contains('/') {
@@ -516,6 +516,7 @@ pub fn resize(name: &str, size: Option<u64>, data: &Device) -> Result {
     if let CryptKey::Keyring {
         kind, description, ..
     } = &table.key
+        && !loaded
         && keyring::request_key(kind, description).is_err()
     {
         return Err(Errno::EPERM);

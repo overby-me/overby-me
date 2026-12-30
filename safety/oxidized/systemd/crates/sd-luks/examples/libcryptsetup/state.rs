@@ -8,13 +8,11 @@ use sd_crypt::table::{CryptKey, CryptTable};
 use sd_luks::*;
 
 use crate::abi::{CryptActiveDevice, ProgressCallback, string};
-use crate::{Context, device, done, export, missing};
+use crate::{Context, device, done, export, missing, name_of};
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crypt_status(_cd: *mut Context, name: *const c_char) -> c_int {
-    let name = string(name).unwrap_or_default();
-    let name = name.strip_prefix("/dev/mapper/").unwrap_or(name);
-    match Dm::open().and_then(|dm| dm.open_count(name)) {
+    match Dm::open().and_then(|dm| dm.open_count(&name_of(name))) {
         Err(_e) => 0,
         Ok(None) => 1,
         Ok(Some(0)) => 2,
@@ -31,7 +29,7 @@ pub unsafe extern "C" fn crypt_deactivate_by_name(
     if flags & 4 != 0 {
         return missing("CRYPT_DEACTIVATE_DEFERRED_CANCEL");
     }
-    let name = string(name).unwrap_or_default();
+    let name = &name_of(name);
     done(match unsafe { cd.as_ref() } {
         Some(cd) => cd.cd.deactivate_by_name(name, flags),
         None => sd_luks::crypt_deactivate_by_name(name, flags),
@@ -96,7 +94,7 @@ fn active(name: &str) -> Result<CryptActiveDevice> {
 
 export! {
     fn crypt_get_active_device(_cd, name: *const c_char, out: *mut CryptActiveDevice) -> c_int {
-        done(active(string(name).unwrap_or_default()).map(|a| unsafe { out.write(a) }))
+        done(active(&name_of(name)).map(|a| unsafe { out.write(a) }))
     }
 
     fn crypt_get_active_integrity_failures(_cd, _name: *const c_char) -> u64 {
@@ -105,11 +103,11 @@ export! {
     }
 
     fn crypt_resize(cd, name: *const c_char, size: u64) -> c_int {
-        done(cd.cd.resize(string(name).unwrap_or_default(), size))
+        done(cd.cd.resize(&name_of(name), size))
     }
 
     fn crypt_suspend(cd, name: *const c_char) -> c_int {
-        done(cd.cd.suspend(string(name).unwrap_or_default()))
+        done(cd.cd.suspend(&name_of(name)))
     }
 
     fn crypt_persistent_flags_get(cd, kind: c_int, flags: *mut u32) -> c_int {

@@ -11,7 +11,7 @@ use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error};
 use sd_crypt::cipher::CipherSpec;
 use sd_crypt::crypt::{self, Mapping, check_free, create_device, dm, dm_uuid};
 use sd_crypt::device::Device;
-use sd_crypt::dm::{Info, TableFlags};
+use sd_crypt::dm::{Dm, Info, TableFlags};
 use sd_crypt::keyring::{self, KeySerial, add_key, parse_keyring};
 use sd_crypt::params::*;
 use sd_crypt::table::{CryptKey, CryptTable};
@@ -240,7 +240,10 @@ impl CryptDevice {
                     .set_devices(Some(Rc::clone(&device)), Some(device));
                 state.volume = volume;
             }
-            _ => log_debug!("LUKS device header does not match active device."),
+            _ => {
+                log_debug!("LUKS device header does not match active device.");
+                self.base.set_devices(None, Some(device));
+            }
         }
     }
 
@@ -1229,6 +1232,11 @@ impl CryptDevice {
                 return Err(Errno::ENOTSUP);
             }
             l.check_requirements(Requirements::NONE)?;
+        }
+        let active = Dm::open()?.table(&crypt::name_of(name))?;
+        if active.is_some_and(|i| i.suspended) {
+            log_error!("Device {name} is suspended.");
+            return Err(Errno::EINVAL);
         }
         self.base.resize(name, new_size)
     }

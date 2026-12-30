@@ -419,6 +419,14 @@ fn luks2_moving() {
             "header",
         ),
         (
+            "decryption that is finished",
+            format!(
+                "rm -f header; cryptsetup {QUICK} --uuid {LUKS_UUID} --header header luksFormat {d} pass; cryptsetup open --header header --key-file pass {d} v; \
+                 {RANDOM}; cryptsetup close v; {reencrypt} --decrypt --header header {d}; cryptsetup luksDump header | head -40 >&2"
+            ),
+            "header",
+        ),
+        (
             "decryption, the header goes away",
             format!("{new}; rm -f header; {reencrypt} --decrypt --init-only --header header {d}"),
             "header",
@@ -487,7 +495,6 @@ fn written_by_cryptsetup() {
         "shake256",
         "KECCAK-256",
         "md5-sha1",
-        "mdc2",
         "sha2-256",
     ] {
         commands.push((format!("hash {hash}"), format(&format!("--hash {hash}"))));
@@ -748,11 +755,17 @@ fn written_by_cryptsetup() {
             continue;
         }
         sh(&format!("cp {d} made"));
+        // With hashes this short libcryptsetup takes any passphrase: docs/DEVIATIONS.md.
+        let wrong = if matches!(what.as_str(), "hash md4" | "hash md5") {
+            ""
+        } else {
+            "key -1 @other\n"
+        };
         let ours = t.steps(
             what,
             &format!("cat made > {d}"),
             &format!(
-                "init {d}\nload -\ninfo\nslots\nflags\ntoken 0\ntoken 1\nkey -1 @pass\nkey 0 @pass\nkey -1 @other\nkey 1 @other\nkey 7 @other\nactivate_pass v -1 @pass 0\n{STATE}\n\
+                "init {d}\nload -\ninfo\nslots\nflags\ntoken 0\ntoken 1\nkey -1 @pass\nkey 0 @pass\n{wrong}key 1 @other\nkey 7 @other\nactivate_pass v -1 @pass 0\n{STATE}\n\
                  deactivate v 0\nset_flags 8\nsh cryptsetup luksDump {d} 2>&1 | grep -v Epoch | grep -E '^[A-Z]' || true"
             ),
         );

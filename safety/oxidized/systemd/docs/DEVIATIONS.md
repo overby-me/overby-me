@@ -351,6 +351,10 @@ libcryptsetup 2.8.8 then.
 - **Accepted**: JSON with comments, single quotes or commas at the end counts as damage, and the other copy of the header is used. libcryptsetup reads that, but does
   not write it. It turns numbers beyond 64 bits in the tokens of others into the largest one that it knows, here they stay. `1e99` in such a token becomes `1e+99`
   as soon as the header is written again.
+- **Fixed**: a volume made with `--hash md5`, `md4` or `mdc2` is opened by libcryptsetup with any passphrase, and what one reads and writes then is encrypted with
+  a key that is not there again: `PBKDF2_digest_verify()` says that all is well for a digest of less than 20 bytes. Here the key is checked.
+- **Gap**: volumes made with `--hash mdc2`, `SHA256-192` or with the number of a hash in place of its name are not opened, with a message. Nobody but OpenSSL has
+  these. All other hashes that it has are there.
 - **Fixed**: whether a header will be valid is checked before a key slot is erased or data move, not after that.
 - **Accepted**: Argon2 with more than 4 GiB of memory fails with `ENOMEM`.
 - **Accepted**: LUKS1 volumes are only opened, not made or changed. systemd does neither.

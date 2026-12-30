@@ -426,7 +426,7 @@ impl CryptDevice {
         }
         let data = Rc::clone(state.data()?);
         let size = (new_size != 0).then_some(new_size);
-        crypt::resize(name, size, &data)
+        crypt::resize(name, size, &data, state.keyring.is_some())
     }
 
     /// Where the header is. This and what follows is for crates that know more types of volumes.

@@ -48,6 +48,8 @@ pub struct Context {
     header_device: Option<String>,
     rng: c_int,
     compatibility: u32,
+    /// What somebody has set for the next slots
+    pub slot_cipher: RefCell<Option<luks2::keyslot::SlotCipher>>,
     /// What somebody has set for the next header
     sizes: std::cell::Cell<(u64, u64)>,
 }
@@ -81,6 +83,7 @@ impl Context {
             header_device: None,
             rng: 0,
             compatibility: 0,
+            slot_cipher: RefCell::default(),
             sizes: std::cell::Cell::default(),
         }))
     }
@@ -176,9 +179,8 @@ pub unsafe extern "C" fn crypt_init_by_name_and_header(
     name: *const c_char,
     header: *const c_char,
 ) -> c_int {
-    let name = string(name).unwrap_or_default();
     let r = init(out, || {
-        let cd = CryptDevice::init_by_name(name)?;
+        let cd = CryptDevice::init_by_name(&name_of(name))?;
         let Some(header) = string(header) else {
             return Ok(cd);
         };
@@ -502,7 +504,8 @@ export! {
     }
 
     fn crypt_header_restore(cd, kind: *const c_char, file: *const c_char) -> c_int {
-        if text(kind).is_some_and(|k| k != CRYPT_LUKS2) {
+        let file_version = device(string(file).unwrap_or_default()).map(|d| luks2::header::version(&d));
+        if text(kind).is_some_and(|k| k != CRYPT_LUKS2) || file_version == Ok(1) {
             return missing("crypt_header_restore() of LUKS1");
         }
         if let Some((f, p)) = cd.confirm
@@ -514,6 +517,11 @@ export! {
     }
 
     fn crypt_header_backup(cd, kind: *const c_char, file: *const c_char) -> c_int {
+        if cd.cd.header_type().is_none()
+            && let Err(e) = cd.cd.load(None)
+        {
+            return -(e as c_int);
+        }
         if text(kind).is_some_and(|k| k != CRYPT_LUKS2) || cd.cd.header_type() == Some(CRYPT_LUKS1) {
             return missing("crypt_header_backup() of LUKS1");
         }
@@ -548,6 +556,9 @@ export! {
         let (cipher, mode) = (string(cipher).unwrap_or_default(), string(mode).unwrap_or_default());
         if kind == CRYPT_PLAIN {
             let p = unsafe { params.cast::<CryptParamsPlain>().as_ref() };
+            if p.is_some_and(|p| p.size != 0) {
+                return missing("a plain volume that is smaller than its device");
+            }
             return done(cd.cd.format_plain(&PlainParams {
                 cipher,
                 cipher_mode: mode,
@@ -915,6 +926,11 @@ pub unsafe extern "C" fn crypt_benchmark_pbkdf(
         p.iterations = c.iterations;
         p.max_memory_kb = c.memory_kb;
     }))
+}
+
+/// Of an active volume, for which there may be the path of its device
+pub fn name_of(name: *const c_char) -> String {
+    sd_crypt::crypt::name_of(string(name).unwrap_or_default())
 }
 
 pub fn device(path: &str) -> Result<Rc<Device>> {

@@ -67,6 +67,28 @@ fn a_key_that_is_too_short() {
     assert_eq!(cd.activate_by_volume_key(None, short, 0), Err(Errno::EPERM));
 }
 
+/// libcryptsetup takes any passphrase for right here.
+#[test]
+fn a_digest_that_is_too_short() {
+    let file = File::new("md5", SIZE);
+    let cd = CryptDevice::init(&file.0).unwrap();
+    let pbkdf = PbkdfType {
+        hash: c"md5".to_owned(),
+        ..quick()
+    };
+    let key = key();
+    let new = NewVolume::new("aes", "xts-plain64", &key);
+    cd.format(Some(&pbkdf), &new).unwrap();
+    assert_eq!(cd.keyslot_add_by_volume_key(0, &key, b"one"), Ok(0));
+    let cd = load(&file);
+    assert_eq!(opens(&cd, CRYPT_ANY_SLOT, b"one"), Ok(0));
+    assert_eq!(opens(&cd, CRYPT_ANY_SLOT, b"two"), Err(Errno::EPERM));
+    assert_eq!(
+        cd.activate_by_volume_key(None, &key[1..], 0),
+        Err(Errno::EPERM)
+    );
+}
+
 #[test]
 fn slots() {
     let file = File::new("slots", SIZE);

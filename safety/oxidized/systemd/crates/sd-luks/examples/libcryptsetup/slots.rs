@@ -13,7 +13,7 @@ use sd_luks::*;
 use serde_json::Value;
 
 use crate::abi::{CryptPbkdfType, CryptTokenParamsLuks2Keyring, bytes, string, text};
-use crate::{Context, code, done, export, keyfile, missing};
+use crate::{Context, code, done, export, keyfile, missing, name_of};
 
 /// `struct crypt_keyslot_context`
 pub struct KeyslotContext {
@@ -113,9 +113,12 @@ impl Context {
             missing("CRYPT_ACTIVATE_REFRESH");
             return Err(Errno::ENOTSUP);
         }
-        if flags & 1 << 16 != 0 {
-            missing("CRYPT_ACTIVATE_ALLOW_UNBOUND_KEY");
+        if flags & 1 << 22 != 0 {
+            missing("CRYPT_ACTIVATE_IV_LARGE_SECTORS");
             return Err(Errno::ENOTSUP);
+        }
+        if flags & 1 << 16 != 0 {
+            return self.open_unbound(name, slot, s);
         }
         match s {
             Secret::New(_) => self.cd.activate_by_volume_key(name, &[], flags).map(|()| 0),
@@ -160,6 +163,24 @@ impl Context {
                 .cd
                 .activate_by_passphrase(name, slot, &self.passphrase(s)?, flags),
         }
+    }
+
+    /// Only `cryptsetup open --unbound --test-passphrase` wants to know whether a passphrase is one for a key that is not that of the volume.
+    fn open_unbound(&self, name: Option<&str>, slot: c_int, s: &Secret) -> Result<c_int> {
+        if name.is_some() {
+            return Err(Errno::EINVAL);
+        }
+        if !matches!(
+            s,
+            Secret::Passphrase(_) | Secret::Keyfile { .. } | Secret::Keyring(_)
+        ) || self.cd.header_type() != Some(CRYPT_LUKS2)
+        {
+            missing("CRYPT_ACTIVATE_ALLOW_UNBOUND_KEY with this secret or header");
+            return Err(Errno::ENOTSUP);
+        }
+        let passphrase = self.passphrase(s)?;
+        let opened = self.luks2(|l| l.open(slot, &passphrase, true))?;
+        Ok(opened.slot.cast_signed())
     }
 
     fn resume(&self, name: &str, slot: c_int, s: &Secret) -> Result<c_int> {
@@ -477,28 +498,28 @@ export! {
     }
 
     fn crypt_resume_by_keyslot_context(cd, name: Str, slot: c_int, kc: Kc) -> c_int {
-        with(kc, |s| cd.resume(string(name).unwrap_or_default(), slot, s))
+        with(kc, |s| cd.resume(&name_of(name), slot, s))
     }
 
     fn crypt_resume_by_passphrase(cd, name: Str, slot: c_int, passphrase: Str, size: usize) -> c_int {
         let secret = Secret::Passphrase(erased(passphrase, size));
-        code(cd.resume(string(name).unwrap_or_default(), slot, &secret))
+        code(cd.resume(&name_of(name), slot, &secret))
     }
 
     fn crypt_resume_by_keyfile_device_offset(cd, name: Str, slot: c_int, path: Str, size: usize, offset: u64) -> c_int {
-        code(cd.resume(string(name).unwrap_or_default(), slot, &file(path, size, offset)))
+        code(cd.resume(&name_of(name), slot, &file(path, size, offset)))
     }
 
     fn crypt_resume_by_keyfile_offset(cd, name: Str, slot: c_int, path: Str, size: usize, offset: usize) -> c_int {
-        code(cd.resume(string(name).unwrap_or_default(), slot, &file(path, size, offset as u64)))
+        code(cd.resume(&name_of(name), slot, &file(path, size, offset as u64)))
     }
 
     fn crypt_resume_by_keyfile(cd, name: Str, slot: c_int, path: Str, size: usize) -> c_int {
-        code(cd.resume(string(name).unwrap_or_default(), slot, &file(path, size, 0)))
+        code(cd.resume(&name_of(name), slot, &file(path, size, 0)))
     }
 
     fn crypt_resume_by_volume_key(cd, name: Str, key: Str, size: usize) -> c_int {
-        done(cd.cd.resume_by_volume_key(string(name).unwrap_or_default(), bytes(key, size)))
+        done(cd.cd.resume_by_volume_key(&name_of(name), bytes(key, size)))
     }
 
     fn crypt_resume_by_token_pin(
@@ -506,7 +527,7 @@ export! {
     ) -> c_int {
         let pin = (!pin.is_null()).then(|| erased(pin, pin_size));
         let secret = Secret::Token { id, kind: string(kind).map(str::to_owned), pin, usrptr };
-        code(cd.resume(string(name).unwrap_or_default(), CRYPT_ANY_SLOT, &secret))
+        code(cd.resume(&name_of(name), CRYPT_ANY_SLOT, &secret))
     }
 
     fn crypt_volume_key_get(cd, slot: c_int, key: *mut c_char, size: *mut usize, passphrase: Str, passphrase_size: usize) -> c_int {
@@ -522,7 +543,10 @@ export! {
         if kc.is_null() {
             return code(give_key(cd.volume_key(&Secret::Key(None), slot), key, size));
         }
-        with(kc, |s| give_key(cd.volume_key(s, slot), key, size))
+        with(kc, |s| match s {
+            Secret::Key(_) | Secret::New(_) => Err(Errno::EINVAL),
+            s => give_key(cd.volume_key(s, slot), key, size),
+        })
     }
 
     fn crypt_volume_key_verify(cd, key: Str, size: usize) -> c_int {
@@ -618,14 +642,17 @@ export! {
     }
 
     fn crypt_keyslot_set_encryption(cd, cipher: Str, key_size: usize) -> c_int {
-        done(cd.cd.set_slot_cipher(string(cipher).unwrap_or_default(), key_size))
+        let cipher = string(cipher).unwrap_or_default();
+        done(cd.cd.set_slot_cipher(cipher, key_size).map(|()| {
+            cd.slot_cipher.replace(Some(luks2::keyslot::SlotCipher { cipher: cipher.to_owned(), key_size }));
+        }))
     }
 
     fn crypt_keyslot_get_encryption(cd, slot: c_int, key_size: *mut usize) -> Str {
         let own = cd.cd.volume_key_size().ok();
         let found = cd.luks2(|l| {
             if slot == CRYPT_ANY_SLOT {
-                let c = l.slot_cipher(own);
+                let c = cd.slot_cipher.borrow().clone().unwrap_or_else(|| l.slot_cipher(own));
                 return Ok((c.cipher, c.key_size));
             }
             let area = l.metadata().get("keyslots", slot.cast_unsigned()).and_then(|k| k.get("area"));
@@ -644,18 +671,17 @@ export! {
         }
         let found = cd.luks2(|l| {
             let slot = l.metadata().get("keyslots", slot.cast_unsigned()).ok_or(Errno::ENOENT)?;
-            Ok((slot["kdf"].clone(), slot.get("af").and_then(|a| a["hash"].as_str()).map(str::to_owned)))
+            Ok(slot["kdf"].clone())
         });
-        let (kdf, hash) = match found {
-            Ok(f) => f,
+        let kdf = match found {
+            Ok(k) => k,
             Err(e) => return -(e as c_int),
         };
         let number = |name: &str| kdf[name].as_u64().unwrap_or(0) as u32;
         let is_pbkdf2 = kdf["type"] == "pbkdf2";
-        let hash = if is_pbkdf2 { kdf["hash"].as_str().map(str::to_owned) } else { hash };
         let new = CryptPbkdfType {
             kind: cd.keep("crypt_keyslot_get_pbkdf", kdf["type"].as_str().map(str::to_owned)),
-            hash: cd.keep("crypt_keyslot_get_pbkdf, hash", hash),
+            hash: cd.keep("crypt_keyslot_get_pbkdf, hash", kdf["hash"].as_str().map(str::to_owned)),
             time_ms: 0,
             iterations: number(if is_pbkdf2 { "iterations" } else { "time" }),
             max_memory_kb: number("memory"),
