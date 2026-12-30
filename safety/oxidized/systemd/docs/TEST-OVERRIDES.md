@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 301 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 312 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -139,13 +139,6 @@ run our program and give back or raise what it says. 64 of the 67 tests pass lik
 `test-ukify-install.py`, which loads the plugin 60-ukify.install as a module of Python, so it is given `true` instead. The four cases of that one
 are a unit test in `crates/ukify/src/kernel_install.rs`.
 
-### Tests of p11-kit
-
-`crates/sd-pkcs11/src/tests` has the cases of p11-kit 0.26.5 that are about what the crate does, written anew in Rust, since C's call its private
-functions: 50 of the 55 in `test-uri.c`, 14 of 16 in `test-conf.c`, 3 of 3 in `test-argv.c`, 3 of 6 in `test-url.c`, 3 of 6 in `test-lexer.c`, 7 of
-12 in `test-modules.c`, 2 of 5 in `test-managed.c`, 4 of 7 in `test-init.c`. The others are about functions that are not there: matching of URIs with
-modules and objects, trusted modules, asking for options and flags, several users of a module, threads, forks, certificates in files.
-
 ### Tests of the C libraries
 
 Where a crate stands in for a C library it also has to pass what the library's own tests say, as far as they are about functions that systemd calls. "Run"
@@ -166,6 +159,43 @@ that we know that we understand its tests. Each of our tests ends with an error 
 | libselinux 3.11 | written anew | 2 | 2 | 2 | its release has no tests, only two fuzzers, which are `fuzz_selabel_file_text` and `fuzz_selabel_file_compiled` with us |
 | libsepol 3.11 | data | 19 | 1 | 1 | 18 for the compiler of policies. `test-downgrade.c` writes a policy for versions 15 to 34 of the format. Ours only knows 33 and 34, since all kernels that systemd supports know 33. The result is compared with that of libsepol |
 | libapparmor 5.0.2 | not run | 6 | 0 | 0 | its programs are linked with the static library, so ours cannot take its place, and 4 of them are for messages in the log. Its license does not let us read them. The tests of the whole system in AppArmor's `tests/regression` were not run either |
+| p11-kit 0.26.5, the 22 programs in `p11-kit/` | run | 682 | 121 | 121 | [below](#tests-of-p11-kit) |
+| tpm2-tss 4.2.2, ESYS on a TPM in software | run | 103 | 26 | 26 | 70 that also call a function that systemd does not, such as `Esys_Sign()`, 2 for XOR instead of AES for the parameters, 2 for a session in `Esys_GetCapability()`, 1 each for `TPM2_CAP_ACT`, attached components, and `NULL` instead of a structure |
+| tpm2-tss 4.2.2, ESYS with a TPM that is lost, busy, or says no | run | 351 | 108 | 108 | 240 for functions that systemd does not call, 3 for the creation data of a primary key |
+| tpm2-tss 4.2.2, the other tests of ESYS | not run | 251 | 0 | 0 | 118 for `NULL` as the context, 118 for calling only the second half of a function, 15 for its own cryptography, functions for poll(), attached components and one vendor |
+| tpm2-tss 4.2.2, structures and texts of return codes | run | 154 | 135 | 135 | 16 for functions to add texts, or to take a code apart, 3 for writing capabilities, which only a TPM does, those of one vendor, and an empty structure |
+| tpm2-tss 4.2.2, transports to a device and to swtpm | written anew | 43 | 21 | 21 | its own replace `read()`, `write()` and `poll()` while they are linked, and set private variables. 22 are for `NULL`, the size of C's structures, `/dev/tpm0` of the machine, and functions that systemd does not call |
+| tpm2-tss 4.2.2, other transports, and what loads them | not run | 158 | 0 | 0 | they stay drivers in C, and `tpm2_util` loads them in another way. FAPI and SAPI, which systemd does not use, are not counted |
+| libbpf 1.8.0, `ringbuf`, `ringbuf_multi` and `cgroup_link` of the selftests in Linux 7.4 | run | 7 | 6 | 6 | `ringbuf_overwrite_mode` does not read from the ring buffer. The other selftests are not counted: they are for the kernel, or for loading programs that clang has compiled, relocations, and skeletons. `crates/sd-bpf` puts the instructions together, and has no such file |
+
+### Tests of p11-kit
+
+| Program | Cases | Apply | With |
+|-|-|-|-|
+| `test-uri` | 55 | 48 | our functions for URIs |
+| `test-modules` | 12 | 6 | our configuration and modules |
+| `test-transport`, `test-transport3` | 107 | 35 | p11-kit's client and `systemd-driver-host`. 27 of them also with our client, and `p11-kit remote` or `systemd-driver-host` |
+| `test-rpc`, `test-rpc-message` | 149 | 32 | our server gets the messages of p11-kit's client. 41 more never call a server |
+| the other 16 | 359 | 0 | |
+
+Of the last two rows with numbers, 148 cases do not apply: 108 are about functions of PKCS#11 that no part of systemd calls, such as signing and
+`C_Logout()`, 18 about mechanisms that only the mock module has, 12 about version 3, and 10 about something else. The others are about matching of
+URIs with modules and objects, trusted modules, asking for options and flags, `NULL` in the arguments, several users of a module, threads and forks.
+The 16 programs are about a proxy, logs, filters, a server on a socket, PINs, iterators, or private functions of C. Eight of the 682 fail by
+themselves with p11-kit's library as well: two want what an earlier case leaves behind, and six look for a message in a variable of which there are
+two when the library is not part of the program.
+
+`crates/sd-pkcs11/src/tests` also has those cases that call private functions, written anew in Rust: 50 of the 55 in `test-uri.c`, 14 of 16 in
+`test-conf.c`, 3 of 3 in `test-argv.c`, 3 of 6 in `test-url.c`, 3 of 6 in `test-lexer.c`, 7 of 12 in `test-modules.c`, 2 of 5 in `test-managed.c`, 4
+of 7 in `test-init.c`. The others are about functions that are not there: matching of URIs with modules and objects, trusted modules, asking for
+options and flags, several users of a module, threads, forks, certificates in files.
+
+### Tests of tpm2-tss
+
+The handles of ESYS are numbers in C, and values in ours, so the library in between keeps them, with their reference counts. It also keeps a session
+that is saved to a context and loaded again: systemd only does that with keys. libtss2-mu converts between C's structures and ours for the tests of
+ESYS, and reads and writes the structures of C once more in those of the structures. With the library of the TSS, 97 of the 103 programs for a TPM pass,
+and 6 skip themselves, as libtpms and swtpm do not have what they are about.
 
 ### Ignored unit tests
 
@@ -183,6 +213,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 3 | sd-fido2: comparisons with libfido2 | libfido2, and one of them root in a VM and `/dev/virtual_nci` |
 | 8 | ukify: comparisons with upstream's program, and [upstream's own tests](#upstreams-tests-of-ukify-and-kernel-install) | `$UKIFY_REFERENCE`, `$UKIFY_TESTS` |
 | 5 | kernel-install, its plugins, and systemd-update-helper: comparisons with upstream's scripts, and upstream's test | `$KERNEL_INSTALL_PLUGINS_REFERENCE`, `$KERNEL_INSTALL_TEST`, `$UPDATE_HELPER_REFERENCE` |
+| 11 | sd-pkcs11, sd-tpm2 and sd-bpf: [the tests of the C libraries](#tests-of-the-c-libraries) | `$P11KIT_TESTS`, `$SYSTEMD_DRIVER_HOST_PATH`, `$TPM2TSS_TESTS`, `$LIBBPF_TESTS`, and root in a VM for the last ones |
 | 5 | sd-pkcs11: comparisons with libp11-kit, and with p11-kit and SoftHSM | `$P11KIT_LIBRARY`, `$P11KIT_PROGRAM`, `$SOFTHSM_MODULE`, `$SOFTHSM_TOKENS`, `$SYSTEMD_DRIVER_HOST_PATH` |
 | 3 | sd-cryptsetup: modules for PKCS#11 that break the rules, and a token with a PIN pad | the module in the examples of sd-pkcs11, which `cargo test --workspace` builds |
 | 24 | sd-tpm2 | a software TPM |

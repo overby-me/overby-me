@@ -2,6 +2,11 @@
 # the tests put ours in its place at run time. Nobody reads the sources of libseccomp's, since they are under version 2.1 of the LGPL
 # only.
 {pkgs}: {
+  p11-kit = import ./p11-kit.nix {inherit pkgs;};
+  tpm2-tss = import ./tpm2-tss.nix {inherit pkgs;};
+  # Those in the sources of Linux
+  libbpf = import ./libbpf.nix {inherit pkgs;};
+
   # Programs, the files that say what each has to do, and the library.
   libseccomp = pkgs.libseccomp.overrideAttrs {
     pname = "libseccomp-tests";

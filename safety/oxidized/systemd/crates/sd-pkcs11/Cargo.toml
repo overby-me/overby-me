@@ -17,6 +17,16 @@ doctest = false
 crate-type = ["cdylib"]
 name = "pkcs11_test_module"
 
+# The functions of libp11-kit that p11-kit's own tests call, see tests/upstream.rs. Never installed.
+[[example]]
+crate-type = ["cdylib"]
+name = "p11_kit_interface"
+
+# The same for the end of its protocol that has the module.
+[[example]]
+crate-type = ["cdylib"]
+name = "p11_rpc_server"
+
 [dependencies]
 bitflags = "2"
 libc = "0.2"

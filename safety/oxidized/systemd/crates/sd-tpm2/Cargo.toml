@@ -28,6 +28,15 @@ sha2 = { version = "=0.11.3", default-features = false, features = ["alloc", "ze
 [dev-dependencies]
 fuzz-harness = { path = "../fuzz-harness" }
 
+# Only for tpm2-tss' own tests, see tests/upstream.rs
+[[example]]
+crate-type = ["cdylib"]
+name = "esys_interface"
+
+[[example]]
+crate-type = ["cdylib"]
+name = "mu_interface"
+
 # sd-driver-loader is not used with an option of the build.
 [lints.cargo]
 unused_dependencies = "allow"

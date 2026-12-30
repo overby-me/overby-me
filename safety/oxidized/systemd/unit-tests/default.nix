@@ -160,6 +160,8 @@ in
         "d /run/user/0 0700 root root"
         # For a test of kernel-install
         "d /lib/modules"
+        # Where the kernel's tests of BPF mount a cgroup2.
+        "d /mnt 0755 root root"
         # Where the tests look, since they are built without the options of NixOS.
         "L /usr/share/zoneinfo - - - - ${pkgs.tzdata}/share/zoneinfo"
         # For scripts in upstream's test of kernel-install
@@ -267,8 +269,10 @@ in
         UNICODE_IDNA = "${pkgs.unicode-idna}/share/unicode/idna";
         IDNA_TEST = idnaTest;
         LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";
+        LIBBPF_TESTS = testsOfLibraries.libbpf;
         P11KIT_LIBRARY = "${lib.getLib pkgs.p11-kit}/lib/libp11-kit.so.0";
         P11KIT_PROGRAM = "${lib.getBin pkgs.p11-kit}/bin/p11-kit";
+        P11KIT_TESTS = testsOfLibraries.p11-kit;
         SYSTEMD_DRIVER_HOST_PATH = "${programs}/target/debug/systemd-driver-host";
         LINUX_PAM_TESTS = testsOfLibraries.linux-pam;
         LIBPAM = "${lib.getLib pkgs.linux-pam}/lib/libpam.so.0";
@@ -293,6 +297,8 @@ in
         NETDEV_DIR = "${upstreamSource}/test/test-network/conf";
         NETWORK_GPERF_DIR = "${upstreamSource}/src/network";
         UNIT_TESTS = "${pristine}/usr/lib/systemd/tests/unit-tests";
+        SWTPM = lib.getExe pkgs.swtpm;
+        TPM2TSS_TESTS = testsOfLibraries.tpm2-tss;
         TEST_VARLINK_IDL = "${pristine}/usr/lib/systemd/tests/unit-tests/test-varlink-idl";
         TEST_VARLINKCTL = "${pristine}/usr/bin/varlinkctl";
         NSS_MODULE_DIR = "${package}/lib";

@@ -5,6 +5,11 @@ authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 license = "LGPL-2.1-or-later"
 
+# Only for the kernel's own tests, see tests/upstream.rs
+[[example]]
+crate-type = ["cdylib"]
+name = "libbpf_interface"
+
 [dependencies]
 libc = "0.2"
 nix = { version = "0.31", features = ["fs"] }
