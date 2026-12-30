@@ -169,8 +169,16 @@ in
       # The virtual smart card reader of sd-fido2's tests.
       services.pcscd = {
         enable = true;
-        # It is no USB device, for which `plugins` would do.
-        readerConfigs = [(lib.readFile "${pkgs.vsmartcard-vpcd}/etc/reader.conf.d/vpcd")];
+        # It is no USB device, for which `plugins` would do. This is what the package has in etc/reader.conf.d/vpcd: to read it here, the evaluation
+        # would have to build it.
+        readerConfigs = [
+          ''
+            FRIENDLYNAME "Virtual PCD"
+            DEVICENAME   /dev/null:0x8C7B
+            LIBPATH      ${pkgs.vsmartcard-vpcd}/var/lib/pcsc/drivers/serial/libifdvpcd.so
+            CHANNELID    0x8C7B
+          ''
+        ];
       };
       services.resolved.enable = true;
       services.homed.enable = true;
