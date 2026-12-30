@@ -19,11 +19,6 @@
         tests: ["Open POSIX/fork/18-1"]
     }
     {
-        why: "a thread has room for 128 keys, the least that POSIX allows. glibc's header says 1024"
-        lines: 'before the key limit'
-        tests: ["Open POSIX/pthread_key_create/speculative/5-1"]
-    }
-    {
         why: "it asks for a thread that has been joined. That is undefined: glibc still has the memory, and we do not"
         tests: ["Open POSIX/pthread_getcpuclockid/speculative/3-1" "Open POSIX/pthread_join/speculative/6-1" "Open POSIX/pthread_attr_setdetachstate/2-1"]
         luck: true

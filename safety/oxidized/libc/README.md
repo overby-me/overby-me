@@ -74,18 +74,26 @@ repository. On 2026-12-30:
 
 Functions that a test only uses on its way, such as `strerror()`, are in [`tests/upstream/support.c`](tests/upstream/support.c), which is no part of the library.
 
-**What applies and does not pass**, though it does with glibc. Each has its reason in [`tests/upstream/expected.nuon`](tests/upstream/expected.nuon) or `tests/rust.nu`, and any other fails the check:
+**What applies and does not pass**, though it does with glibc. Any other than these fails the check, by [`tests/upstream/expected.nuon`](tests/upstream/expected.nuon) and
+`tests/rust.nu`:
 
-- One of `std` looks for a function with `dlsym()`, and a static program has no table of names.
-- 21 of `math`: nobody looks at the flags of the processor and at other ways to round than the usual one, as everywhere in Rust. In four of these a result is wrong by up to 3.2 units
-  in the last place, where the test allows 1.5: `sinh()`, `tgamma()` and `lgamma_r()` of the crate `libm`.
-- Three use `%n`, which writes to memory by order of a text. It is left out on purpose.
-- One wants a timer that starts a thread, one more than 128 keys, and one asks for a thread that is gone, which is undefined.
+| Tests | Why |
+|-|-|
+| 1 of `std`, `weak::dlsym::weak_existing` | it looks for a function with `dlsym()`, and a static program has no table of names |
+| 17 of libc-test: `expf`, `expm1`, `fdim`, `fdimf`, `log`, `log10`, `log10f`, `log1p`, `log1pf`, `log2`, `log2f`, `logf`, `pow`, `powf`, `round`, `roundf`, `tgammaf` | the values are right, but the flags of the processor for errors are not, or the values are for the usual way to round though another one was set. Rust has neither: a program in it may not change them |
+| 4 of libc-test: `lgamma_r`, `lgammaf_r`, `sinh`, `tgamma` | the same, and the crate `libm` is off by up to 3.2 units in the last place, where the test allows 1.5 |
+| 1 of libc-test, 2 of picolibc: `printf-fmt-n`, `snprintf`, `test-sprintf-percent-n` | `%n` writes to memory by order of a text. It is left out on purpose, and ends the program |
+| 1 of Open POSIX: `fork/18-1` | it wants a timer that starts a thread, `SIGEV_THREAD`. `timer_create()` says that this is not supported |
+| 1 of Open POSIX: `pthread_getcpuclockid/speculative/3-1` | it asks for a thread that has been joined, which is undefined. glibc still has the memory, and we do not. Two more of this kind pass if the thread happens to be there |
 
-The tests that pass with neither want what the system does not give them (a scheduler for real time, root), or have another library in mind.
+What a daemon stands on, in the Open POSIX suite: of 626 tests about signals 624 pass, and 623 with glibc. 18 of 21 about `fork()` and `pthread_atfork()`, and 19 with glibc, which is the timer
+above. 129 of 135 about threads and locks, and 130 with glibc. 95 of 112 about clocks and timers, and 94 with glibc: the others may not set the clock. The tests that pass with neither
+want root, a scheduler for real time, or queues that nobody may have, or have another library in mind.
 
-They were worth it: they found a division by a function that was not linked, waits without end for times that are none, threads that waited for themselves, `sysconf()` that denied
-signals and clocks, and signs of 0. All of that is corrected, and has its cases in `examples/compare.rs`.
+They were worth it. They found a division by a function that was not linked, waits without end for times that are none, threads that waited for themselves, `sysconf()` that denied
+signals and clocks, and signs of 0. Where they are thin, as with errors of `write()` and `close()`, values that belong to a thread, and servers that lie about names,
+`examples/compare.rs` has cases of its own, which found more: a value for a deleted key that came back, `fclose()` that did not tell of an error, and an address
+that was about another host than the one asked for.
 
 ## Differences
 
@@ -94,7 +102,8 @@ From glibc, as far as `tests/compare.nu` has found any:
 - A sum of `strtod()` that is too small for all of its digits does not set `ERANGE`, unless it becomes 0.
 - `mktime()`: another hour if the clock on the wall was never there and `tm_isdst` contradicts, or for zones with a negative summer time.
 - `fnmatch()` with `FNM_PATHNAME`: a slash in brackets ends them.
-- `getaddrinfo()` asks for IPv6 and IPv4 one after the other. `x.localhost` is always this machine.
+- `getaddrinfo()` asks for IPv6 and IPv4 one after the other. `x.localhost` is always this machine. If a server refuses, or does not understand, the error is always `EAI_AGAIN`. It
+  gives 512 addresses at most.
 - `glob("file/")` finds nothing, where glibc finds the file.
 - `sinh()`, `tgamma()` and `lgamma_r()` are less exact, and mathematics in general does not care for the flags of the processor or another way to round.
 - `tcgetattr()` leaves out the second speed (`CIBAUD`).
