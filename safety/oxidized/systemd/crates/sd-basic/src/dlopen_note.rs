@@ -75,25 +75,25 @@ macro_rules! __dlopen_priority {
 #[macro_export]
 macro_rules! __dlopen_enabled {
     (apparmor) => {
-        $crate::config::HAVE_APPARMOR as i32
+        ($crate::config::HAVE_APPARMOR && $crate::config::CAN_LOAD_LIBRARIES) as i32
     };
     (cryptsetup) => {
-        $crate::config::HAVE_LIBCRYPTSETUP as i32
+        ($crate::config::HAVE_LIBCRYPTSETUP && $crate::config::CAN_LOAD_LIBRARIES) as i32
     };
     (selinux) => {
-        $crate::config::HAVE_SELINUX as i32
+        ($crate::config::HAVE_SELINUX && $crate::config::CAN_LOAD_LIBRARIES) as i32
     };
     (fido2) => {
-        !$crate::config::CRYPTO_IN_RUST as i32
+        (!$crate::config::CRYPTO_IN_RUST && $crate::config::CAN_LOAD_LIBRARIES) as i32
     };
     (libcrypto) => {
-        !$crate::config::CRYPTO_IN_RUST as i32
+        (!$crate::config::CRYPTO_IN_RUST && $crate::config::CAN_LOAD_LIBRARIES) as i32
     };
     (libssl) => {
-        !$crate::config::CRYPTO_IN_RUST as i32
+        (!$crate::config::CRYPTO_IN_RUST && $crate::config::CAN_LOAD_LIBRARIES) as i32
     };
     ($tag:ident) => {
-        1
+        $crate::config::CAN_LOAD_LIBRARIES as i32
     };
 }
 
@@ -184,10 +184,14 @@ mod tests {
         };
         let cryptsetup = br#"[{"feature":"cryptsetup","description":"Support for disk encryption, integrity, and authentication","priority":"suggested","soname":["libcryptsetup.so.12"]}]"#;
         let crypto = br#"[{"feature":"libcrypto","description":"Support for cryptographic operations","priority":"recommended","soname":["libcrypto.so.4","libcrypto.so.3"]}]"#;
+        let loads = crate::config::CAN_LOAD_LIBRARIES;
         assert_eq!(
             notes(cryptsetup),
-            usize::from(crate::config::HAVE_LIBCRYPTSETUP)
+            usize::from(loads && crate::config::HAVE_LIBCRYPTSETUP)
         );
-        assert_eq!(notes(crypto), usize::from(!crate::config::CRYPTO_IN_RUST));
+        assert_eq!(
+            notes(crypto),
+            usize::from(loads && !crate::config::CRYPTO_IN_RUST)
+        );
     }
 }

@@ -75,8 +75,10 @@ Known differences are in [docs/DEVIATIONS.md](docs/DEVIATIONS.md), what was neve
 
 ## How much of it is Rust
 
-All code in this repository is. There are three things to know:
+All code in this repository is. There are four things to know:
 
+- The standard library stands on glibc, as in every program in Rust. A [build option](docs/ARCHITECTURE.md#without-a-c-library), an experiment, links 152 programs, PID 1 among them,
+  with a C library in Rust: NixOS boots with that. 22 programs still need glibc, for libraries and modules in C.
 - One dependency compiles code that is not Rust: `ring`, which rustls needs, has C and assembly. That concerns the journal's
   network programs, systemd-report, systemd-pull and systemd-imdsd. A [build option](docs/ARCHITECTURE.md#cryptography) does without it, and
   without OpenSSL, but experts have to look at that first.

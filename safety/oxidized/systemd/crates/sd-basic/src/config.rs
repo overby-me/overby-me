@@ -209,6 +209,9 @@ pub const TTY_GID: libc::gid_t = parse_u32(TTY_GID_STR);
 pub const PAM_MODULE_DIR: &str = option!("PAM_MODULE_DIR", const_concat!(LIBDIR, "/security"));
 /// Where it looks for `pam.d`, apart from /etc and /usr/lib.
 pub const PAM_VENDORDIR: &str = option!("PAM_VENDORDIR", "");
+/// Not without a dynamic linker, see docs/ARCHITECTURE.md.
+pub const CAN_LOAD_LIBRARIES: bool = !cfg!(libc_in_rust);
+
 /// Where its modules have their configuration, `sconfigdir` of its build.
 pub const PAM_SCONFIGDIR: &str = option!("PAM_SCONFIGDIR", "/etc/security");
 /// Whether modules in Rust that are linked into systemd-executor stand in for some of its modules. The others are always loaded.
