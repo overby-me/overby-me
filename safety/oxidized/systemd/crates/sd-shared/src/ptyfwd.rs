@@ -4,7 +4,7 @@
 //!
 //! The forwarder is part of the state `M` of the event loop, see [`HasPtyForward`].
 
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -19,8 +19,8 @@ use sd_basic::io_util::{loop_write, pipe_eof};
 use sd_basic::stat_util::fd_inode_same;
 use sd_basic::string_util::ellipsize;
 use sd_basic::terminal_util::{
-    ANSI_ERASE_TO_END_OF_LINE, ANSI_WINDOW_TITLE_POP, ANSI_WINDOW_TITLE_PUSH, columns, isatty_safe,
-    lines, tcgetattr, tcsetattr, terminal_reset_ansi_seq,
+    ANSI_ERASE_TO_END_OF_LINE, ANSI_WINDOW_TITLE_POP, ANSI_WINDOW_TITLE_PUSH, STDIN, STDOUT,
+    columns, isatty_safe, lines, tcgetattr, tcsetattr, terminal_reset_ansi_seq,
 };
 use sd_basic::time::{USEC_PER_SEC, Usec, now, usec_add};
 use sd_basic::{Errno, Result, log_debug_errno, log_error_errno};
@@ -84,35 +84,31 @@ enum AnsiColorState {
     OscSequenceTerminating,
 }
 
-/// A standard stream, or a copy of it that is not blocking.
-struct Stream {
-    fd: RawFd,
-    _owned: Option<OwnedFd>,
+enum Stream {
+    Standard(BorrowedFd<'static>),
+    /// Is not blocking.
+    Copy(OwnedFd),
 }
 
 impl Stream {
-    fn original(fd: RawFd) -> Self {
-        Self { fd, _owned: None }
-    }
-
     /// Prefers a copy, so that others who use the stream do not find it in non-blocking mode, not even
     /// after we were killed.
-    fn new_nonblock(fd: RawFd, mode: OFlag, what: &str) -> Result<Self> {
-        match fd_dup_or_reopen_stdio_nonblock(borrow(fd), mode) {
-            Ok(copy) => Ok(Self {
-                fd: copy.as_raw_fd(),
-                _owned: Some(copy),
-            }),
+    fn new_nonblock(fd: BorrowedFd<'static>, mode: OFlag, what: &str) -> Result<Self> {
+        match fd_dup_or_reopen_stdio_nonblock(fd, mode) {
+            Ok(copy) => Ok(Self::Copy(copy)),
             Err(e) => {
                 log_debug_errno!(e, "Failed to reopen {what}, using original fd");
-                fd_nonblock(borrow(fd), true)?;
-                Ok(Self::original(fd))
+                fd_nonblock(fd, true)?;
+                Ok(Self::Standard(fd))
             }
         }
     }
 
     fn borrow(&self) -> BorrowedFd<'_> {
-        borrow(self.fd)
+        match self {
+            Self::Standard(fd) => *fd,
+            Self::Copy(fd) => fd.as_fd(),
+        }
     }
 }
 
@@ -162,12 +158,6 @@ pub struct PtyForward {
     title: Option<String>,
     /// What to put before a title that comes from the other side.
     title_prefix: Option<String>,
-}
-
-fn borrow<'a>(fd: RawFd) -> BorrowedFd<'a> {
-    // SAFETY: only used for the standard streams, our copies of them, and the master, which its owner
-    // keeps open for as long as there is a forwarder.
-    unsafe { BorrowedFd::borrow_raw(fd) }
 }
 
 enum RequestOperation {
@@ -436,7 +426,7 @@ impl PtyForward {
 
     /// Restores the terminal. The event sources have to be gone.
     fn disconnect(&mut self) {
-        let output = borrow(self.output.fd);
+        let output = self.output.borrow();
         if let Some(t) = &self.saved_stdout_attr.take() {
             let _ = tcsetattr(output, t);
         }
@@ -574,11 +564,17 @@ impl PtyForward {
         ) = (false, false, true);
     }
 
+    /// The number is for changes of ours while it is in use.
+    fn master(&self) -> BorrowedFd<'_> {
+        // SAFETY: that is what `pty_forward_new()` asks for.
+        unsafe { BorrowedFd::borrow_raw(self.master) }
+    }
+
     fn write_master(&mut self) -> Result<bool> {
         if !self.master_writable || self.in_buffer.is_empty() {
             return Ok(false);
         }
-        match nix::unistd::write(borrow(self.master), &self.in_buffer) {
+        match nix::unistd::write(self.master(), &self.in_buffer) {
             Ok(k) => drop(self.in_buffer.drain(..k)),
             Err(Errno::EAGAIN | Errno::EIO) => self.master_writable = false,
             Err(Errno::EPIPE | Errno::ECONNRESET) => self.master_gone(),
@@ -593,7 +589,7 @@ impl PtyForward {
         }
         let mut buffer = [0u8; LINE_MAX];
         let room = LINE_MAX - self.out_buffer.len();
-        match nix::unistd::read(borrow(self.master), &mut buffer[..room]) {
+        match nix::unistd::read(self.master(), &mut buffer[..room]) {
             Ok(k) => {
                 self.read_from_master = true;
                 let offset = self.out_buffer.len();
@@ -839,7 +835,7 @@ pub fn pty_forward_set_width_height<M: HasPtyForward>(
 
 fn on_sigwinch_event<M: HasPtyForward>(m: &mut M, _: &libc::signalfd_siginfo) -> Result {
     if let Some(f) = m.pty_forward()
-        && let Ok(ws) = winsize(f.output.fd)
+        && let Ok(ws) = winsize(f.output.borrow().as_raw_fd())
     {
         let _ = set_winsize(f.master, &ws);
     }
@@ -848,13 +844,12 @@ fn on_sigwinch_event<M: HasPtyForward>(m: &mut M, _: &libc::signalfd_siginfo) ->
 
 /// Whether there is no use in reading from it: it is closed, for writing only, or at its end.
 fn stdin_is_useless() -> Result<bool> {
-    let stdin = borrow(libc::STDIN_FILENO);
     // SAFETY: a system call without pointers.
     match Errno::result(unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETFL) }) {
         Err(Errno::EBADF) => Ok(true),
         Err(e) => Err(log_debug_errno!(e, "Failed to query stdin flags")),
         Ok(f) if f & (libc::O_ACCMODE | libc::O_PATH) == libc::O_WRONLY => Ok(true),
-        Ok(_) => Ok(pipe_eof(stdin).unwrap_or_else(|e| {
+        Ok(_) => Ok(pipe_eof(STDIN).unwrap_or_else(|e| {
             log_debug_errno!(e, "Failed to check whether stdin is at EOF, ignoring");
             false
         })),
@@ -907,9 +902,11 @@ fn on_io<M: HasPtyForward>(
     })
 }
 
-/// Starts forwarding between the standard streams and `master`, which has to stay open until the
-/// forwarder is gone.
-pub fn pty_forward_new<M: HasPtyForward>(
+/// Starts forwarding between the standard streams and `master`.
+///
+/// # Safety
+/// `master` stays open until the forwarder is gone.
+pub unsafe fn pty_forward_new<M: HasPtyForward>(
     m: &mut M,
     master: RawFd,
     mut flags: PtyForwardFlags,
@@ -919,15 +916,16 @@ pub fn pty_forward_new<M: HasPtyForward>(
     }
 
     let (input, output) = if flags.contains(PtyForwardFlags::READ_ONLY) {
-        (None, Stream::original(libc::STDOUT_FILENO))
+        (None, Stream::Standard(STDOUT))
     } else {
-        let input = Stream::new_nonblock(libc::STDIN_FILENO, OFlag::O_RDONLY, "stdin")?;
+        let input = Stream::new_nonblock(STDIN, OFlag::O_RDONLY, "stdin")?;
         (
             Some(input),
-            Stream::new_nonblock(libc::STDOUT_FILENO, OFlag::O_WRONLY, "stdout")?,
+            Stream::new_nonblock(STDOUT, OFlag::O_WRONLY, "stdout")?,
         )
     };
-    fd_nonblock(borrow(master), true)?;
+    // SAFETY: passed on to the caller.
+    fd_nonblock(unsafe { BorrowedFd::borrow_raw(master) }, true)?;
 
     if !isatty_safe(output.borrow()) || get_color_mode() == ColorMode::Off {
         flags |= PtyForwardFlags::DUMB_TERMINAL;
@@ -970,7 +968,7 @@ pub fn pty_forward_new<M: HasPtyForward>(
         title_prefix: None,
     };
 
-    let ws = winsize(f.output.fd).unwrap_or_else(|_| libc::winsize {
+    let ws = winsize(f.output.borrow().as_raw_fd()).unwrap_or_else(|_| libc::winsize {
         ws_row: lines() as u16,
         ws_col: columns() as u16,
         ws_xpixel: 0,
@@ -997,7 +995,7 @@ fn add_sources<M: HasPtyForward>(f: &mut PtyForward, event: &mut EventLoop<M>) -
 
     if let Some(input) = &f.input {
         match event.add_io(
-            input.fd,
+            input.borrow().as_raw_fd(),
             pollin | edge,
             on_io(|f, readable, _| f.stdin_readable |= readable),
         ) {
@@ -1010,7 +1008,7 @@ fn add_sources<M: HasPtyForward>(f: &mut PtyForward, event: &mut EventLoop<M>) -
         }
     }
     match event.add_io(
-        f.output.fd,
+        f.output.borrow().as_raw_fd(),
         pollout | edge,
         on_io(|f, _, writable| f.stdout_writable |= writable),
     ) {

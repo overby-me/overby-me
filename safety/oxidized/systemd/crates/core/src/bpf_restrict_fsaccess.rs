@@ -16,6 +16,7 @@ use sd_basic::fdset::FdSet;
 use sd_basic::fileio::read_boolean_file;
 use sd_basic::initrd_util::in_initrd;
 use sd_basic::lsm_util::lsm_supported;
+use sd_basic::memory_util::Plain;
 use sd_basic::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_get_key};
 use sd_basic::seccomp_util::seccomp_restrict_ptrace;
 use sd_basic::serialize::{serialize_bool_elide, serialize_fd};
@@ -51,6 +52,9 @@ pub struct Bss {
     pub protected_prog_ids: [u32; N_LINKS],
     pub protected_link_ids: [u32; N_LINKS],
 }
+
+// SAFETY: only numbers.
+unsafe impl Plain for Bss {}
 
 const INITRAMFS_S_DEV: u32 = std::mem::offset_of!(Bss, initramfs_s_dev) as u32;
 const PROTECTED_MAP_ID_VERITY: u32 = std::mem::offset_of!(Bss, protected_map_id_verity) as u32;
@@ -555,16 +559,6 @@ pub fn bpf_restrict_fsaccess_prepare() -> Result<RestrictFsaccessPrograms> {
             }
         }
     }
-}
-
-/// The first members of `struct bpf_map_info`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-struct MapInfo {
-    map_type: u32,
-    id: u32,
-    key_size: u32,
-    value_size: u32,
 }
 
 /// Tells the guards what to protect. From then on only we can get at these objects.

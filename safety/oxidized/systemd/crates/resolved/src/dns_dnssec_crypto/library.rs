@@ -253,8 +253,11 @@ pub fn digest(algorithm: Digest, data: &[&[u8]]) -> Result<Vec<u8>> {
     Ok(hash[..size as usize].to_vec())
 }
 
-/// The public key of this type with these parameters, the last of which is `OSSL_PARAM::END`.
-fn public_key(
+/// The public key of this type with these parameters.
+///
+/// # Safety
+/// The last one is `OSSL_PARAM::END`, and what the others point to is still there.
+unsafe fn public_key(
     lib: &LibCrypto,
     type_: c_int,
     params: &[OSSL_PARAM],
@@ -267,7 +270,7 @@ fn public_key(
     let r = unsafe { (lib.EVP_PKEY_fromdata_init)(ctx.0) };
     lib.check(r > 0, what[0])?;
     let mut pkey = null_mut();
-    // SAFETY: the context is initialized for this. The parameters end with an empty one, and the caller holds what they point to.
+    // SAFETY: the context is initialized for this, and the caller vouches for the parameters.
     let r = unsafe {
         (lib.EVP_PKEY_fromdata)(ctx.0, &raw mut pkey, EVP_PKEY_PUBLIC_KEY, params.as_ptr())
     };
@@ -302,7 +305,8 @@ pub fn dnssec_rsa_verify_raw(
         "Failed to initialize key creation",
         "Failed to load RSA public key from raw data",
     ];
-    let pkey = public_key(lib, EVP_PKEY_RSA, &params, what)?;
+    // SAFETY: there is an end, and the numbers are borrowed until the end of this function.
+    let pkey = unsafe { public_key(lib, EVP_PKEY_RSA, &params, what)? };
 
     // SAFETY: the key is valid.
     let size = unsafe { (lib.EVP_PKEY_get_size)(pkey.0) };
@@ -384,7 +388,8 @@ pub fn dnssec_ecdsa_verify_raw(
         "Failed to initialize EC key creation",
         "Failed to load EC public key from raw data",
     ];
-    let pkey = public_key(lib, EVP_PKEY_EC, &params, what)?;
+    // SAFETY: there is an end, and the curve and the point are borrowed until the end of this function.
+    let pkey = unsafe { public_key(lib, EVP_PKEY_EC, &params, what)? };
     let signature = ecdsa_signature_to_der(signature_r, signature_s)?;
 
     let ctx = lib.pkey_ctx(&pkey)?;

@@ -1,8 +1,9 @@
 //! `topology/`: how a block device wants to be written to. Every kernel since 2.6.31 says so in sysfs, or by ioctls.
 
 use sd_basic::Result;
+use sd_basic::ioctl::{PointerRequest, ioctl_ptr};
 
-use crate::device::{BLKALIGNOFF, BLKIOMIN, BLKIOOPT, BLKPBSZGET, SysfsBlock, ioctl_ptr};
+use crate::device::{BLKALIGNOFF, BLKIOMIN, BLKIOOPT, BLKPBSZGET, SysfsBlock};
 use crate::probe::{Chain, Probe};
 
 /// In bytes, and 0 if it is not known.
@@ -52,11 +53,12 @@ fn from_sysfs(pr: &mut Probe<'_>) -> Option<Topology> {
 }
 
 fn from_ioctls(pr: &Probe<'_>) -> Option<Topology> {
-    const BLKGETDISKSEQ: libc::Ioctl = 0x8008_1280;
+    // SAFETY: a number of 64 bits.
+    const BLKGETDISKSEQ: PointerRequest<u64> = unsafe { PointerRequest::new(0x8008_1280) };
     let number = |request| {
-        let mut n = 0i32;
+        let mut n = [0; 2];
         ioctl_ptr(pr.fd(), request, &mut n).ok()?;
-        Some(n.try_into().unwrap_or(0))
+        Some(n[0].try_into().unwrap_or(0))
     };
     let mut diskseq = 0u64;
     let topology = Topology {

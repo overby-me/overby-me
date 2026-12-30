@@ -1,7 +1,7 @@
 //! `src/shared/resize-fs.c`
 
-use crate::blockdev_util::ioctl_ptr;
 use nix::sys::statfs::{self, FsType, fstatfs};
+use sd_basic::ioctl::{PointerRequest, ioctl_ptr};
 use sd_basic::{Errno, Result};
 use std::os::fd::BorrowedFd;
 
@@ -10,10 +10,16 @@ pub const BTRFS_MINIMAL_SIZE: u64 = 256 * MIB;
 pub const XFS_MINIMAL_SIZE: u64 = 300 * MIB;
 pub const EXT4_MINIMAL_SIZE: u64 = 32 * MIB;
 
-const EXT4_IOC_RESIZE_FS: libc::Ioctl = 0x4008_6610;
-const BTRFS_IOC_RESIZE: libc::Ioctl = 0x5000_9403;
-const XFS_IOC_FSGEOMETRY: libc::Ioctl = 0x8100_587E;
-const XFS_IOC_FSGROWFSDATA: libc::Ioctl = 0x4010_586E;
+// SAFETY: the number of blocks.
+const EXT4_IOC_RESIZE_FS: PointerRequest<u64> = unsafe { PointerRequest::new(0x4008_6610) };
+// SAFETY: the structure of btrfs.
+const BTRFS_IOC_RESIZE: PointerRequest<BtrfsIoctlVolArgs> =
+    unsafe { PointerRequest::new(0x5000_9403) };
+// SAFETY: a structure of this size.
+const XFS_IOC_FSGEOMETRY: PointerRequest<[u32; 64]> = unsafe { PointerRequest::new(0x8100_587E) };
+// SAFETY: the structure of XFS.
+const XFS_IOC_FSGROWFSDATA: PointerRequest<XfsGrowfsData> =
+    unsafe { PointerRequest::new(0x4010_586E) };
 
 #[repr(C)]
 struct BtrfsIoctlVolArgs {

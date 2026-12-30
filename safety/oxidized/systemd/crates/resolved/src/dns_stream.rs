@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::io::IoSlice;
 
 use sd_basic::errno::{errno_is_not_supported, errno_is_transient};
+use sd_basic::memory_util::Plain;
 use sd_basic::socket_address::{
     Sockaddr, connect, getpeername, getsockname, getsockopt_int, sockaddr_in_addr, sockaddr_port,
 };
@@ -17,7 +18,7 @@ use crate::dnstls::{
     DnsTlsStreamData, dnstls_stream_free, dnstls_stream_on_io, dnstls_stream_read,
     dnstls_stream_shutdown, dnstls_stream_writev,
 };
-use crate::manager::{EXTRA_CMSG_SPACE, control_data, manager_find_ifindex};
+use crate::manager::{EXTRA_CMSG_SPACE, manager_find_ifindex};
 use crate::prelude::*;
 
 const DNS_STREAMS_MAX: u32 = 128;
@@ -226,21 +227,21 @@ fn read_pktoptions(s: &DnsStream, fd: BorrowedFd<'_>, ipv6: bool) -> Result {
         let data = unsafe { std::slice::from_raw_parts(data, len) };
         match (c.cmsg_level, c.cmsg_type) {
             (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO) => {
-                if let Some(i) = control_data::<libc::in6_pktinfo>(data)
+                if let Some(i) = libc::in6_pktinfo::from_bytes(data)
                     && s.ifindex.get() <= 0
                 {
                     s.ifindex.set(i.ipi6_ifindex as i32);
                 }
             }
             (libc::IPPROTO_IP, libc::IP_PKTINFO) => {
-                if let Some(i) = control_data::<libc::in_pktinfo>(data)
+                if let Some(i) = libc::in_pktinfo::from_bytes(data)
                     && s.ifindex.get() <= 0
                 {
                     s.ifindex.set(i.ipi_ifindex);
                 }
             }
             (libc::IPPROTO_IPV6, libc::IPV6_HOPLIMIT) | (libc::IPPROTO_IP, libc::IP_TTL) => {
-                if let Some(ttl) = control_data::<libc::c_int>(data) {
+                if let Some(ttl) = libc::c_int::from_bytes(data) {
                     s.ttl.set(ttl as u32);
                 }
             }

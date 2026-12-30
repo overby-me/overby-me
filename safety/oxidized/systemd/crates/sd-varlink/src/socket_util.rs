@@ -1,5 +1,6 @@
 //! The socket calls `nix` has no wrapper for, or none that fits.
 
+use sd_basic::memory_util::Plain;
 use sd_basic::{Errno, Result};
 use std::ffi::CString;
 use std::mem::{MaybeUninit, size_of, zeroed};
@@ -8,8 +9,11 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 const SO_PASSRIGHTS: libc::c_int = 83;
 
 /// For descriptors whose owner is known to outlive the use of the result.
-pub fn borrow<'a>(fd: RawFd) -> BorrowedFd<'a> {
-    // SAFETY: every caller passes a descriptor it owns or one that is open for the whole process.
+///
+/// # Safety
+/// The descriptor stays open for as long as the result is used.
+pub unsafe fn borrow<'a>(fd: RawFd) -> BorrowedFd<'a> {
+    // SAFETY: passed on to the caller.
     unsafe { BorrowedFd::borrow_raw(fd) }
 }
 
@@ -37,7 +41,7 @@ fn check(r: libc::c_int) -> Result<libc::c_int> {
     if r < 0 { Err(Errno::last()) } else { Ok(r) }
 }
 
-fn getsockopt<T: Copy>(fd: RawFd, option: libc::c_int) -> Result<T> {
+fn getsockopt<T: Plain>(fd: RawFd, option: libc::c_int) -> Result<T> {
     let mut value = MaybeUninit::<T>::zeroed();
     let mut len = size_of::<T>() as libc::socklen_t;
     let p = value.as_mut_ptr().cast();
@@ -46,8 +50,7 @@ fn getsockopt<T: Copy>(fd: RawFd, option: libc::c_int) -> Result<T> {
     if len as usize != size_of::<T>() {
         return Err(Errno::EIO);
     }
-    // SAFETY: the kernel filled all of it, and all types used here are plain integers or
-    // structures of such.
+    // SAFETY: the kernel filled all of it, and all contents are valid.
     Ok(unsafe { value.assume_init() })
 }
 

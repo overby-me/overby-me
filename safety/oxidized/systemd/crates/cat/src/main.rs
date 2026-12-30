@@ -146,10 +146,10 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     // SAFETY: the new descriptor is owned by nobody else.
     let saved_stderr = (saved_stderr >= 0).then(|| unsafe { OwnedFd::from_raw_fd(saved_stderr) });
 
-    // rearrange_stdio() takes the descriptors over.
     let out = out.into_raw_fd();
     let err = err.map_or(out, IntoRawFd::into_raw_fd);
-    rearrange_stdio(libc::STDIN_FILENO, out, err)
+    // SAFETY: both are ours.
+    unsafe { rearrange_stdio(libc::STDIN_FILENO, out, err) }
         .map_err(|e| log_error_errno!(e, "Failed to rearrange stdout/stderr"))?;
 
     let e = if args.command.is_empty() {

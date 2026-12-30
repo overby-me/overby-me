@@ -36,9 +36,12 @@ pub unsafe fn borrow_fd<'a>(fd: RawFd) -> BorrowedFd<'a> {
 }
 
 /// Closes a descriptor that is only known by number, ignoring errors. Negative ones are fine.
-pub fn safe_close(fd: RawFd) {
+///
+/// # Safety
+/// Nobody uses the descriptor any more.
+pub unsafe fn safe_close(fd: RawFd) {
     if fd >= 0 {
-        // SAFETY: the caller gives the descriptor away.
+        // SAFETY: passed on to the caller.
         unsafe { libc::close(fd) };
     }
 }
@@ -110,33 +113,43 @@ pub fn get_max_fd() -> Result<RawFd> {
     Ok(RawFd::try_from(m).map_or(RawFd::MAX, |m| m - 1))
 }
 
-fn close_range(first: RawFd, last: RawFd) -> Result {
+/// # Safety
+/// Nobody uses these descriptors any more.
+unsafe fn close_range(first: RawFd, last: RawFd) -> Result {
     if first > last {
         return Ok(());
     }
-    // SAFETY: the caller promises that nobody owns these descriptors.
+    // SAFETY: passed on to the caller.
     Errno::result(unsafe { libc::syscall(libc::SYS_close_range, first, last, 0) }).map(drop)
 }
 
 /// Closes everything but 0, 1, 2 and the given descriptors, behind the back of every `OwnedFd` in
-/// the process: only for a child process that goes on to exec or exit. Does not allocate if there
-/// are no exceptions.
-pub fn close_all_fds(except: &[RawFd]) -> Result {
+/// the process. Does not allocate if there are no exceptions.
+///
+/// # Safety
+/// Nobody uses or drops the others from here on. That holds for a process that has just been started, and for one that is about to
+/// execute something or to exit without destructors.
+pub unsafe fn close_all_fds(except: &[RawFd]) -> Result {
     let mut except = except.to_vec();
     except.sort_unstable();
     let mut next = 3;
     for fd in except.iter().copied().filter(|fd| *fd >= 3) {
-        close_range(next, fd - 1)?;
+        // SAFETY: passed on to the caller.
+        unsafe { close_range(next, fd - 1)? };
         next = fd.saturating_add(1);
         if fd == RawFd::MAX {
             return Ok(());
         }
     }
-    close_range(next, RawFd::MAX)
+    // SAFETY: as above.
+    unsafe { close_range(next, RawFd::MAX) }
 }
 
-/// Moves the descriptors to 3, 4, 5... in the order given. Nothing else may be open there.
-pub fn pack_fds(fds: &mut [RawFd]) -> Result {
+/// Moves the descriptors to 3, 4, 5... in the order given.
+///
+/// # Safety
+/// The caller owns the descriptors. Those of others that are in the way make some of them end up elsewhere.
+pub unsafe fn pack_fds(fds: &mut [RawFd]) -> Result {
     let mut start = 0;
     loop {
         let mut restart_from = None;
@@ -147,7 +160,8 @@ pub fn pack_fds(fds: &mut [RawFd]) -> Result {
             }
             // SAFETY: plain system call on a descriptor the caller handed over.
             let nfd = Errno::result(unsafe { libc::fcntl(*fd, libc::F_DUPFD, want) })?;
-            safe_close(*fd);
+            // SAFETY: the caller handed it over.
+            unsafe { safe_close(*fd) };
             *fd = nfd;
             // Somebody else of ours is in the way: do another round once it has moved.
             if nfd != want && restart_from.is_none() {
@@ -253,7 +267,10 @@ pub fn fd_move_above_stdio(fd: OwnedFd) -> OwnedFd {
 }
 
 /// dup3() that keeps `FD_CLOEXEC` as it is unless told otherwise, and closes the old descriptor.
-pub fn move_fd(from: RawFd, to: RawFd, cloexec: Option<bool>) -> Result<RawFd> {
+///
+/// # Safety
+/// The caller owns `from`, and nobody minds that `to` is something else afterwards.
+pub unsafe fn move_fd(from: RawFd, to: RawFd, cloexec: Option<bool>) -> Result<RawFd> {
     if from < 0 || to < 0 {
         return Err(Errno::EBADF);
     }
@@ -275,13 +292,17 @@ pub fn move_fd(from: RawFd, to: RawFd, cloexec: Option<bool>) -> Result<RawFd> {
     let flags = if cloexec { libc::O_CLOEXEC } else { 0 };
     // SAFETY: the caller handed over `from`, and wants whatever is open as `to` replaced.
     Errno::result(unsafe { libc::dup3(from, to, flags) })?;
-    safe_close(from);
+    // SAFETY: as above.
+    unsafe { safe_close(from) };
     Ok(to)
 }
 
 /// Installs the descriptors as 0, 1 and 2, `/dev/null` for negative ones, and closes the originals
 /// if they were above that range, also on failure.
-pub fn rearrange_stdio(input: RawFd, output: RawFd, error: RawFd) -> Result {
+///
+/// # Safety
+/// The caller owns those above that range.
+pub unsafe fn rearrange_stdio(input: RawFd, output: RawFd, error: RawFd) -> Result {
     fn install(original: [RawFd; 3]) -> Result {
         let null_readable = original[0] < 0;
         let null_writable = original[1] < 0 || original[2] < 0;
@@ -332,14 +353,16 @@ pub fn rearrange_stdio(input: RawFd, output: RawFd, error: RawFd) -> Result {
     originals.sort_unstable();
     for (i, fd) in originals.iter().enumerate() {
         if *fd > 2 && (i == 0 || originals[i - 1] != *fd) {
-            safe_close(*fd);
+            // SAFETY: the caller handed them over.
+            unsafe { safe_close(*fd) };
         }
     }
     r
 }
 
 pub fn make_null_stdio() -> Result {
-    rearrange_stdio(-1, -1, -1)
+    // SAFETY: there are none.
+    unsafe { rearrange_stdio(-1, -1, -1) }
 }
 
 /// Opens the same inode anew, e.g. to turn an `O_PATH` descriptor into a real one. Needs /proc/,

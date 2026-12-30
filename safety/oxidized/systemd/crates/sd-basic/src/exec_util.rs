@@ -486,7 +486,8 @@ pub fn fork_agent(name: &str, argv: &[String], except: &[RawFd]) -> Result<PidRe
             }
         }
         if fd > 2 {
-            safe_close(fd);
+            // SAFETY: ours, and there are copies now.
+            unsafe { safe_close(fd) };
         }
     }
 

@@ -27,6 +27,33 @@ fn raw(fd: RawFd) -> BorrowedFd<'static> {
     unsafe { BorrowedFd::borrow_raw(fd) }
 }
 
+// The tests that call these run in a process of their own, where nobody else has descriptors.
+
+fn safe_close(fd: RawFd) {
+    // SAFETY: see above.
+    unsafe { super::safe_close(fd) }
+}
+
+fn move_fd(from: RawFd, to: RawFd, cloexec: Option<bool>) -> Result<RawFd> {
+    // SAFETY: see above.
+    unsafe { super::move_fd(from, to, cloexec) }
+}
+
+fn rearrange_stdio(input: RawFd, output: RawFd, error: RawFd) -> Result {
+    // SAFETY: see above.
+    unsafe { super::rearrange_stdio(input, output, error) }
+}
+
+fn close_all_fds(except: &[RawFd]) -> Result {
+    // SAFETY: see above.
+    unsafe { super::close_all_fds(except) }
+}
+
+fn pack_fds(fds: &mut [RawFd]) -> Result {
+    // SAFETY: see above.
+    unsafe { super::pack_fds(fds) }
+}
+
 /// A file that is removed when dropped, together with its directory.
 fn temporary_file() -> (RemoveOnDrop, String) {
     let (_, t) = mkdtemp_open(None, OFlag::O_PATH).unwrap();

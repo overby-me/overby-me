@@ -1,6 +1,6 @@
 use crate::capability_util::have_effective_cap;
 use crate::fileio::read_one_line_file;
-use crate::process_util::{is_main_thread, prctl_safe, proc_set_comm};
+use crate::process_util::{is_main_thread, prctl_with_address, proc_set_comm};
 use crate::{Errno, Result, errno};
 use std::ffi::{CStr, CString};
 use std::sync::Mutex;
@@ -97,7 +97,8 @@ fn update_argv(name: &CStr) -> Result {
 
     let bytes = name.to_bytes_with_nul();
     let set = |what: libc::c_int, address: usize| {
-        prctl_safe(libc::PR_SET_MM, what as u64, address as u64, 0, 0).map(drop)
+        // SAFETY: the kernel only remembers the address, and checks that something is mapped there.
+        unsafe { prctl_with_address(libc::PR_SET_MM, what as u64, address as u64, 0, 0).map(drop) }
     };
     if mm.size < bytes.len() {
         // SAFETY: plain query.

@@ -4,6 +4,7 @@
 use crate::errno::{errno_is_accept_again, errno_is_not_supported};
 use crate::fd_util::{format_proc_fd_path, is_fdcwd, is_fdroot, safe_close};
 use crate::io_util::fd_wait_for_event;
+use crate::memory_util::Plain;
 use crate::parse_util::parse_ifindex;
 use crate::path_util::dot_or_dot_dot;
 use crate::pidref::{PidRef, pidref_set_pid, pidref_set_pidfd_consume};
@@ -282,14 +283,11 @@ impl ReceivedMessage {
             .map(|c| c.2.as_slice())
     }
 
-    /// `CMSG_FIND_AND_COPY_DATA()`: `None` unless it has exactly the size of the type, which must
-    /// be plain data that is valid with any contents.
-    fn find_data<T: Copy>(&self, level: i32, cmsg_type: i32) -> Option<T> {
-        let data = self
-            .find(level, cmsg_type)
-            .filter(|d| d.len() == size_of::<T>())?;
-        // SAFETY: the size matches, and the callers pick plain types.
-        Some(unsafe { data.as_ptr().cast::<T>().read_unaligned() })
+    /// `CMSG_FIND_AND_COPY_DATA()`: `None` unless it has exactly the size of the type.
+    fn find_data<T: Plain>(&self, level: i32, cmsg_type: i32) -> Option<T> {
+        self.find(level, cmsg_type)
+            .filter(|d| d.len() == size_of::<T>())
+            .and_then(T::from_bytes)
     }
 
     /// From `SCM_CREDENTIALS`.
@@ -476,7 +474,8 @@ pub fn flush_accept(fd: BorrowedFd<'_>) -> Result {
                 libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
             )
         }) {
-            Ok(cfd) => safe_close(cfd),
+            // SAFETY: it is new.
+            Ok(cfd) => unsafe { safe_close(cfd) },
             Err(Errno::EAGAIN) => return Ok(()),
             Err(e) if errno_is_accept_again(e) => {}
             Err(e) => return Err(e),

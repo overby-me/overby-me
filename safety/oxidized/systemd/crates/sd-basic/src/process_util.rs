@@ -62,10 +62,53 @@ pub fn getpid_cached() -> libc::pid_t {
     std::process::id() as libc::pid_t
 }
 
-/// prctl() that always passes five arguments of the right size, as some operations insist on.
+/// prctl() that always passes five arguments of the right size, as some operations insist on. Only for those that take numbers, others
+/// are refused.
 pub fn prctl_safe(op: libc::c_int, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> Result<i32> {
+    const TAKE_NUMBERS: [libc::c_int; 19] = [
+        libc::PR_CAPBSET_DROP,
+        libc::PR_CAPBSET_READ,
+        libc::PR_CAP_AMBIENT,
+        libc::PR_GET_DUMPABLE,
+        libc::PR_GET_KEEPCAPS,
+        libc::PR_GET_NO_NEW_PRIVS,
+        libc::PR_GET_SECCOMP,
+        libc::PR_GET_SECUREBITS,
+        libc::PR_GET_TIMERSLACK,
+        libc::PR_SET_CHILD_SUBREAPER,
+        libc::PR_SET_DUMPABLE,
+        libc::PR_SET_KEEPCAPS,
+        libc::PR_SET_MDWE,
+        libc::PR_SET_NO_NEW_PRIVS,
+        libc::PR_SET_PDEATHSIG,
+        libc::PR_SET_SECUREBITS,
+        libc::PR_SET_THP_DISABLE,
+        libc::PR_SET_TIMERSLACK,
+        // PR_SET_MEMORY_MERGE
+        67,
+    ];
+    // This one reads a filter from an address, if there is one.
+    let is_without_filter = op == libc::PR_SET_SECCOMP && arg3 == 0;
+    if !TAKE_NUMBERS.contains(&op) && !is_without_filter {
+        return Err(Errno::EINVAL);
+    }
+    // SAFETY: none of these reads or writes memory of ours.
+    unsafe { prctl_with_address(op, arg2, arg3, arg4, arg5) }
+}
+
+/// As [`prctl_safe`], for all operations.
+///
+/// # Safety
+/// Arguments that are addresses for this operation are right.
+pub unsafe fn prctl_with_address(
+    op: libc::c_int,
+    arg2: u64,
+    arg3: u64,
+    arg4: u64,
+    arg5: u64,
+) -> Result<i32> {
     let long = |v: u64| v as libc::c_ulong;
-    // SAFETY: arguments that are addresses are valid by contract with the caller.
+    // SAFETY: passed on to the caller.
     Errno::result(unsafe { libc::prctl(op, long(arg2), long(arg3), long(arg4), long(arg5)) })
 }
 
@@ -122,7 +165,8 @@ fn verified<T>(pid: &PidRef, query: impl FnOnce(libc::pid_t) -> Result<T>) -> Re
 pub fn pid_get_comm(pid: libc::pid_t) -> Result<String> {
     let comm = if is_ourselves(pid) {
         let mut buf = [0u8; 17];
-        prctl_safe(libc::PR_GET_NAME, buf.as_mut_ptr() as u64, 0, 0, 0)?;
+        // SAFETY: the kernel writes 16 bytes.
+        unsafe { prctl_with_address(libc::PR_GET_NAME, buf.as_mut_ptr() as u64, 0, 0, 0)? };
         let n = buf.iter().position(|b| *b == 0).unwrap_or(16);
         buf[..n].to_vec()
     } else {
@@ -811,7 +855,8 @@ pub fn setpriority_closest(priority: i32) -> Result<bool> {
 /// us.
 pub fn freeze() -> ! {
     log_close();
-    let _ = close_all_fds(&[]);
+    // SAFETY: nothing else happens in this process any more.
+    let _ = unsafe { close_all_fds(&[]) };
     while matches!(waitid_status(libc::P_ALL, 0, 0), Ok(_) | Err(Errno::EINTR)) {}
     loop {
         // SAFETY: takes no pointers, and is fine in a signal handler.
@@ -825,7 +870,8 @@ pub fn is_reaper_process() -> Result<bool> {
         return Ok(true);
     }
     let mut b: libc::c_int = 0;
-    prctl_safe(libc::PR_GET_CHILD_SUBREAPER, (&raw mut b) as u64, 0, 0, 0)?;
+    // SAFETY: the kernel writes an integer.
+    unsafe { prctl_with_address(libc::PR_GET_CHILD_SUBREAPER, (&raw mut b) as u64, 0, 0, 0)? };
     Ok(b != 0)
 }
 
@@ -886,7 +932,8 @@ pub fn safe_mlockall(flags: i32) -> Result {
 
 pub fn proc_set_comm(comm: &str) -> Result {
     let c = std::ffi::CString::new(comm).map_err(|_e| Errno::EINVAL)?;
-    prctl_safe(libc::PR_SET_NAME, c.as_ptr() as u64, 0, 0, 0).map(drop)
+    // SAFETY: a string that ends with a zero.
+    unsafe { prctl_with_address(libc::PR_SET_NAME, c.as_ptr() as u64, 0, 0, 0).map(drop) }
 }
 
 /// Sets `NoNewPrivileges=`.
@@ -1319,7 +1366,9 @@ fn setup_child(
 
     if flags.contains(F::REARRANGE_STDIO) {
         if let Some([i, o, e]) = stdio_fds {
-            rearrange_stdio(i, o, e).map_err(|e| log(e, "Failed to rearrange stdio fds"))?;
+            // SAFETY: the parent still has them, this is about our copies.
+            unsafe { rearrange_stdio(i, o, e) }
+                .map_err(|e| log(e, "Failed to rearrange stdio fds"))?;
             let _ = stdio_disable_nonblock();
         } else {
             make_null_stdio().map_err(|e| log(e, "Failed to connect stdin/stdout to /dev/null"))?;
@@ -1332,10 +1381,13 @@ fn setup_child(
 
     if flags.contains(F::CLOSE_ALL_FDS) {
         log_close();
-        close_all_fds(except_fds).map_err(|e| log(e, "Failed to close all file descriptors"))?;
+        // SAFETY: whoever asks for it is a child that executes something or exits next.
+        unsafe { close_all_fds(except_fds) }
+            .map_err(|e| log(e, "Failed to close all file descriptors"))?;
     }
     if flags.contains(F::PACK_FDS) {
-        pack_fds(except_fds).map_err(|e| log(e, "Failed to pack file descriptors"))?;
+        // SAFETY: as above.
+        unsafe { pack_fds(except_fds) }.map_err(|e| log(e, "Failed to pack file descriptors"))?;
     }
     if flags.contains(F::CLOEXEC_OFF) {
         fd_cloexec_many(except_fds, false)
@@ -1571,7 +1623,8 @@ fn wait_for_inner(name: &str, inner: &PidRef, flags: ForkFlags) -> ! {
         .iter()
         .map(std::os::fd::AsRawFd::as_raw_fd)
         .collect();
-    let _ = close_all_fds(&keep);
+    // SAFETY: this process only waits, and exits then.
+    let _ = unsafe { close_all_fds(&keep) };
     let wait_flags = if flags.contains(ForkFlags::LOG) {
         WaitFlags::LOG
     } else {

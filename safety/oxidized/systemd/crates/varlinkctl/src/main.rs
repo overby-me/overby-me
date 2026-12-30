@@ -31,7 +31,7 @@ use sd_basic::runtime_scope::RuntimeScope;
 use sd_basic::sd_daemon::{self, SD_LISTEN_FDS_START, sd_listen_fds};
 use sd_basic::socket_util::socket_xattr_supported;
 use sd_basic::strv::strv_sort_uniq;
-use sd_basic::terminal_util::{columns, getenv_columns, isatty_safe};
+use sd_basic::terminal_util::{STDIN, STDOUT, columns, getenv_columns, isatty_safe};
 use sd_basic::time::{USEC_INFINITY, Usec, parse_sec};
 use sd_basic::{
     Errno, Result, log_debug, log_debug_errno, log_error_errno, log_error_errno_field, log_full,
@@ -223,12 +223,6 @@ static CLI: Cli<Args> = Cli {
 /// Nobody has to be interested, so errors do not matter.
 fn sd_notify(state: &str) {
     let _ = sd_daemon::sd_notify(false, state);
-}
-
-/// The standard streams, which are open for as long as we run.
-fn stdio(fd: RawFd) -> BorrowedFd<'static> {
-    // SAFETY: only called for 0 to 2, and nothing in here closes those without replacing them.
-    unsafe { BorrowedFd::borrow_raw(fd) }
 }
 
 /// A path to open or the number of a descriptor to copy.
@@ -582,9 +576,12 @@ fn verb_introspect(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
 /// else but the standard streams. Returns only if that did not work.
 fn exec_with_listen_fds(cmdline: &[String], fds: Vec<OwnedFd>) -> Errno {
     fn run(cmdline: &[String], j: &str, fds: &mut [RawFd]) -> Result<std::convert::Infallible> {
-        close_all_fds(fds)
+        // SAFETY: we execute the program, or exit right away.
+        unsafe { close_all_fds(fds) }
             .map_err(|e| log_error_errno!(e, "Failed to close all remaining file descriptors"))?;
-        pack_fds(fds).map_err(|e| log_error_errno!(e, "Failed to rearrange file descriptors"))?;
+        // SAFETY: they are ours, and nothing else is open.
+        unsafe { pack_fds(fds) }
+            .map_err(|e| log_error_errno!(e, "Failed to rearrange file descriptors"))?;
         fd_cloexec_many(fds, false)
             .map_err(|e| log_error_errno!(e, "Failed to disable O_CLOEXEC for file descriptors"))?;
 
@@ -634,27 +631,31 @@ fn exit_now() -> ! {
 }
 
 /// Switches a descriptor back to blocking mode, which it has in common with others who use it.
-struct NonblockReset(Option<RawFd>);
+struct NonblockReset(Option<BorrowedFd<'static>>);
 
 impl Drop for NonblockReset {
     fn drop(&mut self) {
         if let Some(fd) = self.0 {
-            let _ = fd_nonblock(stdio(fd), false);
+            let _ = fd_nonblock(fd, false);
         }
     }
 }
 
 /// A non-blocking version of a standard stream, preferably one that leaves the mode of the
 /// original alone.
-fn dup_stdio_fd(fd: RawFd, flags: OFlag) -> Result<(OwnedFd, NonblockReset)> {
-    match fd_dup_or_reopen_stdio_nonblock(stdio(fd), flags) {
+fn dup_stdio_fd(fd: BorrowedFd<'static>, flags: OFlag) -> Result<(OwnedFd, NonblockReset)> {
+    match fd_dup_or_reopen_stdio_nonblock(fd, flags) {
         Ok(copy) => return Ok((copy, NonblockReset(None))),
         // Sockets, for example, cannot be opened again.
         Err(e) => {
-            log_debug_errno!(e, "Failed to reopen fd {fd}, using a dup instead");
+            log_debug_errno!(
+                e,
+                "Failed to reopen fd {}, using a dup instead",
+                fd.as_raw_fd()
+            );
         }
     }
-    let copy = fd_dup(stdio(fd))?;
+    let copy = fd_dup(fd)?;
     let changed = fd_nonblock(copy.as_fd(), true)?;
     Ok((copy, NonblockReset(changed.then_some(fd))))
 }
@@ -684,14 +685,17 @@ fn call_and_upgrade(
         log_set_open_when_needed(true);
 
         let (input, output) = (input.into_raw_fd(), output.into_raw_fd());
-        let r = close_all_fds(&[input, output])
+        // SAFETY: we execute the program, or exit right away.
+        let r = unsafe { close_all_fds(&[input, output]) }
             .map_err(|e| log_error_errno!(e, "Failed to close remaining file descriptors"))
             .and_then(|()| {
-                move_fd(input, libc::STDIN_FILENO, Some(false))
+                // SAFETY: it is ours.
+                unsafe { move_fd(input, libc::STDIN_FILENO, Some(false)) }
                     .map_err(|e| log_error_errno!(e, "Failed to move upgraded connection to stdin"))
             })
             .and_then(|_| {
-                move_fd(output, libc::STDOUT_FILENO, Some(false)).map_err(|e| {
+                // SAFETY: it is ours.
+                unsafe { move_fd(output, libc::STDOUT_FILENO, Some(false)) }.map_err(|e| {
                     log_error_errno!(e, "Failed to move upgraded connection to stdout")
                 })
             });
@@ -707,9 +711,9 @@ fn call_and_upgrade(
     fd_nonblock(output.as_fd(), true).map_err(|e| {
         log_error_errno!(e, "Failed to set upgraded output fd to non-blocking mode")
     })?;
-    let (stdin, _reset_stdin) = dup_stdio_fd(libc::STDIN_FILENO, OFlag::O_RDONLY)
+    let (stdin, _reset_stdin) = dup_stdio_fd(STDIN, OFlag::O_RDONLY)
         .map_err(|e| log_error_errno!(e, "Failed to dup stdin"))?;
-    let (stdout, _reset_stdout) = dup_stdio_fd(libc::STDOUT_FILENO, OFlag::O_WRONLY)
+    let (stdout, _reset_stdout) = dup_stdio_fd(STDOUT, OFlag::O_WRONLY)
         .map_err(|e| log_error_errno!(e, "Failed to dup stdout"))?;
 
     socket_forward::socket_forward((stdin, stdout), (input, output))
@@ -781,7 +785,8 @@ fn exec_reply(args: &Args, reply: Reply, cmdline: &[String]) -> Result<i32> {
         .map_err(|e| log_error_errno!(e, "Failed to allocate memfd for reply"))?;
     let fds = reply.fds.into_iter().flatten().collect();
 
-    if let Err(e) = move_fd(mfd.into_raw_fd(), libc::STDIN_FILENO, Some(false)) {
+    // SAFETY: it is ours, and nobody reads from the old one here.
+    if let Err(e) = unsafe { move_fd(mfd.into_raw_fd(), libc::STDIN_FILENO, Some(false)) } {
         log_error_errno!(e, "Failed to move reply to STDIN_FILENO");
         exit_now();
     }
@@ -857,7 +862,7 @@ fn verb_call(argv: &[String], _: usize, args: &mut Args) -> Result<i32> {
             (source, v)
         }
         None => {
-            if isatty_safe(stdio(libc::STDIN_FILENO)) && !args.quiet {
+            if isatty_safe(STDIN) && !args.quiet {
                 log_notice!(
                     "Expecting method call parameter JSON object on standard input. (Provide empty string or {{}} for no parameters.)"
                 );

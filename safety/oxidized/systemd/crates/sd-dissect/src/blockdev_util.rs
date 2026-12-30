@@ -7,6 +7,7 @@ use nix::sys::stat::{Mode, fstat};
 use sd_basic::blockdev_util::{block_get_originating, block_get_whole_disk, get_block_device_fd};
 use sd_basic::devnum_util::device_path_parse_major_minor;
 use sd_basic::errno::errno_is_not_supported;
+use sd_basic::ioctl::{NumberRequest, PointerRequest, ioctl_arg, ioctl_ptr};
 use sd_basic::os_util::ImageClass;
 use sd_basic::parse_util::safe_atou;
 use sd_basic::path_util::{path_join, path_split_prefix_filename};
@@ -15,9 +16,12 @@ use sd_device::{Device, DeviceEnumerator, device_open_from_devnum};
 
 use crate::extension_util::extension_overlay_block;
 
-const BLKPG: libc::Ioctl = 0x1269;
-const BLKSSZGET: libc::Ioctl = 0x1268;
-const BLKGETSIZE64: libc::Ioctl = 0x8008_1272;
+// SAFETY: the structure, whose address and size `blkpg()` sets.
+const BLKPG: PointerRequest<BlkpgIoctlArg> = unsafe { PointerRequest::new(0x1269) };
+// SAFETY: an integer.
+const BLKSSZGET: PointerRequest<libc::c_int> = unsafe { PointerRequest::new(0x1268) };
+// SAFETY: a number of 64 bits.
+const BLKGETSIZE64: PointerRequest<u64> = unsafe { PointerRequest::new(0x8008_1272) };
 const BLKPG_ADD_PARTITION: i32 = 1;
 const BLKPG_DEL_PARTITION: i32 = 2;
 const BLKPG_RESIZE_PARTITION: i32 = 3;
@@ -32,18 +36,6 @@ bitflags::bitflags! {
         /// The disk below a stacked device like LUKS, if there is one.
         const ORIGINATING = 1 << 2;
     }
-}
-
-/// `ioctl()` with a plain number or no argument.
-pub(crate) fn ioctl_arg(fd: BorrowedFd, request: libc::Ioctl, arg: libc::c_ulong) -> Result<i32> {
-    // SAFETY: the requests this is used for take no pointer.
-    Errno::result(unsafe { libc::ioctl(fd.as_raw_fd(), request, arg) })
-}
-
-/// `ioctl()` with a structure of the type that the request is defined for.
-pub(crate) fn ioctl_ptr<T>(fd: BorrowedFd, request: libc::Ioctl, arg: &mut T) -> Result<i32> {
-    // SAFETY: callers pass the type that belongs to the request, and it outlives the call.
-    Errno::result(unsafe { libc::ioctl(fd.as_raw_fd(), request, std::ptr::from_mut(arg)) })
 }
 
 fn fd_get_devnum(fd: BorrowedFd, flags: BlockDeviceLookupFlags) -> Result<libc::dev_t> {
@@ -287,7 +279,9 @@ pub fn block_device_remove_all_partitions(
 
 /// Makes btrfs drop a device that is not mounted. `ENOENT` if it does not know it.
 pub(crate) fn btrfs_forget_device(path: &str) -> Result {
-    const BTRFS_IOC_FORGET_DEV: libc::Ioctl = 0x5000_9405;
+    // SAFETY: the structure of btrfs.
+    const BTRFS_IOC_FORGET_DEV: PointerRequest<BtrfsIoctlVolArgs> =
+        unsafe { PointerRequest::new(0x5000_9405) };
     #[repr(C)]
     struct BtrfsIoctlVolArgs {
         fd: i64,
@@ -313,7 +307,8 @@ pub(crate) fn btrfs_forget_device(path: &str) -> Result {
 /// Disks and their partitions have separate caches, so that what was written to one is not necessarily seen through the
 /// other.
 pub(crate) fn blockdev_flush_cache(fd: BorrowedFd) -> Result {
-    const BLKFLSBUF: libc::Ioctl = 0x1261;
+    // SAFETY: it takes nothing.
+    const BLKFLSBUF: NumberRequest = unsafe { NumberRequest::new(0x1261) };
     ioctl_arg(fd, BLKFLSBUF, 0).map(drop)
 }
 
@@ -354,7 +349,8 @@ fn write_zeroes(fd: BorrowedFd, mut offset: u64, mut size: u64) -> Result {
 /// Overwrites the range of a block device or regular file with zeroes. Files get a hole, and grow if the range ends
 /// behind them. Not for descriptors with `O_DIRECT`: incomplete sectors are left to the page cache.
 pub fn blockdev_zero_out(fd: BorrowedFd, offset: u64, size: u64) -> Result {
-    const BLKZEROOUT: libc::Ioctl = 0x127f;
+    // SAFETY: start and length.
+    const BLKZEROOUT: PointerRequest<[u64; 2]> = unsafe { PointerRequest::new(0x127f) };
     let end = offset.checked_add(size).ok_or(Errno::EOVERFLOW)?;
     let st = fstat(fd)?;
     let kind = st.st_mode & libc::S_IFMT;

@@ -121,7 +121,8 @@ What is missing in a program is an entry in [DEVIATIONS.md](DEVIATIONS.md) with 
   through the boot loader and the stub, certificates, seccomp filters, the two C libraries and 100 of the `unsafe` blocks. It found six
   mistakes, all fixed: a changed copy of a trusted certificate was accepted, for example, and conditions on socket calls were missing in filters for 32-bit programs. Left
   from it:
-  - Some functions should be `unsafe` as they rely on their caller: `bpf()` in `sd-bpf`, `own_fd()` in journald, `borrow()` in `sd-varlink`.
+  - `pidref_safe_fork()` with `CLOSE_ALL_FDS` or `PACK_FDS` relies on its caller and is not `unsafe`: the child closes descriptors that its copies of
+    values of the parent still own, so it has to execute something or to exit. About 50 places use it.
   - Not looked at: `sd-compress`, the patterns of `--grep=`, and most of `sd-tpm2` above the command layer.
 - **Cryptography without OpenSSL** is there but off (`CRYPTO=rust`). Before anybody turns it on a person who knows the subject has to review the
   crates and what is ours, such as the X.509 code of `sd-tls`, in the order that [ARCHITECTURE.md](ARCHITECTURE.md#cryptography) has for that.

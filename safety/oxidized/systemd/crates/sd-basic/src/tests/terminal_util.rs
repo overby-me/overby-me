@@ -475,7 +475,8 @@ fn child() {
                 release_terminal().unwrap();
                 assert_eq!(get_ctty_devnr(0), Err(Errno::ENXIO));
             }
-            rearrange_stdio(-1, 1, 2).unwrap();
+            // SAFETY: none is above the standard streams.
+            unsafe { rearrange_stdio(-1, 1, 2) }.unwrap();
             assert_eq!(terminal_new_session(), Err(Errno::ENXIO));
             "done".into()
         }

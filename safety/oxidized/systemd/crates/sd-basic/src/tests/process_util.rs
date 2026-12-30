@@ -306,7 +306,9 @@ fn children_are_set_up_as_requested() {
         let as_wanted = || {
             let link = |fd: RawFd| std::fs::read_link(format!("/proc/self/fd/{fd}")).unwrap();
             let mut deathsig: libc::c_int = 0;
-            prctl_safe(libc::PR_GET_PDEATHSIG, (&raw mut deathsig) as u64, 0, 0, 0).unwrap();
+            let address = (&raw mut deathsig) as u64;
+            // SAFETY: the kernel writes an integer.
+            unsafe { prctl_with_address(libc::PR_GET_PDEATHSIG, address, 0, 0, 0) }.unwrap();
             fds == [3, 4]
                 && [0, 1, 2, 3, 4].map(link)
                     == [
@@ -701,4 +703,25 @@ fn scheduling_policies_have_names() {
         assert_eq!(sigchld_code_to_string(*code), Some(*name));
         assert_eq!(sigchld_code_from_string(name), Some(*code));
     }
+}
+
+#[test]
+fn prctl_with_an_address_is_not_safe() {
+    let mut name = [0u8; 16];
+    let address = name.as_mut_ptr() as u64;
+    assert_eq!(
+        prctl_safe(libc::PR_GET_NAME, address, 0, 0, 0),
+        Err(Errno::EINVAL)
+    );
+    assert_eq!(name, [0; 16]);
+    let filter = u64::from(libc::SECCOMP_MODE_FILTER);
+    assert_eq!(
+        prctl_safe(libc::PR_SET_SECCOMP, filter, address, 0, 0),
+        Err(Errno::EINVAL)
+    );
+    // Without a filter the kernel says what it supports.
+    assert_eq!(
+        prctl_safe(libc::PR_SET_SECCOMP, filter, 0, 0, 0),
+        Err(Errno::EFAULT)
+    );
 }

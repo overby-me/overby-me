@@ -28,6 +28,7 @@ use sd_basic::log::LOG_DEBUG;
 use sd_basic::path_util::path_equal;
 use sd_basic::sd_daemon::{SD_LISTEN_FDS_START, sd_listen_fds_with_names};
 use sd_basic::socket_address::{bind, sockaddr_un_set_path};
+use sd_basic::terminal_util::{STDIN, STDOUT};
 use sd_basic::time::{USEC_INFINITY, Usec};
 use sd_basic::user_util::uid_is_valid;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno};
@@ -407,7 +408,9 @@ impl<U> Link<U> {
     }
 
     pub fn peek_dup_fd(&self, i: usize) -> Result<OwnedFd> {
-        fd_dup(borrow(self.peek_fd(i)?))
+        let fd = self.peek_fd(i)?;
+        // SAFETY: the connection keeps it for as long as there is a reply to give.
+        fd_dup(unsafe { borrow(fd) })
     }
 
     pub fn take_fd(&self, i: usize) -> Result<OwnedFd> {
@@ -454,8 +457,7 @@ impl<U> Link<U> {
 
     /// The process that connected. Unlike a PID this cannot come to mean another one.
     pub fn peer_pidfd(&self) -> Result<OwnedFd> {
-        let fd = self.connection().stream.peer_pidfd()?;
-        fd_dup(borrow(fd))
+        fd_dup(self.connection().stream.peer_pidfd()?)
     }
 
     pub fn description(&self) -> String {
@@ -583,6 +585,17 @@ pub struct PollItem {
     pub source: Source,
     pub fd: RawFd,
     pub events: i16,
+}
+
+/// # Safety
+/// The descriptors stay open for as long as the result is used.
+unsafe fn poll_fds(items: &[PollItem]) -> Vec<PollFd<'_>> {
+    let poll_fd = |item: &PollItem| {
+        // SAFETY: passed on to the caller.
+        let fd = unsafe { borrow(item.fd) };
+        PollFd::new(fd, PollFlags::from_bits_truncate(item.events))
+    };
+    items.iter().map(poll_fd).collect()
 }
 
 /// A Varlink server for an application with the state `M`, which all methods get as `&mut M`.
@@ -999,8 +1012,10 @@ impl<M: 'static, U: Default + 'static> Server<M, U> {
         }
         let raw_input = input.as_raw_fd();
         let raw_output = output.as_ref().map_or(raw_input, AsRawFd::as_raw_fd);
-        fd_nonblock(borrow(raw_input), true)?;
-        fd_nonblock(borrow(raw_output), true)?;
+        fd_nonblock(input.as_fd(), true)?;
+        if let Some(output) = &output {
+            fd_nonblock(output.as_fd(), true)?;
+        }
         match output {
             Some(output) => v.stream.attach_fd_pair(input, output)?,
             None => v.stream.attach_fd(input)?,
@@ -1037,8 +1052,8 @@ impl<M: 'static, U: Default + 'static> Server<M, U> {
 
     /// Serves the client on standard input and output, which become `/dev/null`.
     pub fn add_connection_stdio(&self) -> Result<LinkId> {
-        let input = fd_dup(borrow(libc::STDIN_FILENO))?;
-        let output = fd_dup(borrow(libc::STDOUT_FILENO))?;
+        let input = fd_dup(STDIN)?;
+        let output = fd_dup(STDOUT)?;
         let null = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1540,10 +1555,8 @@ impl<M: 'static, U: Default + 'static> Server<M, U> {
         }
 
         let items = self.poll_items();
-        let mut fds: Vec<PollFd<'_>> = items
-            .iter()
-            .map(|i| PollFd::new(borrow(i.fd), PollFlags::from_bits_truncate(i.events)))
-            .collect();
+        // SAFETY: nothing is closed until we look at the events.
+        let mut fds = unsafe { poll_fds(&items) };
         let timeout = (timeout != USEC_INFINITY).then(|| {
             TimeSpec::new(
                 (timeout / 1_000_000) as i64,
@@ -1621,14 +1634,9 @@ impl<M: 'static, U: Default + 'static> Server<M, U> {
             // One descriptor more than run_once() knows about, so wait here.
             if !self.ready() {
                 let items = self.poll_items();
-                let mut fds: Vec<PollFd<'_>> = items
-                    .iter()
-                    .map(|i| PollFd::new(borrow(i.fd), PollFlags::from_bits_truncate(i.events)))
-                    .collect();
-                fds.push(PollFd::new(
-                    borrow(signal_fd.as_raw_fd()),
-                    PollFlags::POLLIN,
-                ));
+                // SAFETY: nothing is closed until we look at the events.
+                let mut fds = unsafe { poll_fds(&items) };
+                fds.push(PollFd::new(signal_fd.as_fd(), PollFlags::POLLIN));
                 match ppoll(&mut fds, None, None) {
                     Ok(_) | Err(Errno::EINTR) => {}
                     Err(e) => return Err(e),
@@ -1663,7 +1671,7 @@ impl<M: 'static, U: Default + 'static> Server<M, U> {
             let Some(address) = &s.address else {
                 return Err(Errno::EINVAL);
             };
-            let copy = dup(borrow(s.fd.as_raw_fd()))?;
+            let copy = dup(s.fd.as_fd())?;
             out.push_str(&format!(
                 "{prefix}-socket-address={address} varlink-server-socket-fd={copy}\n"
             ));

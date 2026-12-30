@@ -1603,7 +1603,8 @@ impl RunContext {
         if !self.args.quiet {
             log_info!("Press ^] three times within 1s to disconnect TTY.");
         }
-        pty_forward_new(self, master, PtyForwardFlags::IGNORE_INITIAL_VHANGUP)
+        // SAFETY: nobody touches `pty_fd` as long as there is a forwarder.
+        unsafe { pty_forward_new(self, master, PtyForwardFlags::IGNORE_INITIAL_VHANGUP) }
             .map_err(|e| log_error_errno!(e, "Failed to create PTY forwarder"))?;
 
         // Terminal events come before those of the bus.

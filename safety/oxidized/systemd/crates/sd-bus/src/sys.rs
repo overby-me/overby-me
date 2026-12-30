@@ -2,6 +2,7 @@
 
 use nix::sys::signal::{SigSet, SigmaskHow, sigprocmask};
 use sd_basic::fd_util::{fd_cloexec, fd_nonblock};
+use sd_basic::memory_util::Plain;
 use sd_basic::signal_util::{reset_all_signal_handlers, reset_signal_mask};
 use sd_basic::socket_address::{RawSockaddr, sockaddr_pretty};
 use sd_basic::time::{USEC_INFINITY, Usec, timespec_store};
@@ -24,9 +25,12 @@ pub(crate) fn check_len(r: isize) -> Result<usize> {
 }
 
 /// Takes over a descriptor a system call just returned.
-pub(crate) fn owned(r: libc::c_int) -> Result<OwnedFd> {
+///
+/// # Safety
+/// Nobody else owns it.
+pub(crate) unsafe fn owned(r: libc::c_int) -> Result<OwnedFd> {
     let fd = check(r)?;
-    // SAFETY: the caller passes the result of a call that created it, so nobody else owns it.
+    // SAFETY: passed on to the caller.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
@@ -37,7 +41,8 @@ pub(crate) fn fd_move_above_stdio(fd: OwnedFd) -> OwnedFd {
     }
     // SAFETY: plain fcntl() on a descriptor that is owned here.
     let copy = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
-    owned(copy).unwrap_or(fd)
+    // SAFETY: it is new.
+    unsafe { owned(copy) }.unwrap_or(fd)
 }
 
 pub(crate) fn fd_prepare(fd: BorrowedFd<'_>) -> Result {
@@ -45,7 +50,7 @@ pub(crate) fn fd_prepare(fd: BorrowedFd<'_>) -> Result {
     fd_cloexec(fd, true)
 }
 
-pub(crate) fn getsockopt<T: Copy>(fd: RawFd, opt: libc::c_int) -> Result<T> {
+pub(crate) fn getsockopt<T: Plain>(fd: RawFd, opt: libc::c_int) -> Result<T> {
     let mut v = MaybeUninit::<T>::zeroed();
     let mut l = size_of::<T>() as libc::socklen_t;
     // SAFETY: the kernel writes at most `l` bytes.
@@ -53,7 +58,7 @@ pub(crate) fn getsockopt<T: Copy>(fd: RawFd, opt: libc::c_int) -> Result<T> {
     if l as usize != size_of::<T>() {
         return Err(Errno::EIO);
     }
-    // SAFETY: the kernel filled all of it, and all users pass plain old data types.
+    // SAFETY: the kernel filled all of it, and all contents are valid.
     Ok(unsafe { v.assume_init() })
 }
 
@@ -349,14 +354,11 @@ impl SockAddr {
     }
 
     pub fn socket(&self) -> Result<OwnedFd> {
+        let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
         // SAFETY: no pointers involved.
-        owned(unsafe {
-            libc::socket(
-                self.family(),
-                libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
-                0,
-            )
-        })
+        let fd = unsafe { libc::socket(self.family(), kind, 0) };
+        // SAFETY: it is new.
+        unsafe { owned(fd) }
     }
 }
 
@@ -389,12 +391,18 @@ pub unsafe fn fork_for_child() -> Result<libc::pid_t> {
 }
 
 /// Runs `f` in a child process and returns what it did. Used where credentials or namespaces have to
-/// change for a moment. `f` must restrict itself to async signal safe calls.
-pub fn run_in_child(name: &std::ffi::CStr, f: impl FnOnce() -> Result) -> Result {
+/// change for a moment.
+///
+/// # Safety
+///
+/// `f` waits for no lock that another thread may have had. The allocator of the C library and our log are prepared for `fork()`.
+pub unsafe fn run_in_child(name: &std::ffi::CStr, f: impl FnOnce() -> Result) -> Result {
     let mut p = [0; 2];
     // SAFETY: the array has room for two descriptors.
     check(unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) })?;
-    let (rd, wr) = (owned(p[0])?, owned(p[1])?);
+    // SAFETY: both are new.
+    let [rd, wr] = p.map(|fd| unsafe { owned(fd) });
+    let (rd, wr) = (rd?, wr?);
 
     // SAFETY: the child only runs `f` and exits without unwinding or running destructors.
     let pid = unsafe { fork_for_child() }?;

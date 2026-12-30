@@ -272,7 +272,8 @@ pub fn pager_close() {
         });
         if !restored {
             // The end of the stream is what ends the input of the pager.
-            safe_close(fd);
+            // SAFETY: one of the standard streams, and we write nothing more to them.
+            unsafe { safe_close(fd) };
         }
     }
     let _ = pidref_kill(&pager.pidref, libc::SIGCONT);

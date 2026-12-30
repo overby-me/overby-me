@@ -17,6 +17,7 @@ use sd_basic::errno::{
 use sd_basic::fd_util::{AT_FDCWD, fd_get_diskseq, fd_get_path, fd_reopen, is_fdcwd};
 use sd_basic::fileio::{WriteStringFileFlags, read_one_line_file, write_string_file};
 use sd_basic::fs_util::xopenat;
+use sd_basic::ioctl::{NumberRequest, PointerRequest, ioctl_arg, ioctl_ptr};
 use sd_basic::parse_util::safe_atou64;
 use sd_basic::path_util::{path_extract_filename, path_make_absolute_cwd, path_simplify};
 use sd_basic::random_util::random_u64_range;
@@ -29,7 +30,7 @@ use sd_device::{Device, device_open_from_devnum, log_device_debug, log_device_de
 use crate::blockdev_util::{
     BlockDeviceLookupFlags, block_device_new_from_fd, block_device_new_from_path,
     block_device_remove_all_partitions, block_device_resize_partition, blockdev_get_device_size,
-    blockdev_get_sector_size, blockdev_partscan_enabled_fd, ioctl_arg, ioctl_ptr,
+    blockdev_get_sector_size, blockdev_partscan_enabled_fd,
 };
 use crate::dissect_image::{probe_partition_table, probe_sector_size};
 
@@ -44,15 +45,24 @@ pub const LO_FLAGS_PARTSCAN: u32 = 8;
 pub const LO_FLAGS_DIRECT_IO: u32 = 16;
 const LOOP_SET_STATUS_SETTABLE_FLAGS: u32 = LO_FLAGS_AUTOCLEAR | LO_FLAGS_PARTSCAN;
 
-const LOOP_SET_FD: libc::Ioctl = 0x4C00;
-const LOOP_CLR_FD: libc::Ioctl = 0x4C01;
-const LOOP_SET_STATUS64: libc::Ioctl = 0x4C04;
-const LOOP_GET_STATUS64: libc::Ioctl = 0x4C05;
-const LOOP_SET_DIRECT_IO: libc::Ioctl = 0x4C08;
-const LOOP_SET_BLOCK_SIZE: libc::Ioctl = 0x4C09;
-const LOOP_CONFIGURE: libc::Ioctl = 0x4C0A;
-const LOOP_CTL_REMOVE: libc::Ioctl = 0x4C81;
-const LOOP_CTL_GET_FREE: libc::Ioctl = 0x4C82;
+// SAFETY: it takes the number of a descriptor.
+const LOOP_SET_FD: NumberRequest = unsafe { NumberRequest::new(0x4C00) };
+// SAFETY: it takes nothing.
+const LOOP_CLR_FD: NumberRequest = unsafe { NumberRequest::new(0x4C01) };
+// SAFETY: the structure of the kernel.
+const LOOP_SET_STATUS64: PointerRequest<LoopInfo64> = unsafe { PointerRequest::new(0x4C04) };
+// SAFETY: as above.
+const LOOP_GET_STATUS64: PointerRequest<LoopInfo64> = unsafe { PointerRequest::new(0x4C05) };
+// SAFETY: it takes a number.
+const LOOP_SET_DIRECT_IO: NumberRequest = unsafe { NumberRequest::new(0x4C08) };
+// SAFETY: as above.
+const LOOP_SET_BLOCK_SIZE: NumberRequest = unsafe { NumberRequest::new(0x4C09) };
+// SAFETY: the structure of the kernel.
+const LOOP_CONFIGURE: PointerRequest<LoopConfig> = unsafe { PointerRequest::new(0x4C0A) };
+// SAFETY: it takes a number.
+const LOOP_CTL_REMOVE: NumberRequest = unsafe { NumberRequest::new(0x4C81) };
+// SAFETY: it takes nothing.
+const LOOP_CTL_GET_FREE: NumberRequest = unsafe { NumberRequest::new(0x4C82) };
 
 #[repr(C)]
 #[derive(Clone, Copy)]

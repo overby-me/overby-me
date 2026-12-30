@@ -104,9 +104,11 @@ mod x86 {
         __cpuid(1).ecx & CPUID_FEATURE_HYPERVISOR != 0
     }
 
-    fn msr(index: u32) -> u64 {
+    /// # Safety
+    /// The processor has this one, or there is an exception.
+    unsafe fn msr(index: u32) -> u64 {
         let (low, high): (u32, u32);
-        // SAFETY: the caller knows that the processor has this one, and we run with the highest privileges.
+        // SAFETY: it only reads, and we run with the highest privileges.
         unsafe {
             core::arch::asm!("rdmsr", in("ecx") index, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
         }
@@ -135,7 +137,8 @@ mod x86 {
             // Azure hides this from its guests.
             return detect_hyperv_cvm(CPUID_HYPERV_ISOLATION_TYPE_SNP);
         }
-        msr(MSR_AMD64_SEV) & MSR_SEV_ANY != 0
+        // SAFETY: a processor that can encrypt memory has it.
+        unsafe { msr(MSR_AMD64_SEV) & MSR_SEV_ANY != 0 }
     }
 
     fn detect_tdx() -> bool {

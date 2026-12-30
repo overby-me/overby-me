@@ -479,7 +479,7 @@ pub(super) unsafe fn varlink_handle_upgrade_fds(
         }
         Ok(())
     })();
-    fds.into_iter().for_each(safe_close);
+    fds.into_iter().for_each(|fd| safe_close(fd));
     r
 }
 

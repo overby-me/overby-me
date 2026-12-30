@@ -25,6 +25,7 @@ use crate::fileio::{
 };
 use crate::hexdecoct::{undecchar, unhexchar, unhexmem};
 use crate::io_util::{fd_wait_for_event, flush_fd, loop_write, loop_write_full, ppoll_usec_full};
+use crate::ioctl::{NumberRequest, ioctl_arg};
 use crate::log::{LOG_DEBUG, LOG_ERR, LOG_NOTICE, LOG_WARNING};
 use crate::namespace_util::{NamespaceSelection, pidref_namespace_open};
 use crate::parse_util::{safe_atoi, safe_atou, safe_atou_bounded};
@@ -74,16 +75,21 @@ pub const VTNR_MAX: u32 = 63;
 /// As in <limits.h>.
 const LINE_MAX: usize = 2048;
 
-const KDSETMODE: c_ulong = 0x4b3a;
-const KD_TEXT: c_int = 0;
-const KDSKBMODE: c_ulong = 0x4b45;
-const K_XLATE: c_int = 1;
-const K_UNICODE: c_int = 3;
+// SAFETY: it takes a number.
+const KDSETMODE: NumberRequest = unsafe { NumberRequest::new(0x4b3a) };
+const KD_TEXT: c_ulong = 0;
+// SAFETY: as above.
+const KDSKBMODE: NumberRequest = unsafe { NumberRequest::new(0x4b45) };
+const K_XLATE: c_ulong = 1;
+const K_UNICODE: c_ulong = 3;
 const VT_SETMODE: c_ulong = 0x5602;
 const VT_AUTO: u8 = 0;
-const VT_RELDISP: c_ulong = 0x5605;
-const VT_ACTIVATE: c_ulong = 0x5606;
-const VT_DISALLOCATE: c_ulong = 0x5608;
+// SAFETY: it takes a number.
+const VT_RELDISP: NumberRequest = unsafe { NumberRequest::new(0x5605) };
+// SAFETY: as above.
+const VT_ACTIVATE: NumberRequest = unsafe { NumberRequest::new(0x5606) };
+// SAFETY: as above.
+const VT_DISALLOCATE: NumberRequest = unsafe { NumberRequest::new(0x5608) };
 const TIOCL_GETKMSGREDIRECT: c_int = 17;
 
 #[repr(C)]
@@ -96,18 +102,23 @@ struct VtMode {
 }
 
 // SAFETY: they are only used for system calls, which fail if a descriptor is closed.
-const STDIN: BorrowedFd<'static> = unsafe { BorrowedFd::borrow_raw(libc::STDIN_FILENO) };
+pub const STDIN: BorrowedFd<'static> = unsafe { BorrowedFd::borrow_raw(libc::STDIN_FILENO) };
 // SAFETY: as above.
-const STDOUT: BorrowedFd<'static> = unsafe { BorrowedFd::borrow_raw(libc::STDOUT_FILENO) };
+pub const STDOUT: BorrowedFd<'static> = unsafe { BorrowedFd::borrow_raw(libc::STDOUT_FILENO) };
 
 static CACHED_COLUMNS: AtomicU32 = AtomicU32::new(0);
 static CACHED_LINES: AtomicU32 = AtomicU32::new(0);
 
-/// For the ioctls that take a number.
-fn ioctl_int(fd: BorrowedFd<'_>, request: c_ulong, arg: c_int) -> Result<c_int> {
-    // SAFETY: the callers pass requests that take an integer.
-    Errno::result(unsafe { libc::ioctl(fd.as_raw_fd(), request as _, arg) })
-}
+// SAFETY: it takes a number.
+const TIOCSCTTY: NumberRequest = unsafe { NumberRequest::new(libc::TIOCSCTTY as _) };
+// SAFETY: it takes nothing.
+const TIOCNOTTY: NumberRequest = unsafe { NumberRequest::new(libc::TIOCNOTTY as _) };
+// SAFETY: as above.
+const TIOCNXCL: NumberRequest = unsafe { NumberRequest::new(libc::TIOCNXCL as _) };
+// SAFETY: as above.
+const TIOCVHANGUP: NumberRequest = unsafe { NumberRequest::new(libc::TIOCVHANGUP as _) };
+// SAFETY: it takes flags.
+const TIOCGPTPEER: NumberRequest = unsafe { NumberRequest::new(libc::TIOCGPTPEER as _) };
 
 /// For the ioctls that take a pointer.
 ///
@@ -241,7 +252,7 @@ pub fn chvt(mut vt: i32) -> Result {
         unsafe { ioctl_ptr(fd.as_fd(), libc::TIOCLINUX as _, &mut tiocl)? };
         vt = if tiocl[0] <= 0 { 1 } else { tiocl[0] };
     }
-    ioctl_int(fd.as_fd(), VT_ACTIVATE, vt).map(drop)
+    ioctl_arg(fd.as_fd(), VT_ACTIVATE, vt as c_ulong).map(drop)
 }
 
 /// A stream one can wait for, unless it is not backed by a descriptor.
@@ -741,7 +752,7 @@ pub fn acquire_terminal(name: &str, flags: AcquireTerminalFlags, timeout: Usec) 
         let fd = open_terminal(name, OFlag::O_RDWR | OFlag::O_NOCTTY | OFlag::O_CLOEXEC)?;
         let r = {
             let _ignore = IgnoreSighup::new();
-            ioctl_int(fd.as_fd(), libc::TIOCSCTTY as _, c_int::from(force))
+            ioctl_arg(fd.as_fd(), TIOCSCTTY, force.into())
         };
         match r {
             Ok(_) => return Ok(fd),
@@ -799,7 +810,7 @@ pub fn release_terminal() -> Result {
     let flags = OFlag::O_RDWR | OFlag::O_NOCTTY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
     let fd = open("/dev/tty", flags, Mode::empty())?;
     let _ignore = IgnoreSighup::new();
-    ioctl_int(fd.as_fd(), libc::TIOCNOTTY as _, 0).map(drop)
+    ioctl_arg(fd.as_fd(), TIOCNOTTY, 0).map(drop)
 }
 
 /// Starts a session with standard input as its controlling terminal. Standard input, because the
@@ -809,7 +820,7 @@ pub fn terminal_new_session() -> Result {
         return Err(Errno::ENXIO);
     }
     let _ = nix::unistd::setsid();
-    ioctl_int(STDIN, libc::TIOCSCTTY as _, 0).map(drop)
+    ioctl_arg(STDIN, TIOCSCTTY, 0).map(drop)
 }
 
 pub fn terminal_detach_session() {
@@ -818,7 +829,7 @@ pub fn terminal_detach_session() {
 }
 
 pub fn terminal_vhangup_fd(fd: BorrowedFd<'_>) -> Result {
-    ioctl_int(fd, libc::TIOCVHANGUP as _, 0).map(drop)
+    ioctl_arg(fd, TIOCVHANGUP, 0).map(drop)
 }
 
 pub fn terminal_vhangup(tty: &str) -> Result {
@@ -834,7 +845,7 @@ pub fn vt_disallocate(tty_path: &str) -> Result {
             "/dev/tty0",
             OFlag::O_RDWR | OFlag::O_NOCTTY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
         )?;
-        match ioctl_int(fd.as_fd(), VT_DISALLOCATE, ttynr as c_int) {
+        match ioctl_arg(fd.as_fd(), VT_DISALLOCATE, ttynr.into()) {
             Ok(_) => return Ok(()),
             Err(Errno::EBUSY) => {}
             Err(e) => return Err(e),
@@ -866,16 +877,16 @@ fn vt_reset_keyboard(fd: BorrowedFd<'_>) -> Result {
         );
         true
     });
-    ioctl_int(fd, KDSKBMODE, if utf8 { K_UNICODE } else { K_XLATE }).map(drop)
+    ioctl_arg(fd, KDSKBMODE, if utf8 { K_UNICODE } else { K_XLATE }).map(drop)
 }
 
 /// Sets what matters to software to sane defaults, and leaves alone what depends on the hardware,
 /// and what somebody (Plymouth, say) has locked.
 fn terminal_reset_ioctl(fd: BorrowedFd<'_>, switch_to_text: bool) -> Result {
-    if let Err(e) = ioctl_int(fd, libc::TIOCNXCL as _, 0) {
+    if let Err(e) = ioctl_arg(fd, TIOCNXCL, 0) {
         log_debug_errno!(e, "TIOCNXCL ioctl failed on TTY, ignoring");
     }
-    if switch_to_text && let Err(e) = ioctl_int(fd, KDSETMODE, KD_TEXT) {
+    if switch_to_text && let Err(e) = ioctl_arg(fd, KDSETMODE, KD_TEXT) {
         log_debug_errno!(
             e,
             "KDSETMODE ioctl for switching to text mode failed on TTY, ignoring"
@@ -1012,7 +1023,8 @@ pub fn make_console_stdio(switch_to_text: bool) -> Result {
         Ok(fd) => {
             reset_dev_console_fd(fd.as_fd(), switch_to_text);
             let fd = fd.into_raw_fd();
-            rearrange_stdio(fd, fd, fd)
+            // SAFETY: it is ours.
+            unsafe { rearrange_stdio(fd, fd, fd) }
                 .map_err(|e| log_error_errno!(e, "Failed to make terminal stdin/stdout/stderr"))?;
         }
     }
@@ -1428,7 +1440,7 @@ pub fn vt_restore(fd: BorrowedFd<'_>) -> Result {
     }
 
     let mut ret = Ok(());
-    if let Err(e) = ioctl_int(fd, KDSETMODE, KD_TEXT) {
+    if let Err(e) = ioctl_arg(fd, KDSETMODE, KD_TEXT) {
         ret = ret.and(Err(log_debug_errno!(
             e,
             "Failed to set VT to text mode, ignoring"
@@ -1470,7 +1482,7 @@ pub fn vt_release(fd: BorrowedFd<'_>, restore: bool) -> Result {
         log_debug!("Asked to release the VT for an fd that does not refer to a terminal.");
         return Err(Errno::ENOTTY);
     }
-    ioctl_int(fd, VT_RELDISP, 1)?;
+    ioctl_arg(fd, VT_RELDISP, 1)?;
     if restore { vt_restore(fd) } else { Ok(()) }
 }
 
@@ -2078,7 +2090,7 @@ pub fn terminal_is_pty_fd(fd: BorrowedFd<'_>) -> Result<bool> {
 /// Opens the other side of a pty, which may belong to another namespace.
 pub fn pty_open_peer(fd: BorrowedFd<'_>, mode: OFlag) -> Result<OwnedFd> {
     retry_while_closing(|| {
-        let peer = ioctl_int(fd, libc::TIOCGPTPEER as _, mode.bits())?;
+        let peer = ioctl_arg(fd, TIOCGPTPEER, mode.bits() as c_ulong)?;
         // SAFETY: the descriptor was just opened and belongs to nobody else.
         Ok(unsafe { OwnedFd::from_raw_fd(peer) })
     })

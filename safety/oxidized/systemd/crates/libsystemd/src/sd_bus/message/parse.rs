@@ -38,7 +38,7 @@ unsafe fn message_peek_field_uint32(
 unsafe fn message_peek_field_string(
     m: *mut sd_bus_message,
     rindex: &mut usize,
-    is_valid: impl Fn(*const c_char) -> bool,
+    is_valid: impl Fn(&CStr) -> bool,
 ) -> Result<*const c_char, c_int> {
     let l = message_peek_field_uint32(m, rindex)?;
     if l == u32::MAX {
@@ -122,9 +122,8 @@ unsafe fn message_skip_fields(
 }
 
 /// A field that may be there once, with this signature.
-fn once(condition: bool, signature: *const c_char, expected: &CStr) -> Result<(), c_int> {
-    // SAFETY: message_peek_field_signature() has checked it.
-    if condition && unsafe { is(signature, expected) } {
+unsafe fn once(condition: bool, signature: *const c_char, expected: &CStr) -> Result<(), c_int> {
+    if condition && is(signature, expected) {
         Ok(())
     } else {
         Err(-EBADMSG)
@@ -146,24 +145,27 @@ unsafe fn message_parse_field(
         }
         BUS_MESSAGE_HEADER_INTERFACE => {
             once((*m).interface.is_null(), signature, c"s")?;
-            (*m).interface = message_peek_field_string(m, ri, |s| interface_name_is_valid(s))?;
+            (*m).interface =
+                message_peek_field_string(m, ri, |s| interface_name_is_valid(s.as_ptr()))?;
         }
         BUS_MESSAGE_HEADER_MEMBER => {
             once((*m).member.is_null(), signature, c"s")?;
-            (*m).member = message_peek_field_string(m, ri, |s| member_name_is_valid(s))?;
+            (*m).member = message_peek_field_string(m, ri, |s| member_name_is_valid(s.as_ptr()))?;
         }
         BUS_MESSAGE_HEADER_ERROR_NAME => {
             once((*m).error.name.is_null(), signature, c"s")?;
-            (*m).error.name = message_peek_field_string(m, ri, |s| interface_name_is_valid(s))?;
+            (*m).error.name =
+                message_peek_field_string(m, ri, |s| interface_name_is_valid(s.as_ptr()))?;
             (*m).error._need_free = -1;
         }
         BUS_MESSAGE_HEADER_DESTINATION => {
             once((*m).destination.is_null(), signature, c"s")?;
-            (*m).destination = message_peek_field_string(m, ri, |s| service_name_is_valid(s))?;
+            (*m).destination =
+                message_peek_field_string(m, ri, |s| service_name_is_valid(s.as_ptr()))?;
         }
         BUS_MESSAGE_HEADER_SENDER => {
             once((*m).sender.is_null(), signature, c"s")?;
-            (*m).sender = message_peek_field_string(m, ri, |s| service_name_is_valid(s))?;
+            (*m).sender = message_peek_field_string(m, ri, |s| service_name_is_valid(s.as_ptr()))?;
             let bus = (*m).bus;
             if *(*m).sender as u8 == b':' && (*bus).bus_client {
                 (*m).creds.unique_name = (*m).sender.cast_mut();

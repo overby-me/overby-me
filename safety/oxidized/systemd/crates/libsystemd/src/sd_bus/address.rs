@@ -417,6 +417,7 @@ unsafe fn bus_container_connect_socket(b: *mut sd_bus) -> c_int {
         if ours {
             return connect();
         }
+        // As far as locks go: these are system calls, and what may go to the log before them.
         ::sd_bus::run_in_child(c"(sd-buscntrns)", || {
             namespace_enter(ns.borrow())?;
             // Only a child of this process is in the PID namespace, and its PID is the one that the peer sees.

@@ -768,7 +768,7 @@ impl Iso9660 {
         }
         if is_device {
             let dev = [(file.rdev >> 32) as u32, file.rdev as u32].map(both32);
-            fields.field(&[b'P', b'N'], dev.as_flattened());
+            fields.field(b"\x50N", dev.as_flattened());
         }
         if is_top {
             fields.reference(self.er_location);

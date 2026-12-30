@@ -10,6 +10,7 @@ use nix::sys::stat::Mode;
 use sd_basic::escape::{UnescapeFlags, cescape, cunescape};
 use sd_basic::extract_word::{ExtractFlags, extract_first_word};
 use sd_basic::fdset::FdSet;
+use sd_basic::memory_util::Plain;
 use sd_basic::parse_util::parse_fd;
 use sd_basic::path_util::path_equal;
 use sd_basic::serialize::serialize_item_format;
@@ -379,8 +380,11 @@ struct AttrInfo {
     info: u64,
 }
 
-/// The syscall. `attr` has to be one of the structures above, all pointers in it being valid.
-pub fn bpf<T>(cmd: i32, attr: &mut T) -> Result<i32> {
+/// The syscall.
+///
+/// # Safety
+/// `attr` is the structure for this command, and all addresses in it are right, also those that the kernel writes to.
+pub unsafe fn bpf<T>(cmd: i32, attr: &mut T) -> Result<i32> {
     // SAFETY: the size of the attributes is passed along, and the caller vouches for their content.
     let r = unsafe { libc::syscall(libc::SYS_bpf, cmd, std::ptr::from_mut(attr), size_of::<T>()) };
     match Errno::result(r) {
@@ -394,9 +398,14 @@ pub fn bpf<T>(cmd: i32, attr: &mut T) -> Result<i32> {
 }
 
 /// For the commands that return a new descriptor.
-pub fn bpf_fd<T>(cmd: i32, attr: &mut T) -> Result<OwnedFd> {
+///
+/// # Safety
+/// As with [`bpf`], and the command is one of these.
+pub unsafe fn bpf_fd<T>(cmd: i32, attr: &mut T) -> Result<OwnedFd> {
+    // SAFETY: the caller vouches for the same.
+    let fd = unsafe { bpf(cmd, attr) }?;
     // SAFETY: the kernel just made it for us.
-    bpf(cmd, attr).map(|fd| unsafe { OwnedFd::from_raw_fd(fd) })
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 pub fn ptr<T: ?Sized>(p: &T) -> u64 {
@@ -431,7 +440,8 @@ pub fn bpf_program_supported() -> Result {
             attach_bpf_fd: -libc::EBADF as u32,
             ..Default::default()
         };
-        match bpf(BPF_PROG_DETACH, &mut attr) {
+        // SAFETY: the structure for this command, without addresses.
+        match unsafe { bpf(BPF_PROG_DETACH, &mut attr) } {
             Err(Errno::EBADF) => Ok(()),
             Err(e) => Err(log_debug_errno!(e, "Didn't get EBADF from invalid BPF_PROG_DETACH call")),
             Ok(_) => {
@@ -482,11 +492,14 @@ pub fn bpf_program_new(prog_type: u32, prog_name: Option<&str>) -> Result<BpfPro
 
 /// The first members of `struct bpf_prog_info`, which is as much as the kernel then fills in.
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct ProgInfo {
     pub prog_type: u32,
     pub id: u32,
 }
+
+// SAFETY: only numbers.
+unsafe impl Plain for ProgInfo {}
 
 /// The first members of `struct bpf_map_info`.
 #[repr(C)]
@@ -500,15 +513,19 @@ pub struct MapInfo {
     pub map_flags: u32,
 }
 
+// SAFETY: only numbers.
+unsafe impl Plain for MapInfo {}
+
 /// `T` has to be a prefix of the info structure for this kind of object.
-pub fn bpf_obj_get_info_by_fd<T: Default>(fd: BorrowedFd<'_>) -> Result<T> {
+pub fn bpf_obj_get_info_by_fd<T: Plain + Default>(fd: BorrowedFd<'_>) -> Result<T> {
     let mut info = T::default();
     let mut attr = AttrInfo {
         bpf_fd: fd.as_raw_fd() as u32,
         info_len: size_of::<T>() as u32,
         info: std::ptr::from_mut(&mut info) as u64,
     };
-    bpf(BPF_OBJ_GET_INFO_BY_FD, &mut attr)?;
+    // SAFETY: the structure for this command. The kernel writes at most as much as there is room, and all contents are valid.
+    unsafe { bpf(BPF_OBJ_GET_INFO_BY_FD, &mut attr)? };
     Ok(info)
 }
 
@@ -564,7 +581,8 @@ pub fn bpf_program_load_kernel(p: &mut BpfProgram, log_buf: Option<&mut [u8]>) -
         attr.log_size = b.len() as u32;
         attr.log_buf = b.as_mut_ptr() as u64;
     }
-    p.kernel_fd = Some(bpf_fd(BPF_PROG_LOAD, &mut attr)?);
+    // SAFETY: the structure for this command, in which the lengths are those of slices that are still borrowed.
+    p.kernel_fd = Some(unsafe { bpf_fd(BPF_PROG_LOAD, &mut attr)? });
     Ok(())
 }
 
@@ -593,13 +611,15 @@ pub fn bpf_prog_load(spec: &ProgramSpec, instructions: &[BpfInsn]) -> Result<Own
         attach_btf_id: spec.attach_btf_id,
         ..Default::default()
     };
-    bpf_fd(BPF_PROG_LOAD, &mut attr).inspect_err(|_| {
+    // SAFETY: the structure for this command, with the length of a slice that is still borrowed.
+    unsafe { bpf_fd(BPF_PROG_LOAD, &mut attr) }.inspect_err(|_| {
         let mut log = vec![0u8; 256 * 1024];
         attr.log_level = 1;
         attr.log_size = log.len() as u32;
         attr.log_buf = log.as_mut_ptr() as u64;
         // Fails again, or runs out of space for the messages.
-        let _ = bpf_fd(BPF_PROG_LOAD, &mut attr);
+        // SAFETY: as above, and the kernel writes no more to the log than it is large.
+        let _ = unsafe { bpf_fd(BPF_PROG_LOAD, &mut attr) };
         let text = log.split(|b| *b == 0).next().unwrap_or_default();
         for line in String::from_utf8_lossy(text).lines() {
             log_debug!("BPF verifier, {}: {line}", spec.name);
@@ -627,7 +647,8 @@ pub fn bpf_obj_get(path: &str) -> Result<OwnedFd> {
         pathname: ptr(path.as_c_str()),
         ..Default::default()
     };
-    bpf_fd(BPF_OBJ_GET, &mut attr)
+    // SAFETY: the structure for this command, with a path that ends with a zero.
+    unsafe { bpf_fd(BPF_OBJ_GET, &mut attr) }
 }
 
 fn open_cgroup(path: &str) -> Result<OwnedFd> {
@@ -670,7 +691,8 @@ pub fn bpf_program_cgroup_attach(
         attach_type,
         attach_flags: flags,
     };
-    bpf(BPF_PROG_ATTACH, &mut attr)?;
+    // SAFETY: the structure for this command, without addresses.
+    unsafe { bpf(BPF_PROG_ATTACH, &mut attr)? };
 
     p.attached_path = Some(path.to_owned());
     p.attached_type = attach_type;
@@ -692,7 +714,8 @@ pub fn bpf_program_cgroup_detach(p: &mut BpfProgram) -> Result {
                 attach_type: p.attached_type,
                 attach_flags: 0,
             };
-            bpf(BPF_PROG_DETACH, &mut attr)?;
+            // SAFETY: the structure for this command, without addresses.
+            unsafe { bpf(BPF_PROG_DETACH, &mut attr)? };
         }
     }
     p.attached_path = None;
@@ -733,7 +756,8 @@ pub fn bpf_map_new(
         map_name: map_name(name),
         ..Default::default()
     };
-    bpf_fd(BPF_MAP_CREATE, &mut attr)
+    // SAFETY: the structure for this command, without addresses.
+    unsafe { bpf_fd(BPF_MAP_CREATE, &mut attr) }
 }
 
 /// A map from numbers to maps like `inner`.
@@ -752,23 +776,37 @@ pub fn bpf_map_new_of_maps(
         map_name: map_name(name),
         ..Default::default()
     };
-    bpf_fd(BPF_MAP_CREATE, &mut attr)
+    // SAFETY: the structure for this command, without addresses.
+    unsafe { bpf_fd(BPF_MAP_CREATE, &mut attr) }
 }
 
-/// For the maps we make: `K` and `V` have the sizes the map was created with, without padding.
-fn map_elem<K: ?Sized, V: ?Sized>(
+/// The kernel is not told how large key and value are, and goes by the sizes that the map was created with. `EINVAL` if these are others.
+///
+/// # Safety
+/// `value` is an address and how many bytes the kernel may read there, or write to for `BPF_MAP_LOOKUP_ELEM`.
+unsafe fn map_elem<K: ?Sized>(
     cmd: i32,
     fd: BorrowedFd<'_>,
     key: &K,
-    value: *const V,
+    value: Option<(u64, usize)>,
 ) -> Result {
+    let info: MapInfo = bpf_obj_get_info_by_fd(fd)?;
+    // For a lookup in one of these there is a value for each CPU.
+    const PER_CPU: [u32; 4] = [5, 6, 10, 21];
+    if PER_CPU.contains(&info.map_type)
+        || size_of_val(key) != info.key_size as usize
+        || value.is_some_and(|(_, size)| size != info.value_size as usize)
+    {
+        return Err(Errno::EINVAL);
+    }
     let mut attr = AttrMapElem {
         map_fd: fd.as_raw_fd() as u32,
         key: ptr(key),
-        value: value.cast::<u8>() as u64,
+        value: value.map_or(0, |(address, _)| address),
         ..Default::default()
     };
-    bpf(cmd, &mut attr).map(drop)
+    // SAFETY: the structure for these commands. The key has the right size, and so has the value, for which the caller vouches.
+    unsafe { bpf(cmd, &mut attr).map(drop) }
 }
 
 /// Key and value have to be of the sizes the map was created with.
@@ -777,22 +815,27 @@ pub fn bpf_map_update_element<K: ?Sized, V: ?Sized>(
     key: &K,
     value: &V,
 ) -> Result {
-    map_elem(BPF_MAP_UPDATE_ELEM, fd, key, value)
+    let value = Some((ptr(value), size_of_val(value)));
+    // SAFETY: the kernel only reads it.
+    unsafe { map_elem(BPF_MAP_UPDATE_ELEM, fd, key, value) }
 }
 
 /// Key and value have to be of the sizes the map was created with.
-pub fn bpf_map_lookup_element<K: ?Sized, V: Copy + Default>(
+pub fn bpf_map_lookup_element<K: ?Sized, V: Plain + Default>(
     fd: BorrowedFd<'_>,
     key: &K,
 ) -> Result<V> {
     let mut value = V::default();
-    map_elem(BPF_MAP_LOOKUP_ELEM, fd, key, std::ptr::from_mut(&mut value))?;
+    let buffer = Some((std::ptr::from_mut(&mut value) as u64, size_of::<V>()));
+    // SAFETY: nobody else refers to it, and all contents are valid.
+    unsafe { map_elem(BPF_MAP_LOOKUP_ELEM, fd, key, buffer)? };
     Ok(value)
 }
 
 /// The key has to be of the size the map was created with.
 pub fn bpf_map_delete_element<K: ?Sized>(fd: BorrowedFd<'_>, key: &K) -> Result {
-    map_elem(BPF_MAP_DELETE_ELEM, fd, key, std::ptr::null::<u8>())
+    // SAFETY: there is no value.
+    unsafe { map_elem(BPF_MAP_DELETE_ELEM, fd, key, None) }
 }
 
 /// Nobody can change the map from user space anymore.
@@ -801,7 +844,8 @@ pub fn bpf_map_freeze(fd: BorrowedFd<'_>) -> Result {
         map_fd: fd.as_raw_fd() as u32,
         ..Default::default()
     };
-    bpf(BPF_MAP_FREEZE, &mut attr).map(drop)
+    // SAFETY: the structure for this command, without addresses.
+    unsafe { bpf(BPF_MAP_FREEZE, &mut attr).map(drop) }
 }
 
 pub fn bpf_program_pin(prog_fd: BorrowedFd<'_>, bpffs_path: &str) -> Result {
@@ -816,7 +860,8 @@ pub fn bpf_obj_pin(fd: BorrowedFd<'_>, bpffs_path: &str) -> Result {
         bpf_fd: fd.as_raw_fd() as u32,
         ..Default::default()
     };
-    bpf(BPF_OBJ_PIN, &mut attr).map(drop)
+    // SAFETY: the structure for this command, with a path that ends with a zero.
+    unsafe { bpf(BPF_OBJ_PIN, &mut attr).map(drop) }
 }
 
 pub fn bpf_program_get_id_by_fd(prog_fd: BorrowedFd<'_>) -> Result<u32> {
@@ -917,6 +962,31 @@ mod tests {
     fn names_of_maps_are_escaped_and_cut_off() {
         assert_eq!(&map_name("4_foo-bar@x.service"), b"4_foo_bar_x.ser\0");
         assert_eq!(&map_name("ab")[..3], b"ab\0");
+    }
+
+    /// The kernel only knows the sizes of the map, and would write behind a value that is smaller.
+    #[test]
+    #[ignore = "needs root and a kernel of its own"]
+    fn elements_have_the_sizes_of_the_map() {
+        const PERCPU_ARRAY: u32 = 6;
+        let map = |map_type| bpf_map_new("t", map_type, 4, 8, 2, 0).unwrap();
+        let hash = map(BPF_MAP_TYPE_HASH);
+        let fd = hash.as_fd();
+        assert_eq!(bpf_map_update_element(fd, &1u32, &7u32), Err(Errno::EINVAL));
+        assert_eq!(bpf_map_update_element(fd, &1u8, &7u64), Err(Errno::EINVAL));
+        assert_eq!(bpf_map_update_element(fd, &1u32, &(7u64 << 40)), Ok(()));
+        assert_eq!(bpf_map_lookup_element::<_, u64>(fd, &1u32), Ok(7 << 40));
+        assert_eq!(
+            bpf_map_lookup_element::<_, u32>(fd, &1u32),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(bpf_map_delete_element(fd, &1u64), Err(Errno::EINVAL));
+        assert_eq!(bpf_map_delete_element(fd, &1u32), Ok(()));
+        let percpu = map(PERCPU_ARRAY);
+        assert_eq!(
+            bpf_map_lookup_element::<_, u64>(percpu.as_fd(), &1u32),
+            Err(Errno::EINVAL)
+        );
     }
 
     #[test]

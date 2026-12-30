@@ -443,7 +443,8 @@ impl Fd {
 
 impl Drop for Fd {
     fn drop(&mut self) {
-        sd_basic::fd_util::safe_close(self.0);
+        // SAFETY: it belongs to this.
+        unsafe { sd_basic::fd_util::safe_close(self.0) };
     }
 }
 

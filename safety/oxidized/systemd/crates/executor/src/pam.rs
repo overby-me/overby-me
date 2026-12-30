@@ -15,7 +15,7 @@ use sd_basic::pam_util::*;
 use sd_basic::path_util::{path_join, path_startswith};
 use sd_basic::process_util::{ForkFlags, ForkResult, getpid_cached, pidref_safe_fork, prctl_safe};
 use sd_basic::signal_util::{ignore_signals, sigprocmask, sigprocmask_many};
-use sd_basic::terminal_util::{getttyname_malloc, resolve_dev_console, tty_is_console};
+use sd_basic::terminal_util::{STDIN, getttyname_malloc, resolve_dev_console, tty_is_console};
 use sd_basic::time::{USEC_PER_SEC, now};
 use sd_basic::user_util::fully_set_uid_gid;
 use sd_basic::{
@@ -29,7 +29,7 @@ use systemd_core::execute::{
     ExecContext, ExecParameters, exec_context_tty_path, exec_needs_cgroup_namespace,
 };
 
-use crate::exec_invoke::{STDIN, attach_to_subcgroup, closelog, fd, set_env};
+use crate::exec_invoke::{attach_to_subcgroup, closelog, set_env};
 
 /// What the conversation function has to know.
 struct ConvData<'a> {
@@ -155,7 +155,7 @@ fn close_and_delete_credentials(session: &Transaction, flags: i32) -> std::resul
 
 fn exec_context_get_tty_for_pam(context: &ExecContext) -> Option<String> {
     // Standard input may be a terminal already.
-    if let Ok(tty) = getttyname_malloc(fd(STDIN)) {
+    if let Ok(tty) = getttyname_malloc(STDIN) {
         let q = path_join(&["/dev/", &tty]);
         log_debug!("Got TTY '{q}' from STDIN.");
         return Some(q);
@@ -270,11 +270,13 @@ impl PamSetup<'_> {
         barrier.set_role(BarrierRole::Child);
 
         for raw in &self.params.fds {
-            safe_close(*raw);
+            // SAFETY: only the main process uses them, and has them still.
+            unsafe { safe_close(*raw) };
         }
         // The manager waits for the other end to be closed by execve().
         if let Some(exec_fd) = self.params.exec_fd {
-            safe_close(exec_fd);
+            // SAFETY: as above.
+            unsafe { safe_close(exec_fd) };
         }
 
         // Without privileges the parent is allowed to kill us when it dies.

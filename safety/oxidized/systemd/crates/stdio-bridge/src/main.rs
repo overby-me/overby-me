@@ -134,8 +134,10 @@ fn is_unix(fd: RawFd) -> bool {
     sd_is_socket(fd, libc::AF_UNIX, 0, None).unwrap_or(false)
 }
 
-fn own(fd: RawFd) -> OwnedFd {
-    // SAFETY: standard input and output or the descriptor that was passed in, which nothing else here uses.
+/// # Safety
+/// Nobody else owns the descriptor, such as one that a system call just returned.
+unsafe fn own(fd: RawFd) -> OwnedFd {
+    // SAFETY: passed on to the caller.
     unsafe { OwnedFd::from_raw_fd(fd) }
 }
 
@@ -147,10 +149,13 @@ fn start_server(from: &Bus, in_fd: RawFd, out_fd: RawFd, priority: i32) -> Resul
 
     let bus = Connection(Bus::new());
     let b = &bus.0;
+    // SAFETY: the standard streams or a socket that was passed to us, which nothing else here uses.
+    let input = unsafe { own(in_fd) };
     let r = if in_fd == out_fd {
-        b.set_fd(own(in_fd))
+        b.set_fd(input)
     } else {
-        b.set_fds(own(in_fd), own(out_fd))
+        // SAFETY: as above.
+        b.set_fds(input, unsafe { own(out_fd) })
     };
     r.map_err(|e| log_full_errno!(priority, e, "Failed to set fds"))?;
     b.set_server(server_id)

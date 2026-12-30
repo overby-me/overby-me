@@ -836,7 +836,8 @@ fn process_forward(
 
     event_set_signal_exit(&mut f)
         .map_err(|e| log_error_errno!(e, "Failed to enable SIGINT/SITERM handling"))?;
-    pty_forward_new(&mut f, master.as_raw_fd(), flags)
+    // SAFETY: the forwarder is freed below, before the master.
+    unsafe { pty_forward_new(&mut f, master.as_raw_fd(), flags) }
         .map_err(|e| log_error_errno!(e, "Failed to create PTY forwarder"))?;
     let r = event_loop(&mut f);
     pty_forward_free(&mut f);

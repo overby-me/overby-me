@@ -19,6 +19,39 @@ pub fn memeqzero(data: &[u8]) -> bool {
     memeqbyte(0, data)
 }
 
+/// Numbers, and structures of numbers: what the kernel hands out as bytes.
+///
+/// # Safety
+/// All contents are valid.
+pub unsafe trait Plain: Copy {
+    /// `None` if there are not enough bytes. What is more than that is not looked at.
+    fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let is_enough = bytes.len() >= size_of::<Self>();
+        // SAFETY: there are enough bytes, and all contents are valid.
+        is_enough.then(|| unsafe { bytes.as_ptr().cast::<Self>().read_unaligned() })
+    }
+}
+
+macro_rules! plain {
+    ($($type:ty),+ $(,)?) => {
+        $(
+            // SAFETY: a number, or a structure of the kernel that has only numbers.
+            unsafe impl Plain for $type {}
+        )+
+    };
+}
+plain!(i32, u32, i64, u64);
+plain!(
+    libc::in6_pktinfo,
+    libc::in_pktinfo,
+    libc::sockaddr_in,
+    libc::sockaddr_in6,
+    libc::sockaddr_nl,
+    libc::sockaddr_vm,
+    libc::timeval,
+    libc::ucred,
+);
+
 /// Bytes that are erased when dropped, upstream's `erase_and_free()` and `CLEANUP_ERASE()`.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Erased(Vec<u8>);

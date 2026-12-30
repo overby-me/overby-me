@@ -110,8 +110,8 @@ use sd_basic::string_util::{ALPHANUMERICAL, ellipsize, in_charset};
 use sd_basic::strv::strv_join;
 use sd_basic::syscall_list::{SCMP_ARCH_NATIVE, seccomp_syscall_resolve_num_arch};
 use sd_basic::terminal_util::{
-    AcquireTerminalFlags, FALLBACK_TERM, TTY_MODE, TerminalResetFlags, acquire_terminal, ask_char,
-    isatty_safe, lock_dev_console, open_terminal, query_term_for_tty, release_terminal,
+    self, AcquireTerminalFlags, FALLBACK_TERM, TTY_MODE, TerminalResetFlags, acquire_terminal,
+    ask_char, isatty_safe, lock_dev_console, open_terminal, query_term_for_tty, release_terminal,
     resolve_dev_console, terminal_reset_defensive, tty_is_console,
 };
 use sd_basic::time::{DualTimestamp, NSEC_INFINITY, USEC_INFINITY, USEC_PER_SEC, Usec};
@@ -201,8 +201,10 @@ macro_rules! refuse {
     }};
 }
 
-pub fn fd(raw: RawFd) -> BorrowedFd<'static> {
-    // SAFETY: only used for open descriptors, which belong to this process as a whole.
+/// # Safety
+/// The descriptor stays open for as long as the result is used.
+unsafe fn fd<'a>(raw: RawFd) -> BorrowedFd<'a> {
+    // SAFETY: passed on to the caller.
     unsafe { BorrowedFd::borrow_raw(raw) }
 }
 
@@ -223,23 +225,27 @@ fn dup2(from: RawFd, to: RawFd) -> Result {
 
 fn close_opt(raw: &mut Option<RawFd>) {
     if let Some(raw) = raw.take() {
-        safe_close(raw);
+        // SAFETY: whoever had the number has forgotten it with this.
+        unsafe { safe_close(raw) };
     }
 }
 
 /// Drops `FD_CLOEXEC`, and sets or drops `O_NONBLOCK` of those that are sockets.
 fn flag_fds(fds: &[RawFd], n_socket_fds: usize, nonblock: bool) -> Result {
     for (i, raw) in fds.iter().enumerate() {
+        // SAFETY: nobody closes them before we execute the program.
+        let fd = unsafe { fd(*raw) };
         if i < n_socket_fds {
-            fd_nonblock(fd(*raw), nonblock)?;
+            fd_nonblock(fd, nonblock)?;
         }
-        fd_cloexec(fd(*raw), false)?;
+        fd_cloexec(fd, false)?;
     }
     Ok(())
 }
 
 fn install(from: OwnedFd, to: RawFd) -> Result {
-    move_fd(from.into_raw_fd(), to, Some(false)).map(drop)
+    // SAFETY: it is ours, and `to` is one of the standard streams, which others only know by number.
+    unsafe { move_fd(from.into_raw_fd(), to, Some(false)) }.map(drop)
 }
 
 fn open_null_as(flags: OFlag, nfd: RawFd) -> Result {
@@ -389,7 +395,7 @@ fn setup_input(
 ) -> Result {
     if let Some(stdin) = params.stdin_fd {
         dup2(stdin, STDIN)?;
-        if isatty_safe(fd(STDIN)) {
+        if isatty_safe(terminal_util::STDIN) {
             let force = (context.std_input == ExecInput::TtyForce) as libc::c_int;
             // SAFETY: the ioctl takes an integer.
             if let Err(e) = Errno::result(unsafe { libc::ioctl(STDIN, libc::TIOCSCTTY, force) }) {
@@ -430,7 +436,8 @@ fn setup_input(
         ExecInput::Socket => dup2(socket_fd.ok_or(Errno::EBADF)?, STDIN),
         ExecInput::NamedFd => {
             let named = named_iofds[0].ok_or(Errno::EBADF)?;
-            let _ = fd_nonblock(fd(named), false);
+            // SAFETY: only for this call.
+            let _ = fd_nonblock(unsafe { fd(named) }, false);
             dup2(named, STDIN)
         }
         ExecInput::Data => install(
@@ -485,7 +492,7 @@ fn maybe_inherit_stdout_from_stdin(context: &ExecContext, i: ExecInput) -> Resul
     }
 
     if i.is_inheritable() {
-        match fd_is_writable(fd(STDIN)) {
+        match fd_is_writable(terminal_util::STDIN) {
             Ok(true) => return dup2(STDIN, STDOUT).map(|()| true),
             Ok(false) => {
                 log_warning!("Inherited stdin is not writable for stdout, using fallback.")
@@ -559,7 +566,7 @@ fn setup_output(
         ExecOutput::Null => open_null_as(OFlag::O_WRONLY, fileno),
         ExecOutput::Tty => {
             if i.is_terminal() {
-                match fd_is_writable(fd(STDIN)) {
+                match fd_is_writable(terminal_util::STDIN) {
                     Ok(true) => return dup2(STDIN, fileno),
                     Ok(false) => log_warning!(
                         "Inherited stdin is not writable for TTY's {name}, falling back to opening terminal."
@@ -591,7 +598,8 @@ fn setup_output(
             }
             // For $JOURNAL_STREAM, where standard error is the better one to know about.
             if (journal_stream.is_none() || fileno == STDERR)
-                && let Ok(st) = fstat(fd(fileno))
+                // SAFETY: only for this call.
+                && let Ok(st) = fstat(unsafe { fd(fileno) })
             {
                 *journal_stream = Some((st.st_dev, st.st_ino));
             }
@@ -600,7 +608,8 @@ fn setup_output(
         ExecOutput::Socket => dup2(socket_fd.ok_or(Errno::EBADF)?, fileno),
         ExecOutput::NamedFd => {
             let named = named_iofds[fileno as usize].ok_or(Errno::EBADF)?;
-            let _ = fd_nonblock(fd(named), false);
+            // SAFETY: only for this call.
+            let _ = fd_nonblock(unsafe { fd(named) }, false);
             dup2(named, fileno)
         }
         ExecOutput::File | ExecOutput::FileAppend | ExecOutput::FileTruncate => {
@@ -633,8 +642,9 @@ fn chown_terminal(tty: BorrowedFd, uid: u32) -> Result {
 struct SavedStdio([OwnedFd; 2]);
 
 fn setup_confirm_stdio(context: &ExecContext, vc: &str) -> Result<SavedStdio> {
-    let dup = |raw| sd_basic::fd_util::fd_dup(fd(raw));
-    let saved = SavedStdio([dup(STDIN)?, dup(STDOUT)?]);
+    let saved = [terminal_util::STDIN, terminal_util::STDOUT].map(sd_basic::fd_util::fd_dup);
+    let [stdin, stdout] = saved;
+    let saved = SavedStdio([stdin?, stdout?]);
 
     let tty = acquire_terminal(vc, AcquireTerminalFlags::WAIT, DEFAULT_CONFIRM_USEC)?;
     let _lock = lock_dev_console()
@@ -645,7 +655,8 @@ fn setup_confirm_stdio(context: &ExecContext, vc: &str) -> Result<SavedStdio> {
     exec_context_apply_tty_size(context, tty.as_fd(), tty.as_fd(), Some(vc))?;
 
     let raw = tty.into_raw_fd();
-    rearrange_stdio(raw, raw, STDERR)?;
+    // SAFETY: it is ours.
+    unsafe { rearrange_stdio(raw, raw, STDERR)? };
     Ok(saved)
 }
 
@@ -727,7 +738,7 @@ fn ask_for_confirmation(context: &ExecContext, params: &ExecParameters, cmdline:
             ) {
                 Ok(c) => c,
                 Err(e) => {
-                    write_confirm_error_fd(e, fd(STDOUT), unit_id);
+                    write_confirm_error_fd(e, terminal_util::STDOUT, unit_id);
                     break Confirm::Execute;
                 }
             };
@@ -1123,10 +1134,12 @@ fn apply_restrict_filesystems(c: &ExecContext, p: &ExecParameters) -> Result {
         log_debug!("LSM BPF not supported, skipping RestrictFileSystems=");
         return Ok(());
     };
+    // SAFETY: the manager gave it to us, and it is not closed before we execute the program.
+    let map_fd = unsafe { fd(map_fd) };
     bpf_restrict_fs_update(
         &c.restrict_filesystems,
         p.cgroup_id,
-        fd(map_fd),
+        map_fd,
         c.restrict_filesystems_allow_list,
     )
 }
@@ -1186,12 +1199,15 @@ fn do_idle_pipe_dance(idle_pipe: &mut [Option<RawFd>; 4]) {
     close_opt(&mut idle_pipe[2]);
 
     if let Some(wait) = idle_pipe[0] {
-        let r = fd_wait_for_event(fd(wait), libc::POLLHUP, IDLE_TIMEOUT_USEC);
+        // SAFETY: closed below, when it is of no use any more.
+        let wait = unsafe { fd(wait) };
+        let r = fd_wait_for_event(wait, libc::POLLHUP, IDLE_TIMEOUT_USEC);
         // After the timeout we tell it that we are bored.
         if let (Some(signal), Ok(0)) = (idle_pipe[3], r)
-            && nix::unistd::write(fd(signal), b"x").is_ok_and(|n| n > 0)
+            // SAFETY: likewise.
+            && nix::unistd::write(unsafe { fd(signal) }, b"x").is_ok_and(|n| n > 0)
         {
-            let _ = fd_wait_for_event(fd(wait), libc::POLLHUP, IDLE_TIMEOUT2_USEC);
+            let _ = fd_wait_for_event(wait, libc::POLLHUP, IDLE_TIMEOUT2_USEC);
         }
         close_opt(&mut idle_pipe[0]);
     }
@@ -1691,7 +1707,9 @@ fn setup_private_pids(p: &mut ExecParameters, keep_parent: bool) -> Result<Optio
         ForkResult::Parent(pidref) => {
             drop(errno_read);
             let pid = pidref.pid.to_ne_bytes();
-            let r = send_one_fd_iov(fd(transport_fd), pidref.pidfd(), &pid, 0);
+            // SAFETY: only for this call.
+            let transport_fd = unsafe { fd(transport_fd) };
+            let r = send_one_fd_iov(transport_fd, pidref.pidfd(), &pid, 0);
             let q = r.map_or_else(|e| -(e as i32), |()| 0);
             // Closed right after, so that the child does not wait if this failed.
             let _ = nix::unistd::write(&errno_write, &q.to_ne_bytes());
@@ -2191,7 +2209,8 @@ fn exec_context_from_net(
         return Ok(None);
     };
     let exec_label = context.selinux_context.as_deref();
-    match mac_selinux_get_child_mls_label(fd(socket), executable, exec_label) {
+    // SAFETY: only for this call.
+    match mac_selinux_get_child_mls_label(unsafe { fd(socket) }, executable, exec_label) {
         Ok(label) => Ok(Some(label)),
         Err(e) if context.selinux_context_ignore => {
             log_debug_errno!(e, "Failed to determine SELinux context, ignoring");
@@ -2477,7 +2496,8 @@ fn pin_rootfs(context: &ExecContext, params: &ExecParameters) -> PathResult<Pinn
         let root = params
             .root_directory_fd
             .ok_or(Errno::EBADF)
-            .and_then(|raw| sd_basic::fd_util::fd_dup(fd(raw)));
+            // SAFETY: only for this call.
+            .and_then(|raw| sd_basic::fd_util::fd_dup(unsafe { fd(raw) }));
         let root = root.map_err(|e| {
             (
                 log_debug_errno!(e, "Failed to duplicate root directory fd"),
@@ -2998,7 +3018,8 @@ fn close_remaining_fds(
         pair(creds.user.as_ref().map(|u| &u.storage_socket));
         pair(creds.group.as_ref().map(|u| &u.storage_socket));
     }
-    close_all_fds(&except)
+    // SAFETY: what has an owner here is in the list. The others came with us from the manager.
+    unsafe { close_all_fds(&except) }
 }
 
 /// Tells the manager whom the unit runs as, in a datagram with both IDs and the name of the unit.
@@ -3013,7 +3034,8 @@ fn send_user_lookup(unit_id: &str, user_lookup_fd: Option<RawFd>, uid: u32, gid:
     message.extend(uid.to_ne_bytes());
     message.extend(gid.to_ne_bytes());
     message.extend(unit_id.as_bytes());
-    nix::unistd::write(fd(user_lookup_fd), &message).map(drop)
+    // SAFETY: only for this call.
+    nix::unistd::write(unsafe { fd(user_lookup_fd) }, &message).map(drop)
 }
 
 /// For WorkingDirectory=~, unless it is known from the user database.
@@ -3075,7 +3097,8 @@ fn add_shifted_fd(fds: &mut Vec<RawFd>, raw: &mut Option<RawFd>) -> Result {
         // SAFETY: plain system call.
         let r = unsafe { libc::fcntl(current, libc::F_DUPFD_CLOEXEC, 3 + fds.len() as RawFd) };
         let shifted = Errno::result(r)?;
-        safe_close(current);
+        // SAFETY: `raw` was the only one that knew it, and gets the new number.
+        unsafe { safe_close(current) };
         current = shifted;
         *raw = Some(shifted);
     }
@@ -3466,7 +3489,8 @@ fn exec_fd_mark_hot(p: &ExecParameters, hot: bool) -> Result {
     let Some(exec_fd) = p.exec_fd else {
         return Ok(());
     };
-    nix::unistd::write(fd(exec_fd), &[hot as u8])
+    // SAFETY: only for this call.
+    nix::unistd::write(unsafe { fd(exec_fd) }, &[hot as u8])
         .map(drop)
         .map_err(|e| {
             log_error_errno!(
@@ -3485,7 +3509,8 @@ fn send_handoff_timestamp(p: &ExecParameters) -> Result {
     let mut message = [0; 16];
     message[..8].copy_from_slice(&dt.realtime.to_ne_bytes());
     message[8..].copy_from_slice(&dt.monotonic.to_ne_bytes());
-    nix::unistd::write(fd(handoff_timestamp_fd), &message)
+    // SAFETY: only for this call.
+    nix::unistd::write(unsafe { fd(handoff_timestamp_fd) }, &message)
         .map(drop)
         .map_err(|e| log_error_errno!(e, "Failed to send handoff timestamp"))
 }
@@ -3514,9 +3539,9 @@ fn prepare_terminal(context: &ExecContext, p: &ExecParameters) {
         } else {
             TerminalResetFlags::AVOID_ANSI_SEQ
         };
-        let _ = terminal_reset_defensive(fd(STDOUT), flags);
+        let _ = terminal_reset_defensive(terminal_util::STDOUT, flags);
     }
-    let _ = exec_context_apply_tty_size(context, fd(STDIN), fd(STDOUT), None);
+    let _ = exec_context_apply_tty_size(context, terminal_util::STDIN, terminal_util::STDOUT, None);
 
     if use_ansi && let Ok(seq) = osc_context_open_service(p.unit_id.as_deref(), p.invocation_id) {
         osc_context_print(&seq);
@@ -4290,7 +4315,8 @@ pub fn exec_invoke(invocation: ExecInvocation) -> Step<Outcome> {
 
     // Programs do not expect it of their standard input and output.
     if let Some(socket_fd) = socket_fd {
-        let _ = fd_nonblock(fd(socket_fd), false);
+        // SAFETY: only for this call.
+        let _ = fd_nonblock(unsafe { fd(socket_fd) }, false);
     }
 
     let needs_sandboxing = params.flags.contains(ExecFlags::APPLY_SANDBOXING)
@@ -4401,7 +4427,7 @@ pub fn exec_invoke(invocation: ExecInvocation) -> Step<Outcome> {
     {
         step!(
             EXIT_STDIN,
-            chown_terminal(fd(STDIN), uid),
+            chown_terminal(terminal_util::STDIN, uid),
             "Failed to change ownership of terminal"
         );
     }
@@ -4770,7 +4796,8 @@ pub fn exec_invoke(invocation: ExecInvocation) -> Step<Outcome> {
         add_shifted_fd(&mut keep_fds, &mut executable_raw),
         "Failed to collect shifted fd"
     );
-    let executable_fd = executable_raw.map(fd);
+    // SAFETY: it is not closed before we execute it.
+    let executable_fd = executable_raw.map(|raw| unsafe { fd(raw) });
 
     let selinux_context_net = if use_selinux && params.selinux_context_net {
         exec_context_from_net(&context, params, socket_fd, &executable)?
@@ -4788,8 +4815,10 @@ pub fn exec_invoke(invocation: ExecInvocation) -> Step<Outcome> {
     close_opt(&mut params.stdout_fd);
     close_opt(&mut params.stderr_fd);
 
-    let r = close_all_fds(&keep_fds)
-        .and_then(|()| pack_fds(&mut params.fds))
+    // SAFETY: what is still used is in the list. The others were left behind.
+    let r = unsafe { close_all_fds(&keep_fds) }
+        // SAFETY: they are for the program, and nobody here knows their numbers from elsewhere.
+        .and_then(|()| unsafe { pack_fds(&mut params.fds) })
         .and_then(|()| flag_fds(&params.fds, params.n_socket_fds, context.non_blocking));
     step!(EXIT_FDS, r, "Failed to adjust passed file descriptors");
 

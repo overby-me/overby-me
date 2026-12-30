@@ -364,7 +364,8 @@ impl Context {
 
     fn add_connection(&mut self, fd: RawFd) -> Result {
         let nfd = match accept4(fd, SockFlag::SOCK_NONBLOCK | SockFlag::SOCK_CLOEXEC) {
-            Ok(nfd) => own(nfd),
+            // SAFETY: it is new.
+            Ok(nfd) => unsafe { own(nfd) },
             Err(e) => {
                 if !errno_is_accept_again(e) {
                     log_warning_errno!(e, "Failed to accept() socket, ignoring");
@@ -415,7 +416,9 @@ impl Context {
     }
 
     fn add_listen_socket(&mut self, fd: RawFd) -> Result {
-        match sd_is_socket(borrow(fd), 0, libc::SOCK_STREAM, Some(true)) {
+        // SAFETY: it was passed to us, and stays open until we exit.
+        let socket = unsafe { borrow(fd) };
+        match sd_is_socket(socket, 0, libc::SOCK_STREAM, Some(true)) {
             Ok(true) => {}
             Ok(false) => {
                 return Err(log_error_synthetic!(
@@ -425,7 +428,7 @@ impl Context {
             }
             Err(e) => return Err(log_error_errno!(e, "Failed to determine socket type")),
         }
-        fd_nonblock(borrow(fd), true)
+        fd_nonblock(socket, true)
             .map_err(|e| log_error_errno!(e, "Failed to mark file descriptor non-blocking"))?;
 
         let accept = Rc::new(move |m: &mut Self, source, _| {
@@ -443,14 +446,18 @@ impl Context {
     }
 }
 
-fn own(fd: RawFd) -> OwnedFd {
+/// # Safety
+/// Nobody else owns the descriptor, such as one that a system call just returned.
+unsafe fn own(fd: RawFd) -> OwnedFd {
     use std::os::fd::FromRawFd;
-    // SAFETY: only called with the result of accept4(), which nobody else owns.
+    // SAFETY: passed on to the caller.
     unsafe { OwnedFd::from_raw_fd(fd) }
 }
 
-fn borrow<'a>(fd: RawFd) -> BorrowedFd<'a> {
-    // SAFETY: only called with the sockets that were passed in, which stay open until we exit.
+/// # Safety
+/// The descriptor stays open for as long as the result is used.
+unsafe fn borrow<'a>(fd: RawFd) -> BorrowedFd<'a> {
+    // SAFETY: passed on to the caller.
     unsafe { BorrowedFd::borrow_raw(fd) }
 }
 

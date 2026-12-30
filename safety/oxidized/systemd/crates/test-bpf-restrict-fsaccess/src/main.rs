@@ -127,8 +127,8 @@ fn mprotect_probe(path: &str, prot: i32, poke: bool, new_prot: i32, what: &str) 
             return Probe::Error;
         }
     };
-    if poke {
-        // SAFETY: the callers ask for this with writable mappings only.
+    if poke && prot & libc::PROT_WRITE != 0 {
+        // SAFETY: the mapping is there until the end of this function, and can be written to.
         unsafe { mapping.0.cast::<u8>().write_volatile(0x90) };
     }
     match mapping.protect(new_prot) {

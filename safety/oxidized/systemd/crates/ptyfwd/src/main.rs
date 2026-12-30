@@ -248,7 +248,8 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     } else {
         PtyForwardFlags::empty()
     };
-    pty_forward_new(&mut c, pty.as_raw_fd(), flags)
+    // SAFETY: `forward` is dropped below, before the master.
+    unsafe { pty_forward_new(&mut c, pty.as_raw_fd(), flags) }
         .map_err(|e| log_error_errno!(e, "Failed to create PTY forwarder"))?;
     if let Some(forward) = &mut c.forward {
         if !args.background.is_empty() {

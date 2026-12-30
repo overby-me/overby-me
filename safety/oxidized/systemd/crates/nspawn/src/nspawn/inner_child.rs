@@ -512,7 +512,8 @@ pub fn inner_child(
     log_close();
     log_set_open_when_needed(true);
     log_settle_target();
-    let _ = fds.close_others();
+    // SAFETY: we execute the payload, or exit right away.
+    let _ = unsafe { fds.close_others() };
 
     if let Ok((exec_target, e)) = exec_payload(args, home, &env_use) {
         log_error_errno!(e, "execv({exec_target}) failed");

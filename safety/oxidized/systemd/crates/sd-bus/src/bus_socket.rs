@@ -363,7 +363,8 @@ impl Inner {
                         .collect()
                 }),
             pidfd: sys::getsockopt::<libc::c_int>(fd, libc::SO_PEERPIDFD)
-                .and_then(sys::owned)
+                // SAFETY: it is new.
+                .and_then(|fd| unsafe { sys::owned(fd) })
                 .ok(),
             sockaddr: SockAddr::getpeername(fd)
                 .ok()
@@ -423,7 +424,8 @@ impl Inner {
             None => {
                 // SAFETY: no pointers involved.
                 let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-                let fd = sys::fd_move_above_stdio(sys::owned(fd)?);
+                // SAFETY: it is new.
+                let fd = sys::fd_move_above_stdio(unsafe { sys::owned(fd)? });
                 let fd: &OwnedFd = self.inotify_fd.insert(fd);
                 fd.as_fd()
             }
@@ -537,7 +539,7 @@ impl Inner {
         if uid.is_none() && gid.is_none() {
             return self.sockaddr.connect(fd);
         }
-        sys::run_in_child(c"(sd-setresuid)", || {
+        let change_and_connect = || {
             setgroups(&[])?;
             if let Some(gid) = gid.map(Gid::from_raw) {
                 setresgid(gid, gid, gid)?;
@@ -546,7 +548,9 @@ impl Inner {
                 setresuid(uid, uid, uid)?;
             }
             self.sockaddr.connect(fd)
-        })
+        };
+        // SAFETY: nothing but system calls.
+        unsafe { sys::run_in_child(c"(sd-setresuid)", change_and_connect) }
     }
 
     pub fn socket_connect(&mut self) -> Result {
@@ -615,7 +619,9 @@ impl Inner {
                 s.as_mut_ptr(),
             )
         })?;
-        let (ours, theirs) = (sys::owned(s[0])?, sys::owned(s[1])?);
+        // SAFETY: both are new.
+        let [ours, theirs] = s.map(|fd| unsafe { sys::owned(fd) });
+        let (ours, theirs) = (ours?, theirs?);
         // A program does not expect that of its standard input and output.
         let _ = fd_nonblock(theirs.as_fd(), false);
         let theirs2 = theirs

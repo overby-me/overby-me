@@ -10,6 +10,7 @@ use nix::sys::stat::{Mode, fstat, stat};
 use nix::sys::uio::{pread, pwrite};
 use nix::unistd::fsync;
 use sd_basic::id128::{Id128, sd_id128_from_string};
+use sd_basic::ioctl::{ioctl_arg, ioctl_ptr};
 use sd_basic::parse_util::safe_atou64;
 use sd_basic::{Errno, Result};
 
@@ -305,7 +306,7 @@ impl<'fd> Probe<'fd> {
         let device_size = match kind {
             libc::S_IFBLK => {
                 let mut size = 0u64;
-                device::ioctl_ptr(self.fd(), device::BLKGETSIZE64, &mut size)?;
+                ioctl_ptr(self.fd(), device::BLKGETSIZE64, &mut size)?;
                 size
             }
             libc::S_IFREG => u64::try_from(st.st_size).or(Err(Errno::EINVAL))?,
@@ -357,7 +358,7 @@ impl<'fd> Probe<'fd> {
             self.look_at_cdrom()?;
         }
         let mut zone_sectors = 0u32;
-        if device::ioctl_ptr(self.fd(), device::BLKGETZONESZ, &mut zone_sectors).is_ok() {
+        if ioctl_ptr(self.fd(), device::BLKGETZONESZ, &mut zone_sectors).is_ok() {
             self.zone_size = u64::from(zone_sectors) << 9;
         }
         if !self.tiny {
@@ -365,9 +366,9 @@ impl<'fd> Probe<'fd> {
                 .into_iter()
                 .find_map(|request| {
                     // The last one writes a size_t.
-                    let mut size = [0u32; 2];
-                    device::ioctl_ptr(self.fd(), request, &mut size).ok()?;
-                    let size = size[0];
+                    let mut size = [0; 2];
+                    ioctl_ptr(self.fd(), request, &mut size).ok()?;
+                    let size = size[0] as u32;
                     (size.is_power_of_two() && size >= DEFAULT_SECTOR_SIZE).then_some(size)
                 })
                 .map_or(DEFAULT_SECTOR_SIZE, |size| size.min(1 << 16))
@@ -382,9 +383,9 @@ impl<'fd> Probe<'fd> {
         const CDS_TRAY_OPEN: i32 = 2;
         const CDROM_LBA: u8 = 1;
 
-        if device::ioctl_arg(self.fd(), device::CDROM_GET_CAPABILITY, 0).is_ok() {
+        if ioctl_arg(self.fd(), device::CDROM_GET_CAPABILITY, 0).is_ok() {
             if let Ok(CDS_NO_DISC | CDS_TRAY_OPEN) =
-                device::ioctl_arg(self.fd(), device::CDROM_DRIVE_STATUS, CDSL_CURRENT)
+                ioctl_arg(self.fd(), device::CDROM_DRIVE_STATUS, CDSL_CURRENT)
             {
                 return Err(Errno::ENOMEDIUM);
             }
@@ -392,7 +393,7 @@ impl<'fd> Probe<'fd> {
         }
         // pktcdvd only has this one.
         let mut last_written: libc::c_long = 0;
-        match device::ioctl_ptr(self.fd(), device::CDROM_LAST_WRITTEN, &mut last_written) {
+        match ioctl_ptr(self.fd(), device::CDROM_LAST_WRITTEN, &mut last_written) {
             Ok(0) => self.cdrom = true,
             Err(Errno::ENOMEDIUM) => return Err(Errno::ENOMEDIUM),
             _ => {}
@@ -405,7 +406,7 @@ impl<'fd> Probe<'fd> {
             // `struct cdrom_multisession`: address, "xa" flag, and format of the address
             let mut session = [0u8; 8];
             session[5] = CDROM_LBA;
-            if device::ioctl_ptr(self.fd(), device::CDROMMULTISESSION, &mut session) == Ok(0)
+            if ioctl_ptr(self.fd(), device::CDROMMULTISESSION, &mut session) == Ok(0)
                 && session[4] != 0
             {
                 let [a, b, c, d, ..] = session;
@@ -464,7 +465,7 @@ impl<'fd> Probe<'fd> {
         if self.sector_size == 0 {
             let mut size = 0i32;
             let known = self.is_block_device()
-                && device::ioctl_ptr(self.fd(), device::BLKSSZGET, &mut size).is_ok();
+                && ioctl_ptr(self.fd(), device::BLKSSZGET, &mut size).is_ok();
             self.sector_size = u32::try_from(size)
                 .ok()
                 .filter(|size| known && *size != 0)

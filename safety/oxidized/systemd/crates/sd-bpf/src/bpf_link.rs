@@ -5,6 +5,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
 use sd_basic::fdset::FdSet;
 use sd_basic::fileio::read_one_line_file;
+use sd_basic::memory_util::Plain;
 use sd_basic::parse_util::safe_atou;
 use sd_basic::serialize::serialize_fd;
 use sd_basic::{Errno, Result};
@@ -43,6 +44,9 @@ pub struct LinkInfo {
     pub attach_type: u32,
 }
 
+// SAFETY: only numbers.
+unsafe impl Plain for LinkInfo {}
+
 pub fn bpf_program_attach_cgroup(
     prog: BorrowedFd<'_>,
     cgroup_fd: BorrowedFd<'_>,
@@ -54,7 +58,8 @@ pub fn bpf_program_attach_cgroup(
         attach_type,
         flags: 0,
     };
-    bpf_fd(BPF_LINK_CREATE, &mut attr)
+    // SAFETY: the structure for this command, without addresses.
+    unsafe { bpf_fd(BPF_LINK_CREATE, &mut attr) }
 }
 
 /// The program knows the hook since it was loaded.
@@ -65,15 +70,17 @@ pub fn bpf_program_attach_lsm(prog: BorrowedFd<'_>) -> Result<OwnedFd> {
         attach_type: BPF_LSM_MAC,
         ..Default::default()
     };
-    match bpf_fd(BPF_LINK_CREATE, &mut attr) {
+    // SAFETY: the structure for this command, without addresses.
+    match unsafe { bpf_fd(BPF_LINK_CREATE, &mut attr) } {
         // Kernels before 6.0 only know the old way.
-        Err(Errno::EINVAL) => bpf_fd(
-            BPF_RAW_TRACEPOINT_OPEN,
-            &mut AttrRawTracepoint {
+        Err(Errno::EINVAL) => {
+            let mut attr = AttrRawTracepoint {
                 prog_fd,
                 ..Default::default()
-            },
-        ),
+            };
+            // SAFETY: the structure for this command, without a name.
+            unsafe { bpf_fd(BPF_RAW_TRACEPOINT_OPEN, &mut attr) }
+        }
         r => r,
     }
 }
@@ -128,7 +135,8 @@ pub fn bpf_program_attach_kprobe(prog: BorrowedFd<'_>, function: &CStr) -> Resul
         attach_type: BPF_PERF_EVENT,
         flags: 0,
     };
-    let link = bpf_fd(BPF_LINK_CREATE, &mut link)?;
+    // SAFETY: the structure for this command, without addresses.
+    let link = unsafe { bpf_fd(BPF_LINK_CREATE, &mut link)? };
     // SAFETY: takes no argument. The link keeps the event.
     Errno::result(unsafe { libc::ioctl(perf.as_raw_fd(), PERF_EVENT_IOC_ENABLE, 0) })?;
     Ok(link)
@@ -143,7 +151,9 @@ pub fn bpf_can_link_program(prog: BorrowedFd<'_>, attach_type: u32) -> bool {
         attach_type,
         flags: 0,
     };
-    bpf_fd(BPF_LINK_CREATE, &mut attr).err() == Some(Errno::EBADF)
+    // SAFETY: the structure for this command, without addresses.
+    let r = unsafe { bpf_fd(BPF_LINK_CREATE, &mut attr) };
+    r.err() == Some(Errno::EBADF)
 }
 
 pub fn bpf_can_link_lsm_program(prog: BorrowedFd<'_>) -> bool {

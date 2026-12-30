@@ -5,14 +5,14 @@
 //! the key belongs to the file system, for everybody that accesses it. New homes have v2, existing ones keep what they
 //! have, since that cannot be changed.
 
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
-use libc::c_ulong;
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
 use nix::unistd::mkdir;
 use sd_basic::errno::errno_is_not_supported;
 use sd_basic::hexdecoct::{base64mem, hexmem, unbase64mem};
+use sd_basic::ioctl::{PointerRequest, ioctl_ptr};
 use sd_basic::log::{LOG_ERR, LOG_WARNING};
 use sd_basic::memory_util::Erased;
 use sd_basic::mkdir::mkdir_parents;
@@ -147,29 +147,35 @@ struct RemoveKeyArg {
     reserved: [u32; 5],
 }
 
-const fn ioc(dir: u32, nr: u32, size: usize) -> c_ulong {
-    (dir << 30 | (size as u32) << 16 | (b'f' as u32) << 8 | nr) as c_ulong
+/// # Safety
+/// `T` is the structure for this request.
+const unsafe fn ioc<T>(dir: u32, nr: u32, size: usize) -> PointerRequest<T> {
+    let request = dir << 30 | (size as u32) << 16 | (b'f' as u32) << 8 | nr;
+    // SAFETY: passed on to the caller.
+    unsafe { PointerRequest::new(request as _) }
 }
 
-const FS_IOC_SET_ENCRYPTION_POLICY: c_ulong = ioc(2, 19, size_of::<PolicyV1>());
-const FS_IOC_GET_ENCRYPTION_POLICY_EX: c_ulong = ioc(3, 22, 9);
-const FS_IOC_ADD_ENCRYPTION_KEY: c_ulong = ioc(3, 23, std::mem::offset_of!(AddKeyArg, raw));
-const FS_IOC_REMOVE_ENCRYPTION_KEY: c_ulong = ioc(3, 24, size_of::<RemoveKeyArg>());
-
 const _: () = assert!(
-    FS_IOC_ADD_ENCRYPTION_KEY == 0xc050_6617 && FS_IOC_REMOVE_ENCRYPTION_KEY == 0xc040_6618,
+    std::mem::offset_of!(AddKeyArg, raw) == 0x50 && size_of::<RemoveKeyArg>() == 0x40,
     "the structures have the sizes that the kernel expects"
 );
+
+// SAFETY: the kernel looks at the version, and then reads the structure for that.
+const SET_POLICY_V1: PointerRequest<PolicyV1> = unsafe { ioc(2, 19, size_of::<PolicyV1>()) };
+// SAFETY: as above.
+const SET_POLICY_V2: PointerRequest<PolicyV2> = unsafe { ioc(2, 19, size_of::<PolicyV1>()) };
+// SAFETY: it is given the size of the policy, and has 9 bytes at least.
+const FS_IOC_GET_ENCRYPTION_POLICY_EX: PointerRequest<GetPolicyExArg> = unsafe { ioc(3, 22, 9) };
+// SAFETY: it is given the size of the key.
+const FS_IOC_ADD_ENCRYPTION_KEY: PointerRequest<AddKeyArg> =
+    unsafe { ioc(3, 23, std::mem::offset_of!(AddKeyArg, raw)) };
+// SAFETY: the structure of the kernel.
+const FS_IOC_REMOVE_ENCRYPTION_KEY: PointerRequest<RemoveKeyArg> =
+    unsafe { ioc(3, 24, size_of::<RemoveKeyArg>()) };
 
 /// The first bytes of what always has at least that many.
 fn array<const N: usize>(bytes: &[u8]) -> Result<[u8; N]> {
     bytes.first_chunk().copied().ok_or(Errno::EINVAL)
-}
-
-/// The argument has to be of the type that goes with the request.
-fn fscrypt_ioctl<T>(fd: BorrowedFd<'_>, request: c_ulong, arg: &mut T) -> Result {
-    // SAFETY: the structures above are those of the kernel, and the caller passes the right one.
-    Errno::result(unsafe { libc::ioctl(fd.as_raw_fd(), request as _, &raw mut *arg) }).map(drop)
 }
 
 /// The first bytes of SHA-512(SHA-512(key)), as e4crypt has it.
@@ -246,11 +252,13 @@ fn fscrypt_v2_ioctl_add(
         raw: [0; FSCRYPT_MAX_KEY_SIZE],
     };
     arg.raw[..volume_key.len()].copy_from_slice(volume_key);
-    let r = fscrypt_ioctl(dir_fd, FS_IOC_ADD_ENCRYPTION_KEY, &mut arg);
+    let r = ioctl_ptr(dir_fd, FS_IOC_ADD_ENCRYPTION_KEY, &mut arg);
     sd_basic::memory_util::explicit_bzero_safe(&mut arg.raw);
     match r {
         Err(e) if errno_is_not_supported(e) => return Ok(false),
-        r => r.map_err(|e| log_error_errno!(e, "FS_IOC_ADD_ENCRYPTION_KEY failed"))?,
+        r => {
+            r.map_err(|e| log_error_errno!(e, "FS_IOC_ADD_ENCRYPTION_KEY failed"))?;
+        }
     }
 
     let identifier: KeyIdentifier = array(&arg.key_spec.u)?;
@@ -272,10 +280,12 @@ fn fscrypt_v2_ioctl_remove(dir_fd: BorrowedFd<'_>, identifier: &KeyIdentifier) -
         removal_status_flags: 0,
         reserved: [0; 5],
     };
-    match fscrypt_ioctl(dir_fd, FS_IOC_REMOVE_ENCRYPTION_KEY, &mut arg) {
+    match ioctl_ptr(dir_fd, FS_IOC_REMOVE_ENCRYPTION_KEY, &mut arg) {
         // It is gone already.
         Err(Errno::ENOKEY) => return Ok(()),
-        r => r.map_err(|e| log_error_errno!(e, "FS_IOC_REMOVE_ENCRYPTION_KEY failed"))?,
+        r => {
+            r.map_err(|e| log_error_errno!(e, "FS_IOC_REMOVE_ENCRYPTION_KEY failed"))?;
+        }
     }
     if arg.removal_status_flags & FSCRYPT_KEY_REMOVAL_STATUS_FLAG_FILES_BUSY != 0 {
         log_debug!(
@@ -402,10 +412,12 @@ fn fscrypt_policy_get(dir_fd: BorrowedFd<'_>) -> Result<(u8, FscryptKeySpecifier
         policy_size: size_of::<PolicyV2>() as u64,
         policy: [0; size_of::<PolicyV2>()],
     };
-    match fscrypt_ioctl(dir_fd, FS_IOC_GET_ENCRYPTION_POLICY_EX, &mut ex) {
+    match ioctl_ptr(dir_fd, FS_IOC_GET_ENCRYPTION_POLICY_EX, &mut ex) {
         Err(Errno::ENODATA) => return Err(Errno::ENODATA),
         Err(e) if errno_is_not_supported(e) => return Err(Errno::ENOLINK),
-        r => r.map_err(|e| log_error_errno!(e, "FS_IOC_GET_ENCRYPTION_POLICY_EX failed"))?,
+        r => {
+            r.map_err(|e| log_error_errno!(e, "FS_IOC_GET_ENCRYPTION_POLICY_EX failed"))?;
+        }
     }
     match ex.policy[0] {
         FSCRYPT_POLICY_V1 => {
@@ -751,7 +763,7 @@ fn fscrypt_create_policy_v2(
     if !fscrypt_v2_ioctl_add(dir_fd, &identifier, volume_key)? {
         return Ok(None);
     }
-    fscrypt_ioctl(dir_fd, FS_IOC_SET_ENCRYPTION_POLICY, &mut policy).inspect_err(|_| {
+    ioctl_ptr(dir_fd, SET_POLICY_V2, &mut policy).inspect_err(|_| {
         let _ = fscrypt_v2_ioctl_remove(dir_fd, &identifier);
     })?;
     Ok(Some(FscryptKeySpecifier::Identifier(identifier)))
@@ -770,7 +782,7 @@ fn fscrypt_create_policy_v1(
         master_key_descriptor: descriptor,
     };
     let serial = fscrypt_v1_keyring_add(&descriptor, volume_key, KEY_SPEC_THREAD_KEYRING)?;
-    fscrypt_ioctl(dir_fd, FS_IOC_SET_ENCRYPTION_POLICY, &mut policy).inspect_err(|_| {
+    ioctl_ptr(dir_fd, SET_POLICY_V1, &mut policy).inspect_err(|_| {
         if let Err(e) = keyctl_unlink(serial, KEY_SPEC_THREAD_KEYRING) {
             log_debug_errno!(
                 e,

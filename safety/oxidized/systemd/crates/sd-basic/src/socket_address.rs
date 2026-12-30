@@ -5,6 +5,7 @@ use crate::errno::errno_of;
 use crate::escape::cescape;
 use crate::format_ifname::{FormatIfnameFlag, format_ifname_full};
 use crate::in_addr_util::in_addr_to_string;
+use crate::memory_util::Plain;
 use crate::parse_util::{parse_boolean, safe_atou};
 use crate::path_util::path_equal_or_inode_same;
 use crate::table_lookup::{
@@ -71,11 +72,10 @@ impl RawSockaddr {
         raw
     }
 
-    /// The opposite of [`Self::new`], whatever the family. Only for address types, which are valid
-    /// with any contents.
-    fn get<T: Copy>(&self) -> T {
+    /// The opposite of [`Self::new`], whatever the family.
+    fn get<T: Plain>(&self) -> T {
         const { Self::assert_fits::<T>() };
-        // SAFETY: as above, and all of the storage is initialized.
+        // SAFETY: as above, all of the storage is initialized, and all contents are valid.
         unsafe { (&raw const self.storage).cast::<T>().read() }
     }
 
@@ -248,8 +248,7 @@ impl Sockaddr {
 }
 
 /// The value of a socket option of fixed size; `EIO` if the kernel has another idea of the size.
-/// Only for types that are valid with any contents.
-pub(crate) fn getsockopt<T: Copy>(fd: BorrowedFd<'_>, level: i32, optname: i32) -> Result<T> {
+pub(crate) fn getsockopt<T: Plain>(fd: BorrowedFd<'_>, level: i32, optname: i32) -> Result<T> {
     let mut v = MaybeUninit::<T>::zeroed();
     let mut size = size_of::<T>() as libc::socklen_t;
     // SAFETY: the buffer has the size that is passed along.
@@ -265,7 +264,7 @@ pub(crate) fn getsockopt<T: Copy>(fd: BorrowedFd<'_>, level: i32, optname: i32) 
     if size as usize != size_of::<T>() {
         return Err(Errno::EIO);
     }
-    // SAFETY: all of it was initialized, and the callers pick types that are valid with any contents.
+    // SAFETY: all of it was initialized, and all contents are valid.
     Ok(unsafe { v.assume_init() })
 }
 

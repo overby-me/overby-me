@@ -34,8 +34,10 @@ struct MapElem {
     flags: u64,
 }
 
-fn bpf<T>(cmd: libc::c_long, attr: &T) -> Result<libc::c_long> {
-    // SAFETY: the structure comes with its size, and what it refers to outlives the call.
+/// # Safety
+/// `attr` is the structure for this command, and what it refers to outlives the call.
+unsafe fn bpf<T>(cmd: libc::c_long, attr: &T) -> Result<libc::c_long> {
+    // SAFETY: the structure comes with its size, and the caller vouches for the rest.
     Errno::result(unsafe { libc::syscall(libc::SYS_bpf, cmd, attr, size_of::<T>()) })
 }
 
@@ -46,11 +48,13 @@ fn map_create() -> Result<OwnedFd> {
         value_size: 4,
         max_entries: MAX_ENTRIES,
     };
-    let fd = bpf(BPF_MAP_CREATE, &attr)?;
+    // SAFETY: the structure for this command, without addresses.
+    let fd = unsafe { bpf(BPF_MAP_CREATE, &attr)? };
     // SAFETY: a new descriptor.
     Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
+/// `key` has the size that the map has for it.
 fn map_elem<K>(cmd: libc::c_long, map: BorrowedFd, key: &K, value: Option<&u32>) -> Result {
     let attr = MapElem {
         map_fd: map.as_raw_fd() as u32,
@@ -58,7 +62,8 @@ fn map_elem<K>(cmd: libc::c_long, map: BorrowedFd, key: &K, value: Option<&u32>)
         value: value.map_or(0, |v| (&raw const *v) as u64),
         flags: 0,
     };
-    bpf(cmd, &attr).map(drop)
+    // SAFETY: the structure for these commands. The kernel only reads what it refers to, and all of that is borrowed.
+    unsafe { bpf(cmd, &attr).map(drop) }
 }
 
 pub fn bpf_restrict_fs_update(

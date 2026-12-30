@@ -369,7 +369,9 @@ fn add_signals(m: &mut VirtualMachine) {
     }
 }
 
-fn setup_forwarder(
+/// # Safety
+/// `master` stays open until `m` is gone.
+unsafe fn setup_forwarder(
     args: &Args,
     m: &mut VirtualMachine,
     master: &OwnedFd,
@@ -380,7 +382,8 @@ fn setup_forwarder(
         ConsoleMode::ReadOnly => PtyForwardFlags::READ_ONLY,
         _ => PtyForwardFlags::empty(),
     };
-    pty_forward_new(m, master.as_raw_fd(), flags)
+    // SAFETY: passed on to the caller.
+    unsafe { pty_forward_new(m, master.as_raw_fd(), flags) }
         .map_err(|e| log_error_errno!(e, "Failed to create PTY forwarder"))?;
     let Some(forward) = &mut m.forward else {
         return Ok(None);
@@ -729,7 +732,8 @@ pub fn run_virtual_machine(
         .map_err(|e| log_error_errno!(e, "Failed to watch qemu process"))?;
 
     let _osc_context = match &master {
-        Some(master) => setup_forwarder(args, &mut m, master)?,
+        // SAFETY: it was there before `m`, so it is dropped after it.
+        Some(master) => unsafe { setup_forwarder(args, &mut m, master)? },
         None => None,
     };
 

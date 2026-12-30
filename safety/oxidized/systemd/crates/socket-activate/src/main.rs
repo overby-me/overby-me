@@ -188,8 +188,10 @@ fn parse_argv(argv: Vec<OsString>) -> Result<Option<Args>> {
     Ok(Some(args))
 }
 
-fn borrow<'a>(fd: RawFd) -> BorrowedFd<'a> {
-    // SAFETY: the sockets stay open until we execute something or exit.
+/// # Safety
+/// The descriptor stays open for as long as the result is used.
+unsafe fn borrow<'a>(fd: RawFd) -> BorrowedFd<'a> {
+    // SAFETY: passed on to the caller.
     unsafe { BorrowedFd::borrow_raw(fd) }
 }
 
@@ -209,7 +211,8 @@ fn open_sockets(args: &Args) -> Result<(RawFd, Option<Epoll>)> {
     if n > 0 {
         log_info!("Received {n} descriptors via the environment.");
         for fd in SD_LISTEN_FDS_START..SD_LISTEN_FDS_START + n {
-            fd_cloexec(borrow(fd), args.accept)?;
+            // SAFETY: passed to us, and open until we execute something or exit.
+            fd_cloexec(unsafe { borrow(fd) }, args.accept)?;
         }
     }
     let mut count = n;
@@ -220,7 +223,8 @@ fn open_sockets(args: &Args) -> Result<(RawFd, Option<Epoll>)> {
         log_close();
         log_set_open_when_needed(true);
         log_settle_target();
-        close_all_fds(&except)
+        // SAFETY: we have opened nothing but the log so far, which is closed.
+        unsafe { close_all_fds(&except) }
             .map_err(|e| log_error_errno!(e, "Failed to close all file descriptors"))?;
 
         let flags = if args.accept { libc::SOCK_CLOEXEC } else { 0 };
@@ -266,11 +270,13 @@ fn open_sockets(args: &Args) -> Result<(RawFd, Option<Epoll>)> {
         )
     };
     for fd in SD_LISTEN_FDS_START..SD_LISTEN_FDS_START + count {
-        let name = getsockname_pretty(borrow(fd)).unwrap_or_else(|_| "n/a".into());
+        // SAFETY: passed to us or opened above, and open until we execute something or exit.
+        let socket = unsafe { borrow(fd) };
+        let name = getsockname_pretty(socket).unwrap_or_else(|_| "n/a".into());
         log_info!("Listening on {name} as {fd}.");
         if let Some(epoll) = &epoll {
             epoll
-                .add(borrow(fd), EpollEvent::new(EpollFlags::EPOLLIN, fd as u64))
+                .add(socket, EpollEvent::new(EpollFlags::EPOLLIN, fd as u64))
                 .map_err(|e| {
                     log_error_errno!(
                         e,
@@ -301,7 +307,9 @@ fn exec_process(args: &Args, start_fd: RawFd, n_fds: usize) -> Errno {
     }
 
     if args.inetd {
-        if let Err(e) = rearrange_stdio(start_fd, start_fd, libc::STDERR_FILENO) {
+        // SAFETY: as below.
+        let r = unsafe { rearrange_stdio(start_fd, start_fd, libc::STDERR_FILENO) };
+        if let Err(e) = r {
             return log_error_errno!(e, "Failed to move fd to stdin+stdout");
         }
     } else {

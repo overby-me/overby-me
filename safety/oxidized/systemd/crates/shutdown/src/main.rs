@@ -776,7 +776,8 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     // Close random fds we might have got passed, just for paranoia, before we open any new fds, for
     // example for logging. After all this tool's purpose is about detaching any pinned resources,
     // and open file descriptors are the primary way to pin resources.
-    let _ = close_all_fds(&luo_serialization.fds);
+    // SAFETY: we have not opened anything yet.
+    let _ = unsafe { close_all_fds(&luo_serialization.fds) };
 
     // The original systemd process passes its log target in through a command line argument, which
     // overrides this default. Never log to the journal or syslog, as these logging daemons are

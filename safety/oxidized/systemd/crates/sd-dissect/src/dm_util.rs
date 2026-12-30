@@ -4,15 +4,13 @@ use std::os::fd::{AsFd, OwnedFd};
 
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::{Mode, fstat, minor};
+use sd_basic::ioctl::{PointerRequest, ioctl_ptr};
 use sd_basic::{Errno, Result};
 
-use crate::blockdev_util::ioctl_ptr;
-
-const fn dm_request(nr: libc::Ioctl) -> libc::Ioctl {
-    0xC138_FD00 | nr
-}
-const DM_DEV_STATUS: libc::Ioctl = dm_request(7);
-const DM_TARGET_MSG: libc::Ioctl = dm_request(14);
+// SAFETY: the structure says how large it is, and ends with what the kernel may write to.
+const DM_DEV_STATUS: PointerRequest<Request> = unsafe { PointerRequest::new(0xC138_FD07) };
+// SAFETY: as above.
+const DM_TARGET_MSG: PointerRequest<Request> = unsafe { PointerRequest::new(0xC138_FD0E) };
 
 const DM_ACTIVE_PRESENT_FLAG: u32 = 1 << 5;
 
@@ -40,7 +38,7 @@ struct Request {
 const DATA_START: usize = std::mem::offset_of!(Request, sector);
 const _: () = assert!(DATA_START == 312, "the size of struct dm_ioctl");
 
-fn run(request: libc::Ioctl, name: &str, text: [u8; CANCEL.len()]) -> Result<Request> {
+fn run(request: PointerRequest<Request>, name: &str, text: [u8; CANCEL.len()]) -> Result<Request> {
     let mut rq = Request {
         version: [4, 27, 0],
         data_size: size_of::<Request>() as u32,

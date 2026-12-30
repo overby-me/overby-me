@@ -1389,7 +1389,8 @@ pub fn exec_params_deep_clear(p: &mut ExecParameters) {
         .chain(single)
         .flatten()
     {
-        safe_close(fd);
+        // SAFETY: the parameters own them, and are reset below.
+        unsafe { safe_close(fd) };
     }
     *p = ExecParameters::default();
 }

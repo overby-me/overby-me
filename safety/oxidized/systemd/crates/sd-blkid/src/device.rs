@@ -1,47 +1,49 @@
 //! What the kernel says about a device: ioctls, and `/sys/dev/block`.
 
 use std::fs;
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
+use sd_basic::ioctl::{NumberRequest, PointerRequest, ioctl_ptr};
 use sd_basic::{Errno, Result};
 
-pub(crate) const BLKSSZGET: libc::Ioctl = 0x1268;
-pub(crate) const BLKIOMIN: libc::Ioctl = 0x1278;
-pub(crate) const BLKIOOPT: libc::Ioctl = 0x1279;
-pub(crate) const BLKALIGNOFF: libc::Ioctl = 0x127a;
-pub(crate) const BLKPBSZGET: libc::Ioctl = 0x127b;
-pub(crate) const BLKBSZGET: libc::Ioctl = 0x8008_1270;
-pub(crate) const BLKGETSIZE64: libc::Ioctl = 0x8008_1272;
-pub(crate) const BLKGETZONESZ: libc::Ioctl = 0x8004_1284;
+// SAFETY: an integer.
+pub(crate) const BLKSSZGET: PointerRequest<i32> = unsafe { PointerRequest::new(0x1268) };
+// SAFETY: no more than that: an integer, or a size_t.
+pub(crate) const BLKIOMIN: PointerRequest<[i32; 2]> = unsafe { PointerRequest::new(0x1278) };
+// SAFETY: as above.
+pub(crate) const BLKIOOPT: PointerRequest<[i32; 2]> = unsafe { PointerRequest::new(0x1279) };
+// SAFETY: as above.
+pub(crate) const BLKALIGNOFF: PointerRequest<[i32; 2]> = unsafe { PointerRequest::new(0x127a) };
+// SAFETY: as above.
+pub(crate) const BLKPBSZGET: PointerRequest<[i32; 2]> = unsafe { PointerRequest::new(0x127b) };
+// SAFETY: as above.
+pub(crate) const BLKBSZGET: PointerRequest<[i32; 2]> = unsafe { PointerRequest::new(0x8008_1270) };
+// SAFETY: a number of 64 bits.
+pub(crate) const BLKGETSIZE64: PointerRequest<u64> = unsafe { PointerRequest::new(0x8008_1272) };
+// SAFETY: a number of 32 bits.
+pub(crate) const BLKGETZONESZ: PointerRequest<u32> = unsafe { PointerRequest::new(0x8004_1284) };
 const BLKREPORTZONE: libc::Ioctl = 0xc010_1282;
-const BLKRESETZONE: libc::Ioctl = 0x4010_1283;
-const FDGETFDCSTAT: libc::Ioctl = 0x8028_0215;
-pub(crate) const CDROMMULTISESSION: libc::Ioctl = 0x5310;
-pub(crate) const CDROM_DRIVE_STATUS: libc::Ioctl = 0x5326;
-pub(crate) const CDROM_GET_CAPABILITY: libc::Ioctl = 0x5331;
-pub(crate) const CDROM_LAST_WRITTEN: libc::Ioctl = 0x5395;
-const IOC_OPAL_GET_STATUS: libc::Ioctl = 0x8008_70ec;
-
-/// `ioctl()` with a structure of the type that the request is defined for.
-pub(crate) fn ioctl_ptr<T>(fd: BorrowedFd<'_>, request: libc::Ioctl, arg: &mut T) -> Result<i32> {
-    // SAFETY: the kernel reads and writes no more than the request says, which is the size of `T`.
-    Errno::result(unsafe { libc::ioctl(fd.as_raw_fd(), request, std::ptr::from_mut(arg)) })
-}
-
-/// `ioctl()` with a number.
-pub(crate) fn ioctl_arg(
-    fd: BorrowedFd<'_>,
-    request: libc::Ioctl,
-    arg: libc::c_ulong,
-) -> Result<i32> {
-    // SAFETY: the argument of these requests is no pointer.
-    Errno::result(unsafe { libc::ioctl(fd.as_raw_fd(), request, arg) })
-}
+// SAFETY: `struct blk_zone_range`: start and length.
+const BLKRESETZONE: PointerRequest<[u64; 2]> = unsafe { PointerRequest::new(0x4010_1283) };
+// SAFETY: `struct floppy_fdc_state` is not larger.
+const FDGETFDCSTAT: PointerRequest<[u64; 5]> = unsafe { PointerRequest::new(0x8028_0215) };
+// SAFETY: `struct cdrom_multisession`.
+pub(crate) const CDROMMULTISESSION: PointerRequest<[u8; 8]> =
+    unsafe { PointerRequest::new(0x5310) };
+// SAFETY: it takes a number.
+pub(crate) const CDROM_DRIVE_STATUS: NumberRequest = unsafe { NumberRequest::new(0x5326) };
+// SAFETY: it takes nothing.
+pub(crate) const CDROM_GET_CAPABILITY: NumberRequest = unsafe { NumberRequest::new(0x5331) };
+// SAFETY: a number of this type.
+pub(crate) const CDROM_LAST_WRITTEN: PointerRequest<libc::c_long> =
+    unsafe { PointerRequest::new(0x5395) };
+// SAFETY: `struct opal_status`.
+const IOC_OPAL_GET_STATUS: PointerRequest<[u32; 2]> = unsafe { PointerRequest::new(0x8008_70ec) };
 
 /// A drive of this kind does not work well while it is open with `O_NONBLOCK`.
 pub(crate) fn is_floppy(fd: BorrowedFd<'_>) -> bool {
@@ -83,7 +85,9 @@ pub(crate) fn zones<const N: usize>(fd: BorrowedFd<'_>, sector: u64) -> Result<[
         flags: 0,
         zones: [[0; 8]; N],
     };
-    ioctl_ptr(fd, BLKREPORTZONE, &mut report)?;
+    // SAFETY: the structure, which says for how many zones there is room.
+    let request = unsafe { PointerRequest::<ZoneReport<N>>::new(BLKREPORTZONE) };
+    ioctl_ptr(fd, request, &mut report)?;
     if report.nr_zones != count {
         return Err(Errno::EIO);
     }

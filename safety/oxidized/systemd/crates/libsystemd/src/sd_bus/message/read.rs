@@ -149,28 +149,22 @@ macro_rules! peek {
 }
 
 /// Whether there is a string of this length, which may have to be more than a string.
-pub(super) unsafe fn validate(
-    s: *const u8,
-    l: usize,
-    is_valid: impl Fn(*const c_char) -> bool,
-) -> bool {
-    let s = std::slice::from_raw_parts(s, l + 1);
-    s.iter().position(|b| *b == 0) == Some(l) && is_valid(s.as_ptr().cast())
+pub(super) unsafe fn validate(s: *const u8, l: usize, is_valid: impl Fn(&CStr) -> bool) -> bool {
+    CStr::from_bytes_with_nul(std::slice::from_raw_parts(s, l + 1)).is_ok_and(is_valid)
 }
 
-pub(super) fn is_utf8(s: *const c_char) -> bool {
-    // SAFETY: validate() has checked the end.
-    utf8_is_valid(unsafe { cs(s) })
+pub(super) fn is_utf8(s: &CStr) -> bool {
+    utf8_is_valid(s.to_bytes())
 }
 
-pub(super) fn is_signature(s: *const c_char) -> bool {
+pub(super) fn is_signature(s: &CStr) -> bool {
+    // SAFETY: the pointer of a string.
+    unsafe { signature_is_valid(s.as_ptr(), true) }
+}
+
+pub(super) fn is_object_path(s: &CStr) -> bool {
     // SAFETY: likewise.
-    unsafe { signature_is_valid(s, true) }
-}
-
-pub(super) fn is_object_path(s: *const c_char) -> bool {
-    // SAFETY: likewise.
-    unsafe { object_path_is_valid(s) }
+    unsafe { object_path_is_valid(s.as_ptr()) }
 }
 
 /// The signature at `rindex`: of a variant, or as a value.
@@ -193,7 +187,7 @@ unsafe fn message_peek_signature(
 unsafe fn message_peek_string(
     m: *mut sd_bus_message,
     rindex: &mut usize,
-    is_valid: impl Fn(*const c_char) -> bool,
+    is_valid: impl Fn(&CStr) -> bool,
 ) -> Result<*const c_char, c_int> {
     let l = message_peek_body(m, rindex, 4, 4)?;
     let l = u32_of(m, l.cast::<u32>().read_unaligned());

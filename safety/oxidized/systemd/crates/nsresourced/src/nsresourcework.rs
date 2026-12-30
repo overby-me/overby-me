@@ -883,10 +883,20 @@ fn owner_uid(ns_fd: BorrowedFd<'_>) -> Result<libc::uid_t> {
     Ok(uid)
 }
 
-/// For `NS_GET_PARENT` and `NS_GET_USERNS`.
-fn related_namespace(ns_fd: BorrowedFd<'_>, request: libc::c_ulong) -> Result<OwnedFd> {
+#[derive(Clone, Copy)]
+enum Related {
+    Parent,
+    /// The user namespace that it belongs to.
+    Owner,
+}
+
+fn related_namespace(ns_fd: BorrowedFd<'_>, which: Related) -> Result<OwnedFd> {
+    let request = match which {
+        Related::Parent => libc::NS_GET_PARENT,
+        Related::Owner => libc::NS_GET_USERNS,
+    };
     // SAFETY: neither of the two requests reads or writes memory of ours.
-    let fd = Errno::result(unsafe { libc::ioctl(ns_fd.as_raw_fd(), request as _) })?;
+    let fd = Errno::result(unsafe { libc::ioctl(ns_fd.as_raw_fd(), request) })?;
     // SAFETY: the kernel made this descriptor for us, nobody else knows it.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
@@ -1057,7 +1067,7 @@ fn vl_method_allocate_user_range(
     let userns_inode = fstat(userns_fd)
         .map_err(|e| log_debug_errno!(e, "Failed to fstat() user namespace fd"))?
         .st_ino;
-    let parent_userns_fd = related_namespace(userns_fd, libc::NS_GET_PARENT as _)
+    let parent_userns_fd = related_namespace(userns_fd, Related::Parent)
         .map_err(|e| log_debug_errno!(e, "Failed to get parent user namespace"))?;
     let parent_userns_fd = parent_userns_fd.as_fd();
     let (peer_uid, peer_gid) = (link.peer_uid()?, link.peer_gid()?);
@@ -1640,7 +1650,7 @@ fn validate_netns(link: &Link, userns_fd: BorrowedFd<'_>, netns_fd: BorrowedFd<'
         return refuse();
     }
     // It has to belong to the user namespace.
-    let owner_userns_fd = related_namespace(netns_fd, libc::NS_GET_USERNS as _)?;
+    let owner_userns_fd = related_namespace(netns_fd, Related::Owner)?;
     if !inode_same_at(
         owner_userns_fd.as_fd(),
         "",

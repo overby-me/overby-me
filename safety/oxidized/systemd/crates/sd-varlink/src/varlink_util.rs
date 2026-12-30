@@ -202,8 +202,11 @@ pub fn varlink_execute_directory(
         let mut fds = links
             .iter()
             .map(|(_, link)| {
+                let fd = link.fd()?;
+                // SAFETY: the link has it, and is not touched while we wait.
+                let fd = unsafe { borrow(fd) };
                 Ok(PollFd::new(
-                    borrow(link.fd()?),
+                    fd,
                     PollFlags::from_bits_truncate(link.events()?),
                 ))
             })

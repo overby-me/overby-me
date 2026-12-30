@@ -354,8 +354,10 @@ pub fn cstring(s: &[u8]) -> &[u8] {
     &s[..s.iter().position(|c| *c == 0).unwrap_or(s.len())]
 }
 
-pub fn own_fd(fd: RawFd) -> OwnedFd {
-    // SAFETY: callers pass descriptors that a system call just returned, which nobody else owns.
+/// # Safety
+/// Nobody else owns the descriptor, such as one that a system call just returned.
+pub unsafe fn own_fd(fd: RawFd) -> OwnedFd {
+    // SAFETY: passed on to the caller.
     unsafe { OwnedFd::from_raw_fd(fd) }
 }
 
@@ -524,9 +526,11 @@ pub fn receive(fd: BorrowedFd<'_>, buffer: &mut [u8]) -> Result<Received> {
             }
             (libc::SOL_SOCKET, libc::SCM_RIGHTS) => {
                 let (fds, _) = data.as_chunks();
-                received
-                    .fds
-                    .extend(fds.iter().map(|n| own_fd(RawFd::from_ne_bytes(*n))));
+                for n in fds {
+                    // SAFETY: the kernel made it for this message.
+                    let fd = unsafe { own_fd(RawFd::from_ne_bytes(*n)) };
+                    received.fds.push(fd);
+                }
             }
             _ => {}
         }
@@ -2059,7 +2063,9 @@ fn add_signal(
     sigprocmask(libc::SIG_BLOCK, Some(&set))?;
     // SAFETY: the set is initialized.
     let fd = unsafe { libc::signalfd(-1, &raw const set, libc::SFD_NONBLOCK | libc::SFD_CLOEXEC) };
-    let fd = own_fd(Errno::result(fd)?);
+    let fd = Errno::result(fd)?;
+    // SAFETY: it is new.
+    let fd = unsafe { own_fd(fd) };
 
     let dispatch = Rc::new(move |m: &mut Manager, source: SourceId, fired: Fired| {
         let Fired::Io { fd, .. } = fired else {
@@ -2468,7 +2474,8 @@ fn manager_take_listen_fds(m: &mut Manager, sockets: &Sockets) -> Result<PassedF
         Ok(())
     };
     for fd in SD_LISTEN_FDS_START..SD_LISTEN_FDS_START + n {
-        let fd = own_fd(fd);
+        // SAFETY: they were passed to us, and nobody looks at them a second time.
+        let fd = unsafe { own_fd(fd) };
         let is_unix = |socket_type, listening, path: &str| {
             sd_is_socket_unix(fd.as_fd(), socket_type, listening, Some(path)) == Ok(true)
         };

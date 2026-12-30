@@ -511,11 +511,8 @@ macro_rules! assert_origin {
 use assert_origin;
 
 /// -EBADF for the variable that had the descriptor.
-fn safe_close(fd: c_int) -> c_int {
-    if fd >= 0 {
-        // SAFETY: the descriptor belongs to the loop or to a source, and the caller forgets it.
-        unsafe { libc::close(fd) };
-    }
+unsafe fn safe_close(fd: c_int) -> c_int {
+    sd_basic::fd_util::safe_close(fd);
     -libc::EBADF
 }
 
@@ -606,7 +603,8 @@ fn event_new() -> Result<sd_event> {
     }
     Ok(sd_event {
         n_ref: 1,
-        epoll_fd: source::move_above_stdio(epoll_fd),
+        // SAFETY: it is new.
+        epoll_fd: unsafe { source::move_above_stdio(epoll_fd) },
         watchdog_fd: -libc::EBADF,
         pending: Prioq::new(compare_pending),
         prepare: Prioq::new(compare_prepare),

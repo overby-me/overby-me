@@ -125,7 +125,8 @@ fn locate_handle_buffer(
     }
     // SAFETY: the firmware has allocated and filled it.
     let handles = unsafe { core::slice::from_raw_parts(buffer, n) }.to_vec();
-    free_pool(buffer);
+    // SAFETY: we have a copy.
+    unsafe { free_pool(buffer) };
     Ok(handles)
 }
 
@@ -144,9 +145,12 @@ pub fn locate_device_path<'a>(
 }
 
 /// Frees what the firmware has allocated for us.
-pub fn free_pool<T>(p: *mut T) {
+///
+/// # Safety
+/// `p` is NULL or from the pool, and nobody uses it any more.
+pub unsafe fn free_pool<T>(p: *mut T) {
     if !p.is_null() {
-        // SAFETY: the firmware refuses what is not from its pool.
+        // SAFETY: passed on to the caller.
         unsafe { (BS().FreePool)(p.cast()) };
     }
 }
@@ -162,7 +166,8 @@ pub unsafe fn take_pool_string(p: *mut u16) -> Option<CString16> {
     }
     // SAFETY: the caller promises it.
     let s = unsafe { CStr16::from_ptr(p) }.to_cstring16();
-    free_pool(p);
+    // SAFETY: we have a copy.
+    unsafe { free_pool(p) };
     Some(s)
 }
 

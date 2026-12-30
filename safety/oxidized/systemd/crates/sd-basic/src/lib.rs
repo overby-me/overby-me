@@ -114,6 +114,7 @@ pub mod inotify_util;
 pub mod install;
 pub mod install_printf;
 pub mod io_util;
+pub mod ioctl;
 pub mod ioprio_util;
 pub mod ip_protocol_list;
 pub mod journal_util;

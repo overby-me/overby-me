@@ -1,10 +1,11 @@
 //! `netdev/tuntap.c`: interfaces whose other end is a program.
 
 use std::fs::OpenOptions;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 
 use sd_basic::daemon_util::{notify_push_fd, notify_remove_fd_warn};
 use sd_basic::errno::errno_of;
+use sd_basic::ioctl::{NumberRequest, PointerRequest, ioctl_arg, ioctl_ptr};
 use sd_basic::log_struct;
 use sd_basic::sd_messages::SD_MESSAGE_SYSTEM_ACCOUNT_REQUIRED;
 use sd_basic::socket_util::ifname_valid;
@@ -88,24 +89,16 @@ pub fn manager_clear_unmanaged_tuntap_fds(m: &mut Manager) {
     }
 }
 
-fn ioctl(
-    netdev: &NetDev,
-    fd: &OwnedFd,
-    name: &str,
-    request: libc::Ioctl,
-    argument: libc::c_ulong,
-) -> Result {
-    // SAFETY: the argument is a number, or the address of a request that the caller borrows meanwhile.
-    let r = unsafe { libc::ioctl(fd.as_raw_fd(), request, argument) };
-    if r < 0 {
-        return Err(log_link_error_errno!(
-            netdev,
-            Errno::last(),
-            "{name} failed"
-        ));
-    }
-    Ok(())
-}
+// SAFETY: it reads and writes the structure.
+const TUNSETIFF: PointerRequest<libc::ifreq> = unsafe { PointerRequest::new(libc::TUNSETIFF) };
+// SAFETY: as above.
+const TUNSETQUEUE: PointerRequest<libc::ifreq> = unsafe { PointerRequest::new(libc::TUNSETQUEUE) };
+// SAFETY: it takes a number.
+const TUNSETOWNER: NumberRequest = unsafe { NumberRequest::new(libc::TUNSETOWNER) };
+// SAFETY: as above.
+const TUNSETGROUP: NumberRequest = unsafe { NumberRequest::new(libc::TUNSETGROUP) };
+// SAFETY: as above.
+const TUNSETPERSIST: NumberRequest = unsafe { NumberRequest::new(libc::TUNSETPERSIST) };
 
 fn ifreq(name: &str, flags: u32) -> libc::ifreq {
     // SAFETY: all zeroes is valid.
@@ -142,33 +135,23 @@ fn netdev_create_tuntap(m: &mut Manager, netdev: &Rc<NetDev>) -> Result {
         flags |= IFF_VNET_HDR;
     }
     let mut ifr = ifreq(&netdev.ifname, flags);
-    ioctl(
-        netdev,
-        &fd,
-        "TUNSETIFF",
-        libc::TUNSETIFF,
-        &raw mut ifr as libc::c_ulong,
-    )?;
+    let failed = |name: &str, e| log_link_error_errno!(netdev, e, "{name} failed");
+    ioctl_ptr(fd.as_fd(), TUNSETIFF, &mut ifr).map_err(|e| failed("TUNSETIFF", e))?;
 
     if t.multi_queue {
         // Otherwise the kernel will send packets to our queue, where they are lost because we never read them. That is especially
         // important with KeepCarrier=, which keeps the descriptor. See https://github.com/systemd/systemd/pull/30504.
         let mut detach_request = ifreq("", IFF_DETACH_QUEUE);
-        ioctl(
-            netdev,
-            &fd,
-            "TUNSETQUEUE",
-            libc::TUNSETQUEUE,
-            &raw mut detach_request as libc::c_ulong,
-        )?;
+        ioctl_ptr(fd.as_fd(), TUNSETQUEUE, &mut detach_request)
+            .map_err(|e| failed("TUNSETQUEUE", e))?;
     }
     if let Some(uid) = t.uid {
-        ioctl(netdev, &fd, "TUNSETOWNER", libc::TUNSETOWNER, uid.into())?;
+        ioctl_arg(fd.as_fd(), TUNSETOWNER, uid.into()).map_err(|e| failed("TUNSETOWNER", e))?;
     }
     if let Some(gid) = t.gid {
-        ioctl(netdev, &fd, "TUNSETGROUP", libc::TUNSETGROUP, gid.into())?;
+        ioctl_arg(fd.as_fd(), TUNSETGROUP, gid.into()).map_err(|e| failed("TUNSETGROUP", e))?;
     }
-    ioctl(netdev, &fd, "TUNSETPERSIST", libc::TUNSETPERSIST, 1)?;
+    ioctl_arg(fd.as_fd(), TUNSETPERSIST, 1).map_err(|e| failed("TUNSETPERSIST", e))?;
 
     netdev_push_tuntap_fd(m, netdev, fd)?;
     netdev_enter_ready(m, netdev);

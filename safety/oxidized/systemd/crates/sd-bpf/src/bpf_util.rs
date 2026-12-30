@@ -220,13 +220,12 @@ struct AttrTokenCreate {
 /// A token stands for what the BPF file system was mounted with: the commands, maps and programs that
 /// its user namespace may use. `ENOENT` if that is nothing.
 pub fn bpf_token_create(bpffs_fd: BorrowedFd<'_>) -> Result<OwnedFd> {
-    bpf_fd(
-        BPF_TOKEN_CREATE,
-        &mut AttrTokenCreate {
-            flags: 0,
-            bpffs_fd: bpffs_fd.as_raw_fd() as u32,
-        },
-    )
+    let mut attr = AttrTokenCreate {
+        flags: 0,
+        bpffs_fd: bpffs_fd.as_raw_fd() as u32,
+    };
+    // SAFETY: the structure for this command, without addresses.
+    unsafe { bpf_fd(BPF_TOKEN_CREATE, &mut attr) }
 }
 
 /// Whether the kernel has the function. That does not mean that programs may call it.

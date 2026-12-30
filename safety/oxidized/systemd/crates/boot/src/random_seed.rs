@@ -352,7 +352,8 @@ fn install_seed_table(seed: &[u8]) -> Result {
     let r = unsafe { install_configuration_table(&LINUX_EFI_RANDOM_SEED_TABLE_GUID, table) };
     if let Err(err) = r {
         explicit_bzero_safe(place);
-        free_pool(table);
+        // SAFETY: the firmware has not taken it.
+        unsafe { free_pool(table) };
         return Err(log_error_status!(
             err,
             "Failed to install EFI table for random seed"
@@ -370,7 +371,8 @@ fn install_seed_table(seed: &[u8]) -> Result {
             )
         };
         explicit_bzero_safe(old);
-        free_pool(previous);
+        // SAFETY: a table of the firmware is from the pool, and it has forgotten this one.
+        unsafe { free_pool(previous) };
     }
     Ok(())
 }

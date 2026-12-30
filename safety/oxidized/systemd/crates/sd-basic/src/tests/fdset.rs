@@ -78,7 +78,8 @@ fn close_others_keeps_members() {
         let mut set = FdSet::new();
         let copy = set.put_dup(fd.as_fd()).unwrap();
         let fd = fd.into_raw_fd();
-        set.close_others().unwrap();
+        // SAFETY: nobody else has any in this process.
+        unsafe { set.close_others() }.unwrap();
         assert_eq!(flags(fd), -1);
         assert!(flags(copy) >= 0);
     });

@@ -8,12 +8,13 @@ sd_basic::link_shared_library!();
 use std::ffi::OsString;
 use std::fmt::{Display, Write};
 use std::ops::Range;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::process::ExitCode;
 
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
 use sd_basic::errno::errno_is_device_absent;
+use sd_basic::ioctl::{NumberRequest, ioctl_arg};
 use sd_basic::log::{LOG_DEBUG, LogTarget, log_open, log_set_max_level, log_set_target};
 use sd_basic::random_util::random_u64_range;
 use sd_basic::string_table;
@@ -146,13 +147,17 @@ string_table! {
     }
 }
 
-const CDROM_CLEAR_OPTIONS: libc::Ioctl = 0x5321;
-const CDROM_DRIVE_STATUS: libc::Ioctl = 0x5326;
-const CDROM_LOCKDOOR: libc::Ioctl = 0x5329;
-const CDROM_GET_CAPABILITY: libc::Ioctl = 0x5331;
+// SAFETY: it takes a number.
+const CDROM_CLEAR_OPTIONS: NumberRequest = unsafe { NumberRequest::new(0x5321) };
+// SAFETY: as above.
+const CDROM_DRIVE_STATUS: NumberRequest = unsafe { NumberRequest::new(0x5326) };
+// SAFETY: as above.
+const CDROM_LOCKDOOR: NumberRequest = unsafe { NumberRequest::new(0x5329) };
+// SAFETY: it takes nothing.
+const CDROM_GET_CAPABILITY: NumberRequest = unsafe { NumberRequest::new(0x5331) };
 
-const CDO_LOCK: i32 = 0x8;
-const CDSL_CURRENT: i32 = i32::MAX;
+const CDO_LOCK: libc::c_ulong = 0x8;
+const CDSL_CURRENT: libc::c_ulong = i32::MAX as libc::c_ulong;
 const CDS_DISC_OK: i32 = 4;
 
 const CDC_CD_R: i32 = 0x2000;
@@ -223,20 +228,15 @@ fn scsi_cmd_run_and_log(fd: BorrowedFd, cdb: &[u8], buf: &mut [u8], msg: &str) -
     scsi_cmd_run(fd, cdb, buf).map_err(|e| e.log_debug(msg))
 }
 
-fn cdrom_ioctl(fd: BorrowedFd, request: libc::Ioctl, arg: i32) -> Result<i32> {
-    // SAFETY: these requests take a number.
-    Errno::result(unsafe { libc::ioctl(fd.as_raw_fd(), request, arg) })
-}
-
 fn media_lock(fd: BorrowedFd, lock: bool) {
     // Disable the kernel's lock logic.
-    if let Err(e) = cdrom_ioctl(fd, CDROM_CLEAR_OPTIONS, CDO_LOCK) {
+    if let Err(e) = ioctl_arg(fd, CDROM_CLEAR_OPTIONS, CDO_LOCK) {
         log_debug_errno!(
             e,
             "Failed to issue ioctl(CDROM_CLEAR_OPTIONS, CDO_LOCK), ignoring"
         );
     }
-    if let Err(e) = cdrom_ioctl(fd, CDROM_LOCKDOOR, lock.into()) {
+    if let Err(e) = ioctl_arg(fd, CDROM_LOCKDOOR, lock.into()) {
         log_debug_errno!(e, "Failed to issue ioctl(CDROM_LOCKDOOR)");
     }
 }
@@ -285,7 +285,7 @@ impl Context {
     }
 
     fn cd_capability_compat(&mut self, fd: BorrowedFd) -> Result {
-        let capability = cdrom_ioctl(fd, CDROM_GET_CAPABILITY, 0).inspect_err(|e| {
+        let capability = ioctl_arg(fd, CDROM_GET_CAPABILITY, 0).inspect_err(|e| {
             log_debug_errno_field!(e, "CDROM_GET_CAPABILITY failed");
         })?;
         for (flag, feature) in [
@@ -305,7 +305,7 @@ impl Context {
     }
 
     fn cd_media_compat(&mut self, fd: BorrowedFd) -> Result {
-        let status = cdrom_ioctl(fd, CDROM_DRIVE_STATUS, CDSL_CURRENT)
+        let status = ioctl_arg(fd, CDROM_DRIVE_STATUS, CDSL_CURRENT)
             .map_err(|e| log_debug_errno!(e, "ioctl(CDROM_DRIVE_STATUS) failed"))?;
         if status != CDS_DISC_OK {
             let what = match status {

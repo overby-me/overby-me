@@ -101,13 +101,14 @@ struct QueueItem {
 
 impl Drop for QueueItem {
     fn drop(&mut self) {
-        close_many(&mut self.fds);
+        // SAFETY: they belong to the message.
+        unsafe { close_many(&mut self.fds) };
     }
 }
 
 /// Those that were given away are negative.
-pub(super) fn close_many(fds: &mut Vec<c_int>) {
-    fds.drain(..).for_each(safe_close);
+pub(super) unsafe fn close_many(fds: &mut Vec<c_int>) {
+    fds.drain(..).for_each(|fd| safe_close(fd));
 }
 
 pub(super) struct Stream {

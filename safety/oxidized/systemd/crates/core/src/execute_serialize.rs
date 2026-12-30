@@ -836,18 +836,18 @@ fn exec_runtime_deserialize(f: &mut &[u8], fds: &mut FdSet) -> Result<ExecRuntim
     Ok(rt)
 }
 
-fn borrow(fd: Option<RawFd>) -> Option<BorrowedFd<'static>> {
-    // SAFETY: the parameters refer to descriptors that the unit or the manager keeps open.
-    fd.filter(|fd| *fd >= 0).map(|fd| unsafe { borrow_fd(fd) })
-}
-
 fn exec_parameters_serialize(
     p: &ExecParameters,
     c: &ExecContext,
     f: &mut String,
     fds: &mut FdSet,
 ) -> Result {
-    let many = |list: &[RawFd]| -> Result<Vec<BorrowedFd<'static>>> {
+    let borrow = |fd: Option<RawFd>| {
+        fd.filter(|fd| *fd >= 0)
+            // SAFETY: the unit or the manager keeps open what is in the parameters. Here it is copied.
+            .map(|fd| unsafe { borrow_fd(fd) })
+    };
+    let many = |list: &[RawFd]| -> Result<Vec<BorrowedFd<'_>>> {
         list.iter()
             .map(|fd| borrow(Some(*fd)).ok_or(Errno::EBADF))
             .collect()
@@ -990,7 +990,8 @@ fn exec_parameters_deserialize(f: &mut &[u8], fds: &mut FdSet) -> Result<ExecPar
         if let Ok(fd) = deserialize_fd(fds, val)
             && let Some(old) = slot.replace(fd.into_raw_fd())
         {
-            safe_close(old);
+            // SAFETY: the parameters owned it.
+            unsafe { safe_close(old) };
         }
     }
 

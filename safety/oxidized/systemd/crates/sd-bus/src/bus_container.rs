@@ -83,11 +83,14 @@ impl Inner {
         let r = if ours {
             connect()
         } else {
-            sys::run_in_child(c"(sd-buscntrns)", || {
+            let enter_and_connect = || {
                 namespace_enter(ns.borrow())?;
                 // Only a child of this one is in the pid namespace, and that is what the peer sees.
-                sys::run_in_child(c"(sd-buscntr)", connect)
-            })
+                // SAFETY: a system call.
+                unsafe { sys::run_in_child(c"(sd-buscntr)", connect) }
+            };
+            // SAFETY: system calls, and what may go to the log before them.
+            unsafe { sys::run_in_child(c"(sd-buscntrns)", enter_and_connect) }
         };
         match r {
             Err(Errno::EINPROGRESS) => Ok(()),

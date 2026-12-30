@@ -21,9 +21,9 @@ const EPOLLIN: u32 = libc::EPOLLIN as u32;
 const EPOLLOUT: u32 = libc::EPOLLOUT as u32;
 const EPOLLONESHOT: u32 = libc::EPOLLONESHOT as u32;
 
-pub(super) fn move_above_stdio(fd: c_int) -> c_int {
-    // SAFETY: a new descriptor that nobody else has.
-    fd_move_above_stdio(unsafe { OwnedFd::from_raw_fd(fd) }).into_raw_fd()
+/// For a new descriptor that nobody else has.
+pub(super) unsafe fn move_above_stdio(fd: c_int) -> c_int {
+    fd_move_above_stdio(OwnedFd::from_raw_fd(fd)).into_raw_fd()
 }
 
 unsafe fn epoll_set(epoll_fd: c_int, op: c_int, fd: c_int, events: u32, data: u64) -> Result {

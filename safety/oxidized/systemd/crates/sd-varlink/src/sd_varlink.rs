@@ -4,7 +4,7 @@ use crate::idl::{self, Interface, Symbol};
 use crate::json::{self, Builder, Kind, Map, Value};
 use crate::json_stream::{JsonStream, Phase};
 use crate::process::{self, Child};
-use crate::socket_util::{SCM_MAX_FD, UCred, borrow, mark_varlink_socket};
+use crate::socket_util::{SCM_MAX_FD, UCred, mark_varlink_socket};
 use crate::{MethodFlags, ReplyFlags};
 use nix::poll::PollFlags;
 use sd_basic::config::VARLINK_BRIDGES_DIR;
@@ -1413,7 +1413,7 @@ impl Varlink {
     }
 
     pub fn peer_pidfd(&mut self) -> Result<BorrowedFd<'_>> {
-        self.0.stream.peer_pidfd().map(borrow)
+        self.0.stream.peer_pidfd()
     }
 }
 

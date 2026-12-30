@@ -2,7 +2,7 @@
 //! credentials and the timeout for replies. What the messages mean is up to `sd_varlink.rs`.
 
 use crate::json::{self, FormatFlags, ParseFlags, Value};
-use crate::socket_util::{self, UCred, borrow, getpeercred, recv_with_fds, send_with_fds};
+use crate::socket_util::{self, UCred, getpeercred, recv_with_fds, send_with_fds};
 use nix::poll::{PollFd, PollFlags, ppoll};
 use nix::sys::socket::{AddressFamily, SockFlag, SockType, socket};
 use nix::sys::time::TimeSpec;
@@ -14,7 +14,7 @@ use sd_basic::socket_util::{connect_unix_path, getpeerpidfd, socket_get_family};
 use sd_basic::time::{USEC_INFINITY, Usec, now, usec_add, usec_sub_unsigned};
 use sd_basic::{Errno, Result, log_debug, log_debug_errno};
 use std::collections::VecDeque;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 
 const BUFFER_MAX: usize = 16 * 1024 * 1024;
 const READ_SIZE: usize = 64 * 1024;
@@ -43,6 +43,29 @@ enum Fds {
     None,
     Same(OwnedFd),
     Pair { input: OwnedFd, output: OwnedFd },
+}
+
+impl Fds {
+    fn input(&self) -> Option<BorrowedFd<'_>> {
+        match self {
+            Fds::None => None,
+            Fds::Same(fd) | Fds::Pair { input: fd, .. } => Some(fd.as_fd()),
+        }
+    }
+
+    fn output(&self) -> Option<BorrowedFd<'_>> {
+        match self {
+            Fds::None => None,
+            Fds::Same(fd) | Fds::Pair { output: fd, .. } => Some(fd.as_fd()),
+        }
+    }
+
+    fn single(&self) -> Option<BorrowedFd<'_>> {
+        match self {
+            Fds::Same(fd) => Some(fd.as_fd()),
+            _ => None,
+        }
+    }
 }
 
 /// A message that waits because of the descriptors that go with it, or with one before it.
@@ -204,25 +227,16 @@ impl JsonStream {
     }
 
     pub fn input_fd(&self) -> Option<RawFd> {
-        match &self.fds {
-            Fds::None => None,
-            Fds::Same(fd) | Fds::Pair { input: fd, .. } => Some(fd.as_raw_fd()),
-        }
+        self.fds.input().map(|fd| fd.as_raw_fd())
     }
 
     pub fn output_fd(&self) -> Option<RawFd> {
-        match &self.fds {
-            Fds::None => None,
-            Fds::Same(fd) | Fds::Pair { output: fd, .. } => Some(fd.as_raw_fd()),
-        }
+        self.fds.output().map(|fd| fd.as_raw_fd())
     }
 
     /// The descriptor of a connection that has only one, i.e. a socket.
     pub fn single_fd(&self) -> Option<RawFd> {
-        match &self.fds {
-            Fds::Same(fd) => Some(fd.as_raw_fd()),
-            _ => None,
-        }
+        self.fds.single().map(|fd| fd.as_raw_fd())
     }
 
     pub fn connect_address(&mut self, address: &str) -> Result {
@@ -262,7 +276,7 @@ impl JsonStream {
     /// Takes over a connected socket, or anything else that is one descriptor for both ways.
     pub fn attach_fd(&mut self, fd: OwnedFd) -> Result {
         let raw = fd.as_raw_fd();
-        self.prefer_read = !is_socket(raw)?;
+        self.prefer_read = !is_socket(fd.as_fd())?;
         self.prefer_write = self.prefer_read;
         self.input_socket_type = if self.prefer_read {
             0
@@ -274,8 +288,8 @@ impl JsonStream {
     }
 
     pub fn attach_fd_pair(&mut self, input: OwnedFd, output: OwnedFd) -> Result {
-        self.prefer_read = !is_socket(input.as_raw_fd())?;
-        self.prefer_write = !is_socket(output.as_raw_fd())?;
+        self.prefer_read = !is_socket(input.as_fd())?;
+        self.prefer_write = !is_socket(output.as_fd())?;
         self.input_socket_type = if self.prefer_read {
             0
         } else {
@@ -387,10 +401,10 @@ impl JsonStream {
     fn wait_events(&mut self, events: PollFlags, timeout: Usec) -> Result<bool> {
         let mut fds = match &self.fds {
             Fds::None => return Err(Errno::EBADF),
-            Fds::Same(fd) => vec![PollFd::new(borrow(fd.as_raw_fd()), events)],
+            Fds::Same(fd) => vec![PollFd::new(fd.as_fd(), events)],
             Fds::Pair { input, output } => vec![
-                PollFd::new(borrow(input.as_raw_fd()), events & PollFlags::POLLIN),
-                PollFd::new(borrow(output.as_raw_fd()), events & PollFlags::POLLOUT),
+                PollFd::new(input.as_fd(), events & PollFlags::POLLIN),
+                PollFd::new(output.as_fd(), events & PollFlags::POLLOUT),
             ],
         };
         let timeout = (timeout != USEC_INFINITY).then(|| {
@@ -468,12 +482,13 @@ impl JsonStream {
         Ok(u)
     }
 
-    pub fn peer_pidfd(&mut self) -> Result<RawFd> {
+    pub fn peer_pidfd(&mut self) -> Result<BorrowedFd<'_>> {
         if self.peer_pidfd.is_none() {
             let fd = self
-                .single_fd()
+                .fds
+                .single()
                 .ok_or(Errno::EBADF)
-                .and_then(|fd| getpeerpidfd(borrow(fd)))
+                .and_then(getpeerpidfd)
                 .inspect_err(|e| {
                     log_debug_errno!(e, "{}: Failed to acquire pidfd of peer", self.name());
                 })?;
@@ -481,20 +496,20 @@ impl JsonStream {
         }
         self.peer_pidfd
             .as_ref()
-            .map(AsRawFd::as_raw_fd)
+            .map(AsFd::as_fd)
             .ok_or(Errno::EBADF)
     }
 
     /// `ENOTSOCK` if this is no socket, `ENOMEDIUM` if it is one of another family.
     fn verify_unix_socket(&self) -> Result<RawFd> {
-        let fd = self.single_fd().ok_or(Errno::ENOTSOCK)?;
+        let fd = self.fds.single().ok_or(Errno::ENOTSOCK)?;
         if !is_socket(fd)? {
             return Err(Errno::ENOTSOCK);
         }
-        if socket_get_family(borrow(fd))? != libc::AF_UNIX {
+        if socket_get_family(fd)? != libc::AF_UNIX {
             return Err(Errno::ENOMEDIUM);
         }
-        Ok(fd)
+        Ok(fd.as_raw_fd())
     }
 
     pub fn allow_fd_passing_input(&self) -> bool {
@@ -621,14 +636,14 @@ impl JsonStream {
         if self.output.size == 0 {
             return Ok(false);
         }
-        let fd = self.output_fd().ok_or(Errno::EBADF)?;
+        let fd = self.fds.output().ok_or(Errno::EBADF)?;
 
         let r = if !self.output_fds.is_empty() {
-            send_with_fds(fd, self.output.used(), &self.output_fds)
+            send_with_fds(fd.as_raw_fd(), self.output.used(), &self.output_fds)
         } else if self.prefer_write {
-            nix::unistd::write(borrow(fd), self.output.used())
+            nix::unistd::write(fd, self.output.used())
         } else {
-            socket_util::send(fd, self.output.used())
+            socket_util::send(fd.as_raw_fd(), self.output.used())
         };
         let n = match r {
             Ok(n) => n,
@@ -725,7 +740,8 @@ impl JsonStream {
                 Ok(received.n)
             })
         } else if self.prefer_read {
-            nix::unistd::read(borrow(fd), buf)
+            let fd = self.fds.input().ok_or(Errno::EBADF)?;
+            nix::unistd::read(fd, buf)
         } else {
             socket_util::recv(fd, buf, 0)
         };
@@ -794,7 +810,7 @@ fn find(data: &[u8], delimiter: &[u8]) -> Option<usize> {
     }
 }
 
-fn is_socket(fd: RawFd) -> Result<bool> {
-    let st = nix::sys::stat::fstat(borrow(fd))?;
+fn is_socket(fd: BorrowedFd<'_>) -> Result<bool> {
+    let st = nix::sys::stat::fstat(fd)?;
     Ok(st.st_mode & libc::S_IFMT == libc::S_IFSOCK)
 }

@@ -583,7 +583,9 @@ fn add_signals(m: &mut Container) {
     );
 }
 
-fn setup_forwarder(args: &Args, m: &mut Container, master: &OwnedFd) -> Result {
+/// # Safety
+/// `master` stays open until `m` is gone.
+unsafe fn setup_forwarder(args: &Args, m: &mut Container, master: &OwnedFd) -> Result {
     let mut flags = PtyForwardFlags::IGNORE_VHANGUP;
     match args.console_mode {
         Some(ConsoleMode::ReadOnly) => flags |= PtyForwardFlags::READ_ONLY,
@@ -591,7 +593,8 @@ fn setup_forwarder(args: &Args, m: &mut Container, master: &OwnedFd) -> Result {
         // The terminal exists, but nobody looks at it.
         _ => return Ok(()),
     }
-    pty_forward_new(m, master.as_raw_fd(), flags)
+    // SAFETY: passed on to the caller.
+    unsafe { pty_forward_new(m, master.as_raw_fd(), flags) }
         .map_err(|e| log_error_errno!(e, "Failed to create PTY forwarder"))?;
 
     let dimension = |d: u32| (d != u32::MAX).then_some(d);
@@ -977,8 +980,9 @@ pub fn run_container(
         let fd = receive_one_fd(inner, 0).map_err(|e| {
             log_error_errno!(e, "Failed to receive master pty from the inner child")
         })?;
-        setup_forwarder(args, &mut m, &fd)?;
-        s.master = Some(fd);
+        let fd = s.master.insert(fd);
+        // SAFETY: `s` outlives `m`, and nobody takes it out of there before.
+        unsafe { setup_forwarder(args, &mut m, fd)? };
     }
     drop(inner_socket);
 

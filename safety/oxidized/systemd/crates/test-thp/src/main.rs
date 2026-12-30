@@ -1,4 +1,4 @@
-//! test-thp — verify the process's transparent-huge-page (THP) disable state.
+//! test-thp: verify the process's transparent-huge-page (THP) disable state.
 //!
 //! A Rust port of upstream `src/test/test-thp.c`. TEST-07-PID1.thp-disable runs
 //! it under `systemd-run [-p MemoryTHP=...]` to confirm the manager applied the
@@ -25,6 +25,7 @@ fn main() -> ExitCode {
     }
     let mode = args[1].as_str();
 
+    // SAFETY: takes and returns numbers.
     let r = unsafe { libc::prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) } as libc::c_long;
 
     match mode {

@@ -154,8 +154,12 @@ impl FdSet {
     }
 
     /// Closes all descriptors of the process above standard error that are not in the set.
-    pub fn close_others(&self) -> Result {
-        close_all_fds(&self.to_array())
+    ///
+    /// # Safety
+    /// As with [`close_all_fds`].
+    pub unsafe fn close_others(&self) -> Result {
+        // SAFETY: passed on to the caller.
+        unsafe { close_all_fds(&self.to_array()) }
     }
 
     pub fn len(&self) -> usize {

@@ -8,7 +8,7 @@ use sd_basic::exit_status::EXIT_EXCEPTION;
 use sd_basic::fd_util::close_all_fds;
 use sd_basic::id128::Id128;
 use sd_basic::log::{log_close, log_open};
-use sd_basic::process_util::{kill_and_sigcont, prctl_safe};
+use sd_basic::process_util::{kill_and_sigcont, prctl_with_address};
 use sd_basic::signal_util::{reset_all_signal_handlers, sigset_add_many};
 use sd_basic::time::{USEC_INFINITY, USEC_PER_SEC, now};
 use sd_basic::{Errno, Result, log_error_errno, log_warning, log_warning_errno};
@@ -20,8 +20,13 @@ const PR_SET_MM_ENV_END: u64 = 11;
 /// What /proc/self/environ shows from now on.
 fn reset_environ(new_environment: &'static [u8]) -> Result {
     let range = new_environment.as_ptr_range();
-    prctl_safe(PR_SET_MM, PR_SET_MM_ENV_START, range.start as u64, 0, 0)?;
-    prctl_safe(PR_SET_MM, PR_SET_MM_ENV_END, range.end as u64, 0, 0)?;
+    for (what, address) in [
+        (PR_SET_MM_ENV_START, range.start),
+        (PR_SET_MM_ENV_END, range.end),
+    ] {
+        // SAFETY: the kernel only remembers the address, and what is there stays.
+        unsafe { prctl_with_address(PR_SET_MM, what, address as u64, 0, 0)? };
+    }
     Ok(())
 }
 
@@ -75,7 +80,8 @@ fn run_pid1(uuid: Id128, pid: libc::pid_t) -> Result<i32> {
     let _ = reset_all_signal_handlers();
 
     log_close();
-    let _ = close_all_fds(&[]);
+    // SAFETY: this process goes on from here with nothing of its parent's, and does not return from its functions.
+    let _ = unsafe { close_all_fds(&[]) };
     let _ = log_open();
 
     // SAFETY: no argument.

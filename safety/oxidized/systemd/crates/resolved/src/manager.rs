@@ -16,6 +16,7 @@ use sd_basic::hostname_setup::get_default_hostname_or_fallback;
 use sd_basic::hostname_util::is_localhost;
 use sd_basic::in_addr_util::{in_addr_family, in_addr_to_string};
 use sd_basic::io_util::fd_wait_for_event;
+use sd_basic::memory_util::Plain;
 use sd_basic::parse_util::{parse_ifindex, safe_atou64};
 use sd_basic::process_util::pid_get_comm;
 use sd_basic::random_util::random_u64;
@@ -1157,17 +1158,11 @@ pub fn manager_recv(
     Ok(Some(Rc::new(p)))
 }
 
-/// Plain data from a control message: an integer, or a structure of integers. `None` if it is too short.
-pub(crate) fn control_data<T: Copy>(data: &[u8]) -> Option<T> {
-    // SAFETY: there are enough bytes, and any of them are valid for what the callers want.
-    (data.len() >= size_of::<T>()).then(|| unsafe { data.as_ptr().cast::<T>().read_unaligned() })
-}
-
 fn manager_recv_control(p: &mut DnsPacket, level: i32, type_: i32, data: &[u8]) {
-    let int = || control_data::<libc::c_int>(data).unwrap_or_default();
+    let int = || libc::c_int::from_bytes(data).unwrap_or_default();
     match (level, type_) {
         (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO) => {
-            if let Some(i) = control_data::<libc::in6_pktinfo>(data) {
+            if let Some(i) = libc::in6_pktinfo::from_bytes(data) {
                 if p.ifindex <= 0 {
                     p.ifindex = i.ipi6_ifindex as i32;
                 }
@@ -1175,7 +1170,7 @@ fn manager_recv_control(p: &mut DnsPacket, level: i32, type_: i32, data: &[u8]) 
             }
         }
         (libc::IPPROTO_IP, libc::IP_PKTINFO) => {
-            if let Some(i) = control_data::<libc::in_pktinfo>(data) {
+            if let Some(i) = libc::in_pktinfo::from_bytes(data) {
                 if p.ifindex <= 0 {
                     p.ifindex = i.ipi_ifindex;
                 }

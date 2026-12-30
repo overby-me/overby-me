@@ -5,6 +5,7 @@
 use crate::errno::errno_is_ioctl_not_supported;
 use crate::fd_util::{fd_cloexec, fd_get_path, fdname_is_valid};
 use crate::filesystems::ANON_INODE_FS_MAGIC;
+use crate::ioctl::{PointerRequest, ioctl_ptr};
 use crate::stat_util::fd_is_fs_type;
 use crate::string_util::{StringSafeFlags, string_is_safe};
 use crate::{Errno, Result};
@@ -18,16 +19,25 @@ pub const LUO_PROTOCOL_VERSION: u64 = 1;
 
 pub const LIVEUPDATE_SESSION_NAME_LENGTH: usize = 64;
 
-const fn io(nr: libc::c_ulong) -> libc::c_ulong {
-    0xBA << 8 | nr
+/// # Safety
+/// The arguments of this call, all of which begin with their size.
+const unsafe fn io<T>(nr: libc::Ioctl) -> PointerRequest<T> {
+    // SAFETY: passed on to the caller.
+    unsafe { PointerRequest::new(0xBA << 8 | nr) }
 }
 
-const CREATE_SESSION: libc::c_ulong = io(0x00);
-const RETRIEVE_SESSION: libc::c_ulong = io(0x01);
-const SESSION_PRESERVE_FD: libc::c_ulong = io(0x40);
-const SESSION_RETRIEVE_FD: libc::c_ulong = io(0x41);
-const SESSION_FINISH: libc::c_ulong = io(0x42);
-const SESSION_GET_NAME: libc::c_ulong = io(0x43);
+// SAFETY: these are the arguments.
+const CREATE_SESSION: PointerRequest<NameArgs> = unsafe { io(0x00) };
+// SAFETY: as above.
+const RETRIEVE_SESSION: PointerRequest<NameArgs> = unsafe { io(0x01) };
+// SAFETY: as above.
+const SESSION_PRESERVE_FD: PointerRequest<FdArgs> = unsafe { io(0x40) };
+// SAFETY: as above.
+const SESSION_RETRIEVE_FD: PointerRequest<FdArgs> = unsafe { io(0x41) };
+// SAFETY: as above.
+const SESSION_FINISH: PointerRequest<FinishArgs> = unsafe { io(0x42) };
+// SAFETY: as above.
+const SESSION_GET_NAME: PointerRequest<NameArgs> = unsafe { io(0x43) };
 
 /// The arguments of the calls with a name, where `fd` is reserved for the one that returns it.
 #[repr(C)]
@@ -50,12 +60,6 @@ struct FinishArgs {
     reserved: u32,
 }
 
-fn ioctl<T>(fd: BorrowedFd<'_>, request: libc::c_ulong, args: &mut T) -> Result {
-    // SAFETY: all requests take a pointer to a structure that starts with its size, which matches.
-    Errno::result(unsafe { libc::ioctl(fd.as_raw_fd(), request as _, std::ptr::from_mut(args)) })
-        .map(drop)
-}
-
 /// # Safety
 /// The kernel has to have returned this descriptor to us just now.
 unsafe fn own(fd: RawFd) -> Result<OwnedFd> {
@@ -73,7 +77,7 @@ pub fn luo_open_device() -> Result<OwnedFd> {
 
 fn session_by_name(
     device_fd: BorrowedFd<'_>,
-    request: libc::c_ulong,
+    request: PointerRequest<NameArgs>,
     name: &str,
 ) -> Result<OwnedFd> {
     let mut args = NameArgs {
@@ -86,7 +90,7 @@ fn session_by_name(
         return Err(Errno::ENAMETOOLONG);
     }
     args.name[..name.len()].copy_from_slice(name.as_bytes());
-    ioctl(device_fd, request, &mut args)?;
+    ioctl_ptr(device_fd, request, &mut args)?;
     // SAFETY: that is what the call is for.
     unsafe { own(args.fd) }
 }
@@ -110,7 +114,7 @@ pub fn luo_session_preserve_fd(
         fd: fd.as_raw_fd(),
         token,
     };
-    ioctl(session_fd, SESSION_PRESERVE_FD, &mut args)
+    ioctl_ptr(session_fd, SESSION_PRESERVE_FD, &mut args).map(drop)
 }
 
 pub fn luo_session_retrieve_fd(session_fd: BorrowedFd<'_>, token: u64) -> Result<OwnedFd> {
@@ -119,7 +123,7 @@ pub fn luo_session_retrieve_fd(session_fd: BorrowedFd<'_>, token: u64) -> Result
         fd: -1,
         token,
     };
-    ioctl(session_fd, SESSION_RETRIEVE_FD, &mut args)?;
+    ioctl_ptr(session_fd, SESSION_RETRIEVE_FD, &mut args)?;
     // SAFETY: that is what the call is for.
     let fd = unsafe { own(args.fd)? };
     fd_cloexec(fd.as_fd(), true)?;
@@ -132,7 +136,7 @@ pub fn luo_session_finish(session_fd: BorrowedFd<'_>) -> Result {
         size: size_of::<FinishArgs>() as u32,
         reserved: 0,
     };
-    ioctl(session_fd, SESSION_FINISH, &mut args)
+    ioctl_ptr(session_fd, SESSION_FINISH, &mut args).map(drop)
 }
 
 /// The name of a session is the name of the descriptor for the service, too.
@@ -146,7 +150,7 @@ fn luo_session_get_name(session_fd: BorrowedFd<'_>) -> Result<String> {
         fd: 0,
         name: [0; LIVEUPDATE_SESSION_NAME_LENGTH],
     };
-    ioctl(session_fd, SESSION_GET_NAME, &mut args)?;
+    ioctl_ptr(session_fd, SESSION_GET_NAME, &mut args)?;
     let end = args
         .name
         .iter()

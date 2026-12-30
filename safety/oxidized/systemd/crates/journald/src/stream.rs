@@ -647,7 +647,8 @@ fn stdout_stream_new(m: &mut Manager, listen_fd: RawFd, revents: u32) -> Result 
     }
 
     let fd = match accept4(listen_fd, SockFlag::SOCK_NONBLOCK | SockFlag::SOCK_CLOEXEC) {
-        Ok(fd) => own_fd(fd),
+        // SAFETY: it is new.
+        Ok(fd) => unsafe { own_fd(fd) },
         Err(e) if errno_is_accept_again(e) => return Ok(()),
         Err(e) => {
             return Err(log_ratelimit_full_errno!(

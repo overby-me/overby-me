@@ -694,7 +694,8 @@ pub fn setup_stdio_as_dev_console() -> Result {
         .map_err(|e| log_error_errno!(e, "Failed to open console"))?;
     log_dup_console().map_err(|e| log_error_errno!(e, "Failed to duplicate stderr"))?;
     let terminal = terminal.into_raw_fd();
-    rearrange_stdio(terminal, terminal, terminal)
+    // SAFETY: it is ours.
+    unsafe { rearrange_stdio(terminal, terminal, terminal) }
         .map_err(|e| log_error_errno!(e, "Failed to move console to stdin/stdout/stderr"))
 }
 

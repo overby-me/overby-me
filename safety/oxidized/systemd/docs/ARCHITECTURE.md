@@ -683,6 +683,9 @@ still writing when grep has seen enough. (In services `SIGPIPE` is ignored, and 
 The commit hook runs clippy with 47 rules beyond the default ones and refuses every warning. The ones that shape the code:
 
 - `unsafe` is for system calls and libraries only: one operation per block, with a `// SAFETY:` line that says why it holds.
+- A function that is only right if its caller does the right thing is `unsafe` too, also for descriptors: closing or owning one by its number, or
+  borrowing it for longer than the call. Better is a type that leaves no choice: requests of `ioctl()` in `sd_basic::ioctl` know what
+  goes with them, and only types that are `sd_basic::memory_util::Plain` are read from bytes.
 - No `unwrap()` or `expect()` on what can fail. No `map_err(|_| ...)` that loses a cause which C logs.
 - No iteration over a `HashMap` or `HashSet`: sort, or use an `IndexMap`.
 - Functions have at most 150 lines.
