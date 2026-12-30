@@ -29,7 +29,8 @@ rustPlatform.buildRustPackage {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/lib
-    cp target/x86_64-unknown-linux-gnu/release/liboxidized_libc.a $out/lib/libc.a
+    # A program may have a function of its own in the place of one of these.
+    objcopy --weaken target/x86_64-unknown-linux-gnu/release/liboxidized_libc.a $out/lib/libc.a
     # What is in other archives with glibc and GCC. Rust's standard library names them all.
     for name in m dl rt pthread util gcc gcc_eh; do
       ar rcs $out/lib/lib$name.a

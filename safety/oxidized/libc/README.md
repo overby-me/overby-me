@@ -10,9 +10,9 @@ Its first user is [`../systemd`](../systemd), as a build option. What that needs
 
 | | |
 |-|-|
-| Functions | 644, in 8,300 lines. 260 of them are a system call and nothing else |
+| Functions | 651, in 10,200 lines. 260 of them are a system call and nothing else |
 | Processors | x86-64. `src/arch.rs`, `Tcb` and the relocations would have to be written again for another one |
-| Compared with glibc 2.44 | `tests/compare.nu` calls both and compares what they do: 3.6 million results, all equal but for the [differences](#differences) |
+| Compared with glibc 2.44 | `tests/compare.nu` calls both and compares what they do: 3.5 million results, all equal but for the [differences](#differences) |
 | Crates | `libc` (types and constants), `libm`, `unwinding` and `gimli` (panics and backtraces). All are MIT or Apache-2.0 |
 
 It is new, and the only programs that have ever run on it are those of this repository. Do not trust it with anything that matters.

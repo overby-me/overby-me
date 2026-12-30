@@ -459,12 +459,19 @@ pub unsafe extern "C" fn pthread_detach(thread: pthread_t) -> c_int {
     }
 }
 
+/// `None` if it has ended.
+pub unsafe fn tid_of(thread: pthread_t) -> Option<u32> {
+    match (*(thread as *const Tcb)).tid.load(Ordering::Relaxed) {
+        0 => None,
+        tid => Some(tid),
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn pthread_kill(thread: pthread_t, sig: c_int) -> c_int {
-    let tid = (*(thread as *const Tcb)).tid.load(Ordering::Relaxed);
-    if tid == 0 {
+    let Some(tid) = tid_of(thread) else {
         return ESRCH;
-    }
+    };
     -sys!(libc::SYS_tgkill, sys!(libc::SYS_getpid), tid, sig) as c_int
 }
 

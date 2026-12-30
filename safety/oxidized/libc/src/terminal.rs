@@ -256,3 +256,40 @@ pub unsafe extern "C" fn getlogin() -> *mut c_char {
     crate::mem::memcpy((&raw mut NAME).cast(), pw.pw_name.cast(), n + 1);
     (&raw mut NAME).cast()
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn openpty(
+    controller: *mut c_int,
+    terminal: *mut c_int,
+    name: *mut c_char,
+    t: *const termios,
+    size: *const libc::winsize,
+) -> c_int {
+    let flags = libc::O_RDWR | libc::O_NOCTTY;
+    let m = crate::fs::posix_openpt(flags);
+    if m < 0 {
+        return -1;
+    }
+    let s = if unlockpt(m) < 0 {
+        -1
+    } else {
+        check(sys!(libc::SYS_ioctl, m, libc::TIOCGPTPEER, flags)) as c_int
+    };
+    if s < 0 {
+        let e = crate::errno::get();
+        crate::calls::close(m);
+        return fail(e);
+    }
+    if !t.is_null() {
+        tcsetattr(s, libc::TCSAFLUSH, t);
+    }
+    if !size.is_null() {
+        sys!(libc::SYS_ioctl, s, libc::TIOCSWINSZ, size);
+    }
+    if !name.is_null() {
+        // The caller cannot say how much room there is. This many are always enough.
+        ptsname_r(m, name, 20);
+    }
+    (*controller, *terminal) = (m, s);
+    0
+}

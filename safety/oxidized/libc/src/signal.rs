@@ -251,7 +251,12 @@ const _: () = assert!(size_of::<Queued>() == size_of::<siginfo_t>());
 
 #[no_mangle]
 pub unsafe extern "C" fn sigqueue(pid: pid_t, sig: c_int, value: sigval) -> c_int {
-    let info = Queued {
+    let info = queued(sig, value);
+    check(sys!(libc::SYS_rt_sigqueueinfo, pid, sig, &raw const info)) as c_int
+}
+
+unsafe fn queued(sig: c_int, value: sigval) -> Queued {
+    Queued {
         signo: sig,
         errno: 0,
         code: libc::SI_QUEUE,
@@ -260,8 +265,26 @@ pub unsafe extern "C" fn sigqueue(pid: pid_t, sig: c_int, value: sigval) -> c_in
         uid: sys!(libc::SYS_getuid) as u32,
         value: value.sival_ptr,
         rest: [0; 12],
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pthread_sigqueue(
+    thread: libc::pthread_t,
+    sig: c_int,
+    value: sigval,
+) -> c_int {
+    let info = queued(sig, value);
+    let Some(tid) = crate::thread::tid_of(thread) else {
+        return libc::ESRCH;
     };
-    check(sys!(libc::SYS_rt_sigqueueinfo, pid, sig, &raw const info)) as c_int
+    -sys!(
+        libc::SYS_rt_tgsigqueueinfo,
+        info.pid,
+        tid,
+        sig,
+        &raw const info
+    ) as c_int
 }
 
 #[no_mangle]

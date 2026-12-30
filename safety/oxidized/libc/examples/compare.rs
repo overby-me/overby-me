@@ -756,6 +756,32 @@ fn files(dir: &str) {
     );
 }
 
+fn locales() {
+    for name in [
+        "C",
+        "POSIX",
+        "C.UTF-8",
+        "",
+        "en_US.UTF-8",
+        "en_US.utf8",
+        "en_US.UTF8",
+        "de_DE.UTF-8",
+        "de_DE",
+        "zz_ZZ.UTF-8",
+        "en_US.ISO-8859-1",
+        "en_US.",
+        "a/b",
+    ] {
+        clear();
+        let l = unsafe { libc::newlocale(libc::LC_ALL_MASK, c(name).as_ptr(), null_mut()) };
+        println!(
+            "newlocale {name:?}: {} {}",
+            !l.is_null(),
+            if l.is_null() { errno() } else { 0 }
+        );
+    }
+}
+
 fn users() {
     let mut s = sum();
     unsafe {
@@ -1284,6 +1310,28 @@ fn terminals() {
             libc::ttyname_r(libc::open(c"/dev/null".as_ptr(), 0), other.as_mut_ptr(), 64)
         );
         println!("isatty {} {}", libc::isatty(s), libc::isatty(-1));
+        let (mut a, mut b) = (-1, -1);
+        let r = libc::openpty(
+            &raw mut a,
+            &raw mut b,
+            other.as_mut_ptr(),
+            null(),
+            &libc::winsize {
+                ws_row: 5,
+                ws_col: 7,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        );
+        let mut w: libc::winsize = std::mem::zeroed();
+        libc::ioctl(b, libc::TIOCGWINSZ, &raw mut w);
+        println!(
+            "openpty {r} {} {} {} {}",
+            libc::isatty(b),
+            text(other.as_ptr()).starts_with("/dev/pts/"),
+            w.ws_row,
+            w.ws_col
+        );
         let mut t: libc::termios = std::mem::zeroed();
         println!(
             "tcgetattr {} {:o} {:o} {:o} {:o} {:?}",
@@ -1392,6 +1440,62 @@ fn network() {
     }
 }
 
+fn interfaces() {
+    unsafe {
+        let mut all = null_mut();
+        println!("getifaddrs {}", libc::getifaddrs(&raw mut all));
+        let mut i = all;
+        while !i.is_null() {
+            let show = |a: *const libc::sockaddr| {
+                if a.is_null() {
+                    return "none".to_owned();
+                }
+                let len = match i32::from((*a).sa_family) {
+                    libc::AF_INET => 16,
+                    libc::AF_INET6 => 28,
+                    _ => {
+                        let l = &*a.cast::<libc::sockaddr_ll>();
+                        return format!(
+                            "{} {} {:?}",
+                            l.sll_ifindex,
+                            l.sll_hatype,
+                            &l.sll_addr[..usize::from(l.sll_halen).min(8)]
+                        );
+                    }
+                };
+                let mut host = [0 as c_char; 100];
+                libc::getnameinfo(
+                    a,
+                    len,
+                    host.as_mut_ptr(),
+                    100,
+                    null_mut(),
+                    0,
+                    libc::NI_NUMERICHOST,
+                );
+                text(host.as_ptr())
+            };
+            println!(
+                "{} {:x}: {}, {}, {}",
+                text((*i).ifa_name),
+                (*i).ifa_flags,
+                show((*i).ifa_addr),
+                show((*i).ifa_netmask),
+                show((*i).ifa_ifu)
+            );
+            i = (*i).ifa_next;
+        }
+        libc::freeifaddrs(all);
+        let all = libc::if_nameindex();
+        let mut i = all;
+        while (*i).if_index != 0 {
+            println!("if_nameindex {} {}", (*i).if_index, text((*i).if_name));
+            i = i.add(1);
+        }
+        libc::if_freenameindex(all);
+    }
+}
+
 fn main() {
     let zones = [
         "UTC",
@@ -1431,11 +1535,13 @@ fn main() {
     run("parsing", &parsing_time);
     run("patterns", &patterns);
     run("environment", &environment);
+    run("locales", &locales);
     run("users", &users);
     run("signals", &signals);
     run("processes", &processes);
     run("terminals", &terminals);
     run("network", &network);
+    run("interfaces", &interfaces);
     run("allocations", &allocations);
     run("threads", &threads);
     if !dir.is_empty() {

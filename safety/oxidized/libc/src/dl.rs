@@ -12,6 +12,15 @@ pub extern "C" fn dlopen(_name: *const c_char, _flags: c_int) -> *mut c_void {
 }
 
 #[no_mangle]
+pub extern "C" fn dlmopen(
+    _namespace: core::ffi::c_long,
+    name: *const c_char,
+    flags: c_int,
+) -> *mut c_void {
+    dlopen(name, flags)
+}
+
+#[no_mangle]
 pub extern "C" fn dlsym(_handle: *mut c_void, _name: *const c_char) -> *mut c_void {
     FAILED.store(true, Ordering::Relaxed);
     null_mut()
