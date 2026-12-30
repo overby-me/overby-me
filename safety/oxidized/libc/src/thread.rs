@@ -11,8 +11,8 @@ use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use libc::{pthread_attr_t, pthread_key_t, pthread_t, Elf64_Phdr, EAGAIN, EINVAL, ESRCH};
 
 const PAGE: usize = 4096;
-/// The least that POSIX allows. glibc has 1024, of which nobody needs so many.
-pub const KEYS: usize = 128;
+/// PTHREAD_KEYS_MAX, as in glibc. The first ones have a place in each thread, and the others get one when they are used.
+pub const KEYS: usize = 1024;
 /// What `pthread_create()` gives without other instructions, as glibc does with the usual limit.
 const DEFAULT_STACK: usize = 8 << 20;
 
@@ -35,7 +35,8 @@ pub struct Tcb {
     stack_len: usize,
     start: Option<extern "C" fn(*mut c_void) -> *mut c_void>,
     value: *mut c_void,
-    keys: [*mut c_void; KEYS],
+    near: [Value; NEAR],
+    far: *mut Value,
 }
 
 const JOINABLE: u32 = 0;
@@ -565,21 +566,60 @@ pub unsafe extern "C" fn pthread_getcpuclockid(
 
 type Destructor = Option<unsafe extern "C" fn(*mut c_void)>;
 
-struct Keys(UnsafeCell<[Option<Destructor>; KEYS]>, Lock);
-// SAFETY: only used with the lock, and read by a thread that ends.
+/// A key is there if its number is odd. The number goes up when it comes and when it goes, so what threads still have for the last one that was here
+/// does not count for the next.
+struct Key {
+    number: AtomicUsize,
+    destructor: UnsafeCell<Destructor>,
+}
+struct Keys([Key; KEYS], Lock);
+// SAFETY: destructors are only used with the lock.
 unsafe impl Sync for Keys {}
-static KEY: Keys = Keys(UnsafeCell::new([None; KEYS]), Lock::new());
+static KEY: Keys = Keys(
+    [const {
+        Key {
+            number: AtomicUsize::new(0),
+            destructor: UnsafeCell::new(None),
+        }
+    }; KEYS],
+    Lock::new(),
+);
+
+/// What a thread has for a key.
+#[derive(Clone, Copy)]
+struct Value {
+    number: usize,
+    value: *mut c_void,
+}
+
+/// How often destructors run that leave something behind again: PTHREAD_DESTRUCTOR_ITERATIONS.
+pub const ITERATIONS: usize = 4;
+const NEAR: usize = 32;
+const FAR: usize = KEYS - NEAR;
+
+/// `None` if there is no such key. The place is null if the thread has no memory for this one yet.
+unsafe fn find(key: pthread_key_t) -> Option<(usize, *mut Value)> {
+    let key = key as usize;
+    let number = KEY.0.get(key)?.number.load(Ordering::Acquire);
+    let t = thread_pointer();
+    let place = if key < NEAR {
+        &raw mut (*t).near[key]
+    } else if (*t).far.is_null() {
+        null_mut()
+    } else {
+        (*t).far.add(key - NEAR)
+    };
+    (number % 2 == 1).then_some((number, place))
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn pthread_key_create(key: *mut pthread_key_t, f: Destructor) -> c_int {
     KEY.1.lock();
-    let r = match (*KEY.0.get())
-        .iter_mut()
-        .enumerate()
-        .find(|(_, k)| k.is_none())
-    {
-        Some((i, slot)) => {
-            *slot = Some(f);
+    let free = |k: &Key| k.number.load(Ordering::Relaxed) % 2 == 0;
+    let r = match KEY.0.iter().position(free) {
+        Some(i) => {
+            *KEY.0[i].destructor.get() = f;
+            KEY.0[i].number.fetch_add(1, Ordering::Release);
             *key = i as pthread_key_t;
             0
         }
@@ -589,56 +629,82 @@ pub unsafe extern "C" fn pthread_key_create(key: *mut pthread_key_t, f: Destruct
     r
 }
 
-/// Another thread may still have a value for it. Whoever gets the key next would see it in that thread, as POSIX warns.
 #[no_mangle]
 pub unsafe extern "C" fn pthread_key_delete(key: pthread_key_t) -> c_int {
-    if key as usize >= KEYS {
-        return EINVAL;
-    }
     KEY.1.lock();
-    (*KEY.0.get())[key as usize] = None;
+    let is_there = find(key).is_some();
+    if is_there {
+        KEY.0[key as usize].number.fetch_add(1, Ordering::Release);
+    }
     KEY.1.unlock();
-    (*thread_pointer()).keys[key as usize] = null_mut();
-    0
+    if is_there {
+        0
+    } else {
+        EINVAL
+    }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn pthread_setspecific(key: pthread_key_t, value: *const c_void) -> c_int {
-    if key as usize >= KEYS {
+    let Some((number, mut place)) = find(key) else {
         return EINVAL;
+    };
+    if place.is_null() {
+        if value.is_null() {
+            return 0;
+        }
+        let far = crate::malloc::calloc(FAR, size_of::<Value>()).cast::<Value>();
+        if far.is_null() {
+            return libc::ENOMEM;
+        }
+        (*thread_pointer()).far = far;
+        place = far.add(key as usize - NEAR);
     }
-    (*thread_pointer()).keys[key as usize] = value.cast_mut();
+    *place = Value {
+        number,
+        value: value.cast_mut(),
+    };
     0
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn pthread_getspecific(key: pthread_key_t) -> *mut c_void {
-    if key as usize >= KEYS {
-        return null_mut();
+    match find(key) {
+        Some((number, place)) if !place.is_null() && (*place).number == number => (*place).value,
+        _ => null_mut(),
     }
-    (*thread_pointer()).keys[key as usize]
 }
 
 unsafe fn run_keys() {
     let t = thread_pointer();
-    for _ in 0..4 {
+    for _ in 0..ITERATIONS {
         let mut again = false;
-        for i in 0..KEYS {
-            let value = core::mem::replace(&mut (*t).keys[i], null_mut());
-            if !value.is_null() {
-                KEY.1.lock();
-                let f = (*KEY.0.get())[i];
-                KEY.1.unlock();
-                if let Some(Some(f)) = f {
-                    f(value);
-                    again = true;
-                }
+        let last = if (*t).far.is_null() { NEAR } else { KEYS };
+        for (i, key) in KEY.0.iter().enumerate().take(last) {
+            let Some((number, place)) = find(i as pthread_key_t) else {
+                continue;
+            };
+            let Value {
+                number: then,
+                value,
+            } = *place;
+            if value.is_null() || then != number {
+                continue;
+            }
+            (*place).value = null_mut();
+            KEY.1.lock();
+            let f = *key.destructor.get();
+            KEY.1.unlock();
+            if let Some(f) = f {
+                f(value);
+                again = true;
             }
         }
         if !again {
             break;
         }
     }
+    crate::malloc::free(core::mem::replace(&mut (*t).far, null_mut()).cast());
 }
 
 /// Destructors of thread variables, the last one first.

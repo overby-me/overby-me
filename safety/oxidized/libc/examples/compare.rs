@@ -1214,6 +1214,210 @@ fn signals() {
     }
 }
 
+/// What goes wrong when something is written or closed, which nobody sees who does not look.
+fn errors() {
+    extern "C" fn nothing(_: c_int) {}
+    let show = |what: &str, r: isize| println!("{what}: {r} {}", if r < 0 { errno() } else { 0 });
+    let handle = |s: c_int, f: usize, flags: c_int| unsafe {
+        let mut a: libc::sigaction = std::mem::zeroed();
+        a.sa_sigaction = f;
+        a.sa_flags = flags;
+        libc::sigaction(s, &raw const a, null_mut())
+    };
+    let alarm = |usec: i64| unsafe {
+        let once = libc::itimerval {
+            it_interval: std::mem::zeroed(),
+            it_value: libc::timeval {
+                tv_sec: 0,
+                tv_usec: usec,
+            },
+        };
+        libc::setitimer(libc::ITIMER_REAL, &raw const once, null_mut())
+    };
+    let pipe = |flags: c_int| {
+        let mut p = [-1; 2];
+        assert_eq!(
+            unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC | flags) },
+            0
+        );
+        p
+    };
+    let data = vec![b'x'; 200_000];
+    let p = data.as_ptr().cast::<c_void>();
+    unsafe {
+        let read_only = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
+        let full = libc::open(c"/dev/full".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+        let v = [libc::iovec {
+            iov_base: p.cast_mut(),
+            iov_len: 10,
+        }; 2];
+        for (name, fd) in [
+            ("none", -1),
+            ("no such", 9_999),
+            ("read only", read_only),
+            ("full", full),
+        ] {
+            show(&format!("write to {name}"), libc::write(fd, p, 10));
+            show("nothing", libc::write(fd, p, 0));
+            show("writev", libc::writev(fd, v.as_ptr(), 2));
+            show("pwrite", libc::pwrite(fd, p, 10, 5));
+            show("pwritev", libc::pwritev(fd, v.as_ptr(), 2, 5));
+            show("send", libc::send(fd, p, 10, 0));
+            show("fsync", libc::fsync(fd) as isize);
+            show("fdatasync", libc::fdatasync(fd) as isize);
+            show("ftruncate", libc::ftruncate(fd, 0) as isize);
+            show("fallocate", libc::fallocate(fd, 0, 0, 10) as isize);
+            show("posix_fallocate", libc::posix_fallocate(fd, 0, 10) as isize);
+            show("dup2", libc::dup2(fd, 9_998).signum() as isize);
+            show("dup3", libc::dup3(fd, fd, 0) as isize);
+        }
+        show("bad address", libc::write(full, 1 as *const c_void, 10));
+        let [r, w] = pipe(0);
+        show(
+            "bad address for a pipe",
+            libc::write(w, 1 as *const c_void, 10),
+        );
+        show("negative offset", libc::pwrite(full, p, 10, -1));
+        show("too many parts", libc::writev(w, v.as_ptr(), 100_000));
+        show("sync a pipe", libc::fsync(w) as isize);
+        // A close is the end of the number, whatever it returns.
+        clear();
+        show("close", libc::close(r) as isize);
+        println!("errno afterwards: {}", errno());
+        show("close twice", libc::close(r) as isize);
+        show("close none", libc::close(-1) as isize);
+        show("close_range", libc::close_range(5, 4, 0) as isize);
+        handle(libc::SIGPIPE, libc::SIG_IGN, 0);
+        show("nobody reads", libc::write(w, p, 10));
+        show("nobody reads, writev", libc::writev(w, v.as_ptr(), 2));
+        libc::close(w);
+        let mut s = [-1; 2];
+        libc::socketpair(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+            0,
+            s.as_mut_ptr(),
+        );
+        libc::close(s[1]);
+        show("nobody at the socket", libc::send(s[0], p, 10, 0));
+        show(
+            "nor with MSG_NOSIGNAL",
+            libc::send(s[0], p, 10, libc::MSG_NOSIGNAL),
+        );
+        libc::close(s[0]);
+
+        let [r, w] = pipe(libc::O_NONBLOCK);
+        let mut sent = Vec::new();
+        loop {
+            let n = libc::write(w, p, data.len());
+            sent.push(n);
+            if n < 0 {
+                break;
+            }
+        }
+        println!("without waiting: {sent:?} {}", errno());
+        libc::close(r);
+        libc::close(w);
+
+        // A signal ends a wait, unless something is written already.
+        handle(libc::SIGALRM, nothing as extern "C" fn(c_int) as usize, 0);
+        let [r, w] = pipe(0);
+        alarm(50_000);
+        show("cut short after a part", libc::write(w, p, data.len()));
+        alarm(50_000);
+        show("cut short", libc::write(w, p, 10));
+        let mut b = vec![0_u8; 100_000];
+        while libc::read(r, b.as_mut_ptr().cast(), b.len()) == b.len() as isize {}
+        alarm(50_000);
+        show("read cut short", libc::read(r, b.as_mut_ptr().cast(), 10));
+        alarm(50_000);
+        let mut wait = libc::pollfd {
+            fd: r,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        show(
+            "poll cut short",
+            libc::poll(&raw mut wait, 1, 5_000) as isize,
+        );
+        // With SA_RESTART it goes on.
+        handle(
+            libc::SIGALRM,
+            nothing as extern "C" fn(c_int) as usize,
+            libc::SA_RESTART,
+        );
+        alarm(50_000);
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            libc::write(w, c"late".as_ptr().cast(), 4)
+        });
+        show("read goes on", libc::read(r, b.as_mut_ptr().cast(), 10));
+        writer.join().unwrap();
+        libc::close(r);
+        libc::close(w);
+        handle(libc::SIGALRM, libc::SIG_DFL, 0);
+
+        // A file that may not grow.
+        let pid = libc::fork();
+        if pid == 0 {
+            let limit = libc::rlimit {
+                rlim_cur: 15,
+                rlim_max: 15,
+            };
+            libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit);
+            handle(libc::SIGXFSZ, libc::SIG_IGN, 0);
+            let fd = libc::memfd_create(c"limited".as_ptr(), 0);
+            let (a, b) = (libc::write(fd, p, 20), libc::write(fd, p, 20));
+            libc::_exit(c_int::from(!(a == 15 && b == -1 && errno() == libc::EFBIG)));
+        }
+        let mut status = -1;
+        libc::waitpid(pid, &raw mut status, 0);
+        println!("a limit for files: {status}");
+        // SIGPIPE ends a program that does not ask for anything else.
+        let pid = libc::fork();
+        if pid == 0 {
+            handle(libc::SIGPIPE, libc::SIG_DFL, 0);
+            let [r, w] = pipe(0);
+            libc::close(r);
+            libc::write(w, p, 10);
+            libc::_exit(0);
+        }
+        libc::waitpid(pid, &raw mut status, 0);
+        println!("SIGPIPE: {status}");
+
+        // Whoever looks only at the end has to see it there.
+        extern "C" {
+            fn fileno(f: *mut libc::FILE) -> c_int;
+        }
+        for flush in [true, false] {
+            let f = libc::fdopen(libc::dup(full), c"w".as_ptr());
+            println!("a stream: {}", fileno(f) > 0);
+            libc::fputs(c"text".as_ptr(), f);
+            if flush {
+                clear();
+                println!(
+                    "fflush: {} {}, ferror: {}",
+                    libc::fflush(f),
+                    errno(),
+                    libc::ferror(f) != 0
+                );
+                println!("once more: {}", libc::ferror(f) != 0);
+            } else {
+                clear();
+                println!("fclose: {} {}", libc::fclose(f), errno());
+            }
+        }
+        let f = libc::fdopen(libc::dup(full), c"w".as_ptr());
+        libc::close(fileno(f));
+        clear();
+        println!("fclose of what is closed: {} {}", libc::fclose(f), errno());
+        for fd in [read_only, full, 9_998] {
+            libc::close(fd);
+        }
+        handle(libc::SIGPIPE, libc::SIG_DFL, 0);
+    }
+}
+
 fn processes() {
     use std::process::Command;
     unsafe {
@@ -1366,6 +1570,8 @@ fn processes() {
             ("THREADS", libc::_SC_THREADS),
             ("TIMEOUTS", libc::_SC_TIMEOUTS),
             ("TIMERS", libc::_SC_TIMERS),
+            ("KEYS", libc::_SC_THREAD_KEYS_MAX),
+            ("ITERATIONS", libc::_SC_THREAD_DESTRUCTOR_ITERATIONS),
             ("bad", 99_999),
         ] {
             println!("sysconf {name} {}", libc::sysconf(what));
@@ -1373,7 +1579,130 @@ fn processes() {
     }
 }
 
+/// Values that threads have for a key, and what becomes of them.
+fn keys() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Barrier;
+    static RUNS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+    static AGAIN: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "C" fn once(_: *mut c_void) {
+        RUNS[0].fetch_add(1, Ordering::Relaxed);
+    }
+    unsafe extern "C" fn always(v: *mut c_void) {
+        RUNS[1].fetch_add(1, Ordering::Relaxed);
+        unsafe { libc::pthread_setspecific(AGAIN.load(Ordering::Relaxed), v) };
+    }
+    unsafe extern "C" fn never(_: *mut c_void) {
+        RUNS[2].fetch_add(1, Ordering::Relaxed);
+    }
+    let value = |n: usize| n as *const c_void;
+    unsafe {
+        let mut all = Vec::new();
+        let last = loop {
+            let mut key = 0;
+            let r = libc::pthread_key_create(&raw mut key, Some(once));
+            if r != 0 {
+                break r;
+            }
+            all.push(key);
+        };
+        // Some are taken by the C library, or by Rust.
+        println!("keys: {} {last}", all.len() > 1000);
+        // Rust wants one for its own threads.
+        for key in all.split_off(all.len() - 8) {
+            libc::pthread_key_delete(key);
+        }
+        for key in &all {
+            assert_eq!(libc::pthread_setspecific(*key, value(*key as usize + 1)), 0);
+        }
+        println!(
+            "each has its own: {}",
+            all.iter()
+                .all(|key| libc::pthread_getspecific(*key) as usize == *key as usize + 1)
+        );
+        let n = all.len();
+        let used = all.clone();
+        std::thread::spawn(move || {
+            assert!(used
+                .iter()
+                .all(|key| libc::pthread_getspecific(*key).is_null()));
+            for key in used.iter().step_by(2) {
+                libc::pthread_setspecific(*key, value(1));
+            }
+        })
+        .join()
+        .unwrap();
+        println!(
+            "destructors: {}",
+            RUNS[0].load(Ordering::Relaxed) as usize == n.div_ceil(2)
+        );
+        // A new key may get the number of an old one, and has nothing in any thread.
+        let (one, other) = (Barrier::new(2), Barrier::new(2));
+        let theirs = all.clone();
+        std::thread::scope(|s| {
+            let of_thread = s.spawn(|| {
+                let set = theirs
+                    .iter()
+                    .filter(|key| libc::pthread_setspecific(**key, value(7)) == 0)
+                    .count();
+                one.wait();
+                other.wait();
+                let left = theirs
+                    .iter()
+                    .filter(|key| !libc::pthread_getspecific(**key).is_null())
+                    .count();
+                (set == theirs.len(), left)
+            });
+            one.wait();
+            let deleted = all
+                .iter()
+                .filter(|key| libc::pthread_key_delete(**key) == 0)
+                .count();
+            println!(
+                "deleted: {}, and once more: {}",
+                deleted == n,
+                libc::pthread_key_delete(all[0])
+            );
+            println!(
+                "without a key: {} {:?} {}",
+                libc::pthread_setspecific(all[0], value(1)),
+                libc::pthread_getspecific(all[0]),
+                libc::pthread_setspecific(99_999, value(1))
+            );
+            let mut key = 0;
+            for old in &mut all {
+                assert_eq!(libc::pthread_key_create(&raw mut key, Some(never)), 0);
+                *old = key;
+            }
+            println!(
+                "new ones are empty: {}",
+                all.iter()
+                    .all(|key| libc::pthread_getspecific(*key).is_null())
+            );
+            other.wait();
+            println!("in the other thread: {:?}", of_thread.join().unwrap());
+        });
+        for key in &all[1..] {
+            libc::pthread_key_delete(*key);
+        }
+        let mut key = 0;
+        libc::pthread_key_create(&raw mut key, Some(always));
+        AGAIN.store(key, Ordering::Relaxed);
+        std::thread::spawn(move || libc::pthread_setspecific(key, value(1)))
+            .join()
+            .unwrap();
+        libc::pthread_key_delete(key);
+        libc::pthread_key_delete(all[0]);
+        println!(
+            "again and again: {}, never: {}",
+            RUNS[1].load(Ordering::Relaxed),
+            RUNS[2].load(Ordering::Relaxed)
+        );
+    }
+}
+
 fn threads() {
+    keys();
     use std::sync::{mpsc, Arc, Barrier, Condvar, Mutex};
     std::thread_local!(static LOCAL: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) });
     let total = Arc::new(Mutex::new(0_u64));
@@ -1938,7 +2267,17 @@ fn name_server() {
                 &[0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, i],
             )
         };
-        let (mut code, mut flags) = (0, 0x80);
+        let (mut code, mut flags, mut more) = (0, 0x80, 0_u8);
+        let alias = |from: &str, to: &str| record(&name(from), 5, &name(to));
+        let raw = |owner: &[u8], kind: u8, class: u8, len: u16, data: &[u8]| {
+            [
+                owner,
+                &[0, kind, 0, class, 0, 0, 0, 60],
+                &len.to_be_bytes()[..],
+                data,
+            ]
+            .concat()
+        };
         let records: Vec<Vec<u8>> =
             match (asked.trim_end_matches('.').to_lowercase().as_str(), kind) {
                 ("a.test" | "short.test", 1) => vec![four(1), four(2)],
@@ -1952,6 +2291,89 @@ fn name_server() {
                 ("big.test", 1) => {
                     flags = 0x82;
                     vec![four(1)]
+                }
+                ("loop.test", 1) => vec![alias("loop.test", "loop.test")],
+                ("round.test", 1) => {
+                    vec![alias("round.test", "b.test"), alias("b.test", "round.test")]
+                }
+                ("chain.test", 1) => vec![
+                    alias("chain.test", "b.test"),
+                    alias("b.test", "c.test"),
+                    alias("c.test", "d.test"),
+                    record(&name("d.test"), 1, &[192, 0, 2, 20]),
+                ],
+                ("backwards.test", 1) => vec![
+                    record(&name("c.test"), 1, &[192, 0, 2, 21]),
+                    alias("b.test", "c.test"),
+                    alias("backwards.test", "b.test"),
+                ],
+                ("dangling.test", 1) => vec![alias("dangling.test", "nowhere.test")],
+                ("foreign.test", 1) => vec![record(&name("other.test"), 1, &[192, 0, 2, 22])],
+                ("mixed.test", 1) => {
+                    vec![record(&name("other.test"), 1, &[192, 0, 2, 23]), four(24)]
+                }
+                ("five.test", 1) => vec![raw(me, 1, 1, 5, &[192, 0, 2, 25, 1]), four(26)],
+                ("three.test", 1) => vec![raw(me, 1, 1, 3, &[192, 0, 2])],
+                ("short-record.test", 1) => vec![four(27), raw(me, 1, 1, 400, &[192, 0, 2, 28])],
+                ("class.test", 1) => vec![raw(me, 1, 3, 4, &[192, 0, 2, 29]), four(30)],
+                ("signed.test", 1) => vec![
+                    four(31),
+                    record(me, 46, &[7; 40]),
+                    record(me, 16, b"\x04text"),
+                    four(32),
+                ],
+                ("pointer.test", 1) => {
+                    // The name of the record leads to itself.
+                    let at = end + 4;
+                    vec![raw(
+                        &[0xc0 | (at >> 8) as u8, at as u8],
+                        1,
+                        1,
+                        4,
+                        &[192, 0, 2, 33],
+                    )]
+                }
+                ("far.test", 1) => vec![raw(&[0xff, 0xff], 1, 1, 4, &[192, 0, 2, 34])],
+                ("count.test", 1) => {
+                    more = 5;
+                    vec![four(35)]
+                }
+                ("many.test", 1) if stream => (1..=250).map(four).collect(),
+                ("many.test", 1) => {
+                    flags = 0x82;
+                    vec![]
+                }
+                ("long.test", 1) => (1..=60).map(four).collect(),
+                ("cut.test", 1) => {
+                    flags = 0x82;
+                    vec![four(36)]
+                }
+                ("wild*.test" | "under_score.test", 1) => vec![four(37)],
+                ("odd-alias.test", 1) => vec![
+                    alias("odd-alias.test", "we ird.test"),
+                    record(&name("we ird.test"), 1, &[192, 0, 2, 38]),
+                ],
+                ("only6.test", 28) => vec![six(6)],
+                ("half.test", 1) => vec![four(39)],
+                ("half.test", 28) => {
+                    code = 2;
+                    vec![]
+                }
+                ("gone-with.test", 1) => {
+                    code = 3;
+                    vec![four(40)]
+                }
+                ("refused.test", _) => {
+                    code = 5;
+                    vec![]
+                }
+                ("empty.test", _) => vec![],
+                (n, _)
+                    if n != "missing.test"
+                        && n.ends_with(".test")
+                        && !n.trim_end_matches(".test").contains(['.', 'l']) =>
+                {
+                    vec![]
                 }
                 ("4.2.0.192.in-addr.arpa", 12) => vec![record(me, 12, &name("name.test"))],
                 ("only4.test" | "alias.test" | "big.test", _) => vec![],
@@ -1972,7 +2394,7 @@ fn name_server() {
             0,
             1,
             0,
-            records.len() as u8,
+            records.len() as u8 + more,
             0,
             0,
             0,
@@ -2017,6 +2439,32 @@ fn name_server() {
 fn names() {
     name_server();
     for name in [
+        "loop.test",
+        "round.test",
+        "chain.test",
+        "backwards.test",
+        "dangling.test",
+        "foreign.test",
+        "mixed.test",
+        "five.test",
+        "three.test",
+        "short-record.test",
+        "class.test",
+        "signed.test",
+        "pointer.test",
+        "far.test",
+        "count.test",
+        "many.test",
+        "long.test",
+        "cut.test",
+        "wild*.test",
+        "under_score.test",
+        "odd-alias.test",
+        "only6.test",
+        "half.test",
+        "gone-with.test",
+        "refused.test",
+        "empty.test",
         "a.test",
         "A.TEST.",
         "short",
@@ -2031,8 +2479,10 @@ fn names() {
         &"l".repeat(70),
     ] {
         for family in [0, libc::AF_INET, libc::AF_INET6] {
-            // glibc says something else for one family, by the last domain that it has tried.
-            if family != 0 && ["broken.test", "silent.test"].contains(&name) {
+            // glibc says something else for one family, by the last domain that it has tried, and takes other classes if it asks for both families.
+            if family != 0 && ["broken.test", "silent.test", "refused.test"].contains(&name)
+                || family == 0 && name == "class.test"
+            {
                 continue;
             }
             let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
@@ -2199,6 +2649,7 @@ fn main() {
     run("characters", &characters);
     run("users", &users);
     run("signals", &signals);
+    run("errors", &errors);
     run("processes", &processes);
     run("terminals", &terminals);
     run("network", &network);

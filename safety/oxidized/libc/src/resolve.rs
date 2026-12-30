@@ -9,7 +9,7 @@ use libc::{addrinfo, sockaddr, sockaddr_in, sockaddr_in6};
 
 pub const EAI_ADDRFAMILY: c_int = -9;
 const MAX_FILE: usize = 16 << 20;
-const MAX_ADDRESSES: usize = 48;
+const MAX_ADDRESSES: usize = 512;
 const A: u16 = 1;
 const PTR: u16 = 12;
 const AAAA: u16 = 28;
@@ -418,42 +418,88 @@ enum Answer {
     Found,
     /// The name is there, but not what we want of it.
     Nothing,
+    /// There is something, of which nothing is about the name, or which makes no sense.
+    Useless,
     NoName,
     Failed,
 }
 
-/// Every record of the kind that we have asked for. The server has followed the aliases.
-fn parse(p: &[u8], kind: u16, mut each: impl FnMut(&[u8], usize)) -> Answer {
+/// Whether the names at both places are the same. `None` if one is broken.
+fn same_name(p: &[u8], mut a: usize, mut b: usize) -> Option<bool> {
+    let label = |at: &mut usize| -> Option<&[u8]> {
+        for _ in 0..128 {
+            let n = usize::from(*p.get(*at)?);
+            match n >> 6 {
+                0 => {
+                    let l = p.get(*at + 1..*at + 1 + n)?;
+                    *at += 1 + n;
+                    return Some(l);
+                }
+                3 => *at = (n & 0x3f) << 8 | usize::from(*p.get(*at + 1)?),
+                _ => return None,
+            }
+        }
+        None
+    };
+    for _ in 0..128 {
+        let (x, y) = (label(&mut a)?, label(&mut b)?);
+        if !x.eq_ignore_ascii_case(y) {
+            return Some(false);
+        }
+        if x.is_empty() {
+            return Some(true);
+        }
+    }
+    None
+}
+
+/// Every record of the kind that we have asked for, if it is about the name, or about one that an alias before it leads to. Whatever else a server
+/// adds is none of its business. How many there are, or `None` if a part of the answer is broken.
+fn records(p: &[u8], kind: u16, mut each: impl FnMut(&[u8], usize)) -> Option<usize> {
+    const CNAME: u16 = 5;
+    let count = u16::from_be_bytes([p[6], p[7]]);
+    let (mut found, mut owner) = (0, 12);
+    let mut at = skip_name(p, 12, None)? + 4;
+    for _ in 0..count {
+        let name = at;
+        at = skip_name(p, at, None)?;
+        let head = p.get(at..at + 10)?;
+        let len = usize::from(u16::from_be_bytes([head[8], head[9]]));
+        at += 10;
+        let data = p.get(at..at + len)?;
+        let is = u16::from_be_bytes([head[0], head[1]]);
+        if head[2..4] == [0, 1] && (is == kind || is == CNAME) && same_name(p, name, owner)? {
+            if is == CNAME {
+                owner = at;
+            } else if match kind {
+                A => len == 4,
+                AAAA => len == 16,
+                _ => true,
+            } {
+                each(data, at);
+                found += 1;
+            }
+        }
+        at += len;
+    }
+    Some(found)
+}
+
+fn parse(p: &[u8], kind: u16, each: impl FnMut(&[u8], usize)) -> Answer {
     match p[3] & 15 {
         0 => {}
         3 => return Answer::NoName,
         _ => return Answer::Failed,
     }
-    let count = u16::from_be_bytes([p[6], p[7]]);
-    let mut found = false;
-    let mut walk = || {
-        let mut at = skip_name(p, 12, None)? + 4;
-        for _ in 0..count {
-            at = skip_name(p, at, None)?;
-            let head = p.get(at..at + 10)?;
-            let len = usize::from(u16::from_be_bytes([head[8], head[9]]));
-            let data = p.get(at + 10..at + 10 + len)?;
-            if head[..4] == [(kind >> 8) as u8, kind as u8, 0, 1] {
-                each(data, at + 10);
-                found = true;
-            }
-            at += 10 + len;
-        }
-        Some(())
-    };
-    if walk().is_none() && !found {
-        return Answer::Failed;
+    if p[6..8] == [0, 0] {
+        return Answer::Nothing;
     }
-    if found {
-        Answer::Found
-    } else {
-        Answer::Nothing
+    // Nothing of it counts if the end is broken, so look at all of it first.
+    if records(p, kind, |_, _| ()).unwrap_or(0) == 0 {
+        return Answer::Useless;
     }
+    records(p, kind, each);
+    Answer::Found
 }
 
 unsafe fn query(
@@ -490,7 +536,7 @@ unsafe fn lookup(c: &Config, name: &Name, families: [bool; 2], out: &mut Address
     let Some(mut packet) = Packet::new() else {
         return Answer::Failed;
     };
-    let (mut found, mut failed, mut missing) = (false, false, false);
+    let (mut failed, mut missing, mut useless) = (false, false, false);
     for (kind, wanted) in [(AAAA, families[1]), (A, families[0])] {
         if !wanted {
             continue;
@@ -503,14 +549,17 @@ unsafe fn lookup(c: &Config, name: &Name, families: [bool; 2], out: &mut Address
             }
         });
         match r {
-            Answer::Found => found = true,
+            Answer::Found => {}
             Answer::Nothing => {}
+            Answer::Useless => useless = true,
             Answer::NoName => missing = true,
             Answer::Failed => failed = true,
         }
     }
-    if found {
+    if out.len > 0 {
         Answer::Found
+    } else if useless {
+        Answer::Useless
     } else if missing {
         Answer::NoName
     } else if failed {
@@ -552,36 +601,58 @@ unsafe fn search(name: &[u8], families: [bool; 2], out: &mut Addresses) -> c_int
         }
         return 0;
     }
+    // A host has no other name than this, whatever the servers say.
+    if name.starts_with(b"-")
+        || !name
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    {
+        return libc::EAI_NONAME;
+    }
     let c = Config::read();
-    let mut worst = libc::EAI_NONAME;
-    let mut attempt = |parts: &[&[u8]]| {
+    // `Ok` is the end of the search.
+    let mut attempt = |parts: &[&[u8]]| -> Result<c_int, c_int> {
         let Some(name) = Name::new(parts) else {
-            return false;
+            return Err(libc::EAI_NONAME);
         };
         match lookup(&c, &name, families, out) {
-            Answer::Found => return true,
-            Answer::Failed => worst = libc::EAI_AGAIN,
-            Answer::Nothing if worst == libc::EAI_NONAME => worst = libc::EAI_NODATA,
-            _ => {}
+            Answer::Found => Ok(0),
+            // glibc says one thing for both families, and the other for one.
+            Answer::Useless if families == [true; 2] => Ok(libc::EAI_NONAME),
+            Answer::Useless => Ok(libc::EAI_NODATA),
+            Answer::Failed => Err(libc::EAI_AGAIN),
+            Answer::Nothing => Err(libc::EAI_NODATA),
+            Answer::NoName => Err(libc::EAI_NONAME),
         }
-        false
     };
     let whole = name.ends_with(b".");
     let dots = name.iter().filter(|c| **c == b'.').count();
-    if (whole || dots >= c.dots) && attempt(&[name]) {
-        return 0;
+    // What became of the name as it is says more than what became of it in a domain.
+    let mut as_it_is = None;
+    if whole || dots >= c.dots {
+        match attempt(&[name]) {
+            Ok(end) => return end,
+            Err(e) => as_it_is = Some(e),
+        }
     }
+    let mut worst = libc::EAI_NONAME;
     if !whole {
-        for domain in c.search() {
-            if domain != b"." && attempt(&[name, domain]) {
-                return 0;
+        for domain in c.search().filter(|d| *d != b".") {
+            match attempt(&[name, domain]) {
+                Ok(end) => return end,
+                Err(e) if worst == libc::EAI_NONAME || e == libc::EAI_AGAIN => worst = e,
+                Err(_) => {}
             }
         }
-        if dots < c.dots && attempt(&[name]) {
-            return 0;
+        if as_it_is.is_none() {
+            match attempt(&[name]) {
+                Ok(end) => return end,
+                Err(e) if worst == libc::EAI_NONAME || e == libc::EAI_AGAIN => worst = e,
+                Err(_) => {}
+            }
         }
     }
-    worst
+    as_it_is.unwrap_or(worst)
 }
 
 /// The name of an address.

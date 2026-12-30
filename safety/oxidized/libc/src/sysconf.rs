@@ -94,6 +94,7 @@ pub unsafe extern "C" fn sysconf(what: c_int) -> c_long {
         _SC_SIGSTKSZ => 65_536,
         libc::_SC_RTSIG_MAX => 32,
         libc::_SC_THREAD_KEYS_MAX => crate::thread::KEYS as c_long,
+        libc::_SC_THREAD_DESTRUCTOR_ITERATIONS => crate::thread::ITERATIONS as c_long,
         libc::_SC_JOB_CONTROL | libc::_SC_SAVED_IDS => 1,
         libc::_SC_VERSION
         | libc::_SC_CLOCK_SELECTION

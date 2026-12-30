@@ -17,19 +17,22 @@ enum Kind {
 pub struct Stream {
     kind: Kind,
     error: bool,
+    /// What went wrong since the last fflush(). Whoever only looks there, or at fclose(), has to learn it as if we had kept the text until then.
+    untold: c_int,
 }
 
 type File = *mut Stream;
 
 #[expect(dead_code, reason = "only used through the three pointers")]
 struct Standard([Stream; 3]);
-// SAFETY: only `error` changes, and it only ever becomes true.
+// SAFETY: only what is known about errors changes, and it is no pointer.
 unsafe impl Sync for Standard {}
 
 const fn standard(fd: c_int) -> Stream {
     Stream {
         kind: Kind::Descriptor(fd),
         error: false,
+        untold: 0,
     }
 }
 
@@ -70,8 +73,18 @@ unsafe fn put(f: File, s: &[u8]) -> bool {
             !new.is_null()
         }
     };
-    (*f).error |= !done;
+    if !done {
+        (*f).error = true;
+        (*f).untold = get();
+    }
     done
+}
+
+unsafe fn tell(f: File) -> c_int {
+    match core::mem::take(&mut (*f).untold) {
+        0 => 0,
+        e => fail(e),
+    }
 }
 
 pub unsafe fn print(f: *mut c_void, format: *const c_char, args: VaList<'_>) -> c_int {
@@ -95,7 +108,11 @@ pub fn flush_all() {}
 unsafe fn new(kind: Kind) -> File {
     let f = crate::malloc::malloc(size_of::<Stream>()).cast::<Stream>();
     if !f.is_null() {
-        f.write(Stream { kind, error: false });
+        f.write(Stream {
+            kind,
+            error: false,
+            untold: 0,
+        });
     }
     f
 }
@@ -117,17 +134,26 @@ pub unsafe extern "C" fn fdopen(fd: c_int, _mode: *const c_char) -> File {
 
 #[no_mangle]
 pub unsafe extern "C" fn fclose(f: File) -> c_int {
-    let r = match (*f).kind {
+    let closed = match (*f).kind {
         Kind::Descriptor(fd) => crate::calls::close(fd),
         Kind::Memory { .. } => 0,
     };
+    let r = tell(f);
     crate::malloc::free(f.cast());
-    r
+    if closed == 0 {
+        r
+    } else {
+        closed
+    }
 }
 
 #[no_mangle]
-pub extern "C" fn fflush(_f: File) -> c_int {
-    0
+pub unsafe extern "C" fn fflush(f: File) -> c_int {
+    if f.is_null() {
+        tell(stdout) | tell(stderr)
+    } else {
+        tell(f)
+    }
 }
 
 #[no_mangle]
