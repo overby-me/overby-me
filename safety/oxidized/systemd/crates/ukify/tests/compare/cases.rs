@@ -8,7 +8,7 @@ use crate::harness::{Case, Random, find_program};
 use crate::inputs::Inputs;
 
 /// Without real ones, which come last
-const KERNELS: usize = 21;
+const KERNELS: usize = 23;
 
 /// The arguments of one call
 #[derive(Default)]
@@ -334,12 +334,18 @@ pub fn sign(r: &mut Random, i: &Inputs) -> Case {
             i.certificate.display()
         ));
     }
+    let has = |a: &Args, name: &str| a.0.iter().any(|a| a.to_string_lossy().contains(name));
+    let mut told = None;
     match r.below(10) {
-        0..4 => a.push("--no-sign-kernel"),
-        4..8 => a.push("--sign-kernel"),
-        _ => {}
+        0..3 => a.push("--no-sign-kernel"),
+        3..6 => a.push("--sign-kernel"),
+        _ if tool != "systemd-sbsign" => {}
+        // Nobody knows whether real ones are signed.
+        _ if has(&a, "/vmlinuz") => a.push("--sign-kernel"),
+        _ if has(&a, "/kernel-signed") => told = Some("--no-sign-kernel"),
+        _ => told = Some("--sign-kernel"),
     }
-    if r.chance(5) {
+    if told.is_none() && r.chance(5) {
         a.push(*r.pick(&[
             "--signing-engine=pkcs11",
             "--signing-provider=pkcs11",
@@ -350,6 +356,7 @@ pub fn sign(r: &mut Random, i: &Inputs) -> Case {
     }
     Case {
         timed: tool != "systemd-sbsign",
+        told,
         ..a.case()
     }
 }

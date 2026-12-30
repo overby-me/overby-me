@@ -65,6 +65,25 @@ fn sections() {
     assert_eq!(pe.write().unwrap(), data);
 }
 
+#[test]
+fn signatures() {
+    let unsigned = image(&[(".text", &[1; 600])]);
+    let directory = 88 + 112 + 4 * 8;
+    for (address, size, signed) in [(0x800u32, 8u32, true), (0, 8, false), (0x800, 0, false)] {
+        let mut data = unsigned.clone();
+        data[directory..][..4].copy_from_slice(&address.to_le_bytes());
+        data[directory + 4..][..4].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(Pe::parse(data).unwrap().is_signed(), signed);
+    }
+    assert!(!Pe::parse(unsigned.clone()).unwrap().is_signed());
+    // Four directories only, so there is no place for signatures
+    let mut data = unsigned;
+    data[88 + 108] = 4;
+    data[directory] = 8;
+    data[directory + 4] = 8;
+    assert!(!Pe::parse(data).unwrap().is_signed());
+}
+
 /// pefile fills up what is missing at the end of the optional header, which then becomes part of the file.
 #[test]
 fn short_header() {

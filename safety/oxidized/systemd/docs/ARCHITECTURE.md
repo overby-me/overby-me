@@ -63,6 +63,13 @@ Some programs use code of another program, as in upstream:
 `crates/ukify` is the one that upstream has in Python. It accepts what Python's argparse and configparser accept, reads PE files as the module
 pefile does, and reports errors as the last line of a traceback, so that images and messages are the same as upstream's.
 
+It calls programs that are not systemd's as upstream does, and works without any of them:
+
+- `readelf` is asked for the version of a kernel only if the header for x86 has none and nobody gave `--uname=`. Without it the version comes
+  from the text `Linux version` in the kernel, as it does for every kernel that is no ELF file.
+- `sbsign` with `sbverify`, or `pesign`, sign for Secure Boot. With `--signtool=systemd-sbsign`, or `SecureBootSigningTool=systemd-sbsign` in
+  uki.conf, neither is called. That has to be said: without it a key means `sbsign`, as upstream has it, and it is an error if that is not there.
+
 ### From a C file to a Rust one
 
 - `src/core/job.c` is `crates/core/src/job.rs`. Where a C file is very long the module has parts: `service.c` is `service.rs` and

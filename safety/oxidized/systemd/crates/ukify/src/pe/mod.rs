@@ -577,6 +577,14 @@ impl Pe {
         Ok(u32_at(&self.headers[*i].1, 0))
     }
 
+    /// Whether somebody has signed it, with whatever key
+    pub fn is_signed(&self) -> bool {
+        self.directories.get(4).is_some_and(|i| {
+            let directory = &self.headers[*i].1;
+            u32_at(directory, 0) != 0 && u32_at(directory, 4) != 0
+        })
+    }
+
     pub fn file(&self, field: FileField) -> u64 {
         u32_at(&self.headers[self.file_header].1, field as usize).into()
     }

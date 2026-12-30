@@ -47,6 +47,8 @@ pub struct Case {
     pub commands: Vec<Vec<OsString>>,
     /// Whether the signature has the time in it, so that both have to run in the same second
     pub timed: bool,
+    /// The option that only upstream's needs, as it does not find out by itself
+    pub told: Option<&'static str>,
     /// What only has to be there, since it is made of random numbers
     pub random: bool,
     /// Whether 60-ukify.install is called, which calls ukify. `@` in these variables and in the arguments stands for the directory.
@@ -169,6 +171,7 @@ struct Side {
     ukify: Vec<String>,
     /// 60-ukify.install
     plugin: Vec<String>,
+    is_upstream: bool,
 }
 
 fn run(side: &Side, case: &Case, dir: &Path) -> Outcome {
@@ -201,6 +204,7 @@ fn run(side: &Side, case: &Case, dir: &Path) -> Outcome {
             command.env("KERNEL_INSTALL_UKIFY", &side.ukify[side.ukify.len() - 1]);
         } else {
             command.args(args);
+            command.args(case.told.filter(|_| side.is_upstream));
         }
         let output = command
             .current_dir(dir)
@@ -309,10 +313,12 @@ pub fn compare(group: &str, make: fn(&mut Random, &Inputs) -> Case) {
     let c = Side {
         plugin: words(&reference.replace("bin/ukify", "lib/kernel/install.d/60-ukify.install")),
         ukify: words(&reference),
+        is_upstream: true,
     };
     let ours = Side {
         plugin: vec![env!("CARGO_BIN_EXE_kernel-install-60-ukify").into()],
         ukify: vec![env!("CARGO_BIN_EXE_ukify").into()],
+        is_upstream: false,
     };
     let dir = std::env::temp_dir().join(format!(
         "ukify-compare-{}-{}",

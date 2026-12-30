@@ -134,6 +134,19 @@ fn splashes(dir: &Path, random: &mut Random) -> Vec<PathBuf> {
     all
 }
 
+/// With a table of signatures that has one, which nobody looks into.
+fn signed(stub: &[u8]) -> Vec<u8> {
+    let mut data = stub.to_vec();
+    data.resize(data.len().next_multiple_of(8), 0);
+    let optional = u32::from_le_bytes(data[60..64].try_into().unwrap()) as usize + 24;
+    let table = [data.len() as u32, 16].map(u32::to_le_bytes).concat();
+    data[optional + 112 + 4 * 8..][..8].copy_from_slice(&table);
+    data.extend(16u32.to_le_bytes());
+    data.extend(0x0002_0200u32.to_le_bytes());
+    data.extend(*b"\x30\x06\x06\x01\x2a\x05\0\0");
+    data
+}
+
 fn kernels(dir: &Path, stub: &[u8]) -> Vec<PathBuf> {
     let generic = b"\x7fELF junk Linux version x Linux version 6.1.2-300.fc37 (mockbuild@x) \0";
     let mut all = vec![
@@ -175,6 +188,13 @@ fn kernels(dir: &Path, stub: &[u8]) -> Vec<PathBuf> {
             zboot(kind, b"data"),
         ));
     }
+    let signed = signed(stub);
+    all.push(write(dir, "kernel-signed", &signed));
+    all.push(write(
+        dir,
+        "kernel-signed-gzip",
+        compress(Compression::Gzip, &signed),
+    ));
     // Real ones, if there are any
     let real = fs::read_dir("/lib/modules").into_iter().flatten().flatten();
     all.extend(

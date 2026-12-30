@@ -320,6 +320,8 @@ libcryptsetup 2.8.8 then.
 - **Accepted**: `--help` goes through systemd's pager (`$SYSTEMD_PAGER`). Upstream takes `$MANPAGER`, and Python 3.14 has colors in it.
 - **Accepted**: the splash image is checked as if Pillow were installed, without which upstream does not look at it.
 - **Accepted**: in the default name of a new certificate the host has no domain if only an alias in `/etc/hosts` has one.
+- **Fixed**: with `--signtool=systemd-sbsign` the kernel is signed if it has no signature yet, as with the other tools. Upstream fails unless
+  `--sign-kernel` or `--no-sign-kernel` is given.
 - **Fixed**: a kernel that begins with `MZ`, but neither is a PE file nor compressed, goes into the image as it is. Upstream forgets its first
   eight bytes.
 - **Fixed**: a stub that wants its sections aligned to more than 64 KiB, which the specification does not allow, is refused. Upstream fills

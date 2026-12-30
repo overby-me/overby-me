@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 use crate::options::{Namespace, Source, Text};
+use crate::pe::Pe;
 use crate::python::{self, repr};
 use crate::tools::{check_call, check_output};
 
@@ -132,9 +133,8 @@ impl SignTool {
                 "No signature table present",
             ),
             Self::SystemdSbsign => {
-                return Err(Error::not_implemented(
-                    "systemd-sbsign cannot yet verify if existing PE binaries are signed",
-                ));
+                // It has no verb for that. What is no PE file it refuses to sign, and says why.
+                return Ok(!Pe::open(input).is_ok_and(|pe| pe.is_signed()));
             }
         };
         Ok(python::decode(&check_output(&cmd)?)?.contains(answer))

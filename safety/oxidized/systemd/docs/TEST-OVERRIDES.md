@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 216 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 252 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -265,7 +265,7 @@ themselves. TEST names are subtests that passed in a VM with our program in upst
 | timedated, timedatectl, timesyncd | 205 | 10 | 11, 33, 9; 71 lines with a time server | TEST-45, TEST-30 |
 | tmpfiles, sysusers | 110 | 8 | 77, 44, with the files | TEST-22, TEST-74 sysusers |
 | udevd, udevadm | 313 | 72 | all 1,456 devices of one machine; `test-udev.py` 167 of 167 | TEST-17, TEST-64 |
-| ukify, its plugin | | 21 | 13,400 command lines at random, of which 7,584 succeed: messages, status and images, byte by byte | `test_ukify.py` 64 of 67; TEST-86, TEST-70, TEST-87 bootctl, sysinstall |
+| ukify, its plugin | | 22 | 13,400 command lines at random, of which 7,584 succeed: messages, status and images, byte by byte | `test_ukify.py` 64 of 67; TEST-86, TEST-70, TEST-87 bootctl, sysinstall |
 | update-helper | | 1 | 4,320 calls, 1,516 of which succeed and call systemctl | TEST-88 |
 | vconsole-setup | 13 | 4 | 6, and 29 on consoles in a VM, with fonts and keymaps | TEST-73 |
 | vmspawn | | 14 | 662 of 678 with the arguments, files and QMP commands for a stand-in of QEMU, of which 357 succeed; 95 of 117 machines in a VM, the rest but one kind are races | TEST-87 vmspawn, vmspawn-drives, vmspawn-nvram, bind-volume, replace-storage |
