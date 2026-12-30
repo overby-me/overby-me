@@ -49,7 +49,7 @@ fn luks1_open() {
         sh(&format!(
             "cryptsetup {quick} --type luks1 --uuid {LUKS_UUID} {options} luksFormat {d} pass; \
              cryptsetup {quick} {separate} luksAddKey --key-slot 5 --key-file pass {d} other; \
-             cryptsetup open {separate} --key-file pass {d} v; {RANDOM}; cryptsetup close v; \
+             cryptsetup open {separate} --key-file pass {d} v; {RANDOM}; cryptsetup close v; rm -f vk; \
              cryptsetup luksDump --batch-mode --dump-volume-key --key-file pass --volume-key-file vk {separate} {d} >/dev/null"
         ));
         let bytes = std::fs::read("vk").unwrap();

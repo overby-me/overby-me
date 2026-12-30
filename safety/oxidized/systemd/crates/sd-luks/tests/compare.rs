@@ -1206,8 +1206,14 @@ fn luks2_tokens() {
     need_vm();
     let plugins = std::env::var("CRYPTSETUP_TOKEN_PLUGINS");
     let plugins = plugins.expect("compare/token-plugin.c, compiled, see docs/TESTING.md");
+    // The libcryptsetup of nixpkgs has a patch and looks for plugins where libraries are.
+    let libraries = std::env::var("LD_LIBRARY_PATH")
+        .map_or_else(|_e| plugins.clone(), |l| format!("{l}:{plugins}"));
     // SAFETY: no other thread of this program looks at its environment.
-    unsafe { std::env::set_var("SYSTEMD_CRYPTSETUP_TOKEN_PATH", plugins) };
+    unsafe {
+        std::env::set_var("SYSTEMD_CRYPTSETUP_TOKEN_PATH", plugins);
+        std::env::set_var("LD_LIBRARY_PATH", libraries);
+    }
     directory();
     let mut t = Tally::default();
     sh(&format!(
