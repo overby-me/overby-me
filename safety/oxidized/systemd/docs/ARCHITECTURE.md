@@ -164,15 +164,15 @@ not there.
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID 1),
 libqrencode (`qrencode`), PCRE2 (`pcre2_util`), libselinux (`selinux`), libapparmor (`apparmor_util`), the TSS (`sd_tpm2::tss`),
-libmicrohttpd (`journal-remote`), libcurl (`sd-http`), libpam (`sd-pam`), libp11-kit (`sd-pkcs11`), liblzma, liblz4 and libzstd (`sd-compress`, where crates stand
-in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`). rustls stands in for GnuTLS and OpenSSL where there is HTTP,
-`sd-tls`. What is security relevant and new here is worth a second look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of
-`sd-tls`, `sd-http`, `sd-pam`, and `sd_tpm2::tss`.
+libmicrohttpd (`journal-remote`), libcurl (`sd-http`), libpam (`sd-pam`), libp11-kit (`sd-pkcs11`), liblzma, liblz4 and libzstd
+(`sd-compress`, where crates stand in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`). rustls stands in for GnuTLS and
+OpenSSL where there is HTTP, `sd-tls`. What is security relevant and new here is worth a second look: the seccomp compiler,
+`sd_basic::selinux`, the X.509 code of `sd-tls`, `sd-http`, `sd-pam`, and `sd_tpm2::tss`.
 
 The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
-source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`. The same goes for the
-translation of libfido2, whose license is BSD-2-Clause: `crates/sd-fido2/LICENSE`, and of the parts of p11-kit that systemd uses, whose license is
-BSD-3-Clause: `crates/sd-pkcs11/src/LICENSE`.
+source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`. The same goes for the translation of libfido2, whose
+license is BSD-2-Clause: `crates/sd-fido2/LICENSE`, and of the parts of p11-kit that systemd uses, whose license is BSD-3-Clause:
+`crates/sd-pkcs11/src/LICENSE`.
 
 ### In use by default
 
