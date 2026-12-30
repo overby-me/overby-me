@@ -6,7 +6,6 @@ const HERE = path self .
 
 def main [...dirs: path] {
     let modules = (open $"($HERE)/c-library.nuon" | default false also
-        | where {|p| $p.unless? == null or ($env | get --optional $p.unless.0) != $p.unless.1 }
         | each {|p| {name: $p.name, also: $p.also, loads: [$"modules for ($p.modules)"]} })
     let programs = ($dirs | each {|d| ^find $d -maxdepth 1 -type f -perm -u+x | lines } | flatten | sort)
     let libraries = ($programs | each {|f|

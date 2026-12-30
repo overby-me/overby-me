@@ -228,7 +228,7 @@ impl Modules {
         result.map(|()| ready)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(libc_in_rust)))]
     pub(crate) fn modules_mut(&mut self) -> &mut [Module] {
         &mut self.modules
     }

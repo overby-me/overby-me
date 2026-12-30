@@ -61,8 +61,10 @@
     "cryptsetup-token-pkcs11"
     "cryptsetup-token-tpm2"
   ];
+  # A program without the C library cannot load drivers in C.
+  allOptions = options // lib.optionalAttrs (cLibrary != null) {DRIVERS = "process";};
   # Only with the option for it, since upstream has nothing like it, and initrds that list files would lack it.
-  unused = lib.optional (options.DRIVERS or "library" != "process") "systemd-driver-host";
+  unused = lib.optional (allOptions.DRIVERS or "library" != "process") "systemd-driver-host";
 in
   rustPlatform.buildRustPackage {
     pname = "oxidized-systemd";
@@ -93,7 +95,7 @@ in
     buildInputs = lib.optionals (!foreign) upstream.buildInputs;
 
     env =
-      lib.mapAttrs' (name: lib.nameValuePair "SYSTEMD_OPTION_${name}") options
+      lib.mapAttrs' (name: lib.nameValuePair "SYSTEMD_OPTION_${name}") allOptions
       # By this cargo chooses the crates, see sd_basic::config.
       // lib.optionalAttrs (options.CRYPTO or "library" == "rust") {RUSTFLAGS = "--cfg crypto_in_rust";};
 

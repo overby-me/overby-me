@@ -14,7 +14,7 @@
   # The same for sd-crypt in the place of libcryptsetup, which has no LUKS, and for our modules in the place of those of Linux-PAM.
   cryptsetupLibrary ? "library",
   pamModules ? "library",
-  # "process" to load drivers in C, for security tokens and TPMs, in a process of their own.
+  # "process" to load drivers in C, for security tokens and TPMs, in a process of their own. With a C library in Rust that is always so.
   drivers ? "library",
   # A C library in Rust for all programs that load nothing with these options, see ../docs/ARCHITECTURE.md. Not for a system that matters either.
   cLibrary ? null,

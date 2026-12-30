@@ -8,10 +8,10 @@
 
 const HERE = (path self | path dirname)
 
-# These are loaded by programs of others. nss-systemd is as well, but the C library has a place for it.
+# These are loaded by programs of others, or load what others write. nss-systemd is as well, but the C library has a place for it.
 const LEFT_OUT = [
     cryptsetup-token-fido2 cryptsetup-token-pkcs11 cryptsetup-token-tpm2 libsystemd libudev nss-myhostname nss-mymachines nss-resolve pam-systemd
-    pam-systemd-home pam-systemd-loadkey systemd-shared
+    pam-systemd-home pam-systemd-loadkey systemd-driver-host systemd-shared
 ]
 # PID 1 has no `main()` of Rust. systemd-executor starts every service, and a small program starts in a third of the time.
 export const ALONE = [systemd systemd-executor]
@@ -21,6 +21,8 @@ def main --wrapped [--libc: path, --separate, --test, --stay: path, ...args: str
     let target = ($env.CARGO_TARGET_DIR? | default $"($project)/target/static" | path expand)
     let host = (^rustc -vV | parse --regex '(?m)^host: (?<h>.*)$' | get 0.h)
     $env.CARGO_TARGET_DIR = $target
+    # systemd-driver-host, on glibc, loads the drivers for all of them.
+    $env.SYSTEMD_OPTION_DRIVERS = "process"
     let flags = $"-C target-feature=+crt-static -C link-arg=-nostartfiles -L native=($libc) -C link-arg=-Wl,-z,pack-relative-relocs --cfg libc_in_rust"
     $env.RUSTFLAGS = $"($env.RUSTFLAGS? | default '') ($flags)"
     if $env.SYSTEMD_OPTION_CRYPTO? == "rust" { $env.RUSTFLAGS += " --cfg crypto_in_rust" }

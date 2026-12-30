@@ -1,11 +1,7 @@
-# Programs that load modules which others write in C, and so need the C library of the system whatever the options are. `also`: there is one without it
-# as well, which executes this one, as NAME-c, when it comes to that. `unless`: an option by which a helper process loads the modules instead.
-# Programs that load a library are not listed here: ./stays.nu finds them by their notes.
+# Programs that load modules which others write in C, and so need the C library of the system. `also`: there is one without it as well, which executes
+# this one, as NAME-c, when it comes to that. Programs that load a library are not listed here: ./stays.nu finds them by their notes.
 [
     {name: systemd-executor, also: true, modules: PAM}
     {name: systemd-userwork, modules: "NSS, for io.systemd.NameServiceSwitch"}
-    {name: homectl, modules: "PKCS#11", unless: [SYSTEMD_OPTION_DRIVERS process]}
-    {name: systemd-cryptenroll, modules: "PKCS#11", unless: [SYSTEMD_OPTION_DRIVERS process]}
-    {name: systemd-cryptsetup, modules: "PKCS#11", unless: [SYSTEMD_OPTION_DRIVERS process]}
-    {name: systemd-homework, modules: "PKCS#11", unless: [SYSTEMD_OPTION_DRIVERS process]}
+    {name: systemd-driver-host, modules: "PKCS#11, and transports to a TPM"}
 ]
