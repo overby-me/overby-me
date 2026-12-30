@@ -15,8 +15,8 @@ use sd_basic::dlsym_table;
 use sd_basic::log::LOG_ERR;
 use sd_event::EventLoop;
 
-use crate::codes::CURLE_GOT_NOTHING;
-use crate::codes::CURLE_PARTIAL_FILE;
+use crate::codes::{CURLE_GOT_NOTHING, CURLE_PARTIAL_FILE};
+use crate::http_client::{Client, ClientOptions, TlsFiles};
 
 use super::*;
 
@@ -782,6 +782,41 @@ fn headers_of_ones_own() {
     assert_eq!(one, ["Host: a", "user-agent: x", "Empty:"]);
     assert_eq!(request(&["Host:"]), ["User-Agent: test/1", "Accept: */*"]);
     assert_eq!(request(&["Host;", "Accept: x"])[0], "Host:");
+}
+
+#[test]
+fn headers_of_requests_with_data() {
+    let server = Server::new();
+    let case = get(vec![close(OK)]);
+    let request = |headers: &[&str], size: usize| {
+        server.start(&case);
+        let mut client = Client::new(ClientOptions {
+            user_agent: "test/1".into(),
+            tls: TlsFiles::default(),
+            timeout: 20 * USEC_PER_SEC,
+        });
+        let headers: Vec<_> = headers.iter().map(|h| (*h).to_owned()).collect();
+        let data = vec![b'x'; size];
+        let r = client.post_data(&server.url(&case), &headers, &data, &mut |_| true);
+        assert_eq!(r.unwrap().status, 200);
+        let head = server.requests.lock().unwrap()[0].clone();
+        let lines = head.lines().skip(3).filter(|l| !l.is_empty());
+        lines.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let form = "Content-Type: application/x-www-form-urlencoded";
+    let ask = "Expect: 100-continue";
+    let one = "Content-Length: 1";
+    let any = "Accept: */*";
+    assert_eq!(request(&[], 1), [any, one, form]);
+    assert_eq!(
+        request(&["Content-Type: a", "Accept: b"], 1),
+        ["Content-Type: a", "Accept: b", one]
+    );
+    assert_eq!(request(&[ask], 1), [any, ask, one, form]);
+    let size = 1024 * 1024 + 1;
+    let long = "Content-Length: 1048577";
+    assert_eq!(request(&[], size), [any, long, form, ask]);
+    assert_eq!(request(&["Expect:"], size), [any, long, form]);
 }
 
 #[test]

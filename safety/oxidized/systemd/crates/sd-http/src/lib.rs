@@ -2,8 +2,9 @@
 //! functions are translated.
 //!
 //! There is: HTTP/1.1, and HTTP/2 over TLS if the server wants it, HTTP and SOCKS proxies from the environment, redirects, `file://`,
-//! international names of hosts, and transfers in an event loop with progress and timeouts. [`http_client`] waits for the answer, [`curl_util`] does not. There is not: other
-//! protocols, HTTP/3, compressed answers, cookies, `.netrc`, and any authentication but what is in the URL or a header.
+//! international names of hosts, and transfers in an event loop with progress and timeouts. [`http_client`] waits for the answer,
+//! [`curl_util`] does not. There is not: other protocols, HTTP/3, compressed answers, cookies, `.netrc`, and any authentication but what
+//! is in the URL or a header.
 
 pub mod codes;
 pub mod curl_util;

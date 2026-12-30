@@ -16,12 +16,14 @@ use std::rc::Rc;
 use sd_basic::stdio::stdout;
 use sd_basic::time::USEC_INFINITY;
 use sd_event::{EventLoop, HasEventLoop};
+use sd_http::codes;
 use sd_http::curl_util::{
     CURLOPT_CUSTOMREQUEST, CURLOPT_FOLLOWLOCATION, CURLOPT_LOCALPORT, CURLOPT_LOCALPORTRANGE,
     CURLOPT_LOW_SPEED_LIMIT, CURLOPT_LOW_SPEED_TIME, CURLOPT_PROTOCOLS_STR, CURLOPT_USERAGENT,
     CURLcode, CurlEasy, CurlGlue, HasCurl, curl_easy_strerror, curl_glue_make, curl_glue_new,
     curl_glue_perform_async,
 };
+use sd_http::http_client::{Client, ClientOptions, TlsFiles};
 
 /// Of the curl whose tests these are. They put it into the headers that they expect.
 const VERSION: &str = "8.23.0";
@@ -48,6 +50,8 @@ struct Config {
     urls: Vec<String>,
     outputs: VecDeque<String>,
     headers: Vec<String>,
+    /// For a request of the kind that systemd-report sends
+    data: Option<Vec<u8>>,
     user_agent: Option<String>,
     request: Option<String>,
     user: Option<String>,
@@ -57,6 +61,7 @@ struct Config {
     include: bool,
     follow: bool,
     write_out: Option<String>,
+    is_json: bool,
     protocols: Option<String>,
     local_port: Option<(i64, i64)>,
     speed: (Option<i64>, Option<i64>),
@@ -77,7 +82,7 @@ impl Config {
                 let mut letters = letters.chars();
                 while let Some(letter) = letters.next() {
                     let behind = letters.as_str().to_owned();
-                    let takes_value = "HAXuxUDowYyK".contains(letter);
+                    let takes_value = "HAXuxUDowYyKd".contains(letter);
                     if takes_value && !behind.is_empty() {
                         rest.push_front(behind);
                         letters = "".chars();
@@ -118,6 +123,20 @@ impl Config {
                 }
                 self.headers.push(header);
             }
+            "-d" | "--data" | "--data-ascii" | "--data-binary" => {
+                let mut data = read_data(&value()?).ok_or_else(missing)?;
+                if name != "--data-binary" {
+                    data.retain(|c| !matches!(c, b'\r' | b'\n' | 0));
+                }
+                self.add_data(&data, b"&");
+            }
+            "--json" => {
+                let data = read_data(&value()?).ok_or_else(missing)?;
+                self.add_data(&data, b"");
+                self.is_json = true;
+            }
+            // Ours waits a second, and the servers answer sooner.
+            "--expect100-timeout" => drop(value()?),
             "-A" | "--user-agent" => self.user_agent = Some(value()?),
             "-X" | "--request" => self.request = Some(value()?),
             "-u" | "--user" => self.user = Some(value()?),
@@ -157,6 +176,32 @@ impl Config {
             _ => return Err(missing()),
         }
         Ok(())
+    }
+
+    fn add_data(&mut self, data: &[u8], between: &[u8]) {
+        match &mut self.data {
+            Some(d) => d.extend([between, data].concat()),
+            None => self.data = Some(data.to_vec()),
+        }
+    }
+
+    /// Those that the program adds to a request with data
+    fn headers_for_data(&self) -> Vec<String> {
+        let mut headers = self.headers.clone();
+        let mut add = |name: &str, value: &str| {
+            let is_name = |h: &String| {
+                let n = h.split([':', ';']).next().unwrap_or_default();
+                n.eq_ignore_ascii_case(name)
+            };
+            if !self.headers.iter().any(is_name) {
+                headers.push(format!("{name}: {value}"));
+            }
+        };
+        if self.is_json {
+            add("Content-Type", "application/json");
+            add("Accept", "application/json");
+        }
+        headers
     }
 
     /// Our programs get their proxy from the environment, and everybody's name and password from the URL.
@@ -204,6 +249,15 @@ impl Config {
     }
 }
 
+/// What comes after `-d`. `None` for the standard input.
+fn read_data(value: &str) -> Option<Vec<u8>> {
+    match value.strip_prefix('@') {
+        Some("-") => None,
+        Some(path) => std::fs::read(path).ok(),
+        None => Some(value.into()),
+    }
+}
+
 /// `[1-3]` or `[a,b]`, but not the address of IPv6.
 fn has_range(url: &str) -> bool {
     url.split('[').skip(1).any(|p| {
@@ -244,6 +298,55 @@ impl Output {
         self.file
             .as_mut()
             .is_some_and(|f| f.write_all(data).is_ok())
+    }
+}
+
+/// With the client that waits for its answer. It has fewer options.
+fn send_data(
+    client: &mut Client,
+    config: &Config,
+    url: &str,
+    output: Option<String>,
+    data: &[u8],
+) -> Result<CURLcode, NotThere> {
+    let method = config.request.as_deref().unwrap_or("POST");
+    let others = [
+        (config.follow, "--location with data"),
+        (config.write_out.is_some(), "--write-out"),
+        (config.dump_header.is_some(), "--dump-header with data"),
+        (config.local_port.is_some(), "--local-port with data"),
+        (method != "POST", "data with another method"),
+    ];
+    if let Some((_, what)) = others.iter().find(|(is_there, _)| *is_there) {
+        return Err(NotThere((*what).into()));
+    }
+    let mut output = Output {
+        path: output.filter(|p| p != "-"),
+        file: None,
+    };
+    let mut body = Vec::new();
+    let r = client.post_data(
+        &config.url(url)?,
+        &config.headers_for_data(),
+        data,
+        &mut |d| {
+            body.extend_from_slice(d);
+            true
+        },
+    );
+    match r {
+        Ok(response) => {
+            if config.include {
+                output.write(&response.lines);
+            }
+            output.write(&body);
+            Ok(0)
+        }
+        Err(e) => {
+            let code = codes::code_of(&e);
+            eprintln!("curl: ({code}) {}", curl_easy_strerror(code));
+            Ok(code)
+        }
     }
 }
 
@@ -386,10 +489,19 @@ fn run() -> Result<CURLcode, NotThere> {
         result: None,
     };
     let glue = curl_glue_new(&mut app).map_err(|_e| NotThere("no event loop".into()))?;
+    let agent = config.user_agent.clone();
+    let mut client = Client::new(ClientOptions {
+        user_agent: agent.unwrap_or_else(|| format!("curl/{VERSION}")),
+        tls: TlsFiles::default(),
+        timeout: USEC_INFINITY,
+    });
     let mut code = 0;
     for url in std::mem::take(&mut config.urls) {
         let output = config.outputs.pop_front();
-        code = transfer(&mut app, &glue, &config, &url, output, &dump)?;
+        code = match &config.data {
+            Some(data) => send_data(&mut client, &config, &url, output, data)?,
+            None => transfer(&mut app, &glue, &config, &url, output, &dump)?,
+        };
     }
     Ok(code)
 }

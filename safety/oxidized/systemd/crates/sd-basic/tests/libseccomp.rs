@@ -1,5 +1,5 @@
 //! libseccomp's own tests, whose programs run once with libseccomp and once with ours in its place (`examples/seccomp_for_tests.rs`).
-//! The `.tests` files next to them say which system calls each filter has to treat how. `unit-tests/libseccomp.nix` builds them.
+//! The `.tests` files next to them say which system calls each filter has to treat how. `unit-tests/tests-of-libraries.nix` builds them.
 //!
 //! libseccomp is under version 2.1 of the LGPL only: run its tests and read these files, but not the sources.
 

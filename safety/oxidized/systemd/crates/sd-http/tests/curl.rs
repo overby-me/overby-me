@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 const ALL: usize = 2138;
 /// The others need something that systemd does not use of the library, or are not about it. Two of these depend on the system: one
 /// has very many open files, one wants `ip6-localhost` in `/etc/hosts`.
-const APPLY: usize = 362;
+const APPLY: usize = 372;
 /// They only fail in the text of the error, after the right status. Our programs have the status only.
 const OTHER_TEXT: [u32; 2] = [728, 2119];
 

@@ -283,7 +283,7 @@ pub struct Response {
     pub status: u16,
     pub(crate) headers: Vec<(String, String)>,
     /// The lines they came from
-    pub(crate) lines: Vec<u8>,
+    pub lines: Vec<u8>,
     /// The beginning of what the server had to say.
     pub body: Vec<u8>,
 }
@@ -711,8 +711,12 @@ impl Client {
         data: &[u8],
         write: WriteFunction<'_>,
     ) -> Result<Response, String> {
+        let has_type = custom(headers, "Content-Type").is_some();
         let mut headers = headers.to_vec();
         headers.push(format!("Content-Length: {}", data.len()));
+        if !has_type {
+            headers.push("Content-Type: application/x-www-form-urlencoded".into());
+        }
         self.perform(url, &headers, &mut Body::Data(data, write))
     }
 
@@ -735,6 +739,13 @@ impl Client {
     }
 }
 
+fn custom<'a>(headers: &'a [String], name: &str) -> Option<&'a str> {
+    headers.iter().find_map(|h| {
+        let (n, value) = h.split_once([':', ';'])?;
+        n.trim().eq_ignore_ascii_case(name).then_some(value.trim())
+    })
+}
+
 impl Request<'_> {
     pub(crate) async fn perform(&self, body: &mut Body<'_>) -> Result<Response, String> {
         let start = now(libc::CLOCK_MONOTONIC);
@@ -744,10 +755,13 @@ impl Request<'_> {
             usec_add(start, self.options.timeout)
         };
         let route = self.route()?;
-        let mut expect = match body {
-            Body::Upload(_) => true,
-            Body::Data(d, _) => d.len() > EXPECT_100_THRESHOLD,
-            Body::Get(_) => false,
+        let mut expect = match (self.custom("Expect"), &body) {
+            (Some(value), _) => value
+                .split(',')
+                .any(|v| v.trim().eq_ignore_ascii_case("100-continue")),
+            (None, Body::Upload(_)) => true,
+            (None, Body::Data(d, _)) => d.len() > EXPECT_100_THRESHOLD,
+            (None, Body::Get(_)) => false,
         };
         let mut retries = 0;
         let mut http2 = true;
@@ -780,6 +794,7 @@ impl Request<'_> {
                 }
                 None => {
                     let old = c.old || matches!(body, Body::Get(receiver) if receiver.is_old());
+                    let expect = expect && (!old || self.custom("Expect").is_some());
                     exchange(
                         &mut c.transport,
                         &self.request(expect, old)?,
@@ -832,10 +847,7 @@ impl Request<'_> {
 
     /// The value that the caller has given a header, or nothing if he does not want it at all.
     fn custom(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find_map(|h| {
-            let (n, value) = h.split_once([':', ';'])?;
-            n.trim().eq_ignore_ascii_case(name).then_some(value.trim())
-        })
+        custom(self.headers, name)
     }
 
     /// The whole line of the caller, whose colon can be a semicolon if there is no value.
@@ -851,9 +863,9 @@ impl Request<'_> {
         }
     }
 
-    /// What every request but a POST says that it accepts, unless there is a header about that.
+    /// What every request says that it accepts, unless there is a header about that.
     fn accept(&self) -> Option<&'static str> {
-        (self.method != "POST" && self.custom("Accept").is_none()).then_some("*/*")
+        self.custom("Accept").is_none().then_some("*/*")
     }
 
     /// That of the caller comes before what is in the URL.
@@ -959,11 +971,10 @@ impl Request<'_> {
         for h in self.others() {
             let _ = write!(r, "{h}\r\n");
         }
-        r.push_str(if expect {
-            "Expect: 100-continue\r\n\r\n"
-        } else {
-            "\r\n"
-        });
+        if expect && self.custom("Expect").is_none() {
+            r.push_str("Expect: 100-continue\r\n");
+        }
+        r.push_str("\r\n");
         Ok(r)
     }
 
