@@ -10,7 +10,7 @@ Its first user is [`../systemd`](../systemd), as a build option. What that needs
 
 | | |
 |-|-|
-| Functions | 744, in 11,900 lines. 260 of them are a system call and nothing else |
+| Functions | 744, in 12,000 lines. 260 of them are a system call and nothing else |
 | Processors | x86-64. `src/arch.rs`, `Tcb` and the relocations would have to be written again for another one |
 | Compared with glibc 2.44 | `tests/compare.nu` calls both and compares what they do: 5.2 million results, all equal but for the [differences](#differences) |
 | Tests of others | those of Rust for its own library, musl's libc-test, the Open POSIX Test Suite and two more: [below](#tests) |
@@ -58,7 +58,7 @@ repository. On 2026-12-30:
 | for `alloc` | 1,822 | 1,822 | 1,822 | 1,822 |
 | for `core` | 2,783 | 2,781 | 2,781 | 2,781 |
 | [libc-test](https://github.com/bytecodealliance/libc-test) of musl: `functional`, `regression`, `math` | 339 | 154 | 124 | 146 |
-| [Open POSIX Test Suite](https://github.com/linux-test-project/ltp): `conformance/interfaces`, `conformance/behavior`, `functional` | 1,626 | 1,094 | 1,016 | 1,017 |
+| [Open POSIX Test Suite](https://github.com/linux-test-project/ltp): `conformance/interfaces`, `conformance/behavior`, `functional` | 1,626 | 1,094 | 1,017 | 1,017 |
 | picolibc: its own but for mathematics, libc-testsuite, newlib's | 113 | 46 | 25 | 27 |
 | wasi-libc | 90 | 46 | 30 | 29 |
 
@@ -84,7 +84,7 @@ Functions that a test only uses on its way, such as `strerror()`, are in [`tests
 | 4 of libc-test: `lgamma_r`, `lgammaf_r`, `sinh`, `tgamma` | the same, and the crate `libm` is off by up to 3.2 units in the last place, where the test allows 1.5 |
 | 1 of libc-test, 2 of picolibc: `printf-fmt-n`, `snprintf`, `test-sprintf-percent-n` | `%n` writes to memory by order of a text. It is left out on purpose, and ends the program |
 | 1 of Open POSIX: `fork/18-1` | it wants a timer that starts a thread, `SIGEV_THREAD`. `timer_create()` says that this is not supported |
-| 1 of Open POSIX: `pthread_getcpuclockid/speculative/3-1` | it asks for a thread that has been joined, which is undefined. glibc still has the memory, and we do not. Two more of this kind pass if the thread happens to be there |
+| 1 of Open POSIX: `pthread_getcpuclockid/speculative/3-1` | it asks for a thread that has been joined, which is undefined. glibc still has the memory, and we do not. Two more of this kind pass if the thread happens to be there, and two others pass here and not with glibc |
 
 What a daemon stands on, in the Open POSIX suite: of 626 tests about signals 624 pass, and 623 with glibc. 18 of 21 about `fork()` and `pthread_atfork()`, and 19 with glibc, which is the timer
 above. 129 of 135 about threads and locks, and 130 with glibc. 95 of 112 about clocks and timers, and 94 with glibc: the others may not set the clock. The tests that pass with neither

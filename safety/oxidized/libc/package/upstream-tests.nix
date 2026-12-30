@@ -31,7 +31,7 @@
       });
       documentation.enable = false;
       virtualisation.cores = 4;
-      virtualisation.memorySize = 4096;
+      virtualisation.memorySize = 2048;
       virtualisation.diskSize = 4096;
     };
     globalTimeout = 3 * 60 * 60;

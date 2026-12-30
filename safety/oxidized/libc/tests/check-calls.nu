@@ -3,7 +3,8 @@
 #
 # A weak name that nobody has is no error for the linker: it becomes address 0, and whoever calls that ends there. Once a whole archive was made
 # weak, and with it what it wanted from others. So an archive may only ask for weak names that the sources look at. In a program the names are gone.
-# There every call goes to an address or by way of a slot, and no slot may be empty. What was looked at first is called from a register.
+# There every call goes to an address or by way of a slot in the table that the linker makes, and no slot may be empty. What was looked at first
+# is called from a register.
 
 # With a type that forces the look, or, as the first one, only compared.
 const LOOKED_AT = '^(_DYNAMIC|_nss_systemd_\w+)$'
@@ -21,12 +22,12 @@ def program [file: path]: nothing -> list<string> {
     let calls = ($all | parse --regex '^ *(?<at>[0-9a-f]+):.*# (?<slot>[0-9a-f]+)')
     if ($calls | is-empty) { error make {msg: $"($file) has no calls through slots, or objdump cannot read it"} }
     let sections = (^readelf --wide --section-headers $file | lines
-        | parse --regex '\] \S+ +PROGBITS +(?<at>[0-9a-f]+) (?<offset>[0-9a-f]+) (?<size>[0-9a-f]+)' | update cells {|c| $c | into int --radix 16 })
+        | parse --regex '\] \.got\S* +PROGBITS +(?<at>[0-9a-f]+) (?<offset>[0-9a-f]+) (?<size>[0-9a-f]+)' | update cells {|c| $c | into int --radix 16 })
     let bytes = (open --raw $file | into binary)
     let empty = ($calls | group-by --to-table slot | where {|s|
         let slot = ($s.slot | into int --radix 16)
         let section = ($sections | where {|x| $x.at <= $slot and $slot < $x.at + $x.size } | get --optional 0)
-        # In .bss it is a variable that somebody sets.
+        # Anywhere else it is a variable, which somebody sets and looks at. The linker's table is .got.
         if $section == null { false } else {
             let at = $section.offset + $slot - $section.at
             ($bytes | bytes at $at..<($at + 8) | into int) == 0
