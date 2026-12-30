@@ -5,7 +5,7 @@ sd_basic::link_shared_library!();
 sd_basic::dlopen_notes! {
     required: "libcryptsetup.so.12";
     recommended: "libcrypto.so.4";
-    suggested: "libfido2.so.1", "libp11-kit.so.0";
+    suggested: "libfido2.so.1";
 }
 
 mod cryptsetup_keyfile;

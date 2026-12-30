@@ -36,6 +36,7 @@ sd-journal = { path = "../sd-journal" }
 sd-machine-shared = { path = "../sd-machine-shared" }
 sd-net-shared = { path = "../sd-net-shared" }
 sd-netlink = { path = "../sd-netlink" }
+sd-pkcs11 = { path = "../sd-pkcs11" }
 sd-shared = { path = "../sd-shared" }
 sd-tpm2 = { path = "../sd-tpm2" }
 sd-userdb = { path = "../sd-userdb" }

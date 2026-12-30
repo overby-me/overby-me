@@ -42,10 +42,89 @@ fn padded_texts() {
 
 #[test]
 fn layout() {
-    // As gcc lays them out on 64 bit.
-    assert_eq!(size_of::<CK_INFO>(), 88);
-    assert_eq!(size_of::<CK_SLOT_INFO>(), 112);
-    assert_eq!(size_of::<CK_TOKEN_INFO>(), 208);
-    assert_eq!(size_of::<CK_FUNCTION_LIST>(), 8 * 69);
+    // As gcc lays it out on 64 bit.
     assert_eq!(size_of::<systemd_pkcs11_plugin_params>(), 32);
+}
+
+/// Calls the function with the token of a module that misbehaves like this, see `examples/pkcs11_test_module.rs` of sd-pkcs11.
+fn with_module<T>(kind: &str, uri: &str, f: impl FnMut(&Token<'_>) -> Result<T>) -> Result<T> {
+    let module = std::env::current_exe()
+        .unwrap()
+        .ancestors()
+        .map(|d| d.join("examples/libpkcs11_test_module.so"))
+        .find(|p| p.exists())
+        .expect("run `cargo build -p sd-pkcs11 --examples` first");
+    let test = std::thread::current().name().unwrap().replace(':', "-");
+    let name = format!("{test}-{}-{kind}", std::process::id());
+    let root = std::env::temp_dir().join(name);
+    let package_modules = root.join("modules");
+    std::fs::create_dir_all(&package_modules).unwrap();
+    let library = root.join(format!("test--{kind}.so"));
+    std::fs::copy(module, &library).unwrap();
+    std::fs::write(
+        package_modules.join("test.module"),
+        format!("module: {}", library.display()),
+    )
+    .unwrap();
+    let directories = Directories {
+        system: root.join("none"),
+        user: root.join("none"),
+        package_modules,
+        libraries: vec![],
+    };
+    let r = find_token_in(&directories, Some(uri), f);
+    std::fs::remove_dir_all(root).unwrap();
+    r
+}
+
+const URI: &str = "pkcs11:token=Test%20token";
+
+fn decrypt(kind: &str) -> Result<Vec<u8>> {
+    with_module(kind, URI, |t| {
+        pkcs11_token_login_by_pin(t, &t.token_info, "test", Some(b"1234"))?;
+        let key = pkcs11_token_find_private_key(t)?;
+        pkcs11_token_decrypt_data(t, key, b"secret!", Pkcs11RsaPadding::OaepSha1)
+    })
+    .map(|e| e.to_vec())
+}
+
+#[test]
+#[ignore = "needs the test module of sd-pkcs11"]
+fn hostile_modules_decrypt() {
+    assert_eq!(decrypt("ok"), Ok(b"secret".to_vec()));
+    assert_eq!(decrypt("decrypt-asks"), Ok(b"secret".to_vec()));
+    assert_eq!(decrypt("ec"), Ok(b"a shared secret".to_vec()));
+    for (kind, e) in [
+        ("no-functions", Errno::EAGAIN),
+        ("slots-huge", Errno::EAGAIN),
+        ("slots-grow", Errno::EAGAIN),
+        ("find-endless", Errno::EIO),
+        ("attribute-more", Errno::EIO),
+        ("key-type-odd", Errno::ENOENT),
+        ("decrypt-more", Errno::EIO),
+        ("decrypt-huge", Errno::EIO),
+        ("decrypt-grows", Errno::EIO),
+        ("derived-huge", Errno::EIO),
+    ] {
+        assert_eq!(decrypt(kind), Err(e), "{kind}");
+    }
+}
+
+#[test]
+#[ignore = "needs the test module of sd-pkcs11"]
+fn hostile_modules_public_key() {
+    let read = |kind: &str| {
+        with_module(kind, URI, |t| {
+            let object = pkcs11_token_find_related_object(t, 1, CKO_PUBLIC_KEY)?;
+            pkcs11_token_read_public_key(t, object).map(|k| k.base_id())
+        })
+    };
+    assert_eq!(read("ok"), Ok(EVP_PKEY_RSA));
+    for (kind, e) in [
+        ("attribute-huge", Errno::EIO),
+        ("attribute-more", Errno::EIO),
+        ("key-type-odd", Errno::EIO),
+    ] {
+        assert_eq!(read(kind), Err(e), "{kind}");
+    }
 }

@@ -1,0 +1,27 @@
+[package]
+name = "sd-pkcs11"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later AND BSD-3-Clause"
+description = "Modules for security tokens and their configuration, by the rules of p11-kit"
+
+[package.metadata.fuzz]
+targets = ["lib"]
+
+[lib]
+doctest = false
+
+# A module that keeps to the rules or breaks them, for the tests.
+[[example]]
+crate-type = ["cdylib"]
+name = "pkcs11_test_module"
+
+[dependencies]
+bitflags = "2"
+libc = "0.2"
+nix = { version = "0.31", features = ["fs", "process", "signal", "socket", "user"] }
+sd-basic = { path = "../sd-basic" }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }

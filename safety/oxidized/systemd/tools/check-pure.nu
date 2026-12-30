@@ -3,13 +3,19 @@
 # long as there is something, so it says how far it is to a systemd that is Rust alone.
 #
 # It looks at what is installed: libraries that are linked, those that a program says it loads (.note.dlopen), scripts, and crates that compile C or
-# assembly. It does not see what a library of others loads by itself, such as the modules of PAM.
+# assembly, and interfaces to modules that others write in C, by a name that whoever loads one has to know. It does not see what a library of others
+# loads by itself.
 #
 # If PACKAGE was built with $SYSTEMD_OPTION_CRYPTO, that has to be set here too: it decides which crates are compiled.
 const ROOT = (path self | path dirname | path dirname)
 # Ours, and what belongs to the dynamic linker of the C library.
 const OWN = '^(libsystemd-shared-|libsystemd\.so|libudev\.so)'
 const C_LIBRARY = '^(libc|libm|libgcc_s|ld-linux-.*)\.so'
+const MODULES = [
+    [name what];
+    ["C_GetFunctionList" "PKCS#11, for security tokens"]
+    ["pam_sm_open_session" "PAM"]
+]
 
 def main [package: path, --analyze: path] {
     # find(1) does not follow a link, and nothing would look like nothing left.
@@ -40,11 +46,17 @@ def main [package: path, --analyze: path] {
         | where {|p| $p.source != null and (($p.links? != null and $p.name =~ '-sys$') or ($p.dependencies | any {|d| $d.kind == "build" and $d.name in [cc cmake bindgen nasm-rs] })) } | get name
         | where {|n| $n in $compiled })
 
+    # Our own modules for PAM have these names too, as symbols.
+    let modules = ($MODULES | insert files {|m|
+        $files | where kind == "elf" and file !~ '/security/' | where {|f| (^grep --quiet --fixed-strings --text $m.name $f.path | complete).exit_code == 0 } | get file | str join " "
+    } | where files != "" | select what files)
+
     let left = [
         [what list];
         ["C libraries that are loaded at run time" ($loads | where library !~ $C_LIBRARY)]
         ["C libraries that are linked, apart from the C library" ($linked | where library !~ $C_LIBRARY)]
         ["Parts of the C library" ($linked | where library =~ $C_LIBRARY)]
+        ["Interfaces to modules of others in C" $modules]
         ["Scripts" $scripts]
         ["Crates that compile C or assembly" ($crates | wrap crate)]
     ]

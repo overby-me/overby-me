@@ -139,6 +139,13 @@ run our program and give back or raise what it says. 64 of the 67 tests pass lik
 `test-ukify-install.py`, which loads the plugin 60-ukify.install as a module of Python, so it is given `true` instead. The four cases of that one
 are a unit test in `crates/ukify/src/kernel_install.rs`.
 
+### Tests of p11-kit
+
+`crates/sd-pkcs11/src/tests` has the cases of p11-kit 0.26.5 that are about what the crate does, written anew in Rust, since C's call its private
+functions: 50 of the 55 in `test-uri.c`, 14 of 16 in `test-conf.c`, 3 of 3 in `test-argv.c`, 3 of 6 in `test-url.c`, 3 of 6 in `test-lexer.c`, 7 of
+12 in `test-modules.c`, 2 of 5 in `test-managed.c`, 4 of 7 in `test-init.c`. The others are about functions that are not there: matching of URIs with
+modules and objects, trusted modules, asking for options and flags, several users of a module, threads, forks, certificates in files.
+
 ### Ignored unit tests
 
 They are `#[ignore]`d since they need something that a plain `cargo test` must not or cannot use. The check `oxidized-systemd-unit-tests`
@@ -146,7 +153,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
 | Number | Where | Needs |
 |-|-|-|
-| 72 | 30 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
+| 75 | 31 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
 | 11 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR` |
 | 4 | sd-http, compared with libcurl | `$LIBCURL`, and some minutes for one |
@@ -155,6 +162,8 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 3 | sd-fido2: comparisons with libfido2 | libfido2, and one of them root in a VM and `/dev/virtual_nci` |
 | 8 | ukify: comparisons with upstream's program, and [upstream's own tests](#upstreams-tests-of-ukify-and-kernel-install) | `$UKIFY_REFERENCE`, `$UKIFY_TESTS` |
 | 5 | kernel-install, its plugins, and systemd-update-helper: comparisons with upstream's scripts, and upstream's test | `$KERNEL_INSTALL_PLUGINS_REFERENCE`, `$KERNEL_INSTALL_TEST`, `$UPDATE_HELPER_REFERENCE` |
+| 5 | sd-pkcs11: comparisons with libp11-kit, and with p11-kit and SoftHSM | `$P11KIT_LIBRARY`, `$P11KIT_PROGRAM`, `$SOFTHSM_MODULE`, `$SOFTHSM_TOKENS` |
+| 2 | sd-cryptsetup: modules for PKCS#11 that break the rules | the module in the examples of sd-pkcs11, which `cargo test --workspace` builds |
 | 24 | sd-tpm2 | a software TPM |
 | 13 | sd-dissect | root in a VM, mountfsd and nsresourced |
 | 9 | core, BPF programs | root in a VM |
@@ -223,6 +232,7 @@ themselves. TEST names are subtests that passed in a VM with our program in upst
 | cgls, cgtop | 58 | 3 | 31, 26 | TEST-74 cgls, cgtop |
 | coredump, coredumpctl | 124 | 1 | 2, 83 | TEST-87 coredump |
 | creds | 143 | 2 | 118 of 123, 52 credentials in both directions | TEST-54, TEST-70 creds, measure |
+| cryptenroll, cryptsetup's token plugin and homework, with tokens for PKCS#11 | | 8 | 101 of 123 calls with SoftHSM and with 23 modules, most of which break the rules, where the others differ; 16 of 16 volumes are opened by the other side; homes with an RSA and an EC key in a VM | TEST-24 |
 | cryptsetup, veritysetup, integritysetup | 412 | 11 | 352, 117, 62; generators 53, 30, 17; 141 volumes in a VM | TEST-24, TEST-67, TEST-70, TEST-86, TEST-90 |
 | delta, detect-virt | 20 | 2 | 42, 22 | TEST-74, TEST-87 |
 | dissect | 100 | 5 | 144 of 146, 103 of 104 in a VM | TEST-50, TEST-29, TEST-13 |

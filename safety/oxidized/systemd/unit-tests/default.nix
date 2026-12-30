@@ -8,6 +8,8 @@
   # Upstream's build for its test image, with its unit tests, and its sources.
   pristine = import ../upstream/systemd.nix {inherit pkgs;};
   upstreamSource = pristine.src;
+  # For the token.
+  fixtures = import ../upstream/fixtures.nix {inherit pkgs pristine;};
 
   # The tests have the path of their sources compiled in: this one, in the sandbox of Nix.
   source = "/build/source";
@@ -40,7 +42,9 @@
         | [if .profile.test then "test" else "program" end, .manifest_path, .target.name, .executable] | @tsv' messages.json >all.tsv
       mkdir $out
       grep ^test all.tsv | cut -f2- >$out/tests.tsv
-      cut -f4 all.tsv | while read -r file; do
+      # A module for PKCS#11 is no program, but the tests of two crates want it.
+      jq -r 'select(.reason == "compiler-artifact" and (.target.kind | index("example"))) | .filenames[] | select(endswith(".so"))' messages.json >modules.txt
+      cut -f4 all.tsv | cat - modules.txt | while read -r file; do
         install -D "$file" "$out/target/''${file#$CARGO_TARGET_DIR/}"
       done
       runHook postInstall
@@ -201,6 +205,8 @@ in
         LIBFDISK = "${lib.getLib pkgs.util-linux}/lib/libfdisk.so.1";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
         LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";
+        P11KIT_LIBRARY = "${lib.getLib pkgs.p11-kit}/lib/libp11-kit.so.0";
+        P11KIT_PROGRAM = "${lib.getBin pkgs.p11-kit}/bin/p11-kit";
         LIBPAM = "${lib.getLib pkgs.linux-pam}/lib/libpam.so.0";
         LIBSELINUX = "${lib.getLib pkgs.libselinux}/lib/libselinux.so.1";
         LIBSEPOL = "${lib.getLib pkgs.libsepol}/lib/libsepol.so.2";
@@ -208,6 +214,8 @@ in
         SELINUX_POLICIES = "${selinuxPolicy}/targeted:${selinuxPolicy}/compiled";
         SELINUX_POLICY_FILES = "${selinuxPolicy}/targeted/policy/policy.35";
         PAM_SYSTEMD = "${package.upstream}/lib/security/pam_systemd.so";
+        SOFTHSM_MODULE = "${pkgs.softhsm}/lib/softhsm/libsofthsm2.so";
+        SOFTHSM_TOKENS = "${fixtures}/tokens";
         # A look at each target, always with the same input. `just fuzz` is for more.
         FUZZ_ROUNDS = "1000";
         FUZZ_SECONDS = "20";

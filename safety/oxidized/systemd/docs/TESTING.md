@@ -36,7 +36,7 @@ To run such a test by hand:
 
 ```sh
 libs=$(nix build --no-link --print-out-paths \
-  nixpkgs#{openssl,cryptsetup,elfutils,libxcrypt,libidn2,libfido2,p11-kit}^out \
+  nixpkgs#{openssl,cryptsetup,elfutils,libxcrypt,libidn2,libfido2}^out \
   nixpkgs#{util-linux,libarchive,libpwquality}^lib | sed 's,$,/lib,' | paste -sd:)
 LD_LIBRARY_PATH=$libs cargo test -p sd-shared -- --nocapture
 ```
@@ -63,6 +63,8 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | `WYCHEPROOF=.../third_party/wycheproof_testvectors` | the vectors of Project Wycheproof, for sd-shared, for example from `nix build nixpkgs#boringssl.src`. `LD_LIBRARY_PATH=$libs cargo test -p sd-shared -- --ignored comparison --nocapture` compares the two ways to do [cryptography](ARCHITECTURE.md#cryptography) with each other, on these and on random input: `$N` rounds, other ones for each `$SEED`. `cargo test -p systemd-resolved -- --ignored ssl_util` does it for TLS, with `openssl` in `$PATH` as the server. To test the programs with crates only, set `$SYSTEMD_OPTION_CRYPTO=rust` and `--cfg crypto_in_rust` in `$RUSTFLAGS` and `$RUSTDOCFLAGS` |
 | `CERTIFICATES=DIRECTORY:...` | any files with certificates and keys, for the same comparison: each one is read whole and damaged. The sources of BoringSSL and `test/` of those of OpenSSL have thousands |
 | libfido2 in `$LD_LIBRARY_PATH` | the original of `sd-fido2`: `cargo test -p sd-fido2 -- --ignored --nocapture comparison` lets both talk to the same software token, whose answers are right or damaged, and compares every question and result, for `$N` tokens and `$SEED`. `comparison_at_a_reader` puts it in front of an NFC reader that the kernel simulates: that one needs root in a VM, and the module `virtual_ncidev` |
+| `P11KIT_LIBRARY=.../lib/libp11-kit.so.0` | the original of sd-pkcs11: after `cargo build --release -p sd-pkcs11 --examples`, `cargo test --release -p sd-pkcs11 --test compare -- --ignored --nocapture` compares `$N` random URIs, tokens and trees of configuration files, `$SEED` for others. Not as root, for whom the files of a user do not count |
+| `SOFTHSM_MODULE`, `SOFTHSM_TOKENS`, `P11KIT_PROGRAM` | libsofthsm2.so, the directory `tokens` of `upstream/fixtures.nix`, and p11-kit: the same command compares all functions on this token, in the process and with `p11-kit remote`. Needs openssl in `$PATH` |
 | `FUZZ_CORPUS=.../test/fuzz` | upstream's corpora, for the tests in [Random input](#random-input): `-- --ignored fuzz` |
 | `CAVP_CCM=.../AES/CCM` | NIST's vectors, for example those in Python's `cryptography_vectors`: `cargo test -p sd-crypt -- --ignored nist` |
 | `LIBCRYPTO=.../libcrypto.so.3` | OpenSSL, which our ciphers are compared with: `cargo test -p sd-crypt -- --ignored openssl` |

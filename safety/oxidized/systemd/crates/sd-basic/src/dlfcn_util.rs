@@ -15,6 +15,11 @@ pub fn block_dlopen() {
     BLOCKED.store(true, Ordering::Relaxed);
 }
 
+/// Whoever calls `dlopen()` without this module has to ask first.
+pub fn dlopen_blocked() -> bool {
+    BLOCKED.load(Ordering::Relaxed)
+}
+
 fn dlerror() -> Option<String> {
     // SAFETY: it takes nothing, and its state belongs to this thread.
     let e = unsafe { libc::dlerror() };
@@ -73,7 +78,7 @@ impl Library {
         flags: libc::c_int,
     ) -> std::result::Result<Self, (Errno, Option<String>)> {
         let name = CString::new(filename).map_err(|_e| (Errno::EINVAL, None))?;
-        let blocked = BLOCKED.load(Ordering::Relaxed);
+        let blocked = dlopen_blocked();
         let flags = flags
             | libc::RTLD_NOW
             | libc::RTLD_NODELETE

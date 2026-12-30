@@ -5,7 +5,7 @@ use sd_basic::memory_util::Erased;
 use sd_basic::{Errno, Result, log_info};
 use sd_cryptsetup::pkcs11::{
     CKF_LOGIN_REQUIRED, CKF_PROTECTED_AUTHENTICATION_PATH, CKF_USER_PIN_COUNT_LOW,
-    CKF_USER_PIN_FINAL_TRY, CKR_OK, CKR_PIN_INCORRECT, CKR_PIN_LEN_RANGE, CKR_PIN_LOCKED,
+    CKF_USER_PIN_FINAL_TRY, CKR_PIN_INCORRECT, CKR_PIN_LEN_RANGE, CKR_PIN_LOCKED, Error,
 };
 use sd_cryptsetup::pkcs11_util::{
     Pkcs11RsaPadding, Token, pkcs11_find_token, pkcs11_token_decrypt_data,
@@ -23,11 +23,10 @@ use sd_userdb::user_record::Pkcs11EncryptedKey;
 /// - `EUCLEAN`: and only a single one is
 fn login(t: &Token<'_>, secret: &UserRecord) -> Result {
     let token_label = pkcs11_token_label(&t.token_info);
-    let failed = |rv| {
+    let failed = |e| {
         log_error_synthetic!(
             Errno::EIO,
-            "Failed to log into security token '{token_label}': {}",
-            t.strerror(rv)
+            "Failed to log into security token '{token_label}': {e}"
         )
     };
 
@@ -38,10 +37,7 @@ fn login(t: &Token<'_>, secret: &UserRecord) -> Result {
                 "Security token requires authentication through protected authentication path."
             ));
         }
-        let rv = t.login(None);
-        if rv != CKR_OK {
-            return Err(failed(rv));
-        }
+        t.login(None).map_err(failed)?;
         log_info!(
             "Successfully logged into security token '{token_label}' via protected authentication path."
         );
@@ -60,27 +56,26 @@ fn login(t: &Token<'_>, secret: &UserRecord) -> Result {
 
     for i in &secret.token_pin {
         match t.login(Some(i.as_bytes())) {
-            CKR_OK => {
+            Ok(()) => {
                 log_info!("Successfully logged into security token '{token_label}' with PIN.");
                 return Ok(());
             }
-            CKR_PIN_LOCKED => {
+            Err(Error(CKR_PIN_LOCKED)) => {
                 return Err(log_error_synthetic!(
                     Errno::EOWNERDEAD,
                     "PIN of security token is blocked. Please unblock it first."
                 ));
             }
-            CKR_PIN_INCORRECT | CKR_PIN_LEN_RANGE => {}
-            rv => return Err(failed(rv)),
+            Err(Error(CKR_PIN_INCORRECT | CKR_PIN_LEN_RANGE)) => {}
+            Err(e) => return Err(failed(e)),
         }
     }
 
-    let info = t.updated_token_info().map_err(|rv| {
+    let info = t.updated_token_info().map_err(|e| {
         log_error_synthetic!(
             Errno::EIO,
-            "Failed to acquire updated security token information for slot {}: {}",
-            t.slot_id,
-            t.strerror(rv)
+            "Failed to acquire updated security token information for slot {}: {e}",
+            t.slot_id
         )
     })?;
     Err(if info.flags & CKF_USER_PIN_FINAL_TRY != 0 {

@@ -1,10 +1,8 @@
-//! What this crate needs of `p11-kit/pkcs11.h`, `p11-kit.h` and `uri.h`.
+//! What this crate needs of `pkcs11.h`, the interface of the modules.
 
 #![allow(non_camel_case_types, non_snake_case, clippy::upper_case_acronyms)]
 
-use std::ffi::{c_char, c_int, c_uchar, c_ulong, c_void};
-
-use sd_basic::dlsym_table;
+use std::ffi::{c_char, c_uchar, c_ulong, c_void};
 
 pub type CK_RV = c_ulong;
 pub type CK_ULONG = c_ulong;
@@ -15,15 +13,27 @@ pub type CK_OBJECT_CLASS = c_ulong;
 
 pub const CKR_OK: CK_RV = 0;
 pub const CKR_HOST_MEMORY: CK_RV = 2;
+pub const CKR_SLOT_ID_INVALID: CK_RV = 3;
+pub const CKR_GENERAL_ERROR: CK_RV = 5;
+pub const CKR_FUNCTION_FAILED: CK_RV = 6;
+pub const CKR_ARGUMENTS_BAD: CK_RV = 7;
 pub const CKR_ATTRIBUTE_TYPE_INVALID: CK_RV = 0x12;
+pub const CKR_DEVICE_ERROR: CK_RV = 0x30;
+pub const CKR_DEVICE_REMOVED: CK_RV = 0x32;
+pub const CKR_FUNCTION_NOT_SUPPORTED: CK_RV = 0x54;
 pub const CKR_PIN_INCORRECT: CK_RV = 0xa0;
 pub const CKR_PIN_LEN_RANGE: CK_RV = 0xa2;
 pub const CKR_PIN_LOCKED: CK_RV = 0xa4;
+pub const CKR_SESSION_HANDLE_INVALID: CK_RV = 0xb3;
 pub const CKR_TOKEN_NOT_PRESENT: CK_RV = 0xe0;
 pub const CKR_BUFFER_TOO_SMALL: CK_RV = 0x150;
+pub const CKR_CRYPTOKI_ALREADY_INITIALIZED: CK_RV = 0x191;
+pub const CKR_MUTEX_BAD: CK_RV = 0x1a0;
 
 pub const CK_UNAVAILABLE_INFORMATION: CK_ULONG = CK_ULONG::MAX;
 
+/// Of `C_Initialize()`
+pub const CKF_OS_LOCKING_OK: CK_ULONG = 1 << 1;
 /// Of slots
 pub const CKF_TOKEN_PRESENT: CK_ULONG = 1 << 0;
 pub const CKF_HW_SLOT: CK_ULONG = 1 << 2;
@@ -57,6 +67,7 @@ pub const CKA_EXTRACTABLE: CK_ULONG = 0x162;
 pub const CKA_EC_PARAMS: CK_ULONG = 0x180;
 pub const CKA_EC_POINT: CK_ULONG = 0x181;
 
+pub const CKO_DATA: CK_OBJECT_CLASS = 0;
 pub const CKO_CERTIFICATE: CK_OBJECT_CLASS = 1;
 pub const CKO_PUBLIC_KEY: CK_OBJECT_CLASS = 2;
 pub const CKO_PRIVATE_KEY: CK_OBJECT_CLASS = 3;
@@ -80,7 +91,7 @@ pub const CKZ_DATA_SPECIFIED: CK_ULONG = 1;
 pub const CKD_NULL: CK_ULONG = 1;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CK_VERSION {
     pub major: c_uchar,
     pub minor: c_uchar,
@@ -182,6 +193,31 @@ pub struct CK_ECDH1_DERIVE_PARAMS {
     pub pPublicData: *mut c_uchar,
 }
 
+type Mutex = unsafe extern "C" fn(*mut c_void) -> CK_RV;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CK_C_INITIALIZE_ARGS {
+    pub CreateMutex: Option<unsafe extern "C" fn(*mut *mut c_void) -> CK_RV>,
+    pub DestroyMutex: Option<Mutex>,
+    pub LockMutex: Option<Mutex>,
+    pub UnlockMutex: Option<Mutex>,
+    pub flags: CK_ULONG,
+    pub pReserved: *mut c_void,
+}
+
+pub type C_GetFunctionList = unsafe extern "C" fn(*mut *mut CK_FUNCTION_LIST) -> CK_RV;
+pub type C_GetInterface =
+    unsafe extern "C" fn(*const c_char, *mut CK_VERSION, *mut *mut CK_INTERFACE, CK_ULONG) -> CK_RV;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CK_INTERFACE {
+    pub pInterfaceName: *const c_char,
+    pub pFunctionList: *mut c_void,
+    pub flags: CK_ULONG,
+}
+
 type Unused = *const c_void;
 
 type Session = unsafe extern "C" fn(CK_SESSION_HANDLE) -> CK_RV;
@@ -189,65 +225,75 @@ type GetSlotInfo<T> = unsafe extern "C" fn(CK_SLOT_ID, *mut T) -> CK_RV;
 type Attributes =
     unsafe extern "C" fn(CK_SESSION_HANDLE, CK_OBJECT_HANDLE, *mut CK_ATTRIBUTE, CK_ULONG) -> CK_RV;
 
-/// p11-kit makes sure that there is a function in every place.
+/// The functions of version 2 of the interface, which are the first ones of version 3. Any of them may be missing.
 #[repr(C)]
 pub struct CK_FUNCTION_LIST {
-    version: CK_VERSION,
-    C_Initialize: Unused,
-    C_Finalize: Unused,
-    pub C_GetInfo: unsafe extern "C" fn(*mut CK_INFO) -> CK_RV,
+    pub version: CK_VERSION,
+    pub C_Initialize: Option<unsafe extern "C" fn(*mut c_void) -> CK_RV>,
+    pub C_Finalize: Option<unsafe extern "C" fn(*mut c_void) -> CK_RV>,
+    pub C_GetInfo: Option<unsafe extern "C" fn(*mut CK_INFO) -> CK_RV>,
     C_GetFunctionList: Unused,
-    pub C_GetSlotList: unsafe extern "C" fn(c_uchar, *mut CK_SLOT_ID, *mut CK_ULONG) -> CK_RV,
-    pub C_GetSlotInfo: GetSlotInfo<CK_SLOT_INFO>,
-    pub C_GetTokenInfo: GetSlotInfo<CK_TOKEN_INFO>,
+    pub C_GetSlotList:
+        Option<unsafe extern "C" fn(c_uchar, *mut CK_SLOT_ID, *mut CK_ULONG) -> CK_RV>,
+    pub C_GetSlotInfo: Option<GetSlotInfo<CK_SLOT_INFO>>,
+    pub C_GetTokenInfo: Option<GetSlotInfo<CK_TOKEN_INFO>>,
     C_GetMechanismList: Unused,
     pub C_GetMechanismInfo:
-        unsafe extern "C" fn(CK_SLOT_ID, CK_ULONG, *mut CK_MECHANISM_INFO) -> CK_RV,
+        Option<unsafe extern "C" fn(CK_SLOT_ID, CK_ULONG, *mut CK_MECHANISM_INFO) -> CK_RV>,
     C_InitToken: Unused,
     C_InitPIN: Unused,
     C_SetPIN: Unused,
-    pub C_OpenSession: unsafe extern "C" fn(
-        CK_SLOT_ID,
-        CK_ULONG,
-        *mut c_void,
-        *const c_void,
-        *mut CK_SESSION_HANDLE,
-    ) -> CK_RV,
-    pub C_CloseSession: Session,
+    pub C_OpenSession: Option<
+        unsafe extern "C" fn(
+            CK_SLOT_ID,
+            CK_ULONG,
+            *mut c_void,
+            *const c_void,
+            *mut CK_SESSION_HANDLE,
+        ) -> CK_RV,
+    >,
+    pub C_CloseSession: Option<Session>,
     C_CloseAllSessions: Unused,
-    pub C_GetSessionInfo: unsafe extern "C" fn(CK_SESSION_HANDLE, *mut CK_SESSION_INFO) -> CK_RV,
+    pub C_GetSessionInfo:
+        Option<unsafe extern "C" fn(CK_SESSION_HANDLE, *mut CK_SESSION_INFO) -> CK_RV>,
     C_GetOperationState: Unused,
     C_SetOperationState: Unused,
-    pub C_Login: unsafe extern "C" fn(CK_SESSION_HANDLE, CK_ULONG, *mut c_uchar, CK_ULONG) -> CK_RV,
+    pub C_Login:
+        Option<unsafe extern "C" fn(CK_SESSION_HANDLE, CK_ULONG, *mut c_uchar, CK_ULONG) -> CK_RV>,
     C_Logout: Unused,
     C_CreateObject: Unused,
     C_CopyObject: Unused,
-    pub C_DestroyObject: unsafe extern "C" fn(CK_SESSION_HANDLE, CK_OBJECT_HANDLE) -> CK_RV,
+    pub C_DestroyObject: Option<unsafe extern "C" fn(CK_SESSION_HANDLE, CK_OBJECT_HANDLE) -> CK_RV>,
     C_GetObjectSize: Unused,
-    pub C_GetAttributeValue: Attributes,
+    pub C_GetAttributeValue: Option<Attributes>,
     C_SetAttributeValue: Unused,
     pub C_FindObjectsInit:
-        unsafe extern "C" fn(CK_SESSION_HANDLE, *mut CK_ATTRIBUTE, CK_ULONG) -> CK_RV,
-    pub C_FindObjects: unsafe extern "C" fn(
-        CK_SESSION_HANDLE,
-        *mut CK_OBJECT_HANDLE,
-        CK_ULONG,
-        *mut CK_ULONG,
-    ) -> CK_RV,
-    pub C_FindObjectsFinal: Session,
+        Option<unsafe extern "C" fn(CK_SESSION_HANDLE, *mut CK_ATTRIBUTE, CK_ULONG) -> CK_RV>,
+    pub C_FindObjects: Option<
+        unsafe extern "C" fn(
+            CK_SESSION_HANDLE,
+            *mut CK_OBJECT_HANDLE,
+            CK_ULONG,
+            *mut CK_ULONG,
+        ) -> CK_RV,
+    >,
+    pub C_FindObjectsFinal: Option<Session>,
     C_EncryptInit: Unused,
     C_Encrypt: Unused,
     C_EncryptUpdate: Unused,
     C_EncryptFinal: Unused,
-    pub C_DecryptInit:
+    pub C_DecryptInit: Option<
         unsafe extern "C" fn(CK_SESSION_HANDLE, *mut CK_MECHANISM, CK_OBJECT_HANDLE) -> CK_RV,
-    pub C_Decrypt: unsafe extern "C" fn(
-        CK_SESSION_HANDLE,
-        *mut c_uchar,
-        CK_ULONG,
-        *mut c_uchar,
-        *mut CK_ULONG,
-    ) -> CK_RV,
+    >,
+    pub C_Decrypt: Option<
+        unsafe extern "C" fn(
+            CK_SESSION_HANDLE,
+            *mut c_uchar,
+            CK_ULONG,
+            *mut c_uchar,
+            *mut CK_ULONG,
+        ) -> CK_RV,
+    >,
     C_DecryptUpdate: Unused,
     C_DecryptFinal: Unused,
     C_DigestInit: Unused,
@@ -275,45 +321,20 @@ pub struct CK_FUNCTION_LIST {
     C_GenerateKeyPair: Unused,
     C_WrapKey: Unused,
     C_UnwrapKey: Unused,
-    pub C_DeriveKey: unsafe extern "C" fn(
-        CK_SESSION_HANDLE,
-        *mut CK_MECHANISM,
-        CK_OBJECT_HANDLE,
-        *mut CK_ATTRIBUTE,
-        CK_ULONG,
-        *mut CK_OBJECT_HANDLE,
-    ) -> CK_RV,
+    pub C_DeriveKey: Option<
+        unsafe extern "C" fn(
+            CK_SESSION_HANDLE,
+            *mut CK_MECHANISM,
+            CK_OBJECT_HANDLE,
+            *mut CK_ATTRIBUTE,
+            CK_ULONG,
+            *mut CK_OBJECT_HANDLE,
+        ) -> CK_RV,
+    >,
     C_SeedRandom: Unused,
-    pub C_GenerateRandom: unsafe extern "C" fn(CK_SESSION_HANDLE, *mut c_uchar, CK_ULONG) -> CK_RV,
+    pub C_GenerateRandom:
+        Option<unsafe extern "C" fn(CK_SESSION_HANDLE, *mut c_uchar, CK_ULONG) -> CK_RV>,
     C_GetFunctionStatus: Unused,
     C_CancelFunction: Unused,
     C_WaitForSlotEvent: Unused,
-}
-
-pub enum P11KitUri {}
-
-pub const P11_KIT_URI_OK: c_int = 0;
-pub const P11_KIT_URI_FOR_ANY: c_int = 0xffff;
-
-type Functions = *mut CK_FUNCTION_LIST;
-
-dlsym_table! {
-    pub struct P11Kit("libp11-kit.so.0") {
-        p11_kit_module_get_name: fn(Functions) -> *mut c_char,
-        p11_kit_modules_finalize_and_release: fn(*mut Functions),
-        p11_kit_modules_load_and_initialize: fn(c_int) -> *mut Functions,
-        p11_kit_strerror: fn(CK_RV) -> *const c_char,
-        p11_kit_uri_format: fn(*mut P11KitUri, c_int, *mut *mut c_char) -> c_int,
-        p11_kit_uri_free: fn(*mut P11KitUri),
-        p11_kit_uri_get_attributes: fn(*mut P11KitUri, *mut CK_ULONG) -> *mut CK_ATTRIBUTE,
-        p11_kit_uri_get_attribute: fn(*mut P11KitUri, CK_ULONG) -> *mut CK_ATTRIBUTE,
-        p11_kit_uri_set_attribute: fn(*mut P11KitUri, *mut CK_ATTRIBUTE) -> c_int,
-        p11_kit_uri_get_module_info: fn(*mut P11KitUri) -> *mut CK_INFO,
-        p11_kit_uri_get_slot_info: fn(*mut P11KitUri) -> *mut CK_SLOT_INFO,
-        p11_kit_uri_get_token_info: fn(*mut P11KitUri) -> *mut CK_TOKEN_INFO,
-        p11_kit_uri_match_token_info: fn(*const P11KitUri, *const CK_TOKEN_INFO) -> c_int,
-        p11_kit_uri_message: fn(c_int) -> *const c_char,
-        p11_kit_uri_new: fn() -> *mut P11KitUri,
-        p11_kit_uri_parse: fn(*const c_char, c_int, *mut P11KitUri) -> c_int,
-    }
 }

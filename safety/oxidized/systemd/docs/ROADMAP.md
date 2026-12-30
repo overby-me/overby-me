@@ -27,9 +27,10 @@ NixOS: 12 libraries, four parts of the C library, and `ring`, which contains C a
 1. Being written: libarchive, libcrypt, libpwquality, libxkbcommon, libidn2, libdw with libelf.
 2. Cryptography: libcryptsetup, OpenSSL and `ring`, libfido2. The options `$SYSTEMD_OPTION_CRYPTSETUP=rust` and `$SYSTEMD_OPTION_CRYPTO=rust` choose ours, and
    are off until somebody with experience has reviewed the crates that do it.
-3. What connects to the rest of the system: PAM and p11-kit. Modules of PAM and drivers of tokens that others write in C need
-   a C library in the process that loads them, so that has to be one of its own: for PAM see [ARCHITECTURE.md](ARCHITECTURE.md#pam). libpam is not needed
-   any more, and the modules that most services have are there in Rust. They wait for a review as well (`$SYSTEMD_OPTION_PAM_MODULES=rust`).
+3. What connects to the rest of the system: PAM and PKCS#11. Modules of PAM and those for tokens that others write in C need
+   a C library in the process that loads them, so that has to be one of its own, for [PAM](ARCHITECTURE.md#pam) and for [PKCS#11](ARCHITECTURE.md#pkcs11).
+   Neither program is there yet. libpam and libp11-kit are not needed any more, and the modules of PAM that most services have are there in Rust. They wait
+   for a review as well (`$SYSTEMD_OPTION_PAM_MODULES=rust`).
 4. The C library itself, which Rust's standard library stands on. That takes one in Rust, `safety/oxidized/libc`, of which there is only a plan, and
    programs that load nothing at run time.
 
@@ -58,7 +59,7 @@ can show, with the hardware that QEMU and the kernel emulate, is in the tests in
 ## 4. Worse than C
 
 - `--grep=` and `LogFilterPatterns=` lack PCRE2's UTF mode.
-- FIDO2 tokens at a smart card reader, if the build has the option `CRYPTO=rust`: by the same means as PKCS#11 tokens, once p11-kit has a successor.
+- FIDO2 tokens at a smart card reader, if the build has the option `CRYPTO=rust`: by the same means as PKCS#11 tokens, which `sd-pkcs11` has now.
 - Size: 53 MB for all programs and their shared library, C has 29. With `opt-level = "s"` it would be 48, and `journalctl --verify`
   would take a third longer.
   The HTTP client with TLS is in six programs, a megabyte each: in the shared library it would be mapped by PID 1 as well.

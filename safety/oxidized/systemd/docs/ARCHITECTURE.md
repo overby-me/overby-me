@@ -33,7 +33,8 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-userdb` | `userdb`, `user-record*`, `group-record*` | user and group records |
 | `sd-bus-shared` | `src/shared/bus-*` | what clients on the bus share |
 | `sd-daemon-shared` | `src/shared` for daemons, `sd-resolve` | the bus and Varlink in an event loop, polkit, worker processes |
-| `sd-cryptsetup` | `src/cryptsetup/cryptsetup-tokens`, FIDO2 and PKCS#11 | security tokens |
+| `sd-cryptsetup` | `src/cryptsetup/cryptsetup-tokens`, FIDO2 and PKCS#11 | what is enrolled on security tokens |
+| `sd-pkcs11` | libp11-kit's role | modules for security tokens and their URIs, see [PKCS#11](#pkcs11) |
 | `sd-crypt` | libcryptsetup's role, without LUKS | dm-verity, dm-integrity, dm-crypt, BitLocker, TrueCrypt. Only used with a [build option](#build-options) |
 | `sd-dissect` | `dissect-image`, `loop-util`, `mstack`, `fdisk-util` ... | disk images, partitions, block devices |
 | `sd-net-shared` | `src/shared/netif-*`, `ethtool-util` ... | what udevd and networkd share |
@@ -147,23 +148,24 @@ not there.
 | `libcrypt.so.2` or `.1` | sysusers, firstboot, homectl, homed, homework |
 | `libpwquality.so.1` | firstboot, homectl, homed |
 | `libfido2.so.1`, unless `CRYPTO=rust` | cryptsetup, cryptenroll, homectl, homework, the token plugin |
-| `libp11-kit.so.0` | cryptsetup, cryptenroll, homectl, homework, the token plugins |
 | `libidn2.so.0` | networkd, resolved, resolvectl |
 | `libdw.so.1`, `libelf.so.1` | coredump, `systemd-analyze inspect-elf` |
 | `libxkbcommon.so.0` | localed |
+| modules for PKCS#11, by the makers of tokens | cryptsetup, cryptenroll, homectl, homework, the token plugin for PKCS#11: those that are configured, see [below](#pkcs11) |
 | `libtss2-tcti-NAME.so.0` | whatever uses a TPM, if `$SYSTEMD_TPM2_DEVICE` says `NAME:...` for a transport other than `device` and `swtpm` |
 
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID 1),
 libqrencode (`qrencode`), PCRE2 (`pcre2_util`), libselinux (`selinux`), libapparmor (`apparmor_util`), the TSS (`sd_tpm2::tss`),
-libmicrohttpd (`journal-remote`), libcurl (`sd-http`), libpam (`sd-pam`), liblzma, liblz4 and libzstd (`sd-compress`, where crates stand
+libmicrohttpd (`journal-remote`), libcurl (`sd-http`), libpam (`sd-pam`), libp11-kit (`sd-pkcs11`), liblzma, liblz4 and libzstd (`sd-compress`, where crates stand
 in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`). rustls stands in for GnuTLS and OpenSSL where there is HTTP,
 `sd-tls`. What is security relevant and new here is worth a second look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of
 `sd-tls`, `sd-http`, `sd-pam`, and `sd_tpm2::tss`.
 
 The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
 source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`. The same goes for the
-translation of libfido2, whose license is BSD-2-Clause: `crates/sd-fido2/LICENSE`.
+translation of libfido2, whose license is BSD-2-Clause: `crates/sd-fido2/LICENSE`, and of the parts of p11-kit that systemd uses, whose license is
+BSD-3-Clause: `crates/sd-pkcs11/src/LICENSE`.
 
 ### In use by default
 
@@ -176,6 +178,7 @@ Most counterparts are the only way. These have to do with who may do what, so he
 | libapparmor: `sd_basic::apparmor_util` | if AppArmor is compiled in, `$SYSTEMD_OPTION_APPARMOR=true` | It is in nixpkgs, and not in upstream's reference build. The kernel enforces the profiles |
 | libpam: `sd-pam` | always, with the modules in C that the system has | Modules get its handle, so there cannot be a second libpam in the process. 1,000,000 random stacks had the same result as with libpam |
 | modules of PAM: `sd_pam::modules`, `sd-pam-modules` | **no**, only with `$SYSTEMD_OPTION_PAM_MODULES=rust` | They decide, and a mistake lets somebody in. Nobody with experience has reviewed them yet, and pam_loginuid and pam_keyinit are missing |
+| libp11-kit: `sd-pkcs11` | always, with the modules in C that the system has | The token does what is secret. Ours finds the modules and passes on what they say, checked for sizes. Compared with libp11-kit on 23,000 random configurations, 5,000,000 URIs, and a token of SoftHSM |
 
 For disk encryption the default is libcryptsetup, and for [cryptography](#cryptography) OpenSSL: see [Build options](#build-options).
 
@@ -285,6 +288,25 @@ another module, whatever its name.
 **An error means no.** Whatever cannot be read, parsed, loaded or found is an entry of the stack that fails, or the end of the whole stack, as in
 libpam. Where libpam goes on after an error in reading, ours stops.
 
+## PKCS#11
+
+A smart card or a token has a module, a library with the C interface of PKCS#11 by whoever makes it. `sd-pkcs11` does what libp11-kit does with
+them: it reads `/etc/pkcs11/pkcs11.conf`, the files `NAME.module` in `/etc/pkcs11/modules`, `~/.config/pkcs11/modules` and
+`/usr/share/p11-kit/modules`, loads and starts the modules, calls them one after the other, and ends them. What a module or a token says is
+checked in the crate: a size, a number of objects or a function that is not there is an error, and nobody outside of it calls C.
+
+**Modules stay outside.** They are C by others, and need the C library in the process that loads them. It is there as long as Rust's standard
+library stands on it.
+
+**When programs have no C library any more** a program that is linked against the C library of the system has to run the modules, as
+systemd-executor-c does for those of PAM. Here it does not have to be the same process: a module changes nothing in the one that calls it. So it is
+one small program for all, `MODULE` in and p11-kit's protocol out, and not a second one of each of the five. The half of it that the programs need is
+there: `sd-pkcs11` speaks this protocol for modules that are configured with `remote:` instead of `module:`. `p11-kit remote MODULE` is such a program,
+which already works: `remote: |p11-kit remote /usr/lib64/pkcs11/opensc-pkcs11.so`. Ours is not written.
+
+**An error means no.** Whoever asks for a token gets none from a module that fails, and the others are tried. If one is marked as `critical: yes`, or
+the configuration cannot be read, no module is used.
+
 ## The shared library
 
 In an installed system the library crates exist once, as `libsystemd-shared-262.so`, instead of in each of 200 programs. This is
@@ -367,6 +389,10 @@ of 62.2, of which 3.3 are in libsystemd-shared. `--version` says `+OPENSSL` in e
 
 `$SYSTEMD_OPTION_PAM_MODULE_DIR` and `$SYSTEMD_OPTION_PAM_VENDORDIR` are what the libpam of the system was built with: where modules without a path are, and
 where `pam.d` is apart from `/etc` and `/usr/lib`. `$SYSTEMD_OPTION_PAM_SCONFIGDIR` is the directory for the files of its modules, `/etc/security`.
+
+`$SYSTEMD_OPTION_P11_MODULE_CONFIGS` and `$SYSTEMD_OPTION_P11_MODULE_PATH` are what p11-kit was built with, `pkg-config --variable=p11_module_configs
+p11-kit-1` and `p11_module_path`: where packages describe their modules, and where modules without a path are. Without the second one they are
+looked for in `/usr/lib64/pkcs11`, `/usr/lib/ARCHITECTURE-linux-gnu/pkcs11` and `/usr/lib/pkcs11`.
 
 Some options are not upstream's. nixpkgs patches its systemd for them, and none of them is set in the programs that upstream's tests run:
 

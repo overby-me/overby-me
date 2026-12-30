@@ -42,6 +42,7 @@ journal had a second file format. What is below this entry describes that code.
   generators but those for fstab and the network, which were there.
 - `ukify` and the plugin of kernel-install that calls it, which upstream has in Python: `crates/ukify`.
 - The other plugins of kernel-install and `systemd-update-helper`, which are shell scripts in upstream.
+- Modules for security tokens (PKCS#11) are found, loaded and called without libp11-kit: `crates/sd-pkcs11`.
 - NSS modules `nss-systemd`, `nss-resolve`, `nss-myhostname`, `nss-mymachines`, PAM modules `pam_systemd_home` and `pam_systemd_loadkey`,
   token plugins of libcryptsetup for FIDO2, PKCS#11 and TPM2.
 - TPM 2.0 without the TSS libraries: `crates/sd-tpm2`.

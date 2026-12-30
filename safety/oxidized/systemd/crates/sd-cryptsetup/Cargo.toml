@@ -11,5 +11,6 @@ libc = "0.2"
 nix = { version = "0.31", features = ["fs"] }
 sd-basic = { path = "../sd-basic" }
 sd-fido2 = { path = "../sd-fido2" }
+sd-pkcs11 = { path = "../sd-pkcs11" }
 sd-shared = { path = "../sd-shared" }
 sd-varlink = { path = "../sd-varlink" }

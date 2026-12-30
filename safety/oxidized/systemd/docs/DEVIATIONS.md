@@ -273,6 +273,16 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Accepted**: `systemd-storagetm` has one descriptor more open, so the numbers in its device paths are others.
 - **Accepted**: "Decryption failed (incorrect key?)" does not add "No OpenSSL errors.", AES is not OpenSSL's here.
 
+### PKCS#11
+
+- **Accepted**: libp11-kit is not used. Its messages are there at debug level, where C has none of them, but errors of modules are never translated.
+  `log-calls: yes` does nothing. If two names stand for the same module, the last one in the alphabet counts. In C it depends on a hash table.
+- **Fixed**: a module that returns more slots, objects, attributes or data than there can be gives an error. C calls `malloc()` for whatever it says,
+  crashes where a function is not there or an attribute is longer than its buffer, and can search for ever (read). A value has 16 MiB at
+  most, and an answer of `remote:` 32 MiB.
+- **Fixed**: if a module that is marked as critical cannot be started, the others are ended before they are unloaded.
+- **Fixed**: a module without a path is found in a directory that p11-kit was not built with, see [ARCHITECTURE.md](ARCHITECTURE.md#build-options).
+
 ### sd-crypt in place of libcryptsetup
 
 `$SYSTEMD_OPTION_CRYPTSETUP=rust` puts it there, see [ARCHITECTURE.md](ARCHITECTURE.md#build-options). These are the differences from

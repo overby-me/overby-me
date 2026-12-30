@@ -66,9 +66,6 @@ macro_rules! __dlopen_library {
     ($kind:ident $p:ident "libidn2.so.0") => {
         $crate::__dlopen_emit! { $kind idn $p "idn" "Support for internationalized domain names" "libidn2.so.0" }
     };
-    ($kind:ident $p:ident "libp11-kit.so.0") => {
-        $crate::__dlopen_emit! { $kind p11kit $p "p11-kit" "Support for PKCS11 hardware tokens" "libp11-kit.so.0" }
-    };
     ($kind:ident $p:ident "libpwquality.so.1") => {
         $crate::__dlopen_emit! { $kind pwquality $p "pwquality" "Support for password quality checks" "libpwquality.so.1" }
     };

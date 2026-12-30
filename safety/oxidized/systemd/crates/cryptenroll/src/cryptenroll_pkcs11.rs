@@ -3,15 +3,14 @@
 use sd_basic::ask_password_api::AskPasswordFlags;
 use sd_basic::hexdecoct::base64mem;
 use sd_basic::memory_util::Erased;
-use sd_basic::{Errno, Result, log_error, log_error_errno, log_info};
+use sd_basic::{Errno, Result, log_error_errno, log_info};
 use sd_cryptsetup::pkcs11::CKO_PRIVATE_KEY;
 use sd_cryptsetup::pkcs11_util::{
-    Pkcs11RsaPadding, Uri, pkcs11_acquire_public_key, pkcs11_rsa_padding_to_oaep_hash,
+    Pkcs11RsaPadding, pkcs11_acquire_public_key, pkcs11_rsa_padding_to_oaep_hash, uri_from_string,
 };
 pub use sd_cryptsetup::pkcs11_util::{pkcs11_find_token_auto, pkcs11_list_tokens};
 use sd_shared::crypto_util::pkey_generate_volume_keys;
 use sd_shared::cryptsetup_util::{CRYPT_ANY_SLOT, CryptDevice, cryptsetup_add_token_json};
-use sd_shared::log_error_synthetic;
 use sd_varlink::json::Builder;
 
 use crate::context::EnrollContext;
@@ -19,16 +18,13 @@ use crate::context::EnrollContext;
 /// A URI that names a certificate or a public key names the private key afterwards. So users can take what the tools print.
 /// `None` if it names no kind of object.
 fn uri_set_private_class(uri: &str) -> Result<Option<String>> {
-    let mut u = Uri::from_string(uri)
+    let mut u = uri_from_string(uri)
         .map_err(|e| log_error_errno!(e, "Failed to parse PKCS#11 URI '{uri}'"))?;
     if !u.has_class() {
         return Ok(None);
     }
-    u.set_class(CKO_PRIVATE_KEY)
-        .inspect_err(|_| log_error!("Failed to set class for URI '{uri}'."))?;
-    u.format()
-        .map(Some)
-        .map_err(|_message| log_error_synthetic!(Errno::EIO, "Failed to format PKCS#11 URI."))
+    u.set_class(CKO_PRIVATE_KEY);
+    Ok(Some(u.to_string()))
 }
 
 pub fn enroll_pkcs11(c: &EnrollContext, cd: &CryptDevice, volume_key: &[u8]) -> Result<i32> {

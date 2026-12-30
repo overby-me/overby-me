@@ -188,6 +188,10 @@ pub const COMPAT_MUTABLE_UID_BOUNDARIES: bool =
     parse_bool(option!("COMPAT_MUTABLE_UID_BOUNDARIES", "false"));
 /// Whether /usr/sbin and /usr/bin may be two directories.
 pub const SPLIT_BIN: bool = parse_bool(option!("SPLIT_BIN", "false"));
+/// Where packages describe their modules for PKCS#11, `module_config` of p11-kit's build.
+pub const P11_MODULE_CONFIGS: &str = option!("P11_MODULE_CONFIGS", "/usr/share/p11-kit/modules");
+/// Where these modules are if they are described without a path, `module_path` of its build. If empty, it is searched below /usr.
+pub const P11_MODULE_PATH: &str = option!("P11_MODULE_PATH", "");
 pub const TTY_GID_STR: &str = option!("TTY_GID", "5");
 pub const TTY_GID: libc::gid_t = parse_u32(TTY_GID_STR);
 
