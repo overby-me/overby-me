@@ -50,9 +50,10 @@ def smbios-strings [strings: list<string>]: nothing -> binary {
     bytes build 0x[0b 05 00 0b] ($strings | length | into binary | bytes at 0..<1) ...($strings | each {|s| $"($s)\u{0}" | encode utf-8 }) 0x[00]
 }
 
-# What the console says from an offset on, without the sequences for colors and places.
+# What the console says from an offset on. Where something is put at a place, as in a menu, there is a @, and a | for colors and the like.
 def console [directory: path, from: int = 0]: nothing -> string {
-    open --raw $"($directory)/console" | into binary | bytes at $from.. | decode "iso-8859-1" | str replace --all --regex '\x1b\[[0-9;=?]*[A-Za-z]' "|"
+    open --raw $"($directory)/console" | into binary | bytes at $from.. | decode "iso-8859-1"
+    | str replace --all --regex '\x1b\[(00[2-9]|0[1-9][0-9]);[0-9]+H' "@" | str replace --all --regex '\x1b\[[0-9;=?]*[A-Za-z]' "|"
 }
 
 def size-of [file: path]: nothing -> int {

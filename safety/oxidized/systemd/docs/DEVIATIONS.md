@@ -475,6 +475,7 @@ libcryptsetup 2.8.8 then.
 - **Fixed**: a structure of SMBIOS that is shorter than its header ends the table. C takes the end of the header for strings.
 - **Fixed**: if the program of an entry with `linux` returns `EFI_UNSUPPORTED`, there is a message, and the boot loader ends. C looks
   for another entry point in the image, which the firmware has unloaded by then, and crashes.
+- **Fixed**: an entry whose initrd is a directory fails with a message, in C with an assertion, which stops the computer.
 - **Fixed**: the size of an initrd is asked once. C asks twice, and writes behind its buffer if the file has grown in between.
 - **Fixed**: `LoaderTimeInitUSec` and its relatives are right after a few hours in the firmware, too, C multiplies with too few bits.
 - **Fixed**: bytes beyond ASCII in messages about a bad value are taken for Latin-1. In C they become characters from U+FF80 on, since

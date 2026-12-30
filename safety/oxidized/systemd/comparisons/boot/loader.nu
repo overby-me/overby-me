@@ -17,7 +17,6 @@ const ESCAPE = "\u{1b}"
 const QUIT = "Q"
 
 const MENU = "Reboot Into|Boot in"
-const FORCE = "timeout menu-force\n"
 const SCHEMA = "io.systemd.boot."
 # A computer that is no virtual machine: without the bit that the processor has for it, and that QEMU puts into SMBIOS.
 const HARDWARE = {cpu: "host,-hypervisor", qemu: [-smbios "file={dir}/bios"]}
@@ -243,6 +242,7 @@ def entries []: nothing -> list<record> {
         }) } {steps: (keys p " " q $QUIT)})
         (case names {|t| abc $t (conf "timeout menu-force" "default ABC.conf" | merge {"loader/entries/AbC.conf": (text "title x" "linux /K.EFI")}) } {steps: (keys p " " " " " " " " " " q $ENTER)})
         (case initrd-missing (do $entry "linux /k.efi" "initrd /nothing"))
+        (case initrd-directory {|t| one $t ["linux /k.efi" "initrd /d"] {"d": null} } {timeout: 20, expect: ["Error preparing initrd"]})
         (case initrd-empty {|t| one $t ["linux /k.efi" "options x" "initrd /e" "initrd /e"] {"e": ""} })
         (case initrd-last-empty {|t| one $t ["linux /k.efi" "options x" "initrd /i" "initrd /e"] {"i": "123", "e": ""} })
         (case extras {|t| {
@@ -524,7 +524,9 @@ def at-random [i: int, seed: int]: nothing -> record {
             let key = (do $one_of title title linux linux linux efi uki options options initrd initrd version machine-id sort-key architecture devicetree extra profile uki-url other "#title" TITLE devicetree-overlay)
             let value_of = {|...list| $list | get (pick ($list | length) $seed $i $what $l value) }
             let value = (match $key {
-                linux | efi | uki | initrd => { do $value_of ...$files }
+                linux | efi | uki => { do $value_of ...$files }
+                # There is a case for a directory.
+                initrd => { do $value_of ...$files | str replace "/dir" "/nothing" }
                 devicetree => { do $value_of /dt /nothing }
                 extra => { do $value_of /x.cred /x.sysext.raw /nothing.cred /y }
                 architecture => { do $value_of x64 X64 aa64 "" x86-64 }
@@ -589,7 +591,7 @@ def at-random [i: int, seed: int]: nothing -> record {
     let moves = (0..<(pick 5 $seed $i moves) | each {|m| do $pick [move $m] $DOWN $UP d D t "3" a e $END j })
     {
         name: $"boot-random-($seed)-($i)", files: $make, xbootldr: {|t| {"k.efi": $t.kernel, $"loader/entries/(do $name other).conf": (do $entry other)} }
-        launch: $variables, smbios: $smbios, steps: (keys --start '\w' p ...(1..22 | each {|| " " }) q ...$moves $ENTER $ENTER $QUIT)
+        launch: $variables, smbios: $smbios, steps: (keys --start "@" p ...(1..22 | each {|| " " }) q ...$moves $ENTER $ENTER $QUIT)
         tpm: (do $chance tpm 25), sector: (if (do $chance sector 15) { 4096 } else { 512 }), frozen: (do $chance frozen 10), vga: (if (do $chance vga 20) { "none" } else { "std" })
     }
 }

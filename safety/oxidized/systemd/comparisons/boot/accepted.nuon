@@ -1,5 +1,10 @@
 [
     {
+        name: "^boot-initrd-directory$"
+        line: ""
+        reason: "C stops at a failed assertion, DEVIATIONS.md: Boot loader"
+    }
+    {
         name: "^boot-unsupported$"
         line: ""
         reason: "C looks into an image that is gone, DEVIATIONS.md: Boot loader"
