@@ -39,8 +39,8 @@ fn many_read_and_one_writes() {
 /// As root in a virtual machine: the files are gone when nobody needs them, and one that was replaced does not count.
 #[test]
 fn files_for_locks() {
-    if std::env::var("SYSTEMD_CRYPTSETUP_TEST_VM").is_err() {
-        println!("not in a virtual machine, nothing tested");
+    if !crate::is_root_in_vm() {
+        println!("not as root in a virtual machine, nothing tested");
         return;
     }
     let name = format!("test-{}", std::process::id());

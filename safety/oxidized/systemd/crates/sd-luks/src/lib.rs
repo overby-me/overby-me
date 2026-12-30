@@ -48,6 +48,12 @@ pub use sd_crypt::crypt_deactivate_by_name;
 pub use sd_crypt::params::*;
 pub use volume::CryptDevice;
 
+/// The device mapper and the files of cryptsetup are for root, and tests only touch them in a machine that is there for that.
+#[cfg(test)]
+fn is_root_in_vm() -> bool {
+    nix::unistd::geteuid().is_root() && std::env::var("SYSTEMD_CRYPTSETUP_TEST_VM").is_ok()
+}
+
 #[cfg(test)]
 #[path = "tests/fuzz.rs"]
 mod fuzz_tests;

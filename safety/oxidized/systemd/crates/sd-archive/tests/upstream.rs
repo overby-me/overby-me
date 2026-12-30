@@ -154,7 +154,7 @@ impl Drop for Setup {
 fn beside_the_library() {
     let s = Setup::new("beside");
     let mut sums = BTreeMap::<String, usize>::new();
-    let (mut apply, mut skipped, mut wrong) = (0, 0, Vec::new());
+    let (mut apply, mut skipped, mut wrong) = (Vec::new(), 0, Vec::new());
     let results = s.all(true);
     let n = results.len();
     for (test, run) in results {
@@ -163,7 +163,7 @@ fn beside_the_library() {
         let is_different = |what: &&String| what.starts_with("difference");
         let differences: Vec<_> = run.trace.keys().filter(is_different).collect();
         if run.trace.keys().any(applies) {
-            apply += 1;
+            apply.push(test.clone());
         } else {
             skipped += usize::from(run.code == SKIPPED);
         }
@@ -184,10 +184,13 @@ fn beside_the_library() {
         }
     }
     println!(
-        "{n} tests, {apply} apply, {} wrong, {skipped} of the others miss something",
+        "{n} tests, {} apply, {} wrong, {skipped} of the others miss something\n{apply:?}",
+        apply.len(),
         wrong.len()
     );
     println!("{sums:#?}");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!([n, apply], [936, 174]);
+    // Two of them compress with that program.
+    let lz4 = Command::new("lz4").arg("--version").output().is_ok();
+    assert_eq!([n, apply.len()], [936, if lz4 { 176 } else { 174 }]);
 }

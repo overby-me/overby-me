@@ -10,7 +10,7 @@ fn there_and_back() {
         .unwrap();
     let path = path.into_os_string().into_string().unwrap();
     let device = Device::new(&path).unwrap();
-    let vm = std::env::var("SYSTEMD_CRYPTSETUP_TEST_VM").is_ok();
+    let vm = crate::is_root_in_vm();
     for (spec, size) in [
         ("aes-xts-plain64", 64),
         ("cipher_null-ecb", 0),
