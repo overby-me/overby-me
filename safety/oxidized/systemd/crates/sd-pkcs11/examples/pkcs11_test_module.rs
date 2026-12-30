@@ -11,7 +11,12 @@ use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sd_pkcs11::capi::*;
+use capi::*;
+
+// Not from the crate, whose sd-basic registers functions for fork(): glibc crashes if a thread forks while another one unloads such a library.
+#[path = "../src/capi.rs"]
+#[allow(dead_code)]
+mod capi;
 
 const SLOT: CK_SLOT_ID = 7;
 const EMPTY_SLOT: CK_SLOT_ID = 8;

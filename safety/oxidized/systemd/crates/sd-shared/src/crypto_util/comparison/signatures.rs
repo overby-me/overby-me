@@ -46,6 +46,13 @@ fn signatures() {
             to_library(&rust::Pkey::generate_ed25519().unwrap()),
         ));
     }
+    // Only one of each, and a small one, since the crate takes long without optimization.
+    keys.push(("RSA".to_owned(), library::Pkey::generate_rsa(2048).unwrap()));
+    keys.push((
+        "RSA".to_owned(),
+        to_library(&rust::Pkey::generate_rsa(1024).unwrap()),
+    ));
+    assert!(rust::Pkey::generate_rsa(1000).is_err());
     for _ in 0..3 {
         let key =
             sd_crypto::eddsa::EdPrivateKey::generate(sd_crypto::eddsa::EdCurve::Ed448).unwrap();

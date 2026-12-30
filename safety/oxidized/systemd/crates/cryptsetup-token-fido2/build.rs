@@ -11,4 +11,6 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=-shared");
     println!("cargo:rustc-link-arg-bins=-Wl,-soname,libcryptsetup-token-systemd-fido2.so");
     println!("cargo:rustc-link-arg-bins=-Wl,--version-script={script}");
+    // Neither the destructors of thread local variables nor the functions for fork() survive unloading.
+    println!("cargo:rustc-link-arg-bins=-Wl,-z,nodelete");
 }
