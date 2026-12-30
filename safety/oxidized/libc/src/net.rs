@@ -78,7 +78,6 @@ unsafe fn numeric(a: *const sockaddr, line: &mut Line) -> Option<u16> {
     }
 }
 
-/// Services are always numbers.
 #[no_mangle]
 pub unsafe extern "C" fn getnameinfo(
     a: *const sockaddr,
@@ -122,8 +121,16 @@ pub unsafe extern "C" fn getnameinfo(
         crate::mem::memcpy(host.cast(), line.as_ptr().cast(), line.len + 1);
     }
     if !service.is_null() && service_len > 0 {
-        let mut line = Line::new();
-        let _ = write!(line, "{port}");
+        let named = if flags & libc::NI_NUMERICSERV == 0 {
+            crate::resolve::service_of(port, flags & libc::NI_DGRAM != 0)
+        } else {
+            None
+        };
+        let line = named.unwrap_or_else(|| {
+            let mut line = Line::new();
+            let _ = write!(line, "{port}");
+            line
+        });
         if line.len >= service_len as usize {
             return libc::EAI_OVERFLOW;
         }

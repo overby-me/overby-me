@@ -680,16 +680,66 @@ const KINDS: [(c_int, c_int); 3] = [
     (libc::SOCK_RAW, libc::IPPROTO_IP),
 ];
 
+/// The line of `/etc/services` for which `is` holds: the names that it has, the port, and the protocol.
+unsafe fn service_line(
+    is: impl Fn(&mut dyn Iterator<Item = &[u8]>, u16, &[u8]) -> bool,
+) -> Option<(Line, u16)> {
+    let file = File::read(c"/etc/services".as_ptr(), MAX_FILE)?;
+    for line in file.as_bytes().split(|c| *c == b'\n') {
+        let line = line.split(|c| *c == b'#').next().unwrap_or(b"");
+        let mut w = words(line);
+        let (Some(name), Some(port)) = (w.next(), w.next()) else {
+            continue;
+        };
+        let mut port = port.splitn(2, |c| *c == b'/');
+        let number = port.next().and_then(number);
+        let (Some(n), Some(protocol)) = (number, port.next()) else {
+            continue;
+        };
+        let Ok(n) = u16::try_from(n) else { continue };
+        if is(&mut core::iter::once(name).chain(w), n, protocol) {
+            let mut first = Line::new();
+            first.push(name);
+            return Some((first, n));
+        }
+    }
+    None
+}
+
+/// What people call the service at a port.
+pub unsafe fn service_of(port: u16, datagram: bool) -> Option<Line> {
+    let wanted: &[u8] = if datagram { b"udp" } else { b"tcp" };
+    service_line(|_, n, protocol| n == port && protocol == wanted).map(|s| s.0)
+}
+
+/// The ports for each of [`KINDS`]. A name may be known for one of them only, and never for a raw socket.
+unsafe fn ports(service: &[u8], numeric: bool) -> Option<[Option<u16>; 3]> {
+    if let Some(n) = number(service) {
+        return Some([Some(u16::try_from(n).ok()?); 3]);
+    }
+    if numeric {
+        return None;
+    }
+    let find = |wanted: &[u8]| {
+        service_line(|mut names, _, protocol| {
+            protocol == wanted && Iterator::any(&mut names, |n| n == service)
+        })
+        .map(|s| s.1)
+    };
+    Some([find(b"tcp"), find(b"udp"), None])
+}
+
 unsafe fn results(
     all: &Addresses,
     hints: &addrinfo,
-    port: u16,
+    ports: [Option<u16>; 3],
     name: Option<&[u8]>,
 ) -> *mut addrinfo {
     let mut first = null_mut::<addrinfo>();
     let mut last = null_mut::<addrinfo>();
     for a in &all.list[..all.len] {
-        for (kind, protocol) in KINDS {
+        for ((kind, protocol), port) in KINDS.into_iter().zip(ports) {
+            let Some(port) = port else { continue };
             if (hints.ai_socktype != 0 && hints.ai_socktype != kind)
                 || (hints.ai_protocol != 0
                     && hints.ai_protocol != protocol
@@ -748,19 +798,25 @@ pub unsafe extern "C" fn getaddrinfo(
     ) {
         return libc::EAI_FAMILY;
     }
-    // Numbers only: programs that want `/etc/services` have it from Rust.
-    let port = if service.is_null() {
-        Some(0)
+    let numeric = hints.ai_flags & libc::AI_NUMERICSERV != 0;
+    let wanted = if service.is_null() {
+        Some([Some(0); 3])
     } else {
-        number(crate::util::bytes(service)).and_then(|n| u16::try_from(n).ok())
+        ports(crate::util::bytes(service), numeric)
     };
-    let Some(port) = port else {
-        return if hints.ai_flags & libc::AI_NUMERICSERV != 0 {
+    let Some(ports) = wanted else {
+        return if numeric {
             libc::EAI_NONAME
         } else {
             libc::EAI_SERVICE
         };
     };
+    let fits = |((kind, _), port): &((c_int, c_int), Option<u16>)| {
+        port.is_some() && (hints.ai_socktype == 0 || hints.ai_socktype == *kind)
+    };
+    if !KINDS.into_iter().zip(ports).any(|k| fits(&k)) {
+        return libc::EAI_SERVICE;
+    }
     let families = [
         hints.ai_family != libc::AF_INET6,
         hints.ai_family != libc::AF_INET,
@@ -804,7 +860,7 @@ pub unsafe extern "C" fn getaddrinfo(
     let r = results(
         &all,
         &hints,
-        port,
+        ports,
         name.filter(|_| hints.ai_flags & libc::AI_CANONNAME != 0),
     );
     if r.is_null() {

@@ -46,7 +46,7 @@ From glibc, as far as `tests/compare.nu` has found any:
 - A sum of `strtod()` that is too small for all of its digits does not set `ERANGE`, unless it becomes 0.
 - `mktime()`: another hour if the clock on the wall was never there and `tm_isdst` contradicts, or for zones with a negative summer time.
 - `fnmatch()` with `FNM_PATHNAME`: a slash in brackets ends them.
-- `getaddrinfo()` asks for IPv6 and IPv4 one after the other. Services are numbers, not names from `/etc/services`. `x.localhost` is always this machine.
+- `getaddrinfo()` asks for IPv6 and IPv4 one after the other. `x.localhost` is always this machine.
 - `glob("file/")` finds nothing, where glibc finds the file.
 - `tcgetattr()` leaves out the second speed (`CIBAUD`).
 - The table of the allocator for `malloc_info()` has no arenas and bins, because there are none.

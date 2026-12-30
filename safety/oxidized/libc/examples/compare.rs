@@ -1722,6 +1722,56 @@ fn names() {
             }
         }
     }
+    for service in [
+        "http", "www", "domain", "ntp", "no-such", "HTTP", "-1", "0x50",
+    ] {
+        for kind in [0, libc::SOCK_STREAM, libc::SOCK_DGRAM, libc::SOCK_RAW] {
+            let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+            hints.ai_socktype = kind;
+            let mut r = null_mut();
+            let e = unsafe {
+                libc::getaddrinfo(
+                    c"192.0.2.1".as_ptr(),
+                    c(service).as_ptr(),
+                    &raw const hints,
+                    &raw mut r,
+                )
+            };
+            let mut found = Vec::new();
+            let mut a = r;
+            while e == 0 && !a.is_null() {
+                unsafe {
+                    let s = &*(*a).ai_addr.cast::<libc::sockaddr_in>();
+                    let mut name = [0 as c_char; 32];
+                    let flags = if (*a).ai_socktype == libc::SOCK_DGRAM {
+                        libc::NI_DGRAM
+                    } else {
+                        0
+                    };
+                    libc::getnameinfo(
+                        (*a).ai_addr,
+                        16,
+                        null_mut(),
+                        0,
+                        name.as_mut_ptr(),
+                        32,
+                        flags,
+                    );
+                    found.push((
+                        (*a).ai_socktype,
+                        (*a).ai_protocol,
+                        u16::from_be(s.sin_port),
+                        text(name.as_ptr()),
+                    ));
+                    a = (*a).ai_next;
+                }
+            }
+            println!("{service} {kind}: {e} {found:?}");
+            if e == 0 {
+                unsafe { libc::freeaddrinfo(r) };
+            }
+        }
+    }
     for ip in ["192.0.2.4", "192.0.2.5", "192.0.2.77"] {
         let ip: std::net::Ipv4Addr = ip.parse().unwrap();
         let mut a: libc::sockaddr_in = unsafe { std::mem::zeroed() };
