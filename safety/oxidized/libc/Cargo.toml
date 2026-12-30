@@ -15,7 +15,7 @@ test = false
 [dependencies]
 # Types and constants only: what it declares is what is defined here.
 libc = { version = "0.2.192", default-features = false }
-libm = { version = "0.2.16", default-features = false }
+libm = { version = "0.2.16", default-features = false, features = ["arch"] }
 unwinding = { version = "0.2.11", default-features = false, features = ["dwarf-expr", "fde-phdr-dl", "unwinder"] }
 
 [workspace]

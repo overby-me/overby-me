@@ -46,8 +46,6 @@ math! {
     atan2(x: f64, y: f64) -> f64;
     copysign(x: f64, y: f64) -> f64;
     fdim(x: f64, y: f64) -> f64;
-    fmax(x: f64, y: f64) -> f64;
-    fmin(x: f64, y: f64) -> f64;
     fmod(x: f64, y: f64) -> f64;
     hypot(x: f64, y: f64) -> f64;
     pow(x: f64, y: f64) -> f64;
@@ -90,8 +88,6 @@ math! {
     atan2f(x: f32, y: f32) -> f32;
     copysignf(x: f32, y: f32) -> f32;
     fdimf(x: f32, y: f32) -> f32;
-    fmaxf(x: f32, y: f32) -> f32;
-    fminf(x: f32, y: f32) -> f32;
     fmodf(x: f32, y: f32) -> f32;
     hypotf(x: f32, y: f32) -> f32;
     powf(x: f32, y: f32) -> f32;
@@ -99,6 +95,27 @@ math! {
     fmaf(x: f32, y: f32, z: f32) -> f32;
     ldexpf(x: f32, n: c_int) -> f32;
     scalbnf(x: f32, n: c_int) -> f32;
+}
+
+/// As in glibc 0 is more than -0, and only a quiet NaN gives way to a number.
+macro_rules! extreme {
+    ($($name:ident $real:ident $t:ty;)*) => {$(
+        #[no_mangle]
+        pub extern "C" fn $name(x: $t, y: $t) -> $t {
+            let quiet = 1 << (<$t>::MANTISSA_DIGITS - 2);
+            if [x, y].iter().any(|v| v.is_nan() && v.to_bits() & quiet == 0) {
+                return x + y;
+            }
+            libm::$real(x, y)
+        }
+    )*};
+}
+
+extreme! {
+    fmax fmaximum_num f64;
+    fmin fminimum_num f64;
+    fmaxf fmaximum_numf f32;
+    fminf fminimum_numf f32;
 }
 
 #[no_mangle]

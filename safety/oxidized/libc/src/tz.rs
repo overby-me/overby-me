@@ -196,24 +196,20 @@ impl Rule {
             dst: true,
             name,
         };
-        let (from, to) = if r.0.is_empty() {
-            // What the United States have, as everybody does it.
-            (
-                Change {
-                    day: Day::Month(3, 2, 0),
+        // Without one it is that of the United States, as everybody does it. glibc has that for the second alone as well.
+        let mut change = |month, week| {
+            if r.0.is_empty() || r.0 == b"," {
+                r.0 = b"";
+                return Some(Change {
+                    day: Day::Month(month, week, 0),
                     time: 7200,
-                },
-                Change {
-                    day: Day::Month(11, 1, 0),
-                    time: 7200,
-                },
-            )
-        } else {
-            r.eat(b',');
-            let from = r.change()?;
+                });
+            }
             r.eat(b',').then_some(())?;
-            (from, r.change()?)
+            r.change()
         };
+        let from = change(3, 2)?;
+        let to = change(11, 1)?;
         r.0.is_empty().then_some(Self {
             standard,
             summer: Some((summer, from, to)),

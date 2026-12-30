@@ -1,4 +1,5 @@
-//! `printf()` and its relatives. Positions (`%1$d`), wide characters, `%a`, `%n` and `long double` are missing: nothing in Rust calls these.
+//! `printf()` and its relatives. Positions (`%1$d`), wide characters and `long double` are missing, since nothing in Rust calls these, and so is `%n`,
+//! since a text that writes to memory is of more use to an attacker.
 use crate::util::sys;
 use core::ffi::{c_char, c_int, c_uint, c_void, VaList};
 use core::fmt::Write as _;
@@ -32,6 +33,10 @@ impl Out {
     }
 
     unsafe fn fill(&mut self, c: u8, n: usize) {
+        if !self.grows && self.len >= self.room {
+            self.len += n;
+            return;
+        }
         for _ in 0..n {
             self.push(&[c]);
         }
@@ -104,6 +109,68 @@ unsafe fn integer(out: &mut Out, s: Spec, mut n: u64, sign: &[u8], base: u64, up
     );
 }
 
+/// `%a`. A number that is too small for a 1 in front has a 0 there, as with glibc.
+unsafe fn hexadecimal(out: &mut Out, s: Spec, sign: &[u8], v: f64, upper: bool) {
+    const DIGITS: usize = 13;
+    let bits = v.to_bits();
+    let (exponent, fraction) = ((bits >> 52 & 0x7ff) as i32, bits & ((1 << 52) - 1));
+    let (mut m, exponent) = match exponent {
+        0 if fraction == 0 => (0, 0),
+        0 => (fraction, -1022),
+        e => (1 << 52 | fraction, e - 1023),
+    };
+    let mut digits = s.precision.unwrap_or(DIGITS);
+    let zeros = digits.saturating_sub(DIGITS);
+    digits = digits.min(DIGITS);
+    let cut = (DIGITS - digits) * 4;
+    if cut > 0 {
+        let (rest, half) = (m & ((1 << cut) - 1), 1 << (cut - 1));
+        m >>= cut;
+        m += u64::from(rest > half || (rest == half && m & 1 == 1));
+    }
+    if s.precision.is_none() {
+        while digits > 0 && m & 15 == 0 {
+            m >>= 4;
+            digits -= 1;
+        }
+    }
+    let mut line = crate::util::Line::new();
+    let _ = write!(line, "{:x}", m >> (digits * 4));
+    if digits > 0 || s.alternate {
+        let _ = line.write_str(".");
+    }
+    if digits > 0 {
+        let _ = write!(line, "{:0digits$x}", m & ((1 << (digits * 4)) - 1));
+    }
+    let front = line.as_bytes().len();
+    let _ = write!(line, "p{exponent:+}");
+    let mut body = [0; 40];
+    let body = &mut body[..line.as_bytes().len()];
+    body.copy_from_slice(line.as_bytes());
+    let mut prefix = [0; 3];
+    prefix[..sign.len()].copy_from_slice(sign);
+    prefix[sign.len()..][..2].copy_from_slice(b"0x");
+    let prefix = &mut prefix[..sign.len() + 2];
+    if upper {
+        body.make_ascii_uppercase();
+        prefix.make_ascii_uppercase();
+    }
+    // Zeros for the precision belong in front of the exponent.
+    let missing = s.width.saturating_sub(prefix.len() + body.len() + zeros);
+    let zero = s.zero && !s.left;
+    if !s.left && !zero {
+        out.fill(b' ', missing);
+    }
+    out.push(prefix);
+    out.fill(b'0', if zero { missing } else { 0 });
+    out.push(&body[..front]);
+    out.fill(b'0', zeros);
+    out.push(&body[front..]);
+    if s.left {
+        out.fill(b' ', missing);
+    }
+}
+
 unsafe fn float(out: &mut Out, s: Spec, v: f64, kind: u8) {
     let upper = kind.is_ascii_uppercase();
     let kind = kind.to_ascii_lowercase();
@@ -126,6 +193,9 @@ unsafe fn float(out: &mut Out, s: Spec, v: f64, kind: u8) {
         };
         return pad(out, s, sign, text, 0, false);
     }
+    if kind == b'a' {
+        return hexadecimal(out, s, sign, v, upper);
+    }
     let precision = s.precision.unwrap_or(6);
     let mut text = Out {
         p: null_mut(),
@@ -143,7 +213,7 @@ unsafe fn float(out: &mut Out, s: Spec, v: f64, kind: u8) {
         }
     }
     /// Rust writes `1.5e3`, C at least two digits and a sign.
-    fn scientific(w: &mut W<'_>, v: f64, precision: usize, trim: bool) -> i32 {
+    fn scientific(w: &mut W<'_>, v: f64, precision: usize, trim: bool, dot: bool) -> i32 {
         let mut line = crate::util::Line::new();
         let _ = write!(line, "{v:.*e}", precision.min(400));
         let all = line.as_bytes();
@@ -160,6 +230,9 @@ unsafe fn float(out: &mut Out, s: Spec, v: f64, kind: u8) {
             .unwrap_or(0) as i32;
         let exponent = if negative { -exponent } else { exponent };
         let _ = w.write_str(core::str::from_utf8(digits).unwrap_or(""));
+        if dot && !digits.contains(&b'.') {
+            let _ = w.write_str(".");
+        }
         let _ = write!(
             w,
             "e{}{:02}",
@@ -169,14 +242,29 @@ unsafe fn float(out: &mut Out, s: Spec, v: f64, kind: u8) {
         exponent
     }
     match kind {
-        b'f' => drop(write!(W(&mut text), "{v:.precision$}")),
-        b'e' => drop(scientific(&mut W(&mut text), v, precision, false)),
+        b'f' => {
+            let _ = write!(W(&mut text), "{v:.precision$}");
+            if precision == 0 && s.alternate {
+                text.push(b".");
+            }
+        }
+        b'e' => drop(scientific(
+            &mut W(&mut text),
+            v,
+            precision,
+            false,
+            s.alternate,
+        )),
         _ => {
             let p = precision.max(1);
-            let x = scientific(&mut W(&mut text), v, p - 1, !s.alternate);
+            let x = scientific(&mut W(&mut text), v, p - 1, !s.alternate, s.alternate);
             if (-4..p as i32).contains(&x) {
                 text.len = 0;
-                let _ = write!(W(&mut text), "{v:.*}", (p as i32 - 1 - x) as usize);
+                let decimals = (p as i32 - 1 - x) as usize;
+                let _ = write!(W(&mut text), "{v:.decimals$}");
+                if decimals == 0 && s.alternate {
+                    text.push(b".");
+                }
                 if !s.alternate && core::slice::from_raw_parts(text.p, text.len).contains(&b'.') {
                     while *text.p.add(text.len - 1) == b'0' {
                         text.len -= 1;
@@ -317,7 +405,7 @@ unsafe fn format(out: &mut Out, mut f: *const c_char, args: &mut VaList<'_>) {
                 crate::stdio::describe(before, &mut line);
                 pad(out, s, b"", line.as_bytes(), 0, false);
             }
-            b'e' | b'E' | b'f' | b'F' | b'g' | b'G' => {
+            b'a' | b'A' | b'e' | b'E' | b'f' | b'F' | b'g' | b'G' => {
                 float(out, s, args.next_arg::<f64>(), conversion)
             }
             b'%' => out.push(b"%"),
@@ -326,6 +414,13 @@ unsafe fn format(out: &mut Out, mut f: *const c_char, args: &mut VaList<'_>) {
         }
         f = f.add(1);
     }
+}
+
+fn count(len: usize) -> c_int {
+    c_int::try_from(len).unwrap_or_else(|_| {
+        crate::errno::set(libc::EOVERFLOW);
+        -1
+    })
 }
 
 #[no_mangle]
@@ -346,7 +441,7 @@ pub unsafe extern "C" fn vsnprintf(
     if n > 0 {
         *s.add(out.len.min(n - 1)) = 0;
     }
-    c_int::try_from(out.len).unwrap_or(-1)
+    count(out.len)
 }
 
 #[no_mangle]

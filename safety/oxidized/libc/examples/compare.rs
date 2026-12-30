@@ -297,6 +297,145 @@ fn numbers() {
     s.print("strtol, strtoul, strtod");
 }
 
+macro_rules! math {
+    ($one:ident $two:ident; $($name:ident)*; $($pair:ident)*) => {
+        #[link(name = "m")]
+        extern "C" {
+            $(fn $name(x: $one) -> $one;)*
+            $(fn $pair(x: $one, y: $one) -> $one;)*
+        }
+        const $two: (&[(&str, unsafe extern "C" fn($one) -> $one)], &[(&str, unsafe extern "C" fn($one, $one) -> $one)]) =
+            (&[$((stringify!($name), $name)),*], &[$((stringify!($pair), $pair)),*]);
+    };
+}
+
+/// Rust has some of these itself, as weak symbols, and the linker takes them for glibc's. Ours cannot load anything, but is linked in front of them.
+fn in_libm<T: Copy>(name: &str, linked: &T) -> T {
+    assert_eq!(size_of::<T>(), size_of::<usize>());
+    unsafe {
+        let library = libc::dlopen(c"libm.so.6".as_ptr(), libc::RTLD_NOW);
+        if library.is_null() {
+            return *linked;
+        }
+        let f = libc::dlsym(library, c(name).as_ptr());
+        assert!(!f.is_null(), "{name}");
+        std::mem::transmute_copy(&f)
+    }
+}
+
+/// The two libraries round the last bit differently where a result has no exact value, so of these only the first digits are compared.
+fn mathematics() {
+    math!(f64 EXACT; ceil fabs floor rint round roundeven sqrt trunc; copysign fdim fmax fmin fmod remainder);
+    math!(f32 EXACT_F; ceilf fabsf floorf rintf roundf roundevenf sqrtf truncf; copysignf fdimf fmaxf fminf fmodf remainderf);
+    math!(f64 NEAR; acos acosh asin asinh atan atanh cbrt cos cosh erf erfc exp exp2 exp10 expm1 log log10 log1p log2 sin sinh tan tanh tgamma; atan2 hypot pow);
+    math!(f32 NEAR_F; acosf acoshf asinf asinhf atanf atanhf cbrtf cosf coshf erff erfcf expf exp2f exp10f expm1f logf log10f log1pf log2f sinf sinhf tanf tanhf tgammaf; atan2f hypotf powf);
+    extern "C" {
+        fn fma(x: f64, y: f64, z: f64) -> f64;
+        fn ldexp(x: f64, n: c_int) -> f64;
+        fn lgamma_r(x: f64, sign: *mut c_int) -> f64;
+    }
+    // The sign of what is not a number is anybody's.
+    let bits = |v: f64| if v.is_nan() { 0 } else { v.to_bits() };
+    let bits_f = |v: f32| if v.is_nan() { 0 } else { v.to_bits() };
+    let mut r = Random(77);
+    let special = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        0.5,
+        2.5,
+        -2.5,
+        1e300,
+        5e-324,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ];
+    let mut inputs: Vec<(f64, f64)> = special
+        .iter()
+        .flat_map(|x| special.map(|y| (*x, y)))
+        .collect();
+    for _ in 0..20_000 {
+        inputs.push((f64::from_bits(r.next()), f64::from_bits(r.next())));
+        let small = |n: u64| (n >> 11) as f64 / (1_u64 << 53) as f64 * 200.0 - 100.0;
+        inputs.push((small(r.next()), small(r.next())));
+    }
+    for (name, f) in EXACT.0 {
+        let f = in_libm(name, f);
+        let mut s = sum();
+        for (x, _) in &inputs {
+            s.add(&bits(unsafe { f(*x) }).to_le_bytes());
+        }
+        s.print(name);
+    }
+    for (name, f) in EXACT.1 {
+        let f = in_libm(name, f);
+        let mut s = sum();
+        for (x, y) in &inputs {
+            s.add(&bits(unsafe { f(*x, *y) }).to_le_bytes());
+        }
+        s.print(name);
+    }
+    for (name, f) in EXACT_F.0 {
+        let f = in_libm(name, f);
+        let mut s = sum();
+        for (x, _) in &inputs {
+            s.add(&bits_f(unsafe { f(*x as f32) }).to_le_bytes());
+        }
+        s.print(name);
+    }
+    for (name, f) in EXACT_F.1 {
+        let f = in_libm(name, f);
+        let mut s = sum();
+        for (x, y) in &inputs {
+            s.add(&bits_f(unsafe { f(*x as f32, *y as f32) }).to_le_bytes());
+        }
+        s.print(name);
+    }
+    let mut s = sum();
+    let fma = in_libm("fma", &(fma as unsafe extern "C" fn(f64, f64, f64) -> f64));
+    for (x, y) in &inputs {
+        s.add(&bits(unsafe { fma(*x, *y, 0.1) }).to_le_bytes());
+        s.add(&bits(unsafe { ldexp(*x, *y as c_int) }).to_le_bytes());
+    }
+    s.print("fma, ldexp");
+    for (i, (name, f)) in NEAR.0.iter().enumerate() {
+        let few: Vec<_> = special
+            .iter()
+            .copied()
+            .chain((0..12).map(|_| (r.next() >> 11) as f64 / (1_u64 << 52) as f64 - 0.9))
+            .map(|x| {
+                format!(
+                    "{:.10e} {:.4e}",
+                    unsafe { f(x) }.abs(),
+                    unsafe { NEAR_F.0[i].1(x as f32) }.abs()
+                )
+            })
+            .collect();
+        println!("{name}: {few:?}");
+    }
+    for (i, (name, f)) in NEAR.1.iter().enumerate() {
+        let few: Vec<_> = inputs
+            .iter()
+            .take(200)
+            .map(|(x, y)| {
+                format!(
+                    "{:.10e} {:.4e}",
+                    unsafe { f(*x, *y) }.abs(),
+                    unsafe { NEAR_F.1[i].1(*x as f32, *y as f32) }.abs()
+                )
+            })
+            .collect();
+        println!("{name}: {few:?}");
+    }
+    for x in [0.5, 1.5, -0.5, -1.5, 30.0] {
+        let mut sign = 7;
+        let v = unsafe { lgamma_r(x, &raw mut sign) };
+        println!("lgamma_r {x}: {v:.10e} {sign}");
+    }
+}
+
 macro_rules! show {
     ($f:literal $(, $a:expr)*) => {{
         let mut b = [0 as c_char; 300];
@@ -350,6 +489,42 @@ fn printing() {
             v
         );
         show!(c"%e|%.0e|%.3E|%g|%.3g|%G|%.10g", v, v, v, v, v, v, v);
+    }
+    let mut r = Random(5);
+    let mut s = sum();
+    for i in 0..60_000_u64 {
+        let v = match i % 4 {
+            0 => f64::from_bits(r.next()),
+            1 => f64::from_bits(r.next() >> 12),
+            2 => (r.below(4000) as f64 - 2000.0) / 16.0,
+            _ => f64::from_bits(r.next() >> 48 << 48),
+        };
+        let mut format = "%".to_owned();
+        for flag in ['#', '0', '-', '+', ' '] {
+            if r.below(4) == 0 {
+                format.push(flag);
+            }
+        }
+        if r.below(3) == 0 {
+            format += &r.below(30).to_string();
+        }
+        if r.below(3) != 0 {
+            format += &format!(".{}", r.below(20));
+        }
+        format.push(['a', 'A', 'e', 'E', 'f', 'F', 'g', 'G'][r.below(8)]);
+        let mut b = [0 as c_char; 400];
+        let n = unsafe { libc::snprintf(b.as_mut_ptr(), 400, c(&format).as_ptr(), v) };
+        s.add(format!("{format} {n} {}", unsafe { text(b.as_ptr()) }).as_bytes());
+    }
+    s.print("doubles");
+    for (format, n) in [
+        (c"%.*u", i32::MAX),
+        (c"%.*u ", i32::MAX),
+        (c"%*u", i32::MIN + 1),
+    ] {
+        clear();
+        let n = unsafe { libc::snprintf(null_mut(), 0, format.as_ptr(), n, 0) };
+        println!("longest: {n} {}", errno());
     }
     let mut small = [0x7f as c_char; 5];
     let n = unsafe { libc::snprintf(small.as_mut_ptr(), 5, c"%s".as_ptr(), c"longer".as_ptr()) };
@@ -550,6 +725,10 @@ fn patterns() {
         "1",
         "[[.a.]]",
         "[ä-ö]",
+        "[[.foo.]]",
+        "[![.ab.]a]",
+        "[[.a.]-c]",
+        "[[=a=]]",
     ];
     let t = [
         "a", "b", "c", "/", ".", "*", "\\", "[", "]", "ä", "ö", "A", "1", "-", "",
@@ -1167,6 +1346,26 @@ fn processes() {
             ("GETPW", libc::_SC_GETPW_R_SIZE_MAX),
             ("IOV", libc::_SC_IOV_MAX),
             ("LOGIN", libc::_SC_LOGIN_NAME_MAX),
+            ("VERSION", libc::_SC_VERSION),
+            ("JOB_CONTROL", libc::_SC_JOB_CONTROL),
+            ("SAVED_IDS", libc::_SC_SAVED_IDS),
+            ("CLOCK_SELECTION", libc::_SC_CLOCK_SELECTION),
+            ("CPUTIME", libc::_SC_CPUTIME),
+            ("FSYNC", libc::_SC_FSYNC),
+            ("MAPPED_FILES", libc::_SC_MAPPED_FILES),
+            ("MEMLOCK", libc::_SC_MEMLOCK),
+            ("MEMLOCK_RANGE", libc::_SC_MEMLOCK_RANGE),
+            ("MEMORY_PROTECTION", libc::_SC_MEMORY_PROTECTION),
+            ("MESSAGE_PASSING", libc::_SC_MESSAGE_PASSING),
+            ("MONOTONIC_CLOCK", libc::_SC_MONOTONIC_CLOCK),
+            ("PRIORITY_SCHEDULING", libc::_SC_PRIORITY_SCHEDULING),
+            ("READER_WRITER_LOCKS", libc::_SC_READER_WRITER_LOCKS),
+            ("REALTIME_SIGNALS", libc::_SC_REALTIME_SIGNALS),
+            ("THREAD_ATTR_STACKSIZE", libc::_SC_THREAD_ATTR_STACKSIZE),
+            ("THREAD_CPUTIME", libc::_SC_THREAD_CPUTIME),
+            ("THREADS", libc::_SC_THREADS),
+            ("TIMEOUTS", libc::_SC_TIMEOUTS),
+            ("TIMERS", libc::_SC_TIMERS),
             ("bad", 99_999),
         ] {
             println!("sysconf {name} {}", libc::sysconf(what));
@@ -1234,6 +1433,74 @@ fn threads() {
     drop(done);
     t.join().unwrap();
     println!("condition: true");
+    let wrong = libc::timespec {
+        tv_sec: 4_000_000_000,
+        tv_nsec: -1,
+    };
+    unsafe {
+        let mut attr: libc::pthread_attr_t = std::mem::zeroed();
+        libc::pthread_attr_init(&raw mut attr);
+        for state in [
+            libc::PTHREAD_CREATE_DETACHED,
+            libc::PTHREAD_CREATE_JOINABLE,
+            2,
+            -1,
+        ] {
+            println!(
+                "detached {state}: {}",
+                libc::pthread_attr_setdetachstate(&raw mut attr, state)
+            );
+        }
+        let mut mutex = libc::PTHREAD_MUTEX_INITIALIZER;
+        let m = &raw mut mutex;
+        println!(
+            "time that is none: {} {} {}",
+            libc::pthread_mutex_timedlock(m, &raw const wrong),
+            libc::pthread_mutex_timedlock(m, &raw const wrong),
+            libc::pthread_mutex_unlock(m)
+        );
+        let mut lock = libc::PTHREAD_RWLOCK_INITIALIZER;
+        let l = &raw mut lock;
+        println!(
+            "lock twice: {} {} {} {} {} {}",
+            libc::pthread_rwlock_wrlock(l),
+            libc::pthread_rwlock_wrlock(l),
+            libc::pthread_rwlock_rdlock(l),
+            libc::pthread_rwlock_unlock(l),
+            libc::pthread_rwlock_rdlock(l),
+            libc::pthread_rwlock_rdlock(l)
+        );
+        // It is still there when it is asked for.
+        let (tx, rx) = mpsc::channel::<()>();
+        let t =
+            std::os::unix::thread::JoinHandleExt::into_pthread_t(std::thread::spawn(move || {
+                let _ = rx.recv();
+            }));
+        println!(
+            "detach and join: {} {} {}",
+            libc::pthread_detach(t),
+            libc::pthread_detach(t),
+            libc::pthread_join(t, null_mut())
+        );
+        drop(tx);
+    }
+    for name in [
+        c"",
+        c"fifteen letters",
+        c"sixteen letters.",
+        c"with\nnewline",
+    ] {
+        let me = unsafe { libc::pthread_self() };
+        let set = unsafe { libc::pthread_setname_np(me, name.as_ptr()) };
+        for size in [15, 16, 64] {
+            let mut b = [b'#' as c_char; 64];
+            let n = unsafe { libc::pthread_getname_np(me, b.as_mut_ptr(), size) };
+            println!(
+                "name {name:?} {set} {size}: {n} {:?}",
+                (n == 0).then(|| unsafe { CStr::from_ptr(b.as_ptr()) })
+            );
+        }
+    }
     // The child has the allocator in the state in which another thread was using it.
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let busy: Vec<_> = (0..4)
@@ -1894,6 +2161,9 @@ fn main() {
         ":Europe/Berlin",
         "NZST-12NZDT,M9.5.0,M4.1.0/3",
         "AAA3BBB,J60,300/25",
+        "AAA3BBB,J60",
+        "AAA3BBB,",
+        "AAA3BBB,J60,",
     ];
     let part = std::env::args().nth(1).unwrap_or_default();
     let dir = std::env::args().nth(2).unwrap_or_default();
@@ -1905,6 +2175,7 @@ fn main() {
     };
     run("memory", &memory);
     run("numbers", &numbers);
+    run("mathematics", &mathematics);
     run("printing", &printing);
     run("time", &|| time(&zones, 20_000));
     run("parsing", &parsing_time);

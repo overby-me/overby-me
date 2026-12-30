@@ -11,7 +11,8 @@ use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use libc::{pthread_attr_t, pthread_key_t, pthread_t, Elf64_Phdr, EAGAIN, EINVAL, ESRCH};
 
 const PAGE: usize = 4096;
-const KEYS: usize = 128;
+/// The least that POSIX allows. glibc has 1024, of which nobody needs so many.
+pub const KEYS: usize = 128;
 /// What `pthread_create()` gives without other instructions, as glibc does with the usual limit.
 const DEFAULT_STACK: usize = 8 << 20;
 
@@ -241,6 +242,12 @@ pub unsafe extern "C" fn pthread_attr_setdetachstate(
     a: *mut pthread_attr_t,
     state: c_int,
 ) -> c_int {
+    if !matches!(
+        state,
+        libc::PTHREAD_CREATE_JOINABLE | libc::PTHREAD_CREATE_DETACHED
+    ) {
+        return EINVAL;
+    }
     attr(a).detached = state;
     0
 }
@@ -428,6 +435,10 @@ pub unsafe extern "C" fn pthread_join(thread: pthread_t, value: *mut *mut c_void
     if t == thread_pointer() {
         return libc::EDEADLK;
     }
+    // Only as long as it runs. After that there is nothing left to ask, and such a call is a mistake anyway.
+    if (*t).state.load(Ordering::Acquire) == DETACHED {
+        return EINVAL;
+    }
     loop {
         let tid = (*t).tid.load(Ordering::Acquire);
         if tid == 0 {
@@ -544,8 +555,11 @@ pub unsafe extern "C" fn pthread_getcpuclockid(
     thread: pthread_t,
     clock: *mut libc::clockid_t,
 ) -> c_int {
+    let Some(tid) = tid_of(thread) else {
+        return ESRCH;
+    };
     // CPUCLOCK_SCHED | CPUCLOCK_PERTHREAD_MASK
-    *clock = (!((*(thread as *const Tcb)).tid.load(Ordering::Relaxed) as c_int) << 3) | 6;
+    *clock = (!(tid as c_int) << 3) | 6;
     0
 }
 

@@ -93,7 +93,26 @@ pub unsafe extern "C" fn sysconf(what: c_int) -> c_long {
             .max(crate::start::aux(libc::AT_MINSIGSTKSZ) as c_long),
         _SC_SIGSTKSZ => 65_536,
         libc::_SC_RTSIG_MAX => 32,
-        libc::_SC_MONOTONIC_CLOCK | libc::_SC_VERSION | libc::_SC_THREADS => 200_809,
+        libc::_SC_THREAD_KEYS_MAX => crate::thread::KEYS as c_long,
+        libc::_SC_JOB_CONTROL | libc::_SC_SAVED_IDS => 1,
+        libc::_SC_VERSION
+        | libc::_SC_CLOCK_SELECTION
+        | libc::_SC_CPUTIME
+        | libc::_SC_FSYNC
+        | libc::_SC_MAPPED_FILES
+        | libc::_SC_MEMLOCK
+        | libc::_SC_MEMLOCK_RANGE
+        | libc::_SC_MEMORY_PROTECTION
+        | libc::_SC_MESSAGE_PASSING
+        | libc::_SC_MONOTONIC_CLOCK
+        | libc::_SC_PRIORITY_SCHEDULING
+        | libc::_SC_READER_WRITER_LOCKS
+        | libc::_SC_REALTIME_SIGNALS
+        | libc::_SC_THREAD_ATTR_STACKSIZE
+        | libc::_SC_THREAD_CPUTIME
+        | libc::_SC_THREADS
+        | libc::_SC_TIMEOUTS
+        | libc::_SC_TIMERS => 200_809,
         _ => {
             set(libc::EINVAL);
             -1

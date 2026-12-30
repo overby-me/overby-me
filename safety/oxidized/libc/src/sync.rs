@@ -53,21 +53,23 @@ impl Lock {
         }
     }
 
+    /// 0, or why not.
     #[cold]
-    fn lock_until(&self, until: *const libc::timespec, realtime: bool) -> bool {
+    fn lock_until(&self, until: *const libc::timespec, realtime: bool) -> c_int {
         for _ in 0..100 {
             if self.0.load(Ordering::Relaxed) == 0 && self.try_lock() {
-                return true;
+                return 0;
             }
             crate::arch::pause();
         }
         while self.0.swap(2, Ordering::Acquire) != 0 {
             // SAFETY: the word is ours, and `until` is null or comes from a caller of pthread_mutex_timedlock().
-            if unsafe { wait(&raw const self.0, 2, until, realtime) } == ETIMEDOUT {
-                return false;
+            let e = unsafe { wait(&raw const self.0, 2, until, realtime) };
+            if matches!(e, ETIMEDOUT | EINVAL) {
+                return e;
             }
         }
-        true
+        0
     }
 
     #[inline]
@@ -157,10 +159,12 @@ pub unsafe extern "C" fn pthread_mutex_timedlock(
     until: *const libc::timespec,
 ) -> c_int {
     acquire(m, |l| {
-        if l.try_lock() || l.lock_until(until, true) {
-            Ok(())
-        } else {
-            Err(ETIMEDOUT)
+        if l.try_lock() {
+            return Ok(());
+        }
+        match l.lock_until(until, true) {
+            0 => Ok(()),
+            e => Err(e),
         }
     })
 }
@@ -326,17 +330,22 @@ pub unsafe extern "C" fn pthread_once(
 #[repr(C)]
 struct RwLock {
     state: AtomicU32,
+    /// The thread that writes, to tell it that it would wait for itself.
+    writer: AtomicU32,
 }
 
 const WRITER: u32 = u32::MAX;
 
 unsafe fn rw(l: *mut libc::pthread_rwlock_t, write: bool, block: bool) -> c_int {
-    let state = &(*l.cast::<RwLock>()).state;
+    let RwLock { state, writer } = &*l.cast::<RwLock>();
     let mut now = state.load(Ordering::Relaxed);
     loop {
         if if write { now != 0 } else { now >= WRITER - 1 } {
             if !block {
                 return EBUSY;
+            }
+            if now == WRITER && writer.load(Ordering::Relaxed) == crate::thread::tid() {
+                return EDEADLK;
             }
             wait(state, now, null(), false);
             now = state.load(Ordering::Relaxed);
@@ -348,7 +357,12 @@ unsafe fn rw(l: *mut libc::pthread_rwlock_t, write: bool, block: bool) -> c_int 
             Ordering::Acquire,
             Ordering::Relaxed,
         ) {
-            Ok(_) => return 0,
+            Ok(_) => {
+                if write {
+                    writer.store(crate::thread::tid(), Ordering::Relaxed);
+                }
+                return 0;
+            }
             Err(n) => now = n,
         }
     }
@@ -390,8 +404,9 @@ pub unsafe extern "C" fn pthread_rwlock_trywrlock(l: *mut libc::pthread_rwlock_t
 
 #[no_mangle]
 pub unsafe extern "C" fn pthread_rwlock_unlock(l: *mut libc::pthread_rwlock_t) -> c_int {
-    let state = &(*l.cast::<RwLock>()).state;
+    let RwLock { state, writer } = &*l.cast::<RwLock>();
     if state.load(Ordering::Relaxed) == WRITER {
+        writer.store(0, Ordering::Relaxed);
         state.store(0, Ordering::Release);
         wake(state, c_int::MAX);
     } else if state.fetch_sub(1, Ordering::Release) == 1 {

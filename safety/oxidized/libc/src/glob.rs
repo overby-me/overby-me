@@ -73,29 +73,44 @@ fn set(p: &[u8], c: u32, flags: c_int, wide: bool) -> Option<(bool, usize)> {
     let negated = matches!(p.first(), Some(b'!' | b'^'));
     let first = usize::from(negated);
     let (mut i, mut found) = (first, false);
-    // A character, or a class, whose result is there already.
-    let one = |i: usize| -> Option<(Result<u32, bool>, usize)> {
+    enum One {
+        Character(u32),
+        /// Whether what is given is in it.
+        Class(bool),
+    }
+    /// What two characters or more are in `[.name.]`, which no language here has. Then nothing matches, not even without the set.
+    struct Never;
+    let one = |i: usize| -> Option<(Result<One, Never>, usize)> {
         let rest = p.get(i..).filter(|r| !r.is_empty())?;
         if let [b'[', kind @ (b':' | b'.' | b'='), inner @ ..] = rest {
             if let Some(n) = inner.windows(2).position(|w| w == [*kind, b']']) {
                 let name = &inner[..n];
                 if *kind == b':' {
                     // These two regard the case also if nothing else does, as with glibc.
-                    return Some((Err(in_class(name, given)?), n + 4));
+                    return Some((Ok(One::Class(in_class(name, given)?)), n + 4));
                 }
-                return if name.is_empty() {
-                    None
+                let (c, len) = if name.is_empty() {
+                    return None;
                 } else {
-                    Some((Err(character(name).0 == given), n + 4))
+                    character(name)
                 };
+                return Some((
+                    match (kind, len == name.len()) {
+                        (_, false) => Err(Never),
+                        // As with glibc, a name alone never ignores the case, only at the end of a range.
+                        (b'.', _) if inner.get(n + 2) == Some(&b'-') => Ok(One::Character(c)),
+                        _ => Ok(One::Class(c == given)),
+                    },
+                    n + 4,
+                ));
             }
         }
         if rest[0] == b'\\' && flags & libc::FNM_NOESCAPE == 0 && rest.len() > 1 {
             let (c, n) = character(&rest[1..]);
-            return Some((Ok(c), n + 1));
+            return Some((Ok(One::Character(c)), n + 1));
         }
         let (c, n) = character(rest);
-        Some((Ok(c), n))
+        Some((Ok(One::Character(c)), n))
     };
     loop {
         if *p.get(i)? == b']' && i > first {
@@ -108,15 +123,17 @@ fn set(p: &[u8], c: u32, flags: c_int, wide: bool) -> Option<(bool, usize)> {
         let (from, n) = one(i)?;
         i += n;
         let from = match from {
-            Err(yes) => {
+            Err(Never) if found => continue,
+            Err(Never) => return Some((false, 0)),
+            Ok(One::Class(yes)) => {
                 found |= yes;
                 continue;
             }
-            Ok(from) => from,
+            Ok(One::Character(from)) => from,
         };
         let mut to = from;
         if p.get(i) == Some(&b'-') && p.get(i + 1).is_some_and(|c| *c != b']') {
-            if let (Ok(end), n) = one(i + 1)? {
+            if let (Ok(One::Character(end)), n) = one(i + 1)? {
                 to = end;
                 i += 1 + n;
             }
