@@ -1,8 +1,8 @@
 #!/usr/bin/env nu
 # build-static.nu --libc DIR [--stay FILE] [--separate | --test] CARGO-ARGS...: cargo build of programs without a C library, all if no package is named.
-# DIR has the libc.a of ../../libc, which stands in for glibc. They are in target/static if $CARGO_TARGET_DIR does not say otherwise: PID 1,
-# systemd-executor, and `systemd-programs`, which is all the others and does what the one would do whose name it is called by. Those in FILE,
-# of ../package/stays.nu, are not in there. With --separate each is a file of its own. --test is for `cargo test` on this library.
+# DIR has the libc.a of ../../libc, which stands in for glibc, and its check-calls.nu. They are in target/static if $CARGO_TARGET_DIR does not
+# say otherwise: PID 1, systemd-executor, and `systemd-programs`, which is all the others and does what the one would do whose name it is called
+# by. Those in FILE, of ../package/stays.nu, are not in there. With --separate each is a file of its own. --test is for `cargo test` on this library.
 #
 # Programs that load modules in C, and shared libraries, cannot be built like this: see docs/ARCHITECTURE.md.
 
@@ -57,4 +57,6 @@ def main --wrapped [--libc: path, --separate, --test, --stay: path, ...args: str
     (^rustc --edition 2024 --crate-name systemd_programs --crate-type bin --target $host ...($flags | split row " ") ...$options ...$externs
         -L $"dependency=($deps)" -L $"dependency=($target)/(if '--release' in $args { 'release' } else { 'debug' })/deps" ...($found | get native | flatten | uniq | each {|l| [-L $l] } | flatten)
         --extern $"nss_systemd=($module)" -C link-arg=-Wl,-u,_nss_systemd_getpwnam_r -o $out $"($programs)/main.rs")
+    # The linker is content with functions that nobody has, if only the name is weak.
+    ^$nu.current-exe --no-config-file $"($libc)/check-calls.nu" ...($ALONE | where {|p| $p not-in $stays } | each {|p| $"($deps | path dirname)/($p)" }) $out
 }
