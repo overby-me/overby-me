@@ -1,0 +1,31 @@
+[
+    {
+        why: "nobody looks at the flags of the processor and at other ways to round, as everywhere in Rust. With the usual way the values are right"
+        lines: 'bad fp exception|: R[UDZ] '
+        tests: ["libc-test/math/expf" "libc-test/math/expm1" "libc-test/math/fdim" "libc-test/math/fdimf" "libc-test/math/log" "libc-test/math/log10" "libc-test/math/log10f" "libc-test/math/log1p" "libc-test/math/log1pf" "libc-test/math/log2" "libc-test/math/log2f" "libc-test/math/logf" "libc-test/math/pow" "libc-test/math/powf" "libc-test/math/round" "libc-test/math/roundf" "libc-test/math/tgammaf"]
+    }
+    {
+        why: "beyond that the crate libm is wrong in the last digit: by less than three units, of which the tests allow one and a half"
+        lines: 'bad fp exception|: R[UDZ] |ulperr -?[12]\.\d+ '
+        tests: ["libc-test/math/lgamma_r" "libc-test/math/lgammaf_r" "libc-test/math/sinh" "libc-test/math/tgamma"]
+    }
+    {
+        why: "%n is left out on purpose, and ends the program"
+        lines: 'dumped core'
+        tests: ["libc-test/regression/printf-fmt-n" "picolibc/libc-testsuite/snprintf" "picolibc/test-stdio/test-sprintf-percent-n"]
+    }
+    {
+        why: "SIGEV_THREAD is not there: a timer cannot start a thread"
+        tests: ["Open POSIX/fork/18-1"]
+    }
+    {
+        why: "a thread has room for 128 keys, the least that POSIX allows. glibc's header says 1024"
+        lines: 'before the key limit'
+        tests: ["Open POSIX/pthread_key_create/speculative/5-1"]
+    }
+    {
+        why: "it asks for a thread that has been joined. That is undefined: glibc still has the memory, and we do not"
+        tests: ["Open POSIX/pthread_getcpuclockid/speculative/3-1" "Open POSIX/pthread_join/speculative/6-1" "Open POSIX/pthread_attr_setdetachstate/2-1"]
+        luck: true
+    }
+]

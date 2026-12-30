@@ -1451,6 +1451,20 @@ fn threads() {
                 libc::pthread_attr_setdetachstate(&raw mut attr, state)
             );
         }
+        let mut attr: libc::pthread_condattr_t = std::mem::zeroed();
+        libc::pthread_condattr_init(&raw mut attr);
+        for clock in [
+            libc::CLOCK_REALTIME,
+            libc::CLOCK_MONOTONIC,
+            libc::CLOCK_PROCESS_CPUTIME_ID,
+            libc::CLOCK_BOOTTIME,
+            99,
+        ] {
+            println!(
+                "condition with clock {clock}: {}",
+                libc::pthread_condattr_setclock(&raw mut attr, clock)
+            );
+        }
         let mut mutex = libc::PTHREAD_MUTEX_INITIALIZER;
         let m = &raw mut mutex;
         println!(

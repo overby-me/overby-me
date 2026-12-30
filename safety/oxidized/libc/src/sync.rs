@@ -250,6 +250,9 @@ pub unsafe extern "C" fn pthread_condattr_setclock(
     a: *mut libc::pthread_condattr_t,
     clock: libc::clockid_t,
 ) -> c_int {
+    if !matches!(clock, libc::CLOCK_REALTIME | libc::CLOCK_MONOTONIC) {
+        return EINVAL;
+    }
     *a.cast::<c_int>() = clock;
     0
 }
