@@ -146,6 +146,9 @@ means that their programs run unchanged with a library around ours, which only e
 files of theirs that a test of ours reads. "Written anew" is a test of ours for each of theirs, with its name. The C library runs the same way first, so
 that we know that we understand its tests. Each of our tests ends with an error if one of these numbers changes.
 
+The library that can take the place of the C library itself has a table of its own, in [its README](../../libc/README.md#tests): the tests of Rust for its standard library, of musl, and
+three more.
+
 | Library | How | Cases | Apply | Pass | The others |
 |-|-|-|-|-|-|
 | libseccomp 2.6.2, system calls in a simulator | run | 7,838 | 7,359 | 7,359 | 288 filters for processors with the other byte order, of which systemd makes none, 120 for m68k and sh, which it does not know, 71 for functions that it does not call: merging, transactions, compiling in advance, a rule for system call -1 |

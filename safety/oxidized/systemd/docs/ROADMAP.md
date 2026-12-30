@@ -25,15 +25,14 @@ All programs are, but they load C libraries. `tools/check-pure.nu PACKAGE` lists
 NixOS: four libraries, four parts of the C library, the start files of GCC, `ring`, which contains C and assembly, and the interfaces to modules that others
 write in C, for PAM, for PKCS#11 and for TPMs. No script is left.
 
-With all options in Rust and the C library of point 3 below it still names eight, but in another number of files. **169 of 174 programs are in three files in which there is no object
+With all options in Rust and the C library of point 3 below it still names nine, but in another number of files. **173 of 176 programs are in three files in which there is no object
 file of a C compiler, no C library, no libgcc_s, no dynamic linker and no start file of anybody else**: `systemd`, `systemd-executor`, `systemd-programs`. What is not Rust in them is
 assembly inside of Rust: some 60 instructions in the C library, for starting, system calls and threads, and single ones in the crate `cmov`, in `zeroize`, in the standard library
-and in our `sd_basic::dlopen_note` and probes of udev. What is left in the other 21:
+and in our `sd_basic::dlopen_note` and probes of udev. What is left in the other 18 files:
 
 | Files | Not Rust | Why |
 |-|-|-|
-| `systemd-userwork`, `systemd-executor-c` | glibc, the dynamic linker, libgcc_s, start files | they load modules in C: NSS and PAM |
-| `systemd-cryptsetup`, `systemd-cryptenroll`, `homectl`, `systemd-homework`, two wrappers of nixpkgs, `libsystemd-shared` for these and the two above | the same | modules for PKCS#11, until a helper process loads them |
+| `systemd-userwork`, `systemd-executor-c`, `systemd-driver-host`, `libsystemd-shared` for these, two wrappers of nixpkgs | glibc, the dynamic linker, libgcc_s, start files | they load modules in C: NSS, PAM, and drivers for tokens and TPMs |
 | `libsystemd.so.0`, `libudev.so.1`, three modules for PAM, four for NSS | glibc, start files | programs of others load them, and have it anyway |
 | three token plugins | glibc, start files, and libcryptsetup | only libcryptsetup loads them, whose interface they are |
 
@@ -62,10 +61,10 @@ does not take systemd-cryptsetup along at boot, and its mistakes do not reach th
 ### The C library
 
 **Go on, but do not make it the default yet.** [Without a C library](ARCHITECTURE.md#without-a-c-library) has the design and the measurements. What spoke for it on 2026-12-30: NixOS
-boots with 169 of the programs, all unit tests pass that do not load a library, and 71 of the 90 tests of nixpkgs pass that the glibc build passes. It is not slower. Of the
+boots with 173 of the programs, all unit tests pass that do not load a library, and 71 of the 90 tests of nixpkgs passed that the glibc build passes. It is not slower. Of the
 other 19, 17 are more variants of the four for `systemd-boot` that pass and `switchTest` is the sum of three that pass: these 18 were not run. `systemd-repart-factory-reset` wants LUKS and
 fails with `cryptsetupLibrary = "rust"`, which cannot format it. Nine of the 71 want LUKS too and ran with libcryptsetup, where the programs for it stay on glibc.
-`systemd-confinement` failed in one of two runs, probably since its services see each other's files in `/dev`, which was not proven. What is left:
+`systemd-confinement` failed in one of four runs, probably since its services see each other's files in `/dev`, which was not proven. What is left:
 
 | Group | State | Left |
 |-|-|-|
@@ -75,7 +74,7 @@ fails with `cryptsetupLibrary = "rust"`, which cannot format it. Nine of the 71 
 | users and groups | done, by way of `nss-systemd` and systemd-userdbd. Users of LDAP have a test | nothing known |
 | names of hosts | done, compared with glibc on 13 names and 8 services | asking for IPv4 and IPv6 at once. `/etc/gai.conf`, if anybody uses it |
 | locales | `C.UTF-8` | dates in other languages: glibc's files would have to be read. Better leave it |
-| loading modules | not possible | the six programs of `package/c-library.nuon`. A helper process for PKCS#11 and transports of the TPM, which is being written, frees four of them. A review of the PAM modules in Rust |
+| loading modules | not possible | the three programs of `package/c-library.nuon`, which is as few as it gets while others write modules in C. A review of the PAM modules in Rust |
 | one program | done | smaller private memory: 1.6 MB of pointers are relocated in each process, of which it needs a third. SELinux, which cannot tell the programs apart |
 
 **When to make it the default**: after the options for cryptography, on which it depends for PID 1, and when a machine has run with it for a month without a fault that glibc would not have had. **When to

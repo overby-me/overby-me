@@ -453,7 +453,7 @@ The one for `x86_64-unknown-linux-gnu` that the compiler brings along, on our `l
 Without a dynamic linker there is no `libsystemd-shared-262.so`. `tools/build-static.nu` makes one program, `systemd-programs`, that all others are links to: it does what
 the one would do by whose name it was executed. PID 1 is a file of its own, as it has no `main()` of Rust, and shares nothing with the others anyway.
 
-Measured on 2026-12-30: the 169 programs that are static with all options in Rust, and a NixOS in a virtual machine with journald, udevd, logind, networkd, resolved, timesyncd and
+Measured on 2026-12-30, when the four programs for security tokens were not static yet: the 169 that were with all options in Rust, and a NixOS in a virtual machine with journald, udevd, logind, networkd, resolved, timesyncd and
 oomd running. Times are the better of two rounds, and vary by a tenth from run to run.
 
 | | upstream | ours, glibc and `libsystemd-shared` | ours, `systemd-programs` |
@@ -494,7 +494,7 @@ the files only.
 | `pam_systemd*.so`, `libnss_*.so.2`, plugins for cryptsetup | the same | as they are |
 | `systemd-executor-c` | modules of PAM change the process that calls them, so no helper can run them | systemd-executor looks at the stacks for `PAMName=` before it does anything else. If they name a module in C it executes this one, which starts from the beginning |
 | `systemd-userwork` | asks the NSS modules of others for `io.systemd.NameServiceSwitch` | a worker of systemd-userdbd, which is a process of its own anyway |
-| cryptsetup, cryptenroll, homectl, homework | modules for [PKCS#11](#pkcs11) | as they are, until a helper process loads these modules: the option `drivers = "process"`, which is being written |
+| `systemd-driver-host` | modules for PKCS#11 and transports to a TPM, for all other programs | [a process of its own](#drivers-in-a-process-of-their-own). With `cLibrary` it is always there |
 | programs that load libcrypto, libssl, libfido2 or libcryptsetup | [libraries that are loaded at run time](#libraries-loaded-at-run-time) | as they are, unless the options put crates in their place |
 
 No program loses a feature by the option `cLibrary` alone. `package/stays.nu` goes by the notes that a program has about the libraries it loads, and by `package/c-library.nuon` for
@@ -502,14 +502,10 @@ modules. So it depends on the options which programs stay:
 
 | Options besides `cLibrary` | Static | On glibc |
 |-|-|-|
-| none | 127 | 47: whatever can load libcrypto, libssl, libfido2 or libcryptsetup. PID 1 and systemd-executor are among them, for encrypted and signed disk images, and systemctl, journalctl and tmpfiles |
-| `crypto = "rust"` | 145 | 29: those with libcryptsetup, which are all that open disk images (`--image=`, `RootImage=`), PID 1 among them, homectl for PKCS#11, and systemd-userwork |
-| and `cryptsetupLibrary = "rust"` | 169 | 6: `systemd-executor-c`, systemd-userwork, and cryptsetup, cryptenroll, homectl and homework for PKCS#11. There is no LUKS then |
-| and `pamModules = "rust"` | 169 | the same 6, but systemd-executor only hands over to `systemd-executor-c` if a stack has a module that ours do not replace |
-| and `drivers = "process"`, once it is there | 173 | 2, and the helper: `systemd-executor-c` and systemd-userwork |
-
-The one exception are transports for the TPM: `$SYSTEMD_TPM2_DEVICE=NAME:...` loads `libtss2-tcti-NAME.so`, and in a program without a C library only `device` and `swtpm`
-work. The helper process will have these too.
+| none | 127 | 48: systemd-driver-host, and whatever can load libcrypto, libssl, libfido2 or libcryptsetup. PID 1 and systemd-executor are among them, for encrypted and signed disk images, and systemctl, journalctl and tmpfiles |
+| `crypto = "rust"` | 146 | 29: those with libcryptsetup, which are all that open disk images (`--image=`, `RootImage=`), PID 1 among them, systemd-userwork and systemd-driver-host |
+| and `cryptsetupLibrary = "rust"` | 173 | 3: `systemd-executor-c`, systemd-userwork and systemd-driver-host. There is no LUKS then |
+| and `pamModules = "rust"` | 173 | the same 3, but systemd-executor only hands over to `systemd-executor-c` if a stack has a module that ours do not replace |
 
 ### Users and groups
 

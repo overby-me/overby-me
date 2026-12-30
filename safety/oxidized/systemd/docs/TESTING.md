@@ -172,11 +172,14 @@ Mount a Btrfs over `/var/tmp` first for `nsresourced`, `nspawn` and `sd-machine-
 libc=$(nix build --no-link --print-out-paths .#oxidized-libc)/lib
 export SYSTEMD_OPTION_CRYPTO=rust SYSTEMD_OPTION_CRYPTSETUP=rust SYSTEMD_OPTION_PAM_MODULES=rust
 nu tools/build-static.nu --libc $libc --test -p sd-basic     # instead of cargo test
-nu tools/build-static.nu --libc $libc --test --workspace --exclude libsystemd ...
+nu tools/build-static.nu --libc $libc --test --lib --bins --tests --workspace --exclude libsystemd ...
 ```
 
-What cannot run like that is in [TEST-OVERRIDES.md](TEST-OVERRIDES.md#unit-tests-of-one-build-only). The virtual machine of the check still takes glibc. For whole systems
-give the tests [on NixOS](#on-nixos) a package with `cLibrary`. What the functions of the library do is compared with glibc in `safety/oxidized/libc/tests/compare.nu`.
+Without `--lib --bins --tests` it would also want the examples, some of which are libraries for programs in C. What cannot run like that is in
+[TEST-OVERRIDES.md](TEST-OVERRIDES.md#unit-tests-of-one-build-only). The virtual machine of the check still takes glibc.
+
+For whole systems give the tests [on NixOS](#on-nixos) a package with `cLibrary`. Of nixpkgs' tests `systemd-homed` is the one to run first: there all services ask each other
+for users, and one that waits for itself shows. The library has [tests of its own](../../libc/README.md#tests).
 
 ### Adding tests
 

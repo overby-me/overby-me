@@ -78,8 +78,8 @@ Known differences are in [docs/DEVIATIONS.md](docs/DEVIATIONS.md), what was neve
 All code in this repository is. There are four things to know:
 
 - The standard library stands on glibc, as in every program in Rust. A [build option](docs/ARCHITECTURE.md#without-a-c-library), an experiment, links them with a
-  C library in Rust: NixOS boots with that. Together with the options for crates in the place of OpenSSL and libcryptsetup these are 169 programs, PID 1 among them, in three
-  files in which nothing was ever C. Five more need glibc, for modules in C.
+  C library in Rust: NixOS boots with that. Together with the options for crates in the place of OpenSSL and libcryptsetup these are 173 programs, PID 1 among them, in three
+  files in which nothing was ever C. Three more need glibc, for modules in C.
 - One dependency compiles code that is not Rust: `ring`, which rustls needs, has C and assembly. That concerns the journal's
   network programs, systemd-report, systemd-pull and systemd-imdsd. A [build option](docs/ARCHITECTURE.md#cryptography) does without it, and
   without OpenSSL, but experts have to look at that first.
