@@ -408,10 +408,8 @@ def all-pictures []: nothing -> list<any> {
 
 def linux []: nothing -> list<record> {
     let options = "console=ttyS0 retain_initrd panic=-1 quiet"
-    # As ukify does it: the kernel is the last, with as much memory as it wants. Upstream's stub starts those before 5.8 where they are, and
-    # would let them write over what is behind.
-    let last = {|kernel| [.linux $kernel ($kernel | number (($kernel | number 60) + 80))] }
-    let image = {|t, kernel, ...more| $t.stub | add-sections [[.osrel ($OSREL | text)] [.uname ("6.1.0-test" | text)] [.initrd $t.linux_initrd] (cmdline $options) ...$more (do $last $kernel)] }
+    # In ukify's order, since upstream's stub lets kernels before 5.8 write over what is behind them.
+    let image = {|t, kernel, ...more| $t.stub | add-sections [[.osrel ($OSREL | text)] (cmdline $options) [.uname ("6.1.0-test" | text)] ...$more [.linux $kernel] [.initrd $t.linux_initrd]] }
     let plain = {|t| do $image $t $t.linux }
     # Before 5.8 a kernel could not ask for its initrd.
     let old = {|t| do $image $t ($t.linux | patch [major 0]) }
@@ -432,7 +430,7 @@ def linux []: nothing -> list<record> {
         }))
         (case linux-shim-new {|t| do $t.sign (do $image $t (do $t.sign $t.linux)) } ($more | merge $started | merge {secure_boot: true, launch: ["shim=new"]}))
         (case linux-old $old ($more | merge {files: $full, launch: [$"options=($options) given ä€ x"], expect: ["linux-options .*given"]}))
-        (case linux-old-no-options {|t| with $t [.initrd $t.linux_initrd] (do $last ($t.linux | patch [major 0])) } ($more | merge {launch: [], serial: false}))
+        (case linux-old-no-options {|t| with $t [.linux ($t.linux | patch [major 0])] [.initrd $t.linux_initrd] } ($more | merge {launch: [], serial: false}))
         (case linux-old-much-memory $old ($more | merge $started | merge {memory: 6144, tags: [handover-memory]}))
         (case linux-much-memory $plain ($more | merge $started | merge {memory: 6144}))
         (case linux-no-secret $plain ($more | merge {launch: ["var=LoaderFeatures:6:4000000000000000"], files: $full, expect: ["linux-options console=ttyS0"]}))

@@ -140,6 +140,7 @@ in
     passthru = {inherit tools;};
   } ''
     mkdir $out
+    set -o pipefail
     nu --no-config-file ${./.}/compare.nu --tools ${tools} --reference ${pristine} --ours ${package} --jobs $((NIX_BUILD_CORES / 3 + 1)) \
       ${toString arguments} | tee $out/log
   ''

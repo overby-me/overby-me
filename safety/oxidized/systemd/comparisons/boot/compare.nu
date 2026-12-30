@@ -138,30 +138,33 @@ def show [pair: list<any>]: nothing -> list<string> {
 def compare [case: record, sides: list<record>, work: path, accepted: table]: nothing -> record {
     let directory = $"($work)/($case.name)"
     let case = (if ($case.name starts-with "stub-") { stub prepare $case $sides.0 } else { $case })
+    let accept = {|pair: list<any>|
+        $accepted | where {|a|
+            let applies = (($a.tag? == null or $a.tag in ($case.tags? | default [])) and $case.name =~ $a.name)
+            $applies and ($pair | where $it != null | all {|line| $line =~ $a.line })
+        } | get --optional 0.reason | default ""
+    }
     mut c = []
     mut ours = []
     mut found = []
+    mut reasons = []
     for _ in 1..$TRIES {
         # Always in the same place
         $c = (execute $case $sides.0 $directory)
         $ours = (execute $case $sides.1 $directory)
         $found = (different $c $ours)
-        # Both are late if the computer has too much to do.
-        if ($found | is-empty) and ($c.0 != "still running") { break }
+        $reasons = ($found | each $accept)
+        # Something can be late if the computer has too much to do.
+        if ("" not-in $reasons) and ($c.0 != "still running" or ($found | is-not-empty)) { break }
     }
     ^rm --recursive --force $directory
     let lines = $ours
-    let missing = ($case.expect? | default [] | where {|e| not ($lines | any {|l| $l =~ $e }) })
-    let tags = ($case.tags? | default [])
-    let reasons = ($found | each {|l|
-        $accepted | where {|a| ($a.tag? == null or $a.tag in $tags) and $case.name =~ $a.name and ($l | where $it != null | all {|line| $line =~ $a.line }) } | get --optional 0.reason | default ""
-    })
     {
         name: $case.name
         same: ($found | is-empty)
-        accepted: (($found | is-not-empty) and ($reasons | all {|r| $r != "" }))
+        accepted: (($found | is-not-empty) and "" not-in $reasons)
         reasons: ($reasons | where $it != "" | uniq)
-        missing: $missing
+        missing: ($case.expect? | default [] | where {|e| not ($lines | any {|l| $l =~ $e }) })
         # Not even upstream's came to an end, so the case is wrong.
         stuck: (($found | is-empty) and $c.0 == "still running" and not ($case.may_crash? | default false))
         lines: $found

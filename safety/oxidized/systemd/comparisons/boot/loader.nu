@@ -218,7 +218,8 @@ def entries []: nothing -> list<record> {
         (case fails (do $returns "8000000000000007"))
         (case fails-reboot {|t| do (do $returns "8000000000000007") $t | merge (conf "reboot-on-error yes") })
         (case fails-counted {|t| {"k.efi": $t.kernel, "loader/entries/a+3.conf": (text "title A" "linux /k.efi" "options test.return=8000000000000007")} })
-        (case unsupported (do $returns "8000000000000003"))
+        # Upstream's crashes, see accepted.nuon.
+        (case unsupported (do $returns "8000000000000003") {timeout: 20})
         (case no-program {|t| abc $t (conf "default x.conf" | merge {"loader/entries/x.conf": (text "title X" "linux /x.efi"), "x.efi": (bytes build ("MZ" | encode ascii) (noise 5000 x))}) })
         (case other-processor {|t| abc $t (conf "default x.conf" | merge {"loader/entries/x.conf": (text "title X" "linux /x.efi"), "x.efi": ($t.kernel | patch [machine 0xaa64])}) })
         (case other-processor-32 {|t| abc $t (conf "default x.conf" | merge {"loader/entries/x.conf": (text "title X" "linux /x.efi"), "x.efi": ($t.kernel | patch [machine 0x14c])}) })

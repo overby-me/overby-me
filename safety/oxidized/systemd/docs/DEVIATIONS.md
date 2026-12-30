@@ -490,8 +490,7 @@ libcryptsetup 2.8.8 then.
   confidential virtual machine with Secure Boot. In C the kernel gets them nevertheless, without a measurement, if the image has no
   `.cmdline` and there is no addon, SMBIOS string or console to add to the command line.
 - **Fixed**: a kernel that is started through the handover protocol gets as much memory as its header asks for, with zeros behind the
-  file. In C the size is lost on the way, so such a kernel can start with a broken initrd if there is memory above 4 GiB, or not at all if
-  something else than ukify has made the image.
+  file. In C the size is lost on the way, so a computer with memory above 4 GiB can start such a kernel with a broken initrd, or not at all.
 - **Fixed**: too little memory for the kernel is an error, and the firmware goes on with the next boot entry. In C it is a failed
   assertion, which stops the computer.
 - **Fixed**: when the kernel returns, the device tree of the firmware is there again, also if an addon had one. In C that of the image
