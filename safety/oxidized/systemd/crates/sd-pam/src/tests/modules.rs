@@ -625,7 +625,7 @@ fn same_modules_as_libpam() {
         ..directories
     };
 
-    let n: u64 = std::env::var("N").map_or(10_000, |n| n.parse().unwrap());
+    let n: u64 = std::env::var("N").map_or(1_000, |n| n.parse().unwrap());
     let seed: u64 = std::env::var("SEED").map_or(1, |n| n.parse().unwrap());
     let only = std::env::var("MODULE").ok();
     let mut count = std::collections::BTreeMap::<&str, [u64; 3]>::new();

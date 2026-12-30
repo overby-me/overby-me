@@ -5,6 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::ptr;
 use std::sync::OnceLock;
 
+use sd_basic::config::PAM_MODULES_IN_RUST;
 use sd_basic::dlfcn_util::Library;
 use sd_basic::log::{LOG_DEBUG, LOG_ERR};
 use sd_basic::pam_util::*;
@@ -117,7 +118,9 @@ impl CLibrary {
 impl Module {
     /// `_pam_load_module()`. `silent` if it need not be installed.
     pub(crate) fn load(handle: &Handle, path: &[u8], silent: bool) -> Self {
-        if handle.directories.linked_in
+        // The constant keeps modules out of a program that never asks for them.
+        if (PAM_MODULES_IN_RUST || cfg!(test))
+            && handle.directories.linked_in
             && let Some(b) = Builtin::find(handle, path)
         {
             return Self::Rust(b);

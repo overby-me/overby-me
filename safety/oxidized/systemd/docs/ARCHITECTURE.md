@@ -244,8 +244,7 @@ program of systemd checks a password with PAM, so there is no `pam_authenticate(
 `execve()`. That has to be the process that becomes the service, so no helper can run modules for it.
 
 **Modules in C** are linked against the C library and libpam. The C library is there as long as Rust's standard library stands on it. The place of
-libpam is taken by systemd-executor itself: it has the name `libpam.so.0` (`DT_SONAME`) and exports the functions that libpam has for modules
-(`sd_pam::capi`). So the dynamic linker gives ours to a module, no matter if it is linked against libpam or calls `dlopen()`, and does not load C's.
+libpam is taken by systemd-executor itself: it has the name `libpam.so.0` (`DT_SONAME`) and exports libpam's functions (`sd_pam::capi`). So the dynamic linker gives ours to a module, no matter if it is linked against libpam or calls `dlopen()`, and does not load C's.
 It must not: C's functions would take our handle for one of theirs.
 
 **When programs have no C library any more**, the sources of the executor make two programs. `systemd-executor` only has modules in Rust, linked

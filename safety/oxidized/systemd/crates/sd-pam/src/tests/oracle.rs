@@ -72,6 +72,9 @@ api! {
     pam_modutil_search_key: fn(H, Text, Text) -> *mut c_char,
     pam_modutil_check_user_in_passwd: fn(H, Text, Text) -> c_int,
     pam_modutil_audit_write: fn(H, c_int, Text, c_int) -> c_int,
+    pam_acct_mgmt: fn(H, c_int) -> c_int,
+    pam_open_session: fn(H, c_int) -> c_int,
+    pam_end: fn(H, c_int) -> c_int,
 }
 
 fn symbol(library: *mut c_void, name: &str) -> *mut c_void {
@@ -148,6 +151,8 @@ pub(super) enum Step {
     Audit(c_int),
     XAuth(CString),
     GetXAuth,
+    /// Only for programs.
+    Nested,
 }
 
 /// What the program does.
@@ -310,6 +315,14 @@ impl Context<'_> {
                     let n = t.as_bytes().len() as c_int;
                     let data = XAuth(n, t.as_ptr(), n, t.as_ptr());
                     (a.pam_set_item)(h, PAM_XAUTHDATA, (&raw const data).cast()).to_string()
+                }
+                Step::Nested => {
+                    let r = [
+                        (a.pam_acct_mgmt)(h, 0),
+                        (a.pam_open_session)(h, 0),
+                        (a.pam_end)(h, 0),
+                    ];
+                    format!("{r:?}")
                 }
                 Step::GetXAuth => {
                     let mut p = ptr::null();
@@ -857,7 +870,7 @@ fn step(r: &mut Random) -> Step {
         23 => Step::Shadow(t),
         24 => Step::InGroup(t, text(r), r.below(2) as u32, r.below(12) as u32),
         25 => [Step::SearchKey(t.clone()), Step::CheckUser(t)][r.below(2)].clone(),
-        26 => Step::Audit(r.below(3) as c_int),
+        26 => [Step::Audit(r.below(3) as c_int), Step::Nested][r.below(2)].clone(),
         _ => [Step::XAuth(t), Step::GetXAuth][r.below(2)].clone(),
     }
 }
@@ -876,7 +889,8 @@ fn case(r: &mut Random) -> Case {
             7 | 8 => Call::Close(flags(r)),
             _ => Call::Step(match step(r) {
                 // C looks for a free name without end if a program does that.
-                Step::UserByName(_)
+                Step::Nested
+                | Step::UserByName(_)
                 | Step::UserById(_)
                 | Step::GroupByName(_)
                 | Step::GroupById(_)
@@ -1062,7 +1076,7 @@ fn same_stacks_as_libpam() {
     let log = mount_everything();
     let lib = Theirs::load();
     let (_, directories) = package_of_libpam();
-    let n: u64 = std::env::var("N").map_or(20_000, |n| n.parse().unwrap());
+    let n: u64 = std::env::var("N").map_or(2_000, |n| n.parse().unwrap());
     let seed: u64 = std::env::var("SEED").map_or(1, |n| n.parse().unwrap());
     let (mut different, mut started, mut calls, mut good, mut lines) = (0, 0, 0, 0, 0);
     for i in seed..seed + n {

@@ -12,6 +12,8 @@ const OWN = '^(libsystemd-shared-|libsystemd\.so|libudev\.so)'
 const C_LIBRARY = '^(libc|libm|libgcc_s|ld-linux-.*)\.so'
 
 def main [package: path, --analyze: path] {
+    # find(1) does not follow a link, and nothing would look like nothing left.
+    let package = ($package | path expand)
     let analyze = ($analyze | default $"($package)/bin/systemd-analyze")
     let files = (^find $package -type f | lines | where {|f| $f !~ '/lib/systemd/tests/' }
         | par-each {|f|

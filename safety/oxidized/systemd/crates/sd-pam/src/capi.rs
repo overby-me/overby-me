@@ -1,4 +1,4 @@
-//! The functions that libpam exports for modules, all of `libpam.map` that is not for programs only. From `pam_item.c`, `pam_env.c`, `pam_data.c`,
+//! The functions that libpam exports, all of `libpam.map`. From `pam_item.c`, `pam_env.c`, `pam_data.c`,
 //! `pam_vprompt.c`, `pam_syslog.c` and `pam_get_authtok.c`. Those with `modutil` in their name are in `modutil`.
 //!
 //! All of them take the handle that a module was called with, and strings and pointers as `pam_modules.h` and `pam_ext.h` say.
@@ -8,13 +8,16 @@
     reason = "whatever a function does with its arguments is allowed by the same promise of its caller, which is in the manual pages of libpam"
 )]
 
-use std::ffi::{CStr, CString, VaList, c_char, c_int, c_uint, c_void};
+use std::ffi::{CStr, CString, OsStr, VaList, c_char, c_int, c_uint, c_void};
+use std::os::unix::ffi::OsStrExt;
 use std::ptr;
 
 use sd_basic::Errno;
-use sd_basic::log::LOG_ERR;
+use sd_basic::log::{LOG_CRIT, LOG_ERR};
 use sd_basic::pam_util::*;
 
+use crate::Directories;
+use crate::dispatch::{Choice, dispatch};
 use crate::handle::{Answer, Handle, free_string, log_without_handle};
 pub use crate::modutil::*;
 
@@ -430,5 +433,120 @@ pub unsafe extern "C" fn pam_get_authtok_verify(
 ) -> c_int {
     // SAFETY: up to the module.
     let _ = unsafe { Handle::from_ptr(pamh, "pam_get_authtok_verify") };
+    PAM_SYSTEM_ERR
+}
+
+// What is for programs. Modules of upstream do not load if one of these is missing, although they never call them. A program of ours uses
+// `Transaction` instead.
+
+/// Runs a stack, but not for a module: it would be the one that calls it.
+unsafe fn run(pamh: *mut PamHandle, function: &str, flags: c_int, choice: Choice) -> c_int {
+    // SAFETY: up to the caller.
+    match unsafe { Handle::from_ptr(pamh, function) } {
+        Some(handle) if !handle.is_from_module() => dispatch(handle, flags, choice),
+        _ => PAM_SYSTEM_ERR,
+    }
+}
+
+macro_rules! stacks {
+    ($($name:ident: $choice:ident),+ $(,)?) => { $(
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(pamh: *mut PamHandle, flags: c_int) -> c_int {
+            // SAFETY: up to the caller.
+            unsafe { run(pamh, stringify!($name), flags, Choice::$choice) }
+        }
+    )+ };
+}
+
+stacks! {
+    pam_acct_mgmt: Account,
+    pam_open_session: OpenSession,
+    pam_close_session: CloseSession,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pam_setcred(pamh: *mut PamHandle, flags: c_int) -> c_int {
+    let flags = if flags == 0 {
+        PAM_ESTABLISH_CRED
+    } else {
+        flags
+    };
+    // SAFETY: up to the caller.
+    unsafe { run(pamh, "pam_setcred", flags, Choice::SetCred) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pam_start_confdir(
+    service_name: *const c_char,
+    user: *const c_char,
+    pam_conversation: *const PamConv,
+    confdir: *const c_char,
+    pamh: *mut *mut PamHandle,
+) -> c_int {
+    let missing = [
+        ("pamh", pamh.is_null()),
+        ("service", service_name.is_null()),
+        ("conv", pam_conversation.is_null()),
+    ];
+    if let Some((name, _)) = missing.iter().find(|(_, missing)| *missing) {
+        log_without_handle(
+            LOG_CRIT,
+            &format!("pam_start: invalid argument: {name} == NULL"),
+        );
+        return PAM_SYSTEM_ERR;
+    }
+    // SAFETY: up to the caller.
+    unsafe {
+        let mut directories = Directories::default();
+        if let Some(d) = opt_str(confdir) {
+            directories.configuration = vec![OsStr::from_bytes(d.to_bytes()).into()];
+            directories.file = None;
+        }
+        pamh.write(ptr::null_mut());
+        let service = CStr::from_ptr(service_name);
+        match Handle::new(service, opt_str(user), *pam_conversation, directories) {
+            Ok(handle) => {
+                pamh.write(Box::into_raw(handle).cast());
+                PAM_SUCCESS
+            }
+            Err(e) => e,
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pam_start(
+    service_name: *const c_char,
+    user: *const c_char,
+    pam_conversation: *const PamConv,
+    pamh: *mut *mut PamHandle,
+) -> c_int {
+    // SAFETY: up to the caller.
+    unsafe { pam_start_confdir(service_name, user, pam_conversation, ptr::null(), pamh) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pam_end(pamh: *mut PamHandle, pam_status: c_int) -> c_int {
+    // SAFETY: up to the caller.
+    match unsafe { Handle::from_ptr(pamh, "pam_end") } {
+        Some(handle) if !handle.is_from_module() => {}
+        _ => return PAM_SYSTEM_ERR,
+    }
+    // SAFETY: from `pam_start_confdir()`, and the caller must not use it any more.
+    unsafe { Box::from_raw(pamh.cast::<Handle>()) }.end(pam_status);
+    PAM_SUCCESS
+}
+
+/// Not there, see the comment of the crate, so nobody is who they say.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pam_authenticate(_pamh: *mut PamHandle, _flags: c_int) -> c_int {
+    log_without_handle(LOG_ERR, "pam_authenticate: not supported");
+    PAM_SYSTEM_ERR
+}
+
+/// Not there either.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pam_chauthtok(_pamh: *mut PamHandle, _flags: c_int) -> c_int {
+    log_without_handle(LOG_ERR, "pam_chauthtok: not supported");
     PAM_SYSTEM_ERR
 }

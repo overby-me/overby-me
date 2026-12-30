@@ -338,6 +338,10 @@ impl Handle {
         self.from_module.set(yes);
     }
 
+    pub(crate) fn is_from_module(&self) -> bool {
+        self.from_module.get()
+    }
+
     pub(crate) fn stop(&self, former: Former) {
         self.former.replace(Some(former));
     }

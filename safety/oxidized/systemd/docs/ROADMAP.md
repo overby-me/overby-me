@@ -21,14 +21,16 @@ No program is missing. The boot loader and the stubs were only built for x86-64.
 
 ### 100 % Rust
 
-All programs are, but they load C libraries. `tools/check-pure.nu PACKAGE` lists what is left. On 2026-12-30 that were 20 things in the package for
-NixOS: 15 libraries, four parts of the C library, and `ring`, which contains C and assembly. The way from there:
+All programs are, but they load C libraries. `tools/check-pure.nu PACKAGE` lists what is left. On 2026-12-30 that were 17 things in the package for
+NixOS: 12 libraries, four parts of the C library, and `ring`, which contains C and assembly. The way from there:
 
 1. Being written: libarchive, libcrypt, libpwquality, libxkbcommon, libidn2, libdw with libelf.
 2. Cryptography: libcryptsetup, OpenSSL and `ring`, libfido2. The options `$SYSTEMD_OPTION_CRYPTSETUP=rust` and `$SYSTEMD_OPTION_CRYPTO=rust` choose ours, and
    are off until somebody with experience has reviewed the crates that do it.
 3. What connects to the rest of the system: PAM and p11-kit. Modules of PAM and drivers of tokens that others write in C need
-   a C library in the process that loads them, so that has to be one of its own.
+   a C library in the process that loads them, so that has to be one of its own: for PAM see [ARCHITECTURE.md](ARCHITECTURE.md#pam). libpam is not needed
+   any more, and the modules that most services have are there in Rust. They wait for a review as well (`$SYSTEMD_OPTION_PAM_MODULES=rust`), and
+   pam_loginuid and pam_keyinit are missing, which have to be written without knowing their sources.
 4. Outside of NixOS: `ukify` is Python, and `systemd-update-helper` and four plugins of kernel-install are shell scripts.
 5. The C library itself, which Rust's standard library stands on. That takes one in Rust, `safety/oxidized/libc`, of which there is only a plan, and
    programs that load nothing at run time.
@@ -71,8 +73,8 @@ What is missing in a program is an entry in [DEVIATIONS.md](DEVIATIONS.md) with 
 ## 5. Keeping it right
 
 - **Security.** Memory safety covers what is Rust. What was written anew instead of using a library that many eyes have seen deserves
-  a review by a person who knows the subject: the seccomp compiler, the X.509 code of `sd-tls`, the HTTP servers and clients, the TPM command
-  layer, the PKCS#7 writer, the boot loader, and the 2,400 `unsafe` blocks. An automated review on 2026-12-29 went through the boot loader and
+  a review by a person who knows the subject: the seccomp compiler, the X.509 code of `sd-tls`, the HTTP servers and clients, the PAM stacks and
+  modules, the TPM command layer, the PKCS#7 writer, the boot loader, and the 2,400 `unsafe` blocks. An automated review on 2026-12-29 went through the boot loader and
   the stub, certificates, seccomp filters, the two C libraries and 100 of the `unsafe` blocks. It found six mistakes, all fixed: a changed
   copy of a trusted certificate was accepted, for example, and conditions on socket calls were missing in filters for 32-bit programs. Left
   from it:

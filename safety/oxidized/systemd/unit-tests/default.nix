@@ -193,6 +193,7 @@ in
         SEFCONTEXT_COMPILE = "${lib.getBin pkgs.libselinux}/bin/sefcontext_compile";
         SELINUX_POLICIES = "${selinuxPolicy}/targeted:${selinuxPolicy}/compiled";
         SELINUX_POLICY_FILES = "${selinuxPolicy}/targeted/policy/policy.35";
+        PAM_SYSTEMD = "${package.upstream}/lib/security/pam_systemd.so";
         # A look at each target, always with the same input. `just fuzz` is for more.
         FUZZ_ROUNDS = "1000";
         FUZZ_SECONDS = "20";

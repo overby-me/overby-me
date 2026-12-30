@@ -3,9 +3,9 @@
 //!
 //! - [`Transaction`] is for the program: `pam_start()`, `pam_acct_mgmt()`, `pam_setcred()`, `pam_open_session()`, `pam_close_session()`, `pam_end()`
 //!   and what goes with them.
-//! - [`capi`] has all functions that libpam exports for modules. Modules in C find them if the program is linked as docs/ARCHITECTURE.md says.
+//! - [`capi`] has all functions that libpam exports. Modules in C find them if the program is linked as docs/ARCHITECTURE.md says.
 //!
-//! Not there: `pam_authenticate()` and `pam_chauthtok()`, since no program of systemd calls them. The entries for them are read and their modules
+//! Not there: `pam_authenticate()` and `pam_chauthtok()`, since no program of systemd calls them: these two functions only fail. The entries for them are read and their modules
 //! loaded nevertheless, as a mistake in them has to be one here, too. Neither are translations of texts, `PAM_READ_BOTH_CONFS`, and the lock file
 //! of `PAM_LOCKING`, which are options of libpam's build.
 

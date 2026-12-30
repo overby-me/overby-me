@@ -172,6 +172,57 @@ fn a_program_is_not_a_module() {
     t.end(0);
 }
 
+/// From libpam's `tst-pam_start.c`, `tst-pam_start_confdir.c`, `tst-pam_end.c`, `tst-pam_acct_mgmt.c` and its siblings.
+#[test]
+fn functions_for_programs() {
+    let f = Files::new(&[("svc", "session required a.so\n")]);
+    let dir = std::ffi::CString::new(f.0.to_str().unwrap()).unwrap();
+    let conv = CONV;
+    let (mut h, mut unused) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: strings, NULL where the function says what it makes of it, and the handle until it is ended.
+    unsafe {
+        let mut start = |service: &CStr, conv: *const PamConv| {
+            capi::pam_start_confdir(
+                service.as_ptr(),
+                c"root".as_ptr(),
+                conv,
+                dir.as_ptr(),
+                &raw mut h,
+            )
+        };
+        assert_eq!(start(c"svc", ptr::null()), PAM_SYSTEM_ERR);
+        assert_eq!(start(c"none", &raw const conv), PAM_ABORT);
+        assert_eq!(start(c"svc", &raw const conv), PAM_SUCCESS);
+        let (name, conv) = (c"svc".as_ptr(), &raw const conv);
+        assert_eq!(
+            capi::pam_start(name, ptr::null(), conv, ptr::null_mut()),
+            PAM_SYSTEM_ERR
+        );
+        assert_eq!(
+            capi::pam_start(ptr::null(), ptr::null(), conv, &raw mut unused),
+            PAM_SYSTEM_ERR
+        );
+
+        assert_eq!(capi::pam_open_session(h, 0), PAM_MODULE_UNKNOWN);
+        assert_eq!(capi::pam_close_session(h, 0), PAM_MODULE_UNKNOWN);
+        assert_eq!(capi::pam_acct_mgmt(h, 0), PAM_PERM_DENIED);
+        assert_eq!(capi::pam_setcred(h, 0), PAM_PERM_DENIED);
+        for f in [capi::pam_authenticate, capi::pam_chauthtok] {
+            assert_eq!(f(h, 0), PAM_SYSTEM_ERR);
+        }
+        for f in [
+            capi::pam_open_session,
+            capi::pam_close_session,
+            capi::pam_acct_mgmt,
+            capi::pam_setcred,
+            capi::pam_end,
+        ] {
+            assert_eq!(f(ptr::null_mut(), 0), PAM_SYSTEM_ERR);
+        }
+        assert_eq!(capi::pam_end(h, 0), PAM_SUCCESS);
+    }
+}
+
 /// Text with a `%` is text, and a password is gone when it is replaced.
 #[test]
 fn text_is_not_a_format() {
@@ -181,6 +232,27 @@ fn text_is_not_a_format() {
     assert_eq!(
         LOGGED.take()[0].1,
         "PAM 100%s %n: Critical error - immediate abort"
+    );
+    t.end(0);
+}
+
+/// A module of ours as a library: it finds the functions of this program although nothing links it to them.
+#[test]
+#[ignore = "needs $PAM_SYSTEMD, the path of pam_systemd.so"]
+fn our_module_finds_us() {
+    let module = std::env::var("PAM_SYSTEMD").unwrap();
+    let f = Files::new(&[("svc", &format!("session required {module} debug\n"))]);
+    LOGGED.take();
+    // SAFETY: the function takes any data. There is no such user.
+    let t = unsafe { Transaction::start_in(f.directories(), c"svc", c"there-is-none", CONV) };
+    let t = t.unwrap();
+    LOGGED.take();
+    let r = t.open_session(0);
+    let logged = LOGGED.take();
+    assert_eq!(r, Err(PAM_USER_UNKNOWN), "{logged:?}");
+    assert!(
+        logged[0].1.ends_with("pam-systemd: initializing..."),
+        "{logged:?}"
     );
     t.end(0);
 }
