@@ -593,6 +593,8 @@ def at-random [i: int, seed: int]: nothing -> record {
         name: $"boot-random-($seed)-($i)", files: $make, xbootldr: {|t| {"k.efi": $t.kernel, $"loader/entries/(do $name other).conf": (do $entry other)} }
         launch: $variables, smbios: $smbios, steps: (keys --start "@" p ...(1..22 | each {|| " " }) q ...$moves $ENTER $ENTER $QUIT)
         tpm: (do $chance tpm 25), sector: (if (do $chance sector 15) { 4096 } else { 512 }), frozen: (do $chance frozen 10), vga: (if (do $chance vga 20) { "none" } else { "std" })
+        # In some images a byte of the kernel is another one.
+        may_hang: true
     }
 }
 

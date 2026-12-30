@@ -35,7 +35,7 @@ const REGISTERS = '^(\^\[\[[0-9;]*m)*(ExceptionData|[A-Z][A-Z0-9_]* +- |!!!! (Fi
 #   check                    a closure that gets what was said, and one that reads a file of the ESP, and gives more lines
 #   expect                   patterns that have to match a line of ours
 #   broken                   that the kernel is, so that nothing after its start says anything
-#   may_crash                that the firmware may crash, with both
+#   may_hang                 that neither may come to an end, since the firmware or a broken kernel crashes, or the keys do not lead out
 #   tags                     for accepted.nuon
 # Those of the stub have more of their own: `uki` makes the image, `file` is its name, `by` is `qemu` or `other` if neither the firmware nor
 # launch/src/main.rs starts it, `append` its options from QEMU, and `beside` gives the files that launch.txt names.
@@ -148,14 +148,16 @@ def compare [case: record, sides: list<record>, work: path, accepted: table]: no
     mut ours = []
     mut found = []
     mut reasons = []
+    mut stuck = false
     for _ in 1..$TRIES {
         # Always in the same place
         $c = (execute $case $sides.0 $directory)
         $ours = (execute $case $sides.1 $directory)
         $found = (different $c $ours)
         $reasons = ($found | each $accept)
-        # Something can be late if the computer has too much to do.
-        if ("" not-in $reasons) and ($c.0 != "still running" or ($found | is-not-empty)) { break }
+        # If not even upstream's comes to an end the case is wrong, or the computer has too much to do.
+        $stuck = (($found | is-empty) and $c.0 == "still running" and not ($case.may_hang? | default false))
+        if "" not-in $reasons and not $stuck { break }
     }
     ^rm --recursive --force $directory
     let lines = $ours
@@ -165,8 +167,7 @@ def compare [case: record, sides: list<record>, work: path, accepted: table]: no
         accepted: (($found | is-not-empty) and "" not-in $reasons)
         reasons: ($reasons | where $it != "" | uniq)
         missing: ($case.expect? | default [] | where {|e| not ($lines | any {|l| $l =~ $e }) })
-        # Not even upstream's came to an end, so the case is wrong.
-        stuck: (($found | is-empty) and $c.0 == "still running" and not ($case.may_crash? | default false))
+        stuck: $stuck
         lines: $found
         c: $c
         ours: $ours

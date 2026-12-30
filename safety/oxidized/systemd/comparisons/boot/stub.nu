@@ -529,7 +529,7 @@ def at-random [i: int, seed: int]: nothing -> record {
         name: $"stub-random-($seed)-($i)", uki: $uki, files: $files, launch: [$"options=(do $one ['' '' '@0' '@1' '@2 x' given] options)"]
         # Not always, since the stub waits for ten seconds after so many messages.
         smbios: (if (do $n 4 debug) == 0 { [$DEBUG] } else { [] }), qemu: $COMPUTER, tpm: ((do $n 2 tpm) == 0), timeout: 25
-        may_crash: true
+        may_hang: true
         # Known when there is a kernel, see `look-at` below
         look: (if $kind == kernel { $kernel_of } else { null })
     }

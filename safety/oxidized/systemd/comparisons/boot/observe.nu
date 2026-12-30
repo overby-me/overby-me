@@ -47,7 +47,9 @@ def archives []: binary -> list<string> {
     mut lines = []
     mut at = 0
     while $at < $size {
-        if ($b | bytes at $at..<($at + 6)) != 0x[30 37 30 37 30 31] {
+        # The magic number, and thirteen others. Behind an archive that is cut off there can be anything.
+        let header = ($b | bytes at $at..<([($at + 110) $size] | math min) | decode "iso-8859-1")
+        if $header !~ '^070701[0-9a-fA-F]{104}$' {
             let next = ($b | bytes at ($at + 1).. | bytes index-of 0x[30 37 30 37 30 31])
             let end = (if $next < 0 { $size } else { $at + 1 + $next })
             let between = ($b | bytes at $at..<$end)
