@@ -132,6 +132,18 @@ fn verity() {
              sh losetup -ln -O BACK-FILE | sort"
         ),
     );
+    let r = sh(
+        "head -c 122880 /dev/urandom > one; truncate -s 2M one; veritysetup format one one --fec-device one --data-blocks 30 --hash-offset 163840 \
+         --fec-offset 409600 | sed -n 's/^Root hash:[[:space:]]*//p'",
+    );
+    t.steps(
+        "all in one file",
+        "true",
+        &format!(
+            "init one\nload_verity 163840 one 409600 2\nset_data one\ninfo\nactivate_key v hex:{r} 1\nsh dmsetup table v | sed 's/7:[0-9]*/7:n/g'; \
+             losetup -ln -O BACK-FILE | sort\ndrop\ndeactivate_by_name v 0"
+        ),
+    );
     // Without a superblock
     for (options, without) in [
         (
@@ -364,6 +376,27 @@ fn integrity() {
             assert!(read.contains("\nthe same"), "{read}");
         }
     }
+    // Once a volume was opened like this, what is discarded has tags, too.
+    let hmac = "--integrity hmac-sha256 --integrity-key-file key --integrity-key-size 32";
+    let keyed = format!("integritysetup open {hmac} --allow-discards-keyed {d} v");
+    sh(&format!(
+        "integritysetup -q format {hmac} {d}; {keyed}; integritysetup close v"
+    ));
+    for flags in [0, 1 << 3] {
+        t.steps(
+            &format!("discards with tags, flags {flags:#x}"),
+            "true",
+            &format!(
+                "init {d}\nsh head -c 28 {d} | tail -c 4 | od -An -tx1\nload_integrity 0 0 hmac(sha256)\nactivate_key v @key {flags}\n{STATE}\ndrop\n\
+                 init_by_name v\ninfo\ndeactivate v 0"
+            ),
+        );
+    }
+    t.steps(
+        "active, and discards with tags",
+        "true",
+        &format!("sh {keyed}\ninit_by_name v\ninfo\nactive v\ndeactivate v 0"),
+    );
     sh(&format!("integritysetup -q format --integrity crc32c {d}"));
     let open = |algorithm: &str, more: &str| {
         format!(

@@ -368,6 +368,22 @@ pub fn integrity_name(dm: &Dm, name: &str) -> Option<String> {
     (is_one && number == table.device).then_some(below)
 }
 
+/// The path of a device that a table has as `7:0`. It may have no node.
+pub fn path_of_number(number: &str) -> Result<String> {
+    use sd_basic::devnum_util::{
+        device_path_make_canonical, device_path_make_major_minor, parse_devnum,
+    };
+    let devnum = parse_devnum(number)?;
+    // People know one of the device mapper by its name, and not as /dev/dm-0.
+    if let Some(path) = name_of_devnum(devnum).map(|n| node(&n))
+        && device::devnum_of(&path) == Ok(devnum)
+    {
+        return Ok(path);
+    }
+    device_path_make_canonical(libc::S_IFBLK, devnum)
+        .or_else(|_e| device_path_make_major_minor(libc::S_IFBLK, devnum))
+}
+
 /// Whether there is a node for a device that a table has as `7:0`.
 pub fn has_node(number: &str) -> bool {
     std::path::Path::new(&format!("/dev/block/{number}")).exists()
@@ -551,7 +567,5 @@ pub fn device_below(device: &Device) -> Option<Rc<Device>> {
     let name = name_of_devnum(device.devnum().ok()?)?;
     let info = Dm::open().ok()?.table(&name).ok()??;
     let table = info.targets.first().and_then(IntegrityTable::parse)?;
-    let number = sd_basic::devnum_util::parse_devnum(&table.device).ok()?;
-    Device::new(&sd_basic::devnum_util::device_path_make_canonical(libc::S_IFBLK, number).ok()?)
-        .ok()
+    Device::new(&path_of_number(&table.device).ok()?).ok()
 }

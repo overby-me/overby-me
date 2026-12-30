@@ -13,7 +13,7 @@ use sd_luks::*;
 use serde_json::Value;
 
 use crate::abi::{CryptPbkdfType, CryptTokenParamsLuks2Keyring, bytes, string, text};
-use crate::{Context, code, done, export, keyfile, missing, name_of};
+use crate::{Context, code, done, export, is_reencrypted, keyfile, missing, name_of};
 
 /// `struct crypt_keyslot_context`
 pub struct KeyslotContext {
@@ -126,6 +126,11 @@ impl Context {
         }
         if flags & 1 << 16 != 0 {
             return self.open_unbound(name, slot, s);
+        }
+        let crashed =
+            self.luks2(|l| Ok(l.metadata().reencryption() == luks2::reencrypt::Status::Crash));
+        if crashed == Ok(true) {
+            missing("a reencryption that was interrupted");
         }
         match s {
             Secret::New(_) => self.cd.activate_by_volume_key(name, &[], flags).map(|()| 0),
@@ -473,7 +478,12 @@ type Str = *const c_char;
 
 export! {
     fn crypt_activate_by_keyslot_context(cd, name: Str, slot: c_int, kc: Kc, _more: c_int, _more_kc: Kc, flags: u32) -> c_int {
-        with(kc, |s| cd.activate(string(name), slot, s, flags))
+        with(kc, |s| {
+            if is_reencrypted(cd) && matches!(s, Secret::Key(_) | Secret::New(_) | Secret::KeyInKeyring(_)) {
+                missing("two volume keys");
+            }
+            cd.activate(string(name), slot, s, flags)
+        })
     }
 
     fn crypt_activate_by_passphrase(cd, name: Str, slot: c_int, passphrase: Str, size: usize, flags: u32) -> c_int {

@@ -1242,9 +1242,10 @@ impl CryptDevice {
             }
             l.check_requirements(Requirements::NONE)?;
         }
-        let active = Dm::open()?.table(&crypt::name_of(name))?;
-        if active.is_some_and(|i| i.suspended) {
-            log_error!("Device {name} is suspended.");
+        let active = Dm::open()?.table(&crypt::name_of(name));
+        if active.is_ok_and(|i| i.is_some_and(|i| i.suspended)) {
+            log_debug!("Cannot read volume key while suspended.");
+            log_error!("Device {name} is not active.");
             return Err(Errno::EINVAL);
         }
         let sectors = u64::from(self.base.data_device()?.block_size()) / SECTOR_SIZE;

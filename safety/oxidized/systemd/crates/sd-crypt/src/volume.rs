@@ -21,13 +21,6 @@ use crate::table::{self, CryptKey, CryptTable, IntegrityTable, VerityTable, bad_
 use crate::tcrypt::Tcrypt;
 use crate::verity::{Fec, Verity, block_size_is_valid};
 
-/// The path of a device that a table has as `7:0`. It may have no node.
-fn path_of_number(number: &str) -> Result<String> {
-    let devnum = sd_basic::devnum_util::parse_devnum(number)?;
-    sd_basic::devnum_util::device_path_make_canonical(libc::S_IFBLK, devnum)
-        .or_else(|_e| sd_basic::devnum_util::device_path_make_major_minor(libc::S_IFBLK, devnum))
-}
-
 enum Volume {
     None,
     Verity {
@@ -153,7 +146,7 @@ impl CryptDevice {
         // In the namespace of a service there may be no nodes for what is below. The table says enough without them.
         crypt::report_missing(name, target);
         let device = |number: &str| {
-            let path = path_of_number(number).ok()?;
+            let path = crypt::path_of_number(number).ok()?;
             crypt::has_node(number).then(|| Device::new(&path).ok())?
         };
         if let Some(t) = VerityTable::parse(target) {
@@ -249,7 +242,7 @@ impl CryptDevice {
         }
         let last = tables.last().ok_or(Errno::ENODEV)?;
         let device = if crypt::has_node(&last.device) {
-            Some(Device::new(&path_of_number(&last.device)?)?)
+            Some(Device::new(&crypt::path_of_number(&last.device)?)?)
         } else {
             None
         };

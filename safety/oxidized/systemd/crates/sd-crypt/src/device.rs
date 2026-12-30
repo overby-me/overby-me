@@ -241,7 +241,8 @@ impl Device {
 
     /// Whether both are the same device or file, whatever their paths say.
     pub fn is_same(&self, other: &Self) -> bool {
-        let (Ok(a), Ok(b)) = (stat(self.path()), stat(other.path())) else {
+        // Two loop devices for one file are not the same, but the files are.
+        let (Ok(a), Ok(b)) = (stat(self.given_path()), stat(other.given_path())) else {
             return false;
         };
         if is_block(&a) || is_block(&b) {

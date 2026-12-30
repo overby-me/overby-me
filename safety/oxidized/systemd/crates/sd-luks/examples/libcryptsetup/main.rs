@@ -180,7 +180,11 @@ pub unsafe extern "C" fn crypt_init_by_name_and_header(
     header: *const c_char,
 ) -> c_int {
     let r = init(out, || {
-        let cd = CryptDevice::init_by_name(&name_of(name))?;
+        let name = &name_of(name);
+        if is_moving(name) {
+            missing("an active volume that is being reencrypted");
+        }
+        let cd = CryptDevice::init_by_name(name)?;
         let Some(header) = string(header) else {
             return Ok(cd);
         };
@@ -421,7 +425,24 @@ fn encrypt(
     )
 }
 
-fn is_reencrypted(cd: &Context) -> bool {
+/// While `cryptsetup reencrypt` is at work there are devices of its own between the volume and the disk.
+fn is_moving(name: &str) -> bool {
+    use sd_crypt::dm::Dm;
+    let Ok(dm) = Dm::open() else { return false };
+    let Ok(Some(info)) = dm.table(name) else {
+        return false;
+    };
+    info.targets.iter().any(|t| {
+        let numbers = t.text().unwrap_or_default().split(' ');
+        numbers.filter(|n| n.contains(':')).any(|n| {
+            let below = sd_crypt::crypt::name_of(&format!("/dev/block/{n}"));
+            let info = dm.table(&below).ok().flatten();
+            !below.ends_with("_dif") && info.is_some_and(|i| i.uuid.starts_with("CRYPT-SUBDEV-"))
+        })
+    })
+}
+
+pub fn is_reencrypted(cd: &Context) -> bool {
     let online = luks2::metadata::Requirements::ONLINE_REENCRYPT;
     cd.luks2(|l| Ok(l.metadata().requirements().contains(online))) == Ok(true)
 }
@@ -917,18 +938,24 @@ export! {
         if let Some(p) = unsafe { params.as_mut() } {
             *p = unsafe { std::mem::zeroed() };
         }
+        const INVALID: c_int = 3;
+        if cd.cd.header_type() == Some(CRYPT_LUKS1) {
+            return 0;
+        }
         let status = cd.luks2(|l| {
+            use luks2::metadata::Requirements;
+            use luks2::reencrypt::Status;
             let m = l.metadata();
-            let online = luks2::metadata::Requirements::ONLINE_REENCRYPT;
-            Ok(if !m.requirements().contains(online) {
-                0
-            } else if m.segment_by_flag("in-reencryption").is_some() {
-                2
-            } else {
-                1
+            if !m.requirements().without(Requirements::ONLINE_REENCRYPT).is_empty() {
+                return Ok(INVALID);
+            }
+            Ok(match m.reencryption() {
+                Status::None => 0,
+                Status::Clean => 1,
+                Status::Crash => 2,
             })
         });
-        status.unwrap_or(0)
+        status.unwrap_or(INVALID)
     }
 }
 
