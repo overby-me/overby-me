@@ -63,6 +63,7 @@ can show, with the hardware that QEMU and the kernel emulate, is in the tests in
 - FIDO2 tokens at a smart card reader, if the build has the option `CRYPTO=rust`: by the same means as PKCS#11 tokens, once p11-kit has a successor.
 - Size: 53 MB for all programs and their shared library, C has 29. With `opt-level = "s"` it would be 48, and `journalctl --verify`
   would take a third longer.
+  The HTTP client with TLS is in six programs, a megabyte each: in the shared library it would be mapped by PID 1 as well.
 - Memory: 2.0 MB for each process of a booted system (proportional set size), C has 1.7. Most of it is code that is mapped, of which there
   is twice as much. The heap of PID 1 has 2.6 MB, that of C's 2.0. In other daemons it is 0.1 to 0.4 MB more.
 - `sd-crypt`, the experiment in place of libcryptsetup, which is off unless one asks for it: no LUKS and no plain volumes. Before anybody

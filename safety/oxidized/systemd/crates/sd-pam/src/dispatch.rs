@@ -217,7 +217,7 @@ fn run(
                 decided = action == Action::Die;
             }
             Action::Jump(mut n) => {
-                // Without an earlier run to go by, a jump says nothing about the module.
+                // For these two it was another call that decided about the jump. Now the module counts as if it was required, too.
                 if matches!(choice, Choice::SetCred | Choice::CloseSession) {
                     if state.impression == Impression::Undefined && retval == PAM_SUCCESS {
                         grantors[depth] = true;
