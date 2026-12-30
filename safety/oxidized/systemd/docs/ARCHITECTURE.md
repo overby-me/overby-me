@@ -393,14 +393,26 @@ against upstream's headers, with the same versions. The names of the modules are
 
 ## Without a C library
 
-A build option, off by default: `oxidized-systemd.override {libc = oxidized-libc;}` on NixOS. The programs are linked with the C library in Rust of
+A build option, off by default. The programs are linked with the C library in Rust of
 [`safety/oxidized/libc`](https://tangled.org/overby.me/overby.me/tree/main/safety/oxidized/libc), statically, and nothing in the file was ever C. **It is an
 experiment**, for the reasons that the README of that library has.
 
+```nix
+# What loads nothing.
+oxidized-systemd.override {cLibrary = oxidized-libc;}
+# All that is there in Rust.
+oxidized-systemd.override {
+  cLibrary = oxidized-libc;
+  crypto = "rust";
+  cryptsetupLibrary = "rust";
+  pamModules = "rust";
+}
+```
+
 ### What it takes
 
-The programs and `libsystemd-shared-262.so` need 447 functions of glibc and libgcc_s. 241 of them are called by name in 1,066 places, the others by Rust's standard library and by
-crates.
+The programs and `libsystemd-shared-262.so` needed 447 functions of glibc and libgcc_s on 2026-12-30. 241 of them are called by name in 1,066 places, the others by Rust's standard
+library and by crates. Since then `iconv()` and `eaccess()` were added.
 
 | Group | Functions | Called by name in | Without glibc |
 |-|-|-|-|
@@ -441,31 +453,34 @@ The one for `x86_64-unknown-linux-gnu` that the compiler brings along, on our `l
 Without a dynamic linker there is no `libsystemd-shared-262.so`. `tools/build-static.nu` makes one program, `systemd-programs`, that all others are links to: it does what
 the one would do by whose name it was executed. PID 1 is a file of its own, as it has no `main()` of Rust, and shares nothing with the others anyway.
 
-Measured on 2026-12-30: 152 programs, and a NixOS in a virtual machine with journald, udevd, logind, networkd, resolved, timesyncd and oomd running. Times are the better of
-two rounds, and vary by a tenth from run to run.
+Measured on 2026-12-30: the 169 programs that are static with all options in Rust, and a NixOS in a virtual machine with journald, udevd, logind, networkd, resolved, timesyncd and
+oomd running. Times are the better of two rounds, and vary by a tenth from run to run.
 
-| | upstream | ours, glibc and `libsystemd-shared` | ours, `systemd-programs` | ours, `--separate` |
-|-|-|-|-|-|
-| Size of the 152 programs | 25.6 MB | 57.5 MB, and 4.2 MB of glibc | 54.0 MB | 313 MB |
-| The initrd of that NixOS, compressed | 28.9 MB | 34.3 MB | 47.3 MB | |
-| `systemd-escape`, on the computer that compiles | 1.46 ms | 1.42 ms | 1.40 ms | 0.50 ms |
-| `systemd-escape`, in the virtual machine | 1.4 ms | 1.8 ms | 1.1 ms | |
-| Starting a service that does nothing | 23.3 ms | 22.1 ms | 13.8 ms | |
-| `daemon-reload` | 158 ms | 164 ms | 139 ms | |
-| Executing PID 1 again | 319 ms | 327 ms | 284 ms | |
-| 50,000 lines through journald | 11.8 s | 12.2 s | 10.3 s | |
-| Memory of the nine processes, proportional | 29.7 MB | 42.0 MB | 39.8 MB | |
-| of which nobody else can use | 9.5 MB | 12.8 MB | 15.9 MB | |
+| | upstream | ours, glibc and `libsystemd-shared` | ours, `systemd-programs` |
+|-|-|-|-|
+| Size of the 169 programs | 27.7 MB | 58.9 MB, and 4.2 MB of glibc | 54.8 MB, with the crates for cryptography |
+| The initrd of that NixOS, compressed | 28.9 MB | 33.7 MB | 48.1 MB |
+| Starting a service that does nothing | 23.3 ms | 18.2 ms | 13.5 ms |
+| `systemctl show` | 3.5 ms | 2.4 ms | 2.0 ms |
+| `systemd-escape` | 1.4 ms | 1.4 ms | 1.2 ms |
+| `daemon-reload` | 158 ms | 133 ms | 133 ms |
+| Executing PID 1 again | 319 ms | 324 ms | 303 ms |
+| 50,000 lines through journald | 11.8 s | 10.6 s | 11.3 s |
+| Memory of the nine processes, proportional | 29.7 MB | 35.4 MB | 39.9 MB |
+| of which nobody else can use | 9.5 MB | 12.0 MB | 15.8 MB |
 
-The initrd has all programs in one file, though few are needed there, and what `systemd-executor-c` needs besides. The last line is the price of one large program that may be loaded anywhere: 1.5 MB of pointers are different in each process. Three tenths of them are the descriptions of
-Varlink interfaces and the tables of PID 1's crate, which systemd-executor and systemd-analyze use. `libsystemd-shared` has 0.7 MB of them. For the same reason a small program is quicker, which is
-why systemd-executor is a file of its own: every service starts with it.
+So it starts programs faster, runs them as fast, and takes 4 MB more. That is the price of one large program that may be loaded anywhere: 1.6 MB of pointers are different in
+each process, of which it needs a third. `libsystemd-shared` has 0.7 MB of them. The initrd has all programs in one file, though few are needed there, and besides that what
+`systemd-executor-c` needs.
+
+With a file for each program there are few such pointers: `systemd-escape` starts in 0.5 ms instead of 1.4 on the computer that compiles. But they took 313 MB, all 184 of them. That is
+`--separate`. The first program of every service, systemd-executor, is a file of its own for this reason.
 
 What speaks against it:
 
 - **Labels.** SELinux and AppArmor tell programs apart by their file. All of ours would run in one domain, or in none. A system with SELinux has to take `--separate`,
   or copies that share their blocks (`cp --reflink`), which share no memory.
-- `/proc/PID/exe` is the same for all, so `pidof` and `killall` need names. The name of the process, `comm`, stays right: the kernel takes it from the link.
+- `/proc/PID/exe` is the same for all, which matters to whatever goes by that. The name of the process, `comm`, stays right: the kernel takes it from the link.
 - Whoever updates one program updates all. That is so with `libsystemd-shared` as well.
 
 Upstream can put PID 1 and systemd-executor into one program since 262 (`-Dsystemd-multicall-binary=true`). Its static build has no `dlopen()` either, and looks up users in
@@ -479,10 +494,22 @@ the files only.
 | `pam_systemd*.so`, `libnss_*.so.2`, plugins for cryptsetup | the same | as they are |
 | `systemd-executor-c` | modules of PAM change the process that calls them, so no helper can run them | systemd-executor looks at the stacks for `PAMName=` before it does anything else. If they name a module in C it executes this one, which starts from the beginning |
 | `systemd-userwork` | asks the NSS modules of others for `io.systemd.NameServiceSwitch` | a worker of systemd-userdbd, which is a process of its own anyway |
-| programs that need libcryptsetup, libarchive and others | [libraries that are loaded at run time](#libraries-loaded-at-run-time) | `package/c-library.nuon` lists them. One after the other leaves it when its library has a counterpart |
+| cryptsetup, cryptenroll, homectl, homework | modules for [PKCS#11](#pkcs11) | as they are, until a helper process loads these modules: the option `drivers = "process"`, which is being written |
+| programs that load libcrypto, libssl, libfido2 or libcryptsetup | [libraries that are loaded at run time](#libraries-loaded-at-run-time) | as they are, unless the options put crates in their place |
 
-PKCS#11 drivers and transports of the TPM (`libtss2-tcti-*.so`) are modules in C as well. Both only answer requests, so a helper process can have them: p11-kit has one
-for this purpose (`p11-kit remote`, over a pipe), and a transport for the TPM can be tried with `swtpm:` or `device:`, for which nothing is loaded. Neither helper is written.
+No program loses a feature by the option `cLibrary` alone. `package/stays.nu` goes by the notes that a program has about the libraries it loads, and by `package/c-library.nuon` for
+modules. So it depends on the options which programs stay:
+
+| Options besides `cLibrary` | Static | On glibc |
+|-|-|-|
+| none | 127 | 47: whatever can load libcrypto, libssl, libfido2 or libcryptsetup. PID 1 and systemd-executor are among them, for encrypted and signed disk images, and systemctl, journalctl and tmpfiles |
+| `crypto = "rust"` | 145 | 29: those with libcryptsetup, which are all that open disk images (`--image=`, `RootImage=`), PID 1 among them, homectl for PKCS#11, and systemd-userwork |
+| and `cryptsetupLibrary = "rust"` | 169 | 6: `systemd-executor-c`, systemd-userwork, and cryptsetup, cryptenroll, homectl and homework for PKCS#11. There is no LUKS then |
+| and `pamModules = "rust"` | 169 | the same 6, but systemd-executor only hands over to `systemd-executor-c` if a stack has a module that ours do not replace |
+| and `drivers = "process"`, once it is there | 173 | 2, and the helper: `systemd-executor-c` and systemd-userwork |
+
+The one exception are transports for the TPM: `$SYSTEMD_TPM2_DEVICE=NAME:...` loads `libtss2-tcti-NAME.so`, and in a program without a C library only `device` and `swtpm`
+work. The helper process will have these too.
 
 ### Users and groups
 
@@ -559,7 +586,7 @@ and without it nothing compiles. On NixOS it is `oxidized-systemd.override {cryp
 of 62.2, of which 3.3 are in libsystemd-shared. `--version` says `+OPENSSL` in either case, since scripts ask it whether there is cryptography at all.
 
 `tools/build-static.nu --libc DIR` links programs statically with a C library in Rust: [Without a C library](#without-a-c-library). Code asks for `cfg(libc_in_rust)`.
-On NixOS it is `oxidized-systemd.override {libc = oxidized-libc;}`.
+On NixOS it is `oxidized-systemd.override {cLibrary = oxidized-libc;}`.
 
 `$SYSTEMD_OPTION_PAM_MODULE_DIR` and `$SYSTEMD_OPTION_PAM_VENDORDIR` are what the libpam of the system was built with: where modules without a path are, and
 where `pam.d` is apart from `/etc` and `/usr/lib`. `$SYSTEMD_OPTION_PAM_SCONFIGDIR` is the directory for the files of its modules, `/etc/security`.

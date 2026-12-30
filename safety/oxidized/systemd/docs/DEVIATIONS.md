@@ -119,7 +119,7 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 ## Without a C library
 
-Only with the build option `libc`, see [ARCHITECTURE.md](ARCHITECTURE.md#without-a-c-library). None of this concerns the ordinary build.
+Only with the build option `cLibrary`, see [ARCHITECTURE.md](ARCHITECTURE.md#without-a-c-library). None of this concerns the ordinary build.
 
 - **Accepted**: weekdays, months and the digits in groups of a number are English in every locale, as in `journalctl --output=short` and `busctl`. What is UTF-8
   is decided by the name of the locale, also if it is not installed.

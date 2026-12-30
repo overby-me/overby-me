@@ -21,10 +21,23 @@ No program is missing. The boot loader and the stubs were only built for x86-64.
 
 ### 100 % Rust
 
-All programs are, but they load C libraries. `tools/check-pure.nu PACKAGE` lists what is left. On 2026-12-30 that were 12 things in the package for
-NixOS: four libraries, four parts of the C library, `ring`, which contains C and assembly, and the interfaces to modules that others write in C, for
-PAM, for PKCS#11 and for TPMs. With the two options for cryptography below there were 8: OpenSSL, libfido2 and `ring` are gone then, and libcryptsetup
-is only loaded by the token plugins, which are its own. No script is left. The way from there:
+All programs are, but they load C libraries. `tools/check-pure.nu PACKAGE` lists what is left. On 2026-12-30 that were 13 things in the package for
+NixOS: four libraries, four parts of the C library, the start files of GCC, `ring`, which contains C and assembly, and the interfaces to modules that others
+write in C, for PAM, for PKCS#11 and for TPMs. No script is left.
+
+With all options in Rust and the C library of point 3 below it still names eight, but in another number of files. **169 of 174 programs are in three files in which there is no object
+file of a C compiler, no C library, no libgcc_s, no dynamic linker and no start file of anybody else**: `systemd`, `systemd-executor`, `systemd-programs`. What is not Rust in them is
+assembly inside of Rust: some 60 instructions in the C library, for starting, system calls and threads, and single ones in the crate `cmov`, in `zeroize`, in the standard library
+and in our `sd_basic::dlopen_note` and probes of udev. What is left in the other 21:
+
+| Files | Not Rust | Why |
+|-|-|-|
+| `systemd-userwork`, `systemd-executor-c` | glibc, the dynamic linker, libgcc_s, start files | they load modules in C: NSS and PAM |
+| `systemd-cryptsetup`, `systemd-cryptenroll`, `homectl`, `systemd-homework`, two wrappers of nixpkgs, `libsystemd-shared` for these and the two above | the same | modules for PKCS#11, until a helper process loads them |
+| `libsystemd.so.0`, `libudev.so.1`, three modules for PAM, four for NSS | glibc, start files | programs of others load them, and have it anyway |
+| three token plugins | glibc, start files, and libcryptsetup | only libcryptsetup loads them, whose interface they are |
+
+The way from there:
 
 1. Cryptography: libcryptsetup, OpenSSL and `ring`, libfido2. The options `$SYSTEMD_OPTION_CRYPTSETUP=rust` and `$SYSTEMD_OPTION_CRYPTO=rust` choose
    ours, and are off until somebody with experience has reviewed the crates that do it. `sd-crypt`, in place of libcryptsetup, has no LUKS yet either.
@@ -33,7 +46,7 @@ is only loaded by the token plugins, which are its own. No script is left. The w
    [PAM](ARCHITECTURE.md#pam) it is `systemd-executor-c`, in the build of the next point. libpam and libp11-kit are not needed any more, and the
    modules of PAM that most services have are there in Rust. They wait for a review as well (`$SYSTEMD_OPTION_PAM_MODULES=rust`).
 3. The C library itself, which Rust's standard library stands on. `safety/oxidized/libc` is one in Rust, and most programs run on it if the package has the
-   option `libc`: [ARCHITECTURE.md](ARCHITECTURE.md#without-a-c-library).
+   option `cLibrary`: [ARCHITECTURE.md](ARCHITECTURE.md#without-a-c-library).
 
 `libsystemd.so.0`, `libudev.so.1`, and the modules for PAM and NSS are Rust, but the programs that load them bring their own C library.
 
@@ -49,20 +62,23 @@ does not take systemd-cryptsetup along at boot, and its mistakes do not reach th
 ### The C library
 
 **Go on, but do not make it the default yet.** [Without a C library](ARCHITECTURE.md#without-a-c-library) has the design and the measurements. What spoke for it on 2026-12-30: NixOS
-boots with 152 of the programs, all unit tests pass that do not load a library, and the tests [on NixOS](TESTING.md#on-nixos) that ran do. It is not slower. What is left:
+boots with 169 of the programs, all unit tests pass that do not load a library, and 71 of the 90 tests of nixpkgs pass that the glibc build passes. It is not slower. Of the
+other 19, 17 are more variants of the four for `systemd-boot` that pass and `switchTest` is the sum of three that pass: these 18 were not run. `systemd-repart-factory-reset` wants LUKS and
+fails with `cryptsetupLibrary = "rust"`, which cannot format it. Nine of the 71 want LUKS too and ran with libcryptsetup, where the programs for it stay on glibc.
+`systemd-confinement` failed in one of two runs, probably since its services see each other's files in `/dev`, which was not proven. What is left:
 
 | Group | State | Left |
 |-|-|-|
 | system calls, files, terminals, formats, math | done | nothing known |
 | start, processes, threads, signals, memory | done for x86-64 | a review by somebody who has written a C library. For another processor `arch.rs`, the relocations and `Tcb`: some hundred lines |
 | time zones | done | nothing known |
-| users and groups | done, by way of `nss-systemd` | a test with users that only an NSS module in C knows, such as those of LDAP |
-| names of hosts | done, compared with glibc on 14 names | asking for IPv4 and IPv6 at once. `/etc/gai.conf`, if anybody uses it |
+| users and groups | done, by way of `nss-systemd` and systemd-userdbd. Users of LDAP have a test | nothing known |
+| names of hosts | done, compared with glibc on 13 names and 8 services | asking for IPv4 and IPv6 at once. `/etc/gai.conf`, if anybody uses it |
 | locales | `C.UTF-8` | dates in other languages: glibc's files would have to be read. Better leave it |
-| loading modules | not possible | the 22 programs of `package/c-library.nuon`: as their libraries get counterparts they leave the list. A helper process for PKCS#11 and one for transports of the TPM. A review of the PAM modules in Rust |
-| one program | done | smaller private memory: 1.5 MB of pointers are relocated in each process, of which it needs a third. SELinux, which cannot tell the programs apart |
+| loading modules | not possible | the six programs of `package/c-library.nuon`. A helper process for PKCS#11 and transports of the TPM, which is being written, frees four of them. A review of the PAM modules in Rust |
+| one program | done | smaller private memory: 1.6 MB of pointers are relocated in each process, of which it needs a third. SELinux, which cannot tell the programs apart |
 
-**When to make it the default**: when nothing on the list of programs is started in an ordinary boot, and a machine has run with it for a month without a fault that glibc would not have had. **When to
+**When to make it the default**: after the options for cryptography, on which it depends for PID 1, and when a machine has run with it for a month without a fault that glibc would not have had. **When to
 stop**: if that month shows faults in threads, signals or fork(), which tests are bad at finding. The daemons under glibc lose nothing by it, as the sources are the same.
 
 ## 3. Never seen to work

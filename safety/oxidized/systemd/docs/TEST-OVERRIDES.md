@@ -252,8 +252,9 @@ functions: only these tests use them. So are the comparisons with OpenSSL. All o
 in the default one on both.
 
 On the [C library in Rust](ARCHITECTURE.md#without-a-c-library) these are left out: `symbols` of `dlfcn_util` and `modules_that_are_not_there` of sd-pam, since a static program loads
-nothing, `messages_are_translated` of sd-basic, and `nss_users` of nss-systemd, nine tests that load the module like glibc. To have them there the library would need a dynamic
-linker, and `gettext()`. With `CRYPTO=library` two of sd-tpm2 and one of cryptenroll fail as well, which want libcrypto: that build goes with `CRYPTO=rust`.
+nothing, `messages_are_translated` of sd-basic, `nss_users` of nss-systemd, nine tests that load the module like glibc, and the ten of sd-pkcs11 in `modules`, with its comparisons. To
+have them there the library would need a dynamic linker, and `gettext()`. The crates that are no programs are left out too: libsystemd, libudev, the modules for NSS and PAM
+and the token plugins. On 2026-12-30 all other 3,943 tests passed there, with `CRYPTO`, `CRYPTSETUP` and `PAM_MODULES` set to `rust`.
 
 ### Unit tests that are gone
 

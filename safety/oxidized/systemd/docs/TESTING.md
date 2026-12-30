@@ -170,12 +170,13 @@ Mount a Btrfs over `/var/tmp` first for `nsresourced`, `nspawn` and `sd-machine-
 
 ```sh
 libc=$(nix build --no-link --print-out-paths .#oxidized-libc)/lib
-SYSTEMD_OPTION_CRYPTO=rust nu tools/build-static.nu --libc $libc --test -p sd-basic     # instead of cargo test
-SYSTEMD_OPTION_CRYPTO=rust nu tools/build-static.nu --libc $libc --test --workspace --exclude libsystemd ...
+export SYSTEMD_OPTION_CRYPTO=rust SYSTEMD_OPTION_CRYPTSETUP=rust SYSTEMD_OPTION_PAM_MODULES=rust
+nu tools/build-static.nu --libc $libc --test -p sd-basic     # instead of cargo test
+nu tools/build-static.nu --libc $libc --test --workspace --exclude libsystemd ...
 ```
 
 What cannot run like that is in [TEST-OVERRIDES.md](TEST-OVERRIDES.md#unit-tests-of-one-build-only). The virtual machine of the check still takes glibc. For whole systems
-give the tests [on NixOS](#on-nixos) a package with `libc`. What the functions of the library do is compared with glibc in `safety/oxidized/libc/tests/compare.nu`.
+give the tests [on NixOS](#on-nixos) a package with `cLibrary`. What the functions of the library do is compared with glibc in `safety/oxidized/libc/tests/compare.nu`.
 
 ### Adding tests
 

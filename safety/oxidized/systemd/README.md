@@ -45,7 +45,7 @@ On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daem
 - All 87 tests that nixpkgs has for its systemd (`systemd.nixosTests`), unmodified, and three more of nixpkgs. 21 of them are about
   the boot loader, which is ours as well.
 - A test of our own that boots, logs in, starts a container, switches to another configuration and executes PID 1 again.
-- Fourteen more of our own for what the others do not reach, with hardware that QEMU and the kernel emulate: sleep, graphical sessions, wifi,
+- Fifteen more of our own for what the others do not reach, with hardware that QEMU and the kernel emulate: sleep, graphical sessions, wifi,
   security tokens, questions at a terminal, disks and more: [docs/TESTING.md](docs/TESTING.md#on-nixos). Upstream's systemd passes the same.
 - One with upstream's PID 1 and five of our programs: networkd, resolved, timesyncd, sysusers and tmpfiles.
 
@@ -77,8 +77,9 @@ Known differences are in [docs/DEVIATIONS.md](docs/DEVIATIONS.md), what was neve
 
 All code in this repository is. There are four things to know:
 
-- The standard library stands on glibc, as in every program in Rust. A [build option](docs/ARCHITECTURE.md#without-a-c-library), an experiment, links 152 programs, PID 1 among them,
-  with a C library in Rust: NixOS boots with that. 22 programs still need glibc, for libraries and modules in C.
+- The standard library stands on glibc, as in every program in Rust. A [build option](docs/ARCHITECTURE.md#without-a-c-library), an experiment, links them with a
+  C library in Rust: NixOS boots with that. Together with the options for crates in the place of OpenSSL and libcryptsetup these are 169 programs, PID 1 among them, in three
+  files in which nothing was ever C. Five more need glibc, for modules in C.
 - One dependency compiles code that is not Rust: `ring`, which rustls needs, has C and assembly. That concerns the journal's
   network programs, systemd-report, systemd-pull and systemd-imdsd. A [build option](docs/ARCHITECTURE.md#cryptography) does without it, and
   without OpenSSL, but experts have to look at that first.

@@ -53,6 +53,8 @@ journal had a second file format. What is below this entry describes that code.
 - `crates/sd-pam`: systemd-executor runs PAM modules for `PAMName=` without libpam. Eight of them and our own three are there in Rust.
 - The options of the build that Fedora's package sets, from `-Dsplit-bin=` to the boundaries of system users in `/etc/login.defs`.
 - `upstream/fedora`: upstream's own Fedora image and rpm packages of this port, in which TEST-06-SELINUX and TEST-88-UPGRADE run.
+- Programs can be built without a C library, as an experiment: `tools/build-static.nu` and the argument `cLibrary` of the package. See
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#without-a-c-library).
 
 ### Removed
 
