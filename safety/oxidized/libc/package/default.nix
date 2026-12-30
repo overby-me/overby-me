@@ -29,8 +29,12 @@ rustPlatform.buildRustPackage {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/lib
-    # A program may have a function of its own in the place of one of these.
-    objcopy --weaken target/x86_64-unknown-linux-gnu/release/liboxidized_libc.a $out/lib/libc.a
+    # A program may have a function of its own in the place of one of these. But what one file of the archive wants from another stays as it is: for a
+    # weak name the linker does not look there, and leaves a call of address 0.
+    archive=target/x86_64-unknown-linux-gnu/release/liboxidized_libc.a
+    names() { nm --extern-only --format=just-symbols "$@" $archive | grep -v ':$' | sort -u; }
+    comm -23 <(names --defined-only) <(names --undefined-only) >weak
+    objcopy --weaken-symbols=weak $archive $out/lib/libc.a
     # What is in other archives with glibc and GCC. Rust's standard library names them all.
     for name in m dl rt pthread util gcc gcc_eh; do
       ar rcs $out/lib/lib$name.a
