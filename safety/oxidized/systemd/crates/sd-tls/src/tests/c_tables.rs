@@ -20,6 +20,7 @@ impl Field {
         }
     }
 
+    #[allow(dead_code, reason = "sd-http has this file as well, and needs it")]
     pub fn str(&self) -> &str {
         std::str::from_utf8(self.text().unwrap()).unwrap()
     }
