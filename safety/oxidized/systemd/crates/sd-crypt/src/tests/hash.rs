@@ -2,7 +2,17 @@ use sd_basic::hexdecoct::hexmem;
 
 use super::*;
 
-const ALL: [(&str, &str); 17] = [
+const ALL: [(&str, &str); 21] = [
+    ("md4", "a448017aaf21d8525fc10ae87aa6729d"),
+    (
+        "MD5-SHA1",
+        "900150983cd24fb0d6963f7d28e17f72a9993e364706816aba3e25717850c26c9cd0d89d",
+    ),
+    ("md5", "900150983cd24fb0d6963f7d28e17f72"),
+    (
+        "keccak-256",
+        "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45",
+    ),
     ("sha1", "a9993e364706816aba3e25717850c26c9cd0d89d"),
     (
         "sha224",
@@ -77,7 +87,7 @@ fn hashes() {
         assert_eq!(digest.len(), h.size());
     }
     assert_eq!(Hash::from_name("SHA256"), Some(Hash::Sha256));
-    for unknown in ["", "sha", "md5", "sha256 1", "crc32c"] {
+    for unknown in ["", "sha", "mdc2", "sha256 1", "crc32c"] {
         assert_eq!(Hash::from_name(unknown), None);
     }
 }

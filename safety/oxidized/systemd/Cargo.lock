@@ -989,6 +989,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "md4"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd76fb0fd6b2e4be62a73f8e0858ca97f81babcb1af322dcaca196f735f17f80"
+dependencies = [
+ "digest",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1686,6 +1695,8 @@ dependencies = [
  "ccm",
  "hmac",
  "libc",
+ "md-5",
+ "md4",
  "nix",
  "pbkdf2",
  "ripemd",
@@ -1977,7 +1988,6 @@ dependencies = [
  "argon2",
  "fuzz-harness",
  "libc",
- "md-5",
  "nix",
  "rayon",
  "sd-basic",

@@ -17,7 +17,7 @@ use crate::hash::Hash;
 use crate::integrity::{Below, Integrity, Superblock};
 use crate::keyring::{ThreadKey, ThreadKeyring};
 use crate::params::*;
-use crate::table::{CryptKey, CryptTable, IntegrityTable, VerityTable, bad_table};
+use crate::table::{self, CryptKey, CryptTable, IntegrityTable, VerityTable, bad_table};
 use crate::tcrypt::Tcrypt;
 use crate::verity::{Fec, Verity, block_size_is_valid};
 
@@ -204,12 +204,13 @@ impl CryptDevice {
             };
             return Ok(Self::new(metadata, data, volume));
         }
-        let table = bad_table(CryptTable::parse(target))?;
-        let below = device(&table.device);
-        let volume = Volume::Unknown {
-            cipher: CipherSpec::parse(&table.cipher),
-            key_size: table.key.size(),
+        let is_single = info.targets.len() == 1;
+        let table = match table::linear_device(target) {
+            // Encryption that is not finished, or that has been undone
+            Some(d) => return Ok(Self::unknown(device(d), None, 0, info.uuid)),
+            None => bad_table(CryptTable::parse(target))?,
         };
+        let below = device(&table.device);
         if info.uuid.starts_with("CRYPT-BITLK-")
             && let Some(below) = &below
             && let Ok(volume) = Bitlk::load(below)
@@ -221,9 +222,21 @@ impl CryptDevice {
         if info.uuid.starts_with("CRYPT-TCRYPT-") {
             return Self::active_tcrypt(&dm, name, &table);
         }
-        let mut cd = Self::new(None, below, volume);
-        cd.state.get_mut().active_uuid = Some(info.uuid);
-        Ok(cd)
+        // Parts of a volume can have different ones.
+        let cipher = CipherSpec::parse(&table.cipher).filter(|_| is_single);
+        let key_size = if is_single { table.key.size() } else { 0 };
+        Ok(Self::unknown(below, cipher, key_size, info.uuid))
+    }
+
+    fn unknown(
+        below: Option<Rc<Device>>,
+        cipher: Option<CipherSpec>,
+        key_size: usize,
+        uuid: String,
+    ) -> Self {
+        let mut cd = Self::new(None, below, Volume::Unknown { cipher, key_size });
+        cd.state.get_mut().active_uuid = Some(uuid);
+        cd
     }
 
     /// Its ciphers are those of all its tables, one on top of the other.
@@ -339,7 +352,7 @@ impl CryptDevice {
             Volume::Verity { verity, .. } => verity.hash().map(Hash::size),
             Volume::Bitlk(b) => Some(b.key_size),
             Volume::Tcrypt(t) => Some(t.chain.key_size),
-            Volume::Unknown { key_size, .. } => Some(*key_size),
+            Volume::Unknown { key_size, .. } => Some(*key_size).filter(|s| *s > 0),
             _ => None,
         };
         size.ok_or(Errno::EINVAL)

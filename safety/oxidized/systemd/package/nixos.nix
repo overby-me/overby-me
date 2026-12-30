@@ -133,8 +133,8 @@ in
     meta =
       lib.optionalAttrs (cryptsetupLibrary == "rust") {
         longDescription = ''
-          With crates/sd-luks, a translation of libcryptsetup, which is under version 2 or later of the GPL. So are all programs and
-          libsystemd-shared as a whole. The other licenses are those of libsystemd.so.0, libudev.so.1, the modules for PAM and libc, and files.
+          This build has crates/sd-luks in it, a translation of libcryptsetup under version 2 or later of the GPL. So libsystemd-shared and all
+          programs are under that license as a whole. The others are those of libsystemd.so.0, libudev.so.1, the modules for PAM and libc, and files.
         '';
       }
       // {

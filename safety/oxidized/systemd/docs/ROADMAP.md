@@ -34,12 +34,12 @@ and in our `sd_basic::dlopen_note` and probes of udev. What is left in the other
 |-|-|-|
 | `systemd-userwork`, `systemd-executor-c`, `systemd-driver-host`, `libsystemd-shared` for these, two wrappers of nixpkgs | glibc, the dynamic linker, libgcc_s, start files | they load modules in C: NSS, PAM, and drivers for tokens and TPMs |
 | `libsystemd.so.0`, `libudev.so.1`, three modules for PAM, four for NSS | glibc, start files | programs of others load them, and have it anyway |
-| three token plugins | glibc, start files, and libcryptsetup | only libcryptsetup loads them, whose interface they are |
+| three token plugins | glibc, start files, and libcryptsetup | only libcryptsetup loads them, whose interface they are. `systemd-cryptsetup` does without them |
 
 The way from there:
 
 1. Cryptography: libcryptsetup, OpenSSL and `ring`, libfido2. The options `$SYSTEMD_OPTION_CRYPTSETUP=rust` and `$SYSTEMD_OPTION_CRYPTO=rust` choose
-   ours, and are off until somebody with experience has reviewed the crates that do it. `sd-crypt`, in place of libcryptsetup, has no LUKS yet either.
+   ours, and are off until somebody with experience has reviewed the crates that do it.
 2. What connects to the rest of the system: modules for PAM, tokens and TPMs that others write in C. They need a C library in the process that loads
    them, so that has to be a program of its own. For tokens and TPMs there is [one](ARCHITECTURE.md#drivers-in-a-process-of-their-own), see below. For
    [PAM](ARCHITECTURE.md#pam) it is `systemd-executor-c`, in the build of the next point. libpam and libp11-kit are not needed any more, and the
@@ -108,8 +108,9 @@ can show, with the hardware that QEMU and the kernel emulate, is in the tests in
   The HTTP client with TLS is in six programs, a megabyte each: in the shared library it would be mapped by PID 1 as well.
 - Memory: 2.0 MB for each process of a booted system (proportional set size), C has 1.7. Most of it is code that is mapped, of which there
   is twice as much. The heap of PID 1 has 2.6 MB, that of C's 2.0. In other daemons it is 0.1 to 0.4 MB more.
-- `sd-crypt`, the experiment in place of libcryptsetup, which is off unless one asks for it: no LUKS and no plain volumes. Before anybody
-  turns it on, somebody who knows the subject has to review it, first `aes_ccm.rs` with the crate `ccm`, which was never audited.
+- `sd-crypt` and `sd-luks`, the experiment in place of libcryptsetup, which is off unless one asks for it. Before anybody turns it on, somebody who knows the
+  subject has to review it: first how a header is written (`header.rs`, `keyslot.rs` and `reencrypt.rs` in `sd-luks/src/luks2`), and the crates `xts-mode` and `ccm` with
+  what is around them, which were never audited. Volumes with OPAL or with tags in the metadata of the disk are refused.
 
 What is missing in a program is an entry in [DEVIATIONS.md](DEVIATIONS.md) with the mark "Gap" as well.
 

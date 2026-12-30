@@ -447,6 +447,9 @@ impl CryptDevice {
                 {
                     return Err(Errno::EINVAL);
                 }
+                if any {
+                    self.volume_key_size()?;
+                }
                 l.open(keyslot, passphrase, !any).map(|o| (o.slot, o.key))
             }
         };

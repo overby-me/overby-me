@@ -349,7 +349,8 @@ libcryptsetup 2.8.8 then.
   - A segment that is not encrypted, or of an unknown type (2). A disk must not become a volume that everybody can write to because somebody has changed a word
     in its header.
 - **Accepted**: JSON with comments, single quotes or commas at the end counts as damage, and the other copy of the header is used. libcryptsetup reads that, but does
-  not write it. It turns numbers beyond 64 bits in the tokens of others into the largest one that it knows, here they stay.
+  not write it. It turns numbers beyond 64 bits in the tokens of others into the largest one that it knows, here they stay. `1e99` in such a token becomes `1e+99`
+  as soon as the header is written again.
 - **Fixed**: whether a header will be valid is checked before a key slot is erased or data move, not after that.
 - **Accepted**: Argon2 with more than 4 GiB of memory fails with `ENOMEM`.
 - **Accepted**: LUKS1 volumes are only opened, not made or changed. systemd does neither.
@@ -360,8 +361,6 @@ libcryptsetup 2.8.8 then.
   refused. systemd makes neither.
 - **Accepted**: the token plugins of others are not loaded, nor are those in `$SYSTEMD_CRYPTSETUP_TOKEN_PATH`. The three of systemd are part of the
   program.
-- **Accepted**: MD5 is only there for plain volumes. Of the hashes that OpenSSL has, SHAKE, KECCAK and MD5-SHA1 are missing, with which libcryptsetup can
-  make volumes, too.
 - **Accepted**: key slots and headers are read through the cache of the kernel and written with `fsync()`. libcryptsetup goes around the cache.
 - **Accepted**: BitLocker keys that are not the right ones always give `EPERM`, so that `systemd-cryptsetup` asks again. libcryptsetup
   returns `EINVAL` if the last way to open the volume is the one that was tried, and nobody is asked again.

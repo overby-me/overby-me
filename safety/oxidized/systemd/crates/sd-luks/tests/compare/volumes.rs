@@ -487,6 +487,8 @@ fn written_by_cryptsetup() {
         "shake256",
         "KECCAK-256",
         "md5-sha1",
+        "mdc2",
+        "sha2-256",
     ] {
         commands.push((format!("hash {hash}"), format(&format!("--hash {hash}"))));
         commands.push((
@@ -653,7 +655,7 @@ fn written_by_cryptsetup() {
         (
             "tokens of others",
             format!(
-                "printf '%s' '{{\"type\":\"x\",\"keyslots\":[\"0\"],\"a\":1,\"a\":[1.5,1e99,99999999999999999999,null,{{\"b\":{{}}}}]}}' | cryptsetup token import {d}; printf '{{\"type\":\"\\344\",\"keyslots\":[]}}' | cryptsetup token import --token-id 31 {d}"
+                "printf '%s' '{{\"type\":\"x\",\"keyslots\":[\"0\"],\"a\":1,\"a\":[1.5,1e+99,99999999999999999999,null,{{\"b\":{{}}}}]}}' | cryptsetup token import {d}; printf '{{\"type\":\"\\344\",\"keyslots\":[]}}' | cryptsetup token import --token-id 31 {d}"
             ),
         ),
         (

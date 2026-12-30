@@ -5,7 +5,7 @@
 //!
 //! - A name that is in an object twice: both take the last value, and put it where the first one was.
 //! - Numbers beyond 64 bits: json-c makes the largest or smallest one of them that it has, and writes that. Here they stay as they are, as do
-//!   fractions, by the feature `arbitrary_precision`. What we ask for has to fit, or the header is refused.
+//!   fractions, by the feature `arbitrary_precision`. What we ask for has to fit, or the header is refused. Only `1e9` becomes `1e+9`.
 //! - Bytes that are not UTF-8, in a token for example: json-c does not mind. They get characters here that nobody uses, see [`from_bytes()`].
 //! - Comments, single quotes, commas at the end, `NaN`: json-c reads these, but does not write them. They are refused.
 

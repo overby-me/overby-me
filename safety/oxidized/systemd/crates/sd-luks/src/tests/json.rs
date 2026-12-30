@@ -46,6 +46,7 @@ fn numbers_stay_as_they_are() {
     let text = r#"[18446744073709551616,-9223372036854775809,123456789012345678901234567890,0.10000000000000000000001,1e+400,-0]"#;
     let (v, _) = parse_prefix(text.as_bytes()).unwrap();
     assert_eq!(v.to_string(), text);
+    assert_eq!(parse_prefix(b"[1E9]").unwrap().0.to_string(), "[1e+9]");
     let (o, _) =
         parse_prefix(br#"{"a":4294967296,"b":18446744073709551616,"c":-1,"d":1.0,"e":4294967295}"#)
             .unwrap();

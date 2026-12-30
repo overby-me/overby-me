@@ -38,7 +38,7 @@
 //! | `sha2` 0.11.3 | nearly everything | none known | RUSTSEC-2021-0100: wrong results with AVX2 |
 //! | `sha1` 0.11.0, `ripemd` 0.2.0, `whirlpool` 0.11.0 | old volumes, TrueCrypt | none known | none |
 //! | `sha3` 0.11.0 (`keccak` 0.2.4), `blake2` 0.11.0, `streebog` 0.11.0 | verity, VeraCrypt | none known | RUSTSEC-2026-0012, -2019-0019, -2019-0030 |
-//! | `sm3` 0.5.0 | volumes with that hash | none known | none |
+//! | `md4` 0.11.0, `md-5` 0.11.0, `sm3` 0.5.0 | volumes with these hashes | none known | none |
 //! | `subtle` 2.6.1, `ctutils` 0.4.9 | comparisons of secrets | the first by Quarkslab in 2019, as part of dalek | none |
 //!
 //! All are MIT, or Apache-2.0 or MIT, `subtle` is BSD-3-Clause. A program has some of them twice: `aes` 0.8, `aead` 0.5, `ctr` 0.9 and

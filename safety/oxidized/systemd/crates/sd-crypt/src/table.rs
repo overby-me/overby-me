@@ -504,6 +504,11 @@ pub fn linear(size: u64, device: &str, offset: u64) -> Target {
     Target::new(0, size, "linear", Erased::from(params.into_bytes()))
 }
 
+pub fn linear_device(target: &Target) -> Option<&str> {
+    let params = (target.kind == "linear").then(|| target.text())??;
+    params.split_ascii_whitespace().next()
+}
+
 pub fn bad_table<T>(t: Option<T>) -> Result<T> {
     t.ok_or(Errno::ENOTSUP)
 }

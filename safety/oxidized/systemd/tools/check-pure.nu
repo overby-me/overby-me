@@ -51,8 +51,8 @@ def main [package: path, --analyze: path] {
     let loads = ($elf | each {|e| $e.loaded | uniq | each {|l| {library: $l, file: $e.file} } } | flatten | group-by library --to-table
         | each {|g| {library: $g.library, programs: ($g.items | length)} } | sort-by programs --reverse)
     let scripts = ($files | where kind == "script" | each {|f| {file: $f.file, lines: (open --raw $f.path | lines | length)} })
-    let cfgs = (if $env.SYSTEMD_OPTION_CRYPTO? == "rust" { ["--cfg crypto_in_rust"] } else { [] })
-        ++ (if $env.SYSTEMD_OPTION_CRYPTSETUP? == "rust" { ["--cfg cryptsetup_in_rust"] } else { [] })
+    let cfgs = ([[CRYPTO crypto_in_rust] [CRYPTSETUP cryptsetup_in_rust]]
+        | where {|o| ($env | get --optional $"SYSTEMD_OPTION_($o.0)") == "rust" } | each {|o| $"--cfg ($o.1)" })
     if ($cfgs | is-not-empty) { $env.RUSTFLAGS = ($cfgs | str join " ") }
     # The metadata have those of the other builds and of the tests, too.
     let compiled = (^cargo tree --offline --workspace --edges normal,build --prefix none --format "{p}" --manifest-path $"($ROOT)/Cargo.toml"
