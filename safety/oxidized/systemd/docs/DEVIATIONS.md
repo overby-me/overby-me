@@ -468,8 +468,7 @@ libcryptsetup 2.8.8 then.
 - **Fixed**: the entry point for the handover protocol has to be in the kernel. C jumps to wherever the header says.
 - **Fixed**: sections with code become read-only after all sections have been copied. In C it is one by one, which crashes with a
   kernel whose sections overlap.
-- **Accepted**: sections are aligned to 8 KiB in the file and in memory, in C to 512 bytes and 4 KiB. The headers have room for 188
-  more sections, in C for 125. An addon with nothing but a command line has 48 KiB instead of 3.
+- **Accepted**: the headers have room for 188 more sections, in C for 125.
 
 ## Mistakes of upstream that ours has as well
 
