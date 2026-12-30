@@ -1,0 +1,30 @@
+[package]
+name = "oxidized-libc"
+version = "0.1.0"
+edition = "2021"
+description = "The C library that Rust's standard library for x86_64-unknown-linux-gnu needs, in Rust, for programs without a dynamic linker"
+license = "MIT OR Apache-2.0 WITH LLVM-exception"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+doctest = false
+name = "oxidized_libc"
+test = false
+
+[dependencies]
+# Types and constants only: what it declares is what is defined here.
+libc = { version = "0.2.192", default-features = false }
+libm = { version = "0.2.16", default-features = false }
+unwinding = { version = "0.2.11", default-features = false, features = ["dwarf-expr", "fde-phdr-dl", "unwinder"] }
+
+[workspace]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = 2
+lto = "fat"
+panic = "abort"
+codegen-units = 1

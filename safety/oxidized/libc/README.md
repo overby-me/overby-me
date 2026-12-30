@@ -1,89 +1,76 @@
 # Oxidized Libc
 
-All-Rust libc substrate for Linux — the vendored [Eyra](https://github.com/sunfishcode/eyra)
-lineage, adopted into the monorepo.
+A C library in Rust for programs in Rust: `libc.a`, which takes the place of glibc's when a program is linked statically. Rust's standard library for
+`x86_64-unknown-linux-gnu` stands on it as the compiler brings it along, with not a line changed, and so does everything that calls `libc::...` by
+name. Such a program is one file without a dynamic linker, and nothing in it was ever C.
 
-Directory `safety/oxidized/libc` follows the repo convention (the component being
-replaced); the code keeps its upstream crate identities:
+Its first user is [`../systemd`](../systemd), as a build option. What that needs is here, and little beyond it.
 
-| Vendored crate | Role | Upstream |
-| -------------- | ---- | -------- |
-| `origin` | Program & thread startup/shutdown in Rust (asm minimized) | sunfishcode/origin |
-| `c-ward` (`c-scape`, `c-gull`) | ABI-compatible libc functions implemented in Rust | sunfishcode/c-ward |
-| `eyra` | Facade crate that slides the above under `std` | sunfishcode/eyra |
+## State
 
-**Not vendored:** `rustix` (and friends) stay normal crates.io dependencies —
-it is the one layer that remains large and very actively maintained.
+| | |
+|-|-|
+| Functions | 644, in 8,300 lines. 260 of them are a system call and nothing else |
+| Processors | x86-64. `src/arch.rs`, `Tcb` and the relocations would have to be written again for another one |
+| Compared with glibc 2.44 | `tests/compare.nu` calls both and compares what they do: 3.6 million results, all equal but for the [differences](#differences) |
+| Crates | `libc` (types and constants), `libm`, `unwinding` and `gimli` (panics and backtraces). All are MIT or Apache-2.0 |
 
-## Why
+It is new, and the only programs that have ever run on it are those of this repository. Do not trust it with anything that matters.
 
-1. **Whole-process Fe-C coverage.** Rewriting doesn't eliminate danger; it
-   converts *opaque C* into *instrumentable unsafe Rust*. With this substrate,
-   [`../fe-c`](../fe-c) checks the entire process — libc included — and the
-   unchecked residue shrinks to syscall stubs and a few lines of asm.
-2. **The Rust-userspace trajectory.** This is the libc row of the NixOS-rs
-   plan: a userland that is Rust all the way down to the syscall.
-3. **Upstream's own reasons**: whole-program LTO through the libc, the
-   `set_var` soundness fix, and fully static linking that still honors the
-   platform NSS/DNS config.
+## Use
 
-## Constraints (upstream-honest)
-
-- Nightly Rust only; Linux only (x86-64, x86, aarch64, riscv64).
-- No dynamic linking.
-- Cannot run under Miri (syscalls issued from asm are not recognized), though
-  the code targets strict provenance and I/O safety throughout.
-- Contains substantial unavoidable `unsafe`; per upstream's own README it
-  should **not** be presumed safer than mature C until proven — proving it is
-  exactly what Fe-C `case` mode is for (see `../fe-c`).
-
-## Provenance & licensing
-
-- Each vendored tree carries an `UPSTREAM` file: repo URL, commit hash, date,
-  local patch list. Plain source import at a pinned commit — no submodules
-  (jj-friendly).
-- Upstream is quiescent, not dead: repo unarchived, last tagged release
-  0.16.0 (Oct 2023), sparse crates.io pushes since. Policy: adopt-and-patch
-  here, diff upstream periodically, send patches back while it answers.
-- Licenses preserved verbatim: Apache-2.0 / Apache-2.0 WITH LLVM-exception /
-  MIT, plus the upstream COPYRIGHT notice.
-
-## Usage
-
-Classic Eyra hookup (works with plain `cargo build` on the pinned nightly):
-
-```toml
-# Cargo.toml
-[dependencies]
-std = { package = "eyra", path = "../libc/eyra" }
+```sh
+nix build .#oxidized-libc       # lib/libc.a, and empty archives for what glibc has in others
+rustc -C target-feature=+crt-static -C link-arg=-nostartfiles -L native=result/lib --target x86_64-unknown-linux-gnu main.rs
 ```
 
-```rust
-// build.rs
-fn main() { println!("cargo:rustc-link-arg=-nostartfiles"); }
-```
+`--target` matters with cargo, even if it is the machine that compiles: without it build scripts and macros get the flags as well.
 
-All-from-source (the Fe-C path): `-Zbuild-std` + `extern crate eyra;` instead
-of the rename trick. Fully static: `-C target-feature=+crt-static`
-(`experimental-relocate` for static-PIE + ASLR).
+A project of its own takes the derivation as a sysroot. There is no crate to depend on, since the linker is where it comes in.
 
-## Nix ❄️
+## What is not there
 
-- `nix build .#libc-hello` — smoke binary, plus `-static` and `-static-pie`
-  variants
-- `nix build .#libc-sysroot` — the eyra-linked std as a derivation, consumed
-  by other `rust/` projects (and by `fe-c-sysroot-*` once P2 lands)
-- `nix flake check`: hello, static DNS resolution, upstream example subset
-  (ripgrep/coreutils smoke), and — phase-gated — the Fe-C `case`-mode build
-- Shares the repo-wide pinned nightly with `../fe-c`.
+- **Loading libraries.** `dlopen()` fails. A module in C needs glibc, and two C libraries in one process do not work.
+- **Languages.** There are `C` and `C.UTF-8`. Names of months, numbers and messages are English, whatever `$LANG` says.
+- **Modules for names.** `/etc/nsswitch.conf` is not read. Users and groups come from the files in `/etc`, and from `_nss_systemd_*()` if the program has these
+  functions linked in. Hosts come from `/etc/hosts` and the servers in `/etc/resolv.conf`.
+- **Reading with stdio**, `printf()` with positions, wide characters, `long double`, cancelling threads, `SIGEV_THREAD`. Nothing in Rust calls these.
+- **`setuid()` and its relatives in a program with several threads**: `EAGAIN`. glibc makes the other threads follow with a signal.
 
-## Status
+What is missing is missing when a program is linked, not when it runs: there is no function that only pretends.
 
-Pre-vendor. See [PLAN.md](./PLAN.md) for the import procedure and bring-up
-phases.
+## Differences
 
-Monorepo table row:
+From glibc, as far as `tests/compare.nu` has found any:
 
-```markdown
-| [Libc-rs 🦀](https://tangled.org/@overby.me/overby.me/tree/main/safety/oxidized/libc) | All-Rust libc substrate (vendored Eyra/origin/c-ward lineage) |
-```
+- A sum of `strtod()` that is too small for all of its digits does not set `ERANGE`, unless it becomes 0.
+- `mktime()`: another hour if the clock on the wall was never there and `tm_isdst` contradicts, or for zones with a negative summer time.
+- `fnmatch()` with `FNM_PATHNAME`: a slash in brackets ends them.
+- `glob("file/")` finds nothing, where glibc finds the file.
+- `tcgetattr()` leaves out the second speed (`CIBAUD`).
+- The table of the allocator for `malloc_info()` has no arenas and bins, because there are none.
+
+## Security
+
+Honestly, against glibc:
+
+| | glibc | here |
+|-|-|-|
+| Metadata of the allocator | next to the blocks, with checks | apart from them. A block that is given back twice, or never was one, ends the program |
+| Position independent, `relro`, `now` | yes | yes. There is no PLT, and no pointers of a dynamic linker |
+| Stack protector | in glibc itself, and for C that asks for it | for C that asks for it. Rust code has none in either case |
+| Shadow stack (CET) | yes, if everything has it | no |
+| `setjmp()` pointers, `atexit()` lists | encrypted | no `setjmp()`. The list is as it is |
+| fork(), signals, threads at the same time | thirty years of reports | weeks of tests |
+| Who looks for mistakes in it | many | nobody yet |
+
+The last two lines weigh more than all others together.
+
+## Documentation
+
+- [ARCHITECTURE.md](ARCHITECTURE.md): how it works, and why it is not Eyra
+- [PLAN.md](PLAN.md): what this is for beyond systemd
+
+## License
+
+MIT OR Apache-2.0 WITH LLVM-exception. The texts of error messages are glibc's.

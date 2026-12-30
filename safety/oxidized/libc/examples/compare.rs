@@ -1,0 +1,1444 @@
+//! Calls the functions of the C library that it was linked with and prints what they do. Linked with glibc and with ours the output has to be
+//! the same: tests/compare.nu does that. Only what both promise is printed, no addresses, times or process IDs.
+use std::ffi::{c_char, c_int, c_long, c_void, CStr, CString};
+use std::ptr::{null, null_mut};
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() >> 11) as usize % n
+    }
+
+    fn pick<'a, T: ?Sized>(&mut self, l: &[&'a T]) -> &'a T {
+        l[self.below(l.len())]
+    }
+}
+
+fn c(s: &str) -> CString {
+    CString::new(s).unwrap_or_default()
+}
+
+fn errno() -> c_int {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+fn clear() {
+    unsafe { *libc::__errno_location() = 0 };
+}
+
+unsafe fn text(p: *const c_char) -> String {
+    if p.is_null() {
+        "NULL".to_owned()
+    } else {
+        unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+    }
+}
+
+/// A sum over results of which nobody wants to read a million.
+struct Sum(u64, u64);
+
+impl Sum {
+    fn add(&mut self, v: &[u8]) {
+        if std::env::var_os("VERBOSE").is_some() {
+            println!("{}", v.escape_ascii());
+        }
+        for b in v {
+            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+        }
+        self.1 += 1;
+    }
+
+    fn print(&self, what: &str) {
+        println!("{what}: {} results, {:016x}", self.1, self.0);
+    }
+}
+
+fn sum() -> Sum {
+    Sum(0xcbf2_9ce4_8422_2325, 0)
+}
+
+fn sign(n: c_int) -> i8 {
+    n.signum() as i8
+}
+
+/// Memory functions at all sizes and offsets that take another path, checked against loops.
+fn memory() {
+    let mut r = Random(1);
+    let mut s = sum();
+    let sizes: Vec<usize> = (0..300)
+        .chain([
+            511, 512, 1000, 1023, 1024, 2047, 2048, 2049, 4096, 5000, 70_000,
+        ])
+        .collect();
+    for &n in &sizes {
+        for offset in [0, 1, 7, 15, 16, 33] {
+            let from: Vec<u8> = (0..n + 64).map(|_| r.next() as u8).collect();
+            let mut to = vec![0xaa_u8; n + 128];
+            unsafe {
+                libc::memcpy(
+                    to.as_mut_ptr().add(offset).cast(),
+                    from.as_ptr().add(3).cast(),
+                    n,
+                )
+            };
+            assert!(
+                to[offset..offset + n] == from[3..3 + n]
+                    && to[..offset]
+                        .iter()
+                        .chain(&to[offset + n..])
+                        .all(|b| *b == 0xaa),
+                "memcpy {n} {offset}"
+            );
+            unsafe { libc::memset(to.as_mut_ptr().add(offset).cast(), 0x155, n) };
+            assert!(
+                to[offset..offset + n].iter().all(|b| *b == 0x55)
+                    && to[..offset]
+                        .iter()
+                        .chain(&to[offset + n..])
+                        .all(|b| *b == 0xaa),
+                "memset {n}"
+            );
+            for shift in [1_isize, -1, 16, -16, 63, -63, 200, -200] {
+                let mut a: Vec<u8> = (0..n + 512).map(|_| r.next() as u8).collect();
+                let mut b = a.clone();
+                let at = (256 + shift) as usize;
+                b.copy_within(256..256 + n, at);
+                unsafe {
+                    libc::memmove(a.as_mut_ptr().add(at).cast(), a.as_ptr().add(256).cast(), n)
+                };
+                assert!(a == b, "memmove {n} {shift}");
+            }
+            let mut other = from.clone();
+            if n > 0 {
+                let k = 3 + r.below(n);
+                other[k] = other[k].wrapping_add(r.below(3) as u8);
+            }
+            let v = unsafe {
+                libc::memcmp(from.as_ptr().add(3).cast(), other.as_ptr().add(3).cast(), n)
+            };
+            s.add(&[sign(v) as u8]);
+            let what = from[from.len() / 2];
+            let p = unsafe { libc::memchr(from.as_ptr().add(offset).cast(), c_int::from(what), n) };
+            let k = from[offset.min(from.len())..]
+                .iter()
+                .take(n)
+                .position(|b| *b == what);
+            assert!(
+                k == (!p.is_null()).then(|| p as usize - from.as_ptr() as usize - offset),
+                "memchr {n}"
+            );
+        }
+    }
+    for n in sizes {
+        for offset in 0..17 {
+            let mut t = vec![b'x'; offset + n + 1];
+            t[offset + n] = 0;
+            let p = unsafe { t.as_ptr().add(offset).cast::<c_char>() };
+            assert_eq!(unsafe { libc::strlen(p) }, n);
+            s.add(&(unsafe { libc::strnlen(p, 100) } as u64).to_le_bytes());
+        }
+    }
+    let words = [
+        "", "a", "ab", "b", "abc", "ABC", "abx", "a.b", "äö", "zz", "aab", "aaab",
+    ];
+    for a in words {
+        for b in words {
+            let (x, y) = (c(a), c(b));
+            unsafe {
+                s.add(&[
+                    sign(libc::strcmp(x.as_ptr(), y.as_ptr())) as u8,
+                    sign(libc::strncmp(x.as_ptr(), y.as_ptr(), 2)) as u8,
+                ]);
+                s.add(&[sign(libc::strcasecmp(x.as_ptr(), y.as_ptr())) as u8]);
+                s.add(&(libc::strspn(x.as_ptr(), y.as_ptr()) as u64).to_le_bytes());
+                s.add(&(libc::strcspn(x.as_ptr(), y.as_ptr()) as u64).to_le_bytes());
+                s.add(text(libc::strstr(x.as_ptr(), y.as_ptr())).as_bytes());
+                s.add(
+                    text(libc::strchr(
+                        x.as_ptr(),
+                        c_int::from(b.bytes().next().unwrap_or(0)),
+                    ))
+                    .as_bytes(),
+                );
+                s.add(
+                    text(libc::strrchr(
+                        x.as_ptr(),
+                        c_int::from(b.bytes().next().unwrap_or(0)),
+                    ))
+                    .as_bytes(),
+                );
+            }
+        }
+    }
+    s.print("memory and strings");
+}
+
+fn numbers() {
+    let mut r = Random(2);
+    let mut s = sum();
+    let pieces = [
+        "0",
+        "1",
+        "9",
+        "12",
+        "0x",
+        "x",
+        "f",
+        "7f",
+        " ",
+        "-",
+        "+",
+        ".",
+        "e",
+        "E",
+        "5",
+        "p",
+        "00",
+        "z",
+        "_",
+        "inf",
+        "nan",
+        "infinity",
+        "\t",
+        "99999999999",
+        "308",
+    ];
+    let mut texts: Vec<String> = [
+        "9223372036854775807",
+        "9223372036854775808",
+        "-9223372036854775808",
+        "-9223372036854775809",
+        "18446744073709551615",
+        "18446744073709551616",
+        "1e400",
+        "-1e400",
+        "1e-400",
+        "4.9e-324",
+        "2.4e-324",
+        "0x1.8p3",
+        "0x.8",
+        "0x",
+        "0xg",
+        "1e",
+        "1e+",
+        "1.7976931348623157e308",
+        "0.1",
+        ".5",
+        "5.",
+        ".",
+        "1_000",
+        "0b11",
+        "  12abc",
+        "0777",
+        "08",
+        "+-3",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    for _ in 0..20_000 {
+        texts.push((0..1 + r.below(6)).map(|_| r.pick(&pieces)).collect());
+    }
+    for t in &texts {
+        let t = c(t);
+        for base in [0, 2, 8, 10, 16, 36, 1] {
+            clear();
+            let mut end = null_mut();
+            let v = unsafe { libc::strtol(t.as_ptr(), &raw mut end, base) };
+            let used = if base == 1 {
+                0
+            } else {
+                end as usize - t.as_ptr() as usize
+            };
+            s.add(format!("{v} {used} {} ", errno()).as_bytes());
+            clear();
+            let v = unsafe { libc::strtoul(t.as_ptr(), &raw mut end, base) };
+            let used = if base == 1 {
+                0
+            } else {
+                end as usize - t.as_ptr() as usize
+            };
+            s.add(format!("{v} {used} {}", errno()).as_bytes());
+        }
+        clear();
+        let mut end = null_mut();
+        let v = unsafe { libc::strtod(t.as_ptr(), &raw mut end) };
+        // Results that are too small for all digits set errno in glibc and not in ours.
+        let e = if v != 0.0 && v.abs() < f64::MIN_POSITIVE {
+            0
+        } else {
+            errno()
+        };
+        let line = format!("{v:?} {} {e}", end as usize - t.as_ptr() as usize);
+        if texts.len() < 100 {
+            println!("strtod {t:?}: {line}");
+        }
+        s.add(line.as_bytes());
+    }
+    s.print("strtol, strtoul, strtod");
+}
+
+macro_rules! show {
+    ($f:literal $(, $a:expr)*) => {{
+        let mut b = [0 as c_char; 300];
+        let n = unsafe { libc::snprintf(b.as_mut_ptr(), 300, $f.as_ptr() $(, $a)*) };
+        println!("{:?} -> {n} {:?}", $f, unsafe { CStr::from_ptr(b.as_ptr()) });
+    }};
+}
+
+fn printing() {
+    let word = c"word".as_ptr();
+    show!(c"%d %i %u", -5, 7, 4_000_000_000_u32);
+    show!(c"%5d|%-5d|%05d|%+d|% d", 42, 42, 42, 42, 42);
+    show!(c"%.3d|%8.3d|%-8.3d|%.0d|%.0d", 5, 5, 5, 0, 1);
+    show!(c"%x %X %#x %#X %#o %o %#x", 255, 255, 255, 255, 8, 8, 0);
+    show!(c"%ld %lu %lx %lld", i64::MIN, u64::MAX, u64::MAX, -1_i64);
+    show!(c"%hhd %hhu %hd %hu", 300, 300, 70_000, 70_000);
+    show!(c"%zu %zd %jd", usize::MAX, -1_isize, 5_i64);
+    show!(c"%s|%10s|%-10s|%.2s|%.10s", word, word, word, word, word);
+    show!(c"%*d|%-*d|%.*s", 6, 42, 6, 42, 3, word);
+    show!(c"%c%c%5c%%", 97, 98, 99);
+    show!(c"%p", 0x1234_usize as *const c_void);
+    show!(c"%p", null::<c_void>());
+    for v in [
+        0.0,
+        1.0,
+        -1.5,
+        0.1,
+        123_456.789,
+        1e-5,
+        1e10,
+        1e100,
+        2.5,
+        3.5,
+        0.000_012_345,
+        999_999.5,
+        1e15,
+        f64::MAX,
+        5e-324,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        -0.0,
+    ] {
+        show!(
+            c"%f|%.0f|%.2f|%10.3f|%-10.1f|%010.2f|%+.1f",
+            v,
+            v,
+            v,
+            v,
+            v,
+            v,
+            v
+        );
+        show!(c"%e|%.0e|%.3E|%g|%.3g|%G|%.10g", v, v, v, v, v, v, v);
+    }
+    let mut small = [0x7f as c_char; 5];
+    let n = unsafe { libc::snprintf(small.as_mut_ptr(), 5, c"%s".as_ptr(), c"longer".as_ptr()) };
+    println!("cut off: {n} {small:?}");
+    println!("size 0: {}", unsafe {
+        libc::snprintf(null_mut(), 0, c"%d".as_ptr(), 12345)
+    });
+    for e in -1..140 {
+        let mut b = [0 as c_char; 100];
+        let r = unsafe { libc::strerror_r(e, b.as_mut_ptr(), 100) };
+        println!("error {e}: {r} {:?}", unsafe { CStr::from_ptr(b.as_ptr()) });
+    }
+}
+
+fn show_tm(t: &libc::tm) -> String {
+    format!(
+        "{}-{}-{} {}:{}:{} w{} y{} dst{} {}",
+        t.tm_year,
+        t.tm_mon,
+        t.tm_mday,
+        t.tm_hour,
+        t.tm_min,
+        t.tm_sec,
+        t.tm_wday,
+        t.tm_yday,
+        t.tm_isdst,
+        t.tm_gmtoff
+    )
+}
+
+unsafe extern "C" {
+    fn tzset();
+    #[link_name = "tzname"]
+    static mut TZNAME: [*const c_char; 2];
+    static mut timezone: c_long;
+    static mut daylight: c_int;
+    fn strftime(s: *mut c_char, max: usize, format: *const c_char, tm: *const libc::tm) -> usize;
+}
+
+fn time(zones: &[&str], many: i64) {
+    let mut r = Random(3);
+    for zone in zones {
+        let mut s = sum();
+        unsafe {
+            libc::setenv(c"TZ".as_ptr(), c(zone).as_ptr(), 1);
+            tzset();
+            println!(
+                "{zone:?}: {} {} {} {}",
+                text((&raw const TZNAME).cast::<*const c_char>().read()),
+                text((&raw const TZNAME).cast::<*const c_char>().add(1).read()),
+                timezone,
+                daylight
+            );
+        }
+        for i in 0..many {
+            // Close to now, far away, and at the hours that a change is likely in.
+            let t = match i % 4 {
+                0 => r.next() as i64 % 4_000_000_000,
+                1 => r.next() as i64 % 60_000_000_000,
+                2 => 1_700_000_000 + i * 1800,
+                _ => -(r.next() as i64 % 5_000_000_000),
+            };
+            let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+            let ok = !unsafe { libc::localtime_r(&raw const t, &raw mut tm) }.is_null();
+            let line = format!("{t} {ok} {} {}", show_tm(&tm), unsafe { text(tm.tm_zone) });
+            s.add(line.as_bytes());
+            let mut buffer = [0_u8; 400];
+            let f = c"%a %A %b %B %c %C %d %D %e %F %g %G %H %I %j %k %l %m %M %p %P %r %R %S %T %u %U %V %w %W %x %X %y %Y %z %Z %% %5d %-d %_m %^a %010Y";
+            let n = unsafe { strftime(buffer.as_mut_ptr().cast(), 400, f.as_ptr(), &raw const tm) };
+            s.add(&buffer[..n]);
+            for dst in [tm.tm_isdst, -1] {
+                let mut back = tm;
+                back.tm_isdst = dst;
+                let b = unsafe { libc::mktime(&raw mut back) };
+                // In the hour that happens twice both answers are right, if nobody says which one it is.
+                if dst >= 0 || b == t {
+                    s.add(format!("{b} {}", show_tm(&back)).as_bytes());
+                } else if (b - t).abs() > 7200 {
+                    s.add(format!("{t} came back as {b}").as_bytes());
+                }
+            }
+            let mut other = tm;
+            other.tm_mday += r.below(80) as c_int - 40;
+            other.tm_mon += r.below(30) as c_int - 15;
+            other.tm_sec -= r.below(100_000) as c_int;
+            let mut g = other;
+            let all = [0, 1, -1].map(|dst| {
+                let mut m = other;
+                m.tm_isdst = dst;
+                (
+                    unsafe { libc::mktime(&raw mut m) },
+                    m,
+                    dst < 0 || m.tm_isdst == dst,
+                )
+            });
+            // Nothing to rely on: summer time in winter, and what an hour is that happens twice, if nobody says which one.
+            let twice =
+                (all[0].2 && all[1].2) || ["Africa/Casablanca", "Europe/Dublin"].contains(zone);
+            for (t, m, fits) in &all[..if twice { 2 } else { 3 }] {
+                if *fits {
+                    s.add(format!("{}: {t} {}", show_tm(&other), show_tm(m)).as_bytes());
+                }
+            }
+            s.add(format!("{} {}", unsafe { libc::timegm(&raw mut g) }, show_tm(&g)).as_bytes());
+        }
+        s.print(zone);
+    }
+}
+
+fn parsing_time() {
+    let formats = [
+        ("2024-02-29 12:34:56", "%Y-%m-%d %H:%M:%S"),
+        ("24-02-29 12:34", "%y-%m-%d %H:%M"),
+        ("69-1-1", "%y-%m-%d"),
+        ("68-1-1", "%y-%m-%d"),
+        ("Feb 29 01:02:03", "%b %d %H:%M:%S"),
+        ("february 3", "%B %d"),
+        ("Mon, 5 Mar 2001", "%a, %e %b %Y"),
+        ("12:00:00 AM", "%I:%M:%S %p"),
+        ("12:00:00 pm", "%r"),
+        ("+0130", "%z"),
+        ("-01:30", "%z"),
+        ("+01", "%z"),
+        ("Z", "%z"),
+        ("+1500", "%z"),
+        ("+0199", "%z"),
+        ("060", "%j"),
+        ("2024 060", "%Y %j"),
+        ("25:00", "%H:%M"),
+        ("3:7", "%H:%M"),
+        ("12345", "%Y"),
+        ("  2024", "%Y"),
+        ("2024x", "%Y"),
+        ("99", "%C"),
+        ("20 24", "%C %y"),
+        ("2024-13-01", "%F"),
+        ("2024-01-32", "%F"),
+        ("10%", "%d%%"),
+        ("Tuesday", "%A"),
+        ("Tue", "%A"),
+        ("Tues", "%a"),
+        ("1/2/03", "%D"),
+        ("60", "%S"),
+        ("61", "%S"),
+        ("62", "%S"),
+        ("", "%Y"),
+        ("a", "b"),
+        ("1 2", "%d%n%m"),
+        ("5", "%u"),
+        ("7", "%u"),
+        ("0", "%w"),
+        ("2024-01-01T00:00:00", "%Y-%m-%dT%T"),
+    ];
+    for (t, f) in formats {
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        tm.tm_mday = 1;
+        let (t, f) = (c(t), c(f));
+        let end = unsafe { libc::strptime(t.as_ptr(), f.as_ptr(), &raw mut tm) };
+        if end.is_null() {
+            println!("strptime {t:?} {f:?}: no");
+        } else {
+            println!(
+                "strptime {t:?} {f:?}: {} {}",
+                end as usize - t.as_ptr() as usize,
+                show_tm(&tm)
+            );
+        }
+    }
+}
+
+fn patterns() {
+    let mut r = Random(4);
+    let p = [
+        "a",
+        "b",
+        "*",
+        "?",
+        "[ab]",
+        "[!a]",
+        "[^b]",
+        "[a-c]",
+        "/",
+        ".",
+        "\\*",
+        "\\",
+        "[",
+        "]",
+        "ä",
+        "[[:alpha:]]",
+        "[[:digit:]]",
+        "-",
+        "[]a]",
+        "[a-",
+        "**",
+        "A",
+        "[[:upper:]]",
+        "[[:lower:]]",
+        "1",
+        "[[.a.]]",
+        "[ä-ö]",
+    ];
+    let t = [
+        "a", "b", "c", "/", ".", "*", "\\", "[", "]", "ä", "ö", "A", "1", "-", "",
+    ];
+    for locale in [c"C", c"C.UTF-8"] {
+        unsafe { libc::setlocale(libc::LC_ALL, locale.as_ptr()) };
+        let mut s = sum();
+        for _ in 0..200_000 {
+            let pattern: String = (0..1 + r.below(5)).map(|_| r.pick(&p)).collect();
+            let word: String = (0..r.below(6)).map(|_| r.pick(&t)).collect();
+            let flags = r.below(32) as c_int;
+            // glibc looks for the end of a set behind a slash that nothing can match, and has its own idea of a hidden file in a directory.
+            if (flags & libc::FNM_PATHNAME != 0 && pattern.contains('[') && pattern.contains('/'))
+                || flags & 12 == 12
+            {
+                continue;
+            }
+            let v = unsafe { libc::fnmatch(c(&pattern).as_ptr(), c(&word).as_ptr(), flags) };
+            let line = format!("{pattern} {word} {flags} {v}");
+            if std::env::args().nth(1).as_deref() == Some("patterns") {
+                println!("{line}");
+            }
+            s.add(line.as_bytes());
+        }
+        s.print(&format!("fnmatch in {locale:?}"));
+    }
+}
+
+fn files(dir: &str) {
+    let d = |s: &str| format!("{dir}/{s}");
+    for p in [
+        "one",
+        "two/three",
+        "two/.hidden",
+        "four",
+        "two/b1",
+        "two/b2",
+        "x[1]",
+    ] {
+        let p = d(p);
+        std::fs::create_dir_all(
+            std::path::Path::new(&p)
+                .parent()
+                .unwrap_or(std::path::Path::new("/")),
+        )
+        .unwrap_or_default();
+        std::fs::write(&p, "text").unwrap_or_default();
+    }
+    for (target, link) in [
+        ("one", "link"),
+        ("two", "dir"),
+        ("loop", "loop"),
+        ("missing", "broken"),
+        ("../../..", "two/up"),
+        ("/", "root"),
+        ("dir/three", "chain"),
+    ] {
+        std::os::unix::fs::symlink(target, d(link)).unwrap_or_default();
+    }
+    let show = |s: String| s.replace(dir, "DIR");
+    for p in [
+        "one",
+        "link",
+        "dir/three",
+        "chain",
+        "loop",
+        "broken",
+        "missing",
+        "two/..",
+        "two/../one",
+        "one/",
+        "one/..",
+        "dir/",
+        "root",
+        "root/dev/../",
+        "two/up/",
+        ".//two/./b1",
+        "",
+    ] {
+        let p = if p.is_empty() { String::new() } else { d(p) };
+        clear();
+        let r = unsafe { libc::realpath(c(&p).as_ptr(), null_mut()) };
+        // How far up `up` leads depends on where we are.
+        let e = if r.is_null() { errno() } else { 0 };
+        println!("realpath {}: {} {e}", show(p), show(unsafe { text(r) }));
+        unsafe { libc::free(r.cast()) };
+    }
+    for (p, flags) in [
+        ("*", 0),
+        ("two/*", 0),
+        ("*/b?", 0),
+        ("*/.*", 0),
+        ("two/{b1,b2,three,no}", libc::GLOB_BRACE),
+        ("{one,{two,four}}", libc::GLOB_BRACE),
+        ("no*", 0),
+        ("no*", libc::GLOB_NOCHECK),
+        ("*", libc::GLOB_MARK),
+        ("*/", 0),
+        ("x\\[1\\]", 0),
+        ("x[[]1]", 0),
+        ("bro*", 0),
+        ("one", 0),
+        ("*", libc::GLOB_ONLYDIR),
+        ("two//b*", 0),
+        ("[", 0),
+        ("two/[!b]*", 0),
+    ] {
+        let mut g: libc::glob_t = unsafe { std::mem::zeroed() };
+        let r = unsafe { libc::glob(c(&d(p)).as_ptr(), flags, None, &raw mut g) };
+        let found: Vec<String> = (0..if r == 0 { g.gl_pathc } else { 0 })
+            .map(|i| show(unsafe { text(*g.gl_pathv.add(i)) }))
+            .collect();
+        println!("glob {p} {flags}: {r} {found:?}");
+        unsafe { libc::globfree(&raw mut g) };
+    }
+    let handle = unsafe { libc::opendir(c(&d("two")).as_ptr()) };
+    for round in 0..2 {
+        let mut names = Vec::new();
+        loop {
+            let e = unsafe { libc::readdir(handle) };
+            if e.is_null() {
+                break;
+            }
+            names.push(unsafe { (text((*e).d_name.as_ptr()), (*e).d_type) });
+        }
+        names.sort();
+        println!("readdir {round}: {names:?}");
+        unsafe { libc::rewinddir(handle) };
+    }
+    unsafe { libc::closedir(handle) };
+    for p in ["one", "missing"] {
+        clear();
+        println!(
+            "opendir {p}: {} {}",
+            unsafe { libc::opendir(c(&d(p)).as_ptr()) }.is_null(),
+            errno()
+        );
+    }
+    for t in ["aXXXXXX", "XXXXX", "XXXXXX.c"] {
+        let t = c(&d(t));
+        clear();
+        let fd = unsafe {
+            libc::mkostemps(
+                t.as_ptr().cast_mut(),
+                if t.to_bytes().ends_with(b"c") { 2 } else { 0 },
+                libc::O_CLOEXEC,
+            )
+        };
+        println!(
+            "mkostemps: {} {}",
+            fd >= 0,
+            if fd < 0 { errno() } else { 0 }
+        );
+        unsafe { (libc::close(fd), libc::unlink(t.as_ptr())) };
+    }
+    let mode = |p: &str| {
+        std::fs::symlink_metadata(d(p))
+            .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()))
+            .unwrap_or(0)
+    };
+    for (p, flags) in [
+        ("one", 0),
+        ("link", 0),
+        ("link", libc::AT_SYMLINK_NOFOLLOW),
+        ("four", libc::AT_SYMLINK_NOFOLLOW),
+        ("one", 0x4000),
+    ] {
+        clear();
+        let r = unsafe { libc::fchmodat(libc::AT_FDCWD, c(&d(p)).as_ptr(), 0o600, flags) };
+        println!(
+            "fchmodat {p} {flags}: {r} {} {:o}",
+            if r < 0 { errno() } else { 0 },
+            mode(p)
+        );
+    }
+    for (p, m, flags) in [
+        ("one", libc::R_OK, 0),
+        ("missing", 0, 0),
+        ("broken", 0, libc::AT_SYMLINK_NOFOLLOW),
+        ("one", libc::X_OK, libc::AT_EACCESS),
+    ] {
+        clear();
+        let r = unsafe { libc::faccessat(libc::AT_FDCWD, c(&d(p)).as_ptr(), m, flags) };
+        println!("faccessat {p}: {r} {}", if r < 0 { errno() } else { 0 });
+    }
+    let f = std::fs::File::create(d("space")).ok();
+    if let Some(f) = f {
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&f);
+        println!(
+            "posix_fallocate: {} {}",
+            unsafe { libc::posix_fallocate(fd, 100, 5000) },
+            f.metadata().map_or(0, |m| m.len())
+        );
+        println!(
+            "posix_fallocate, wrong: {} {}",
+            unsafe { libc::posix_fallocate(fd, 0, 0) },
+            unsafe { libc::posix_fallocate(-1, 0, 1) }
+        );
+    }
+    let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+    println!(
+        "statvfs: {} {} {} {} {:x}",
+        unsafe { libc::statvfs(c(dir).as_ptr(), &raw mut v) },
+        v.f_bsize,
+        v.f_frsize,
+        v.f_namemax,
+        v.f_flag
+    );
+    let mut small = [0 as c_char; 3];
+    clear();
+    println!(
+        "getcwd: {} {}",
+        unsafe { libc::getcwd(small.as_mut_ptr(), 3) }.is_null(),
+        errno()
+    );
+}
+
+fn users() {
+    let mut s = sum();
+    unsafe {
+        libc::setpwent();
+        loop {
+            let p = libc::getpwent();
+            if p.is_null() {
+                break;
+            }
+            s.add(
+                format!(
+                    "{} {} {} {} {} {} {}",
+                    text((*p).pw_name),
+                    text((*p).pw_passwd),
+                    (*p).pw_uid,
+                    (*p).pw_gid,
+                    text((*p).pw_gecos),
+                    text((*p).pw_dir),
+                    text((*p).pw_shell)
+                )
+                .as_bytes(),
+            );
+        }
+        libc::endpwent();
+        libc::setgrent();
+        loop {
+            let g = libc::getgrent();
+            if g.is_null() {
+                break;
+            }
+            s.add(format!("{} {}", text((*g).gr_name), (*g).gr_gid).as_bytes());
+            let mut m = (*g).gr_mem;
+            while !(*m).is_null() {
+                s.add(text(*m).as_bytes());
+                m = m.add(1);
+            }
+        }
+        libc::endgrent();
+        s.print("getpwent, getgrent");
+        for name in ["root", "nobody", "no-such-user", "messagebus", ""] {
+            let mut p: libc::passwd = std::mem::zeroed();
+            let mut found = null_mut();
+            let mut b = [0 as c_char; 1024];
+            let r = libc::getpwnam_r(
+                c(name).as_ptr(),
+                &raw mut p,
+                b.as_mut_ptr(),
+                1024,
+                &raw mut found,
+            );
+            println!(
+                "getpwnam_r {name}: {r} {}",
+                if found.is_null() {
+                    "none".to_owned()
+                } else {
+                    format!("{} {}", p.pw_uid, text(p.pw_dir))
+                }
+            );
+            let r = libc::getpwnam_r(
+                c(name).as_ptr(),
+                &raw mut p,
+                b.as_mut_ptr(),
+                4,
+                &raw mut found,
+            );
+            println!("getpwnam_r {name}, small: {r} {}", found.is_null());
+            let mut list = [0; 64];
+            let mut n = 64;
+            let r = libc::getgrouplist(c(name).as_ptr(), 12345, list.as_mut_ptr(), &raw mut n);
+            // The user's own group comes from a module.
+            println!(
+                "getgrouplist {name}: {} {}",
+                r == n,
+                list[..n as usize].contains(&12345)
+            );
+        }
+    }
+}
+
+extern "C" fn count(_: c_int) {
+    HANDLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+static HANDLED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn signals() {
+    unsafe {
+        println!(
+            "SIGRTMIN {} SIGRTMAX {}",
+            libc::SIGRTMIN(),
+            libc::SIGRTMAX()
+        );
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&raw mut all);
+        println!(
+            "sigfillset {:?}",
+            (1..=64)
+                .filter(|s| libc::sigismember(&raw const all, *s) == 0)
+                .collect::<Vec<_>>()
+        );
+        for sig in [0, 1, 32, 33, 64, 65] {
+            clear();
+            println!(
+                "sigaddset {sig}: {} {}",
+                libc::sigaddset(&raw mut all, sig),
+                errno()
+            );
+        }
+        let mut a: libc::sigaction = std::mem::zeroed();
+        a.sa_sigaction = count as extern "C" fn(c_int) as usize;
+        a.sa_flags = libc::SA_RESTART;
+        println!(
+            "sigaction {}",
+            libc::sigaction(libc::SIGUSR1, &raw const a, null_mut())
+        );
+        for _ in 0..3 {
+            libc::raise(libc::SIGUSR1);
+        }
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGUSR1, null(), &raw mut old);
+        println!(
+            "handled {} {} {:x}",
+            HANDLED.load(std::sync::atomic::Ordering::Relaxed),
+            old.sa_sigaction == a.sa_sigaction,
+            old.sa_flags
+        );
+        clear();
+        println!(
+            "sigaction 33: {} {}",
+            libc::sigaction(33, &raw const a, null_mut()),
+            errno()
+        );
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut set);
+        libc::sigaddset(&raw mut set, libc::SIGUSR2);
+        libc::sigprocmask(libc::SIG_BLOCK, &raw const set, null_mut());
+        libc::raise(libc::SIGUSR2);
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let r = libc::sigtimedwait(
+            &raw const set,
+            &raw mut info,
+            &libc::timespec {
+                tv_sec: 1,
+                tv_nsec: 0,
+            },
+        );
+        println!("sigtimedwait {r} {} {}", info.si_signo, info.si_code);
+        libc::sigqueue(
+            libc::getpid(),
+            libc::SIGUSR2,
+            libc::sigval {
+                sival_ptr: 77 as *mut c_void,
+            },
+        );
+        let r = libc::sigwaitinfo(&raw const set, &raw mut info);
+        println!(
+            "sigqueue {r} {} {} {}",
+            info.si_code,
+            info.si_pid() == libc::getpid(),
+            info.si_value().sival_ptr as usize
+        );
+        clear();
+        let r = libc::sigtimedwait(
+            &raw const set,
+            &raw mut info,
+            &libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 1000,
+            },
+        );
+        println!("sigtimedwait, nothing: {r} {}", errno());
+    }
+}
+
+fn processes() {
+    use std::process::Command;
+    unsafe {
+        libc::setenv(
+            c"PATH".as_ptr(),
+            c(&std::env::var("PATH").unwrap_or_default()).as_ptr(),
+            1,
+        )
+    };
+    println!(
+        "Command {:?}",
+        Command::new("sh")
+            .args(["-c", "echo out; exit 3"])
+            .output()
+            .map(|o| (o.status.code(), o.stdout))
+    );
+    println!(
+        "missing {:?}",
+        Command::new("/no/such/program")
+            .output()
+            .map_err(|e| e.raw_os_error())
+    );
+    println!(
+        "missing {:?}",
+        Command::new("no-such-program")
+            .output()
+            .map_err(|e| e.raw_os_error())
+    );
+    println!(
+        "directory {:?}",
+        Command::new("/").output().map_err(|e| e.raw_os_error())
+    );
+    unsafe {
+        let mut actions: libc::posix_spawn_file_actions_t = std::mem::zeroed();
+        libc::posix_spawn_file_actions_init(&raw mut actions);
+        let mut fds = [0; 2];
+        libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC);
+        libc::posix_spawn_file_actions_addopen(
+            &raw mut actions,
+            0,
+            c"/dev/null".as_ptr(),
+            libc::O_RDONLY,
+            0,
+        );
+        libc::posix_spawn_file_actions_adddup2(&raw mut actions, fds[1], 1);
+        let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
+        libc::posix_spawnattr_init(&raw mut attr);
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut set);
+        libc::sigaddset(&raw mut set, libc::SIGTERM);
+        libc::posix_spawnattr_setsigmask(&raw mut attr, &raw const set);
+        libc::posix_spawnattr_setpgroup(&raw mut attr, 0);
+        libc::posix_spawnattr_setflags(
+            &raw mut attr,
+            (libc::POSIX_SPAWN_SETSIGMASK | libc::POSIX_SPAWN_SETPGROUP) as _,
+        );
+        let argv = [
+            c"sh".as_ptr(),
+            c"-c".as_ptr(),
+            c"grep SigBlk /proc/self/status; ps -o pgid= $$ >/dev/null 2>&1; echo $X".as_ptr(),
+            null(),
+        ];
+        let path = c(&format!(
+            "PATH={}",
+            std::env::var("PATH").unwrap_or_default()
+        ));
+        let envp = [c"X=yes".as_ptr(), path.as_ptr(), null()];
+        let mut pid = 0;
+        let r = libc::posix_spawnp(
+            &raw mut pid,
+            c"sh".as_ptr(),
+            &raw const actions,
+            &raw const attr,
+            argv.as_ptr().cast(),
+            envp.as_ptr().cast(),
+        );
+        libc::close(fds[1]);
+        let mut out = String::new();
+        let _ = std::io::Read::read_to_string(
+            &mut <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fds[0]),
+            &mut out,
+        );
+        let mut status = 0;
+        libc::waitpid(pid, &raw mut status, 0);
+        println!("posix_spawnp {r} {status} {out:?}");
+        libc::posix_spawn_file_actions_addclose(&raw mut actions, 1000);
+        libc::posix_spawn_file_actions_adddup2(&raw mut actions, 999, 1);
+        println!(
+            "posix_spawnp, bad descriptor: {}",
+            libc::posix_spawnp(
+                &raw mut pid,
+                c"sh".as_ptr(),
+                &raw const actions,
+                null(),
+                argv.as_ptr().cast(),
+                envp.as_ptr().cast()
+            )
+        );
+        libc::posix_spawn_file_actions_destroy(&raw mut actions);
+        let pid = libc::fork();
+        if pid == 0 {
+            let v: Vec<u32> = (0..100_000).collect();
+            libc::_exit(if v.len() == 100_000 { 7 } else { 8 });
+        }
+        libc::waitpid(pid, &raw mut status, 0);
+        println!("fork {}", libc::WEXITSTATUS(status));
+        extern "C" fn child(arg: *mut c_void) -> c_int {
+            arg as usize as c_int
+        }
+        let mut stack = vec![0_u8; 65_536];
+        let pid = libc::clone(
+            child,
+            stack.as_mut_ptr().add(65_536).cast(),
+            libc::SIGCHLD,
+            9 as *mut c_void,
+        );
+        libc::waitpid(pid, &raw mut status, 0);
+        println!("clone {}", libc::WEXITSTATUS(status));
+        println!("getpriority {}", libc::getpriority(libc::PRIO_PROCESS, 0));
+        for (name, what) in [
+            ("ONLN", libc::_SC_NPROCESSORS_ONLN),
+            ("CONF", libc::_SC_NPROCESSORS_CONF),
+            ("PAGESIZE", libc::_SC_PAGESIZE),
+            ("PHYS", libc::_SC_PHYS_PAGES),
+            ("ARG_MAX", libc::_SC_ARG_MAX),
+            ("OPEN_MAX", libc::_SC_OPEN_MAX),
+            ("NGROUPS", libc::_SC_NGROUPS_MAX),
+            ("HOST", libc::_SC_HOST_NAME_MAX),
+            ("CLK_TCK", libc::_SC_CLK_TCK),
+            ("GETPW", libc::_SC_GETPW_R_SIZE_MAX),
+            ("IOV", libc::_SC_IOV_MAX),
+            ("LOGIN", libc::_SC_LOGIN_NAME_MAX),
+            ("bad", 99_999),
+        ] {
+            println!("sysconf {name} {}", libc::sysconf(what));
+        }
+    }
+}
+
+fn threads() {
+    use std::sync::{mpsc, Arc, Barrier, Condvar, Mutex};
+    std::thread_local!(static LOCAL: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) });
+    let total = Arc::new(Mutex::new(0_u64));
+    let barrier = Arc::new(Barrier::new(8));
+    for _ in 0..200 {
+        let all: Vec<_> = (0..8_u32)
+            .map(|i| {
+                let (total, barrier) = (Arc::clone(&total), Arc::clone(&barrier));
+                std::thread::Builder::new()
+                    .name(format!("t{i}"))
+                    .stack_size(65_536)
+                    .spawn(move || {
+                        barrier.wait();
+                        let mut v = Vec::new();
+                        for k in 0..200_u32 {
+                            v.push(vec![k as u8; (k * 37 % 5000) as usize]);
+                            if k % 3 == 0 {
+                                v.swap_remove(k as usize / 2 % v.len());
+                            }
+                            LOCAL.with(|l| l.borrow_mut().push(k));
+                        }
+                        assert!(
+                            v.iter().all(|b| b.iter().all(|x| *x == b[0])),
+                            "a block was given out twice"
+                        );
+                        *total.lock().unwrap() += LOCAL
+                            .with(|l| l.borrow().iter().map(|k| u64::from(*k)).sum::<u64>())
+                            + u64::from(i);
+                        std::thread::current().name().map(str::to_owned)
+                    })
+                    .unwrap()
+            })
+            .collect();
+        for (i, t) in all.into_iter().enumerate() {
+            assert_eq!(t.join().unwrap(), Some(format!("t{i}")));
+        }
+    }
+    println!("threads: {}", total.lock().unwrap());
+    let (tx, rx) = mpsc::channel();
+    for i in 0..500 {
+        let tx = tx.clone();
+        // Nobody joins these.
+        std::thread::spawn(move || tx.send(i).unwrap());
+    }
+    drop(tx);
+    println!("detached threads: {}", rx.iter().sum::<i32>());
+    let pair = Arc::new((Mutex::new(false), Condvar::new()));
+    let other = Arc::clone(&pair);
+    let t = std::thread::spawn(move || {
+        *other.0.lock().unwrap() = true;
+        other.1.notify_all();
+    });
+    let mut done = pair.0.lock().unwrap();
+    while !*done {
+        done = pair.1.wait(done).unwrap();
+    }
+    drop(done);
+    t.join().unwrap();
+    println!("condition: true");
+    if cfg!(panic = "unwind") {
+        std::panic::set_hook(Box::new(|_| {}));
+        println!(
+            "caught {:?}",
+            std::panic::catch_unwind(|| panic!("text"))
+                .map_err(|e| e.downcast_ref::<&str>().copied())
+        );
+        println!(
+            "caught in thread {:?}",
+            std::thread::spawn(|| panic!("other"))
+                .join()
+                .map(|()| 0)
+                .map_err(|e| e.downcast_ref::<&str>().copied())
+        );
+        let _ = std::panic::take_hook();
+    }
+}
+
+fn allocations() {
+    let mut r = Random(5);
+    let mut live: Vec<(*mut u8, usize, u8)> = Vec::new();
+    let check = |(p, n, b): (*mut u8, usize, u8)| unsafe {
+        assert!(
+            std::slice::from_raw_parts(p, n).iter().all(|x| *x == b),
+            "a block changed"
+        )
+    };
+    for i in 0..300_000_u32 {
+        let size = match r.below(20) {
+            0 => r.below(300_000),
+            1..=4 => r.below(9000),
+            _ => r.below(400),
+        };
+        let b = i as u8;
+        unsafe {
+            match r.below(if live.len() > 3000 { 6 } else { 9 }) {
+                0..=3 if !live.is_empty() => {
+                    let e = live.swap_remove(r.below(live.len()));
+                    check(e);
+                    libc::free(e.0.cast());
+                }
+                4 | 5 if !live.is_empty() => {
+                    let k = r.below(live.len());
+                    let e = live[k];
+                    let p = libc::realloc(e.0.cast(), size.max(1)).cast::<u8>();
+                    let n = e.1.min(size.max(1));
+                    check((p, n, e.2));
+                    p.write_bytes(b, size.max(1));
+                    live[k] = (p, size.max(1), b);
+                }
+                6 => {
+                    let p = libc::calloc(size / 8 + 1, 8).cast::<u8>();
+                    check((p, (size / 8 + 1) * 8, 0));
+                    p.write_bytes(b, size);
+                    live.push((p, size, b));
+                }
+                7 => {
+                    let align = 8 << r.below(12);
+                    let mut p = null_mut();
+                    assert_eq!(libc::posix_memalign(&raw mut p, align, size), 0);
+                    assert!((p as usize).is_multiple_of(align), "not aligned");
+                    p.cast::<u8>().write_bytes(b, size);
+                    live.push((p.cast(), size, b));
+                }
+                _ => {
+                    let p = libc::malloc(size).cast::<u8>();
+                    assert!(
+                        (p as usize).is_multiple_of(16)
+                            && libc::malloc_usable_size(p.cast()) >= size,
+                        "malloc"
+                    );
+                    p.write_bytes(b, size);
+                    live.push((p, size, b));
+                }
+            }
+        }
+    }
+    for e in live {
+        check(e);
+        unsafe { libc::free(e.0.cast()) };
+    }
+    clear();
+    println!(
+        "malloc: {} {}",
+        unsafe { libc::malloc(usize::MAX / 2) }.is_null(),
+        errno()
+    );
+    clear();
+    println!(
+        "calloc: {} {}",
+        unsafe { libc::calloc(usize::MAX / 2, 4) }.is_null(),
+        errno()
+    );
+}
+
+fn environment() {
+    unsafe {
+        for (name, value, overwrite) in [
+            ("A", "1", 1),
+            ("A", "2", 0),
+            ("A", "3", 1),
+            ("", "x", 1),
+            ("A=B", "x", 1),
+            ("LONG", &"x".repeat(5000), 1),
+        ] {
+            clear();
+            let r = libc::setenv(c(name).as_ptr(), c(value).as_ptr(), overwrite);
+            println!(
+                "setenv {name:?}: {r} {} {}",
+                if r < 0 { errno() } else { 0 },
+                text(libc::getenv(c(name).as_ptr())).len()
+            );
+        }
+        for i in 0..200 {
+            libc::setenv(c(&format!("V{i}")).as_ptr(), c("v").as_ptr(), 1);
+        }
+        for i in (0..200).step_by(2) {
+            libc::unsetenv(c(&format!("V{i}")).as_ptr());
+        }
+        println!(
+            "variables: {}",
+            std::env::vars()
+                .filter(|(k, _)| k.starts_with('V') && k[1..].parse::<u32>().is_ok())
+                .count()
+        );
+        println!("getenv {}", text(libc::getenv(c"A".as_ptr())));
+    }
+}
+
+fn terminals() {
+    unsafe {
+        let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+        println!("unlockpt {} {}", libc::grantpt(m), libc::unlockpt(m));
+        let mut name = [0 as c_char; 64];
+        println!(
+            "ptsname_r {} {}",
+            libc::ptsname_r(m, name.as_mut_ptr(), 64),
+            text(name.as_ptr()).starts_with("/dev/pts/")
+        );
+        println!(
+            "ptsname_r, small: {}",
+            libc::ptsname_r(m, name.as_mut_ptr(), 3)
+        );
+        libc::ptsname_r(m, name.as_mut_ptr(), 64);
+        let s = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+        let mut other = [0 as c_char; 64];
+        println!(
+            "ttyname_r {} {}",
+            libc::ttyname_r(s, other.as_mut_ptr(), 64),
+            text(other.as_ptr()) == text(name.as_ptr())
+        );
+        println!(
+            "ttyname_r, wrong: {}",
+            libc::ttyname_r(libc::open(c"/dev/null".as_ptr(), 0), other.as_mut_ptr(), 64)
+        );
+        println!("isatty {} {}", libc::isatty(s), libc::isatty(-1));
+        let mut t: libc::termios = std::mem::zeroed();
+        println!(
+            "tcgetattr {} {:o} {:o} {:o} {:o} {:?}",
+            libc::tcgetattr(s, &raw mut t),
+            t.c_iflag,
+            t.c_oflag,
+            t.c_cflag & !libc::CIBAUD,
+            t.c_lflag,
+            &t.c_cc[..17]
+        );
+        libc::cfmakeraw(&raw mut t);
+        println!(
+            "tcsetattr {}",
+            libc::tcsetattr(s, libc::TCSANOW, &raw const t)
+        );
+        libc::tcgetattr(s, &raw mut t);
+        println!(
+            "raw {:o} {:o} {:o} {:o} {:?}",
+            t.c_iflag,
+            t.c_oflag,
+            t.c_cflag & !libc::CIBAUD,
+            t.c_lflag,
+            &t.c_cc[..17]
+        );
+    }
+}
+
+fn network() {
+    unsafe {
+        println!(
+            "if_nametoindex lo: {}",
+            libc::if_nametoindex(c"lo".as_ptr())
+        );
+        clear();
+        println!(
+            "if_nametoindex: {} {}",
+            libc::if_nametoindex(c"nonexistent0".as_ptr()),
+            errno()
+        );
+        let mut b = [0 as c_char; libc::IF_NAMESIZE];
+        println!(
+            "if_indextoname: {}",
+            text(libc::if_indextoname(1, b.as_mut_ptr()))
+        );
+        clear();
+        println!(
+            "if_indextoname: {} {}",
+            libc::if_indextoname(999_999, b.as_mut_ptr()).is_null(),
+            errno()
+        );
+        for (node, service, family, kind, flags) in [
+            ("127.0.0.1", "80", 0, 0, 0),
+            ("::1", "", 0, libc::SOCK_STREAM, 0),
+            ("localhost", "5", libc::AF_INET, libc::SOCK_DGRAM, 0),
+            ("fe80::1%lo", "1", 0, libc::SOCK_STREAM, 0),
+            ("name.invalid", "1", 0, 0, libc::AI_NUMERICHOST),
+            ("::1", "1", libc::AF_INET, libc::SOCK_STREAM, 0),
+            ("", "7", 0, libc::SOCK_STREAM, libc::AI_PASSIVE),
+            ("", "7", 0, libc::SOCK_STREAM, 0),
+            ("1.2.3.4", "no", 0, libc::SOCK_STREAM, libc::AI_NUMERICSERV),
+            ("1.2.3.4", "1", 99, 0, 0),
+            ("1.2.3.4", "1", 0, libc::SOCK_STREAM, libc::AI_CANONNAME),
+        ] {
+            let mut hints: libc::addrinfo = std::mem::zeroed();
+            (hints.ai_family, hints.ai_socktype, hints.ai_flags) = (family, kind, flags);
+            let (n, s) = (c(node), c(service));
+            let p = |t: &CString| if t.is_empty() { null() } else { t.as_ptr() };
+            let mut r = null_mut();
+            let e = libc::getaddrinfo(p(&n), p(&s), &raw const hints, &raw mut r);
+            let mut found = Vec::new();
+            let mut a = r;
+            while e == 0 && !a.is_null() {
+                let (mut host, mut port) = ([0 as c_char; 100], [0 as c_char; 20]);
+                let g = libc::getnameinfo(
+                    (*a).ai_addr,
+                    (*a).ai_addrlen,
+                    host.as_mut_ptr(),
+                    100,
+                    port.as_mut_ptr(),
+                    20,
+                    libc::NI_NUMERICHOST | libc::NI_NUMERICSERV,
+                );
+                found.push(format!(
+                    "{g} {} {} {} {} {} {}",
+                    (*a).ai_family,
+                    (*a).ai_socktype,
+                    (*a).ai_protocol,
+                    text(host.as_ptr()),
+                    text(port.as_ptr()),
+                    text((*a).ai_canonname)
+                ));
+                a = (*a).ai_next;
+            }
+            println!(
+                "getaddrinfo {node:?} {service:?}: {e} {} {found:?}",
+                if e == 0 {
+                    String::new()
+                } else {
+                    text(libc::gai_strerror(e))
+                }
+            );
+            if e == 0 {
+                libc::freeaddrinfo(r);
+            }
+        }
+    }
+}
+
+fn main() {
+    let zones = [
+        "UTC",
+        "Europe/Copenhagen",
+        "America/New_York",
+        "America/Sao_Paulo",
+        "Asia/Tehran",
+        "Asia/Kolkata",
+        "Australia/Lord_Howe",
+        "Africa/Casablanca",
+        "Europe/Dublin",
+        "Pacific/Apia",
+        "Antarctica/Troll",
+        "CET-1CEST,M3.5.0,M10.5.0/3",
+        "<-03>3<-02>,M3.5.0/-2,M10.5.0/-1",
+        "EST5EDT",
+        "UTC0",
+        "XYZ-5:30",
+        "",
+        "No/Such/Zone",
+        ":Europe/Berlin",
+        "NZST-12NZDT,M9.5.0,M4.1.0/3",
+        "AAA3BBB,J60,300/25",
+    ];
+    let part = std::env::args().nth(1).unwrap_or_default();
+    let dir = std::env::args().nth(2).unwrap_or_default();
+    let run = |name: &str, f: &dyn Fn()| {
+        if part.is_empty() || part == name {
+            println!("== {name}");
+            f();
+        }
+    };
+    run("memory", &memory);
+    run("numbers", &numbers);
+    run("printing", &printing);
+    run("time", &|| time(&zones, 20_000));
+    run("parsing", &parsing_time);
+    run("patterns", &patterns);
+    run("environment", &environment);
+    run("users", &users);
+    run("signals", &signals);
+    run("processes", &processes);
+    run("terminals", &terminals);
+    run("network", &network);
+    run("allocations", &allocations);
+    run("threads", &threads);
+    if !dir.is_empty() {
+        run("files", &|| files(&dir));
+    }
+}

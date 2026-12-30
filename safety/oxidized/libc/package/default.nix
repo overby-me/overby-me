@@ -1,0 +1,47 @@
+# The library as the linker looks for it. It fits every compiler, since there is nothing of Rust in its interface.
+{
+  lib,
+  rustPlatform,
+}:
+rustPlatform.buildRustPackage {
+  pname = "oxidized-libc";
+  version = "0.1.0";
+
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../src ../examples];
+  };
+  cargoLock.lockFile = ../Cargo.lock;
+  auditable = false;
+
+  # For thread variables, which every C library has to have.
+  env.RUSTC_BOOTSTRAP = 1;
+  # They are at a fixed distance from the thread pointer, as in everything that is linked into a program.
+  env.RUSTFLAGS = "-Z tls-model=local-exec";
+
+  buildPhase = ''
+    runHook preBuild
+    cargo build --release --frozen --lib --target x86_64-unknown-linux-gnu -j $NIX_BUILD_CORES
+    runHook postBuild
+  '';
+  doCheck = false;
+
+  installPhase = ''
+    runHook preInstall
+    mkdir -p $out/lib
+    cp target/x86_64-unknown-linux-gnu/release/liboxidized_libc.a $out/lib/libc.a
+    # What is in other archives with glibc and GCC. Rust's standard library names them all.
+    for name in m dl rt pthread util gcc gcc_eh; do
+      ar rcs $out/lib/lib$name.a
+    done
+    runHook postInstall
+  '';
+  # An archive has nothing that a program does not need.
+  dontStrip = true;
+
+  meta = {
+    description = "A C library in Rust for static programs in Rust";
+    license = with lib.licenses; [mit asl20];
+    platforms = ["x86_64-linux"];
+  };
+}
