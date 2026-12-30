@@ -478,6 +478,15 @@ another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps ups
 nixpkgs has 87 tests for its systemd package. All of them passed with ours on 2026-12-29, in about an hour, one after the other. They
 are `nixosTests` of our package too. In those of the boot loader, `systemd-boot-*`, that one is ours too.
 
+Two of them fail now and then, whichever systemd they get:
+
+- `systemd-confinement`, with a `TypeError` in its `checkperms.py`. Its services try with files `can_i_write.PID` whether they may write into `/dev/shm`, `/dev/mqueue` and
+  `/dev/hugepages`, which they share. If one goes away between looking at it and `open('ab')`, that makes a new file, where the test did not expect to succeed. 25 times all services at once,
+  with nothing in the page cache as when a machine starts: 4 times with upstream's, 3 times with ours on the C library in Rust. With everything in the cache never in 60 with either. Two processes
+  that call `checkperms.py` for one directory do it too, without any systemd.
+- `systemd`, with "Detected first boot". It starts the machine again as soon as `first-boot-complete.target` is there, while systemd-machine-id-commit still waits for the disk. On one that writes
+  150 kB in a second it fails with upstream's and with ours.
+
 Checks of the flake are only those in `nixos/tests.txt`: 12 of the 87, `login`, `containers-imperative`, whose containers run
 upstream's systemd under our nspawn, and `systemd-machinectl`, where vmspawn boots two NixOS systems and nspawn others. Each one more
 costs everybody who checks the flake the evaluation of a whole NixOS. All 87 in one process take 15 GB, which is why `run.nu` starts a
