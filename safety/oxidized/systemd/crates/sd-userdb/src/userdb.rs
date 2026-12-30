@@ -85,6 +85,22 @@ bitflags::bitflags! {
     }
 }
 
+impl UserDBFlags {
+    /// systemd-userdbd may answer for all services at once, if nothing is wanted that it does not know of.
+    #[must_use]
+    pub const fn asks_multiplexer(self) -> bool {
+        !self.intersects(
+            Self::AVOID_MULTIPLEXER
+                .union(Self::DIRECTLY)
+                .union(Self::EXCLUDE_DYNAMIC_USER)
+                .union(Self::EXCLUDE_NSS)
+                .union(Self::EXCLUDE_DROPIN)
+                .union(Self::DONT_SYNTHESIZE_INTRINSIC)
+                .union(Self::DONT_SYNTHESIZE_FOREIGN),
+        )
+    }
+}
+
 const SOCKET_DIR: &str = "/run/systemd/userdb/";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,14 +444,7 @@ impl UserDBIterator {
         };
 
         const MULTIPLEXER: &str = "io.systemd.Multiplexer";
-        let not_what_the_multiplexer_does = F::AVOID_MULTIPLEXER
-            | F::DIRECTLY
-            | F::EXCLUDE_DYNAMIC_USER
-            | F::EXCLUDE_NSS
-            | F::EXCLUDE_DROPIN
-            | F::DONT_SYNTHESIZE_INTRINSIC
-            | F::DONT_SYNTHESIZE_FOREIGN;
-        if !flags.intersects(not_what_the_multiplexer_does)
+        if flags.asks_multiplexer()
             && wanted(MULTIPLEXER)
             && self
                 .connect(&format!("{SOCKET_DIR}{MULTIPLEXER}"), query)

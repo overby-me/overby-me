@@ -297,3 +297,11 @@ fn panic_in_a_list() {
         Err(Failure::Unavail(Errno::EHOSTDOWN))
     );
 }
+
+/// systemd-homed asks for users while it answers systemd-userdbd, of which only we know through `$SYSTEMD_BYPASS_USERDB`. If we asked the
+/// multiplexer it would ask systemd-homed, and both would wait for each other.
+#[test]
+fn never_asks_the_multiplexer() {
+    assert!(!nss_glue_userdb_flags().asks_multiplexer());
+    assert!(UserDBFlags::default().asks_multiplexer());
+}
