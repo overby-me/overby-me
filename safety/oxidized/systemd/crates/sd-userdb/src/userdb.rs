@@ -79,6 +79,9 @@ bitflags::bitflags! {
         const PARSE_NUMERIC = 1 << 8;
         /// Make up system users and groups that do not exist.
         const SYNTHESIZE_NUMERIC = 1 << 9;
+        /// Ask each service, and not the multiplexer. That one does not know our `$SYSTEMD_BYPASS_USERDB`, and would ask us while we wait for it.
+        /// Only for programs that nss-systemd is linked into.
+        const DIRECTLY = 1 << 10;
     }
 }
 
@@ -426,6 +429,7 @@ impl UserDBIterator {
 
         const MULTIPLEXER: &str = "io.systemd.Multiplexer";
         let not_what_the_multiplexer_does = F::AVOID_MULTIPLEXER
+            | F::DIRECTLY
             | F::EXCLUDE_DYNAMIC_USER
             | F::EXCLUDE_NSS
             | F::EXCLUDE_DROPIN

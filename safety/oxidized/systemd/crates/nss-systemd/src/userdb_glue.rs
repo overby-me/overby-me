@@ -110,9 +110,9 @@ pub fn size_of_strings(strings: &[&str]) -> usize {
 }
 
 pub fn nss_glue_userdb_flags() -> UserDBFlags {
-    // glibc asks its other modules itself. Where this one is linked into a program nobody else would.
+    // glibc asks its other modules itself. Where this one is linked into a program it has to ask for them, which systemd-userdbd does.
     let mut flags = if cfg!(libc_in_rust) {
-        UserDBFlags::empty()
+        UserDBFlags::DIRECTLY
     } else {
         UserDBFlags::EXCLUDE_NSS
     };
