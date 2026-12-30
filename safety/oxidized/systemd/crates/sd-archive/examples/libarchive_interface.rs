@@ -52,7 +52,8 @@ static ONLY_HERE: extern "C" fn() = {
 };
 
 pub struct Archive {
-    out: &'static OwnedFd,
+    /// The writer borrows it, so it goes last. One of the tests makes a thousand archives.
+    out: *mut OwnedFd,
     writer: Option<Writer<'static>>,
     /// So much the entry still takes.
     left: u64,
@@ -87,8 +88,7 @@ pub extern "C" fn archive_write_new() -> *mut Archive {
     // SAFETY: the name is a string, and the descriptor is new.
     let out = unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"archive".as_ptr(), 0)) };
     let a = Box::into_raw(Box::new(Archive {
-        // The writer borrows it.
-        out: Box::leak(Box::new(out)),
+        out: Box::into_raw(Box::new(out)),
         writer: None,
         left: 0,
         error: None,
@@ -101,7 +101,9 @@ pub extern "C" fn archive_write_new() -> *mut Archive {
 unsafe fn set_format(a: *mut Archive, filename: &str) -> c_int {
     let a = unsafe { &mut *a };
     let format = ArchiveFormat::new(Some(filename)).unwrap();
-    a.writer = Some(format.open(a.out.as_fd()).unwrap());
+    // SAFETY: it is there until `archive_write_free()`, which has dropped the writer before.
+    let out: &'static OwnedFd = unsafe { &*a.out };
+    a.writer = Some(format.open(out.as_fd()).unwrap());
     OK
 }
 
@@ -256,7 +258,7 @@ pub unsafe extern "C" fn archive_write_close(a: *mut Archive) -> c_int {
     drop(writer);
     let r = a.check(r);
     let mut data = Vec::new();
-    let mut f = File::from(a.out.try_clone().unwrap());
+    let mut f = File::from(unsafe { &*a.out }.try_clone().unwrap());
     f.rewind().unwrap();
     f.read_to_end(&mut data).unwrap();
     let (buffer, size, used) = a.memory;
@@ -277,7 +279,11 @@ pub unsafe extern "C" fn archive_write_close(a: *mut Archive) -> c_int {
 pub unsafe extern "C" fn archive_write_free(a: *mut Archive) -> c_int {
     let r = unsafe { archive_write_close(a) };
     OURS.lock().unwrap().retain(|i| *i != a.addr());
-    drop(unsafe { Box::from_raw(a) });
+    let a = unsafe { Box::from_raw(a) };
+    let out = a.out;
+    drop(a);
+    // SAFETY: from `Box::into_raw()`, and the writer is gone.
+    drop(unsafe { Box::from_raw(out) });
     r
 }
 

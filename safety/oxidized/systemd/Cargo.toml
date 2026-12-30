@@ -203,7 +203,7 @@ members = [
   "crates/xdg-autostart-generator",
 ]
 
-# Key derivation is slow on purpose. Without optimization the tests would take minutes.
+# Key derivation is slow on purpose, and compression has much to look at. Without optimization the tests would take minutes.
 [profile.dev.package]
 blake2.opt-level = 3
 block-buffer.opt-level = 3
@@ -213,6 +213,7 @@ hybrid-array.opt-level = 3
 keccak.opt-level = 3
 pbkdf2.opt-level = 3
 ripemd.opt-level = 3
+sd-compress.opt-level = 2
 sd-crypt.opt-level = 2
 sd-crypt-hash.opt-level = 2
 sha1.opt-level = 3

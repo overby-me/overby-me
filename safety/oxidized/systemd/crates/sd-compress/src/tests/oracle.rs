@@ -337,8 +337,14 @@ fn lzma1() {
     let mut random = Random(0x1234_5678_9abc_def1);
     let mut size = 0;
     // The last ones are larger than the window.
-    let sizes = [100, 5000, 200_000, 1 << 20].map(|n| [n; 50]);
-    for max in sizes.concat().into_iter().chain([1 << 25; 4]) {
+    let (n_small, n_large) = if cfg!(debug_assertions) {
+        (5, 1)
+    } else {
+        (50, 4)
+    };
+    let sizes = [100, 5000, 200_000, 1 << 20].map(|size| vec![size; n_small]);
+    let sizes = sizes.concat().into_iter().chain(vec![1 << 25; n_large]);
+    for max in sizes {
         let data = random.data(max);
         let pieces = random.pieces(&data);
         let mut encoder = LzmaEncoder::default();
@@ -349,7 +355,7 @@ fn lzma1() {
         assert!(ours == theirs, "{} bytes, less than {max}", data.len());
         size += data.len();
     }
-    println!("204 streams of {size} bytes");
+    println!("{} streams of {size} bytes", 4 * n_small + n_large);
 }
 
 /// The levels that journal-upload can have
@@ -360,7 +366,7 @@ fn levels() {
     let mut random = Random(0x0123_4567_89ab_cdef);
     let journal = std::env::var_os("JOURNAL_EXPORT").map(|p| std::fs::read(p).unwrap());
     let mut n = 0;
-    for round in 0..3000 {
+    for round in 0..if cfg!(debug_assertions) { 1000 } else { 3000 } {
         let max = random.below(5);
         let max = [100, 3000, 16 << 10, 40_000, 128 << 10][max];
         let data = match &journal {

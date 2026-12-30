@@ -273,10 +273,27 @@ fn comparison_at_a_reader() {
     compare(number("N", 300), theirs, ours);
 }
 
+/// Whether this is a process for one test. If not it runs that test in one. libpcsclite never looks again where its daemon is, and the
+/// daemon is not the same for all tests.
+fn is_alone(test: &str) -> bool {
+    const ALONE: &str = "SD_FIDO2_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+    let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+    c.args(["--ignored", "--exact", "--nocapture"]);
+    c.arg(format!("tests::{test}")).env(ALONE, "1");
+    assert!(c.status().unwrap().success());
+    false
+}
+
 /// The same at a reader for smart cards. libpcsclite and ours speak to the same daemon, which is not always right.
 #[test]
 #[ignore = "needs libfido2"]
 fn comparison_at_a_smart_card_reader() {
+    if !is_alone("comparison_at_a_smart_card_reader") {
+        return;
+    }
     let pcscd = Pcscd::new();
     let state = |a: Authenticator| {
         let n = a.settings().seed as usize / 2;
@@ -378,14 +395,7 @@ fn comparison_at_a_smart_card_reader() {
 #[test]
 #[ignore = "needs libfido2, and pcscd with the driver vpcd in a VM"]
 fn comparison_with_pcscd() {
-    // Another test replaces the daemon for all of its process.
-    const ALONE: &str = "SD_FIDO2_ALONE";
-    if std::env::var_os(ALONE).is_none() {
-        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
-        c.args(["--ignored", "--exact", "--nocapture"]);
-        c.arg("tests::comparison_with_pcscd").env(ALONE, "1");
-        c.env_remove("PCSCLITE_CSOCK_NAME");
-        assert!(c.status().unwrap().success());
+    if !is_alone("comparison_with_pcscd") {
         return;
     }
     let card = VirtualCard::insert();
