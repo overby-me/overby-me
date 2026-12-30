@@ -19,6 +19,15 @@ pub fn skip() -> bool {
     missing
 }
 
+/// The same for tests that make keys: that is libcrypto's work here, even if only crates check the signatures.
+fn skip_without_keys() -> bool {
+    let missing = sd_shared::crypto_util::dlopen_libcrypto(libc::LOG_DEBUG).is_err();
+    if missing {
+        eprintln!("skipped: no libcrypto to make keys");
+    }
+    missing
+}
+
 const RSA_SIGNATURE: &str = "\
     pmxg7ImQdLqaa3u+1Ub7XKGAFUyYHq4TQfHTnuZPV0dL7z7j3+9eL3aySmVygRnXbhzn7Us20QaqhgW+nItpgDB/\
     E7BvyFNCAOKexmTPg6yDOJrn30qACCJ0bBQg/n2SX1OotlnVrggRMA/yXT1pppT1+ljjcHVbaLFHEHK/l8WWlwWa\
@@ -176,7 +185,7 @@ pub fn sign(private: &Pkey, data: &[u8]) -> Vec<u8> {
 /// Not in upstream's test: signatures by new keys.
 #[test]
 fn ecdsa_with_new_keys() {
-    if skip() {
+    if skip_without_keys() {
         return;
     }
     for (nid, curve, size, algorithm, name) in [
@@ -209,7 +218,7 @@ fn ecdsa_with_new_keys() {
 /// Not in upstream's test: signatures by a new key.
 #[test]
 fn eddsa_with_new_key() {
-    if skip() {
+    if skip_without_keys() {
         return;
     }
     let private = Pkey::generate_ed25519().unwrap();
