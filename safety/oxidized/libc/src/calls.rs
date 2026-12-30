@@ -431,7 +431,7 @@ pub unsafe extern "C" fn posix_fadvise64(fd: c_int, at: off_t, len: off_t, advic
     posix_fadvise(fd, at, len, advice)
 }
 
-/// For a file system that cannot do it: a byte into each block that has none, as glibc does it. Another process must not write there meanwhile.
+/// For a file system that cannot do it: writes to each block. Another process must not write there meanwhile, as the manual of glibc says too.
 unsafe fn fill(fd: c_int, at: off_t, len: off_t) -> c_int {
     let Some(end) = at.checked_add(len) else {
         return EFBIG;
@@ -448,28 +448,26 @@ unsafe fn fill(fd: c_int, at: off_t, len: off_t) -> c_int {
             ENODEV
         };
     }
-    let step = st.st_blksize.clamp(512, 4096);
-    let mut i = at + (len - 1) % step;
-    while i < end {
+    // One byte in each block, which gets the value that it has: 0 behind the end of the file.
+    let block = st.st_blksize.max(512);
+    let mut i = at;
+    loop {
         let mut byte = 0_u8;
-        let there = if i < st.st_size {
-            sys!(SYS_pread64, fd, &raw mut byte, 1, i)
-        } else {
-            0
-        };
-        let r = if there < 0 {
-            there
-        } else if there == 1 && byte != 0 {
-            0
-        } else {
-            sys!(SYS_pwrite64, fd, &raw const byte, 1, i)
-        };
+        if i < st.st_size {
+            let r = sys!(SYS_pread64, fd, &raw mut byte, 1, i);
+            if r < 0 {
+                return -r as c_int;
+            }
+        }
+        let r = sys!(SYS_pwrite64, fd, &raw const byte, 1, i);
         if r < 0 {
             return -r as c_int;
         }
-        i += step;
+        if i == end - 1 {
+            return 0;
+        }
+        i = (i / block + 1).saturating_mul(block).min(end - 1);
     }
-    0
 }
 
 #[no_mangle]

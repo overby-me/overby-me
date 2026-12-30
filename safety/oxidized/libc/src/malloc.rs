@@ -314,16 +314,16 @@ impl Heap {
         }
         let i = at / SPAN;
         if i >= self.count {
-            corrupt("free(): invalid pointer");
+            corrupt("libc: this is no block of memory that is in use");
         }
         let size = self.span(i as u32).size;
         let offset = (at % SPAN) as u32;
         if size == 0 || !offset.is_multiple_of(size) || offset + size > SPAN as u32 {
-            corrupt("free(): invalid pointer");
+            corrupt("libc: this is no block of memory that is in use");
         }
         let block = (offset / size) as usize;
         if self.span(i as u32).free[block / 64] & (1 << (block % 64)) != 0 {
-            corrupt("free(): double free detected");
+            corrupt("libc: a block of memory was given back twice");
         }
         Some((i as u32, block, size as usize))
     }
@@ -420,11 +420,11 @@ impl Heap {
 
     unsafe fn large(&mut self, p: *mut u8) -> *mut Large {
         if !(p as usize).is_multiple_of(PAGE) {
-            corrupt("free(): invalid pointer");
+            corrupt("libc: this is no block of memory that is in use");
         }
         let l = header(p.sub(PAGE));
         if (*l).check != self.check(l) || (*l).map != l.cast() {
-            corrupt("free(): invalid pointer");
+            corrupt("libc: this is no block of memory that is in use");
         }
         l
     }

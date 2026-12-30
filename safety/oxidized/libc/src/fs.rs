@@ -433,6 +433,11 @@ pub unsafe extern "C" fn euidaccess(path: *const c_char, mode: c_int) -> c_int {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn eaccess(path: *const c_char, mode: c_int) -> c_int {
+    euidaccess(path, mode)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn fchmodat(
     dir: c_int,
     path: *const c_char,

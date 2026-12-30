@@ -471,7 +471,7 @@ pub unsafe extern "C" fn fprintf(file: *mut c_void, f: *const c_char, args: ...)
 #[no_mangle]
 pub extern "C" fn __chk_fail() -> ! {
     let mut line = crate::util::Line::new();
-    line.push(b"*** buffer overflow detected ***: terminated\n");
+    line.push(b"libc: a buffer is too small for what was to be written\n");
     line.write_to(2);
     crate::process::die()
 }

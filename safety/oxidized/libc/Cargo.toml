@@ -3,7 +3,7 @@ name = "oxidized-libc"
 version = "0.1.0"
 edition = "2021"
 description = "The C library that Rust's standard library for x86_64-unknown-linux-gnu needs, in Rust, for programs without a dynamic linker"
-license = "MIT OR Apache-2.0 WITH LLVM-exception"
+license = "(MIT OR Apache-2.0 WITH LLVM-exception) AND LGPL-2.1-or-later"
 publish = false
 
 [lib]

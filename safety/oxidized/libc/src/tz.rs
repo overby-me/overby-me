@@ -607,10 +607,10 @@ fn solve(zone: &Zone, wall: i64, wanted: c_int) -> Option<i64> {
     if wanted < 0 || zone.at(t).dst == (wanted > 0) {
         return Some(t);
     }
-    // Somebody says summer time in winter: the time that it would be, by the nearest summer.
-    const STEP: i64 = 601_200;
-    for i in 1..448 {
-        for l in [zone.at(t - i * STEP), zone.at(t + i * STEP)] {
+    // Somebody says summer time in winter: the time that it would be, by the nearest summer in ten years.
+    const WEEK: i64 = 7 * DAY;
+    for i in 1..=520 {
+        for l in [zone.at(t - i * WEEK), zone.at(t + i * WEEK)] {
             if l.dst == (wanted > 0) {
                 return Some(wall - l.offset);
             }

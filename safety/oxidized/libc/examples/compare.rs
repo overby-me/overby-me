@@ -767,6 +767,75 @@ fn files(dir: &str) {
     );
 }
 
+unsafe extern "C" {
+    fn iconv_open(to: *const c_char, from: *const c_char) -> *mut c_void;
+    fn iconv(
+        cd: *mut c_void,
+        i: *mut *mut c_char,
+        il: *mut usize,
+        o: *mut *mut c_char,
+        ol: *mut usize,
+    ) -> usize;
+    fn iconv_close(cd: *mut c_void) -> c_int;
+}
+
+fn characters() {
+    let mut r = Random(6);
+    let mut s = sum();
+    let sets = [
+        "UTF-8",
+        "utf8",
+        "ANSI_X3.4-1968",
+        "ISO-8859-1",
+        "no-such-set",
+    ];
+    let parts: [&[u8]; 12] = [
+        b"a",
+        b"zz",
+        "ä".as_bytes(),
+        "€".as_bytes(),
+        "😀".as_bytes(),
+        b"\xff",
+        b"\xc3",
+        b"\xe2\x82",
+        b"\xf0\x9f\x98",
+        b"\xc0\x80",
+        b"\xed\xa0\x80",
+        b"\0",
+    ];
+    for to in sets {
+        for from in sets {
+            clear();
+            let cd = unsafe { iconv_open(c(to).as_ptr(), c(from).as_ptr()) };
+            if cd as usize == usize::MAX {
+                println!("iconv_open {to} {from}: {}", errno());
+                continue;
+            }
+            for _ in 0..5000 {
+                let mut text: Vec<u8> = (0..r.below(6))
+                    .flat_map(|_| r.pick(&parts).to_vec())
+                    .collect();
+                let mut out = [0_u8; 16];
+                let (mut i, mut il) = (text.as_mut_ptr().cast::<c_char>(), text.len());
+                let (mut o, mut ol) = (out.as_mut_ptr().cast::<c_char>(), r.below(17));
+                clear();
+                let n = unsafe { iconv(cd, &raw mut i, &raw mut il, &raw mut o, &raw mut ol) };
+                s.add(
+                    format!(
+                        "{to} {from} {text:x?} {n} {} {il} {ol} {out:x?}",
+                        if n == usize::MAX { errno() } else { 0 }
+                    )
+                    .as_bytes(),
+                );
+                // It remembers nothing of these.
+                unsafe { iconv(cd, null_mut(), null_mut(), null_mut(), null_mut()) };
+            }
+            unsafe { iconv_close(cd) };
+        }
+    }
+    s.print("iconv");
+}
+
 fn locales() {
     for name in [
         "C",
@@ -1842,6 +1911,7 @@ fn main() {
     run("patterns", &patterns);
     run("environment", &environment);
     run("locales", &locales);
+    run("characters", &characters);
     run("users", &users);
     run("signals", &signals);
     run("processes", &processes);

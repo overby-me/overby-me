@@ -29,7 +29,7 @@ pub extern "C" fn abort() -> ! {
 #[no_mangle]
 pub extern "C" fn __stack_chk_fail() -> ! {
     let mut line = Line::new();
-    line.push(b"*** stack smashing detected ***: terminated\n");
+    line.push(b"libc: a function has written beyond its variables\n");
     line.write_to(2);
     die()
 }

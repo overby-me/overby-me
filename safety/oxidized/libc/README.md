@@ -74,4 +74,9 @@ The last two lines weigh more than all others together.
 
 ## License
 
-MIT OR Apache-2.0 WITH LLVM-exception. The texts of error messages are glibc's.
+MIT OR Apache-2.0 WITH LLVM-exception, with one exception: [`src/texts.rs`](src/texts.rs) has the texts of `strerror()` and `gai_strerror()` of glibc 2.44 word for word,
+because people and scripts look for them, and is LGPL-2.1-or-later like these ([LICENSE-LGPL-2.1](LICENSE-LGPL-2.1)). So whoever gives away a program with this library has to
+keep to that license for this file. With other texts in it that would go away.
+
+Everything else was written from the manual of glibc, POSIX, the documentation of the kernel and of ELF, and from what glibc does when it is called. No code of glibc or musl
+was looked at for it or copied, and of c-scape only which functions it has and which of them give up. The author has seen such code before, as everybody has: the order in which `mktime()` tries offsets, for one, is an idea of glibc's.

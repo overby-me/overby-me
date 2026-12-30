@@ -7,7 +7,7 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use core::ptr::{null, null_mut};
 use libc::{addrinfo, sockaddr, sockaddr_in, sockaddr_in6};
 
-const EAI_ADDRFAMILY: c_int = -9;
+pub const EAI_ADDRFAMILY: c_int = -9;
 const MAX_FILE: usize = 16 << 20;
 const MAX_ADDRESSES: usize = 48;
 const A: u16 = 1;
@@ -878,26 +878,6 @@ pub unsafe extern "C" fn freeaddrinfo(mut a: *mut addrinfo) {
         crate::malloc::free(a.cast());
         a = next;
     }
-}
-
-#[no_mangle]
-pub extern "C" fn gai_strerror(e: c_int) -> *const c_char {
-    match e {
-        EAI_ADDRFAMILY => c"Address family for hostname not supported",
-        libc::EAI_AGAIN => c"Temporary failure in name resolution",
-        libc::EAI_BADFLAGS => c"Bad value for ai_flags",
-        libc::EAI_FAIL => c"Non-recoverable failure in name resolution",
-        libc::EAI_FAMILY => c"ai_family not supported",
-        libc::EAI_MEMORY => c"Memory allocation failure",
-        libc::EAI_NODATA => c"No address associated with hostname",
-        libc::EAI_NONAME => c"Name or service not known",
-        libc::EAI_SERVICE => c"Servname not supported for ai_socktype",
-        libc::EAI_SOCKTYPE => c"ai_socktype not supported",
-        libc::EAI_SYSTEM => c"System error",
-        libc::EAI_OVERFLOW => c"Result too large for supplied buffer",
-        _ => c"Unknown error",
-    }
-    .as_ptr()
 }
 
 /// The configuration is read again for each name.

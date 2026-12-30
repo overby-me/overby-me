@@ -42,7 +42,7 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = "A C library in Rust for static programs in Rust";
-    license = with lib.licenses; [mit asl20];
+    license = with lib.licenses; [mit lgpl21Plus];
     platforms = ["x86_64-linux"];
   };
 }
