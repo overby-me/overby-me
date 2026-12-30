@@ -161,7 +161,7 @@ fn octal(s: &mut Scanner<'_>) -> Option<u8> {
     Some(value)
 }
 
-/// `scanner_unicode_code_point()`: `{XXXX}` after `\u`
+/// `scanner_unicode_code_point()`: `{XXXX}` after `\u`. Half of a surrogate pair is no character, but no error either.
 fn code_point(s: &mut Scanner<'_>) -> Option<char> {
     if !s.take(b'{') {
         return None;
@@ -176,7 +176,10 @@ fn code_point(s: &mut Scanner<'_>) -> Option<char> {
         return None;
     }
     let (value, _) = number.filter(|_| len > 0 && s.pos == last_valid + 1)?;
-    u32::try_from(value).ok().and_then(char::from_u32)
+    let value = u32::try_from(value)
+        .ok()
+        .filter(|v| *v <= char::MAX.into())?;
+    Some(char::from_u32(value).unwrap_or(char::REPLACEMENT_CHARACTER))
 }
 
 /// Whether a string may have this character, which NUL would end.

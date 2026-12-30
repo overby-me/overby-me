@@ -226,6 +226,17 @@ pub const CHANGES: &[(&str, &str, Option<&str>)] = &[
         "xkb_symbols { key <A> { [ \"\\u{41}\\101\\n\", 0x41, 5 ] }; };",
         None,
     ),
+    // Half of a surrogate pair becomes U+FFFD, and what is no number of a character nothing.
+    (
+        "symbols/de",
+        "xkb_symbols { modifier_map Lock { \"\\u{d800}\" }; };",
+        None,
+    ),
+    (
+        "symbols/de",
+        "xkb_symbols { modifier_map Lock { \"\\u{110000}\" }; };",
+        Some("empty string"),
+    ),
     (
         "symbols/de",
         "xkb_symbols { key <A> { [ \"a ] }; };",
