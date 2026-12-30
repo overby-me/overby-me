@@ -34,10 +34,12 @@ pub use write::{ArchiveFormat, Writer};
 pub mod limits {
     /// Parts of one sparse file.
     pub const SPARSE_BLOCKS: usize = 4 << 20;
-    /// Names and values of the extended attributes of one entry.
+    /// Names and values of the extended attributes of one entry, each with [`ITEM`] on top.
     pub const XATTRS: usize = 64 << 20;
-    /// Names of the files of a cpio archive to which further links may come.
-    pub const CPIO_LINKS: usize = 256 << 20;
+    /// Names of the files of a cpio archive to which further links may come, each with [`ITEM`] on top.
+    pub const CPIO_LINKS: usize = if cfg!(test) { 16 << 20 } else { 256 << 20 };
+    /// What something costs that has neither a name nor a value. Otherwise there could be any number of these.
+    pub const ITEM: usize = 128;
 }
 
 /// The text is the library's. Some errors have none there, and are "(null)" as when it is printed.
@@ -65,6 +67,33 @@ impl From<String> for Error {
 }
 
 pub type Result<T = ()> = std::result::Result<T, Error>;
+
+/// What libarchive's own tests ask for, see `examples/archive_beside.rs`. Nothing else calls these.
+#[doc(hidden)]
+pub mod for_tests {
+    use super::acl::Parsed;
+    use super::charset::Charset;
+    use super::{AclType, Entry, Reader, Result};
+
+    /// `archive_read_data_block()`: a piece of the contents with its offset, or `None` and where they end.
+    pub fn read_block<'a>(reader: &'a mut Reader<'_>) -> Result<(i64, Option<&'a [u8]>)> {
+        reader.read_block()
+    }
+
+    pub fn size(entry: &Entry) -> Option<i64> {
+        entry.size
+    }
+
+    /// `archive_entry_acl_from_text()`: `false` if something is wrong with it and left out, `None` if it does not go together with what is there
+    pub fn parse_acl(entry: &mut Entry, text: &[u8], type_: AclType) -> Option<bool> {
+        let charset = Charset::of_environment();
+        match entry.acl.parse(&mut entry.mode, text, type_, &charset) {
+            Parsed::All => Some(true),
+            Parsed::Some => Some(false),
+            Parsed::Refused => None,
+        }
+    }
+}
 
 /// Up to the first zero, as strings end in C.
 fn until_nul(s: &[u8]) -> &[u8] {

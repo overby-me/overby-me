@@ -286,13 +286,13 @@ impl Cpio {
             entry.set_hardlink(&link.name);
             link.left -= 1;
             if link.left == 0 {
-                self.links_size -= link.name.len();
+                self.links_size -= link.name.len() + limits::ITEM;
                 self.links.remove(&key);
             }
             return Ok(());
         }
         let name = entry.pathname.clone().unwrap_or_default();
-        self.links_size += name.len();
+        self.links_size += name.len() + limits::ITEM;
         if self.links_size > limits::CPIO_LINKS {
             return c.fail(Status::Fatal, "Out of memory adding file to list");
         }

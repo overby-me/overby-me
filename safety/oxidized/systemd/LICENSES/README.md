@@ -8,7 +8,7 @@ it has the licenses of the sources that it comes from.
 | Everything that nothing else is said about, `libsystemd.so.0` and `libudev.so.1` included | [LGPL-2.1-or-later](../LICENSE) |
 | `crates/udev`: `systemd-udevd`, `udevadm` and the programs of udev | [GPL-2.0-or-later](GPL-2.0-or-later.txt) |
 | `chid.rs`, computer hardware IDs | [BSD-3-Clause](BSD-3-Clause.txt) |
-| `crates/sd-archive`, from libarchive | [BSD-2-Clause](../crates/sd-archive/LICENSE-libarchive) |
+| `crates/sd-archive`, from libarchive, with a file of its tests | [BSD-2-Clause](../crates/sd-archive/LICENSE-libarchive) |
 | `crates/sd-crypt-hash`, from libxcrypt | [BSD-2-Clause, 0BSD](../crates/sd-crypt-hash/LICENSE-libxcrypt), and LGPL-2.1-or-later |
 | `crates/sd-pwquality`, from libpwquality | [BSD-3-Clause](../crates/sd-pwquality/LICENSE-libpwquality), but `cracklib.rs` and `dictionary.rs` LGPL-2.1-or-later |
 | `crates/sd-xkb`, from libxkbcommon | [MIT, HPND](../crates/sd-xkb/LICENSE-libxkbcommon), and LGPL-2.1-or-later |

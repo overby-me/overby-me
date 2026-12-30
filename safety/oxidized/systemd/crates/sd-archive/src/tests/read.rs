@@ -91,11 +91,74 @@ fn endless_attributes() {
     assert_eq!(error, "Extended attributes too large");
 }
 
+/// Hardly anything has to be there for each of these.
+#[test]
+fn endless_tiny_attributes() {
+    let record = b"23 LIBARCHIVE.xattr.a=\n".to_vec();
+    let times = limits::XATTRS / limits::ITEM;
+    let start = header("x", b'x', record.len() * times, USTAR);
+    let error = error_of(repeat(start, record, times));
+    assert_eq!(error, "Extended attributes too large");
+}
+
+/// Headers of files that have one more link, without a name. Each file is another one.
+struct TinyLinks(u32);
+
+impl Source for TinyLinks {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let mut n = 0;
+        for entry in buffer.as_chunks_mut::<112>().0 {
+            entry.fill(b'0');
+            entry[..6].copy_from_slice(b"070701");
+            entry[6..14].copy_from_slice(format!("{:08x}", self.0).as_bytes());
+            entry[14..22].copy_from_slice(b"000081a4");
+            entry[38..46].copy_from_slice(b"00000002");
+            entry[94..102].copy_from_slice(b"00000001");
+            entry[110..].fill(0);
+            self.0 += 1;
+            n += entry.len();
+        }
+        Ok(n)
+    }
+
+    fn skip(&mut self, _n: u64) -> std::io::Result<u64> {
+        Ok(0)
+    }
+}
+
+#[test]
+fn endless_tiny_links() {
+    let mut r = Reader::from_source(Box::new(TinyLinks(0))).unwrap();
+    let mut n = 0;
+    let error = loop {
+        match r.next_entry() {
+            Ok(Some((e, _))) => {
+                assert_eq!(e.pathname.as_deref(), Some(&b""[..]));
+                n += 1;
+            }
+            r => break r.unwrap_err().to_string(),
+        }
+    };
+    assert_eq!(error, "Out of memory adding file to list");
+    assert_eq!(n, limits::CPIO_LINKS / limits::ITEM);
+}
+
+/// gzip that contains itself, `test_read_filter_gzip_recursive.gz` of libarchive. Decompressing is the business of others.
+#[test]
+fn nothing_is_decompressed() {
+    let error = |data: &[u8]| {
+        let r = Reader::from_source(Box::new(repeat(data.to_vec(), Vec::new(), 0)));
+        r.err().unwrap().to_string()
+    };
+    let data = include_bytes!("recursive.gz");
+    assert_eq!(error(data), "Unrecognized archive format");
+}
+
 #[test]
 fn endless_links() {
     // Files of which there is always one more link
     let mut l = Vec::new();
-    for i in 0..300 {
+    for i in 0..20 {
         let fields = [i, 0o100644, 0, 0, 2, 0, 0, 0, 0, 0, 0, 1 << 20, 0];
         l.extend(b"070701");
         l.extend(fields.iter().flat_map(|f| format!("{f:08x}").into_bytes()));
@@ -112,7 +175,7 @@ fn endless_links() {
         }
     };
     assert_eq!(error, "Out of memory adding file to list");
-    assert!((250..=257).contains(&n), "{n}");
+    assert_eq!(n, 15);
 }
 
 /// Contents that go beyond what the entry says never get into the file.

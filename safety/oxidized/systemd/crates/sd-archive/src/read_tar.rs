@@ -1163,7 +1163,7 @@ impl Tar {
         Self::with_value(c, n, what, |v, _| {
             let (name, value) = f(v).ok_or((Status::Warn, None))?;
             let name = until_nul(&name).to_vec();
-            *total += name.len() + value.len();
+            *total += name.len() + value.len() + limits::ITEM;
             if *total > limits::XATTRS {
                 let message = "Extended attributes too large".into();
                 return Err((Status::Fatal, Some(message)));

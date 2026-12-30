@@ -224,6 +224,18 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// `archive_read_data_block()`: a piece of the contents with its offset, or `None` and where they end.
+    pub(crate) fn read_block(&mut self) -> Result<(i64, Option<&[u8]>)> {
+        let data = self.format.read_data(&mut self.context);
+        match data.map_err(|_e| Error(self.message()))? {
+            Data::Piece(offset, length) => {
+                let block = self.context.input.ahead(1).unwrap_or_default();
+                Ok((offset, Some(block.get(..length).unwrap_or(block))))
+            }
+            Data::End(end) => Ok((end, None)),
+        }
+    }
+
     /// Writes the contents of the entry. Where it has holes the descriptor goes ahead, if that is a regular file, so somebody has to set
     /// its size in the end.
     pub fn read_data_into_fd(&mut self, fd: BorrowedFd) -> Result {
