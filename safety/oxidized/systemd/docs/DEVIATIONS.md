@@ -172,11 +172,10 @@ Only with the build option `cLibrary`, see [ARCHITECTURE.md](ARCHITECTURE.md#wit
   does not end. journal-remote still reads a pipe whose writer is gone.
 - **Fixed**: `journalctl --follow | grep -m1 ...` ends with status 0. C is often killed by `SIGPIPE` if entries keep coming.
 - **Gap**: the level in `Compression=` of journal-upload has no effect for zstd, where it is always 3, the default, and for LZ4.
-- **Gap**: `--grep=` and `LogFilterPatterns=` have a matcher of their own, which knows PCRE2's syntax but only bytes, as if PCRE2
-  was built without Unicode: `(*UTF)` and `(*UCP)` at the start of a pattern are refused. Of the properties in `\p{...}` there are
-  the general categories, `Latin`, `Common` and those that PCRE2 adds, but no other scripts and no binary properties.
 - **Accepted**: a pattern that takes too much time or memory gives up at another point than PCRE2 does, often sooner. journald ignores
-  the patterns of a unit if they need more than 64 MiB.
+  the patterns of a unit if they need more than 64 MiB. A pattern whose sets of characters have more than a million ranges together is
+  refused as too large. What `\C` leads to in the middle of a character with `(*UTF)` is undefined according to PCRE2, and can be something
+  else here.
 - **Fixed**: `b*(?:a){0,2}+\w` matches `baa`. PCRE2 10.49 does not go back into a loop if what follows is atomic and can be empty.
   `^\R?.$` matches `\r`, and `.(ab|\1?)` matches `x`: optimizations of PCRE2 take that for impossible.
 - **Accepted**: `--vacuum-size=` and its relatives, and journald, skip journal files whose names are not UTF-8. Whatever reads a journal

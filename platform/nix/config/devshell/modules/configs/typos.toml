@@ -369,5 +369,7 @@ extend-exclude = [
   "safety/oxidized/systemd/crates/sd-dissect/src/tests/crypto_util.rs",
   # Patterns and subjects from PCRE2's tests: abd, baNOTcccd.
   "safety/oxidized/systemd/crates/sd-basic/src/tests/pcre2.txt",
+  # Short names of scripts: Beng, Maka, Vai.
+  "safety/oxidized/systemd/crates/sd-basic/src/pcre2_util/tables.rs",
 ]
 ignore-hidden = false

@@ -125,6 +125,117 @@ fn verbs() {
     assert_eq!(find("user(*SKIP)(*F)|ser", "user ser"), Some(5..8));
 }
 
+#[test]
+fn characters_instead_of_bytes() {
+    assert_eq!(find(".", "é"), Some(0..1));
+    assert_eq!(find("(*UTF).", "é"), Some(0..2));
+    assert_eq!(find("(*UTF8)^.{3}$", "日本語"), Some(0..9));
+    assert_eq!(find("(*UTF)[^a]*?ü", "aéüü"), Some(1..5));
+    assert_eq!(find("(*UTF)(?<=é.)x", "aéüx"), Some(5..6));
+    assert_eq!(find(r"(*UTF)\x{1f600}+", "a😀😀"), Some(1..9));
+    assert_eq!(find(r"(*UTF)\N{U+e9}", "é"), Some(0..2));
+    assert_eq!(find("(*UTF)(?<größe>x)\\k<größe>", "axx"), Some(1..3));
+    // Neither do starting points lie within a character.
+    assert_eq!(
+        find("(*UTF)(*ANY).*(?<=..)", "я\u{2028}\u{378}ı"),
+        Some(5..9)
+    );
+    assert_eq!(find(r"(*UTF)\w", "é"), None);
+    assert_eq!(find(r"(*UTF)(*UCP)\w", "é"), Some(0..2));
+    assert_eq!(find(r"(*UCP)(*UTF)\d+\b", "a٣٤ "), Some(1..5));
+    assert_eq!(find(r"(*UTF)\R\h", "a\u{2028}\u{3000}"), Some(1..7));
+}
+
+#[test]
+fn case_of_all_letters() {
+    assert_eq!(find("(?i)é", "É"), None);
+    assert_eq!(find("(*UTF)(?i)é", "É"), Some(0..2));
+    assert_eq!(find("(*UTF)(?i)σ+", "aΣσς"), Some(1..7));
+    assert_eq!(find("(*UTF)(?i)k", "\u{212a}"), Some(0..3));
+    assert_eq!(find("(*UTF)(?ir)k", "\u{212a}"), None);
+    assert_eq!(
+        find("(*UTF)(*CASELESS_RESTRICT)(?i)[^k]", "k\u{212a}"),
+        Some(1..4)
+    );
+    assert_eq!(
+        find("(*UTF)(*TURKISH_CASING)(?i)i", "Iı\u{130}"),
+        Some(3..5)
+    );
+    assert_eq!(find("(*UTF)(?i)[à-ý]", "É"), Some(0..2));
+    // The two have different lengths.
+    assert_eq!(find(r"(*UTF)(?i)(.)\1", "\u{23a}\u{2c65}"), Some(0..5));
+}
+
+#[test]
+fn properties_graphemes_and_scripts() {
+    assert_eq!(find(r"(*UTF)\p{Greek}+", "aβγ"), Some(1..5));
+    assert_eq!(find(r"(*UTF)\P{Script=Latin}", "aβ"), Some(1..3));
+    assert_eq!(find(r"(*UTF)\p{Emoji_Presentation}", "1😀"), Some(1..5));
+    assert_eq!(find(r"(*UTF)\p{bidi_class:AL}", "aع"), Some(1..3));
+    assert_eq!(find(r"(*UTF)[\p{Lu}\p{^L}]", "aé1"), Some(3..4));
+    assert_eq!(find(r"(*UTF)(?[ \p{L} - [a-z] ])", "aé"), Some(1..3));
+    // A letter with an accent, a syllable, two flags, and a family
+    assert_eq!(find(r"(*UTF)^\X$", "e\u{301}"), Some(0..3));
+    assert_eq!(find(r"(*UTF)^\X$", "\u{1112}\u{1161}\u{11ab}"), Some(0..9));
+    assert_eq!(find(r"(*UTF)^\X{2}$", "🇩🇪🇩🇰"), Some(0..16));
+    assert_eq!(find(r"(*UTF)^\X$", "👩\u{200d}👧"), Some(0..11));
+    assert_eq!(find(r"(*UTF)(*sr:\w+)\b", "ab"), Some(0..2));
+    let run = |s| find(r"(*UTF)(*UCP)^(*sr:\w+)$", s).is_some();
+    assert!(run("paypal") && run("漢かナ") && run("한漢") && run("ab12"));
+    assert!(!run("pаypal") && !run("한か") && !run("1٣"));
+}
+
+#[test]
+fn what_is_not_utf8() {
+    for (subject, e) in [
+        (
+            &b"a\x80"[..],
+            "UTF-8 error: isolated byte with 0x80 bit set",
+        ),
+        (b"\xc3", "UTF-8 error: 1 byte missing at end"),
+        (b"\xe2(\xa1", "UTF-8 error: byte 2 top bits not 0x80"),
+        (
+            b"\xed\xa0\x80",
+            "UTF-8 error: code points 0xd800-0xdfff are not defined",
+        ),
+        (b"\xc1\x81", "UTF-8 error: overlong 2-byte sequence"),
+        (
+            b"\xf4\x90\x80\x80",
+            "UTF-8 error: code points greater than 0x10ffff are not defined",
+        ),
+        (b"\xff", "UTF-8 error: illegal byte (0xfe or 0xff)"),
+    ] {
+        assert_eq!(
+            Pattern::new(b"(*UTF)x", false).unwrap().find(subject),
+            Err(e)
+        );
+        assert_eq!(Pattern::new(b"x", false).unwrap().find(subject), Ok(None));
+    }
+    let error = |p: &str| Pattern::new(p.as_bytes(), false).unwrap_err();
+    assert_eq!(
+        error(r"(*UTF)\x{d800}"),
+        "disallowed Unicode code point (>= 0xd800 && <= 0xdfff)"
+    );
+    assert_eq!(
+        error(r"(*UTF)(?<=\C)"),
+        "\\C is not allowed in a lookbehind assertion in UTF-8 mode"
+    );
+    assert_eq!(
+        error("(*UCP)(*TURKISH_CASING)i"),
+        "PCRE2_EXTRA_TURKISH_CASING requires UTF in 8-bit mode"
+    );
+}
+
+/// PCRE2 tries what is in front of an assertion again after a `(*THEN)` behind it.
+#[test]
+fn verbs_after_assertions() {
+    assert_eq!(find("^.*(*THEN)b", "abcab"), None);
+    assert_eq!(find("^.*(?=)(*THEN)b", "abcab"), Some(0..5));
+    assert_eq!(find("^.*?(?(?=a)a(*THEN)b|c)", "ac"), None);
+    assert_eq!(find("(?<!(?:a|(*SKIP)))", "abcab"), Some(2..2));
+    assert_eq!(find("(?<!a|(*SKIP))", "abcab"), None);
+}
+
 /// What a line of `pcre2.txt` stands for
 fn unescape(s: &str) -> Vec<u8> {
     let mut all = Vec::new();
@@ -201,6 +312,14 @@ fn a_pattern_cannot_take_all_memory() {
         "match limit exceeded"
     );
     let nested = |n| format!("{}{}", "(".repeat(n), ")".repeat(n));
+    // Each of these has more than a thousand ranges.
+    let many: String = (0x4000..0x4800)
+        .map(|c| format!("[\\p{{Lu}}\\x{{{c:x}}}]"))
+        .collect();
+    assert_eq!(
+        find(&format!("(*UTF){many}")).unwrap_err(),
+        "regular expression is too large"
+    );
     assert_eq!(find(&nested(250)), Ok(Some(0..0)));
     assert_eq!(
         find(&nested(251)).unwrap_err(),

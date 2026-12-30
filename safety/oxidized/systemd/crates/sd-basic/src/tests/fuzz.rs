@@ -8,6 +8,7 @@ use crate::calendarspec::{
 use crate::env_file::{load_env_data, load_env_data_pairs};
 use crate::hostname_setup::read_etc_hostname_stream;
 use crate::log::fuzz_setup_logging;
+use crate::pcre2_util::Pattern;
 use crate::time::{
     TimestampStyle, USEC_PER_SEC, format_timestamp, format_timestamp_style, parse_nsec, parse_sec,
     parse_sec_def_infinity, parse_sec_fix_0, parse_time, parse_timestamp, timezone_is_valid,
@@ -125,5 +126,63 @@ fn fuzz_bus_label() {
         .run(|data| {
             let label = String::from_utf8_lossy(data);
             let _ = bus_label_escape(&bus_label_unescape(&label));
+        });
+}
+
+/// A pattern, a zero byte and what it is searched in. The first byte says whether it is about characters.
+#[test]
+#[ignore = "takes long"]
+fn fuzz_pattern() {
+    fuzz_setup_logging();
+    Target::without_corpus("fuzz-pattern")
+        .seeds([
+            &b"\0a+(b|c)*?d\\1\0aabcbd"[..],
+            "\u{1}(?i)\\p{L}+\\X(*sr:é.)\0Éé한é.".as_bytes(),
+            "\u{3}[[:^alpha:]\\w-[α-ω]]{2,}(?<=.)\\b\0a αβ\u{300}".as_bytes(),
+            b"\x01(?<n>x)(?&n)(?(1)\\C|(*SKIP))$\0\xc3\xa9xx",
+            b"\x02(?[\\d & [1-3] + !\\W])\\R|\\k<n>(?<n>\\N{U+e9})\0 1\r\n",
+        ])
+        .words([
+            "(*UTF)",
+            "(*UCP)",
+            "(*SKIP)",
+            "(*THEN)",
+            "(*ACCEPT)",
+            "(*asr:",
+            "(?<=",
+            "(?!",
+            "(?>",
+            "(?|",
+            "(?R)",
+            "(?(1)",
+            "(?[",
+            "\\p{",
+            "\\X",
+            "\\C",
+            "\\K",
+            "\\Q",
+            "\\x{",
+            "[[:alpha:]]",
+            "{2,3}",
+            "{0}",
+        ])
+        .max_len(1000)
+        .run(|data| {
+            let Some((first, data)) = data.split_first() else {
+                return;
+            };
+            let (pattern, subject) = match data.iter().position(|c| *c == 0) {
+                Some(n) => (&data[..n], &data[n + 1..]),
+                None => (data, &b"a\xc3\xa9 1"[..]),
+            };
+            let start = ["", "(*UTF)", "(*UCP)", "(*UTF)(*UCP)"][usize::from(first & 3)];
+            // Its limit for steps back is for ten times as long as a round should take.
+            let pattern = [b"(*LIMIT_MATCH=100000)", start.as_bytes(), pattern].concat();
+            let Ok(p) = Pattern::new(&pattern, first & 4 != 0) else {
+                return;
+            };
+            if let Ok(Some(range)) = p.find(subject) {
+                assert!(range.start <= range.end && range.end <= subject.len());
+            }
         });
 }

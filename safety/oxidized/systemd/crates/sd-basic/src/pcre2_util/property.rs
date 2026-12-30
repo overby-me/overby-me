@@ -1,103 +1,156 @@
-//! The Unicode properties of the first 256 characters.
+//! The Unicode properties of `\p{...}`, and what escape sequences and named classes stand for with `(*UCP)`.
 
-use super::syntax::Set;
+use super::set::Set;
+use super::tables::{
+    BIDI, CATEGORIES, FLAG_OFFSETS, FLAGS, MEANINGS, NAMES, SCRIPT_EXTENSIONS, SCRIPT_LISTS,
+    SCRIPTS,
+};
+use super::unicode::{categories, category_mask, set_where};
 
-/// The general categories, by their first letter. ASCII letters and digits are not in it.
-const CATEGORIES: [(&[u8], &[u8]); 15] = [
-    (b"lo", &[0xaa, 0xba]),
-    (b"no", &[0xb2, 0xb3, 0xb9, 0xbc, 0xbd, 0xbe]),
-    (b"pc", b"_"),
-    (b"pd", b"-"),
-    (b"ps", b"([{"),
-    (b"pe", b")]}"),
-    (b"pi", &[0xab]),
-    (b"pf", &[0xbb]),
-    (b"po", b"!\"#%&'*,./:;?@\\\xa1\xa7\xb6\xb7\xbf"),
-    (b"sm", b"+<=>|~\xac\xb1\xd7\xf7"),
-    (b"sc", b"$\xa2\xa3\xa4\xa5"),
-    (b"sk", b"^`\xa8\xaf\xb4\xb8"),
-    (b"so", &[0xa6, 0xa9, 0xae, 0xb0]),
-    (b"zs", b" \xa0"),
-    (b"cf", &[0xad]),
-];
-
-fn is_lower(c: u8) -> bool {
-    c.is_ascii_lowercase() || matches!(c, 0xb5 | 0xdf..=0xf6 | 0xf8..=0xff)
+/// `\h`
+pub fn horizontal_space() -> Set {
+    #[rustfmt::skip]
+    let bounds = [
+        0x09, 0x0a, 0x20, 0x21, 0xa0, 0xa1, 0x1680, 0x1681, 0x180e, 0x180f, 0x2000, 0x200b, 0x202f, 0x2030, 0x205f, 0x2060, 0x3000,
+        0x3001,
+    ];
+    Set::of_bounds(&bounds)
 }
 
-fn is_upper(c: u8) -> bool {
-    c.is_ascii_uppercase() || matches!(c, 0xc0..=0xd6 | 0xd8..=0xde)
+/// `\v`
+pub fn vertical_space() -> Set {
+    Set::of_bounds(&[0x0a, 0x0e, 0x85, 0x86, 0x2028, 0x202a])
 }
 
-/// All that start with `name`, which is one or two letters.
-fn category(name: &[u8]) -> Set {
-    let has = |category: &[u8]| category.starts_with(name);
-    let mut s = Set::of(|c| {
-        has(b"ll") && is_lower(c)
-            || has(b"lu") && is_upper(c)
-            || has(b"nd") && c.is_ascii_digit()
-            || has(b"cc") && (c < 0x20 || matches!(c, 0x7f..=0x9f))
-    });
-    for (category, bytes) in CATEGORIES {
-        if has(category) {
-            bytes.iter().for_each(|c| s.insert(*c));
-        }
-    }
+/// `\s` with `(*UCP)`
+pub fn space() -> Set {
+    let mut s = categories(&["Z"]);
+    s.union(&horizontal_space());
+    s.union(&vertical_space());
     s
 }
 
-/// `name` has no upper case letters and no separators. `None` if there is no such property, or none that matters here.
-pub fn find(name: &[u8], caseless: bool) -> Option<Set> {
-    let cased = || Set::of(|c| is_lower(c) || is_upper(c));
-    let latin = || {
-        let mut s = cased();
-        s.union(&category(b"lo"));
-        // The micro sign is Common.
-        Set::of(|c| s.contains(c) && c != 0xb5)
-    };
-    let with = |a: &[u8], b: &[u8]| {
-        let mut s = category(a);
-        s.union(&category(b));
+/// `\w` with `(*UCP)`
+pub fn word() -> Set {
+    categories(&["L", "N", "Mn", "Pc"])
+}
+
+/// Letters that have a case
+pub fn cased() -> Set {
+    categories(&["Ll", "Lu", "Lt"])
+}
+
+/// A named class like `[:alpha:]` with `(*UCP)`. `None` for `ascii`, and if there is none. Case matters even if it does not elsewhere in
+/// the pattern, as in PCRE2.
+pub fn posix_class(name: &[u8]) -> Option<Set> {
+    let isolates = |with_separator: bool| {
+        let mut s = Set::of_chars(&[0x61c, 0x2066, 0x2067, 0x2068, 0x2069]);
+        if with_separator {
+            s.union(&Set::of_chars(&[0x180e]));
+        }
         s
     };
-    let script = |name: &[u8], with_extensions: bool| match name {
-        b"latin" | b"latn" => {
-            let mut s = latin();
-            if with_extensions {
-                s.insert(0xb7);
-            }
-            Some(s)
-        }
-        b"common" | b"zyyy" => Some(latin().inverted()),
-        _ => None,
-    };
-    if let Some(at) = name.iter().position(|c| matches!(c, b':' | b'=')) {
-        let (kind, value) = (&name[..at], &name[at + 1..]);
-        return match kind {
-            b"script" | b"sc" => script(value, false),
-            b"scriptextensions" | b"scx" => script(value, true),
-            _ => None,
-        };
-    }
+    let without = |a: Set, b: &Set| a.combined(b, |a, b| a && !b);
     Some(match name {
-        b"any" => Set::FULL,
-        b"ascii" => Set::of(|c| c.is_ascii()),
-        b"l&" | b"lc" => cased(),
-        b"lu" | b"ll" | b"lt" if caseless => cased(),
-        b"c" | b"l" | b"m" | b"n" | b"p" | b"s" | b"z" => category(name),
-        b"cc" | b"cf" | b"ll" | b"lo" | b"lu" | b"nd" | b"no" | b"pc" | b"pd" | b"pe" | b"pf"
-        | b"pi" | b"po" | b"ps" | b"sc" | b"sk" | b"sm" | b"so" | b"zs" => category(name),
-        b"cn" | b"co" | b"cs" | b"lm" | b"lt" | b"mc" | b"me" | b"mn" | b"nl" | b"zl" | b"zp" => {
-            Set::EMPTY
-        }
-        b"xan" => with(b"l", b"n"),
-        b"xwd" => {
-            let mut s = with(b"l", b"n");
-            s.insert(b'_');
+        b"alpha" => categories(&["L"]),
+        b"lower" => categories(&["Ll"]),
+        b"upper" => categories(&["Lu"]),
+        b"alnum" => categories(&["L", "N"]),
+        b"blank" => horizontal_space(),
+        b"cntrl" => categories(&["Cc"]),
+        b"digit" => categories(&["Nd"]),
+        b"graph" => without(
+            categories(&["L", "M", "N", "P", "S", "Cf"]),
+            &isolates(true),
+        ),
+        b"print" => without(
+            categories(&["L", "M", "N", "P", "S", "Cf", "Zs"]),
+            &isolates(false),
+        ),
+        b"punct" => {
+            let mut s = categories(&["P"]);
+            s.union(&Set::of(|c| b"$+<=>^`|~".contains(&c)));
             s
         }
-        b"xsp" | b"xps" => Set::of(|c| matches!(c, b' ' | 0x09..=0x0d | 0x85 | 0xa0)),
-        b"xuc" => Set::of(|c| matches!(c, b'$' | b'@' | b'`') || c >= 0xa0),
-        _ => return script(name, true),
+        b"space" => space(),
+        b"word" => word(),
+        b"xdigit" => {
+            let mut s = Set::of(|c| c.is_ascii_hexdigit());
+            for (from, to) in [(0xff10, 0xff19), (0xff21, 0xff26), (0xff41, 0xff46)] {
+                s.union(&Set::of_range(from, to));
+            }
+            s
+        }
+        _ => return None,
+    })
+}
+
+fn flag(i: usize) -> Set {
+    let data = &FLAGS[usize::from(FLAG_OFFSETS[i])..usize::from(FLAG_OFFSETS[i + 1])];
+    let mut bounds = Vec::new();
+    let (mut at, mut n, mut shift) = (0, 0, 0);
+    for byte in data {
+        n |= u32::from(byte & 0x7f) << shift;
+        shift += 7;
+        if byte & 0x80 == 0 {
+            at += n;
+            bounds.push(at);
+            (n, shift) = (0, 0);
+        }
+    }
+    Set::of_bounds(&bounds)
+}
+
+/// `name` has no upper case letters and no separators.
+pub fn find(name: &[u8], caseless: bool) -> Option<Set> {
+    let (kind, name) = match name.iter().position(|c| matches!(c, b':' | b'=')) {
+        Some(at) => (Some(&name[..at]), &name[at + 1..]),
+        None => (None, name),
+    };
+    let is_bidi = matches!(kind, Some(b"bidiclass" | b"bc"));
+    let is_script = matches!(kind, Some(b"script" | b"sc" | b"scriptextensions" | b"scx"));
+    if kind.is_some() && !is_bidi && !is_script {
+        return None;
+    }
+    let i = NAMES.split_ascii_whitespace().position(|n| {
+        let n = n.as_bytes();
+        if is_bidi {
+            n.strip_prefix(b"bidi") == Some(name)
+        } else {
+            n == name
+        }
+    })?;
+    let (meaning, value) = (MEANINGS[i] >> 8, u32::from(MEANINGS[i] & 0xff));
+    if is_script && meaning != 3 {
+        return None;
+    }
+    Some(match (meaning, value) {
+        (0, i) => categories(&[["C", "L", "M", "N", "P", "S", "Z"][i as usize]]),
+        (1, 0) => Set::FULL,
+        (1, 1) => cased(),
+        (1, 2) => categories(&["L", "N"]),
+        (1, 3) => space(),
+        (1, 4) => word(),
+        (1, 5) => {
+            let mut s = Set::of_bounds(&[0xa0, 0xd800, 0xe000]);
+            s.union(&Set::of(|c| b"$@`".contains(&c)));
+            s
+        }
+        (1, _) => Set::of(|c| c.is_ascii()),
+        (2, i) if caseless && category_mask(&["Ll", "Lt", "Lu"]) & 1 << i != 0 => cased(),
+        (2, i) => set_where(&CATEGORIES, 8, |v| v == i),
+        (3, i) => {
+            let mut s = set_where(&SCRIPTS, 8, |v| v == i);
+            if !matches!(kind, Some(b"script" | b"sc")) {
+                s.union(&set_where(&SCRIPT_EXTENSIONS, 11, |at| {
+                    let at = at as usize;
+                    let others = at + 1..=at + usize::from(SCRIPT_LISTS[at]);
+                    SCRIPT_LISTS[others].contains(&(i as u8))
+                }));
+            }
+            s
+        }
+        (4, i) => set_where(&BIDI, 8, |v| v == i),
+        (_, i) => flag(i as usize),
     })
 }

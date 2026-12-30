@@ -2,16 +2,18 @@
 
 use std::collections::HashMap;
 
+use super::set::{Bytes, Set};
 use super::syntax::{
     Assertion, E_GROUP_TOO_BIG, E_KEEP_IN_LOOK, E_NO_SUCH_GROUP, GROUP_MAX, Greed, Look, Node,
-    Reference, Set, Syntax, Test, Verb,
+    Reference, Syntax, Test, Verb,
 };
-use super::{Error, Parse};
+use super::unicode::Casing;
+use super::{E_TOO_LARGE, Error, Parse};
 
-const E_TOO_LARGE: Error = "regular expression is too large";
 const E_LOOKBEHIND: Error = "length of lookbehind assertion is not limited";
 const E_CONDITION_BRANCHES: Error = "conditional subpattern contains more than two branches";
 const E_DEFINE_BRANCHES: Error = "DEFINE subpattern contains more than one branch";
+const E_LOOKBEHIND_BYTE: Error = "\\C is not allowed in a lookbehind assertion in UTF-8 mode";
 const E_LOOKBEHIND_COMPLICATED: Error = "lookbehind is too complicated";
 const E_LOOKBEHIND_LONG: Error = "lookbehind assertion is too long";
 const E_LOOKBEHIND_BRANCH: Error = "branch too long in variable-length lookbehind assertion";
@@ -23,8 +25,11 @@ const PROGRAM_MAX: usize = 1 << 17;
 
 pub enum Inst {
     Byte(u8),
+    /// A byte, or a character in UTF-8
     Set(usize),
     NotNewline,
+    AnyByte,
+    Grapheme,
     /// A set repeated: the only loop that most patterns have, and the one that needs no stack entry per round
     Many {
         set: usize,
@@ -32,6 +37,8 @@ pub enum Inst {
         max: usize,
         lazy: bool,
     },
+    /// The same for `\X`, but greedy
+    ManyGraphemes(usize, usize),
     /// Tries the first, then the second.
     Split(usize, usize),
     /// Goes on, and if that fails to the next branch of the group.
@@ -56,11 +63,13 @@ pub enum Inst {
     Keep,
     /// Records the position in a register.
     Mark(usize),
+    /// Fails unless everything since the mark can be of one script.
+    ScriptRun(usize),
     /// Goes there if nothing was matched since the mark, which would go on forever.
     ExitIfEmpty(usize, usize),
     Assertion(Assertion),
     /// To the first group of the list that is set
-    Backreference(usize, bool),
+    Backreference(usize, Option<Casing>),
     /// Goes there unless a group of the list is set.
     UnlessGroup(usize, usize),
     /// Goes there unless a group of the list is being called, or any with an empty list.
@@ -73,8 +82,10 @@ pub enum Inst {
         look: Look,
         next: usize,
         otherwise: Option<usize>,
+        /// Whether it begins with a branch of its own
+        has_branches: bool,
     },
-    /// Moves back by at most and at least so many bytes, in a lookbehind.
+    /// Moves back by at most and at least so many characters, in a lookbehind.
     Back(usize, usize),
     /// Fails if the position is not the one before that.
     Return,
@@ -82,6 +93,7 @@ pub enum Inst {
     Scan {
         groups: usize,
         next: usize,
+        has_branches: bool,
     },
     End,
     /// `keep` is the list of groups whose contents are not lost.
@@ -184,6 +196,7 @@ fn children(node: &Node) -> Vec<&Node> {
         Node::Cat(nodes) | Node::Alt(nodes) => nodes.iter().collect(),
         Node::Capture(_, n)
         | Node::Atomic(n)
+        | Node::ScriptRun(n)
         | Node::Look(_, n)
         | Node::Scan(_, n)
         | Node::Repeat { node: n, .. } => vec![n],
@@ -223,10 +236,12 @@ impl<'a> Compiler<'a> {
 
     fn set(&mut self, s: &Set) -> usize {
         let sets = &mut self.program.sets;
-        *self.known_sets.entry(*s).or_insert_with(|| {
-            sets.push(*s);
-            sets.len() - 1
-        })
+        if let Some(n) = self.known_sets.get(s) {
+            return *n;
+        }
+        self.known_sets.insert(s.clone(), sets.len());
+        sets.push(s.clone());
+        sets.len() - 1
     }
 
     fn list(&mut self, groups: Vec<usize>) -> usize {
@@ -274,6 +289,7 @@ impl<'a> Compiler<'a> {
             look,
             next: self.here(),
             otherwise: None,
+            has_branches: matches!(body, Node::Alt(_)),
         };
         Ok(at)
     }
@@ -328,10 +344,17 @@ impl<'a> Compiler<'a> {
     fn node(&mut self, node: &'a Node) -> Parse<()> {
         match node {
             Node::Empty => {}
-            Node::Byte(c) => {
-                self.push(Inst::Byte(*c))?;
+            Node::Char(c) => {
+                let mut buffer = [0; 4];
+                let bytes = encoded(*c, self.syntax.options.utf, &mut buffer);
+                for b in bytes {
+                    self.push(Inst::Byte(*b))?;
+                }
             }
-            Node::Set(s) => {
+            Node::AnyByte => {
+                self.push(Inst::AnyByte)?;
+            }
+            Node::Set(s) | Node::Class(s) => {
                 let s = self.set(s);
                 self.push(Inst::Set(s))?;
             }
@@ -339,16 +362,7 @@ impl<'a> Compiler<'a> {
                 self.push(Inst::NotNewline)?;
             }
             Node::Grapheme => {
-                self.push(Inst::Atomic)?;
-                let at = self.push(Inst::Fail)?;
-                self.push(Inst::Byte(b'\r'))?;
-                self.push(Inst::Byte(b'\n'))?;
-                let jump = self.push(Inst::Fail)?;
-                self.program.code[at] = Inst::Split(at + 1, self.here());
-                let all = self.set(&Set::FULL);
-                self.push(Inst::Set(all))?;
-                self.program.code[jump] = Inst::Jump(self.here());
-                self.push(Inst::End)?;
+                self.push(Inst::Grapheme)?;
             }
             Node::Cat(nodes) => nodes.iter().try_for_each(|n| self.node(n))?,
             Node::Alt(branches) => self.branches(branches, false, |c, b| c.node(b))?,
@@ -383,6 +397,12 @@ impl<'a> Compiler<'a> {
                 self.push(Inst::Atomic)?;
                 self.node(body)?;
                 self.push(Inst::End)?;
+            }
+            Node::ScriptRun(body) => {
+                let mark = self.new_mark();
+                self.push(Inst::Mark(mark))?;
+                self.node(body)?;
+                self.push(Inst::ScriptRun(mark))?;
             }
             Node::Assertion(a) => {
                 self.push(Inst::Assertion(*a))?;
@@ -419,6 +439,7 @@ impl<'a> Compiler<'a> {
                 self.program.code[at] = Inst::Scan {
                     groups,
                     next: self.here(),
+                    has_branches: matches!(**body, Node::Alt(_)),
                 };
             }
             Node::Verb(verb) => self.verb(verb)?,
@@ -514,10 +535,15 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    fn new_mark(&mut self) -> usize {
+        self.program.n_marks += 1;
+        self.program.n_marks - 1
+    }
+
     fn repeat(&mut self, node: &'a Node, min: u32, max: Option<u32>, lazy: bool) -> Parse<()> {
         let single = match node {
-            Node::Set(s) => Some(*s),
-            Node::Byte(c) => Some(Set::of(|x| x == *c)),
+            Node::Set(s) | Node::Class(s) => Some(Set::clone(s)),
+            Node::Char(c) => Some(Set::of_chars(&[*c])),
             _ => None,
         };
         if let Some(s) = single {
@@ -529,6 +555,11 @@ impl<'a> Compiler<'a> {
                 max,
                 lazy,
             })?;
+            return Ok(());
+        }
+        if matches!(node, Node::Grapheme) && !lazy {
+            let max = max.map_or(usize::MAX, |m| m as usize);
+            self.push(Inst::ManyGraphemes(min as usize, max))?;
             return Ok(());
         }
         if max == Some(0) {
@@ -559,8 +590,7 @@ impl<'a> Compiler<'a> {
                 0 => Some(self.push(Inst::Fail)?),
                 _ => None,
             };
-            let mark = self.program.n_marks;
-            self.program.n_marks += 1;
+            let mark = self.new_mark();
             let start = self.push(Inst::Mark(mark))?;
             self.node(node)?;
             let end = self.here() + 2;
@@ -587,13 +617,24 @@ impl<'a> Compiler<'a> {
     }
 }
 
-/// How many bytes a node matches: the least and the most
+/// A character as it is in the subject
+fn encoded(c: u32, utf: bool, buffer: &mut [u8; 4]) -> &[u8] {
+    match char::from_u32(c) {
+        Some(c) if utf => c.encode_utf8(buffer).as_bytes(),
+        _ => {
+            buffer[0] = c as u8;
+            &buffer[..1]
+        }
+    }
+}
+
+/// How many characters a node matches: the least and the most
 type Length = (usize, usize);
 
 /// How far the branches of the lookbehinds go back
 type Behind = HashMap<*const Node, Length>;
 
-/// Finds out about the lengths of the lookbehinds. Nodes there that match any number of bytes are errors.
+/// Finds out about the lengths of the lookbehinds. Nodes there that match any number of characters are errors.
 struct Lengths<'a, 'b> {
     groups: &'b [Option<&'a Node>],
     names: &'b HashMap<&'a [u8], Vec<usize>>,
@@ -696,7 +737,8 @@ impl<'a> Lengths<'a, '_> {
                 (0, 0)
             }
             Node::Empty | Node::Assertion(_) | Node::Keep | Node::Verb(_) => (0, 0),
-            Node::Byte(_) | Node::Set(_) | Node::NotNewline => (1, 1),
+            Node::Char(_) | Node::Set(_) | Node::Class(_) | Node::NotNewline => (1, 1),
+            Node::AnyByte => return Err(E_LOOKBEHIND_BYTE),
             Node::Grapheme => return Err(E_LOOKBEHIND),
             Node::Cat(nodes) => {
                 let mut all = (0, 0);
@@ -715,7 +757,7 @@ impl<'a> Lengths<'a, '_> {
             }
             Node::Capture(n, body) => self.of_group(*n, body)?,
             Node::Alt(_) => self.of_any(node)?,
-            Node::Atomic(n) => self.of_any(n)?,
+            Node::Atomic(n) | Node::ScriptRun(n) => self.of_any(n)?,
             // These may even be repeated without limit.
             Node::Repeat { node, .. }
                 if matches!(
@@ -792,23 +834,32 @@ impl<'a> Lengths<'a, '_> {
 /// Where to try to find a match
 pub enum Starts {
     Everywhere,
-    At(Box<Set>),
+    /// At one of these bytes
+    At(Box<Bytes>),
     /// Only at the start of the subject
     Anchored,
     /// Only at the start of a line, for example with `.*` in front: if it does not match here it does not a few bytes later.
     Lines,
 }
 
+fn first_byte(c: u32, utf: bool) -> Bytes {
+    let byte = encoded(c, utf, &mut [0; 4])[0];
+    Bytes::of(|b| b == byte)
+}
+
 /// The bytes a match can start with, and whether it can also be empty. `None` if that is not known.
-fn first(node: &Node) -> Option<(Set, bool)> {
+fn first(node: &Node, utf: bool) -> Option<(Bytes, bool)> {
+    let first = |n| first(n, utf);
     Some(match node {
         Node::Empty | Node::Look(..) | Node::Assertion(_) | Node::Keep | Node::Scan(..) => {
-            (Set::EMPTY, true)
+            (Bytes::EMPTY, true)
         }
-        Node::Byte(c) => (Set::of(|x| x == *c), false),
-        Node::Set(s) => (*s, false),
+        Node::Char(c) => (first_byte(*c, utf), false),
+        Node::Set(s) | Node::Class(s) if utf => (s.first_bytes(), false),
+        Node::Set(s) | Node::Class(s) => (*s.first(), false),
+        Node::AnyByte => (Bytes::FULL, false),
         Node::Cat(nodes) => {
-            let mut all = Set::EMPTY;
+            let mut all = Bytes::EMPTY;
             for n in nodes {
                 let (s, empty) = first(n)?;
                 all.union(&s);
@@ -819,7 +870,7 @@ fn first(node: &Node) -> Option<(Set, bool)> {
             (all, true)
         }
         Node::Alt(nodes) => {
-            let (mut all, mut any_empty) = (Set::EMPTY, false);
+            let (mut all, mut any_empty) = (Bytes::EMPTY, false);
             for n in nodes {
                 let (s, empty) = first(n)?;
                 all.union(&s);
@@ -827,8 +878,8 @@ fn first(node: &Node) -> Option<(Set, bool)> {
             }
             (all, any_empty)
         }
-        Node::Capture(_, n) | Node::Atomic(n) => first(n)?,
-        Node::Repeat { max: Some(0), .. } => (Set::EMPTY, true),
+        Node::Capture(_, n) | Node::Atomic(n) | Node::ScriptRun(n) => first(n)?,
+        Node::Repeat { max: Some(0), .. } => (Bytes::EMPTY, true),
         Node::Repeat { node, min, .. } => {
             let (s, empty) = first(node)?;
             (s, empty || *min == 0)
@@ -844,21 +895,16 @@ fn first(node: &Node) -> Option<(Set, bool)> {
 
 /// What a match starts with according to PCRE2, for which verbs do not count: `Err` if that is not known yet, `None` if it
 /// is not always the same letter.
-fn first_letter(node: &Node) -> Result<Option<Set>, ()> {
+fn first_letter(node: &Node, utf: bool) -> Result<Option<Bytes>, ()> {
+    let first_letter = |n| first_letter(n, utf);
     match node {
-        Node::Empty
-        | Node::Look(..)
-        | Node::Assertion(_)
-        | Node::Keep
-        | Node::Scan(..)
-        | Node::Repeat { max: Some(0), .. } => Err(()),
+        Node::Empty | Node::Look(..) | Node::Assertion(_) | Node::Keep | Node::Scan(..) => Err(()),
         Node::Verb(verb) if *verb != Verb::Accept => Err(()),
         Node::Condition(test, _) if matches!(**test, Test::Define) => Err(()),
-        Node::Byte(c) => Ok(Some(Set::of(|x| x == *c))),
+        Node::Char(c) => Ok(Some(first_byte(*c, utf))),
         Node::Set(s) => {
-            let is_letter =
-                |c: &u8| Set::of(|x| c.is_ascii_alphabetic() && x.eq_ignore_ascii_case(c)) == *s;
-            Ok((b'a'..=b'z').any(|c| is_letter(&c)).then_some(*s))
+            let is_letter = |c: u8| Set::of(|x| x.eq_ignore_ascii_case(&c)) == **s;
+            Ok((b'a'..=b'z').any(is_letter).then_some(*s.first()))
         }
         Node::Cat(nodes) => nodes
             .iter()
@@ -874,7 +920,7 @@ fn first_letter(node: &Node) -> Result<Option<Set>, ()> {
                 Ok(None)
             }
         }
-        Node::Capture(_, n) | Node::Atomic(n) => first_letter(n),
+        Node::Capture(_, n) | Node::Atomic(n) | Node::ScriptRun(n) => first_letter(n),
         Node::Repeat { node, min, .. } => {
             let s = first_letter(node)?;
             Ok(s.filter(|_| *min > 0))
@@ -895,18 +941,19 @@ fn all_begin_with(node: &Node, in_group: bool, f: &impl Fn(&Node, bool) -> bool)
     }
 }
 
-/// The last byte or letter that every match has to have
-fn required(node: &Node) -> Option<Set> {
+/// A byte of the last character or letter that every match has to have
+fn required(node: &Node, utf: bool) -> Option<Bytes> {
+    let required = |n| required(n, utf);
     match node {
-        Node::Byte(_) | Node::Set(_) => first_letter(node).ok().flatten(),
+        Node::Char(_) | Node::Set(_) => first_letter(node, utf).ok().flatten(),
         Node::Cat(nodes) => nodes.iter().rev().find_map(required),
-        Node::Capture(_, n) | Node::Atomic(n) => required(n),
+        Node::Capture(_, n) | Node::Atomic(n) | Node::ScriptRun(n) => required(n),
         Node::Repeat { node, min, .. } if *min > 0 => required(node),
         _ => None,
     }
 }
 
-pub fn required_byte(syntax: &Syntax) -> Option<Box<Set>> {
+pub fn required_byte(syntax: &Syntax) -> Option<Box<Bytes>> {
     let mut has_accept = false;
     visit(&syntax.node, &mut |n| {
         has_accept |= matches!(n, Node::Verb(Verb::Accept));
@@ -914,30 +961,33 @@ pub fn required_byte(syntax: &Syntax) -> Option<Box<Set>> {
     if has_accept || !syntax.options.optimize_start {
         return None;
     }
-    required(&syntax.node).map(Box::new)
+    required(&syntax.node, syntax.options.utf).map(Box::new)
 }
 
 pub fn starts(syntax: &Syntax) -> Starts {
-    let others = syntax.options.newline.others();
+    let utf = syntax.options.utf;
+    let as_parsed = |s: Set| if utf { s } else { s.narrow() };
+    let all = as_parsed(Set::FULL);
+    let others = syntax.options.newline.others().map(as_parsed);
     let has_dotstar = syntax.options.dotstar_anchor && !syntax.has_verbs;
     // `.*` that goes up to there
-    let is_dotstar = |n: &Node, in_group: bool, set: Option<Set>| match n {
+    let is_dotstar = |n: &Node, in_group: bool, set: Option<&Set>| match n {
         Node::Repeat {
             node,
             min: 0,
             max: None,
             greed: Greed::Greedy | Greed::Lazy,
-        } => matches!(&**node, Node::Set(s) if Some(*s) == set) && has_dotstar && !in_group,
+        } => matches!(&**node, Node::Set(s) if Some(&**s) == set) && has_dotstar && !in_group,
         _ => false,
     };
     if all_begin_with(&syntax.node, false, &|n, in_group| {
-        matches!(n, Node::Assertion(Assertion::Start)) || is_dotstar(n, in_group, Some(Set::FULL))
+        matches!(n, Node::Assertion(Assertion::Start)) || is_dotstar(n, in_group, Some(&all))
     }) {
         return Starts::Anchored;
     }
     if all_begin_with(&syntax.node, false, &|n, in_group| {
         matches!(n, Node::Assertion(Assertion::Start | Assertion::LineStart))
-            || is_dotstar(n, in_group, others)
+            || is_dotstar(n, in_group, others.as_ref())
     }) {
         return Starts::Lines;
     }
@@ -945,11 +995,11 @@ pub fn starts(syntax: &Syntax) -> Starts {
         return Starts::Everywhere;
     }
     if syntax.has_verbs
-        && let Ok(Some(s)) = first_letter(&syntax.node)
+        && let Ok(Some(s)) = first_letter(&syntax.node, utf)
     {
         return Starts::At(Box::new(s));
     }
-    match first(&syntax.node) {
+    match first(&syntax.node, utf) {
         Some((s, false)) => Starts::At(Box::new(s)),
         _ => Starts::Everywhere,
     }

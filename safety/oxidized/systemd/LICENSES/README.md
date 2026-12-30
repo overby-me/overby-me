@@ -13,6 +13,7 @@ it has the licenses of the sources that it comes from.
 | `crates/sd-pwquality`, from libpwquality | [BSD-3-Clause](../crates/sd-pwquality/LICENSE-libpwquality), but `cracklib.rs` and `dictionary.rs` LGPL-2.1-or-later |
 | `crates/sd-xkb`, from libxkbcommon | [MIT, HPND](../crates/sd-xkb/LICENSE-libxkbcommon), and LGPL-2.1-or-later |
 | `crates/sd-idn`, with data of Unicode | [Unicode-3.0](../crates/sd-idn/LICENSE-unicode) for `tables.rs`, LGPL-2.1-or-later for the rest |
+| `crates/sd-basic/src/pcre2_util`: `unicode.rs` is in part from PCRE2, `tables.rs` has data of Unicode | [BSD-3-Clause](../crates/sd-basic/src/pcre2_util/LICENSE), [Unicode-3.0](../crates/sd-basic/src/pcre2_util/LICENSE-unicode), LGPL-2.1-or-later for the rest |
 | `crates/sd-compress/src/zstd`, from libzstd | [BSD-3-Clause](../crates/sd-compress/src/zstd/LICENSE) |
 | `crates/sd-fido2/src/rust`, from libfido2 | [BSD-2-Clause](../crates/sd-fido2/LICENSE) |
 | `crates/sd-http`: some functions are from curl | [LGPL-2.1-or-later](../LICENSE), and that of [curl](../crates/sd-http/src/LICENSE) |

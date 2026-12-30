@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 333 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 350 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -192,6 +192,9 @@ three more.
 | elfutils 0.195 | data | 360 files | 345 | 343 | 15 are core files of other processors. `parse_elf()` says the same about all others with libdw and with ours, but for 2: the memory of a kernel, and a core file without a list of files, as Linux made them before 3.7. How many tests there are nobody knows, since nobody reads the sources. Two files of 4 GB are left out |
 | util-linux 2.42.4, `libsmartcols` | not run | 90 | 0 | 0 | nothing of ours stands in for it: systemd has its own tables, `format-table.c` |
 | broken file systems from the tests of e2fsprogs 1.47.4, btrfs-progs 7.3 and exfatprogs 1.4.4 | data | 425 | 425 | 425 | they are for programs that repair them. Here libblkid and ours have to say the same about each, to up to 23 questions, and something is found on 337. What crashes or never ends fails |
+| pcre2 10.49, `testdata/testinput*`: 1, 2, 4, 5, 9, 10, 15, 21, 22, 26 and 27 | data | 11,124 | 8,702 | 8,701 | they set options of the library that no pattern can set (extended classes 543, partial matches 586, callouts, anchors), or are about its functions to replace text (667) and to copy groups. The one that fails wants an error for less memory than ours needs |
+| pcre2 10.49, the same for its other matcher, `pcre2_dfa_match()`: 6 and 7 | data | 3,500 | 3,079 | 3,076 | the same reasons, and 10 patterns that this matcher refuses. It tells all matches at a place, so ours has to be one of them. The three that fail do so with `pcre2_match()` as well |
+| pcre2 10.49, the others: 3, 8, 11 to 14, 16 to 20, 23 to 25, 28 and 29 | not run | | 0 | 0 | about a locale, the size of compiled patterns, 16 and 32 bits, JIT, the POSIX functions, compiled patterns in files, a build without `\C`, conversion of globs, EBCDIC |
 
 ### Tests of p11-kit
 
@@ -245,9 +248,9 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
 | Number | Where | Needs |
 |-|-|-|
-| 87 | 37 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
+| 88 | 37 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
-| 16 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE` |
+| 22 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$PCRE2_TESTS`, `$UNICODE_DATA`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE` |
 | 14 | sd-http, sd-tls and journal-remote: compared with libcurl, [curl's own tests, x509-limbo, those of BoringSSL and OpenSSL, and tlsfuzzer](#tests-of-the-c-libraries) | `$LIBCURL`, and some minutes for one, `$CURL_TESTS`, and perl, stunnel, nghttpx and openssl for one, `$LIMBO`, `$LIBCRYPTO` and `$LIBGNUTLS`, `$BORINGSSL_TESTS`, `$OPENSSL_TESTS`, `$TLSFUZZER` |
 | 4 | sd-pam: compared with libpam, with upstream's pam_systemd.so, and [Linux-PAM's own tests](#tests-of-the-c-libraries) | `$LIBPAM`, `$PAM_SYSTEMD`, `$LINUX_PAM_TESTS` |
 | 25 | sd-shared and resolved: OpenSSL and the crates of `CRYPTO=rust` compared, with random input, [the vectors of OpenSSL and Wycheproof](#tests-of-the-c-libraries) and certificates of others | libcrypto, libssl, `openssl`, `$OPENSSL_TESTS`, `$WYCHEPROOF`, `$CERTIFICATES` |
@@ -388,7 +391,7 @@ The service manager, the exec helper and all common code were in this crate, so 
 | exec helper | 35 | executor 6; `test-execute` in TEST-02, which runs our executor; TEST-07 exec-context and its siblings |
 | calendar expressions, specifiers, names of units, time spans | 180 | the ports of `test-calendarspec.c`, `test-specifier.c`, `test-unit-name.c`, `test-time-util.c` in sd-basic |
 | link files, uevents | 99 | udev's `link_config` and sd-net-shared, TEST-17 |
-| journal | 88 | sd-journal 91, sd-compress 26, and 9 for `pcre2_util` in sd-basic |
+| journal | 88 | sd-journal 91, sd-compress 26, and 14 for `pcre2_util` in sd-basic |
 | hwdb | 56 | sd-hwdb 11; `hwdb.bin` of upstream's rules is the same, byte for byte |
 | TPM2 | 40 | sd-tpm2 53 |
 

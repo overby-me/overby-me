@@ -293,6 +293,7 @@ in
         IDNA_TEST = idnaTest;
         LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";
         LIBBPF_TESTS = testsOfLibraries.libbpf;
+        PCRE2_TESTS = "${pkgs.srcOnly pkgs.pcre2}/testdata";
         P11KIT_LIBRARY = "${lib.getLib pkgs.p11-kit}/lib/libp11-kit.so.0";
         P11KIT_PROGRAM = "${lib.getBin pkgs.p11-kit}/bin/p11-kit";
         P11KIT_TESTS = testsOfLibraries.p11-kit;

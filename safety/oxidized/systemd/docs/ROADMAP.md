@@ -103,7 +103,6 @@ can show, with the hardware that QEMU and the kernel emulate, is in the tests in
 
 ## 4. Worse than C
 
-- `--grep=` and `LogFilterPatterns=` lack PCRE2's UTF mode.
 - FIDO2 tokens at a smart card reader, if the build has the option `CRYPTO=rust`: by the same means as PKCS#11 tokens, which `sd-pkcs11` has now.
 - `systemd-dissect --make-archive` cannot write `.iso` and `.7z`.
 - Size: 53 MB for all programs and their shared library, C has 29. With `opt-level = "s"` it would be 48, and `journalctl --verify`

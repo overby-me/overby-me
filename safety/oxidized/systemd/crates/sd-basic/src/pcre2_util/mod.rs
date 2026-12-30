@@ -1,7 +1,6 @@
 //! `src/shared/pcre2-util.c`, with a matcher of its own for the syntax of PCRE2, whose test suite is part of ours.
 //!
-//! Upstream uses PCRE2 without UTF mode, so everything here is about bytes and ASCII letters. `(*UTF)` and `(*UCP)` are
-//! refused, like by a PCRE2 without support for Unicode.
+//! Upstream sets no options, so a pattern is about bytes and ASCII letters unless it begins with `(*UTF)` or `(*UCP)`.
 
 use std::ops::Range;
 
@@ -12,7 +11,10 @@ pub use matcher::Pattern;
 mod matcher;
 mod program;
 mod property;
+mod set;
 mod syntax;
+mod tables;
+mod unicode;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PatternCompileCase {
@@ -61,7 +63,7 @@ pub fn pattern_matches(pattern: &Pattern, message: &[u8]) -> bool {
 type Error = &'static str;
 type Parse<T> = std::result::Result<T, Error>;
 
-const E_NO_UNICODE: Error = "this version of PCRE2 does not have Unicode support";
+const E_TOO_LARGE: Error = "regular expression is too large";
 
 #[cfg(test)]
 #[path = "../tests/pcre2_util.rs"]
@@ -70,3 +72,11 @@ mod tests;
 #[cfg(test)]
 #[path = "../tests/pcre2_oracle.rs"]
 mod oracle;
+
+#[cfg(test)]
+#[path = "../tests/pcre2_unicode.rs"]
+mod unicode_data;
+
+#[cfg(test)]
+#[path = "../tests/pcre2_testdata.rs"]
+mod testdata;

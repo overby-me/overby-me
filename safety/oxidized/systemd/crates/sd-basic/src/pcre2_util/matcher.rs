@@ -6,7 +6,9 @@
 use std::ops::Range;
 
 use super::program::{Inst, Program, Starts, compile, required_byte, starts};
-use super::syntax::{Assertion, Newline, Options, Parser, Set, Verb, is_word};
+use super::set::{Bytes, Set};
+use super::syntax::{Assertion, Newline, Options, Parser, Verb, is_word};
+use super::unicode::{self, Casing, char_at, fold};
 use super::{Error, Parse};
 
 const E_MATCH_LIMIT: Error = "match limit exceeded";
@@ -29,11 +31,12 @@ pub struct Pattern {
     program: Program,
     starts: Starts,
     /// A match has at least one of these.
-    required: Option<Box<Set>>,
+    required: Option<Box<Bytes>>,
     options: Options,
     n_groups: usize,
     /// Whether the pattern looks for `\r` or `\n` as such.
     has_newline: bool,
+    has_verbs: bool,
 }
 
 impl std::fmt::Debug for Pattern {
@@ -59,17 +62,23 @@ enum Undo {
         end: usize,
         is_called: bool,
     },
-    /// A greedy loop: gives back one byte after the other, down to `low`.
+    /// A greedy loop: gives back one character after the other, down to `low`.
     Shorten {
         pc: usize,
         low: usize,
         at: usize,
     },
-    /// A lazy loop: takes one more byte, up to `high`.
+    /// The same with whole graphemes
+    ShortenGraphemes {
+        pc: usize,
+        low: usize,
+        at: usize,
+    },
+    /// A lazy loop: takes one more character, up to `n`.
     Extend {
         pc: usize,
         at: usize,
-        high: usize,
+        n: usize,
     },
     /// A branch of a lookbehind: moves back by less, up to `last`.
     Closer {
@@ -93,6 +102,12 @@ enum Undo {
     },
     /// All of those three, after a call
     Registers(Box<Registers>),
+    /// A positive assertion at that instruction held. Its next branch, for `(*THEN)`, or 0
+    Held {
+        pc: usize,
+        at: usize,
+        next: usize,
+    },
     /// A context begins.
     Enter,
     /// It ends, but there are choices left in it.
@@ -277,6 +292,21 @@ impl State {
         self.undo.truncate(keep);
     }
 
+    /// The next branch of the current context, or 0 if this is the last one
+    fn next_branch(&self, code: &[Inst]) -> usize {
+        let c = &self.contexts[self.context];
+        let has_branches = match code[c.pc] {
+            Inst::Look { has_branches, .. } | Inst::Scan { has_branches, .. } => has_branches,
+            _ => false,
+        };
+        // `Undo::End` comes before it for these.
+        let is_scan = matches!(code[c.pc], Inst::Scan { .. });
+        match self.undo.get(c.base + 1 + usize::from(is_scan)) {
+            Some(Undo::Alternative { pc, .. }) if has_branches => *pc,
+            _ => 0,
+        }
+    }
+
     /// Ends the current context for good. Returns where it began.
     fn finish_context(&mut self) -> usize {
         let i = self.context;
@@ -353,11 +383,22 @@ impl Pattern {
             options: syntax.options,
             n_groups: syntax.n_groups,
             has_newline: syntax.has_newline,
+            has_verbs: syntax.has_verbs,
         })
     }
 
     /// Where the first match is. An error is about the resources that it would take to find out.
     pub fn find(&self, subject: &[u8]) -> Parse<Option<Range<usize>>> {
+        let groups = self.find_groups(subject)?;
+        Ok(groups.map(|g| g[0].0..g[0].1))
+    }
+
+    /// The same with what each group has matched. Those that have not are `UNSET`.
+    pub(super) fn find_groups(&self, subject: &[u8]) -> Parse<Option<Vec<(usize, usize)>>> {
+        let utf = self.options.utf;
+        if utf {
+            unicode::check_utf8(subject)?;
+        }
         let last = match &self.required {
             Some(set) => match subject.iter().rposition(|c| set.contains(*c)) {
                 Some(n) => n,
@@ -398,7 +439,7 @@ impl Pattern {
                 Starts::Lines => {
                     if start > 0 {
                         start = (start..subject.len())
-                            .find(|at| newline.ends_at(subject, *at))
+                            .find(|at| newline.ends_at(subject, *at, utf))
                             .unwrap_or(subject.len());
                     }
                     if matches!(newline, Newline::Any | Newline::AnyCrLf)
@@ -414,7 +455,10 @@ impl Pattern {
             st.n_skips = 0;
             st.last_used = start;
             let next = match self.run(&mut st, subject, start)? {
-                Outcome::Match(end) => return Ok(Some(st.r.groups[0].0..end)),
+                Outcome::Match(end) => {
+                    st.r.groups[0].1 = end;
+                    return Ok(Some(st.r.groups));
+                }
                 Outcome::Never => return Ok(None),
                 // PCRE2 has only one attempt at an anchored pattern, even for this.
                 Outcome::Again if matches!(self.starts, Starts::Anchored) => return Ok(None),
@@ -426,7 +470,11 @@ impl Pattern {
                 Outcome::After(at) => at.max(start + 1),
             };
             st.ignored_skips = 0;
-            start = next;
+            start = if utf {
+                unicode::boundary(subject, next)
+            } else {
+                next
+            };
             if start > last {
                 return Ok(None);
             }
@@ -445,29 +493,60 @@ impl Pattern {
     pub fn size(&self) -> usize {
         self.program.code.capacity() * size_of::<Inst>()
             + self.program.sets.capacity() * size_of::<Set>()
+            + self.program.sets.iter().map(Set::heap_size).sum::<usize>()
     }
 
     pub fn is_match(&self, subject: &[u8]) -> bool {
         matches!(self.find(subject), Ok(Some(_)))
     }
 
+    /// The character at a position before the end, and the next position
+    fn next(&self, s: &[u8], at: usize) -> (u32, usize) {
+        if self.options.utf {
+            char_at(s, at)
+        } else {
+            (u32::from(s[at]), at + 1)
+        }
+    }
+
+    /// Where the character before a position begins, which is not the start
+    fn previous(&self, s: &[u8], at: usize) -> usize {
+        if self.options.utf {
+            unicode::previous(s, at)
+        } else {
+            at - 1
+        }
+    }
+
+    fn end_of_grapheme(&self, s: &[u8], at: usize) -> usize {
+        let next = |s: &[u8], at| self.next(s, at);
+        unicode::end_of_grapheme(s, at, next, |s, at| self.previous(s, at))
+    }
+
     fn holds(&self, a: Assertion, s: &[u8], at: usize) -> bool {
-        let newline = self.options.newline;
+        let (newline, utf) = (self.options.newline, self.options.utf);
         let boundary = || {
             let before = at > 0 && is_word(s[at - 1]);
             before != (at < s.len() && is_word(s[at]))
         };
+        let unicode_boundary = || {
+            let word = unicode::category_mask(&["L", "N", "Mn", "Pc"]);
+            let is_word = |at| unicode::has_category(self.next(s, at).0, word);
+            (at > 0 && is_word(self.previous(s, at))) != (at < s.len() && is_word(at))
+        };
         match a {
             Assertion::Start => at == 0,
-            Assertion::LineStart => at == 0 || (at < s.len() && newline.ends_at(s, at)),
+            Assertion::LineStart => at == 0 || (at < s.len() && newline.ends_at(s, at, utf)),
             Assertion::End => {
-                let n = newline.at(s, at);
+                let n = newline.at(s, at, utf);
                 at == s.len() || n > 0 && at + n == s.len()
             }
-            Assertion::LineEnd => at == s.len() || newline.at(s, at) > 0,
+            Assertion::LineEnd => at == s.len() || newline.at(s, at, utf) > 0,
             Assertion::VeryEnd => at == s.len(),
             Assertion::WordBoundary => boundary(),
             Assertion::NoWordBoundary => !boundary(),
+            Assertion::UnicodeWordBoundary => unicode_boundary(),
+            Assertion::NoUnicodeWordBoundary => !unicode_boundary(),
         }
     }
 
@@ -524,9 +603,9 @@ impl Pattern {
                 }
                 // The rest of the instructions is in a function of its own, for the common ones to be fast.
                 Inst::Byte(c) => (s[..st.end].get(at) == Some(c)).then_some((pc + 1, at + 1)),
-                Inst::Set(set) => (s[..st.end].get(at))
-                    .is_some_and(|c| self.program.sets[*set].contains(*c))
-                    .then_some((pc + 1, at + 1)),
+                Inst::Set(set) => self
+                    .one_of(&s[..st.end], at, &self.program.sets[*set])
+                    .map(|at| (pc + 1, at)),
                 Inst::Call { group, entry, keep } => {
                     self.call(st, *group, *keep, pc, at)?;
                     Some((*entry, at))
@@ -552,6 +631,45 @@ impl Pattern {
         }
     }
 
+    /// The next position if the character at this one is in the set
+    fn one_of(&self, s: &[u8], at: usize, set: &Set) -> Option<usize> {
+        match s.get(at)? {
+            c if !self.options.utf || c.is_ascii() => set.contains_byte(*c).then_some(at + 1),
+            _ => {
+                let (c, next) = char_at(s, at);
+                set.contains(c).then_some(next)
+            }
+        }
+    }
+
+    /// Where the same text as at `there` ends, if it only differs in case
+    fn same_but_for_case(
+        &self,
+        s: &[u8],
+        mut there: Range<usize>,
+        mut at: usize,
+        casing: Casing,
+    ) -> Option<usize> {
+        if !self.options.utf && !self.options.ucp {
+            let here = s.get(at..at + there.len())?;
+            let is_same = here.eq_ignore_ascii_case(&s[there]);
+            return is_same.then_some(at + here.len());
+        }
+        // The two can have different lengths.
+        while there.start < there.end {
+            if at >= s.len() {
+                return None;
+            }
+            let (a, next_there) = self.next(s, there.start);
+            let (b, next) = self.next(s, at);
+            if a != b && fold(a, casing) != fold(b, casing) {
+                return None;
+            }
+            (there.start, at) = (next_there, next);
+        }
+        Some(at)
+    }
+
     /// Runs one instruction. `None` if it does not match.
     fn step(&self, inst: &Inst, st: &mut State, s: &[u8], pc: usize, at: usize) -> Next {
         let pc_after = pc + 1;
@@ -563,7 +681,12 @@ impl Pattern {
                 lazy,
             } => self.many(st, s, (pc, at), *set, *min..*max, *lazy),
             Inst::NotNewline => {
-                (at < s.len() && self.options.newline.at(s, at) == 0).then_some((pc + 1, at + 1))
+                let is_one = at < s.len() && self.options.newline.at(s, at, self.options.utf) == 0;
+                is_one.then(|| (pc + 1, self.next(s, at).1))
+            }
+            Inst::AnyByte => (at < s.len()).then_some((pc + 1, at + 1)),
+            Inst::Grapheme | Inst::ManyGraphemes(..) | Inst::ScriptRun(_) => {
+                self.step_of_characters(inst, st, s, pc, at)
             }
             Inst::Split(first, second) => {
                 st.undo.push(Undo::Branch { pc: *second, at });
@@ -614,17 +737,16 @@ impl Pattern {
                 Some((if is_empty { *exit } else { pc + 1 }, at))
             }
             Inst::Assertion(a) => self.holds(*a, s, at).then_some((pc + 1, at)),
-            Inst::Backreference(list, caseless) => {
-                let there = self
-                    .first_set(st, *list)
-                    .and_then(|(from, to)| s.get(from..to));
-                let here = there.and_then(|there| s.get(at..at + there.len()));
-                let same = here.zip(there).filter(|(here, there)| {
-                    here == there || (*caseless && here.eq_ignore_ascii_case(there))
-                });
-                let n = same.map(|(here, _)| here.len());
-                st.charge(there.map_or(0, <[u8]>::len));
-                n.map(|n| (pc + 1, at + n))
+            Inst::Backreference(list, casing) => {
+                let (from, to) = self.first_set(st, *list)?;
+                let there = s.get(from..to)?;
+                st.charge(there.len());
+                let at = match casing {
+                    Some(casing) => self.same_but_for_case(s, from..to, at, *casing)?,
+                    None if s[at..].starts_with(there) => at + there.len(),
+                    None => return None,
+                };
+                Some((pc + 1, at))
             }
             Inst::UnlessGroup(list, otherwise) => {
                 let is_set = self.first_set(st, *list).is_some();
@@ -641,18 +763,26 @@ impl Pattern {
                 Some((pc + 1, at))
             }
             Inst::Back(max, min) => {
-                let max = at.min(*max);
-                if max < *min {
+                let (mut from, mut last, mut n) = (at, at, 0);
+                while n < *max && from > 0 {
+                    from = self.previous(s, from);
+                    n += 1;
+                    if n == *min {
+                        last = from;
+                    }
+                }
+                st.charge(at - from);
+                if n < *min {
                     return None;
                 }
-                if max > *min {
+                if n > *min {
                     st.undo.push(Undo::Closer {
                         pc: pc + 1,
-                        at: at - max,
-                        last: at - min,
+                        at: from,
+                        last,
                     });
                 }
-                Some((pc + 1, at - max))
+                Some((pc + 1, from))
             }
             Inst::Return => (at == st.contexts[st.context].at).then_some((pc + 1, at)),
             Inst::Scan { groups, .. } => self.first_set(st, *groups).map(|(from, to)| {
@@ -692,6 +822,52 @@ impl Pattern {
         }
     }
 
+    /// `step()` for what is more than one character
+    fn step_of_characters(
+        &self,
+        inst: &Inst,
+        st: &mut State,
+        s: &[u8],
+        pc: usize,
+        at: usize,
+    ) -> Next {
+        match inst {
+            Inst::Grapheme if at < s.len() => {
+                let end = self.end_of_grapheme(s, at);
+                st.charge(end - at);
+                Some((pc + 1, end))
+            }
+            Inst::ManyGraphemes(min, max) => {
+                let (start, mut low, mut at, mut n) = (at, at, at, 0);
+                while n < *max && at < s.len() {
+                    at = self.end_of_grapheme(s, at);
+                    n += 1;
+                    if n == *min {
+                        low = at;
+                    }
+                }
+                st.charge(at - start);
+                if n < *min {
+                    return None;
+                }
+                if at > low {
+                    st.undo.push(Undo::ShortenGraphemes {
+                        pc: pc + 1,
+                        low,
+                        at,
+                    });
+                }
+                Some((pc + 1, at))
+            }
+            Inst::ScriptRun(mark) => {
+                let run = s.get(st.r.marks[*mark]..at)?;
+                st.charge(run.len());
+                unicode::is_script_run(run).then_some((pc + 1, at))
+            }
+            _ => None,
+        }
+    }
+
     fn many(
         &self,
         st: &mut State,
@@ -705,18 +881,34 @@ impl Pattern {
         lazy: bool,
     ) -> Next {
         let set = &self.program.sets[set];
-        let high = s.len().min(at.saturating_add(max));
-        let low = at.saturating_add(min);
-        let needed = if lazy { high.min(low) } else { high };
-        let n = (s[at..needed].iter().position(|c| !set.contains(*c))).unwrap_or(needed - at);
-        st.charge(n);
+        let wanted = if lazy { min } else { max };
+        let start = at;
+        // Where there are `min` of them, and all
+        let (low, at, n) = if self.options.utf {
+            let (mut low, mut at, mut n) = (at, at, 0);
+            while n < wanted
+                && let Some(next) = self.one_of(s, at, set)
+            {
+                at = next;
+                n += 1;
+                if n == min {
+                    low = at;
+                }
+            }
+            (low, at, n)
+        } else {
+            let all = &s[at..s.len().min(at.saturating_add(wanted))];
+            let n = (all.iter().position(|c| !set.contains_byte(*c))).unwrap_or(all.len());
+            (at.saturating_add(min), at + n, n)
+        };
+        st.charge(at - start);
         if n < min {
             return None;
         }
-        let (pc, at) = (pc + 1, at + n);
+        let pc = pc + 1;
         if lazy {
-            if at < high {
-                st.undo.push(Undo::Extend { pc, at, high });
+            if at < s.len() && n < max {
+                st.undo.push(Undo::Extend { pc, at, n: max - n });
             }
         } else if at > low {
             st.undo.push(Undo::Shorten { pc, low, at });
@@ -770,6 +962,7 @@ impl Pattern {
                 look,
                 next,
                 otherwise,
+                ..
             } => (Some(look), *next, *otherwise),
             Inst::Scan { next, .. } => (None, *next, None),
             _ => {
@@ -788,7 +981,15 @@ impl Pattern {
             };
         }
         if is_forced || look.is_some_and(|l| l.atomic) {
-            return Some((next, st.finish_context()));
+            let pc = c.pc;
+            // Neither as a condition nor after `(*ACCEPT)`
+            let has_marker = self.has_verbs && !is_forced && otherwise.is_none();
+            let next_branch = has_marker.then(|| st.next_branch(&self.program.code));
+            let at = st.finish_context();
+            if let Some(next) = next_branch {
+                st.undo.push(Undo::Held { pc, at, next });
+            }
+            return Some((next, at));
         }
         let (at, outer, end) = (c.at, c.outer, c.end);
         st.set_end(end);
@@ -805,7 +1006,7 @@ impl Pattern {
                 Undo::Shorten { pc, low, at } => {
                     let shorter = match &self.program.code[pc] {
                         Inst::Byte(c) => s[low..at].iter().rposition(|x| x == c).map(|n| low + n),
-                        _ => Some(at - 1),
+                        _ => Some(self.previous(s, at)),
                     };
                     let Some(at) = shorter else { continue };
                     if at > low {
@@ -813,22 +1014,33 @@ impl Pattern {
                     }
                     return Ok((pc, at));
                 }
-                Undo::Extend { pc, at, high } => {
+                Undo::ShortenGraphemes { pc, low, at } => {
+                    let next = |s: &[u8], at| self.next(s, at);
+                    let previous = |s: &[u8], at| self.previous(s, at);
+                    let from = unicode::start_of_grapheme(s, low, at, next, previous).max(low);
+                    st.charge(at - from);
+                    let at = from;
+                    if at > low {
+                        st.undo.push(Undo::ShortenGraphemes { pc, low, at });
+                    }
+                    return Ok((pc, at));
+                }
+                Undo::Extend { pc, at, n } => {
                     // The loop is right before.
                     let Inst::Many { set, .. } = &self.program.code[pc - 1] else {
                         continue;
                     };
-                    if !self.program.sets[*set].contains(s[at]) {
+                    let set = &self.program.sets[*set];
+                    let Some(at) = self.one_of(&s[..st.end], at, set) else {
                         continue;
-                    }
-                    let at = at + 1;
-                    if at < high {
-                        st.undo.push(Undo::Extend { pc, at, high });
+                    };
+                    if at < st.end && n > 1 {
+                        st.undo.push(Undo::Extend { pc, at, n: n - 1 });
                     }
                     return Ok((pc, at));
                 }
                 Undo::Closer { pc, at, last } => {
-                    let at = at + 1;
+                    let at = self.next(s, at).1;
                     if at < last {
                         st.undo.push(Undo::Closer { pc, at, last });
                     }
@@ -893,6 +1105,16 @@ impl Pattern {
                         && name == to
                     {
                         kind = Kind::Skip(at);
+                    }
+                }
+                Undo::Held { pc, at, next } => {
+                    // PCRE2 goes on as if the assertion did not hold, so it tries its other branches.
+                    if kind == Kind::Then && (is_inside || group.is_none()) {
+                        if next == 0 {
+                            return Ok(None);
+                        }
+                        st.enter(pc, at);
+                        return Ok(Some((next, at)));
                     }
                 }
                 Undo::Enter => {
