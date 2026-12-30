@@ -25,8 +25,8 @@ use sd_userdb::UserRecord;
 use sd_varlink::json::{self, Builder, DispatchField, DispatchFlags, VariantType};
 use sd_varlink::{Varlink, dispatch_table, error_to_errno};
 
-use crate::context::SessionContext;
-use crate::{LOGIND_SOCKET, PamResult, Session, acquire_bus_connection};
+use crate::systemd::context::SessionContext;
+use crate::systemd::{LOGIND_SOCKET, PamResult, Session, acquire_bus_connection};
 
 const LOGIN_SLOW_BUS_CALL_TIMEOUT_USEC: Usec = 2 * USEC_PER_MINUTE;
 

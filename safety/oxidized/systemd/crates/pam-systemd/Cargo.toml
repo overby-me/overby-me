@@ -11,10 +11,5 @@ crate-type = ["cdylib"]
 name = "pam_systemd"
 
 [dependencies]
-libc = "0.2"
-nix = { version = "0.31", features = ["fs"] }
 sd-basic = { path = "../sd-basic" }
-sd-bus = { path = "../sd-bus" }
-sd-bus-shared = { path = "../sd-bus-shared" }
-sd-userdb = { path = "../sd-userdb" }
-sd-varlink = { path = "../sd-varlink" }
+sd-pam-modules = { path = "../sd-pam-modules" }

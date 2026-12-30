@@ -1,4 +1,4 @@
-//! Modules in C, from `pam_dynamic.c` and `pam_handlers.c`.
+//! Finds and calls modules, from `pam_dynamic.c` and `pam_handlers.c`.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
@@ -12,6 +12,7 @@ use sd_basic::pam_util::*;
 use crate::config::Kind;
 use crate::dispatch::Choice;
 use crate::handle::Handle;
+use crate::modules::Builtin;
 
 type ServiceFn = unsafe extern "C" fn(*mut PamHandle, c_int, c_int, *const *const c_char) -> c_int;
 
@@ -38,6 +39,8 @@ impl Drop for Shared {
 /// `struct loaded_module`
 pub(crate) enum Module {
     C(CLibrary),
+    /// One that is linked in.
+    Rust(&'static Builtin),
     /// What cannot be loaded has no functions.
     Faulty,
 }
@@ -114,6 +117,11 @@ impl CLibrary {
 impl Module {
     /// `_pam_load_module()`. `silent` if it need not be installed.
     pub(crate) fn load(handle: &Handle, path: &[u8], silent: bool) -> Self {
+        if handle.directories.linked_in
+            && let Some(b) = Builtin::find(handle, path)
+        {
+            return Self::Rust(b);
+        }
         let open = |path: &[u8]| {
             CString::new(path)
                 .map_err(|e| e.to_string())
@@ -145,12 +153,13 @@ impl Module {
 
     /// Those that it should have for this kind of entry, but has not.
     pub(crate) fn missing(&self, kind: Kind) -> Vec<&'static str> {
-        let Self::C(library) = self else {
-            return Vec::new();
-        };
         symbols(kind)
             .iter()
-            .filter(|s| library.function(s).is_none())
+            .filter(|s| match self {
+                Self::C(library) => library.function(s).is_none(),
+                Self::Rust(b) => !b.has(s),
+                Self::Faulty => false,
+            })
             .filter_map(|s| s.to_str().ok())
             .collect()
     }
@@ -163,8 +172,12 @@ impl Module {
         flags: c_int,
         args: &[CString],
     ) -> Option<c_int> {
-        let Self::C(library) = self else {
-            return None;
+        let library = match self {
+            Self::C(library) => library,
+            Self::Rust(b) if b.has(choice.symbol()) => {
+                return Some(b.call(handle, choice, flags, args));
+            }
+            Self::Rust(_) | Self::Faulty => return None,
         };
         let function = library.function(choice.symbol())?;
         let mut argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();

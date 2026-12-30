@@ -1139,35 +1139,24 @@ dependencies = [
 name = "pam-systemd"
 version = "0.1.0"
 dependencies = [
- "libc",
- "nix",
  "sd-basic",
- "sd-bus",
- "sd-bus-shared",
- "sd-userdb",
- "sd-varlink",
+ "sd-pam-modules",
 ]
 
 [[package]]
 name = "pam-systemd-home"
 version = "0.1.0"
 dependencies = [
- "bitflags",
- "libc",
  "sd-basic",
- "sd-bus",
- "sd-bus-shared",
- "sd-home-shared",
- "sd-userdb",
- "sd-varlink",
+ "sd-pam-modules",
 ]
 
 [[package]]
 name = "pam-systemd-loadkey"
 version = "0.1.0"
 dependencies = [
- "libc",
  "sd-basic",
+ "sd-pam-modules",
 ]
 
 [[package]]
@@ -1937,6 +1926,22 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-pam-modules",
+]
+
+[[package]]
+name = "sd-pam-modules"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-bus",
+ "sd-bus-shared",
+ "sd-home-shared",
+ "sd-userdb",
+ "sd-varlink",
 ]
 
 [[package]]

@@ -137,6 +137,7 @@ members = [
   "crates/sd-net-shared",
   "crates/sd-netlink",
   "crates/sd-pam",
+  "crates/sd-pam-modules",
   "crates/sd-shared",
   "crates/sd-tls",
   "crates/sd-tpm2",

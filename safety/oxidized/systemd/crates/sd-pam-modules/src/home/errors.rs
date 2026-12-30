@@ -13,7 +13,7 @@ use sd_home_shared::{
 };
 use sd_userdb::UserRecord;
 
-use crate::{PamResult, Session, store_password, translate};
+use crate::home::{PamResult, Session, store_password, translate};
 
 /// Asks for a secret. `PAM_CONV_ERR` if that is not possible, which is not logged, `PAM_AUTHTOK_ERR` if there is
 /// no answer.

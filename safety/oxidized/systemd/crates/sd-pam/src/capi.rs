@@ -298,6 +298,11 @@ fn prompt(handle: &Handle, style: c_int, text: &CStr) -> (c_int, Option<Answer>)
     (r, answer.map(Answer))
 }
 
+/// Nobody has to answer.
+pub(crate) fn say(handle: &Handle, style: c_int, text: &CStr) {
+    prompt(handle, style, text);
+}
+
 unsafe fn vprompt(
     pamh: *mut PamHandle,
     style: c_int,

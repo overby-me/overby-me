@@ -83,7 +83,7 @@ fn symbol(library: *mut c_void, name: &str) -> *mut c_void {
 }
 
 /// libpam, and the C library that it has for itself.
-struct Theirs {
+pub(super) struct Theirs {
     api: Api,
     strdup: unsafe extern "C" fn(Text) -> *mut c_char,
     calloc: unsafe extern "C" fn(usize, usize) -> *mut c_void,
@@ -96,7 +96,7 @@ struct Theirs {
 }
 
 impl Theirs {
-    fn load() -> Self {
+    pub(super) fn load() -> Self {
         let path = std::env::var("LIBPAM").expect("$LIBPAM has to be the path of libpam.so.0");
         let name = CString::new(path).unwrap();
         // SAFETY: a library with harmless constructors.
@@ -122,7 +122,7 @@ impl Theirs {
 
 /// What a module may do. Our conversation function does it, since a module has called it.
 #[derive(Clone, Debug)]
-enum Step {
+pub(super) enum Step {
     SetItem(c_int, Option<CString>),
     GetItem(c_int),
     User(Option<CString>),
@@ -152,7 +152,7 @@ enum Step {
 
 /// What the program does.
 #[derive(Clone, Debug)]
-enum Call {
+pub(super) enum Call {
     Account(c_int),
     SetCred(c_int),
     Open(c_int),
@@ -162,7 +162,7 @@ enum Call {
 }
 
 #[derive(Clone, Debug)]
-struct Case {
+pub(super) struct Case {
     service: CString,
     user: CString,
     calls: Vec<Call>,
@@ -384,17 +384,34 @@ unsafe extern "C" fn converse(
 }
 
 /// What goes to /dev/log.
-struct Log {
+pub(super) struct Log {
     lines: std::sync::mpsc::Receiver<Vec<u8>>,
     ours: UnixDatagram,
 }
 
 const END: &[u8] = b"end";
 
-/// Everything that can be seen from outside.
-type Trace = (Vec<String>, Vec<(c_int, String)>);
+impl Log {
+    /// What has come until now.
+    pub(super) fn take(&self) -> Vec<(c_int, String)> {
+        let mut lines = Vec::new();
+        self.ours.send_to(END, "/dev/log").unwrap();
+        while let Some(line) = self.lines.recv().ok().filter(|l| l != END) {
+            let line = String::from_utf8_lossy(&line);
+            // "<86>Jan  1 00:00:00 name: text"
+            let (priority, rest) = line[1..].split_once('>').unwrap();
+            let (_, text) = rest[16..].split_once(": ").unwrap();
+            let text = text.trim_end_matches('\0').to_owned();
+            lines.push((priority.parse().unwrap(), text));
+        }
+        lines
+    }
+}
 
-fn ours(case: &Case, directories: &Directories) -> Trace {
+/// Everything that can be seen from outside.
+pub(super) type Trace = (Vec<String>, Vec<(c_int, String)>);
+
+pub(super) fn ours(case: &Case, directories: &Directories) -> Trace {
     LOGGED.take();
     let context = Context {
         api: Api::OURS,
@@ -440,7 +457,7 @@ fn ours(case: &Case, directories: &Directories) -> Trace {
     (context.trace.take(), LOGGED.take())
 }
 
-fn theirs(lib: &Theirs, case: &Case, log: &Log) -> Trace {
+pub(super) fn theirs(lib: &Theirs, case: &Case, log: Option<&Log>) -> Trace {
     let context = Context {
         api: lib.api,
         strdup: lib.strdup,
@@ -494,16 +511,7 @@ fn theirs(lib: &Theirs, case: &Case, log: &Log) -> Trace {
         context.note(format!("start: {r}"));
     }
 
-    let mut lines = Vec::new();
-    log.ours.send_to(END, "/dev/log").unwrap();
-    while let Some(line) = log.lines.recv().ok().filter(|l| l != END) {
-        let line = String::from_utf8_lossy(&line);
-        // "<86>Jan  1 00:00:00 name: text"
-        let (priority, rest) = line[1..].split_once('>').unwrap();
-        let (_, text) = rest[16..].split_once(": ").unwrap();
-        let text = text.trim_end_matches('\0').to_owned();
-        lines.push((priority.parse().unwrap(), text));
-    }
+    let lines = log.map_or_else(Vec::new, Log::take);
     (context.trace.take(), lines)
 }
 
@@ -517,11 +525,11 @@ impl Random {
         (self.0 % n as u64) as usize
     }
 
-    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+    pub(super) fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
         of[self.below(of.len())]
     }
 
-    fn one_in(&mut self, n: usize) -> bool {
+    pub(super) fn one_in(&mut self, n: usize) -> bool {
         self.below(n) == 0
     }
 }
@@ -896,10 +904,36 @@ fn case(r: &mut Random) -> Case {
     }
 }
 
+/// A few calls for the users that there are.
+pub(super) fn case_for_module(r: &mut Random, users: &[&str]) -> Case {
+    let user = if r.one_in(15) { "" } else { r.pick(users) };
+    let mut c = case(r);
+    c.user = CString::new(user).unwrap();
+    c.service = c"svc".to_owned();
+    c.calls.retain(|c| !matches!(c, Call::Step(_)));
+    c.calls.push(Call::Open(0));
+    c.codes = vec![if r.one_in(8) {
+        PAM_CONV_ERR
+    } else {
+        PAM_SUCCESS
+    }];
+    c.steps.clear();
+    c.calls
+        .insert(0, Call::Step(Step::PutEnv(c"A=before".to_owned())));
+    if r.one_in(2) {
+        c.calls.insert(
+            0,
+            Call::Step(Step::SetItem(PAM_TTY, Some(c"tty1".to_owned()))),
+        );
+    }
+    c.calls.push(Call::Step(Step::GetEnvList));
+    c
+}
+
 const NONE: Option<&str> = None;
 
 /// Starts this test again where it can put what it wants into /etc.
-fn in_namespace(test: &str) -> bool {
+pub(super) fn in_namespace(test: &str) -> bool {
     const INSIDE: &str = "SD_PAM_TEST_INSIDE";
     if std::env::var_os(INSIDE).is_some() {
         return true;
@@ -924,7 +958,7 @@ fn in_namespace(test: &str) -> bool {
 }
 
 /// An /etc and a /usr that are empty, and a socket in place of /dev/log.
-fn mount_everything() -> Log {
+pub(super) fn mount_everything() -> Log {
     mount(NONE, "/", NONE, MsFlags::MS_REC | MsFlags::MS_PRIVATE, NONE).unwrap();
     let log = std::fs::canonicalize("/dev/log").expect("a /dev/log to mount something over");
     let own = PathBuf::from(format!("/tmp/sd-pam-test-{}", std::process::id()));
@@ -992,16 +1026,9 @@ fn show_files() {
     }
 }
 
-/// A read error is the end of the file for C, and the lines before it count. For us it is an error.
-#[test]
-#[ignore = "needs $LIBPAM"]
-fn same_stacks_as_libpam() {
-    if !in_namespace("tests::oracle::same_stacks_as_libpam") {
-        return;
-    }
-    let log = mount_everything();
-    let lib = Theirs::load();
-    let path = PathBuf::from(std::env::var("LIBPAM").unwrap());
+/// Where libpam is, and what it has compiled in.
+pub(super) fn package_of_libpam() -> (PathBuf, Directories) {
+    let path = PathBuf::from(std::env::var("LIBPAM").expect("$LIBPAM"));
     let package = path
         .canonicalize()
         .unwrap()
@@ -1017,8 +1044,24 @@ fn same_stacks_as_libpam() {
             package.join("etc/pam.d"),
         ],
         modules: package.join("lib/security"),
+        settings: package.join("etc/security"),
+        vendor: Some(package.join("etc")),
+        linked_in: false,
         ..Directories::default()
     };
+    (package, directories)
+}
+
+/// A read error is the end of the file for C, and the lines before it count. For us it is an error.
+#[test]
+#[ignore = "needs $LIBPAM"]
+fn same_stacks_as_libpam() {
+    if !in_namespace("tests::oracle::same_stacks_as_libpam") {
+        return;
+    }
+    let log = mount_everything();
+    let lib = Theirs::load();
+    let (_, directories) = package_of_libpam();
     let n: u64 = std::env::var("N").map_or(20_000, |n| n.parse().unwrap());
     let seed: u64 = std::env::var("SEED").map_or(1, |n| n.parse().unwrap());
     let (mut different, mut started, mut calls, mut good, mut lines) = (0, 0, 0, 0, 0);
@@ -1030,7 +1073,7 @@ fn same_stacks_as_libpam() {
             show_files();
             println!("{case:?}");
         }
-        let t = theirs(&lib, &case, &log);
+        let t = theirs(&lib, &case, Some(&log));
         let o = ours(&case, &directories);
         started += u64::from(!t.0[0].starts_with("start"));
         for l in &t.0 {

@@ -67,6 +67,7 @@ in {
         "shutdown"
         "disks"
         "network"
+        "pam"
         "machines"
         "desktop"
         "homes"

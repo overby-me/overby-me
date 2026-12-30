@@ -7,9 +7,9 @@ use sd_basic::log::LOG_WARNING;
 use sd_userdb::UserRecord;
 use sd_varlink::json::Builder;
 
-use crate::context::{SessionContext, local_display_number, session_context_mangle};
-use crate::register::{Limit, session_limits};
-use crate::{Parameters, parse_argv};
+use crate::systemd::context::{SessionContext, local_display_number, session_context_mangle};
+use crate::systemd::register::{Limit, session_limits};
+use crate::systemd::{Parameters, parse_argv};
 
 fn parse(args: &[&str]) -> (Parameters, Vec<String>) {
     let warnings = RefCell::new(Vec::new());

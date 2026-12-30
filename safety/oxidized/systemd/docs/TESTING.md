@@ -54,7 +54,7 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | `LIBMOUNT=.../lib/libmount.so.1` | the original of our parsers and of the monitor, for sd-basic and systemd-core: `-- --ignored libmount` compares random tables, and what is noticed of random changes |
 | `LIBPCRE2=.../lib/libpcre2-8.so.0` | the original of our matcher, for sd-basic: `-- --ignored pcre2` compares 200,000 random patterns, or as many as `$N` says |
 | `LIBSELINUX=.../lib/libselinux.so.1`, `SELINUX_POLICIES=/etc/selinux/targeted:...`, `SEFCONTEXT_COMPILE=.../bin/sefcontext_compile` | the original of `sd_basic::selinux`: `-- --ignored same_labels` looks up paths in these policies and in 20,000 random ones, or as many as `$N` says, and compiles some of them with that program |
-| `LIBPAM=.../lib/libpam.so.0` | for sd-pam: `-- --ignored as_libpam` runs 20,000 random stacks with both, or as many as `$N` says, in a mount namespace with an `/etc` of its own. The modules are those of libpam's package |
+| `LIBPAM=.../lib/libpam.so.0` | for sd-pam: `-- --ignored as_libpam` runs 20,000 random stacks with both, or as many as `$N` says, in a mount namespace with an `/etc` of its own. The modules are those of libpam's package. `same_modules` compares ours with them: what 10,000 processes look like after they had a session |
 | `LIBCURL=.../lib/libcurl.so.4` | for sd-http: `-- --ignored as_libcurl` has both download from a server that says all kinds of things, 20,000 random ones or `$N` among them, compares dates, and takes three minutes to find out when they lose patience |
 | `LIBAPPARMOR=.../lib/libapparmor.so.1` | for sd-basic: `-- --ignored same_caches` makes up features and policies, and compares what libapparmor and ours find and load |
 | `LIBSEPOL=.../lib/libsepol.so.2`, `SELINUX_POLICY_FILES=.../policy.35:...` | `-- --ignored same_downgrades` makes these policies older with libsepol and with ours |
@@ -390,6 +390,7 @@ example, and takes the systemd as an argument: upstream's of nixpkgs passes all 
 | Test | What is in it |
 |-|-|
 | `apparmor` | services with a profile, and a policy that PID 1 loads |
+| `pam` | services with `PAMName=`: limits, umask, keyring, login UID, environment, messages, audit, sessions of logind, and stacks that say no. With C's systemd in `package` its report should be the same |
 | `sleep` | lid and power keys, inhibitors, hibernation into a partition and a file and back, suspend-then-hibernate with a battery |
 | `graphics` | a graphics card, input and hidraw devices that logind hands from one session to the next, on seats with terminals and without |
 | `radios` | wifi with networkd next to iwd and wpa_supplicant, rfkill, `systemd-battery-check`, the type of the chassis |

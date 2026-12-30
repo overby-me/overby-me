@@ -139,6 +139,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Accepted**: systemd-executor runs the modules for `PAMName=` itself, without libpam. Whether `/etc/pam.conf` is read next to `/etc/pam.d` and
   whether a lock file stops everything are options of libpam's build, which are off. A module that wants a function that libpam 1.7.3 does not have
   cannot be loaded. The program has the name `libpam.so.0` for the dynamic linker, which is not to be taken for a library that the package provides.
+- **Accepted**: with `$SYSTEMD_OPTION_PAM_MODULES=rust`, pam_unix reads `/etc/shadow` itself. libpam's starts `unix_chkpwd`, which is set-user-ID root and
+  can do that for a manager of a user, too. pam_mkhomedir works without its helper as well. What the helpers log has the name of systemd-executor.
 - **Fixed**: a file in `/etc/pam.d` that cannot be read is an error. libpam takes an error in reading for the end of the file, and goes on with what it
   has got. If a file that is included names a module `.`, `?` or `/`, the service is refused with another code than by libpam.
 

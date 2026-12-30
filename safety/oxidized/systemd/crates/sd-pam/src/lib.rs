@@ -14,6 +14,7 @@ mod config;
 mod dispatch;
 mod handle;
 mod module;
+mod modules;
 mod modutil;
 mod transaction;
 

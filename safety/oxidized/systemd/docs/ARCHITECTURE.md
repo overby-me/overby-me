@@ -28,7 +28,6 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-tls` | the role of GnuTLS and OpenSSL where there is HTTP, and with one of the [build options](#build-options) that of libssl in `src/resolve` | rustls, chains of certificates |
 | `sd-http` | libcurl's role, `curl-util` | HTTP/1.1 and HTTP/2, proxies, transfers in an event loop |
 | `sd-device`, `sd-hwdb` | `sd-device`, `sd-hwdb` | devices, monitor, hardware database |
-| `sd-pam` | libpam's role | stacks of PAM modules, see [PAM](#pam) |
 | `sd-journal` | `sd-journal`, `logs-show`, `catalog` | the journal's files, reading, writing, sealing, output formats |
 | `sd-fido2` | what `libfido2-util.c` calls | FIDO2 tokens: by means of libfido2, or with one of the [build options](#build-options) a translation of it |
 | `sd-userdb` | `userdb`, `user-record*`, `group-record*` | user and group records |
@@ -41,6 +40,8 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-tpm2` | `tpm2-util`, `pcrextend-util`, `swtpm-util`, and the TSS libraries | TPM 2.0 from the commands up |
 | `sd-boot-shared` | `bootspec`, `find-esp`, `pe-binary` ... | boot entries, kernel images |
 | `sd-home-shared` | `home-util`, `user-record-sign` ... | what homed, homework, homectl and the PAM module share |
+| `sd-pam-modules` | `pam_systemd.c`, `pam_systemd_home.c`, `pam_systemd_loadkey.c` | what our PAM modules do, for them and for `sd-pam` |
+| `sd-pam` | libpam's role | stacks of PAM modules, see [PAM](#pam) |
 | `libsystemd-network` | `src/libsystemd-network`, `sd-network` | DHCP, NDisc, RADV, LLDP, IPv4LL, IPv4ACD |
 | `libsystemd`, `libudev` | `src/systemd/*.h`, `src/libudev` | the [C libraries](#the-c-libraries) for programs of others. Nothing else here uses them |
 | `sd-machine-shared` | `discover-image`, `machine-util`, `qmp-client` ... | images and machines, the protocol of QEMU |
@@ -257,8 +258,13 @@ program, and in their `(sd-pam)`, but nowhere else. Where `systemd-executor-c` i
 - Not a process of its own runs the module, see above.
 - A service without `PAMName=` never gets there.
 
-**Which file is meant.** A module in Rust stands for the one of the system: for a name without a path, or with the directory from which libpam takes
-these. Another path is another module, whatever its name.
+**Modules in Rust** are linked into systemd-executor and take the place of files if it is built with `$SYSTEMD_OPTION_PAM_MODULES=rust`: pam_deny, pam_env,
+pam_limits, pam_mkhomedir, pam_nologin, pam_permit, pam_umask, pam_unix and our own three. They are off until somebody with experience has reviewed
+them, since a mistake lets somebody in. pam_loginuid and pam_keyinit are not among them. Their sources are under the GPL, so they have to be
+written by somebody who does not know these sources.
+
+A module in Rust stands for the one of the system: for a name without a path, or with the directory from which libpam takes these. Another path is
+another module, whatever its name.
 
 **An error means no.** Whatever cannot be read, parsed, loaded or found is an entry of the stack that fails, or the end of the whole stack, as in
 libpam. Where libpam goes on after an error in reading, ours stops.
@@ -343,7 +349,7 @@ and without it nothing compiles. On NixOS it is `oxidized-systemd.override {cryp
 of 62.2, of which 3.3 are in libsystemd-shared. `--version` says `+OPENSSL` in either case, since scripts ask it whether there is cryptography at all.
 
 `$SYSTEMD_OPTION_PAM_MODULE_DIR` and `$SYSTEMD_OPTION_PAM_VENDORDIR` are what the libpam of the system was built with: where modules without a path are, and
-where `pam.d` is apart from `/etc` and `/usr/lib`.
+where `pam.d` is apart from `/etc` and `/usr/lib`. `$SYSTEMD_OPTION_PAM_SCONFIGDIR` is the directory for the files of its modules, `/etc/security`.
 
 Some options are not upstream's. nixpkgs patches its systemd for them, and none of them is set in the programs that upstream's tests run:
 

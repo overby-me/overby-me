@@ -23,8 +23,8 @@ use sd_basic::{Errno, Result};
 use sd_userdb::user_record::MODE_INVALID;
 use sd_userdb::{UserDisposition, UserRecord};
 
-use crate::context::SessionContext;
-use crate::{CAP_MASK_UNSET, PamResult, Session};
+use crate::systemd::context::SessionContext;
+use crate::systemd::{CAP_MASK_UNSET, PamResult, Session};
 
 const CAP_WAKE_ALARM: u32 = 35;
 

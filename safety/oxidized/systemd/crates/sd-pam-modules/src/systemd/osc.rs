@@ -11,7 +11,7 @@ use sd_basic::osc_context::{osc_context_close, osc_context_open_session};
 use sd_basic::terminal_util::isatty_safe;
 use sd_userdb::UserRecord;
 
-use crate::{PamResult, Session};
+use crate::systemd::{PamResult, Session};
 
 const CONTEXT_ID: &str = "systemd.osc-context-id";
 const CONTEXT_FD: &str = "systemd.osc-context-fd";

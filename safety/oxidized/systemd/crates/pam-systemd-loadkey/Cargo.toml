@@ -11,5 +11,5 @@ crate-type = ["cdylib"]
 name = "pam_systemd_loadkey"
 
 [dependencies]
-libc = "0.2"
 sd-basic = { path = "../sd-basic" }
+sd-pam-modules = { path = "../sd-pam-modules" }

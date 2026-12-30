@@ -93,6 +93,15 @@ const fn parse_cryptsetup(s: &str) -> bool {
     }
 }
 
+#[expect(clippy::panic, reason = "it stops the compiler, never a program")]
+const fn parse_pam_modules(s: &str) -> bool {
+    match s.as_bytes() {
+        b"library" => false,
+        b"rust" => true,
+        _ => panic!("$SYSTEMD_OPTION_PAM_MODULES is neither library nor rust"),
+    }
+}
+
 /// Without a slash at the end.
 pub const PREFIX: &str = option!("PREFIX", "/usr");
 /// Upstream supports nothing else. With another one its directories are searched in addition to those below /usr.
@@ -184,6 +193,10 @@ pub const TTY_GID: libc::gid_t = parse_u32(TTY_GID_STR);
 pub const PAM_MODULE_DIR: &str = option!("PAM_MODULE_DIR", const_concat!(LIBDIR, "/security"));
 /// Where it looks for `pam.d`, apart from /etc and /usr/lib.
 pub const PAM_VENDORDIR: &str = option!("PAM_VENDORDIR", "");
+/// Where its modules have their configuration, `sconfigdir` of its build.
+pub const PAM_SCONFIGDIR: &str = option!("PAM_SCONFIGDIR", "/etc/security");
+/// Whether modules in Rust that are linked into systemd-executor stand in for some of its modules. The others are always loaded.
+pub const PAM_MODULES_IN_RUST: bool = parse_pam_modules(option!("PAM_MODULES", "library"));
 
 /// Whether libselinux is used, where it is there. Off unless asked for, like in the build that ours is compared with.
 pub const HAVE_SELINUX: bool = parse_bool(option!("SELINUX", "false"));

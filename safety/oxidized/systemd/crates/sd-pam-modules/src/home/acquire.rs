@@ -17,8 +17,8 @@ use sd_home_shared::{SecretRecord, bus_message_append_secret};
 use sd_userdb::{UserRecord, UserRecordLoadFlags};
 use sd_varlink::json::{self, ParseFlags};
 
-use crate::errors::handle_generic_user_record_error;
-use crate::{AcquireHomeFlags, PamResult, Session, c_string, store_password};
+use crate::home::errors::handle_generic_user_record_error;
+use crate::home::{AcquireHomeFlags, PamResult, Session, c_string, store_password};
 
 // The names of our data have the user name in them. sudo, for one, authenticates one user and opens the session of
 // another in the same transaction, so what is cached for the one must not be taken for the other.

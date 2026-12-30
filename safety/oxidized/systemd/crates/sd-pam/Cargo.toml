@@ -10,6 +10,7 @@ description = "Stacks of PAM modules, by the rules of Linux-PAM"
 libc = "0.2"
 nix = { version = "0.31", features = ["fs", "user"] }
 sd-basic = { path = "../sd-basic" }
+sd-pam-modules = { path = "../sd-pam-modules" }
 
 [dev-dependencies]
 nix = { version = "0.31", features = ["fs", "mount", "sched", "user"] }

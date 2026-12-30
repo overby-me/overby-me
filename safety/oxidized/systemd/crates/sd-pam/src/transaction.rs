@@ -4,7 +4,7 @@ use std::ffi::{CStr, c_int};
 use std::path::PathBuf;
 use std::ptr::NonNull;
 
-use sd_basic::config::{PAM_MODULE_DIR, PAM_VENDORDIR};
+use sd_basic::config::{PAM_MODULE_DIR, PAM_MODULES_IN_RUST, PAM_SCONFIGDIR, PAM_VENDORDIR};
 use sd_basic::log::LOG_ERR;
 use sd_basic::pam_util::*;
 
@@ -19,17 +19,26 @@ pub struct Directories {
     /// One file for all services, for systems that have none of these directories.
     pub file: Option<PathBuf>,
     pub modules: PathBuf,
+    /// For the files of the modules: `/etc/security`.
+    pub settings: PathBuf,
+    /// What the distribution has in place of /etc.
+    pub vendor: Option<PathBuf>,
+    /// Whether modules in Rust stand in for some of those in `modules`.
+    pub linked_in: bool,
 }
 
 impl Default for Directories {
     fn default() -> Self {
-        let vendor = (!PAM_VENDORDIR.is_empty()).then(|| format!("{PAM_VENDORDIR}/pam.d").into());
+        let vendor = (!PAM_VENDORDIR.is_empty()).then(|| PathBuf::from(PAM_VENDORDIR));
         let mut configuration = vec!["/etc/pam.d".into(), "/usr/lib/pam.d".into()];
-        configuration.extend(vendor);
+        configuration.extend(vendor.as_ref().map(|v| v.join("pam.d")));
         Self {
             configuration,
             file: Some("/etc/pam.conf".into()),
             modules: PAM_MODULE_DIR.into(),
+            settings: PAM_SCONFIGDIR.into(),
+            vendor,
+            linked_in: PAM_MODULES_IN_RUST,
         }
     }
 }

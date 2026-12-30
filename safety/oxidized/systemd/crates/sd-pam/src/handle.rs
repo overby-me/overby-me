@@ -68,9 +68,16 @@ pub(crate) fn log_without_handle(level: c_int, message: &str) {
     syslog(libc::LOG_AUTHPRIV | level, "PAM", message.as_bytes());
 }
 
+/// For what a program of its own does in C.
+pub(crate) fn log_as_program(level: c_int, message: &str) {
+    syslog(libc::LOG_AUTHPRIV | level, "", message.as_bytes());
+}
+
 fn syslog(priority: c_int, prefix: &str, message: &[u8]) {
     let mut text = prefix.as_bytes().to_vec();
-    text.push(b' ');
+    if !prefix.is_empty() {
+        text.push(b' ');
+    }
     text.extend_from_slice(message);
     text.retain(|c| *c != 0);
     #[cfg(test)]
@@ -519,6 +526,12 @@ impl Handle {
         };
         // SAFETY: the name and a `=` are in front of the value.
         unsafe { self.environment.borrow()[i].as_ptr().add(name.len() + 1) }
+    }
+
+    /// The value of a variable.
+    pub(crate) fn variable(&self, name: &[u8]) -> Option<Vec<u8>> {
+        let i = self.find_variable(name)?;
+        Some(self.environment.borrow()[i].bytes()[name.len() + 1..].to_vec())
     }
 
     /// `pam_getenvlist()`

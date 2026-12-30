@@ -181,20 +181,31 @@ fn tokenize<'a>(rest: &mut Option<&'a [u8]>) -> Option<std::borrow::Cow<'a, [u8]
 
 /// `_pam_line_assemble()`: lines without comments, those that end in a backslash together with the next one. An error is a file that ends within
 /// such a line.
-struct Lines<'a>(&'a [u8]);
+pub(crate) struct Lines<'a> {
+    rest: &'a [u8],
+    /// Stands in for the backslash.
+    blank: Option<u8>,
+}
 
-impl Lines<'_> {
-    fn next(&mut self) -> Result<Option<Vec<u8>>, c_int> {
+impl<'a> Lines<'a> {
+    pub(crate) fn new(contents: &'a [u8], blank: Option<u8>) -> Self {
+        Self {
+            rest: contents,
+            blank,
+        }
+    }
+
+    pub(crate) fn next(&mut self) -> Result<Option<Vec<u8>>, c_int> {
         let mut assembled = Vec::new();
         let mut continued = false;
-        while !self.0.is_empty() {
+        while !self.rest.is_empty() {
             let n = self
-                .0
+                .rest
                 .iter()
                 .position(|c| *c == b'\n')
-                .map_or(self.0.len(), |n| n + 1);
-            let (line, rest) = self.0.split_at(n);
-            self.0 = rest;
+                .map_or(self.rest.len(), |n| n + 1);
+            let (line, rest) = self.rest.split_at(n);
+            self.rest = rest;
 
             // The first byte counts in C even if there is nothing but blanks.
             let last = line.iter().rposition(|c| !is_blank(*c)).unwrap_or(0);
@@ -202,7 +213,7 @@ impl Lines<'_> {
             let mut text = line.to_vec();
             if escaped {
                 text.truncate(last);
-                text.push(b' ');
+                text.extend(self.blank);
             }
             let comment = c_bytes(&text).iter().position(|c| *c == b'#');
             let text = &text[..comment.unwrap_or(text.len())];
@@ -383,7 +394,7 @@ impl Reader<'_> {
         include_level: usize,
         stack_level: usize,
     ) -> Result<(), c_int> {
-        let mut lines = Lines(contents);
+        let mut lines = Lines::new(contents, Some(b' '));
         while let Some(line) = lines.next()? {
             let mut rest = Some(&line[..]);
             let service = match known_service {

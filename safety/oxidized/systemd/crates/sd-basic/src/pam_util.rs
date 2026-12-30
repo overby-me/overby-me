@@ -2,6 +2,7 @@
 
 use std::ffi::{CStr, CString};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use libc::{c_char, c_int, c_void};
 
@@ -161,6 +162,64 @@ pub fn pam_log_setup() {
     log_set_target(LogTarget::Syslog);
 }
 
+/// A function of a module: how it was called, the flags, and the arguments from the configuration.
+pub type PamHook = fn(PamModule, c_int, &[String]) -> PamResult;
+
+/// Runs a function of a module. A panic must not get into libpam, and is an error like any other there.
+///
+/// # Safety
+///
+/// The arguments are those that libpam has called us with.
+pub unsafe fn pam_hook(
+    pamh: *mut PamHandle,
+    flags: c_int,
+    argc: c_int,
+    argv: *const *const c_char,
+    f: PamHook,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the handle is valid during the call.
+        let Ok(pam) = (unsafe { PamModule::new(pamh) }) else {
+            return PAM_SERVICE_ERR;
+        };
+        pam_log_setup();
+        let args: &[*const c_char] = match usize::try_from(argc) {
+            // SAFETY: libpam gives us an array of that many strings, which it keeps until we return.
+            Ok(n @ 1..) => unsafe { std::slice::from_raw_parts(argv, n) },
+            // There may be no array then.
+            _ => &[],
+        };
+        let args: Vec<String> = args
+            .iter()
+            // SAFETY: see above, each of them is a string.
+            .map(|arg| unsafe { CStr::from_ptr(*arg) })
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        f(pam, flags, &args).err().unwrap_or(PAM_SUCCESS)
+    }))
+    .unwrap_or(PAM_SERVICE_ERR)
+}
+
+/// In a library: the functions that libpam looks for, and those that do the work.
+#[macro_export]
+macro_rules! pam_module {
+    ($($name:ident: $f:path),+ $(,)?) => { $(
+        /// # Safety
+        ///
+        /// libpam calls this.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(
+            pamh: *mut $crate::pam_util::PamHandle,
+            flags: ::std::ffi::c_int,
+            argc: ::std::ffi::c_int,
+            argv: *const *const ::std::ffi::c_char,
+        ) -> ::std::ffi::c_int {
+            // SAFETY: up to libpam.
+            unsafe { $crate::pam_util::pam_hook(pamh, flags, argc, argv, $f) }
+        }
+    )+ };
+}
+
 pub fn errno_to_pam_error(e: Errno) -> c_int {
     if e == Errno::ENOMEM {
         PAM_BUF_ERR
@@ -263,6 +322,15 @@ impl PamModule {
             lib: LibPam::get(LOG_DEBUG)?,
             handle,
         })
+    }
+
+    /// For a module that is linked in: these functions instead of those of the libpam that is loaded.
+    ///
+    /// # Safety
+    ///
+    /// The handle has to be one of theirs, and must not be used after the module returns.
+    pub unsafe fn with_library(lib: &'static LibPam, handle: *mut PamHandle) -> Self {
+        Self { lib, handle }
     }
 
     pub fn syslog(&self, level: i32, message: &str) {

@@ -276,8 +276,7 @@ mod oracle {
                 }
                 let dir = base.with_extension(wrong.to_string());
                 fs::create_dir(&dir).unwrap();
-                // The library crashes if a later one than the first has no such file.
-                if wrong > 0 || random(4) > 0 {
+                if random(4) > 0 {
                     fs::write(dir.join(FEATURES), &text).unwrap();
                 }
                 for name in ["zz", "a", ".h", "B", "empty", "d"] {

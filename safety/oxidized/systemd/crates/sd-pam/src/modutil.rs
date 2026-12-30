@@ -14,6 +14,7 @@ use libc::{gid_t, group, passwd, spwd, uid_t};
 use sd_basic::Errno;
 use sd_basic::log::{LOG_CRIT, LOG_ERR, LOG_NOTICE, LOG_WARNING};
 use sd_basic::pam_util::*;
+use sd_basic::user_util::Passwd;
 
 use crate::capi::strdup;
 use crate::handle::{Handle, free_string, log_without_handle};
@@ -729,4 +730,53 @@ pub unsafe extern "C" fn pam_modutil_check_user_in_passwd(
         found |= line.strip_prefix(user).is_some_and(|r| r.starts_with(b":"));
     }
     if found { PAM_SUCCESS } else { PAM_PERM_DENIED }
+}
+
+/// While this exists, files are used as somebody else, if we are root. [`end`](Self::end) says whether everything is as before.
+pub(crate) struct AsUser<'a> {
+    handle: &'a Handle,
+    privileges: Privileges,
+    /// Where `privileges` keeps the groups, unless there are more.
+    _groups: Vec<gid_t>,
+}
+
+impl<'a> AsUser<'a> {
+    pub(crate) fn become_user(handle: &'a Handle, user: &Passwd) -> Result<Self, Errno> {
+        let name = CString::new(&*user.name).map_err(|_nul| Errno::EINVAL)?;
+        let mut groups = vec![0; 64];
+        let mut privileges = Privileges {
+            grplist: groups.as_mut_ptr(),
+            number_of_groups: 64,
+            allocated: 0,
+            old_gid: gid_t::MAX,
+            old_uid: uid_t::MAX,
+            is_dropped: 0,
+        };
+        let pw = passwd {
+            pw_name: name.as_ptr().cast_mut(),
+            pw_passwd: ptr::null_mut(),
+            pw_uid: user.uid,
+            pw_gid: user.gid,
+            pw_gecos: ptr::null_mut(),
+            pw_dir: ptr::null_mut(),
+            pw_shell: ptr::null_mut(),
+        };
+        // SAFETY: all of them live longer than the call, and it only uses the name and the IDs.
+        if unsafe { pam_modutil_drop_priv(handle.as_ptr(), &raw mut privileges, &raw const pw) }
+            != 0
+        {
+            return Err(Errno::EPERM);
+        }
+        Ok(Self {
+            handle,
+            privileges,
+            _groups: groups,
+        })
+    }
+
+    pub(crate) fn end(mut self) -> Result<(), Errno> {
+        // SAFETY: from the function above.
+        let r = unsafe { pam_modutil_regain_priv(self.handle.as_ptr(), &raw mut self.privileges) };
+        if r == 0 { Ok(()) } else { Err(Errno::EPERM) }
+    }
 }

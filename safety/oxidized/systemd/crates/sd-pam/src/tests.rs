@@ -9,6 +9,8 @@ use crate::Directories;
 use crate::config::Services;
 
 mod config;
+mod linked;
+mod modules;
 mod oracle;
 mod transaction;
 
@@ -51,6 +53,9 @@ impl Files {
             configuration: vec![self.0.clone()],
             file: None,
             modules: "/there/is/none".into(),
+            settings: self.0.clone(),
+            vendor: None,
+            linked_in: false,
         }
     }
 }
