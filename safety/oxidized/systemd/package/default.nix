@@ -155,6 +155,9 @@ in
     # Symlinks such as environment.d/99-environment.conf lead into /etc.
     dontCheckForBrokenSymlinks = true;
 
+    # $SYSTEMD_TPM2_DEVICE names a transport, whose library no note of a program can mention. Without this the search path loses it.
+    appendRunpaths = map (p: "${p.lib or p.out or p}/lib") (lib.filter (p: lib.getName p == "tpm2-tss") (lib.optionals (!foreign) upstream.buildInputs));
+
     # Only for ours: upstream's files have been through this, and must not go through it again. Its tests read the debug information in
     # some of them, and strip and patchelf write files anew that they have nothing to do for.
     dontStrip = true;
