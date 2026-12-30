@@ -63,6 +63,15 @@ fn bytes_that_are_no_text() {
     let (v, end) = parse_prefix(area).unwrap();
     assert_eq!(end, area.len() - 1);
     assert_eq!(to_bytes(&v.to_string()), area[..area.len() - 2]);
+    for (text, ok) in [
+        (r#"["􏽿"]"#, true),
+        (r#"["\\udbff\\udf80"]"#, true),
+        (r#"["\\􏾀"]"#, false),
+        (r#"["􏿿"]"#, false),
+        (r#"["􏾀"]"#, false),
+    ] {
+        assert_eq!(parse_prefix(text.as_bytes()).is_ok(), ok, "{text}");
+    }
     // Nobody could tell these from the ones above.
     let private = "{\"a\":\"\u{10ff80}\"}";
     assert!(parse_prefix(private.as_bytes()).is_err_and(|e| e.unsupported));

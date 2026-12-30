@@ -84,6 +84,9 @@ fn child() {
     let Ok(steps) = std::env::var("STEPS") else {
         return;
     };
+    // A header may ask for four gigabytes. Whether that is there must not depend on the machine.
+    let limit = 3 << 30;
+    nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_AS, limit, limit).unwrap();
     sd_basic::log::log_setup();
     if std::env::var("SYSTEMD_CRYPTSETUP_TOKEN_PATH").is_ok() {
         for kind in ["mock", "mocka"] {

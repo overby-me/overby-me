@@ -47,7 +47,7 @@ fn seeds() -> Vec<Vec<u8>> {
 /// All that is asked of metadata that have been found to be good
 fn look_at(m: &Metadata) {
     let text = m.text();
-    let mut area = text.clone().into_bytes();
+    let mut area = m.bytes();
     area.resize(m.metadata_size() as usize - BINARY, 0);
     let (again, _) = Metadata::parse(&area, m.metadata_size()).unwrap();
     assert_eq!(again.text(), text, "it is not read as it is written");

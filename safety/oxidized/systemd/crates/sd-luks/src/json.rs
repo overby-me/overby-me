@@ -113,6 +113,24 @@ pub fn to_bytes(s: &str) -> Vec<u8> {
     b
 }
 
+/// The same characters, written as `\udbff\udf80` to `\udbff\udfff`: they would become bytes as well.
+fn has_escaped_bytes(b: &[u8]) -> bool {
+    let mut rest = b;
+    while let Some(at) = rest.iter().position(|c| *c == b'\\') {
+        rest = &rest[at..];
+        if let Some((high, low)) = rest.get(..12).map(|e| e.split_at(6))
+            && high.eq_ignore_ascii_case(b"\\udbff")
+            && low.starts_with(b"\\u")
+            && low[2..].to_ascii_lowercase()[..] >= b"df80"[..]
+        {
+            return true;
+        }
+        // What is behind it may be a backslash, too.
+        rest = rest.get(2..).unwrap_or_default();
+    }
+    false
+}
+
 /// A value at the beginning of a buffer, and where it ends, with white space behind it.
 pub fn parse_prefix(b: &[u8]) -> Checked<(Value, usize)> {
     let text = from_bytes(b)?;
@@ -129,6 +147,9 @@ pub fn parse_prefix(b: &[u8]) -> Checked<(Value, usize)> {
         Cow::Borrowed(_) => stream.byte_offset(),
         Cow::Owned(s) => to_bytes(&s[..stream.byte_offset()]).len(),
     };
+    if has_escaped_bytes(&b[..end]) {
+        return Err(Fault::unsupported("it has characters for private use"));
+    }
     let space = b[end..].iter().take_while(|b| b" \t\n\r".contains(b));
     Ok((value, end + space.count()))
 }
