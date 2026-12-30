@@ -1180,14 +1180,17 @@ fn users() {
                     format!("{} {}", p.pw_uid, text(p.pw_dir))
                 }
             );
-            let r = libc::getpwnam_r(
-                c(name).as_ptr(),
-                &raw mut p,
-                b.as_mut_ptr(),
-                4,
-                &raw mut found,
-            );
-            println!("getpwnam_r {name}, small: {r} {}", found.is_null());
+            // If there is no such user glibc asks for more room by chance: when somebody else in the file needs it.
+            if !found.is_null() {
+                let r = libc::getpwnam_r(
+                    c(name).as_ptr(),
+                    &raw mut p,
+                    b.as_mut_ptr(),
+                    4,
+                    &raw mut found,
+                );
+                println!("getpwnam_r {name}, small: {r} {}", found.is_null());
+            }
             let mut list = [0; 64];
             let mut n = 64;
             let r = libc::getgrouplist(c(name).as_ptr(), 12345, list.as_mut_ptr(), &raw mut n);
