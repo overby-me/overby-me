@@ -161,6 +161,9 @@ pub const KBD_LOADKEYS: &str = option!("LOADKEYS_PATH", "/usr/bin/loadkeys");
 pub const KBD_SETFONT: &str = option!("SETFONT_PATH", "/usr/bin/setfont");
 pub const KEXEC: &str = option!("KEXEC_PATH", "/usr/bin/kexec");
 pub const MOUNT_PATH: &str = option!("MOUNT_PATH", "/usr/bin/mount");
+/// Where libcryptsetup has its token plugins. If this is empty, the dynamic linker looks for them. Only `sd-luks` wants to know,
+/// libcryptsetup has it compiled in.
+pub const CRYPTSETUP_TOKEN_PATH: &str = option!("CRYPTSETUP_TOKEN_PATH", "/usr/lib/cryptsetup");
 pub const NOLOGIN: &str = option!("NOLOGIN_PATH", "/usr/bin/nologin");
 pub const QUOTACHECK: &str = option!("QUOTACHECK_PATH", "/usr/bin/quotacheck");
 pub const SULOGIN: &str = option!("SULOGIN_PATH", "/usr/bin/sulogin");

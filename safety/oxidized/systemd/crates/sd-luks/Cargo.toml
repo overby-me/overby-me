@@ -1,0 +1,24 @@
+[package]
+name = "sd-luks"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "GPL-2.0-or-later"
+description = "What systemd uses of libcryptsetup for LUKS: headers, key slots and tokens"
+
+[dependencies]
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "parallel", "zeroize"] }
+libc = "0.2"
+nix = { version = "0.31", features = ["dir", "fs", "ioctl", "time", "user"] }
+rayon = "1"
+sd-basic = { path = "../sd-basic" }
+sd-crypt = { path = "../sd-crypt" }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+xts-mode = { version = "=0.6.0", default-features = false }
+
+[dev-dependencies]
+sd-shared = { path = "../sd-shared" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(cryptsetup_in_rust)"] }

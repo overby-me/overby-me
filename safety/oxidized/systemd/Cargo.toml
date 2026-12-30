@@ -140,6 +140,7 @@ members = [
   "crates/sd-hwdb",
   "crates/sd-idn",
   "crates/sd-journal",
+  "crates/sd-luks",
   "crates/sd-machine-shared",
   "crates/sd-net-shared",
   "crates/sd-netlink",
@@ -205,6 +206,7 @@ members = [
 
 # Key derivation is slow on purpose, and compression has much to look at. Without optimization the tests would take minutes.
 [profile.dev.package]
+argon2.opt-level = 3
 blake2.opt-level = 3
 block-buffer.opt-level = 3
 digest.opt-level = 3
@@ -216,6 +218,7 @@ ripemd.opt-level = 3
 sd-compress.opt-level = 2
 sd-crypt.opt-level = 2
 sd-crypt-hash.opt-level = 2
+sd-luks.opt-level = 2
 sha1.opt-level = 3
 "sha2@0.11".opt-level = 3
 sha3.opt-level = 3
