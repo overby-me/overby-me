@@ -69,7 +69,7 @@ pkgs.testers.nixosTest {
         files = machine.succeed(f"cut -d/ -f2- /proc/{pid}/maps | grep '\\.so' | sort -u || true").split()
         libraries = {file.split("/")[-1] for file in files}
         if ${
-      if pkgs.oxidized-systemd.libc or null != null
+      if pkgs.oxidized-systemd.cLibrary or null != null
       then "True"
       else "False"
     }:

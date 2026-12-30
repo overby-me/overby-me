@@ -5,7 +5,7 @@
 use nss_systemd as _;
 
 use std::ffi::{CStr, CString, OsString, c_char, c_int, c_void};
-use std::io::{Read, Seek};
+use std::io::Seek;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 
@@ -43,10 +43,11 @@ fn is_ours(service: &CStr) -> bool {
 
 /// Only returns if this program can do it. Nothing may have changed since it was executed.
 pub fn execute_if_needed(argv: &[OsString], serialization: OwnedFd) -> Result<OwnedFd> {
-    let mut file = std::fs::File::from(serialization);
+    let file = std::fs::File::from(serialization);
     let mut text = Vec::new();
-    file.read_to_end(&mut text)
-        .and_then(|_| file.rewind())
+    // It is a memfd, which has no path to read from, and is read again by the other program.
+    std::io::copy(&mut &file, &mut text)
+        .and_then(|_| (&file).rewind())
         .map_err(|e| log_error_errno!(errno_of(&e), "Failed to read serialization"))?;
     let name = text
         .split(|c| *c == b'\n')

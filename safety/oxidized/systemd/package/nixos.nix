@@ -7,12 +7,17 @@
   makeBinaryWrapper,
   pkgs,
   systemd,
+  # What follows are options of ours. callPackage would fill in one that has the name of a package, such as `libc`.
+  #
   # "rust" for crates in the place of OpenSSL, see ../docs/ARCHITECTURE.md. Not for a system that matters.
   crypto ? "library",
+  # The same for sd-crypt in the place of libcryptsetup, which has no LUKS, and for our modules in the place of those of Linux-PAM.
+  cryptsetupLibrary ? "library",
+  pamModules ? "library",
   # "process" to load drivers in C, for security tokens and TPMs, in a process of their own.
   drivers ? "library",
-  # A C library in Rust, see ../docs/ARCHITECTURE.md. Not for a system that matters either.
-  libc ? null,
+  # A C library in Rust for all programs that load nothing with these options, see ../docs/ARCHITECTURE.md. Not for a system that matters either.
+  cLibrary ? null,
 }: let
   upstream = systemd.override {
     # For the units and D-Bus files of nsresourced and mountfsd.
@@ -50,7 +55,7 @@
   out = placeholder "out";
 in
   (callPackage ./. {
-    inherit libc upstream;
+    inherit cLibrary upstream;
     timeEpoch = mesonOptions.time-epoch;
     options =
       lib.listToAttrs (map (o:
@@ -82,8 +87,12 @@ in
           "/lib/modules"
         ];
       }
-      // lib.optionalAttrs (crypto != "library") {CRYPTO = crypto;}
-      // lib.optionalAttrs (drivers != "library") {DRIVERS = drivers;};
+      // lib.filterAttrs (_: v: v != "library") {
+        CRYPTO = crypto;
+        CRYPTSETUP = cryptsetupLibrary;
+        DRIVERS = drivers;
+        PAM_MODULES = pamModules;
+      };
   })
   .overrideAttrs (finalAttrs: old: {
     nativeBuildInputs = old.nativeBuildInputs ++ [makeBinaryWrapper];
@@ -108,7 +117,7 @@ in
     passthru =
       (old.passthru or {})
       // {
-        inherit libc upstream;
+        inherit cLibrary upstream;
         inherit (upstream) interfaceVersion kbd kmod util-linux;
         # As the systemd of nixpkgs has them.
         nixosTests =

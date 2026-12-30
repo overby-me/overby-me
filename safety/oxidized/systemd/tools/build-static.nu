@@ -1,8 +1,8 @@
 #!/usr/bin/env nu
 # build-static.nu --libc DIR [--stay FILE] [--separate | --test] CARGO-ARGS...: cargo build of programs without a C library, all if no package is named.
 # DIR has the libc.a of ../../libc, which stands in for glibc. They are in target/static if $CARGO_TARGET_DIR does not say otherwise: PID 1,
-# systemd-executor, and `systemd-programs`, which is all the others and does what the one would do whose name it is called by. Those in FILE
-# (../package/c-library.nuon) are not in there. With --separate each is a file of its own. --test is for `cargo test` on this library.
+# systemd-executor, and `systemd-programs`, which is all the others and does what the one would do whose name it is called by. Those in FILE,
+# of ../package/stays.nu, are not in there. With --separate each is a file of its own. --test is for `cargo test` on this library.
 #
 # Programs that load modules in C, and shared libraries, cannot be built like this: see docs/ARCHITECTURE.md.
 
@@ -39,7 +39,8 @@ def main --wrapped [--libc: path, --separate, --test, --stay: path, ...args: str
     if $separate or $test { return }
 
     # What was built by this call or by an earlier one, by its name.
-    let left_out = $ALONE ++ (if $stay != null { open $stay | get name } else { [] })
+    let stays = (if $stay != null { open $stay | where not also | get name } else { [] })
+    let left_out = $ALONE ++ $stays
     let found = (glob $"($programs)/*.nuon" | each {|f| open $f } | where name not-in $left_out | sort-by name)
     let deps = ($found | get 0.dir)
     # The library of a crate, which stands for users that services know, is no program.
@@ -47,7 +48,7 @@ def main --wrapped [--libc: path, --separate, --test, --stay: path, ...args: str
     let calls = ($found | enumerate | each {|p| $"    \(\"($p.item.name)\", p($p.index)::__main\)," } | str join "\n")
     let crates = ($found | enumerate | each {|p| $"extern crate p($p.index);" } | str join "\n")
     $"($crates)\nextern crate nss_systemd as _;\n\nconst PROGRAMS: &[\(&str, fn\(\) -> std::process::ExitCode\)] = &[\n($calls)\n];\n\n(open --raw $"($HERE)/multicall.rs" | decode utf-8)" | save --force $"($programs)/main.rs"
-    $found | get name | save --force $"($deps | path dirname)/names.nuon"
+    {programs: ($found | get name), alone: ($ALONE | where {|p| $p not-in $stays })} | save --force $"($deps | path dirname)/static.nuon"
     let options = (if "--release" in $args { [-C opt-level=2 -C panic=abort -C codegen-units=1] } else { [] })
     let externs = ($found | enumerate | each {|p| [--extern $"p($p.index)=($p.item.file)"] } | flatten)
     let out = ($deps | path dirname | path join systemd-programs)

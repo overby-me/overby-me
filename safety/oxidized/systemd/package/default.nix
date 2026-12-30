@@ -25,7 +25,7 @@
   # A list like ./upstream.nuon of what else stays upstream's.
   kept ? null,
   # A directory with a C library in Rust, `lib/libc.a`, for all programs that need no other: see docs/ARCHITECTURE.md. An experiment.
-  libc ? null,
+  cLibrary ? null,
   # The dynamic linker of the distribution that this is for, if it is another one than Nix. It knows where the libraries are.
   interpreter ? null,
 }: let
@@ -41,7 +41,7 @@
   # Only these, or else a change to ./nixos.nix would compile everything again.
   scripts = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.unions [./c-library.nuon ./install.nu ./install-static.nu ./upstream.nuon ./verify.nu];
+    fileset = lib.fileset.unions [./c-library.nuon ./install.nu ./install-static.nu ./stays.nu ./upstream.nuon ./verify.nu];
   };
 
   boot = callPackage ./boot.nix {options = bootOptions;};
@@ -110,13 +110,10 @@ in
       cargo build --profile modules --frozen ${lib.concatMapStringsSep " " (p: "-p ${p}") plugins} --bins -j $NIX_BUILD_CORES
       # For the programs of others.
       nu --no-config-file tools/build-c-libraries.nu --out c-libraries --frozen -j $NIX_BUILD_CORES
-      ${lib.optionalString (libc != null) ''
+      ${lib.optionalString (cLibrary != null) ''
         patchShebangs --build tools/program-as-library.nu
-        # They cannot load OpenSSL.
-        (
-          export CARGO_TARGET_DIR=$PWD/target/static SYSTEMD_OPTION_CRYPTO=rust
-          nu --no-config-file tools/build-static.nu --libc ${libc}/lib --stay ${./c-library.nuon} --release --frozen -j $NIX_BUILD_CORES
-        )
+        nu --no-config-file ${scripts}/stays.nu target/release >stays.nuon
+        CARGO_TARGET_DIR=$PWD/target/static nu --no-config-file tools/build-static.nu --libc ${cLibrary}/lib --stay $PWD/stays.nuon --release --frozen -j $NIX_BUILD_CORES
       ''}      runHook postBuild
     '';
 
@@ -198,9 +195,9 @@ in
           autoPatchelf -- "''${installed[@]}"
         ''
       }
-      ${lib.optionalString (libc != null) ''
+      ${lib.optionalString (cLibrary != null) ''
         strip --strip-all target/static/*/release/systemd{,-executor,-programs}
-        nu --no-config-file ${scripts}/install-static.nu target/static/*/release $out${prefixInOutput}
+        nu --no-config-file ${scripts}/install-static.nu target/static/*/release $out${prefixInOutput} stays.nuon
       ''}
       nu --no-config-file ${scripts}/verify.nu ${lib.concatMapStringsSep " " (o: "${upstream.${o}} \$${o}") outputs}
     '';

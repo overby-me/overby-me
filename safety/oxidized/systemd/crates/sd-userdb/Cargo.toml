@@ -20,3 +20,6 @@ sd-varlink = { path = "../sd-varlink" }
 
 [dev-dependencies]
 fuzz-harness = { path = "../fuzz-harness" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(libc_in_rust)"] }

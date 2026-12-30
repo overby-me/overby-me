@@ -15,13 +15,8 @@ use std::os::fd::{AsFd, BorrowedFd};
 
 use libc::{gid_t, uid_t};
 use sd_basic::conf_files::{ConfFilesFlags, conf_files_list_strv};
-use sd_basic::config::LIBDIR;
-use sd_basic::const_concat;
-
-use sd_basic::dlfcn_util::Library;
-use sd_basic::errno::{errno_is_not_supported, errno_is_privilege, errno_of, strerror};
+use sd_basic::errno::{errno_is_not_supported, errno_is_privilege, errno_of};
 use sd_basic::io_util::ppoll_usec;
-use sd_basic::log::LOG_DEBUG;
 use sd_basic::parse_util::parse_boolean;
 use sd_basic::path_util::{hidden_or_backup_file, path_extract_filename};
 use sd_basic::socket_util::socket_xattr_supported;
@@ -1454,8 +1449,38 @@ pub fn membershipdb_by_group_strv(name: &str, flags: UserDBFlags) -> Result<Vec<
 }
 
 /// Tells the NSS module of systemd to stay out of lookups of this thread, or not to anymore.
+#[cfg(libc_in_rust)]
 pub fn userdb_block_nss_systemd(b: bool) -> Result {
-    const MODULE: &str = const_concat!(LIBDIR, "/libnss_systemd.so.2");
+    /// Its function, if the module is linked into this program. A reference in Rust would bring it into all of them.
+    #[unsafe(naked)]
+    extern "C" fn block() -> *const () {
+        std::arch::naked_asm!(
+            ".weak _nss_systemd_block",
+            "mov rax, [rip + _nss_systemd_block@GOTPCREL]",
+            "ret"
+        )
+    }
+    let call = block();
+    if call.is_null() {
+        return Ok(());
+    }
+    // SAFETY: this is the signature the module has for this symbol.
+    let call: extern "C" fn(bool) -> libc::c_int = unsafe { std::mem::transmute(call) };
+    match call(b) {
+        r if r < 0 => Err(Errno::from_raw(-r)),
+        _ => Ok(()),
+    }
+}
+
+/// Tells the NSS module of systemd to stay out of lookups of this thread, or not to anymore.
+#[cfg(not(libc_in_rust))]
+pub fn userdb_block_nss_systemd(b: bool) -> Result {
+    use sd_basic::config::LIBDIR;
+    use sd_basic::dlfcn_util::Library;
+    use sd_basic::errno::strerror;
+    use sd_basic::log::LOG_DEBUG;
+
+    const MODULE: &str = sd_basic::const_concat!(LIBDIR, "/libnss_systemd.so.2");
     let dl = match Library::open(MODULE) {
         Ok(dl) => dl,
         // Nothing to complain about if it is not installed.

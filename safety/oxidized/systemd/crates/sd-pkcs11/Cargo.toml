@@ -43,4 +43,4 @@ fuzz-harness = { path = "../fuzz-harness" }
 unused_dependencies = "allow"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(driver_host)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(driver_host)", "cfg(libc_in_rust)"] }

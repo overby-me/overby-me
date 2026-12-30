@@ -2,8 +2,8 @@
 # check-pure.nu PACKAGE [--analyze PROGRAM]: what in an installation of ours is not Rust. PACKAGE is the prefix, with bin/ and lib/. Exits with 1 as
 # long as there is something, so it says how far it is to a systemd that is Rust alone.
 #
-# It looks at what is installed: libraries that are linked, those that a program says it loads (.note.dlopen), scripts, and crates that compile C or
-# assembly, and interfaces to modules that others write in C, by a name that whoever loads one has to know. It does not see what a library of others
+# It looks at what is installed: libraries that are linked, those that a program says it loads (.note.dlopen), object files of a C compiler that are linked in,
+# scripts, and crates that compile C or assembly, and interfaces to modules that others write in C, by a name that whoever loads one has to know. It does not see what a library of others
 # loads by itself.
 #
 # If PACKAGE was built with $SYSTEMD_OPTION_CRYPTO, that has to be set here too: it decides which crates are compiled.
@@ -35,7 +35,10 @@ def main [package: path, --analyze: path] {
         let needed = (^readelf --dynamic --wide $f.path | lines | parse --regex '\(NEEDED\).*\[(?<l>[^\]]+)\]' | get l)
         let loaded = (^$analyze dlopen-metadata --json=short $f.path | complete)
         let loaded = (if $loaded.exit_code != 0 { [] } else { $loaded.stdout | from json | get soname | each { str join " or " } })
-        {file: $f.file, needed: ($needed | where {|l| $l !~ $OWN }), loaded: $loaded}
+        # Whoever compiles something leaves a note. In a program that is linked as usual these are the start files at least: crt1.o, crtbeginS.o.
+        let compilers = (^readelf --string-dump=.comment $f.path | complete | get stdout)
+        let parts = (if $compilers =~ 'GCC: |clang version' { ["object files of a C compiler"] } else { [] })
+        {file: $f.file, needed: ($needed | where {|l| $l !~ $OWN }), loaded: $loaded, parts: $parts}
     })
     let linked = ($elf | get needed | flatten | uniq --count | rename library programs)
     let loads = ($elf | each {|e| $e.loaded | uniq | each {|l| {library: $l, file: $e.file} } } | flatten | group-by library --to-table
@@ -60,7 +63,7 @@ def main [package: path, --analyze: path] {
         [what list];
         ["C libraries that are loaded at run time" ($loads | where library !~ $C_LIBRARY)]
         ["C libraries that are linked, apart from the C library" ($linked | where library !~ $C_LIBRARY)]
-        ["Parts of the C library" ($linked | where library =~ $C_LIBRARY)]
+        ["Parts of the C library and of GCC" ($linked | where library =~ $C_LIBRARY | append ($elf | get parts | flatten | uniq --count | rename library programs))]
         ["Interfaces to modules of others in C" $modules]
         [$"Drivers of others, in a process of their own \(($DRIVER_HOST | path basename)\)" $drivers]
         ["Scripts" $scripts]

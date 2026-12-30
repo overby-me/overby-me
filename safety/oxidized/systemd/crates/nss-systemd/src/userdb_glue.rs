@@ -110,7 +110,12 @@ pub fn size_of_strings(strings: &[&str]) -> usize {
 }
 
 pub fn nss_glue_userdb_flags() -> UserDBFlags {
-    let mut flags = UserDBFlags::EXCLUDE_NSS;
+    // glibc asks its other modules itself. Where this one is linked into a program nobody else would.
+    let mut flags = if cfg!(libc_in_rust) {
+        UserDBFlags::empty()
+    } else {
+        UserDBFlags::EXCLUDE_NSS
+    };
     // PID 1 sets this for itself when it looks for a dynamic UID, since otherwise the lookup would ask it.
     if secure_getenv_bool("SYSTEMD_NSS_DYNAMIC_BYPASS") == Ok(true) {
         flags |= UserDBFlags::EXCLUDE_DYNAMIC_USER;
