@@ -62,8 +62,9 @@ does not take systemd-cryptsetup along at boot, and its mistakes do not reach th
 
 **Go on, but do not make it the default yet.** [Without a C library](ARCHITECTURE.md#without-a-c-library) has the design and the measurements. What spoke for it on 2026-12-30: NixOS
 boots with 173 of the programs, all unit tests pass that do not load a library, and 72 of the 90 tests of nixpkgs pass that the glibc build passes. It is not slower. Of the
-other 18, 17 are more variants of the four for `systemd-boot` that pass and `switchTest` is the sum of three that pass: these were not run. Ten of the 72 want LUKS, which
-`cryptsetupLibrary = "rust"` cannot format, and ran with libcryptsetup, where the programs for it stay on glibc. Two of the 72 fail now and then, with upstream's systemd
+other 18, 17 are more variants of the four for `systemd-boot` that pass and `switchTest` is the sum of three that pass: these were not run. Ten of the 72 want LUKS, and
+ran with libcryptsetup, where the programs for it stay on glibc. Since there is `sd-luks`, four of them have passed with `cryptsetupLibrary = "rust"` as well:
+`systemd-cryptenroll`, `systemd-initrd-luks-password`, `systemd-initrd-luks-tpm2` and `systemd-repart-factory-reset`. Two of the 72 fail now and then, with upstream's systemd
 as well: [TESTING.md](TESTING.md#on-nixos). What is left:
 
 | Group | State | Left |
