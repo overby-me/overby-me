@@ -1206,7 +1206,8 @@ fn luks2_tokens() {
     need_vm();
     let plugins = std::env::var("CRYPTSETUP_TOKEN_PLUGINS");
     let plugins = plugins.expect("compare/token-plugin.c, compiled, see docs/TESTING.md");
-    // The libcryptsetup of nixpkgs has a patch and looks for plugins where libraries are.
+    // The libcryptsetup of nixpkgs has a patch and looks for plugins where libraries are. The program must not find them, or it would refuse the tokens
+    // that they do not like.
     let libraries = std::env::var("LD_LIBRARY_PATH")
         .map_or_else(|_e| plugins.clone(), |l| format!("{l}:{plugins}"));
     // SAFETY: no other thread of this program looks at its environment.
@@ -1312,7 +1313,7 @@ fn luks2_tokens() {
     for (what, tokens) in cases {
         let add: Vec<String> = tokens
             .iter()
-            .map(|t| format!("echo '{t}' | cryptsetup token import test"))
+            .map(|t| format!("echo '{t}' | env -u LD_LIBRARY_PATH cryptsetup token import test"))
             .collect();
         for (kind, pin) in [("mock", "-"), ("-", "-"), ("mock", "1234"), ("-", "9999")] {
             if what.starts_with("returns") && (kind, pin) != ("-", "-") {
@@ -1324,8 +1325,8 @@ fn luks2_tokens() {
         }
     }
     for priority in ["prefer", "ignore"] {
-        t.steps(&format!("priority {priority}"), &format!("cp good test; cryptsetup config --priority {priority} --key-slot 1 test; echo '{}' | cryptsetup token import test; \
-             echo '{}' | cryptsetup token import test", token("mock", zero, pass), token("mock", one, other)),
+        t.steps(&format!("priority {priority}"), &format!("cp good test; cryptsetup config --priority {priority} --key-slot 1 test; echo '{}' | env -u LD_LIBRARY_PATH cryptsetup token import test; \
+             echo '{}' | env -u LD_LIBRARY_PATH cryptsetup token import test", token("mock", zero, pass), token("mock", one, other)),
             "init test\nload LUKS2\nactivate_token v - - 0\nactivate_token v - - 0\ndeactivate v 0");
     }
     t.finish("luks2_tokens");
