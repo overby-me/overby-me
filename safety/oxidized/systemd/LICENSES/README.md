@@ -184,3 +184,12 @@ and `mount_monitor.rs` follow its libmount. `crates/sd-basic/src/selinux` follow
 - Copyright © 2007 Karel Zak \<kzak@redhat.com\>
 - Copyright © 2012 Davidlohr Bueso \<dave@gnu.org\>
 - Copyright © 2012 Karel Zak \<kzak@redhat.com\>
+
+## acl
+
+`crates/sd-basic/src/acl_util.rs` reads and writes lists as text like libacl 2.4.0 (LGPL-2.1-or-later). The files that this is from carry these notices:
+
+- Copyright (C) 1999, 2000 Andreas Gruenbacher, \<andreas.gruenbacher@gmail.com\>
+- Copyright (C) 1999, 2000, 2001 Andreas Gruenbacher, \<andreas.gruenbacher@gmail.com\>
+- Copyright (C) 2003 Andreas Gruenbacher \<andreas.gruenbacher@gmail.com\>
+- Copyright (C) 2023 Andreas Gruenbacher \<andreas.gruenbacher@gmail.com\>
