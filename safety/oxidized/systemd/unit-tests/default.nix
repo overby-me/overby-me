@@ -220,6 +220,7 @@ in
 
         BOOT_LOADER = "${bootLoader}/lib/boot-loader.so";
         EFI_ADDON = "${pristine}/usr/lib/systemd/boot/efi/addonx64.efi.stub";
+        CAVP_CCM = "${pkgs.python3Packages.cryptography.vectors}/${pkgs.python3.sitePackages}/cryptography_vectors/ciphers/AES/CCM";
         COMPRESSION_LIBRARIES = lib.makeLibraryPath (with pkgs; [bzip2 lz4 xz zlib zstd]);
         FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
         KERNEL_INSTALL_PLUGINS_REFERENCE = "${pristine}/usr/lib/kernel/install.d";
@@ -232,6 +233,7 @@ in
         LIBARCHIVE_TESTS = "${pkgs.libarchive.src}/libarchive/test";
         LIBCRYPT = "${pkgs.libxcrypt-legacy}/lib/libcrypt.so.1";
         LIBXCRYPT_TESTS = libxcryptTests;
+        LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";
         LIBCRACK = "${lib.getLib pkgs.cracklib}/lib/libcrack.so.2";
         CRACKLIB_DICT = "${lib.getLib pkgs.cracklib}/share/cracklib/pw_dict";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
