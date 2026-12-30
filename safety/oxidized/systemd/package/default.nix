@@ -4,6 +4,7 @@
   lib,
   callPackage,
   rustPlatform,
+  stdenv,
   autoPatchelfHook,
   nushell,
   # Upstream's build of the version we follow.
@@ -177,8 +178,11 @@ in
     # Symlinks such as environment.d/99-environment.conf lead into /etc.
     dontCheckForBrokenSymlinks = true;
 
-    # $SYSTEMD_TPM2_DEVICE names a transport, whose library no note of a program can mention. Without this the search path loses it.
-    appendRunpaths = map (p: "${p.lib or p.out or p}/lib") (lib.filter (p: lib.getName p == "tpm2-tss") (lib.optionals (!foreign) upstream.buildInputs));
+    # What autoPatchelf leaves out. $SYSTEMD_TPM2_DEVICE names a transport, whose library no note of a program can mention. libm is found without a
+    # path, but not by what puts together the files for an initrd and for shutdown: without it PID 1 cannot start systemd-shutdown there.
+    appendRunpaths = lib.optionals (!foreign) (
+      map (p: "${p.lib or p.out or p}/lib") ([stdenv.cc.libc] ++ lib.filter (p: lib.getName p == "tpm2-tss") upstream.buildInputs)
+    );
 
     # Only for ours: upstream's files have been through this, and must not go through it again. Its tests read the debug information in
     # some of them, and strip and patchelf write files anew that they have nothing to do for.
