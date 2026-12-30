@@ -10,9 +10,10 @@ Its first user is [`../systemd`](../systemd), as a build option. What that needs
 
 | | |
 |-|-|
-| Functions | 651, in 10,200 lines. 260 of them are a system call and nothing else |
+| Functions | 744, in 11,900 lines. 260 of them are a system call and nothing else |
 | Processors | x86-64. `src/arch.rs`, `Tcb` and the relocations would have to be written again for another one |
-| Compared with glibc 2.44 | `tests/compare.nu` calls both and compares what they do: 3.5 million results, all equal but for the [differences](#differences) |
+| Compared with glibc 2.44 | `tests/compare.nu` calls both and compares what they do: 5.2 million results, all equal but for the [differences](#differences) |
+| Tests of others | those of Rust for its own library, musl's libc-test, the Open POSIX Test Suite and two more: [below](#tests) |
 | Crates | `libc` (types and constants), `libm`, `unwinding` and `gimli` (panics and backtraces). All are MIT or Apache-2.0 |
 
 It is new, and the only programs that have ever run on it are those of this repository. Do not trust it with anything that matters.
@@ -34,10 +35,57 @@ A project of its own takes the derivation as a sysroot. There is no crate to dep
 - **Languages.** There are `C` and `C.UTF-8`. Names of months, numbers and messages are English, whatever `$LANG` says.
 - **Modules for names.** `/etc/nsswitch.conf` is not read. Users and groups come from the files in `/etc`, and from `_nss_systemd_*()` if the program has these
   functions linked in. Hosts come from `/etc/hosts` and the servers in `/etc/resolv.conf`.
-- **Reading with stdio**, `printf()` with positions, wide characters, `long double`, cancelling threads, `SIGEV_THREAD`. Nothing in Rust calls these.
+- **Reading with stdio**, `printf()` with positions or `%n`, wide characters, `long double`, cancelling threads, `SIGEV_THREAD`. Nothing in Rust calls these.
 - **`setuid()` and its relatives in a program with several threads**: `EAGAIN`. glibc makes the other threads follow with a signal.
 
-What is missing is missing when a program is linked, not when it runs: there is no function that only pretends.
+What is missing is missing when a program is linked, not when it runs: there is no function that only pretends. A `printf()` that is asked for what it does not know ends
+the program, since it cannot tell where the next argument is.
+
+## Tests
+
+```sh
+nix build .#checks.x86_64-linux.oxidized-libc-compare -L    # the same calls with glibc, a minute
+nix build .#checks.x86_64-linux.oxidized-libc-rust -L       # Rust's own tests, six minutes and much to compile
+nix build .#checks.x86_64-linux.oxidized-libc-upstream -L   # the other suites, in a virtual machine, eight minutes
+```
+
+The last two run the tests that others have written for their libraries, each once with glibc and once with this. Their sources are fetched when they run, and nothing of them is in this
+repository. On 2026-12-30:
+
+| Tests | All | Apply | Pass | With glibc |
+|-|-|-|-|-|
+| Rust 1.99.1, for `std` | 917 | 914 | 913 | 914 |
+| for `alloc` | 1,822 | 1,822 | 1,822 | 1,822 |
+| for `core` | 2,783 | 2,781 | 2,781 | 2,781 |
+| [libc-test](https://github.com/bytecodealliance/libc-test) of musl: `functional`, `regression`, `math` | 339 | 154 | 124 | 146 |
+| [Open POSIX Test Suite](https://github.com/linux-test-project/ltp): `conformance/interfaces`, `conformance/behavior`, `functional` | 1,626 | 1,094 | 1,016 | 1,017 |
+| picolibc: its own but for mathematics, libc-testsuite, newlib's | 113 | 46 | 25 | 27 |
+| wasi-libc | 90 | 46 | 30 | 29 |
+
+**Why the others do not apply.** Rust ignores five itself, as they take long or fail by chance. A test in C does not apply if it calls a function that is not here, or is about one:
+
+- libc-test: 57 want `long double`, 47 mathematics that Rust does not call (`j0()`, `nextafter()`), 20 reading with stdio, 11 wide characters, 42 something else, first of all
+  `regcomp()`. Four load a shared library, and four do not compile with glibc's headers. Its directory `api` is about headers, of which there are none here.
+- Open POSIX: 121 are about semaphores and memory with names (`sem_open()`, `shm_open()`), 111 about barriers, spin locks and attributes of locks, 67 about cancelling
+  threads, 65 about attributes of threads for scheduling, 61 about `aio_read()` and the like, 54 about `mq_timedsend()` and `mq_notify()`, 53 about others. `conformance/definitions` is about
+  headers, and `stress` runs until somebody stops it.
+- picolibc and wasi-libc: reading with stdio and wide characters for the most part. 16 of wasi-libc are one half of a pair of programs, and 20 do not compile here.
+- The tests of the crate `libc` compare its declarations with headers in C. This library has none: it takes its declarations from that crate.
+
+Functions that a test only uses on its way, such as `strerror()`, are in [`tests/upstream/support.c`](tests/upstream/support.c), which is no part of the library.
+
+**What applies and does not pass**, though it does with glibc. Each has its reason in [`tests/upstream/expected.nuon`](tests/upstream/expected.nuon) or `tests/rust.nu`, and any other fails the check:
+
+- One of `std` looks for a function with `dlsym()`, and a static program has no table of names.
+- 21 of `math`: nobody looks at the flags of the processor and at other ways to round than the usual one, as everywhere in Rust. In four of these a result is wrong by up to 3.2 units
+  in the last place, where the test allows 1.5: `sinh()`, `tgamma()` and `lgamma_r()` of the crate `libm`.
+- Three use `%n`, which writes to memory by order of a text. It is left out on purpose.
+- One wants a timer that starts a thread, one more than 128 keys, and one asks for a thread that is gone, which is undefined.
+
+The tests that pass with neither want what the system does not give them (a scheduler for real time, root), or have another library in mind.
+
+They were worth it: they found a division by a function that was not linked, waits without end for times that are none, threads that waited for themselves, `sysconf()` that denied
+signals and clocks, and signs of 0. All of that is corrected, and has its cases in `examples/compare.rs`.
 
 ## Differences
 
@@ -48,6 +96,7 @@ From glibc, as far as `tests/compare.nu` has found any:
 - `fnmatch()` with `FNM_PATHNAME`: a slash in brackets ends them.
 - `getaddrinfo()` asks for IPv6 and IPv4 one after the other. `x.localhost` is always this machine.
 - `glob("file/")` finds nothing, where glibc finds the file.
+- `sinh()`, `tgamma()` and `lgamma_r()` are less exact, and mathematics in general does not care for the flags of the processor or another way to round.
 - `tcgetattr()` leaves out the second speed (`CIBAUD`).
 - The table of the allocator for `malloc_info()` has no arenas and bins, because there are none.
 

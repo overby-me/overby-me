@@ -13,7 +13,7 @@ The substrate is therefore written here, with system calls as a table, and takes
 
 | Phase | Deliverable | Gate |
 | ----- | ----------- | ---- |
-| **P0**, done | `packages.libc`: an archive that any version of the compiler links | `checks.libc-compare`: the same results as with glibc |
+| **P0**, done | `packages.libc`: an archive that any version of the compiler links | `checks.compare`: the same results as with glibc, `checks.rust` and `checks.upstream`: the tests of others |
 | **P1**, begun | Runs the monorepo's own tools | systemd as a build option: `../systemd/docs/ARCHITECTURE.md`. Then `bash`, `make`, `grep` |
 | **P2** | Fe-C `case`-mode substrate | `fe-c-sysroot-case-*` builds the substrate instrumented; whole-process demo: one P1 tool, every crate incl. libc checked; RustSec-style FFI repro traps end to end |
 | **P3** | NixOS-rs integration | Substrate consumable from `safety/oxidized/nixos`; static-service scope first |
