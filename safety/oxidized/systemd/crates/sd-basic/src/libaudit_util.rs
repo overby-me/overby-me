@@ -89,7 +89,7 @@ fn request(fd: BorrowedFd<'_>, kind: u16, payload: &[u8]) -> Result {
     wait_for_ack(fd, seq)
 }
 
-fn audit_open() -> Result<OwnedFd> {
+pub fn audit_open() -> Result<OwnedFd> {
     socket(
         libc::AF_NETLINK,
         libc::SOCK_RAW | libc::SOCK_CLOEXEC,
@@ -246,6 +246,79 @@ pub fn audit_log_acct_message(
     ) {
         Err(Errno::ECONNREFUSED) => Ok(()),
         Err(Errno::EPERM) if !nix::unistd::getuid().is_root() => Ok(()),
+        r => r,
+    }
+}
+
+/// What `audit_log_acct_message()` takes, for whoever knows more than [`audit_log_acct_message`] here.
+pub struct AccountMessage<'a> {
+    pub operation: &'a str,
+    pub name: &'a str,
+    /// The other machine.
+    pub host: Option<String>,
+    /// Else the first of standard input, output and error that is a terminal.
+    pub tty: Option<String>,
+    pub success: bool,
+}
+
+/// `_get_tty()`
+fn standard_terminal() -> Option<String> {
+    let name = [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO]
+        .into_iter()
+        .find_map(|fd| {
+            // SAFETY: only for this call. A closed one is an error.
+            let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+            nix::unistd::ttyname(fd).ok()
+        })?;
+    let s = std::fs::symlink_metadata(&name).ok()?;
+    let name = name.to_str()?;
+    let device = name.strip_prefix("/dev/");
+    let is_tty = std::os::unix::fs::FileTypeExt::is_char_device(&s.file_type())
+        && (std::os::unix::fs::MetadataExt::nlink(&s) == 1 || device.is_some());
+    is_tty.then(|| device.unwrap_or(name).to_owned())
+}
+
+/// `_resolve_addr()`
+fn numeric_address(host: &str) -> Option<String> {
+    let mut addresses = std::net::ToSocketAddrs::to_socket_addrs(&(host, 0)).ok()?;
+    Some(addresses.next()?.ip().to_string())
+}
+
+/// `audit_log_acct_message()` of libaudit 4.2, for programs that have no name for themselves and know the name of the account.
+pub fn audit_log_account(fd: BorrowedFd<'_>, kind: i32, m: &AccountMessage<'_>) -> Result {
+    // UT_NAMESIZE
+    let name = m.name.get(..32).unwrap_or(m.name);
+    let exe = readlink_malloc("/proc/self/exe").ok();
+    let tty = match m.tty.as_deref() {
+        Some(tty) => Some(tty.to_owned()).filter(|t| !t.is_empty()),
+        None => standard_terminal(),
+    };
+    let remote = m.host.as_deref().filter(|h| !h.is_empty());
+    let local = tty.as_deref().is_some_and(|t| {
+        ["pts", "tty", "/dev/tty", "/dev/pts"]
+            .iter()
+            .any(|p| t.starts_with(p))
+    });
+    let host = match remote {
+        Some(host) => host.to_owned(),
+        None if local => nix::unistd::gethostname()?.to_string_lossy().into_owned(),
+        None => "?".to_owned(),
+    };
+    let text = format!(
+        "op={} acct={} exe={} hostname={host} addr={} terminal={} res={}",
+        m.operation,
+        encode_value(name),
+        encode_value(exe.as_deref().unwrap_or("?")),
+        remote.and_then(numeric_address).as_deref().unwrap_or("?"),
+        tty.as_deref().unwrap_or("?"),
+        if m.success { "success" } else { "failed" }
+    );
+    let mut payload = text.into_bytes();
+    payload.push(0);
+    let kind = u16::try_from(kind).map_err(|_e| Errno::EINVAL)?;
+    match request(fd, kind, &payload) {
+        Err(Errno::ECONNREFUSED) => Ok(()),
+        Err(Errno::EINVAL) if (1100..1200).contains(&kind) => request(fd, AUDIT_USER, &payload),
         r => r,
     }
 }

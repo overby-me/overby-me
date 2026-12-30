@@ -1931,6 +1931,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-pam"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+]
+
+[[package]]
 name = "sd-shared"
 version = "0.1.0"
 dependencies = [
@@ -2541,6 +2550,7 @@ dependencies = [
  "nix",
  "sd-basic",
  "sd-dissect",
+ "sd-pam",
  "sd-shared",
  "sd-tpm2",
  "sd-varlink",

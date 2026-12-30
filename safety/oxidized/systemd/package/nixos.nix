@@ -3,6 +3,7 @@
   lib,
   callPackage,
   linuxPackages_latest,
+  linux-pam,
   makeBinaryWrapper,
   pkgs,
   systemd,
@@ -63,6 +64,9 @@ in
         OS_MOUNTS = "/nix:/nix/store";
         # 0005-core-don-t-taint-on-unmerged-usr.patch
         TAINT_UNMERGED_USR = "false";
+        # What libpam has compiled in.
+        PAM_MODULE_DIR = "${linux-pam}/lib/security";
+        PAM_VENDORDIR = "${linux-pam}/etc";
         # From the compiler flags of the package.
         SYSTEMD_BINARY_PATH = "/run/current-system/systemd/lib/systemd/systemd";
         SYSTEM_SHUTDOWN_PATH = "/etc/systemd/system-shutdown";

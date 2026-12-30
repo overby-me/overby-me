@@ -11,6 +11,7 @@ it has the licenses of the sources that it comes from.
 | `crates/sd-compress/src/zstd`, from libzstd | [BSD-3-Clause](../crates/sd-compress/src/zstd/LICENSE) |
 | `crates/sd-fido2/src/rust`, from libfido2 | [BSD-2-Clause](../crates/sd-fido2/LICENSE) |
 | `crates/sd-http`: some functions are from curl | [LGPL-2.1-or-later](../LICENSE), and that of [curl](../crates/sd-http/src/LICENSE) |
+| `crates/sd-pam`, from Linux-PAM | [LGPL-2.1-or-later](../LICENSE), and the first of the two of [Linux-PAM](../crates/sd-pam/src/LICENSE) |
 
 The field `license` in the `Cargo.toml` of a crate is what counts for its files, unless a file has a line `SPDX-License-Identifier` of its own.
 Some files in `crates/udev` do, since upstream has them under the LGPL as well. Their code may be used without the rest of the crate.

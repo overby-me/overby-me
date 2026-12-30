@@ -69,9 +69,6 @@ macro_rules! __dlopen_library {
     ($kind:ident $p:ident "libp11-kit.so.0") => {
         $crate::__dlopen_emit! { $kind p11kit $p "p11-kit" "Support for PKCS11 hardware tokens" "libp11-kit.so.0" }
     };
-    ($kind:ident $p:ident "libpam.so.0") => {
-        $crate::__dlopen_emit! { $kind pam $p "pam" "Support for LinuxPAM" "libpam.so.0" }
-    };
     ($kind:ident $p:ident "libpwquality.so.1") => {
         $crate::__dlopen_emit! { $kind pwquality $p "pwquality" "Support for password quality checks" "libpwquality.so.1" }
     };

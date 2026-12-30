@@ -136,6 +136,7 @@ members = [
   "crates/sd-machine-shared",
   "crates/sd-net-shared",
   "crates/sd-netlink",
+  "crates/sd-pam",
   "crates/sd-shared",
   "crates/sd-tls",
   "crates/sd-tpm2",

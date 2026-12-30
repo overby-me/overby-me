@@ -237,6 +237,8 @@ in rec {
     libc=$root/nix/store/$(basename ${pkgs.glibc})/lib
     chmod u+w $pam $libc
     for m in ${systemd}/usr/lib/security/*.so; do ln -s /usr/lib/security/$(basename $m) $pam/; done
+    # Ours looks where a distribution has them.
+    for m in ${pkgs.linux-pam}/lib/security/*.so; do ln -s $m $root/usr/lib/security/; done
     for m in ${systemd}/usr/lib/libnss_*.so.2; do ln -s /usr/lib/$(basename $m) $libc/; done
     chmod u-w $pam $libc
   '';

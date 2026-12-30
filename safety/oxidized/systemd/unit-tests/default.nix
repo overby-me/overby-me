@@ -187,6 +187,7 @@ in
         LIBFDISK = "${lib.getLib pkgs.util-linux}/lib/libfdisk.so.1";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
         LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";
+        LIBPAM = "${lib.getLib pkgs.linux-pam}/lib/libpam.so.0";
         LIBSELINUX = "${lib.getLib pkgs.libselinux}/lib/libselinux.so.1";
         LIBSEPOL = "${lib.getLib pkgs.libsepol}/lib/libsepol.so.2";
         SEFCONTEXT_COMPILE = "${lib.getBin pkgs.libselinux}/bin/sefcontext_compile";

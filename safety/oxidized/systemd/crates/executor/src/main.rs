@@ -4,7 +4,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    recommended: "libcrypto.so.4", "libcryptsetup.so.12", "libpam.so.0";
+    recommended: "libcrypto.so.4", "libcryptsetup.so.12";
 }
 
 mod bpf_restrict_fs;

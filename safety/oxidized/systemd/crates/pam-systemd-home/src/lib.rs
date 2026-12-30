@@ -1,9 +1,5 @@
 //! pam_systemd_home.so: `src/home/pam_systemd_home.c`
 
-sd_basic::dlopen_notes! {
-    required: "libpam.so.0";
-}
-
 mod acquire;
 mod errors;
 

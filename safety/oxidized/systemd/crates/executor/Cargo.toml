@@ -15,6 +15,7 @@ libc = "0.2"
 nix = { version = "0.31", features = ["dir", "event", "fs", "mount", "process", "sched", "signal", "socket", "user"] }
 sd-basic = { path = "../sd-basic" }
 sd-dissect = { path = "../sd-dissect" }
+sd-pam = { path = "../sd-pam" }
 sd-shared = { path = "../sd-shared" }
 sd-tpm2 = { path = "../sd-tpm2" }
 sd-varlink = { path = "../sd-varlink" }

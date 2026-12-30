@@ -65,10 +65,19 @@ unsafe impl Sync for Library {}
 impl Library {
     /// `dlopen_safe()`. The error comes with the text of dlerror(), if any.
     pub fn open(filename: &str) -> std::result::Result<Self, (Errno, Option<String>)> {
+        Self::open_with_flags(filename, 0)
+    }
+
+    fn open_with_flags(
+        filename: &str,
+        flags: libc::c_int,
+    ) -> std::result::Result<Self, (Errno, Option<String>)> {
         let name = CString::new(filename).map_err(|_e| (Errno::EINVAL, None))?;
         let blocked = BLOCKED.load(Ordering::Relaxed);
-        let flags =
-            libc::RTLD_NOW | libc::RTLD_NODELETE | if blocked { libc::RTLD_NOLOAD } else { 0 };
+        let flags = flags
+            | libc::RTLD_NOW
+            | libc::RTLD_NODELETE
+            | if blocked { libc::RTLD_NOLOAD } else { 0 };
         Errno::clear();
         // SAFETY: the name is a valid string, and the libraries we name have harmless constructors.
         let dl = unsafe { libc::dlopen(name.as_ptr(), flags) };
@@ -108,6 +117,14 @@ impl Library {
         Ok(dl)
     }
 
+    /// Only if it is in this process already.
+    pub fn open_loaded(filename: &str, log_level: i32) -> Result<Self> {
+        Self::open_with_flags(filename, libc::RTLD_NOLOAD).map_err(|_e| {
+            log_full!(log_level, "Shared library '{filename}' is not loaded.");
+            Errno::EOPNOTSUPP
+        })
+    }
+
     /// The address of a symbol, `ELIBBAD` if there is no such thing. Use `dlsym_table!` rather than
     /// casting it by hand.
     pub fn symbol(&self, symbol: &str, log_level: i32) -> Result<*mut libc::c_void> {
@@ -139,7 +156,8 @@ pub fn load_once<T>(
 }
 
 /// Declares a struct with a function pointer per symbol, and `fn get(log_level) -> Result<&'static
-/// Self>`, which loads the library at the first call. The library has to be described in `dlopen_note`, or `without note` given.
+/// Self>`, which loads the library at the first call. The library has to be described in `dlopen_note`, or `without note` given,
+/// or `loaded already`, which loads nothing.
 ///
 /// ```ignore
 /// dlsym_table! {
@@ -150,7 +168,7 @@ pub fn load_once<T>(
 /// ```
 #[macro_export]
 macro_rules! dlsym_table {
-    ($(#[$meta:meta])* $vis:vis struct $name:ident($file:tt $(, $without:ident note)?) {
+    ($(#[$meta:meta])* $vis:vis struct $name:ident($file:tt $(, $($how:ident)+)?) {
         $($symbol:ident: fn($($arg:ty),* $(; $($var:tt)+)?) $(-> $ret:ty)?),+ $(,)?
     }) => {
         $(#[$meta])*
@@ -158,10 +176,10 @@ macro_rules! dlsym_table {
 
         impl $name {
             $vis fn get(log_level: i32) -> $crate::Result<&'static Self> {
-                $crate::__dlsym_table_note!($file $($without)?);
+                $crate::__dlsym_table_note!($file $($($how)+)?);
                 static CELL: std::sync::OnceLock<$name> = std::sync::OnceLock::new();
                 $crate::dlfcn_util::load_once(&CELL, || {
-                    let library = $crate::dlfcn_util::Library::open_verbose($file, log_level)?;
+                    let library = $crate::__dlsym_table_open!($file, log_level $($($how)+)?)?;
                     Ok(Self {
                         $($symbol: {
                             let p = library.symbol(stringify!($symbol), log_level)?;
@@ -186,7 +204,18 @@ macro_rules! __dlsym_table_note {
     ($file:tt) => {
         $crate::dlopen_note!($file, suggested)
     };
-    ($file:tt without) => {};
+    ($file:tt $($how:ident)+) => {};
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __dlsym_table_open {
+    ($file:tt, $log_level:ident loaded already) => {
+        $crate::dlfcn_util::Library::open_loaded($file, $log_level)
+    };
+    ($file:tt, $log_level:ident $(without note)?) => {
+        $crate::dlfcn_util::Library::open_verbose($file, $log_level)
+    };
 }
 
 #[cfg(test)]

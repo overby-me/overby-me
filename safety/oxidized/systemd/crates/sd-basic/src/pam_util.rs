@@ -1,4 +1,4 @@
-//! `src/shared/pam-util.c`: libpam, for programs that open sessions and for modules.
+//! `src/shared/pam-util.c`: the interface of libpam, for modules. `sd-pam` is what stands in for the library itself.
 
 use std::ffi::{CStr, CString};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -12,27 +12,45 @@ use crate::log::{LOG_DEBUG, LOG_ERR, LogTarget, log_set_open_when_needed, log_se
 use crate::{Errno, Result};
 
 pub const PAM_SUCCESS: c_int = 0;
+pub const PAM_OPEN_ERR: c_int = 1;
+pub const PAM_SYMBOL_ERR: c_int = 2;
 pub const PAM_SERVICE_ERR: c_int = 3;
 pub const PAM_SYSTEM_ERR: c_int = 4;
 pub const PAM_BUF_ERR: c_int = 5;
 pub const PAM_PERM_DENIED: c_int = 6;
 pub const PAM_AUTH_ERR: c_int = 7;
+pub const PAM_CRED_INSUFFICIENT: c_int = 8;
 pub const PAM_AUTHINFO_UNAVAIL: c_int = 9;
 pub const PAM_USER_UNKNOWN: c_int = 10;
 pub const PAM_MAXTRIES: c_int = 11;
 pub const PAM_NEW_AUTHTOK_REQD: c_int = 12;
 pub const PAM_ACCT_EXPIRED: c_int = 13;
 pub const PAM_SESSION_ERR: c_int = 14;
+pub const PAM_CRED_UNAVAIL: c_int = 15;
+pub const PAM_CRED_EXPIRED: c_int = 16;
+pub const PAM_CRED_ERR: c_int = 17;
 pub const PAM_NO_MODULE_DATA: c_int = 18;
 pub const PAM_CONV_ERR: c_int = 19;
 pub const PAM_AUTHTOK_ERR: c_int = 20;
+pub const PAM_AUTHTOK_RECOVERY_ERR: c_int = 21;
+pub const PAM_AUTHTOK_LOCK_BUSY: c_int = 22;
+pub const PAM_AUTHTOK_DISABLE_AGING: c_int = 23;
+pub const PAM_TRY_AGAIN: c_int = 24;
+pub const PAM_IGNORE: c_int = 25;
+pub const PAM_ABORT: c_int = 26;
 pub const PAM_AUTHTOK_EXPIRED: c_int = 27;
+pub const PAM_MODULE_UNKNOWN: c_int = 28;
 pub const PAM_BAD_ITEM: c_int = 29;
+pub const PAM_CONV_AGAIN: c_int = 30;
+pub const PAM_INCOMPLETE: c_int = 31;
 
 pub const PAM_SILENT: c_int = 0x8000;
 pub const PAM_ESTABLISH_CRED: c_int = 0x2;
 pub const PAM_DELETE_CRED: c_int = 0x4;
+pub const PAM_REINITIALIZE_CRED: c_int = 0x8;
+pub const PAM_REFRESH_CRED: c_int = 0x10;
 pub const PAM_PRELIM_CHECK: c_int = 0x4000;
+pub const PAM_DATA_REPLACE: c_int = 0x2000_0000;
 pub const PAM_DATA_SILENT: c_int = 0x4000_0000;
 
 pub const PAM_SERVICE: c_int = 1;
@@ -43,7 +61,11 @@ pub const PAM_CONV: c_int = 5;
 pub const PAM_AUTHTOK: c_int = 6;
 pub const PAM_OLDAUTHTOK: c_int = 7;
 pub const PAM_RUSER: c_int = 8;
+pub const PAM_USER_PROMPT: c_int = 9;
+pub const PAM_FAIL_DELAY: c_int = 10;
 pub const PAM_XDISPLAY: c_int = 11;
+pub const PAM_XAUTHDATA: c_int = 12;
+pub const PAM_AUTHTOK_TYPE: c_int = 13;
 
 pub const PAM_PROMPT_ECHO_OFF: c_int = 1;
 pub const PAM_PROMPT_ECHO_ON: c_int = 2;
@@ -69,6 +91,7 @@ pub struct PamResponse {
     pub resp_retcode: c_int,
 }
 
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct PamConv {
     pub conv: unsafe extern "C" fn(
@@ -84,31 +107,21 @@ pub struct PamConv {
 pub type PamCleanup = unsafe extern "C" fn(*mut PamHandle, *mut c_void, c_int);
 
 dlsym_table! {
-    pub struct LibPam("libpam.so.0") {
-        pam_acct_mgmt: fn(*mut PamHandle, c_int) -> c_int,
-        pam_close_session: fn(*mut PamHandle, c_int) -> c_int,
-        pam_end: fn(*mut PamHandle, c_int) -> c_int,
+    /// Whoever has called a module has the library, so nothing is loaded.
+    pub struct LibPam("libpam.so.0", loaded already) {
         pam_get_authtok_noverify: fn(*mut PamHandle, *mut *const c_char, *const c_char) -> c_int,
         pam_get_authtok_verify: fn(*mut PamHandle, *mut *const c_char, *const c_char) -> c_int,
         pam_get_data: fn(*const PamHandle, *const c_char, *mut *const c_void) -> c_int,
         pam_get_item: fn(*const PamHandle, c_int, *mut *const c_void) -> c_int,
         pam_get_user: fn(*mut PamHandle, *mut *const c_char, *const c_char) -> c_int,
         pam_getenv: fn(*mut PamHandle, *const c_char) -> *const c_char,
-        pam_getenvlist: fn(*mut PamHandle) -> *mut *mut c_char,
-        pam_open_session: fn(*mut PamHandle, c_int) -> c_int,
         pam_prompt: fn(*mut PamHandle, c_int, *mut *mut c_char, *const c_char; ...) -> c_int,
         pam_putenv: fn(*mut PamHandle, *const c_char) -> c_int,
         pam_set_data: fn(*mut PamHandle, *const c_char, *mut c_void, Option<PamCleanup>) -> c_int,
         pam_set_item: fn(*mut PamHandle, c_int, *const c_void) -> c_int,
-        pam_setcred: fn(*mut PamHandle, c_int) -> c_int,
-        pam_start: fn(*const c_char, *const c_char, *const PamConv, *mut *mut PamHandle) -> c_int,
         pam_strerror: fn(*mut PamHandle, c_int) -> *const c_char,
         pam_syslog: fn(*const PamHandle, c_int, *const c_char; ...),
     }
-}
-
-pub fn dlopen_libpam(log_level: i32) -> Result<&'static LibPam> {
-    LibPam::get(log_level)
 }
 
 /// Logs the way PAM modules do, `@PAMERR@` at the end standing for the text of the error, which is
@@ -247,7 +260,7 @@ impl PamModule {
     /// The handle has to be the one the module was called with, and must not be used after that.
     pub unsafe fn new(handle: *mut PamHandle) -> Result<Self> {
         Ok(Self {
-            lib: dlopen_libpam(LOG_DEBUG)?,
+            lib: LibPam::get(LOG_DEBUG)?,
             handle,
         })
     }

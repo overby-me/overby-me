@@ -14,6 +14,8 @@ extend-ignore-re = [
   "localed",
   "OIF",
   "oif",
+  # Functions that libpam exports: pam_modutil_user_in_group_nam_gid() and so on.
+  "in_group_(nam|uid)_(nam|gid)",
   # Nix's fixed-output derivation, usually written as the plural FODs.
   "FODs?",
   "GOST",

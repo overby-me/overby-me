@@ -164,6 +164,7 @@
       KEXEC_PATH = "/usr/sbin/kexec";
       NOLOGIN_PATH = "/usr/sbin/nologin";
       NTP_SERVERS = "0.fedora.pool.ntp.org 1.fedora.pool.ntp.org 2.fedora.pool.ntp.org 3.fedora.pool.ntp.org";
+      PAM_MODULE_DIR = "/usr/lib64/security";
       QUOTACHECK_PATH = "/usr/sbin/quotacheck";
       SELINUX = "true";
       SPLIT_BIN = "true";

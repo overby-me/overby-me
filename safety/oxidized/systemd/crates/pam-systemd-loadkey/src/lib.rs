@@ -1,9 +1,5 @@
 //! pam_systemd_loadkey.so: `src/login/pam_systemd_loadkey.c`
 
-sd_basic::dlopen_notes! {
-    required: "libpam.so.0";
-}
-
 use std::ffi::{CStr, CString};
 use std::panic::catch_unwind;
 

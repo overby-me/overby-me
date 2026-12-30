@@ -1,0 +1,15 @@
+[package]
+name = "sd-pam"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later"
+description = "Stacks of PAM modules, by the rules of Linux-PAM"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["fs", "user"] }
+sd-basic = { path = "../sd-basic" }
+
+[dev-dependencies]
+nix = { version = "0.31", features = ["fs", "mount", "sched", "user"] }

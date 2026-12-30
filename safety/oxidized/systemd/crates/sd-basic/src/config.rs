@@ -180,6 +180,11 @@ pub const SPLIT_BIN: bool = parse_bool(option!("SPLIT_BIN", "false"));
 pub const TTY_GID_STR: &str = option!("TTY_GID", "5");
 pub const TTY_GID: libc::gid_t = parse_u32(TTY_GID_STR);
 
+/// Where libpam takes modules from that have no path.
+pub const PAM_MODULE_DIR: &str = option!("PAM_MODULE_DIR", const_concat!(LIBDIR, "/security"));
+/// Where it looks for `pam.d`, apart from /etc and /usr/lib.
+pub const PAM_VENDORDIR: &str = option!("PAM_VENDORDIR", "");
+
 /// Whether libselinux is used, where it is there. Off unless asked for, like in the build that ours is compared with.
 pub const HAVE_SELINUX: bool = parse_bool(option!("SELINUX", "false"));
 /// The same for libapparmor.

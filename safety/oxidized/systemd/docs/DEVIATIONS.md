@@ -50,7 +50,7 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 - **Accepted**: these libraries are not used, ours does the work: libacl, libaudit, libbpf, libkmod, libseccomp, the TSS
   libraries, libqrencode, libpcre2, libselinux, libapparmor, libmount, liblzma, liblz4, libzstd, zlib, libbz2, libmicrohttpd, GnuTLS,
-  libdevmapper, libblkid, libfdisk, libcurl.
+  libdevmapper, libblkid, libfdisk, libcurl, libpam.
 - **Accepted**: what is compressed with gzip and LZ4 is not the same as with zlib and liblz4: for a system image it is 3% longer with gzip,
   which takes half the time, and 0.2% longer with LZ4. With gzip some tables of numbers can be 30% longer. xz and bzip2 give the same
   bytes, zstd as well up to some megabytes, and after that a little less.
@@ -136,6 +136,11 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   connection is being set up. Names that are gone are removed afterwards. In C it waits, for minutes if the bus is slow.
 - **Accepted**: the kernel is told about system call filters, BPF programs and nftables sets by code of ours, not by libseccomp
   and libbpf. The filters are compiled as libseccomp 2.6 does it.
+- **Accepted**: systemd-executor runs the modules for `PAMName=` itself, without libpam. Whether `/etc/pam.conf` is read next to `/etc/pam.d` and
+  whether a lock file stops everything are options of libpam's build, which are off. A module that wants a function that libpam 1.7.3 does not have
+  cannot be loaded. The program has the name `libpam.so.0` for the dynamic linker, which is not to be taken for a library that the package provides.
+- **Fixed**: a file in `/etc/pam.d` that cannot be read is an error. libpam takes an error in reading for the end of the file, and goes on with what it
+  has got. If a file that is included names a module `.`, `?` or `/`, the service is refused with another code than by libpam.
 
 ## Journal
 

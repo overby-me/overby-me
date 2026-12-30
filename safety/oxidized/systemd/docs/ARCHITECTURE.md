@@ -28,6 +28,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-tls` | the role of GnuTLS and OpenSSL where there is HTTP, and with one of the [build options](#build-options) that of libssl in `src/resolve` | rustls, chains of certificates |
 | `sd-http` | libcurl's role, `curl-util` | HTTP/1.1 and HTTP/2, proxies, transfers in an event loop |
 | `sd-device`, `sd-hwdb` | `sd-device`, `sd-hwdb` | devices, monitor, hardware database |
+| `sd-pam` | libpam's role | stacks of PAM modules, see [PAM](#pam) |
 | `sd-journal` | `sd-journal`, `logs-show`, `catalog` | the journal's files, reading, writing, sealing, output formats |
 | `sd-fido2` | what `libfido2-util.c` calls | FIDO2 tokens: by means of libfido2, or with one of the [build options](#build-options) a translation of it |
 | `sd-userdb` | `userdb`, `user-record*`, `group-record*` | user and group records |
@@ -141,7 +142,6 @@ not there.
 | `libarchive.so.13` | import, export, pull, `systemd-dissect --make-archive` |
 | `libcrypt.so.2` or `.1` | sysusers, firstboot, homectl, homed, homework |
 | `libpwquality.so.1` | firstboot, homectl, homed |
-| `libpam.so.0` | systemd-executor (`PAMName=`) and the PAM modules |
 | `libfido2.so.1`, unless `CRYPTO=rust` | cryptsetup, cryptenroll, homectl, homework, the token plugin |
 | `libp11-kit.so.0` | cryptsetup, cryptenroll, homectl, homework, the token plugins |
 | `libidn2.so.0` | networkd, resolved, resolvectl |
@@ -152,10 +152,10 @@ not there.
 These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::seccomp_bpf`), libbpf (`sd-bpf`), libkmod
 (`sd_basic::module_util`), libacl (`acl_util`), libaudit (`libaudit_util`), libmount (`libmount_util`, and `mount_monitor` of PID 1),
 libqrencode (`qrencode`), PCRE2 (`pcre2_util`), libselinux (`selinux`), libapparmor (`apparmor_util`), the TSS (`sd_tpm2::tss`),
-libmicrohttpd (`journal-remote`), libcurl (`sd-http`), liblzma, liblz4 and libzstd (`sd-compress`, where crates stand in for zlib and
-libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`). rustls stands in for GnuTLS and OpenSSL where there is HTTP, `sd-tls`. What is
-security relevant and new here is worth a second look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of `sd-tls`, `sd-http`,
-and `sd_tpm2::tss`.
+libmicrohttpd (`journal-remote`), libcurl (`sd-http`), libpam (`sd-pam`), liblzma, liblz4 and libzstd (`sd-compress`, where crates stand
+in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`). rustls stands in for GnuTLS and OpenSSL where there is HTTP,
+`sd-tls`. What is security relevant and new here is worth a second look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of
+`sd-tls`, `sd-http`, `sd-pam`, and `sd_tpm2::tss`.
 
 The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
 source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`. The same goes for the
@@ -232,6 +232,36 @@ harm: whoever cares for the default build begins with 5, 7 and 9.
 
 The versions and their known problems are those of 2026-12-29, from the documentation and the changelogs of the crates. Nobody has asked the
 database of RustSec: run `cargo audit` first. All crates are Apache-2.0 OR MIT, MIT, ISC or BSD-3-Clause.
+
+## PAM
+
+`sd-pam` does what libpam does for a program that opens sessions. With us that is systemd-executor alone, for `PAMName=`: it asks whether the
+account may be used, sets the credentials, opens the session, and leaves a child behind, `(sd-pam)`, that closes it when the service is gone. No
+program of systemd checks a password with PAM, so there is no `pam_authenticate()` and no `pam_chauthtok()`.
+
+**Where a module runs.** It changes the process that calls it: limits, umask, keyrings, the login ID of audit, namespaces, the label for the next
+`execve()`. That has to be the process that becomes the service, so no helper can run modules for it.
+
+**Modules in C** are linked against the C library and libpam. The C library is there as long as Rust's standard library stands on it. The place of
+libpam is taken by systemd-executor itself: it has the name `libpam.so.0` (`DT_SONAME`) and exports the functions that libpam has for modules
+(`sd_pam::capi`). So the dynamic linker gives ours to a module, no matter if it is linked against libpam or calls `dlopen()`, and does not load C's.
+It must not: C's functions would take our handle for one of theirs.
+
+**When programs have no C library any more**, the sources of the executor make two programs. `systemd-executor` only has modules in Rust, linked
+in. `systemd-executor-c` is linked against the C library of the system and can load others. The first one reads the stacks for `PAMName=` before it does
+anything else. If they name a module that it does not have, it executes the second, which starts from the beginning with the same arguments and
+descriptors, and PID 1 sees one process. Then a C library is in the processes of services that need such a module until they execute their
+program, and in their `(sd-pam)`, but nowhere else. Where `systemd-executor-c` is not installed these services do not start.
+
+- Not PID 1 decides, since that would bring the parser and the files of `/etc/pam.d` into it.
+- Not a process of its own runs the module, see above.
+- A service without `PAMName=` never gets there.
+
+**Which file is meant.** A module in Rust stands for the one of the system: for a name without a path, or with the directory from which libpam takes
+these. Another path is another module, whatever its name.
+
+**An error means no.** Whatever cannot be read, parsed, loaded or found is an entry of the stack that fails, or the end of the whole stack, as in
+libpam. Where libpam goes on after an error in reading, ours stops.
 
 ## The shared library
 
@@ -311,6 +341,9 @@ upstream has nothing like it. Experts have not looked at it yet, so do not turn 
 well, or it would compile the crates of both ways: `RUSTFLAGS="--cfg crypto_in_rust"` goes with it. `tools/build-shared.nu` and `package/` do that,
 and without it nothing compiles. On NixOS it is `oxidized-systemd.override {crypto = "rust";}`. The programs take 5.4 MB more then, 67.6 instead
 of 62.2, of which 3.3 are in libsystemd-shared. `--version` says `+OPENSSL` in either case, since scripts ask it whether there is cryptography at all.
+
+`$SYSTEMD_OPTION_PAM_MODULE_DIR` and `$SYSTEMD_OPTION_PAM_VENDORDIR` are what the libpam of the system was built with: where modules without a path are, and
+where `pam.d` is apart from `/etc` and `/usr/lib`.
 
 Some options are not upstream's. nixpkgs patches its systemd for them, and none of them is set in the programs that upstream's tests run:
 

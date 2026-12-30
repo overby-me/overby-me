@@ -1,7 +1,6 @@
 //! The PAM session of a service, from `src/core/exec-invoke.c`.
 
 use std::ffi::{CStr, CString};
-use std::ptr;
 
 use nix::sys::signal::{SigSet, Signal};
 use nix::unistd::getppid;
@@ -23,6 +22,7 @@ use sd_basic::{
     Errno, Result, log_debug, log_debug_errno, log_error, log_error_errno, log_info,
     log_warning_errno,
 };
+use sd_pam::Transaction;
 use systemd_core::cgroup::CGroupContext;
 use systemd_core::exec_credential::exec_context_get_credential_directory;
 use systemd_core::execute::{
@@ -141,126 +141,16 @@ unsafe extern "C" fn ask_password_conv(
     PAM_SUCCESS
 }
 
-/// A transaction with libpam. It is not ended when this is dropped: there is a copy in the child
-/// that closes the session, and only one of both must end it.
-struct PamSession {
-    pam: &'static LibPam,
-    /// From a successful pam_start(), and not passed to pam_end() yet.
-    handle: *mut PamHandle,
-}
-
-/// An error code of PAM that is not `PAM_SUCCESS`.
-struct PamError(i32);
-
-fn check(code: i32) -> std::result::Result<(), PamError> {
-    if code == PAM_SUCCESS {
-        Ok(())
-    } else {
-        Err(PamError(code))
+fn close_and_delete_credentials(session: &Transaction, flags: i32) -> std::result::Result<(), i32> {
+    let r = session.close_session(flags);
+    if let Err(e) = r {
+        session.log(LOG_DEBUG, "pam_close_session() failed", e);
     }
-}
-
-impl PamSession {
-    /// # Safety
-    ///
-    /// What the conversation function gets has to be valid as long as modules can call it.
-    unsafe fn start(
-        pam: &'static LibPam,
-        service: &CStr,
-        user: &CStr,
-        conv: &PamConv,
-    ) -> std::result::Result<Self, PamError> {
-        let mut handle = ptr::null_mut();
-        // SAFETY: libpam copies the strings and the structure.
-        let code =
-            unsafe { (pam.pam_start)(service.as_ptr(), user.as_ptr(), conv, &raw mut handle) };
-        check(code)?;
-        Ok(Self { pam, handle })
+    let s = session.setcred(PAM_DELETE_CRED | flags);
+    if let Err(e) = s {
+        session.log(LOG_DEBUG, "pam_setcred(PAM_DELETE_CRED) failed", e);
     }
-
-    fn set_tty(&self, tty: &CStr) -> std::result::Result<(), PamError> {
-        // SAFETY: the handle is valid, and the item a string, which is copied.
-        check(unsafe { (self.pam.pam_set_item)(self.handle, PAM_TTY, tty.as_ptr().cast()) })
-    }
-
-    fn putenv(&self, assignment: &CStr) -> std::result::Result<(), PamError> {
-        // SAFETY: the handle is valid, and the string is copied.
-        check(unsafe { (self.pam.pam_putenv)(self.handle, assignment.as_ptr()) })
-    }
-
-    fn acct_mgmt(&self, flags: i32) -> std::result::Result<(), PamError> {
-        // SAFETY: the handle is valid.
-        check(unsafe { (self.pam.pam_acct_mgmt)(self.handle, flags) })
-    }
-
-    fn setcred(&self, flags: i32) -> std::result::Result<(), PamError> {
-        // SAFETY: the handle is valid.
-        check(unsafe { (self.pam.pam_setcred)(self.handle, flags) })
-    }
-
-    fn open_session(&self, flags: i32) -> std::result::Result<(), PamError> {
-        // SAFETY: the handle is valid.
-        check(unsafe { (self.pam.pam_open_session)(self.handle, flags) })
-    }
-
-    fn close_session(&self, flags: i32) -> std::result::Result<(), PamError> {
-        // SAFETY: the handle is valid.
-        check(unsafe { (self.pam.pam_close_session)(self.handle, flags) })
-    }
-
-    /// The environment that the modules want.
-    fn getenvlist(&self) -> std::result::Result<Vec<String>, PamError> {
-        // SAFETY: the handle is valid.
-        let list = unsafe { (self.pam.pam_getenvlist)(self.handle) };
-        if list.is_null() {
-            return Err(PamError(PAM_BUF_ERR));
-        }
-        let mut env = Vec::new();
-        for i in 0.. {
-            // SAFETY: the list ends with a null pointer, which was not reached yet.
-            let entry = unsafe { list.add(i) };
-            // SAFETY: as above.
-            let string = unsafe { entry.read() };
-            if string.is_null() {
-                break;
-            }
-            // SAFETY: the other entries are strings.
-            let text = unsafe { CStr::from_ptr(string) };
-            env.push(text.to_string_lossy().into_owned());
-            // SAFETY: the caller of pam_getenvlist() has to free them.
-            unsafe { libc::free(string.cast()) };
-        }
-        // SAFETY: as above, the list itself.
-        unsafe { libc::free(list.cast()) };
-        Ok(env)
-    }
-
-    fn log(&self, level: i32, error: &PamError, message: &str) {
-        // SAFETY: the handle is valid.
-        unsafe { pam_syslog_pam_error(self.pam, self.handle, level, error.0, message) };
-    }
-
-    fn close_and_delete_credentials(&self, flags: i32) -> std::result::Result<(), PamError> {
-        let r = self.close_session(flags);
-        if let Err(e) = &r {
-            self.log(LOG_DEBUG, e, "pam_close_session() failed: @PAMERR@");
-        }
-        let s = self.setcred(PAM_DELETE_CRED | flags);
-        if let Err(e) = &s {
-            self.log(
-                LOG_DEBUG,
-                e,
-                "pam_setcred(PAM_DELETE_CRED) failed: @PAMERR@",
-            );
-        }
-        r.and(s)
-    }
-
-    /// The status tells the modules how it went.
-    fn end(self, status: i32) {
-        // SAFETY: the handle is valid, and not used after this.
-        unsafe { (self.pam.pam_end)(self.handle, status) };
-    }
+    r.and(s)
 }
 
 fn exec_context_get_tty_for_pam(context: &ExecContext) -> Option<String> {
@@ -298,13 +188,14 @@ fn exec_context_get_tty_for_pam(context: &ExecContext) -> Option<String> {
 }
 
 enum Failure {
-    Pam(PamError),
+    /// A code of PAM that is not `PAM_SUCCESS`.
+    Pam(i32),
     Errno(Errno),
 }
 
-impl From<PamError> for Failure {
-    fn from(e: PamError) -> Self {
-        Self::Pam(e)
+impl From<i32> for Failure {
+    fn from(code: i32) -> Self {
+        Self::Pam(code)
     }
 }
 
@@ -334,31 +225,35 @@ impl PamSetup<'_> {
     /// it has to be closed after a failure.
     fn open(
         &self,
-        session: &PamSession,
+        session: &Transaction,
         env: &[String],
         flags: i32,
         close_session: &mut bool,
     ) -> std::result::Result<Vec<String>, Failure> {
         if let Some(tty) = exec_context_get_tty_for_pam(self.context) {
-            session.set_tty(&c_string(&tty)?)?;
+            session.set_item(PAM_TTY, &c_string(&tty)?)?;
         }
         for nv in env {
             session.putenv(&c_string(nv)?)?;
         }
         session.acct_mgmt(flags)?;
         if let Err(e) = session.setcred(PAM_ESTABLISH_CRED | flags) {
-            let message = "pam_setcred(PAM_ESTABLISH_CRED) failed, ignoring: @PAMERR@";
-            session.log(LOG_DEBUG, &e, message);
+            session.log(
+                LOG_DEBUG,
+                "pam_setcred(PAM_ESTABLISH_CRED) failed, ignoring",
+                e,
+            );
         }
         session.open_session(flags)?;
         *close_session = true;
-        Ok(session.getenvlist()?)
+        let text = |v: Vec<u8>| String::from_utf8_lossy(&v).into_owned();
+        Ok(session.environment().into_iter().map(text).collect())
     }
 
     /// The child's job: to close the session when the service is gone.
     fn child(
         &self,
-        session: PamSession,
+        session: Transaction,
         mut barrier: Barrier,
         parent: nix::unistd::Pid,
         flags: i32,
@@ -399,20 +294,20 @@ impl PamSetup<'_> {
             }
             // Else we were told to go away while the service is still there.
             if getppid() != parent {
-                closed = session.close_and_delete_credentials(flags);
+                closed = close_and_delete_credentials(&session, flags);
             }
             if closed.is_ok() {
                 ret = EXIT_SUCCESS;
             }
         }
         // Modules treat a forked child differently, see pam_end(3).
-        session.end(closed.err().map_or(PAM_SUCCESS, |e| e.0) | flags | PAM_DATA_SILENT);
+        session.end(closed.err().unwrap_or(PAM_SUCCESS) | flags | PAM_DATA_SILENT);
         ret
     }
 
     fn fork_child(
         &self,
-        session: &mut Option<PamSession>,
+        session: &mut Option<Transaction>,
         mut barrier: Barrier,
         flags: i32,
     ) -> Result {
@@ -446,7 +341,6 @@ impl PamSetup<'_> {
     /// `setup_pam()`: opens the session in this process, which becomes the service. A child stays
     /// behind until this process is gone, and closes the session then.
     pub fn run(&self, env: &mut Vec<String>) -> Result {
-        let pam = dlopen_libpam(LOG_ERR)?;
         let flags = if log_get_max_level() < LOG_DEBUG {
             PAM_SILENT
         } else {
@@ -469,8 +363,7 @@ impl PamSetup<'_> {
             let service = c_string(self.context.pam_name.as_deref().unwrap_or_default())?;
             // SAFETY: the data lives until the end of this function, and modules can only ask for
             // something in calls made from here, or by the child in its copy of it.
-            let started =
-                unsafe { PamSession::start(pam, &service, &c_string(self.user)?, &conv) }?;
+            let started = unsafe { Transaction::start(&service, &c_string(self.user)?, conv) }?;
             let started = session.insert(started);
             let e = self.open(started, env, flags, &mut close_session)?;
             self.fork_child(&mut session, barrier, flags)?;
@@ -487,24 +380,18 @@ impl PamSetup<'_> {
         let (error, mut status) = match failure {
             // These do not map to an errno.
             Failure::Pam(e) => {
-                let message = "PAM failed: @PAMERR@";
                 match &session {
-                    Some(session) => session.log(LOG_ERR, &e, message),
-                    None => {
-                        // SAFETY: libpam accepts a null pointer in place of a handle here.
-                        unsafe {
-                            pam_syslog_pam_error(pam, ptr::null_mut(), LOG_ERR, e.0, message)
-                        };
-                    }
+                    Some(session) => session.log(LOG_ERR, "PAM failed", e),
+                    None => sd_pam::log_error("PAM failed", e),
                 }
-                (Errno::EPERM, e.0)
+                (Errno::EPERM, e)
             }
             Failure::Errno(e) => (log_error_errno!(e, "PAM failed"), PAM_SUCCESS),
         };
         if let Some(session) = session {
             if close_session {
-                let closed = session.close_and_delete_credentials(flags);
-                status = closed.err().map_or(PAM_SUCCESS, |e| e.0);
+                let closed = close_and_delete_credentials(&session, flags);
+                status = closed.err().unwrap_or(PAM_SUCCESS);
             }
             session.end(status | flags);
         }
