@@ -176,6 +176,10 @@ fn verity() {
             "--no-superblock",
             format!("0 sha256 {d} hex:aabb 1 4096 4096 0 nouuid"),
         ),
+        (
+            "--no-superblock",
+            format!("0 sha256 {d} hex:aabb 1 4096 4096 0 0d318174-56b0-4d6e-a324-ac1e7e7d235d"),
+        ),
     ] {
         let r = root(&format!("{options} --salt aabb"));
         t.steps(
@@ -376,6 +380,52 @@ fn integrity() {
                 &open("crc32c", &format!("activate_key v - 0\n{STATE}")),
             );
         }
+    }
+    // The tags on another device than the data
+    sh("truncate -s 24M data; truncate -s 4M tags");
+    let l = loops(&["tags", "data"]);
+    for (options, algorithm, key) in [
+        ("--integrity crc32c", "crc32c", "-"),
+        (
+            "--integrity hmac-sha256 --integrity-key-file key --integrity-key-size 32 --sector-size 4096",
+            "hmac(sha256)",
+            "@key",
+        ),
+    ] {
+        for (m, d) in [(l[0].as_str(), l[1].as_str()), ("tags", "data")] {
+            sh(&format!(
+                "integritysetup -q format {options} --data-device {d} {m}"
+            ));
+            for flags in [0, 1, 1 << 12, 1 << 3 | 1 << 4] {
+                t.steps(
+                    &format!("{algorithm} for {d} on {m}, flags {flags:#x}"),
+                    "true",
+                    &format!(
+                        "init {m}\nload_integrity 0 0 {algorithm}\nset_data {d}\ninfo\nactivate_key v {key} {flags}\n{STATE}\n\
+                         drop\ninit_by_name v\ninfo\ndeactivate v 0"
+                    ),
+                );
+            }
+        }
+    }
+    let (m, d) = (&l[0], &l[1]);
+    for (what, steps) in [
+        (
+            "no such device for the data",
+            format!("init {m}\nload_integrity 0 0 crc32c\nset_data nosuch\ninfo"),
+        ),
+        (
+            "the wrong way round",
+            format!("init {d}\nload_integrity 0 0 crc32c\nset_data {m}\nactivate_key v @key 0"),
+        ),
+        (
+            "the device for the data in use",
+            format!(
+                "init {m}\nload_integrity 0 0 hmac(sha256)\nset_data {d}\nsh mkfs.ext4 -qF {d} >/dev/null; mount {d} /mnt\nactivate_key v @key 0\nsh umount /mnt"
+            ),
+        ),
+    ] {
+        t.steps(what, "true", &steps);
     }
     t.finish("integrity");
 }

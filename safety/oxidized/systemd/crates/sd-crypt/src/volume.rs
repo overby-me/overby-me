@@ -4,7 +4,6 @@ use std::cell::RefCell;
 use std::ffi::{CStr, c_int};
 use std::rc::Rc;
 
-use sd_basic::id128::sd_id128_from_string;
 use sd_basic::memory_util::Erased;
 use sd_basic::random_util::crypto_random_bytes_allocate_iovec;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error};
@@ -130,7 +129,10 @@ impl CryptDevice {
     pub fn set_data_device(&self, device: &str) -> Result {
         log_debug!("Setting ciphertext data device to {device}.");
         let mut state = self.state.borrow_mut();
-        if !matches!(state.volume, Volume::Verity { .. }) {
+        if !matches!(
+            state.volume,
+            Volume::Verity { .. } | Volume::Integrity { .. }
+        ) {
             log_error!("This operation is not supported for this device type.");
             return Err(Errno::EINVAL);
         }
@@ -178,9 +180,13 @@ impl CryptDevice {
             return Ok(Self::new(Some(hashes), Some(data), volume));
         }
         if let Some(t) = IntegrityTable::parse(target) {
-            let device = device(&t.device)?;
+            let data = device(&t.device)?;
+            let metadata = match &t.meta_device {
+                Some(m) => device(m)?,
+                None => Rc::clone(&data),
+            };
             let volume = Volume::Integrity {
-                superblock: Superblock::read(&device, t.offset)?,
+                superblock: Superblock::read(&metadata, t.offset)?,
                 integrity: Integrity {
                     algorithm: t.internal_hash.map(|h| h.name),
                     tag_size: t.tag_size,
@@ -189,7 +195,7 @@ impl CryptDevice {
                     journal_commit_time: t.journal_commit_time,
                 },
             };
-            return Ok(Self::new(Some(device), None, volume));
+            return Ok(Self::new(Some(metadata), Some(data), volume));
         }
         let table = bad_table(CryptTable::parse(target))?;
         let below = device(&table.device)?;
@@ -554,7 +560,6 @@ impl CryptDevice {
             Some(w) => {
                 let data = Device::new(w.data_device)?;
                 let blocks = data.size()? / u64::from(w.data_block_size.max(1));
-                let uuid = w.uuid.filter(|u| sd_id128_from_string(u).is_ok());
                 let verity = Verity {
                     hash_name: w.hash_name.unwrap_or("(null)").to_owned(),
                     hash_type: w.hash_type,
@@ -569,7 +574,8 @@ impl CryptDevice {
                         Some(salt) => salt.to_vec(),
                         None => crypto_random_bytes_allocate_iovec(w.salt_size as usize)?,
                     },
-                    uuid: uuid.map(str::to_owned),
+                    // libcryptsetup has no use for the one in the parameters either.
+                    uuid: None,
                     hash_area_offset: p.hash_area_offset,
                     has_superblock: false,
                     fec: None,
@@ -847,17 +853,23 @@ impl State {
         let Some(name) = name else {
             return Ok(());
         };
-        let data = self.data()?;
+        let (metadata, data) = (self.metadata()?, self.data()?);
         let dm = dm()?;
         check_free(&dm, name)?;
-        data.set_loop_block_size(integrity.sector_size);
-        data.make_block()?;
+        for device in [data, metadata] {
+            device.set_loop_block_size(integrity.sector_size);
+            device.make_block()?;
+        }
         let usable = data.usable(true, 0, None)?;
         let below = Below {
             device: data,
             offset: 0,
         };
-        let table = integrity.table(&below, key, Some(superblock), flags)?;
+        let mut table = integrity.table(&below, key, Some(superblock), flags)?;
+        if !metadata.is_same(data) {
+            metadata.usable(true, 0, None)?;
+            table.meta_device = Some(metadata.number()?);
+        }
         let table_flags = TableFlags {
             readonly: usable.readonly || flags & CRYPT_ACTIVATE_READONLY != 0,
             private: flags & CRYPT_ACTIVATE_PRIVATE != 0,

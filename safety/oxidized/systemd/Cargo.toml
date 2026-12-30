@@ -195,6 +195,7 @@ pbkdf2.opt-level = 3
 ripemd.opt-level = 3
 sd-crypt.opt-level = 2
 sha1.opt-level = 3
+"sha2@0.11".opt-level = 3
 sha3.opt-level = 3
 streebog.opt-level = 3
 whirlpool.opt-level = 3

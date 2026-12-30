@@ -126,3 +126,90 @@ fn comparisons() {
     assert!(!same_secret(b"abc", b"abx"));
     assert!(!same_secret(b"abc", b"ab"));
 }
+
+/// PBKDF2 with random input, and how long it takes
+#[test]
+#[ignore = "wants the path of libcrypto.so.3 in $LIBCRYPTO"]
+fn pbkdf2_and_openssl() {
+    use std::ffi::{c_char, c_int, c_void};
+    use std::time::Instant;
+
+    use sd_basic::random_util::{random_bytes, random_u32};
+    type Digest = extern "C" fn(*const c_char) -> *const c_void;
+    type Pbkdf2 = extern "C" fn(
+        *const u8,
+        c_int,
+        *const u8,
+        c_int,
+        c_int,
+        *const c_void,
+        c_int,
+        *mut u8,
+    ) -> c_int;
+    let path = std::ffi::CString::new(std::env::var("LIBCRYPTO").expect("where is it?")).unwrap();
+    // SAFETY: the path is a string.
+    let library = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW) };
+    assert!(!library.is_null());
+    // SAFETY: the library is open, and the names are strings, here and below.
+    let digest = unsafe { libc::dlsym(library, c"EVP_get_digestbyname".as_ptr()) };
+    // SAFETY: as above.
+    let pbkdf2 = unsafe { libc::dlsym(library, c"PKCS5_PBKDF2_HMAC".as_ptr()) };
+    assert!(!digest.is_null() && !pbkdf2.is_null());
+    // SAFETY: these are the types that evp.h has for the functions.
+    let digest = unsafe { std::mem::transmute::<*mut c_void, Digest>(digest) };
+    // SAFETY: as above.
+    let pbkdf2 = unsafe { std::mem::transmute::<*mut c_void, Pbkdf2>(pbkdf2) };
+    let openssl = |md, password: &[u8], salt: &[u8], iterations: u32, size: usize| {
+        let mut key = vec![0; size];
+        let (n, m) = (password.len() as c_int, salt.len() as c_int);
+        let r = pbkdf2(
+            password.as_ptr(),
+            n,
+            salt.as_ptr(),
+            m,
+            iterations as c_int,
+            md,
+            size as c_int,
+            key.as_mut_ptr(),
+        );
+        assert_eq!(r, 1);
+        key
+    };
+    for (hash, name) in [
+        (Hash::Sha1, c"sha1"),
+        (Hash::Sha256, c"sha256"),
+        (Hash::Sha512, c"sha512"),
+        (Hash::Blake2s256, c"blake2s256"),
+        (Hash::Sha3_256, c"sha3-256"),
+        (Hash::Ripemd160, c"ripemd160"),
+    ] {
+        let md = digest(name.as_ptr());
+        if md.is_null() {
+            println!("OpenSSL does not have {name:?}");
+            continue;
+        }
+        for _ in 0..200 {
+            let mut input = vec![0; 1 + random_u32() as usize % 200];
+            random_bytes(&mut input);
+            let (password, salt) = input.split_at(input.len() / 2);
+            let (iterations, size) = (1 + random_u32() % 20, 1 + random_u32() as usize % 200);
+            let ours = hash.pbkdf2(password, salt, iterations, size).unwrap();
+            assert_eq!(ours[..], openssl(md, password, salt, iterations, size)[..]);
+        }
+        let start = Instant::now();
+        hash.pbkdf2(b"secret", &[1; 64], 100_000, 192).unwrap();
+        let ours = start.elapsed();
+        let start = Instant::now();
+        openssl(md, b"secret", &[1; 64], 100_000, 192);
+        println!(
+            "{name:?}: {} ms, OpenSSL {} ms",
+            ours.as_millis(),
+            start.elapsed().as_millis()
+        );
+    }
+    for hash in [Hash::Whirlpool, Hash::Streebog512] {
+        let start = Instant::now();
+        hash.pbkdf2(b"secret", &[1; 64], 100_000, 192).unwrap();
+        println!("{hash:?}: {} ms", start.elapsed().as_millis());
+    }
+}
