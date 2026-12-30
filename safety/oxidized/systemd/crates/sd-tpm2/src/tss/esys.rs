@@ -1,7 +1,8 @@
 //! TPM 2.0 commands with sessions, names and parameter encryption (part 1 of the specification), as tss2-esys offers
 //! them. Functions are called like those of the TSS without the prefix, and return codes are the same.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use sd_basic::memory_util::Erased;
@@ -259,14 +260,20 @@ struct Command<'a> {
     returns_handle: bool,
 }
 
-struct Response {
+struct Response<'a> {
     handle: TPM2_HANDLE,
     parameters: Erased,
+    /// That of the `Esys`
+    unusable: &'a Cell<bool>,
 }
 
-impl Response {
-    fn reader(&self) -> Reader<'_> {
-        Reader::new(&self.parameters)
+impl Response<'_> {
+    fn read<T>(&self, f: impl FnOnce(&mut Reader<'_>) -> Result<T>) -> Result<T> {
+        let result = f(&mut Reader::new(&self.parameters));
+        if result.is_err() {
+            self.unusable.set(true);
+        }
+        result
     }
 }
 
@@ -309,6 +316,10 @@ fn crypt_parameter(
 
 pub struct Esys {
     tcti: RefCell<Box<dyn Tcti>>,
+    /// After an answer that is not one of a TPM nothing else is sent, as with the TSS: whoever made it up gets to see no more.
+    unusable: Cell<bool>,
+    /// The names of persistent objects and NV indexes, once they are known
+    names: RefCell<HashMap<TPM2_HANDLE, Tpm2bName>>,
 }
 
 /// How often a command is sent if the TPM is too busy for it.
@@ -318,6 +329,8 @@ impl Esys {
     pub fn new(tcti: Box<dyn Tcti>) -> Self {
         Self {
             tcti: RefCell::new(tcti),
+            unusable: Cell::new(false),
+            names: RefCell::default(),
         }
     }
 
@@ -326,7 +339,10 @@ impl Esys {
         loop {
             let response = self.tcti.borrow_mut().transceive(command)?;
             let mut r = Reader::new(&response);
-            r.u16()?;
+            // Errors have one of these as well.
+            if ![TPM2_ST_NO_SESSIONS, TPM2_ST_SESSIONS].contains(&r.u16()?) {
+                return Err(Tss2Rc::SYS_MALFORMED_RESPONSE);
+            }
             if r.u32()? as usize != response.len() {
                 return Err(Tss2Rc::TCTI_MALFORMED_RESPONSE);
             }
@@ -341,9 +357,17 @@ impl Esys {
         }
     }
 
-    fn execute(&self, mut c: Command<'_>) -> Result<Response> {
+    /// The name that `tr_from_tpm_public()` has to find from now on.
+    pub fn remember_name(&self, tr: &Tr) {
+        self.names.borrow_mut().insert(tr.handle, tr.name());
+    }
+
+    fn execute(&self, mut c: Command<'_>) -> Result<Response<'_>> {
         // There may be secrets in it, and not every session encrypts.
         let mut parameters = Erased::from(std::mem::take(&mut c.parameters));
+        if self.unusable.get() {
+            return Err(Tss2Rc::ESYS_BAD_SEQUENCE);
+        }
         let sessions: Vec<&Tr> = c.sessions.iter().flatten().copied().collect();
         if c.sessions[..c.n_auth].iter().any(Option::is_none) {
             return Err(Tss2Rc::ESYS_BAD_VALUE);
@@ -489,8 +513,14 @@ impl Esys {
         command.extend_from_slice(&parameters);
         let command = Erased::from(command);
 
-        let response = Erased::from(self.transceive(&command)?);
-        self.parse_response(&c, &sessions, &states, &response)
+        let response = self
+            .transceive(&command)
+            .map(Erased::from)
+            .and_then(|response| self.parse_response(&c, &sessions, &states, &response));
+        if response.as_ref().is_err_and(|rc| !rc.is_answer()) {
+            self.unusable.set(true);
+        }
+        response
     }
 
     fn effective_attributes(s: &Session, crypt: Crypt) -> TPMA_SESSION {
@@ -510,19 +540,25 @@ impl Esys {
         sessions: &[&Tr],
         states: &[Option<SessionState>],
         response: &[u8],
-    ) -> Result<Response> {
+    ) -> Result<Response<'_>> {
         let mut r = Reader::new(response);
         let tag = r.u16()?;
         r.bytes(8)?;
         let handle = if c.returns_handle { r.u32()? } else { 0 };
+        let expected_tag = if sessions.is_empty() {
+            TPM2_ST_NO_SESSIONS
+        } else {
+            TPM2_ST_SESSIONS
+        };
+        if tag != expected_tag {
+            return Err(Tss2Rc::ESYS_MALFORMED_RESPONSE);
+        }
         if sessions.is_empty() {
             return Ok(Response {
                 handle,
                 parameters: Erased::from(r.remaining().to_vec()),
+                unusable: &self.unusable,
             });
-        }
-        if tag != TPM2_ST_SESSIONS {
-            return Err(Tss2Rc::ESYS_MALFORMED_RESPONSE);
         }
         let size = r.u32()? as usize;
         let mut parameters = Erased::from(r.bytes(size)?.to_vec());
@@ -567,7 +603,11 @@ impl Esys {
                 )?;
             }
         }
-        Ok(Response { handle, parameters })
+        Ok(Response {
+            handle,
+            parameters,
+            unusable: &self.unusable,
+        })
     }
 
     pub fn startup(&self, startup_type: TPM2_SU) -> Result<()> {
@@ -584,7 +624,7 @@ impl Esys {
         sessions: Sessions<'_>,
         parameters: Vec<u8>,
         crypt: Crypt,
-    ) -> Result<Response> {
+    ) -> Result<Response<'_>> {
         self.execute(Command {
             code,
             handles,
@@ -608,15 +648,13 @@ impl Esys {
         put_u32(&mut p, property);
         put_u32(&mut p, property_count);
         let response = self.simple(TPM2_CC_GetCapability, &[], 0, [None; 3], p, NO_CRYPT)?;
-        let mut r = response.reader();
-        Ok((r.u8()? != 0, r.get()?))
+        response.read(|r| Ok((r.u8()? != 0, r.get()?)))
     }
 
     pub fn get_random(&self, sessions: Sessions<'_>, bytes_requested: u16) -> Result<Vec<u8>> {
         let p = bytes_requested.to_be_bytes().to_vec();
         self.simple(TPM2_CC_GetRandom, &[], 0, sessions, p, CRYPT_RESPONSE)?
-            .reader()
-            .tpm2b(TPM2B_DIGEST_MAX)
+            .read(|r| r.tpm2b(TPM2B_DIGEST_MAX))
     }
 
     pub fn test_parms(&self, parms: &TpmuPublicParms) -> Result<()> {
@@ -687,7 +725,7 @@ impl Esys {
             crypt: CRYPT_BOTH,
             returns_handle: true,
         })?;
-        let nonce_tpm = response.reader().tpm2b(TPM2B_NONCE_MAX)?;
+        let nonce_tpm = response.read(|r| r.tpm2b(TPM2B_NONCE_MAX))?;
 
         // TPM2_RH_NULL is the same as nothing, and has no part in the key.
         let bind = bind.filter(|b| b.handle != TPM2_RH_NULL);
@@ -758,11 +796,12 @@ impl Esys {
             crypt: CRYPT_BOTH,
             returns_handle: true,
         })?;
-        let mut r = response.reader();
-        let public: TpmtPublic = unmarshal_2b(&mut r)?;
-        Self::skip_creation(&mut r)?;
-        let name = r.tpm2b(TPM2B_NAME_MAX)?;
-        let tr = Self::object(response.handle, name, public.clone())?;
+        let (tr, public) = response.read(|r| {
+            let public: TpmtPublic = unmarshal_2b(r)?;
+            Self::skip_creation(r)?;
+            let name = r.tpm2b(TPM2B_NAME_MAX)?;
+            Ok((Self::object(response.handle, name, public.clone())?, public))
+        })?;
         tr.set_auth(&sensitive.user_auth);
         Ok((tr, public))
     }
@@ -795,8 +834,7 @@ impl Esys {
     ) -> Result<(Tpm2bPrivate, TpmtPublic)> {
         let p = Self::create_parameters(sensitive, public);
         let response = self.simple(TPM2_CC_Create, &[parent], 1, sessions, p, CRYPT_BOTH)?;
-        let mut r = response.reader();
-        Ok((r.tpm2b(TPM2B_PRIVATE_MAX)?, unmarshal_2b(&mut r)?))
+        response.read(|r| Ok((r.tpm2b(TPM2B_PRIVATE_MAX)?, unmarshal_2b(r)?)))
     }
 
     pub fn load(
@@ -818,11 +856,10 @@ impl Esys {
             crypt: CRYPT_BOTH,
             returns_handle: true,
         })?;
-        Self::object(
-            response.handle,
-            response.reader().tpm2b(TPM2B_NAME_MAX)?,
-            public.clone(),
-        )
+        response.read(|r| {
+            let name = r.tpm2b(TPM2B_NAME_MAX)?;
+            Self::object(response.handle, name, public.clone())
+        })
     }
 
     pub fn load_external(
@@ -844,11 +881,10 @@ impl Esys {
             crypt: CRYPT_BOTH,
             returns_handle: true,
         })?;
-        Self::object(
-            response.handle,
-            response.reader().tpm2b(TPM2B_NAME_MAX)?,
-            public.clone(),
-        )
+        response.read(|r| {
+            let name = r.tpm2b(TPM2B_NAME_MAX)?;
+            Self::object(response.handle, name, public.clone())
+        })
     }
 
     #[expect(
@@ -872,8 +908,7 @@ impl Esys {
         put_2b(&mut p, in_sym_seed);
         symmetric_alg.marshal(&mut p);
         self.simple(TPM2_CC_Import, &[parent], 1, sessions, p, CRYPT_BOTH)?
-            .reader()
-            .tpm2b(TPM2B_PRIVATE_MAX)
+            .read(|r| r.tpm2b(TPM2B_PRIVATE_MAX))
     }
 
     /// The public area, the name and the qualified name.
@@ -890,12 +925,13 @@ impl Esys {
             Vec::new(),
             CRYPT_RESPONSE,
         )?;
-        let mut r = response.reader();
-        Ok((
-            unmarshal_2b(&mut r)?,
-            r.tpm2b(TPM2B_NAME_MAX)?,
-            r.tpm2b(TPM2B_NAME_MAX)?,
-        ))
+        response.read(|r| {
+            Ok((
+                unmarshal_2b(r)?,
+                r.tpm2b(TPM2B_NAME_MAX)?,
+                r.tpm2b(TPM2B_NAME_MAX)?,
+            ))
+        })
     }
 
     pub fn nv_read_public(
@@ -911,24 +947,32 @@ impl Esys {
             Vec::new(),
             CRYPT_RESPONSE,
         )?;
-        let mut r = response.reader();
-        Ok((unmarshal_2b(&mut r)?, r.tpm2b(TPM2B_NAME_MAX)?))
+        response.read(|r| Ok((unmarshal_2b(r)?, r.tpm2b(TPM2B_NAME_MAX)?)))
     }
 
     /// Esys_TR_FromTPMPublic(). The name is part of what a session authenticates, but not known at first, so with a
-    /// session the public area is read twice.
+    /// session the public area is read twice. `ESYS_GENERAL_FAILURE` if the name is not the one that is known already.
     pub fn tr_from_tpm_public(&self, handle: TPM2_HANDLE, sessions: Sessions<'_>) -> Result<Tr> {
         let read = |tr: &Tr, sessions: Sessions<'_>| -> Result<Tr> {
-            if handle & TPM2_HR_RANGE_MASK == TPM2_HR_NV_INDEX {
+            let tr = if handle & TPM2_HR_RANGE_MASK == TPM2_HR_NV_INDEX {
                 let (public, name) = self.nv_read_public(tr, sessions)?;
                 if calculate_name(public.name_alg, &public).is_some_and(|n| n != name) {
                     return Err(Tss2Rc::ESYS_MALFORMED_RESPONSE);
                 }
-                Ok(Tr::new(handle, name, Resource::Nv(public)))
+                Tr::new(handle, name, Resource::Nv(public))
             } else {
                 let (public, name, _) = self.read_public(tr, sessions)?;
-                Self::object(handle, name, public)
+                Self::object(handle, name, public)?
+            };
+            let known = self.names.borrow().get(&handle).cloned();
+            if known.is_some_and(|name| name != tr.name()) {
+                return Err(Tss2Rc::ESYS_GENERAL_FAILURE);
             }
+            // The kernel uses the handles of transient objects again and again.
+            if handle & TPM2_HR_RANGE_MASK != TPM2_HR_TRANSIENT {
+                self.remember_name(&tr);
+            }
+            Ok(tr)
         };
         if matches!(
             (handle >> 24) as u8,
@@ -954,7 +998,7 @@ impl Esys {
             Vec::new(),
             NO_CRYPT,
         )?;
-        let mut context: TpmsContext = response.reader().get()?;
+        let mut context: TpmsContext = response.read(|r| r.get())?;
         let mut blob = vec![0; 4];
         put_2b(&mut blob, &context.context_blob);
         put_u16(&mut blob, 0);
@@ -1004,10 +1048,16 @@ impl Esys {
             p,
             NO_CRYPT,
         )?;
-        Ok(Tr {
+        let persistent = Tr {
             handle: persistent_handle,
             ..object.clone()
-        })
+        };
+        if object.handle == persistent_handle {
+            self.names.borrow_mut().remove(&persistent_handle);
+        } else {
+            self.remember_name(&persistent);
+        }
+        Ok(persistent)
     }
 
     pub fn pcr_read(
@@ -1022,12 +1072,13 @@ impl Esys {
             selection.to_bytes(),
             NO_CRYPT,
         )?;
-        let mut r = response.reader();
-        Ok((
-            r.u32()?,
-            r.get()?,
-            r.tpml(TPML_DIGEST_MAX, |r| r.tpm2b(TPM2B_DIGEST_MAX))?,
-        ))
+        response.read(|r| {
+            Ok((
+                r.u32()?,
+                r.get()?,
+                r.tpml(TPML_DIGEST_MAX, |r| r.tpm2b(TPM2B_DIGEST_MAX))?,
+            ))
+        })
     }
 
     pub fn pcr_extend(&self, pcr: u32, sessions: Sessions<'_>, digests: &[TpmtHa]) -> Result<()> {
@@ -1131,7 +1182,7 @@ impl Esys {
             Vec::new(),
             CRYPT_RESPONSE,
         )?;
-        response.reader().tpm2b(TPM2B_DIGEST_MAX)
+        response.read(|r| r.tpm2b(TPM2B_DIGEST_MAX))
     }
 
     pub fn policy_authorize(
@@ -1239,8 +1290,7 @@ impl Esys {
             p,
             CRYPT_COMMAND,
         )?
-        .reader()
-        .get()
+        .read(|r| r.get())
     }
 
     pub fn unseal(&self, item: &Tr, sessions: Sessions<'_>) -> Result<Erased> {
@@ -1252,10 +1302,7 @@ impl Esys {
             Vec::new(),
             CRYPT_RESPONSE,
         )?;
-        response
-            .reader()
-            .tpm2b(TPM2B_SENSITIVE_DATA_MAX)
-            .map(Erased::from)
+        response.read(|r| r.tpm2b(TPM2B_SENSITIVE_DATA_MAX).map(Erased::from))
     }
 
     pub fn nv_define_space(
@@ -1279,6 +1326,7 @@ impl Esys {
         let name = calculate_name(public.name_alg, public).ok_or(Tss2Rc::ESYS_NOT_IMPLEMENTED)?;
         let tr = Tr::new(public.nv_index, name, Resource::Nv(public.clone()));
         tr.set_auth(auth);
+        self.remember_name(&tr);
         Ok(tr)
     }
 
@@ -1296,8 +1344,9 @@ impl Esys {
             sessions,
             Vec::new(),
             NO_CRYPT,
-        )
-        .map(drop)
+        )?;
+        self.names.borrow_mut().remove(&index.handle);
+        Ok(())
     }
 
     pub fn nv_write(
@@ -1320,6 +1369,7 @@ impl Esys {
             CRYPT_COMMAND,
         )?;
         index.nv_written();
+        self.remember_name(index);
         Ok(())
     }
 
@@ -1341,6 +1391,7 @@ impl Esys {
             CRYPT_COMMAND,
         )?;
         index.nv_written();
+        self.remember_name(index);
         Ok(())
     }
 
@@ -1363,13 +1414,12 @@ impl Esys {
             p,
             CRYPT_RESPONSE,
         )?;
-        response.reader().tpm2b(TPM2B_MAX_NV_BUFFER_MAX)
+        response.read(|r| r.tpm2b(TPM2B_MAX_NV_BUFFER_MAX))
     }
 
     /// The bytes of a TPMS_ATTEST, which are what is signed, and the signature.
-    fn attestation(response: &Response) -> Result<(Vec<u8>, TpmtSignature)> {
-        let mut r = response.reader();
-        Ok((r.tpm2b(usize::MAX)?, r.get()?))
+    fn attestation(response: &Response<'_>) -> Result<(Vec<u8>, TpmtSignature)> {
+        response.read(|r| Ok((r.tpm2b(usize::MAX)?, r.get()?)))
     }
 
     /// `sign_handle` of `None` is the null hierarchy: nothing gets signed.

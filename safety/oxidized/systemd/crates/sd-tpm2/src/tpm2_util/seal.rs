@@ -90,9 +90,11 @@ pub fn tpm2_deserialize(c: &Tpm2Context, serialized: &[u8]) -> Result<Option<Tpm
         return Ok(None);
     }
     // The object was in the TPM before, so it is not ours to flush.
-    Tr::deserialize(serialized)
-        .map(|tr| Some(Tpm2Handle::new(c, tr, false)))
-        .map_err(|rc| log_debug_synthetic!(Errno::ENOTRECOVERABLE, "Failed to deserialize: {rc}"))
+    let tr = Tr::deserialize(serialized).map_err(|rc| {
+        log_debug_synthetic!(Errno::ENOTRECOVERABLE, "Failed to deserialize: {rc}")
+    })?;
+    c.esys().remember_name(&tr);
+    Ok(Some(Tpm2Handle::new(c, tr, false)))
 }
 
 fn tpm2_calculate_seal_public(

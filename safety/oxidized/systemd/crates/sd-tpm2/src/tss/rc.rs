@@ -17,6 +17,7 @@ const LAYER_TCTI: u32 = 10 << LAYER_SHIFT;
 impl Tss2Rc {
     pub const ESYS_GENERAL_FAILURE: Self = Self(LAYER_ESYS + 1);
     pub const ESYS_NOT_IMPLEMENTED: Self = Self(LAYER_ESYS + 2);
+    pub const ESYS_BAD_SEQUENCE: Self = Self(LAYER_ESYS + 7);
     pub const ESYS_BAD_VALUE: Self = Self(LAYER_ESYS + 11);
     pub const ESYS_MALFORMED_RESPONSE: Self = Self(LAYER_ESYS + 17);
     pub const ESYS_BAD_TR: Self = Self(LAYER_ESYS + 24);
@@ -32,6 +33,11 @@ impl Tss2Rc {
     pub const TCTI_TRY_AGAIN: Self = Self(LAYER_TCTI + 9);
     pub const TCTI_IO_ERROR: Self = Self(LAYER_TCTI + 10);
     pub const TCTI_MALFORMED_RESPONSE: Self = Self(LAYER_TCTI + 17);
+
+    /// Whether the TPM said so, or the resource manager in front of it.
+    pub fn is_answer(self) -> bool {
+        matches!(self.0 >> LAYER_SHIFT, 0 | 11 | 12)
+    }
 
     /// Whether the response came from the TPM itself.
     pub fn is_tpm(self) -> bool {

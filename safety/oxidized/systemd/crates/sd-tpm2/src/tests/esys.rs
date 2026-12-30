@@ -91,6 +91,79 @@ fn session_bound_to_nothing() {
     assert_eq!(key(TPM2_RH_OWNER), (32, true));
 }
 
+/// An answer with sessions to a command without, as the test in `tests/forged_answers.rs` has it.
+#[test]
+fn sessions_that_nobody_asked_for() {
+    let answer = |tag: TPM2_ST| {
+        let mut out = tag.to_be_bytes().to_vec();
+        put_u32(&mut out, 10);
+        put_u32(&mut out, 0);
+        Esys::new(Box::new(Fake(vec![out], Rc::default())))
+    };
+    let clear = TPM2_SU_CLEAR;
+    assert_eq!(answer(TPM2_ST_NO_SESSIONS).startup(clear), Ok(()));
+    let malformed = Err(Tss2Rc::ESYS_MALFORMED_RESPONSE);
+    assert_eq!(answer(TPM2_ST_SESSIONS).startup(clear), malformed);
+    // That of a TPM 1.2
+    let malformed = Err(Tss2Rc::SYS_MALFORMED_RESPONSE);
+    assert_eq!(answer(0xc4).startup(clear), malformed);
+}
+
+/// `iesys_check_sequence_async()` of tpm2-tss
+#[test]
+fn nothing_is_sent_after_a_made_up_answer() {
+    let clear = TPM2_SU_CLEAR;
+    let unusable = Err(Tss2Rc::ESYS_BAD_SEQUENCE);
+
+    // A TPM may say no as often as it wants.
+    let (e, commands) = fake(&[(TPM2_RC_FAILURE, &[])]);
+    for _ in 0..2 {
+        assert_eq!(e.startup(clear), Err(Tss2Rc(TPM2_RC_FAILURE)));
+    }
+    assert_eq!(commands.borrow().len(), 2);
+
+    // A code that no TPM has
+    let made_up = Tss2Rc::ESYS_GENERAL_FAILURE;
+    let (e, commands) = fake(&[(made_up.0, &[]), (0, &[])]);
+    assert_eq!(e.startup(clear), Err(made_up));
+    assert_eq!(e.startup(clear), unusable);
+    assert_eq!(commands.borrow().len(), 1);
+
+    // Nine random bytes that are not there
+    let (e, commands) = fake(&[(0, &[0, 9])]);
+    let insufficient = Err(Tss2Rc::MU_INSUFFICIENT_BUFFER);
+    assert_eq!(e.get_random([None; 3], 9), insufficient);
+    assert_eq!(e.startup(clear), unusable);
+    assert_eq!(commands.borrow().len(), 1);
+}
+
+/// `Esys_TR_FromTPMPublic()` of tpm2-tss: the object behind a persistent handle is another one than before.
+#[test]
+fn names_do_not_change() {
+    const SRK: TPM2_HANDLE = 0x8100_0001;
+    let name = |key: &TpmtPublic| calculate_name(key.name_alg, key).unwrap();
+    let answer = |key: &TpmtPublic| {
+        let mut out = marshal_2b(key);
+        put_2b(&mut out, &name(key));
+        put_2b(&mut out, &[]);
+        out
+    };
+    let [first, second] = [false, true].map(srk_template);
+    let (first_answer, second_answer) = (answer(&first), answer(&second));
+
+    let (e, _) = fake(&[(0, &first_answer), (0, &first_answer), (0, &second_answer)]);
+    let read = |e: &Esys| e.tr_from_tpm_public(SRK, [None; 3]).map(|tr| tr.name());
+    assert_eq!(read(&e), Ok(name(&first)));
+    assert_eq!(read(&e), Ok(name(&first)));
+    let changed = Err(Tss2Rc::ESYS_GENERAL_FAILURE);
+    assert_eq!(read(&e), changed);
+
+    // Known from making it persistent, or from a file
+    let (e, _) = fake(&[(0, &second_answer)]);
+    e.remember_name(&Tr::new(SRK, name(&first), Resource::Key(first)));
+    assert_eq!(read(&e), changed);
+}
+
 fn esys() -> Esys {
     let device = std::env::var("SYSTEMD_TPM2_DEVICE_TEST").expect("no TPM to test with");
     let (driver, param) = device.split_once(':').unwrap();
