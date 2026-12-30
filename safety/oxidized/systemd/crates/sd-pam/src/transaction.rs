@@ -86,6 +86,12 @@ impl Transaction {
         unsafe { self.0.as_ref() }
     }
 
+    /// Whether a stack names a module that only a program with a C library can load. A stack that cannot be read is left to that one as well.
+    #[cfg(libc_in_rust)]
+    pub fn needs_c_library(&self) -> bool {
+        self.handle().services().map_or(true, |s| s.has_foreign())
+    }
+
     /// Sets an item that is a string.
     pub fn set_item(&self, item: c_int, value: &CStr) -> PamResult {
         if matches!(item, PAM_CONV | PAM_FAIL_DELAY | PAM_XAUTHDATA) {

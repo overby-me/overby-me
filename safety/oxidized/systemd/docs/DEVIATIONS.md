@@ -117,6 +117,18 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 - **Accepted**: vtable flag 10, which is not in `sd-bus-vtable.h` and makes upstream's own programs run a method in a coroutine, is
   ignored. The method runs like any other.
 
+## Without a C library
+
+Only with the build option `libc`, see [ARCHITECTURE.md](ARCHITECTURE.md#without-a-c-library). None of this concerns the ordinary build.
+
+- **Accepted**: weekdays, months and the digits in groups of a number are English in every locale, as in `journalctl --output=short` and `busctl`. What is UTF-8
+  is decided by the name of the locale, also if it is not installed.
+- **Accepted**: `/etc/nsswitch.conf` is not read. Users come from `/etc` and from the services with `io.systemd.UserDatabase`, so those of LDAP or sssd need systemd-userdbd.
+  Hosts come from `/etc/hosts` and `/etc/resolv.conf`.
+- **Accepted**: PID 1 only knows the users in `/etc/passwd`, as in upstream's static build. For `SocketUser=` and the like of others it fails.
+- **Accepted**: `/proc/PID/exe` leads to `systemd-programs` for most programs. SELinux and AppArmor cannot tell them apart by that.
+- **Gap**: whoever needs a library in C has to be linked against the C library of the system. `package/c-library.nuon` has the list.
+
 ## PID 1 and systemd-executor
 
 - **Fixed**: a scope that is stopped while its helper still looks up the user goes on to stop. C fails an assertion there, which

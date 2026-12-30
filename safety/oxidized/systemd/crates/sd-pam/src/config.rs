@@ -137,6 +137,20 @@ pub(crate) struct Services {
     pub other: Service,
 }
 
+#[cfg(libc_in_rust)]
+impl Services {
+    pub fn has_foreign(&self) -> bool {
+        let all = [&self.conf, &self.other].map(|s| [&s.auth, &s.session, &s.account, &s.password]);
+        all.iter().flatten().any(|entries| {
+            entries.iter().any(|e| {
+                e.module
+                    .as_ref()
+                    .is_some_and(|m| matches!(**m, Module::Foreign))
+            })
+        })
+    }
+}
+
 const fn is_blank(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n')
 }

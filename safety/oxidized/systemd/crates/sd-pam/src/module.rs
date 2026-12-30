@@ -44,6 +44,8 @@ pub(crate) enum Module {
     Rust(&'static Builtin),
     /// What cannot be loaded has no functions.
     Faulty,
+    /// One in C in a program without a C library, which has to leave the stack to another program: [`crate::Transaction::needs_c_library`].
+    Foreign,
 }
 
 pub(crate) struct CLibrary(Shared);
@@ -125,6 +127,9 @@ impl Module {
         {
             return Self::Rust(b);
         }
+        if cfg!(libc_in_rust) {
+            return Self::Foreign;
+        }
         let open = |path: &[u8]| {
             CString::new(path)
                 .map_err(|e| e.to_string())
@@ -161,7 +166,7 @@ impl Module {
             .filter(|s| match self {
                 Self::C(library) => library.function(s).is_none(),
                 Self::Rust(b) => !b.has(s),
-                Self::Faulty => false,
+                Self::Faulty | Self::Foreign => false,
             })
             .filter_map(|s| s.to_str().ok())
             .collect()
@@ -180,7 +185,7 @@ impl Module {
             Self::Rust(b) if b.has(choice.symbol()) => {
                 return Some(b.call(handle, choice, flags, args));
             }
-            Self::Rust(_) | Self::Faulty => return None,
+            Self::Rust(_) | Self::Faulty | Self::Foreign => return None,
         };
         let function = library.function(choice.symbol())?;
         let mut argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();

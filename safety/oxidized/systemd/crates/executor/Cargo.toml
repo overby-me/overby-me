@@ -23,3 +23,9 @@ systemd-core = { path = "../core" }
 
 [target."cfg(systemd_shared)".dependencies]
 systemd-shared = { path = "../systemd-shared" }
+
+[target."cfg(libc_in_rust)".dependencies]
+nss-systemd = { path = "../nss-systemd" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(libc_in_rust)"] }

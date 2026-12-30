@@ -246,8 +246,42 @@ macro_rules! link_shared_library {
     };
 }
 
-/// In the root of every program, for builds with `--cfg systemd_shared`. This is not one.
-#[cfg(not(systemd_shared))]
+/// In the root of every program: with `--cfg systemd_multicall`, that of tools/build-static.nu, it is a function of a larger program.
+#[cfg(systemd_multicall)]
+#[macro_export]
+macro_rules! link_shared_library {
+    () => {
+        #[allow(dead_code, reason = "PID 1 stays a program of its own")]
+        #[doc(hidden)]
+        pub fn __main() -> ::std::process::ExitCode {
+            $crate::IntoExitCode::into_exit_code(crate::main())
+        }
+    };
+}
+
+/// What `main()` returns.
+#[cfg(systemd_multicall)]
+#[doc(hidden)]
+pub trait IntoExitCode {
+    fn into_exit_code(self) -> std::process::ExitCode;
+}
+
+#[cfg(systemd_multicall)]
+impl IntoExitCode for std::process::ExitCode {
+    fn into_exit_code(self) -> std::process::ExitCode {
+        self
+    }
+}
+
+#[cfg(systemd_multicall)]
+impl IntoExitCode for i32 {
+    fn into_exit_code(self) -> std::process::ExitCode {
+        std::process::ExitCode::from(self as u8)
+    }
+}
+
+/// In the root of every program, for builds with `--cfg systemd_shared` or `--cfg systemd_multicall`. This is neither.
+#[cfg(not(any(systemd_shared, systemd_multicall)))]
 #[macro_export]
 macro_rules! link_shared_library {
     () => {};

@@ -65,9 +65,16 @@ pkgs.testers.nixosTest {
         machine.succeed(f"readlink /proc/{pid}/exe | grep oxidized-systemd")
 
     def is_alone(pid):
-        """No library is loaded but libc and what is ours."""
-        files = machine.succeed(f"cut -d/ -f2- /proc/{pid}/maps | grep '\\.so' | sort -u").split()
+        """No library is loaded but libc and what is ours, or none at all if the package has a C library in Rust."""
+        files = machine.succeed(f"cut -d/ -f2- /proc/{pid}/maps | grep '\\.so' | sort -u || true").split()
         libraries = {file.split("/")[-1] for file in files}
+        if ${
+      if pkgs.oxidized-systemd.libc or null != null
+      then "True"
+      else "False"
+    }:
+            assert libraries == set(), libraries
+            return
         ours = {"libsystemd-shared-262.so"}
         assert ours <= libraries <= ours | {"ld-linux-x86-64.so.2", "libc.so.6", "libgcc_s.so.1", "libm.so.6"}, libraries
 

@@ -11,6 +11,8 @@
   crypto ? "library",
   # "process" to load drivers in C, for security tokens and TPMs, in a process of their own.
   drivers ? "library",
+  # A C library in Rust, see ../docs/ARCHITECTURE.md. Not for a system that matters either.
+  libc ? null,
 }: let
   upstream = systemd.override {
     # For the units and D-Bus files of nsresourced and mountfsd.
@@ -48,7 +50,7 @@
   out = placeholder "out";
 in
   (callPackage ./. {
-    inherit upstream;
+    inherit libc upstream;
     timeEpoch = mesonOptions.time-epoch;
     options =
       lib.listToAttrs (map (o:
@@ -106,7 +108,7 @@ in
     passthru =
       (old.passthru or {})
       // {
-        inherit upstream;
+        inherit libc upstream;
         inherit (upstream) interfaceVersion kbd kmod util-linux;
         # As the systemd of nixpkgs has them.
         nixosTests =

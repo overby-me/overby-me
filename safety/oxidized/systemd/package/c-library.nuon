@@ -1,0 +1,27 @@
+# Programs that stay on the C library of the system in a package with `libc`, because they load modules or libraries in C. `also`: there is one without
+# it as well, which executes this one under the name NAME-c when it comes to that.
+[
+    {name: systemd-executor, also: true, why: "modules of PAM"}
+    {name: systemd-userwork, why: "asks the NSS modules of others for io.systemd.NameServiceSwitch"}
+    {name: systemd-cryptenroll, why: "libcryptsetup and its plugins, PKCS#11"}
+    {name: systemd-cryptsetup, why: "libcryptsetup and its plugins, PKCS#11"}
+    {name: systemd-growfs, why: "libcryptsetup"}
+    {name: systemd-integritysetup, why: "libcryptsetup"}
+    {name: systemd-repart, why: "libcryptsetup"}
+    {name: systemd-veritysetup, why: "libcryptsetup"}
+    {name: systemd-dissect, why: "libcryptsetup, libarchive"}
+    {name: systemd-mountfsd, why: "libcryptsetup"}
+    {name: systemd-mountwork, why: "libcryptsetup"}
+    {name: homectl, why: "libcrypt, libpwquality, PKCS#11"}
+    {name: systemd-homed, why: "libcrypt, libpwquality"}
+    {name: systemd-homework, why: "libcryptsetup, libcrypt"}
+    {name: systemd-firstboot, why: "libcrypt, libpwquality"}
+    {name: systemd-sysusers, why: "libcrypt"}
+    {name: systemd-coredump, why: "libdw"}
+    {name: systemd-analyze, why: "libdw"}
+    {name: systemd-export, why: "libarchive"}
+    {name: systemd-import, why: "libarchive"}
+    {name: systemd-import-fs, why: "libarchive"}
+    {name: systemd-pull, why: "libarchive"}
+    {name: systemd-localed, why: "libxkbcommon"}
+]

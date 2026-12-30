@@ -9,7 +9,7 @@ license = "LGPL-2.1-or-later AND BSD-3-Clause"
 targets = ["lib"]
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(crypto_in_rust)", "cfg(systemd_shared)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(crypto_in_rust)", "cfg(libc_in_rust)", "cfg(systemd_multicall)", "cfg(systemd_shared)"] }
 
 # In place of libseccomp for its own tests.
 [[example]]

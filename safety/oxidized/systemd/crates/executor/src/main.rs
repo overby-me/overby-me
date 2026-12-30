@@ -8,6 +8,8 @@ sd_basic::dlopen_notes! {
 }
 
 mod bpf_restrict_fs;
+#[cfg(libc_in_rust)]
+mod c_library;
 mod exec_invoke;
 mod pam;
 
@@ -156,9 +158,13 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     log_set_prohibit_ipc(true);
     log_setup();
 
+    #[cfg(libc_in_rust)]
+    let given = argv.clone();
     let Some(serialization) = parse_argv(argv)? else {
         return Ok(EXIT_SUCCESS);
     };
+    #[cfg(libc_in_rust)]
+    let serialization = c_library::execute_if_needed(&given, serialization)?;
 
     log_set_always_reopen_console(true);
     log_set_prohibit_ipc(false);

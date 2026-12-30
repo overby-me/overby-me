@@ -19,3 +19,6 @@ sd-pam-modules = { path = "../sd-pam-modules" }
 
 [dev-dependencies]
 nix = { version = "0.31", features = ["fs", "mount", "sched", "user"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(libc_in_rust)"] }
