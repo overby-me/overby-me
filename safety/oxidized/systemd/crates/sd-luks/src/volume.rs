@@ -224,8 +224,10 @@ impl CryptDevice {
             }
             return;
         }
-        // Under dm-integrity there is one more device in between.
-        let device = crypt::device_below(&data).unwrap_or(data);
+        // With tags there can be a device of dm-integrity in between, that belongs to the volume.
+        let own = Dm::open().is_ok_and(|dm| crypt::integrity_name(&dm, name).is_some());
+        let below = own.then(|| crypt::device_below(&data)).flatten();
+        let device = below.unwrap_or(data);
         let volume = if active.starts_with("CRYPT-LUKS2-") {
             let volume = Luks2::load(&device, locking(), Repair::Safe);
             volume.map(|l| (l.header.uuid(), Volume::Luks2(Box::new(l))))
@@ -793,12 +795,17 @@ impl CryptDevice {
             (Volume::Luks2(l), _) => l,
             _ => return Ok(()),
         };
-        let cipher = l.cipher_spec().ok_or_else(|| {
-            log_error!("No known cipher specification pattern detected in LUKS2 header.");
-            Errno::EINVAL
-        })?;
+        let named = match (name, l.cipher_spec()) {
+            (None, _) => None,
+            (Some(name), Some(cipher)) => Some((name, cipher)),
+            (Some(_), None) => {
+                log_error!("No known cipher specification pattern detected in LUKS2 header.");
+                return Err(Errno::EINVAL);
+            }
+        };
         let in_keyring = KEYRING.load(Ordering::Relaxed)
-            && (name.is_some() && !cipher.is_null() || flags & CRYPT_ACTIVATE_KEYRING_KEY != 0);
+            && (named.as_ref().is_some_and(|(_, c)| !c.is_null())
+                || flags & CRYPT_ACTIVATE_KEYRING_KEY != 0);
         let linked = if in_keyring {
             let uuid = l.header.uuid();
             let description = l.key_description(digest)?;
@@ -807,7 +814,7 @@ impl CryptDevice {
         } else {
             Linked(None)
         };
-        if let Some(name) = name {
+        if let Some((name, cipher)) = named {
             self.activate_luks2(l, &cipher, name, key, in_keyring, flags)?;
         }
         linked.keep();
@@ -840,11 +847,13 @@ impl CryptDevice {
     ) -> Result {
         let uuid = l.header.uuid();
         let mapping: Mapping<'_> = l.mapping(cipher, &uuid, in_keyring)?;
-        l.check_journal()?;
         let flags = l.flags_with(flags);
-        if mapping.tags.is_some() && flags & CRYPT_ACTIVATE_ALLOW_DISCARDS != 0 {
-            log_error!("Discard/TRIM is not supported.");
-            return Err(Errno::EINVAL);
+        if mapping.tags.as_ref().is_some_and(|t| !t.inline) {
+            l.check_journal()?;
+            if flags & CRYPT_ACTIVATE_ALLOW_DISCARDS != 0 {
+                log_error!("Discard/TRIM is not supported.");
+                return Err(Errno::EINVAL);
+            }
         }
         self.activate_mapping(name, &mapping, key, flags)
     }
@@ -1268,7 +1277,7 @@ impl CryptDevice {
     /// The data blocks until the volume is resumed, and the key is wiped from memory.
     pub fn suspend(&self, name: &str) -> Result {
         match &self.state.borrow().volume {
-            Volume::Luks2(l) => l.check_requirements(Requirements::NONE)?,
+            Volume::Luks2(l) => l.check_requirements(Requirements::INLINE_HW_TAGS)?,
             Volume::Plain(_) => {
                 log_error!("This operation is supported only for LUKS device.");
                 return Err(Errno::EINVAL);
@@ -1331,7 +1340,7 @@ impl CryptDevice {
                 (l.header.uuid.clone(), None)
             }
             Volume::Luks2(l) => {
-                l.check_requirements(Requirements::NONE)?;
+                l.check_requirements(Requirements::INLINE_HW_TAGS)?;
                 self.check_suspended(name)?;
                 let digest = state
                     .check_size(volume_key)

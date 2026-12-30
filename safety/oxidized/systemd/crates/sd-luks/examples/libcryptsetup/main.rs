@@ -393,11 +393,48 @@ pub unsafe extern "C" fn crypt_keyfile_read(
 
 // Headers
 
+/// Only as systemd-repart does it: the data move towards the end to make room for the header
+fn encrypt(
+    cd: &Context,
+    name: *const c_char,
+    passphrase: &[u8],
+    p: &CryptParamsReencrypt,
+) -> c_int {
+    let ours = name.is_null()
+        && (p.mode, p.direction) == (1, 1)
+        && string(p.resilience) == Some("datashift");
+    if !ours {
+        return missing("crypt_reencrypt_init_by_passphrase() other than offline encryption");
+    }
+    let new = Luks2NewKey {
+        uuid: "",
+        volume_key_size: 0,
+        sector_size: unsafe { p.luks2.as_ref() }.map_or(512, |l| l.sector_size.max(512)),
+        label: "",
+        data_device: None,
+        integrity: None,
+    };
+    let only = p.flags & 1 != 0;
+    done(
+        cd.cd
+            .reencrypt_init_encrypt(passphrase, &new, p.data_shift, only),
+    )
+}
+
+fn is_reencrypted(cd: &Context) -> bool {
+    let online = luks2::metadata::Requirements::ONLINE_REENCRYPT;
+    cd.luks2(|l| Ok(l.metadata().requirements().contains(online))) == Ok(true)
+}
+
 fn load_other(cd: &Context, kind: &CStr, params: *mut c_void) -> Result {
     if kind == CRYPT_VERITY {
         let Some(p) = (unsafe { params.cast::<CryptParamsVerity>().as_ref() }) else {
             return cd.cd.load(kind);
         };
+        if p.flags & 2 != 0 {
+            missing("checking verity in the program");
+            return Err(Errno::ENOTSUP);
+        }
         let salt = bytes(p.salt, p.salt_size as usize);
         let data_device = string(p.data_device).unwrap_or_default();
         let without = VerityWithoutHeader {
@@ -423,6 +460,16 @@ fn load_other(cd: &Context, kind: &CStr, params: *mut c_void) -> Result {
             cd.cd.set_data_device(data_device)?;
         }
         return Ok(());
+    }
+    if kind == CRYPT_INTEGRITY {
+        let p = unsafe { params.cast::<CryptParamsIntegrity>().as_ref() };
+        let ours = p.filter(|p| p.journal_integrity.is_null() && p.journal_crypt.is_null());
+        let Some((p, algorithm)) = ours.and_then(|p| Some((p, string(p.integrity)?))) else {
+            missing("crypt_load() of INTEGRITY without an algorithm, or with keys for the journal");
+            return Err(Errno::ENOTSUP);
+        };
+        let (watermark, time) = (p.journal_watermark, p.journal_commit_time);
+        return cd.cd.load_integrity(watermark, time, algorithm);
     }
     if kind == CRYPT_TCRYPT {
         let p = unsafe { params.cast::<CryptParamsTcrypt>().as_ref() }.ok_or(Errno::EINVAL)?;
@@ -465,12 +512,19 @@ fn format_verity(cd: &Context, uuid: Option<&str>, params: *mut c_void) -> c_int
 
 export! {
     fn crypt_load(cd, kind: *const c_char, params: *mut c_void) -> c_int {
-        done(match text(kind) {
+        let r = match text(kind) {
             None => cd.cd.load(None),
             Some(k) if k == CRYPT_LUKS1 || k == CRYPT_LUKS2 => cd.cd.load(k),
-            Some(k) if k == CRYPT_INTEGRITY || k == CRYPT_FVAULT2 => return missing("crypt_load() of this type"),
+            Some(k) if k == CRYPT_FVAULT2 => return missing("crypt_load() of FVAULT2"),
             Some(k) => load_other(cd, k, params),
-        })
+        };
+        if cd.cd.header_type() == Some(CRYPT_LUKS1) {
+            again::loaded_luks1();
+        }
+        if r.is_ok() && is_reencrypted(cd) {
+            again::loaded_reencryption();
+        }
+        done(r)
     }
 
     fn crypt_repair(cd, kind: *const c_char, _params: *mut c_void) -> c_int {
@@ -481,7 +535,11 @@ export! {
         if text(kind) == Some(CRYPT_LUKS1) {
             return -libc::EINVAL;
         }
-        done(cd.cd.repair())
+        let r = cd.cd.repair();
+        if is_reencrypted(cd) {
+            again::loaded_reencryption();
+        }
+        done(r)
     }
 
     fn crypt_set_data_device(cd, device: *const c_char) -> c_int {
@@ -563,6 +621,9 @@ export! {
         let kind = text(kind).unwrap_or_default();
         if kind == CRYPT_VERITY {
             return format_verity(cd, string(uuid), params);
+        }
+        if kind == CRYPT_INTEGRITY {
+            return missing("crypt_format() of INTEGRITY");
         }
         if cipher.is_null() || mode.is_null() {
             return -libc::EINVAL;
@@ -707,6 +768,9 @@ export! {
     }
 
     fn crypt_get_integrity_info(cd, info: *mut CryptParamsIntegrity) -> c_int {
+        if cd.cd.header_type() == Some(CRYPT_INTEGRITY) {
+            return missing("crypt_get_integrity_info() of INTEGRITY");
+        }
         let found = cd.luks2(|l| {
             let segment = l.metadata().default_segment().ok_or(Errno::EINVAL)?.1;
             let (kind, size) = segment.integrity().unwrap_or_default();
@@ -820,21 +884,7 @@ export! {
         cd, name: *const c_char, passphrase: *const c_char, passphrase_size: usize, _old: c_int, _new: c_int,
         _cipher: *const c_char, _mode: *const c_char, params: *const CryptParamsReencrypt,
     ) -> c_int {
-        let p = unsafe { params.as_ref() }.unwrap();
-        let ours = name.is_null() && (p.mode, p.direction) == (1, 1) && string(p.resilience) == Some("datashift");
-        if !ours {
-            return missing("crypt_reencrypt_init_by_passphrase() other than offline encryption");
-        }
-        let new = Luks2NewKey {
-            uuid: "",
-            volume_key_size: 0,
-            sector_size: unsafe { p.luks2.as_ref() }.map_or(512, |l| l.sector_size.max(512)),
-            label: "",
-            data_device: None,
-            integrity: None,
-        };
-        let only = p.flags & 1 != 0;
-        done(cd.cd.reencrypt_init_encrypt(bytes(passphrase, passphrase_size), &new, p.data_shift, only))
+        encrypt(cd, name, bytes(passphrase, passphrase_size), unsafe { params.as_ref() }.unwrap())
     }
 
     fn crypt_reencrypt_init_by_keyring(
@@ -845,10 +895,14 @@ export! {
     }
 
     fn crypt_reencrypt_init_by_keyslot_context(
-        _cd, _name: *const c_char, _old_kc: *mut c_void, _new_kc: *mut c_void, _old: c_int, _new: c_int, _cipher: *const c_char,
-        _mode: *const c_char, _params: *const CryptParamsReencrypt,
+        cd, name: *const c_char, _old_kc: *mut c_void, new_kc: *mut slots::KeyslotContext, _old: c_int, _new: c_int, _cipher: *const c_char,
+        _mode: *const c_char, params: *const CryptParamsReencrypt,
     ) -> c_int {
-        missing("crypt_reencrypt_init_by_keyslot_context")
+        let passphrase = unsafe { new_kc.as_ref() }.map(|kc| kc.passphrase(cd));
+        let (Some(Ok(passphrase)), Some(p)) = (passphrase, unsafe { params.as_ref() }) else {
+            return missing("crypt_reencrypt_init_by_keyslot_context() without a passphrase");
+        };
+        encrypt(cd, name, &passphrase, p)
     }
 
     fn crypt_reencrypt_run(cd, _progress: Option<ProgressCallback>, _usrptr: *mut c_void) -> c_int {

@@ -24,14 +24,20 @@ pub fn write_at(fd: BorrowedFd<'_>, buffer: &[u8], offset: u64) -> Result {
 
 /// `device_fallocate()`: gives a file this size, `ENOTBLK` if it is none.
 fn grow(device: &Device, size: u64) -> Result {
-    if device.is_block() {
+    // Not `device.open()`, it may have a loop device already.
+    let path = std::path::Path::new(device.given_path());
+    if !path.is_file() {
         return Err(Errno::ENOTBLK);
     }
-    let fd = device.open(OFlag::O_RDWR)?;
+    let fd = std::fs::File::options().write(true).open(path);
+    let fd = fd.map_err(|e| Errno::from_raw(e.raw_os_error().unwrap_or(libc::EIO)))?;
     let size = i64::try_from(size).map_err(|_e| Errno::EFBIG)?;
     // SAFETY: only integers are passed. The function returns the error.
     match unsafe { libc::posix_fallocate(fd.as_raw_fd(), 0, size) } {
-        0 => Ok(()),
+        0 => {
+            device.refresh_loop_size();
+            Ok(())
+        }
         e => Err(Errno::from_raw(e)),
     }
 }

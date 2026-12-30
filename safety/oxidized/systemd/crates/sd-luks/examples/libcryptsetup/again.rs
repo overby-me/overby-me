@@ -34,12 +34,54 @@ fn write(log: &OsString, what: &str) {
     let _ = log.and_then(|mut f| f.write_all(line.as_bytes()));
 }
 
+fn is_asked_for(any: &[&str]) -> bool {
+    let is = |a: &OsString, b: &str| {
+        a == b
+            || a.to_string_lossy()
+                .split_once('=')
+                .is_some_and(|a| a.0 == b)
+    };
+    arguments().iter().any(|a| any.iter().any(|b| is(a, b)))
+}
+
+/// Before it asks somebody at a terminal for something, who would be asked again by the library.
+pub fn loaded_luks1() {
+    if is_asked_for(&[
+        "luksKillSlot",
+        "luksRemoveKey",
+        "luksAddKey",
+        "luksChangeKey",
+        "luksErase",
+        "erase",
+    ]) {
+        with_the_library("changing the slots of LUKS1");
+    }
+}
+
+/// The library can say what was wrong with a reencryption, and changes that.
+pub fn loaded_reencryption() {
+    if is_asked_for(&["repair"]) {
+        with_the_library("repairing a reencryption");
+    }
+}
+
 /// For each program once
 pub fn began() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         if let Some(log) = std::env::var_os(LOG) {
             write(&log, "ours\t");
+        }
+        // It would only find out after it has made a header or a slot for the new key, and then there were two of them.
+        let ours = is_asked_for(&["--encrypt"])
+            && is_asked_for(&["--reduce-device-size"])
+            && !is_asked_for(&["--header", "--resilience", "--hotzone-size"]);
+        if is_asked_for(&["reencrypt"]) && !ours {
+            with_the_library("reencryption");
+        }
+        // These would ask questions first, and then again.
+        if is_asked_for(&["luksFormat"]) && is_asked_for(&["luks1"]) {
+            with_the_library("crypt_format() of LUKS1");
         }
     });
 }

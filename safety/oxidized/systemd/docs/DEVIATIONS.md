@@ -361,8 +361,7 @@ libcryptsetup 2.8.8 then.
 - **Accepted**: volumes in the middle of a reencryption. One that was stopped in an orderly way is opened as it is, a part of it with
   the old key and one with the new one. One that was interrupted by a crash is refused, and the message says to run `cryptsetup repair`. libcryptsetup
   repairs it when it is opened.
-- **Gap**: no OPAL, and no tags in the metadata of the disk (`cryptsetup luksFormat --integrity-inline`): both take hardware to be tried with. Such volumes are
-  refused. systemd makes neither.
+- **Gap**: no OPAL, which takes hardware to be tried with. Such volumes are refused, and systemd does not make them.
 - **Accepted**: the token plugins of others are not loaded, nor are those in `$SYSTEMD_CRYPTSETUP_TOKEN_PATH`. The three of systemd are part of the
   program.
 - **Accepted**: key slots and headers are read through the cache of the kernel and written with `fsync()`. libcryptsetup goes around the cache.

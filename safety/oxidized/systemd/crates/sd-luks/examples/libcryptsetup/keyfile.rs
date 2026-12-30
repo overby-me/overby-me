@@ -1,7 +1,7 @@
 //! `crypt_keyfile_device_read()` of `lib/utils.c`.
 
 use std::fs::File;
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Seek, SeekFrom};
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsFd, FromRawFd};
 
@@ -33,10 +33,12 @@ pub fn read(path: Option<&str>, offset: u64, size: usize, stop_at_newline: bool)
         return bad("Cannot read keyfile from a terminal.", Errno::EINVAL);
     }
     let regular = path.is_some() && file.metadata().is_ok_and(|m| m.is_file());
-    let mut skipped = std::io::copy(&mut file.take(offset), &mut std::io::sink()).unwrap_or(0);
-    if regular && file.metadata().is_ok_and(|m| offset > m.len()) {
-        skipped = 0;
-    }
+    let too_far = regular && file.metadata().is_ok_and(|m| offset > m.len());
+    let skipped = match file.seek(SeekFrom::Start(offset)) {
+        _ if too_far => 0,
+        Ok(at) if path.is_some() => at,
+        _ => std::io::copy(&mut file.take(offset), &mut std::io::sink()).unwrap_or(0),
+    };
     if skipped != offset {
         return bad("Cannot seek to requested keyfile offset.", Errno::EINVAL);
     }

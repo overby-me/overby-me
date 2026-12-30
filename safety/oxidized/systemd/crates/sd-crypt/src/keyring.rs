@@ -212,7 +212,8 @@ pub fn parse_keyring(s: &str) -> Result<KeySerial> {
                 None => s.parse().ok(),
             };
             id.and_then(|id| KeySerial::try_from(id).ok())
-                .filter(|id| *id > 0)
+                // The negative ones are those above by their numbers, as for keyctl(1).
+                .filter(|id| *id >= -6 && *id != 0)
                 .ok_or(Errno::EINVAL)?
         }
     })

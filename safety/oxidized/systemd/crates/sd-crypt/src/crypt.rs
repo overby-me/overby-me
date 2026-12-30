@@ -88,6 +88,8 @@ pub struct Tags {
     pub kind: String,
     /// If it is not the default for this kind
     pub key_size: Option<u32>,
+    /// The disk has room for them with each of its sectors, so that dm-integrity is not needed.
+    pub inline: bool,
 }
 
 /// One volume, as its header describes it.
@@ -262,7 +264,12 @@ pub fn activate(
         integrity: None,
     };
     let uuid = dm_uuid(m.kind, m.uuid, name);
-    let Some(tags) = &m.tags else {
+    if let Some(tags) = &m.tags {
+        let (cipher, integrity) = cipher_with_tags(m.cipher, tags)?;
+        table.cipher = cipher;
+        table.integrity = Some(integrity);
+    }
+    let Some(tags) = m.tags.as_ref().filter(|t| !t.inline) else {
         let usable = data.usable(flags & CRYPT_ACTIVATE_SHARED == 0, m.offset, m.size)?;
         check_sectors(data, usable.size, m.sector_size)?;
         let target = table.target(0, usable.size);
@@ -279,9 +286,6 @@ pub fn activate(
 
     let below = activate_integrity(&dm, name, m, tags, data, flags)?;
     let r = below.usable(true, 0, None).and_then(|usable| {
-        let (cipher, integrity) = cipher_with_tags(m.cipher, tags)?;
-        table.cipher = cipher;
-        table.integrity = Some(integrity);
         table.device = below.number()?;
         table.offset = 0;
         let target = table.target(0, usable.size);

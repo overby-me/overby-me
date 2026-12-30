@@ -21,6 +21,12 @@ pub struct KeyslotContext {
     error: Cell<c_int>,
 }
 
+impl KeyslotContext {
+    pub fn passphrase(&self, cd: &Context) -> Result<Erased> {
+        cd.passphrase(&self.secret)
+    }
+}
+
 enum Secret {
     Passphrase(Erased),
     Keyfile {
@@ -113,8 +119,9 @@ impl Context {
             missing("CRYPT_ACTIVATE_REFRESH");
             return Err(Errno::ENOTSUP);
         }
-        if flags & 1 << 22 != 0 {
-            missing("CRYPT_ACTIVATE_IV_LARGE_SECTORS");
+        // IV_LARGE_SECTORS, RECALCULATE_RESET, TASKLETS and ERROR_AS_CORRUPTION
+        if flags & (1 << 22 | 1 << 26 | 1 << 27 | 1 << 29) != 0 {
+            missing("flags to activate that systemd does not use");
             return Err(Errno::ENOTSUP);
         }
         if flags & 1 << 16 != 0 {
@@ -280,6 +287,22 @@ fn erased(p: *const c_char, size: usize) -> Erased {
     Erased::from(bytes(p, size).to_vec())
 }
 
+fn signed_key(
+    key: *const c_char,
+    size: usize,
+    signature: *const c_char,
+    signature_size: usize,
+) -> Secret {
+    if signature.is_null() {
+        volume_key(key, size)
+    } else {
+        Secret::Signed {
+            key: erased(key, size),
+            signature: erased(signature, signature_size),
+        }
+    }
+}
+
 fn volume_key(key: *const c_char, size: usize) -> Secret {
     if key.is_null() {
         Secret::New(size)
@@ -367,13 +390,7 @@ pub unsafe extern "C" fn crypt_keyslot_context_init_by_signed_key(
     signature_size: usize,
     out: *mut *mut KeyslotContext,
 ) -> c_int {
-    context(
-        out,
-        Secret::Signed {
-            key: erased(key, size),
-            signature: erased(signature, signature_size),
-        },
-    )
+    context(out, signed_key(key, size, signature, signature_size))
 }
 
 #[unsafe(no_mangle)]
@@ -485,7 +502,7 @@ export! {
     fn crypt_activate_by_signed_key(
         cd, name: Str, key: Str, size: usize, signature: Str, signature_size: usize, flags: u32,
     ) -> c_int {
-        let secret = Secret::Signed { key: erased(key, size), signature: erased(signature, signature_size) };
+        let secret = signed_key(key, size, signature, signature_size);
         code(cd.activate(string(name), CRYPT_ANY_SLOT, &secret, flags))
     }
 
@@ -749,6 +766,10 @@ export! {
     }
 
     fn crypt_token_is_assigned(cd, id: c_int, slot: c_int) -> c_int {
+        // cryptsetup looks for the end of the tokens with this.
+        if !(0..32).contains(&id) || !(0..32).contains(&slot) {
+            return -libc::EINVAL;
+        }
         done(cd.luks2(|l| {
             let token = l.metadata().get("tokens", id.cast_unsigned()).ok_or(Errno::ENOENT)?;
             let assigned = json::has(token.get("keyslots"), slot.cast_unsigned());

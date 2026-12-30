@@ -5,11 +5,11 @@ fn keyrings() {
     assert_eq!(parse_keyring("@u"), Ok(-4));
     assert_eq!(parse_keyring("@t"), Ok(KEY_SPEC_THREAD_KEYRING));
     assert_eq!(parse_keyring("123"), Ok(123));
+    assert_eq!(parse_keyring("-5"), parse_keyring("@us"));
     assert_eq!(parse_keyring("0x1f"), Ok(31));
     for bad in [
         "",
         "@x",
-        "-4",
         "0",
         "u",
         "%",

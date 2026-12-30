@@ -198,7 +198,7 @@ impl Luks2 {
         Ok(format!("cryptsetup:{}-d{digest}", self.header.uuid()))
     }
 
-    /// Volumes whose sectors have tags need a journal that is not encrypted, `EINVAL` for others.
+    /// Volumes whose sectors have tags in dm-integrity need a journal that is not encrypted, `EINVAL` for others.
     pub fn check_journal(&self) -> Result {
         let segment = self.metadata().default_segment().ok_or(Errno::EINVAL)?.1;
         if self.tag_size() != 0 && !segment.journal_is_plain() {
@@ -230,13 +230,10 @@ impl Luks2 {
             .metadata()
             .requirements()
             .contains(Requirements::INLINE_HW_TAGS);
-        if inline && self.tag_size() != 0 {
-            log_error!("Volumes with tags in the metadata of the disk are not supported here.");
-            return Err(Errno::ENOTSUP);
-        }
         let tags = segment.integrity().map(|(kind, key_size)| Tags {
             kind: kind.to_owned(),
             key_size,
+            inline,
         });
         let (size, dynamic) = self.metadata().data_size();
         let digest = self.metadata().digest_of("segments", id);

@@ -69,7 +69,10 @@ pub unsafe extern "C" fn crypt_wipe(
 fn active(name: &str) -> Result<CryptActiveDevice> {
     let info = Dm::open()?.table(name)?.ok_or(Errno::ENODEV)?;
     let target = info.targets.first().ok_or(Errno::EINVAL)?;
-    let table = CryptTable::parse(target).ok_or(Errno::ENOTSUP)?;
+    let table = CryptTable::parse(target).ok_or_else(|| {
+        missing("the state of a device that is not one of dm-crypt");
+        Errno::ENOTSUP
+    })?;
     let mut flags = table.flags;
     for (set, flag) in [
         (info.readonly, CRYPT_ACTIVATE_READONLY),
@@ -82,6 +85,10 @@ fn active(name: &str) -> Result<CryptActiveDevice> {
         if set {
             flags |= flag;
         }
+    }
+    let has_tags = table.integrity.is_some_and(|i| i.tag_size > 0);
+    if has_tags && sd_crypt::crypt::integrity_name(&Dm::open()?, name).is_none() {
+        flags |= CRYPT_ACTIVATE_INLINE_MODE;
     }
     let size = info.targets.iter().map(|t| t.size).sum();
     Ok(CryptActiveDevice {

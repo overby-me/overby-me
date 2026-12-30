@@ -364,6 +364,43 @@ fn luks2_open() {
             ));
         }
     }
+    // On a device of dm-integrity that does not belong to the volume, and in the second case has room for tags from others.
+    let steps = |d: &str| {
+        format!(
+            "init {d}\nload LUKS2\ninfo\nslots\nactivate_pass v -1 @pass 0\n{STATE}\ndrop\ninit_by_name v\ninfo\nslots\nresize v 1000\nsuspend v\n\
+             resume v @vk\nsh sha256sum < /dev/mapper/v\ndeactivate v 0\nadd -1 @vk @other\nactivate_pass v -1 @other 8\nsh dmsetup table\ndeactivate v 0\nsh dmsetup ls"
+        )
+    };
+    for (what, prepare, options) in [
+        (
+            "on dm-integrity",
+            format!("integritysetup format --batch-mode {d}; integritysetup open {d} below"),
+            "",
+        ),
+        (
+            "tags in the metadata of the disk",
+            format!(
+                "dd if=/dev/zero of={d} bs=1M count=8; dmsetup create below --table '0 81920 integrity {d} 0 64 J 2 block_size:4096 fix_padding'"
+            ),
+            "--integrity hmac-sha256 --integrity-inline --sector-size 4096",
+        ),
+    ] {
+        sh(&format!(
+            "{prepare}; cryptsetup {QUICK} --uuid {LUKS_UUID} {options} luksFormat /dev/mapper/below pass; rm -f vk; \
+             cryptsetup luksDump --batch-mode --dump-volume-key --volume-key-file vk --key-file pass /dev/mapper/below; \
+             cryptsetup luksHeaderBackup /dev/mapper/below --header-backup-file {}.header",
+            what.replace(' ', "-")
+        ));
+        let again = format!(
+            "cryptsetup luksHeaderRestore --batch-mode /dev/mapper/below --header-backup-file {}.header",
+            what.replace(' ', "-")
+        );
+        t.steps(what, &again, &steps("/dev/mapper/below"));
+        sh("dmsetup remove --retry below");
+    }
+    sh(&format!(
+        "cryptsetup {QUICK} --uuid {LUKS_UUID} --integrity hmac-sha256 luksFormat {d} pass"
+    ));
     sh(&format!(
         "cryptsetup open --integrity-no-journal --persistent --key-file pass {d} v; cryptsetup close v"
     ));
@@ -1061,7 +1098,7 @@ fn luks2_images() {
     for file in files.lines() {
         let name = file.rsplit('/').next().unwrap();
         t.steps(name, &format!("cp {file} image; chmod u+w image; truncate -s '>20M' image"), "init image\nload LUKS2\ninfo\nslots\nflags\ntoken 0\ntoken 1\ntoken 6\nkey -1 aaa\nkey -1 aaablabl\n\
-             activate_pass v -1 aaa 0\nsh dmsetup table v; dmsetup remove v; sha256sum < image\nset_token -1 {\"type\":\"a\",\"keyslots\":[]}\nset_flags 8\nflags\ntoken 0\ntoken 1\ntoken 2");
+             key -1 93R4P4pIqAH8\nactivate_pass - -1 93R4P4pIqAH8 0\nactivate_pass v -1 93R4P4pIqAH8 0\nsh dmsetup remove v 2>/dev/null || true\nactivate_pass v -1 aaa 0\nsh dmsetup table v; dmsetup remove v; sha256sum < image\nset_token -1 {\"type\":\"a\",\"keyslots\":[]}\nset_flags 8\nflags\ntoken 0\ntoken 1\ntoken 2");
     }
     sh(&format!(
         "printf passphrase > pass; truncate -s 48M good; cryptsetup {QUICK} --uuid {LUKS_UUID} luksFormat good pass; cp good newer; \
