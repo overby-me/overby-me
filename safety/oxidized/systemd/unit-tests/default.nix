@@ -273,6 +273,7 @@ in
         BOOT_LOADER = "${bootLoader}/lib/boot-loader.so";
         EFI_ADDON = "${pristine}/usr/lib/systemd/boot/efi/addonx64.efi.stub";
         CAVP_CCM = "${pkgs.python3Packages.cryptography.vectors}/${pkgs.python3.sitePackages}/cryptography_vectors/ciphers/AES/CCM";
+        CAVP_XTS = "${pkgs.python3Packages.cryptography.vectors}/${pkgs.python3.sitePackages}/cryptography_vectors/ciphers/AES/XTS";
         CRYPTSETUP_IMAGES = cryptsetupImages;
         SYSTEMD_CRYPTSETUP_TEST_VM = "1";
         CRYPTSETUP_TOKEN_PLUGINS = tokenPlugins;

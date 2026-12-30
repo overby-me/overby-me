@@ -532,7 +532,7 @@ modules. So it depends on the options which programs stay:
 |-|-|-|
 | none | 127 | 48: systemd-driver-host, and whatever can load libcrypto, libssl, libfido2 or libcryptsetup. PID 1 and systemd-executor are among them, for encrypted and signed disk images, and systemctl, journalctl and tmpfiles |
 | `crypto = "rust"` | 146 | 29: those with libcryptsetup, which are all that open disk images (`--image=`, `RootImage=`), PID 1 among them, systemd-userwork and systemd-driver-host |
-| and `cryptsetupLibrary = "rust"` | 173 | 3: `systemd-executor-c`, systemd-userwork and systemd-driver-host. There is no LUKS then |
+| and `cryptsetupLibrary = "rust"` | 173 | 3: `systemd-executor-c`, systemd-userwork and systemd-driver-host. The static programs are under the GPL then, for `sd-luks` |
 | and `pamModules = "rust"` | 173 | the same 3, but systemd-executor only hands over to `systemd-executor-c` if a stack has a module that ours do not replace |
 
 ### Users and groups
@@ -601,8 +601,8 @@ loads the profiles below `/etc/apparmor/earlypolicy` at boot. libapparmor is und
 `$SYSTEMD_OPTION_CRYPTSETUP=rust` has `sd-luks` and `sd-crypt` do the work of libcryptsetup, which nothing loads then. The default is `library`. **It is an
 experiment**: nobody who knows this field has reviewed these crates yet, and a mistake in them can cost somebody their data. Both ways have the same interface
 in `sd_shared::cryptsetup_util`. `sd-luks` is under the GPL, and so is what has it in it, see [LICENSES](../LICENSES/README.md#cryptsetup). So cargo has to
-know the option as well: `RUSTFLAGS="--cfg cryptsetup_in_rust"` goes with it. `tools/build-shared.nu` and `package/` do that. On NixOS it is
-`oxidized-systemd.override {cryptsetupLibrary = "rust";}`.
+know the option as well: `RUSTFLAGS="--cfg cryptsetup_in_rust"` goes with it. `tools/build-shared.nu`, `tools/build-static.nu` and `package/` do that. On
+NixOS it is `oxidized-systemd.override {cryptsetupLibrary = "rust";}`.
 
 - The three token plugins are part of `systemd-cryptsetup` then: `register_token_plugins()` in `sd_cryptsetup::cryptsetup_token_util`. The files in
   `lib/cryptsetup/` are still there, for `cryptsetup(8)`.

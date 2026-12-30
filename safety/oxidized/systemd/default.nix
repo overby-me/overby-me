@@ -90,6 +90,12 @@ in {
             inherit pkgs;
             package = pkgs.oxidized-systemd;
           }))
+        # cryptsetup's own tests, with sd-luks in place of its library.
+        (check "cryptsetup" (pkgs:
+          import ./unit-tests/cryptsetup.nix {
+            inherit pkgs;
+            package = pkgs.oxidized-systemd;
+          }))
         # The programs that work without a running system.
         (check "comparisons" (pkgs:
           import ./comparisons {

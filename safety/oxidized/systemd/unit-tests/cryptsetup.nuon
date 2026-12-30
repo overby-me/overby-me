@@ -1,0 +1,60 @@
+# The tests of cryptsetup for ./cryptsetup.nu, in the order in which they run: how many of the programs that a script starts run with ours at least, and
+# what cannot pass.
+[
+    {
+        name: "api-test"
+        not_ours: [
+            {
+                because: "they make volumes with LUKS1, which are only opened"
+                cases: [
+                    "NonFIPSAlg" "AddDeviceLuks" "LuksHeaderLoad" "LuksHeaderRestore" "LuksHeaderBackup" "ResizeDeviceLuks" "SuspendDevice"
+                    "UseTempVolumes" "LuksKeyslotAdd" "VolumeKeyGet" "TruncatedKeys"
+                ]
+            }
+            {because: "they format a device for dm-integrity", cases: ["IntegrityTest" "ResizeIntegrity" "ResizeIntegrityWithKey"]}
+            {because: "a plain volume that is smaller than its device", cases: ["AddDevicePlain"]}
+            {because: "messages go to the log of systemd, and not to a function of the caller", cases: ["CallbacksTest"]}
+            {because: "verity with other parameters than those of systemd-repart", cases: ["VerityTest"]}
+            {because: "a benchmark for ciphers", cases: ["TcryptTest"]}
+            {because: "other patterns than zeros", cases: ["WipeTest"]}
+        ]
+    }
+    {
+        name: "api-test-2"
+        not_ours: [
+            {
+                because: "they make volumes with LUKS1, or convert one"
+                cases: ["Luks2HeaderRestore" "ResizeDeviceLuks2" "LuksConvert" "Pbkdf" "Luks2Requirements"]
+            }
+            {because: "a slot with the volume key for something that is not the volume", cases: ["Luks2KeyslotParams" "TruncatedKeys"]}
+            {because: "another volume key", cases: ["Luks2KeyslotAdd"]}
+            {because: "a key that is not for the volume, by a token", cases: ["Tokens"]}
+            {because: "a new slot for a token", cases: ["LuksKeyslotAdd"]}
+            {because: "giving up a link to a keyring", cases: ["KeyslotContextAndKeyringLink"]}
+            {because: "other flags for an active volume", cases: ["Luks2Refresh"]}
+            {because: "a reencryption that is not that of systemd-repart", cases: ["Luks2Reencryption"]}
+        ]
+    }
+    {name: "compat-args-test"}
+    {name: "compat-test", minutes: 30, ours: 227}
+    {name: "compat-test2", minutes: 30, ours: 836}
+    {name: "align-test", ours: 124}
+    {name: "align-test2", ours: 735}
+    {name: "discards-test", ours: 10}
+    {name: "mode-test", ours: 509}
+    {name: "password-hash-test", ours: 55}
+    {name: "tcrypt-compat-test", ours: 71}
+    {name: "luks1-compat-test", ours: 15}
+    {name: "device-test", ours: 135}
+    {name: "keyring-test"}
+    {name: "keyring-compat-test", ours: 4}
+    {name: "luks2-validation-test", ours: 87}
+    {name: "luks2-integrity-test", ours: 472}
+    {name: "blockwise-compat-test"}
+    {name: "bitlk-compat-test", ours: 312}
+    {name: "reencryption-compat-test", minutes: 30, ours: 83}
+    {name: "luks2-reencryption-test", minutes: 60, ours: 2300}
+    {name: "luks2-reencryption-mangle-test", ours: 121}
+    {name: "verity-compat-test", minutes: 30, ours: 433}
+    {name: "integrity-compat-test", minutes: 30, ours: 244}
+]

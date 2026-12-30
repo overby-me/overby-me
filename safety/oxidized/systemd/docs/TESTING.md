@@ -89,10 +89,11 @@ library, and passes in any case.
 | `P11KIT_TESTS`, `TPM2TSS_TESTS`, `LIBBPF_TESTS` | [the tests of these libraries](TEST-OVERRIDES.md#tests-of-the-c-libraries), as `unit-tests/{p11-kit,tpm2-tss,libbpf}.nix` build them, each a function of `{pkgs}`: `cargo test -p sd-pkcs11 --test upstream -- --ignored --nocapture`, and the same with sd-tpm2 and sd-bpf. The first also needs `$SYSTEMD_DRIVER_HOST_PATH`. The second has a TPM in the process, or starts `$SWTPM` for each program. The last one only as root in a virtual machine |
 | `SOFTHSM_MODULE`, `SOFTHSM_TOKENS`, `P11KIT_PROGRAM`, `SYSTEMD_DRIVER_HOST_PATH` | libsofthsm2.so, the directory `tokens` of `upstream/fixtures.nix`, p11-kit, and what `cargo build -p systemd-driver-host` makes: the same command compares all functions on this token, in the process, with `p11-kit remote`, and with systemd-driver-host in its place. Needs openssl in `$PATH` |
 | `FUZZ_CORPUS=.../test/fuzz` | upstream's corpora, for the tests in [Random input](#random-input): `-- --ignored fuzz` |
-| `CAVP_CCM=.../AES/CCM` | NIST's vectors, for example those in Python's `cryptography_vectors`: `cargo test -p sd-crypt -- --ignored nist` |
+| `CAVP_CCM=.../AES/CCM`, `CAVP_XTS=.../AES/XTS` | NIST's vectors, for example those in Python's `cryptography_vectors`: `cargo test -p sd-crypt -p sd-luks -- --ignored nist` |
 | `LIBCRYPTO=.../libcrypto.so.3` | OpenSSL, which our ciphers are compared with: `cargo test -p sd-crypt -- --ignored openssl` |
-| `SYSTEMD_CRYPTSETUP_TEST_VM=1` | in a virtual machine and as root, `crates/sd-crypt/tests/compare.rs` compares the crate with libcryptsetup: `--ignored --test-threads=1`. With `COMPARE_ONLY=REGEX` only the cases with such a name |
-| `CRYPTSETUP_IMAGES=DIRECTORY` | the same, with the directories `bitlk-images` and `tcrypt-images` from cryptsetup's `tests/*.tar.xz` |
+| `SYSTEMD_CRYPTSETUP_TEST_VM=1` | in a virtual machine and as root, `tests/compare.rs` of `crates/sd-crypt` and `crates/sd-luks` compare these with libcryptsetup: `--ignored --test-threads=1`. With `COMPARE_ONLY=REGEX` only the cases with such a name |
+| `CRYPTSETUP_IMAGES=DIRECTORY` | the same, with the directories `bitlk-images` and `tcrypt-images` from cryptsetup's `tests/*.tar.xz`, and `luks-images` with all others |
+| `CRYPTSETUP_TOKEN_PLUGINS=DIRECTORY` | the same for `luks2_tokens`, with `libcryptsetup-token-mock.so` and `-mocka.so`: how to compile them is in the head of `crates/sd-luks/tests/compare/token-plugin.c` |
 | `SYSTEMD_TPM2_DEVICE_TEST=swtpm:path=SOCKET` | a software TPM for sd-tpm2: `-- --ignored --test-threads=1`. Never the TPM of your machine. `pcap:swtpm:path=SOCKET` is the same one behind a driver in C, `libtss2-tcti-pcap.so` in `$LD_LIBRARY_PATH` |
 | `SYSTEMD_OPTION_DRIVERS=process`, `SYSTEMD_DRIVER_HOST_PATH` | the unit tests of sd-pkcs11 and sd-tpm2 with [drivers in a process of their own](ARCHITECTURE.md#drivers-in-a-process-of-their-own): build systemd-driver-host first, with the same option |
 | `TEST_VARLINK_IDL`, `TEST_VARLINKCTL` | upstream's `test-varlink-idl` and `varlinkctl`, for sd-varlink |
@@ -153,6 +154,34 @@ After a change to a prober run that for its images, with `ONLY=NAME`: random dam
 all results and the bytes of the disks afterwards. `$ROUNDS` and `$SEED` say how many there are, and which. Plain files have no
 topology, so what depends on that is only tested on `$FDISK_DEVICES`, for example of `modprobe scsi_debug physblk_exp=3
 lowest_aligned=7`, in a VM.
+
+### LUKS
+
+`crates/sd-luks` is new, and a mistake in it costs somebody their data. So its tests ask more than others:
+
+- **After a power failure** at any moment there is a valid header, and with it the data. The unit tests record what is written, and look at a disk that has only
+  the first part of it: after each sector of a header and each 64th of a key slot (`interrupted_anywhere()` in `src/tests/volume.rs`), and after each write of an
+  encryption in place (the same in `src/tests/luks2_reencrypt.rs`).
+
+- **What the library does.** `tests/compare.rs` gives both the same to do, in a virtual machine. They have to say the same, set up the same tables, keep the same keys
+  in the keyring, and write the same header. `written_by_cryptsetup()` opens volumes that `cryptsetup` has made with each of its options.
+
+- **Damage**, without a virtual machine: `random_damage()` compares `$N` headers, from number `$SEED` on, and `foreign_json()` what others can have put into a token.
+  Those with a difference are left in `$KEEP`.
+
+  ```sh
+  LD_LIBRARY_PATH=.../lib N=100000 cargo test -p sd-luks --test compare -- --ignored --nocapture damage     # with cryptsetup in $PATH
+  ```
+
+- **cryptsetup's own tests**, as they are: `examples/libcryptsetup` in the crate has the functions of `libcryptsetup.so.12`, on top of ours. cryptsetup's programs
+  and its scripts run with it, in a virtual machine, and with the library in turn. It takes about an hour and a half.
+
+  ```sh
+  nix build .#checks.x86_64-linux.oxidized-systemd-cryptsetup -L     # LOGS/results.tsv, and a log for each test
+  ```
+
+  Functions that systemd does not use are not there. A program that wants one starts again with the real library, `NAME.ours.programs` says so, and
+  [TEST-OVERRIDES.md](TEST-OVERRIDES.md#tests-of-the-c-libraries) has the numbers. What is expected of each test is in `unit-tests/cryptsetup.nuon`.
 
 ### Privileged unit tests in a virtual machine
 

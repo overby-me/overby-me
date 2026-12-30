@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 367 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 385 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -201,9 +201,35 @@ three more.
 | lz4 1.10.0, `tests/goldenSamples` | data | 1 | 1 | 1 | |
 | bzip2 1.0.8, `make test` | data | 6 | 6 | 6 | |
 | zlib 1.4, streams in `test/infcover.c` | data | 47 | 43 | 43 | 4 for sizes of the window that systemd does not ask for. The rest of the program needs the inner state of the library. gzip and bzip2 are crates of others with us, the other three are our own |
+| cryptsetup 2.8.8, `api-test` | run | 21 | 2 | 2 | 11 make volumes with LUKS1, which systemd only opens, and 3 a device for dm-integrity. The others are about a plain volume that is smaller than its disk, messages in a function of the caller, verity with other parameters than those of systemd-repart, the speed of ciphers, and wiping with random data |
+| cryptsetup 2.8.8, `api-test-2` | run | 26 | 13 | 13 | 5 make volumes with LUKS1 or convert them. The others are about other ways to use a volume key (3), a key that is not for the volume by a token, a slot for a token, giving up a link to a keyring, other flags for an active volume, and reencryption |
+| cryptsetup 2.8.8, 12 scripts about LUKS and plain volumes | run | 3,922 programs | 3,209 | 3,209 | make or change LUKS1, print what is known of it, or want one of the functions above |
+| cryptsetup 2.8.8, 3 scripts about reencryption | run | 3,703 programs | 2,535 | 2,535 | reencrypt, or repair that. Ours open what is there before, in the middle and afterwards, and encrypt if there has to be room for a header in front |
+| cryptsetup 2.8.8, `bitlk-compat-test` and `tcrypt-compat-test` | run | 445 programs | 383 | 383 | print what is known of a header |
+| cryptsetup 2.8.8, `verity-compat-test` | run | 1,144 programs | 433 | 433 | make hashes with other parameters than systemd-repart, compare them without the kernel, or print |
+| cryptsetup 2.8.8, `integrity-compat-test` | run | 547 programs | 244 | 244 | format, print, give another size, or have keys for the journal |
+| cryptsetup 2.8.8, the other 14 of its 35 tests | not run, or without ours | 14 | 0 | 0 | 3 are about options, a function that is not in the library, and the kernel. 11 are for OPAL, loop-AES, FileVault, trusted keys, SSH, functions that nobody but the library can call (3), the names of its symbols, the modules of the kernel, and a script that fetches and compiles systemd |
 
 libarchive's programs get the functions that write from `examples/libarchive_interface.rs`, a small library over ours that is never installed,
 and those that read from libarchive.
+
+### Tests of cryptsetup
+
+`crates/sd-luks/examples/libcryptsetup` has the functions of its library. Its scripts are counted in the programs that they start: `cryptsetup`, `veritysetup` and
+`integritysetup`. One that wants a function that is not there starts again with libcryptsetup, and is among "the others". A script counts as passed if it ends well,
+since the first mistake ends it, and only if it leaves out no more than it does with libcryptsetup. Where it breaks off a
+reencryption depends on chance, so its number of programs differs by a few. [TESTING.md](TESTING.md#luks) has the command.
+
+What these tests have found in ours, each with a unit test or a comparison now:
+
+- sd-luks took a volume key for right that had lost zeros at its end.
+- It left keys in the keyring after a volume was suspended or closed, and a volume without a cipher could not be resumed.
+- A suspended volume could get another size, and any volume one that its disk cannot have.
+- A volume that was encrypted in part could not be closed by `systemd-cryptsetup detach`, and not be opened if it had `cipher_null` before.
+- A volume that is being reencrypted could be opened with a passphrase, but not with a token.
+- A volume on somebody else's dm-integrity was not found by its name.
+- sd-crypt told the kernel a wrong size for the error correction of dm-verity if data, hashes and parity are in one file.
+- A device for dm-integrity that was opened with `--allow-discards-keyed` could not be opened with `discard` afterwards.
 
 ### Tests of p11-kit
 
@@ -257,7 +283,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
 | Number | Where | Needs |
 |-|-|-|
-| 89 | 37 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
+| 92 | 38 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
 | 30 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$COMPRESSION_TESTS`, `$LIBMOUNT`, `$LIBPCRE2`, `$PCRE2_TESTS`, `$UNICODE_DATA`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE` |
 | 14 | sd-http, sd-tls and journal-remote: compared with libcurl, [curl's own tests, x509-limbo, those of BoringSSL and OpenSSL, and tlsfuzzer](#tests-of-the-c-libraries) | `$LIBCURL`, and some minutes for one, `$CURL_TESTS`, and perl, stunnel, nghttpx and openssl for one, `$LIMBO`, `$LIBCRYPTO` and `$LIBGNUTLS`, `$BORINGSSL_TESTS`, `$OPENSSL_TESTS`, `$TLSFUZZER` |
@@ -295,6 +321,8 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 4 | sd-fdisk, compared with libfdisk | `$LIBFDISK`, and one `$FDISK_DEVICES` |
 | 6 | sd-crypt, compared with libcryptsetup | root in a VM, `$CRYPTSETUP_IMAGES` for 3 of them, and one is started by the others |
 | 3 | sd-crypt: NIST's vectors, and the comparison with OpenSSL | `$CAVP_CCM`, `$LIBCRYPTO` |
+| 13 | sd-luks, compared with libcryptsetup | root in a VM for 11 of them, `$CRYPTSETUP_IMAGES`, `$CRYPTSETUP_TOKEN_PLUGINS`, and one is started by the others |
+| 2 | sd-luks: NIST's vectors for XTS, and the comparison with OpenSSL | `$CAVP_XTS`, `$LIBCRYPTO` |
 | 1 | nspawn | `/run/systemd` |
 
 Tests that need a C library, or root in a VM, and are not ignored print that they skip and count as passed. Plain `cargo test` therefore
