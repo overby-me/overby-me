@@ -21,7 +21,7 @@ fn request(
 #[test]
 fn what_is_allowed() {
     let ok = |kind, iterations, memory, threads, flags| {
-        Pbkdf::new(&request(kind, iterations, memory, threads, flags)).is_ok()
+        Pbkdf::new(&request(kind, iterations, memory, threads, flags), false).is_ok()
     };
     let no = CRYPT_PBKDF_NO_BENCHMARK;
     assert!(ok(c"pbkdf2", 1000, 0, 0, no));
@@ -35,11 +35,18 @@ fn what_is_allowed() {
     assert!(!ok(c"argon2i", 4, 5 << 20, 1, no));
     assert!(!ok(c"scrypt", 1000, 0, 0, no));
     assert!(!ok(c"pbkdf2", 0, 0, 0, 0));
+    assert!(!ok(c"pbkdf2", 1000, 32, 1, no));
+    let argon = request(c"argon2id", 4, 32, 1, no);
+    assert!(Pbkdf::new(&argon, true).is_err(), "LUKS1 does not have it");
 }
 
 #[test]
 fn costs_that_are_given() {
-    let p = Pbkdf::new(&request(c"argon2id", 5, 64, 1, CRYPT_PBKDF_NO_BENCHMARK)).unwrap();
+    let mut p = Pbkdf::new(
+        &request(c"argon2id", 5, 64, 1, CRYPT_PBKDF_NO_BENCHMARK),
+        false,
+    )
+    .unwrap();
     let costs = Costs {
         iterations: 5,
         memory_kb: 64,

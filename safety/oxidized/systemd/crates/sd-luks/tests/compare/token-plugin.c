@@ -10,11 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The context belongs to the library if there is one, and otherwise to the crate, for which compare.rs has this function. */
+/* With crypt_token_json_get() of the library that has loaded this */
 static int token_json_get(void *cd, int token, const char **json) {
         void *lib = dlopen("libcryptsetup.so.12", RTLD_LAZY | RTLD_NOLOAD);
-        int (*f)(void *, int, const char **) =
-                lib ? dlsym(lib, "crypt_token_json_get") : dlsym(RTLD_DEFAULT, "mock_token_json_get");
+        int (*f)(void *, int, const char **) = lib ? dlsym(lib, "crypt_token_json_get") : NULL;
         return f ? f(cd, token, json) : -ENOSYS;
 }
 
@@ -64,7 +63,7 @@ int cryptsetup_token_open(void *cd, int token, char **password, size_t *password
 }
 
 void cryptsetup_token_buffer_free(void *buffer, size_t buffer_len) {
-        fprintf(stderr, "plugin: %zu bytes are freed\n", buffer_len);
+        (void) buffer_len;
         free(buffer);
 }
 

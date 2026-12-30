@@ -1,13 +1,13 @@
-//! LUKS1, written after "LUKS1 On-Disk Format Specification", version 1.2.3. Volumes are only opened: nothing of systemd makes or changes
-//! them.
+//! LUKS1, from `lib/luks1/keymanage.c`. Volumes are only opened: nothing of systemd makes or changes them.
 
 use std::ffi::c_int;
 use std::rc::Rc;
 
 use sd_basic::memory_util::Erased;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error};
+use sd_basic::{Errno, Result, log_debug, log_error};
 
 use crate::af;
+use crate::luks2::keyslot::KEY_MAX;
 use crate::storage::{Encryption, Storage};
 use sd_crypt::cipher::CipherSpec;
 use sd_crypt::crypt::Mapping;
@@ -25,7 +25,7 @@ const ENABLED: u32 = 0x00AC_71F3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Keyslot {
-    enabled: bool,
+    state: u32,
     iterations: u32,
     salt: [u8; 32],
     /// In sectors
@@ -51,9 +51,9 @@ fn be32(b: &[u8], at: usize) -> u32 {
     u32::from_be_bytes(std::array::from_fn(|i| b[at + i]))
 }
 
+/// A string in a field, whose last byte does not count.
 fn text(b: &[u8]) -> Option<&str> {
-    let end = b.iter().position(|b| *b == 0)?;
-    str::from_utf8(&b[..end]).ok()
+    str::from_utf8(b[..b.len() - 1].split(|b| *b == 0).next()?).ok()
 }
 
 /// How many sectors the stripes of a key take.
@@ -62,73 +62,64 @@ fn stripes_sectors(key_size: u32) -> u64 {
 }
 
 impl Header {
-    /// `EINVAL` if there is none, or one that is not as described.
+    /// `_check_and_convert_hdr()`: `EINVAL` if there is none, or one that is not valid.
     pub fn parse(b: &[u8; HEADER]) -> Result<Self> {
         let bad = |what: &str| {
             log_debug!("The LUKS1 header is not valid: {what}.");
             Errno::EINVAL
         };
-        if b[..6] != MAGIC[..] || b[6..8] != [0, 1] {
+        if b[..6] != MAGIC[..] {
             return Err(bad("the signature is missing"));
         }
+        if b[6..8] != [0, 1] {
+            log_error!(
+                "Unsupported LUKS version {}.",
+                u16::from_be_bytes([b[6], b[7]])
+            );
+            return Err(Errno::EINVAL);
+        }
         let field = |range: std::ops::Range<usize>| text(&b[range]).ok_or(Errno::EINVAL);
-        let (cipher, mode) = (field(8..40)?, field(40..72)?);
-        let cipher = CipherSpec::parse(&format!("{cipher}-{mode}"));
-        let cipher = cipher.ok_or_else(|| bad("the cipher is no name"))?;
         let hash_name = field(72..104)?;
-        let hash = Hash::from_name(hash_name).ok_or_else(|| {
-            log_error!("The volume uses the hash {hash_name}, which is not known here.");
+        let hash = Hash::from_name(hash_name).filter(|h| h.size() >= DIGEST);
+        let hash = hash.ok_or_else(|| {
+            log_error!("Requested LUKS hash {hash_name} is not supported.");
             Errno::EINVAL
         })?;
         let key_size = be32(b, 108);
-        if key_size == 0 || key_size > 512 {
+        if key_size == 0 || key_size as usize > KEY_MAX {
             return Err(bad("the size of the key is out of range"));
         }
-        let data_offset = be32(b, 104);
-        let uuid = field(168..208)?.to_owned();
-        let digest_iterations = be32(b, 164);
-        if digest_iterations == 0 {
-            return Err(bad("the digest has no iterations"));
-        }
-
         let mut slots = Vec::with_capacity(KEYSLOTS);
         for i in 0..KEYSLOTS {
             let s = &b[208 + 48 * i..][..48];
-            let enabled = match be32(s, 0) {
-                ENABLED => true,
-                DISABLED => false,
-                state => {
-                    return Err(bad(&format!("key slot {i} has the state {state:#x}")));
-                }
-            };
-            let slot = Keyslot {
-                enabled,
+            if be32(s, 44) != STRIPES {
+                log_error!("LUKS keyslot {i} is invalid.");
+                return Err(Errno::EINVAL);
+            }
+            slots.push(Keyslot {
+                state: be32(s, 0),
                 iterations: be32(s, 4),
                 salt: std::array::from_fn(|i| s[8 + i]),
                 offset: be32(s, 40),
-            };
-            if be32(s, 44) != STRIPES {
-                return Err(bad("a key slot has another number of stripes"));
-            }
-            slots.push(slot);
+            });
         }
         let slots: [Keyslot; KEYSLOTS] = slots.try_into().map_err(|_v| Errno::EINVAL)?;
         let header = Self {
-            cipher,
+            cipher: CipherSpec::new(field(8..40)?, field(40..72)?),
             hash,
-            data_offset,
+            data_offset: be32(b, 104),
             key_size,
             digest: std::array::from_fn(|i| b[112 + i]),
             digest_salt: std::array::from_fn(|i| b[132 + i]),
-            digest_iterations,
-            uuid,
+            digest_iterations: be32(b, 164),
+            uuid: field(168..208)?.to_owned(),
             slots,
         };
         header.check_areas()?;
         Ok(header)
     }
 
-    /// The slots lie behind the header, before the data if that is on the same device, and not on each other.
+    /// `LUKS_check_keyslots()`: the slots lie behind the header, before the data if that is on the same device, and not on each other.
     fn check_areas(&self) -> Result {
         let size = stripes_sectors(self.key_size);
         let mut areas: Vec<(u64, usize)> = self
@@ -141,7 +132,7 @@ impl Header {
         let mut free = (HEADER as u64).div_ceil(SECTOR_SIZE);
         for (offset, i) in areas {
             if offset < free {
-                log_debug!("Key slot {i} lies on the header or on another one.");
+                log_error!("LUKS keyslot {i} is invalid.");
                 return Err(Errno::EINVAL);
             }
             free = offset + size;
@@ -153,7 +144,16 @@ impl Header {
         Ok(())
     }
 
+    /// Where the last slot ends, in sectors
+    fn sectors(&self) -> u64 {
+        let last = self.slots.iter().map(|s| u64::from(s.offset)).max();
+        last.unwrap_or_default() + stripes_sectors(self.key_size)
+    }
+
     fn verify(&self, key: &[u8]) -> Result {
+        if self.digest_iterations == 0 {
+            return Err(Errno::EINVAL);
+        }
         let digest = self
             .hash
             .pbkdf2(key, &self.digest_salt, self.digest_iterations, DIGEST)?;
@@ -174,18 +174,21 @@ pub struct Luks1 {
 impl Luks1 {
     pub fn load(device: &Rc<Device>) -> Result<Self> {
         let mut b = [0; HEADER];
-        device.read_at(&mut b, 0).map_err(|e| {
-            log_debug_errno!(e, "Failed to read the header of {}", device.path());
-            Errno::EINVAL
-        })?;
+        device.read_at(&mut b, 0)?;
+        let header = Header::parse(&b)?;
+        let needed = header.sectors();
+        if needed > device.size()? / SECTOR_SIZE {
+            log_error!(
+                "Device {} is too small. (LUKS1 requires at least {} bytes.)",
+                device.path(),
+                needed * SECTOR_SIZE
+            );
+            return Err(Errno::EINVAL);
+        }
         Ok(Self {
-            header: Header::parse(&b)?,
+            header,
             device: Rc::clone(device),
         })
-    }
-
-    pub fn device(&self) -> &Rc<Device> {
-        &self.device
     }
 
     fn open_slot(&self, slot: &Keyslot, passphrase: &[u8]) -> Result<Erased> {
@@ -224,7 +227,7 @@ impl Luks1 {
     pub fn open(&self, keyslot: c_int, passphrase: &[u8]) -> Result<(u32, Erased)> {
         let mut result = Errno::ENOENT;
         for (slot, i) in self.header.slots.iter().zip(0u32..) {
-            if !slot.enabled || keyslot != CRYPT_ANY_SLOT && keyslot != i.cast_signed() {
+            if slot.state != ENABLED || keyslot != CRYPT_ANY_SLOT && keyslot != i.cast_signed() {
                 continue;
             }
             log_debug!("Trying to open key slot {i} of LUKS1.");
@@ -248,11 +251,13 @@ impl Luks1 {
     pub fn keyslot_status(&self, keyslot: c_int) -> c_int {
         let slots = &self.header.slots;
         let slot = usize::try_from(keyslot).ok().and_then(|k| slots.get(k));
-        match slot {
-            None => CRYPT_SLOT_INVALID,
-            Some(s) if !s.enabled => CRYPT_SLOT_INACTIVE,
-            Some(_) if slots.iter().filter(|s| s.enabled).count() == 1 => CRYPT_SLOT_ACTIVE_LAST,
-            Some(_) => CRYPT_SLOT_ACTIVE,
+        match slot.map(|s| s.state) {
+            Some(DISABLED) => CRYPT_SLOT_INACTIVE,
+            Some(ENABLED) if slots.iter().filter(|s| s.state == ENABLED).count() == 1 => {
+                CRYPT_SLOT_ACTIVE_LAST
+            }
+            Some(ENABLED) => CRYPT_SLOT_ACTIVE,
+            _ => CRYPT_SLOT_INVALID,
         }
     }
 

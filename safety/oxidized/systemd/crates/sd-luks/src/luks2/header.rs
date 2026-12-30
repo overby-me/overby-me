@@ -1,4 +1,4 @@
-//! The two copies of a LUKS2 header on a device: the binary part of section 2.1 with the JSON behind it.
+//! The two copies of a LUKS2 header on a device: a binary part with the JSON behind it. From `lib/luks2/luks2_disk_metadata.c`.
 //!
 //! At any time at least one copy is valid. A copy is first written with a checksum of zeros, and gets the right one after the rest is
 //! there. Only when that is on the disk is the other copy touched.
@@ -6,394 +6,400 @@
 use std::os::fd::AsFd;
 
 use nix::fcntl::OFlag;
-use sd_basic::id128::sd_id128_from_string;
 use sd_basic::random_util::crypto_random_bytes;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error};
-use serde_json::Value;
-
-use super::metadata::Metadata;
-use crate::lock::Lock;
-use sd_crypt::device::{Device, read_exact_at, write_all_at};
+use sd_blkid::{Filter, PartitionFlags, Probe, SuperblockFlags};
+use sd_crypt::device::{Device, read_exact_at};
 use sd_crypt::hash::Hash;
 
+use super::metadata::{BINARY, HEADER_SIZE_MAX, HEADER_SIZES, Metadata};
+use crate::device;
+use crate::lock::Lock;
+
 const MAGIC: [&[u8; 6]; 2] = [b"LUKS\xba\xbe", b"SKUL\xba\xbe"];
-const BINARY: usize = 4096;
-/// Everything behind this is zero.
-const BINARY_USED: usize = 512;
 const CHECKSUM: std::ops::Range<usize> = 448..512;
 
-/// Where the second copy can be, which is also the size of one: table 1
-pub const HEADER_SIZES: [u64; 9] = [
-    0x4000, 0x8000, 0x1_0000, 0x2_0000, 0x4_0000, 0x8_0000, 0x10_0000, 0x20_0000, 0x40_0000,
-];
-
-const LABEL_MAX: usize = 47;
+const LABEL: usize = 48;
+const UUID: usize = 40;
+const SALT: usize = 64;
 
 /// A header as it is on the disk, or as it would be written.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Header {
     /// Of one copy, with the binary part
     pub size: u64,
     /// Counts the changes.
     pub sequence: u64,
-    pub label: String,
-    pub subsystem: String,
-    pub uuid: String,
-    checksum: String,
-    salts: [[u8; 64]; 2],
+    // These are bytes, since nobody checks them and they have to stay what they are.
+    label: Vec<u8>,
+    subsystem: Vec<u8>,
+    uuid: Vec<u8>,
+    checksum: Vec<u8>,
+    salts: [[u8; SALT]; 2],
     pub metadata: Metadata,
+    /// How long the JSON on the device is, so that no more has to be written. 0 if it is not known.
+    json_end: u64,
 }
 
-/// One copy that was read, and what it says about itself
+/// One copy that was read
 struct Copy {
-    size: u64,
-    sequence: u64,
-    label: String,
-    subsystem: String,
-    uuid: String,
-    checksum: String,
-    salt: [u8; 64],
-    metadata: Metadata,
+    binary: Box<[u8; BINARY]>,
+    json: Vec<u8>,
+}
+
+/// Why there is no copy
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Broken {
+    /// The checksum is right, but the metadata are not valid.
+    Obsolete,
+    Bad,
+    Io,
 }
 
 fn be64(b: &[u8], at: usize) -> u64 {
     u64::from_be_bytes(std::array::from_fn(|i| b[at + i]))
 }
 
-/// A string with a NUL and nothing behind it.
-fn text(b: &[u8]) -> Option<String> {
-    let end = b.iter().position(|b| *b == 0)?;
-    str::from_utf8(&b[..end]).ok().map(str::to_owned)
+/// A string in a field, which always has room for a NUL.
+fn text(field: &[u8]) -> Vec<u8> {
+    let field = &field[..field.len() - 1];
+    field.iter().take_while(|b| **b != 0).copied().collect()
 }
 
-/// Of a whole copy, whose own checksum counts as zeros.
-fn checksum(hash: Hash, copy: &[u8]) -> [u8; 64] {
-    let digest = hash.digest(&[&copy[..CHECKSUM.start], &[0; 64], &copy[CHECKSUM.end..]]);
-    let mut out = [0; 64];
-    let n = digest.len().min(64);
-    out[..n].copy_from_slice(&digest[..n]);
-    out
+/// Of a whole copy, whose own checksum counts as zeros
+fn checksum(algorithm: &[u8], binary: &[u8; BINARY], json: &[u8]) -> Option<Vec<u8>> {
+    let hash = Hash::from_name(str::from_utf8(algorithm).ok()?)?;
+    Some(hash.digest(&[
+        &binary[..CHECKSUM.start],
+        &[0; 64],
+        &binary[CHECKSUM.end..],
+        json,
+    ]))
 }
 
-/// What is not valid is no header, which is all that anybody has to know. The log has the reason.
-fn parse(b: &[u8], which: usize, offset: u64) -> Option<Copy> {
+/// `hdr_read_disk()`
+fn read_copy(device: &Device, which: usize, offset: u64) -> std::result::Result<Copy, Broken> {
     let bad = |what: &str| {
         log_debug!("The LUKS2 header at {offset} is not valid: {what}.");
-        None
+        Broken::Bad
     };
-    if b[..6] != MAGIC[which][..] {
-        return None;
+    let fd = device.open(OFlag::O_RDONLY).map_err(|_e| Broken::Io)?;
+    let mut binary = Box::new([0; BINARY]);
+    read_exact_at(fd.as_fd(), &mut binary[..], offset).map_err(|_e| Broken::Io)?;
+    if binary[..6] != MAGIC[which][..] {
+        return Err(Broken::Bad);
     }
-    if u16::from_be_bytes([b[6], b[7]]) != 2 {
-        return bad("it has another version");
+    if u16::from_be_bytes([binary[6], binary[7]]) != 2 {
+        return Err(bad("it has another version"));
     }
-    let size = be64(b, 8);
-    if size != b.len() as u64 || !HEADER_SIZES.contains(&size) {
-        return bad("it has another size");
+    if be64(&binary[..], 256) != offset {
+        return Err(bad("it belongs somewhere else"));
     }
-    if be64(b, 256) != offset {
-        return bad("it belongs somewhere else");
+    let size = be64(&binary[..], 8);
+    if !(HEADER_SIZES[0]..=HEADER_SIZE_MAX).contains(&size) || which == 1 && size != offset {
+        return Err(bad("it has a size that does not exist"));
     }
-    let algorithm = text(&b[72..104])?;
-    let Some(hash) = Hash::from_name(&algorithm) else {
-        return bad("the algorithm of the checksum is not known");
-    };
-    if checksum(hash, b)[..] != b[CHECKSUM] {
-        return bad("the checksum is wrong");
-    }
-    let (Some(label), Some(uuid), Some(subsystem)) =
-        (text(&b[24..72]), text(&b[168..208]), text(&b[208..256]))
-    else {
-        return bad("a string is not valid");
-    };
-    let area = &b[BINARY..];
-    let Some(end) = area.iter().position(|b| *b == 0) else {
-        return bad("the JSON does not end");
-    };
-    let json = match serde_json::from_slice::<Value>(&area[..end]) {
-        Ok(json) => json,
-        Err(e) => return bad(&format!("it is no JSON: {e}")),
-    };
-    let metadata = Metadata::new(json, size).ok()?;
-    Some(Copy {
-        size,
-        sequence: be64(b, 16),
-        label,
-        subsystem,
-        uuid,
-        checksum: algorithm,
-        salt: std::array::from_fn(|i| b[104 + i]),
-        metadata,
-    })
-}
-
-/// Reads the copy at an offset. An error is one of the device: a copy that is not valid is `Ok(None)`.
-fn read_copy(device: &Device, which: usize, offset: u64) -> Result<Option<Copy>> {
-    let fd = device.open(OFlag::O_RDONLY)?;
-    let mut head = [0; BINARY_USED];
-    match read_exact_at(fd.as_fd(), &mut head, offset) {
-        Ok(()) => {}
-        // Too short for a header
-        Err(Errno::EIO) => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    let size = be64(&head, 8);
-    if head[..6] != MAGIC[which][..] || !HEADER_SIZES.contains(&size) {
-        return Ok(None);
-    }
-    let mut copy = vec![0; size as usize];
-    match read_exact_at(fd.as_fd(), &mut copy, offset) {
-        Ok(()) => Ok(parse(&copy, which, offset)),
-        Err(Errno::EIO) => Ok(None),
-        Err(e) => Err(e),
+    let mut json = vec![0; size as usize - BINARY];
+    read_exact_at(fd.as_fd(), &mut json, offset + BINARY as u64).map_err(|_e| Broken::Io)?;
+    let algorithm = text(&binary[72..104]);
+    match checksum(&algorithm, &binary, &json) {
+        None => Err(bad("the algorithm of the checksum is not known")),
+        Some(c) if !binary[CHECKSUM].starts_with(&c) => Err(bad("the checksum is wrong")),
+        Some(_) => Ok(Copy { binary, json }),
     }
 }
 
-/// Whether something else has been written over the first copy, which is then no damage to be repaired. Nobody who makes one of these
-/// leaves the magic of LUKS where it was.
+impl Copy {
+    fn sequence(&self) -> u64 {
+        be64(&self.binary[..], 16)
+    }
+
+    fn size(&self) -> u64 {
+        be64(&self.binary[..], 8)
+    }
+
+    fn metadata(&self) -> std::result::Result<(Metadata, u64), Broken> {
+        Metadata::parse(&self.json, self.size()).map_err(|e| {
+            log_debug!("LUKS2 metadata are not valid: {e}.");
+            Broken::Obsolete
+        })
+    }
+
+    fn salt(&self) -> [u8; SALT] {
+        std::array::from_fn(|i| self.binary[104 + i])
+    }
+}
+
+/// `detect_device_signatures()`: whether something else has been written over a copy, which is then no damage to be repaired.
 fn has_foreign_signature(device: &Device) -> bool {
-    let mut b = vec![0; 128 * 1024];
-    let size = device.size().unwrap_or(0).min(b.len() as u64) as usize;
-    if device.read_at(&mut b[..size], 0).is_err() {
+    let Ok(mut probe) = Probe::from_path(device.path()) else {
         return true;
+    };
+    probe.enable_partitions(true);
+    probe.set_partition_flags(PartitionFlags::empty());
+    probe.enable_superblocks(true);
+    probe.set_superblock_flags(SuperblockFlags::TYPE);
+    probe.filter_superblocks_type(Filter::NotIn, &["crypto_LUKS"]);
+    match probe.do_safeprobe() {
+        Ok(found) => found,
+        Err(e) => {
+            log_debug_errno!(
+                e,
+                "Failed to look for other signatures on {}",
+                device.path()
+            );
+            true
+        }
     }
-    let at = |offset: usize, magic: &[u8]| b[offset..].starts_with(magic);
-    // LUKS1
-    (at(0, MAGIC[0]) && at(6, &[0, 1]))
-        || at(510, &[0x55, 0xaa])
-        || at(512, b"EFI PART")
-        || at(4096, b"EFI PART")
-        || at(0, b"XFSB")
-        || at(0, b"hsqs")
-        || at(0, b"integrt\0")
-        || at(0, b"verity\0\0")
-        || at(1080, &[0x53, 0xef])
-        || at(1024, &[0xe2, 0xe1, 0xf5, 0xe0])
-        || at(4086, b"SWAPSPACE2")
-        || at(4086, b"SWAP-SPACE")
-        || at(32769, b"CD001")
-        || at(65600, b"_BHRfS_M")
-        || (0..4).any(|i| at(512 * i, b"LABELONE"))
-        || at(3, b"-FVE-FS-")
 }
 
-/// Which copies have to be written anew from the other one
+/// Whether what is found may be changed
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Repair {
-    First,
-    Second,
-}
-
-/// Decides which copy counts. `None` if there is no header.
-fn choose(first: Option<Copy>, second: Option<Copy>) -> Option<(Header, Option<Repair>)> {
-    let (newer, other, repair) = match (first, second) {
-        (None, None) => return None,
-        (Some(a), None) => (a, None, Some(Repair::Second)),
-        (None, Some(b)) => (b, None, Some(Repair::First)),
-        (Some(a), Some(b)) if a.size != b.size => {
-            log_debug!("The copies of the LUKS2 header do not have the same size.");
-            return None;
-        }
-        (Some(a), Some(b)) => match a.sequence.cmp(&b.sequence) {
-            std::cmp::Ordering::Equal => (a, Some(b.salt), None),
-            std::cmp::Ordering::Greater => (a, None, Some(Repair::Second)),
-            std::cmp::Ordering::Less => (b, None, Some(Repair::First)),
-        },
-    };
-    let salts = match (repair, other) {
-        (None, Some(second)) => [newer.salt, second],
-        (Some(Repair::First), _) => [[0; 64], newer.salt],
-        _ => [newer.salt, [0; 64]],
-    };
-    let header = Header {
-        size: newer.size,
-        sequence: newer.sequence,
-        label: newer.label,
-        subsystem: newer.subsystem,
-        uuid: newer.uuid,
-        checksum: newer.checksum,
-        salts,
-        metadata: newer.metadata,
-    };
-    Some((header, repair))
-}
-
-fn read_copies(device: &Device) -> Result<Option<(Header, Option<Repair>)>> {
-    let first = read_copy(device, 0, 0)?;
-    let second = match &first {
-        Some(first) => read_copy(device, 1, first.size)?,
-        None => {
-            let mut found = None;
-            for offset in HEADER_SIZES {
-                found = read_copy(device, 1, offset)?;
-                if found.is_some() {
-                    break;
-                }
-            }
-            found
-        }
-    };
-    if first.is_none() && second.is_some() && has_foreign_signature(device) {
-        log_error!("Device contains ambiguous signatures, cannot auto-recover LUKS2.");
-        log_error!("Please run \"cryptsetup repair\" for recovery.");
-        return Ok(None);
-    }
-    Ok(choose(first, second))
+pub enum Repair {
+    /// A damaged copy is written again from the other one, unless there are signs that this is no damage.
+    Safe,
+    /// It is written again in any case, `crypt_repair()`.
+    Forced,
 }
 
 impl Header {
-    /// Reads the header, and repairs a damaged copy if the other one is all right, as libcryptsetup does. `EINVAL` if there is none.
-    pub fn read(device: &Device, locking: bool) -> Result<Self> {
-        let lock = locking.then(|| Lock::read(device)).transpose()?;
-        let found = read_copies(device)?;
-        drop(lock);
-        match found {
-            None => {
-                log_debug!("There is no LUKS2 header on {}.", device.path());
-                Err(Errno::EINVAL)
-            }
-            Some((header, None)) => Ok(header),
-            Some((header, Some(_))) => Ok(Self::recover(device, locking).unwrap_or(header)),
+    fn from_copies(good: &Copy, metadata: Metadata, salts: [[u8; SALT]; 2], json_end: u64) -> Self {
+        let b = &good.binary;
+        Self {
+            size: good.size(),
+            sequence: good.sequence(),
+            label: text(&b[24..24 + LABEL]),
+            checksum: text(&b[72..104]),
+            uuid: text(&b[168..168 + UUID]),
+            subsystem: text(&b[208..208 + LABEL]),
+            salts,
+            metadata,
+            json_end,
         }
     }
 
-    /// Everything is read again, since somebody else may have done it before we have the lock.
-    fn recover(device: &Device, locking: bool) -> Result<Self> {
+    /// `LUKS2_hdr_read()`. `EINVAL` if there is no valid header, `EIO` if there cannot be one.
+    pub fn read(device: &Device, locking: bool, repair: Repair) -> Result<Self> {
+        let lock = locking.then(|| Lock::read(device)).transpose()?;
+        let found = Self::read_locked(device, Some((repair, false)), locking);
+        drop(lock);
+        if found != Err(Errno::EAGAIN) {
+            return found;
+        }
+        // Everything is read again, since somebody else may have repaired it before we have the lock.
         let _lock = locking.then(|| Lock::write(device)).transpose()?;
-        let (mut header, repair) = read_copies(device)?.ok_or(Errno::EINVAL)?;
-        let which = match repair {
-            None => return Ok(header),
-            Some(Repair::First) => 0,
-            Some(Repair::Second) => 1,
+        Self::read_locked(device, Some((repair, true)), locking)
+    }
+
+    /// Without a change to the device, for the file of a backup
+    pub fn read_only(device: &Device, locking: bool) -> Result<Self> {
+        let _lock = locking.then(|| Lock::read(device)).transpose()?;
+        Self::read_locked(device, None, locking)
+    }
+
+    /// `LUKS2_disk_hdr_read()`. `EAGAIN` if something has to be repaired, for which the lock has to be another one than that for reading.
+    fn read_locked(device: &Device, repair: Option<(Repair, bool)>, locking: bool) -> Result<Self> {
+        let first = read_copy(device, 0, 0);
+        // Without the first one its size is not known.
+        let one = first.as_ref().ok().map(|c| [c.size()]);
+        let mut second = Err(Broken::Bad);
+        for offset in one.as_ref().map_or(&HEADER_SIZES[..], |s| &s[..]) {
+            second = read_copy(device, 1, *offset);
+            if second.is_ok() {
+                break;
+            }
+        }
+        let both_unreadable = matches!((&first, &second), (Err(Broken::Io), Err(Broken::Io)));
+
+        let mut metadata = [&first, &second].map(|c| match c {
+            Ok(c) => c.metadata(),
+            Err(e) => Err(*e),
+        });
+        // Only the newer one counts.
+        if let ([Ok(_), Ok(_)], Ok(a), Ok(b)) = (&metadata, &first, &second)
+            && a.sequence() != b.sequence()
+        {
+            metadata[usize::from(a.sequence() > b.sequence())] = Err(Broken::Obsolete);
+        }
+        let json_end = metadata.iter().flatten().map(|(_, end)| *end).max();
+        let json_end = json_end.unwrap_or_default();
+        let [a, b] = metadata;
+        let (good, metadata, broken) = match (a, b, &first, &second) {
+            (Ok((m, _)), b, Ok(c), _) => (c, m, b.is_err().then_some(1)),
+            (Err(_), Ok((m, _)), _, Ok(c)) => (c, m, Some(0)),
+            _ if both_unreadable => return Err(Errno::EIO),
+            _ => return Err(Errno::EINVAL),
+        };
+        device::check_size(device, metadata.size(), false)?;
+
+        let salt = |c: &std::result::Result<Copy, Broken>| c.as_ref().map_or([0; SALT], Copy::salt);
+        let mut header = Self::from_copies(good, metadata, [salt(&first), salt(&second)], json_end);
+        let (Some(which), Some((repair, writable))) = (broken, repair) else {
+            return Ok(header);
         };
         log_debug!(
-            "Repairing copy {which} of the LUKS2 header on {}.",
+            "Copy {which} of the LUKS2 header on {} requires recovery.",
             device.path()
         );
+        if repair == Repair::Safe && has_foreign_signature(device) {
+            log_error!(
+                "Device contains ambiguous signatures, cannot auto-recover LUKS2.\n\
+                 Please run \"cryptsetup repair\" for recovery."
+            );
+            return Err(Errno::EINVAL);
+        }
+        // Without a lock nobody can tell a copy that is broken from one that is just being written.
+        if repair == Repair::Safe && !locking {
+            return Ok(header);
+        }
+        if locking && !writable {
+            return Err(Errno::EAGAIN);
+        }
         crypto_random_bytes(&mut header.salts[which])?;
-        header.write_copy(device, which).map_err(|e| {
-            log_debug_errno!(e, "Failed to repair the LUKS2 header, using the good copy")
-        })?;
+        if let Err(e) = header.write_copy(device, which, true) {
+            log_debug_errno!(e, "Failed to repair the LUKS2 header, using the good copy");
+        }
         Ok(header)
     }
 
     /// A new one, which is not on the disk yet.
-    pub fn new(
-        size: u64,
-        uuid: &str,
-        label: &str,
-        subsystem: &str,
-        metadata: Metadata,
-    ) -> Result<Self> {
-        if label.len() > LABEL_MAX || subsystem.len() > LABEL_MAX {
-            log_error!("Label is too long.");
-            return Err(Errno::EINVAL);
-        }
-        if sd_id128_from_string(uuid).is_err() || uuid.len() >= 40 {
-            log_error!("Wrong LUKS UUID format provided.");
-            return Err(Errno::EINVAL);
-        }
-        let mut salts = [[0; 64]; 2];
+    pub fn new(uuid: &str, metadata: Metadata) -> Result<Self> {
+        let mut salts = [[0; SALT]; 2];
         for s in &mut salts {
             crypto_random_bytes(s)?;
         }
         Ok(Self {
-            size,
+            size: metadata.metadata_size(),
             sequence: 1,
-            label: label.to_owned(),
-            subsystem: subsystem.to_owned(),
-            uuid: uuid.to_owned(),
-            checksum: "sha256".to_owned(),
+            label: Vec::new(),
+            subsystem: Vec::new(),
+            uuid: uuid.as_bytes().to_vec(),
+            checksum: b"sha256".to_vec(),
             salts,
             metadata,
+            json_end: 0,
         })
     }
 
-    /// One copy, `ENOSPC` if the metadata do not fit.
-    fn bytes(&self, which: usize) -> Result<Vec<u8>> {
-        let mut b = vec![0; self.size as usize];
+    pub fn uuid(&self) -> String {
+        String::from_utf8_lossy(&self.uuid).into_owned()
+    }
+
+    pub fn label(&self) -> String {
+        String::from_utf8_lossy(&self.label).into_owned()
+    }
+
+    pub fn subsystem(&self) -> String {
+        String::from_utf8_lossy(&self.subsystem).into_owned()
+    }
+
+    pub fn set_uuid(&mut self, uuid: &str) {
+        self.uuid = uuid.as_bytes().to_vec();
+    }
+
+    /// `LUKS2_hdr_labels()`
+    pub fn set_labels(&mut self, label: &str, subsystem: &str) -> Result {
+        if label.len() >= LABEL || subsystem.len() >= LABEL {
+            log_error!("Label is too long.");
+            return Err(Errno::EINVAL);
+        }
+        self.label = label.as_bytes().to_vec();
+        self.subsystem = subsystem.as_bytes().to_vec();
+        Ok(())
+    }
+
+    /// The binary part of a copy, `hdr_to_disk()`, still without its checksum
+    fn binary(&self, which: usize) -> Box<[u8; BINARY]> {
+        let mut b = Box::new([0; BINARY]);
         let mut put = |at: usize, data: &[u8]| b[at..at + data.len()].copy_from_slice(data);
         put(0, MAGIC[which]);
         put(6, &2u16.to_be_bytes());
         put(8, &self.size.to_be_bytes());
         put(16, &self.sequence.to_be_bytes());
-        put(24, self.label.as_bytes());
-        put(72, self.checksum.as_bytes());
+        put(24, &self.label);
+        put(72, &self.checksum);
         put(104, &self.salts[which]);
-        put(168, self.uuid.as_bytes());
-        put(208, self.subsystem.as_bytes());
+        put(168, &self.uuid);
+        put(208, &self.subsystem);
         put(256, &(which as u64 * self.size).to_be_bytes());
-
-        let json = self.metadata.text();
-        let area = &mut b[BINARY..];
-        // The NUL at the end belongs to it.
-        if json.len() >= area.len() {
-            log_debug!("The LUKS2 metadata do not fit into {} bytes.", area.len());
-            return Err(Errno::ENOSPC);
-        }
-        area[..json.len()].copy_from_slice(json.as_bytes());
-        let hash = Hash::from_name(&self.checksum).ok_or(Errno::EINVAL)?;
-        let sum = checksum(hash, &b);
-        b[CHECKSUM].copy_from_slice(&sum);
-        Ok(b)
+        b
     }
 
-    fn write_copy(&self, device: &Device, which: usize) -> Result {
-        let copy = self.bytes(which)?;
-        // What cannot be read again must not be written.
+    /// `hdr_write_disk()`. The JSON is only written as far as there was some before, unless all of the area is wanted.
+    fn write_copy(&self, device: &Device, which: usize, whole: bool) -> Result {
         let offset = which as u64 * self.size;
-        if parse(&copy, which, offset).is_none() {
-            return Err(Errno::EINVAL);
-        }
-        let mut unfinished = copy[..BINARY].to_vec();
-        unfinished[CHECKSUM].fill(0);
+        let text = self.metadata.text();
+        let mut json = vec![0; self.size as usize - BINARY];
+        json[..text.len()].copy_from_slice(text.as_bytes());
+        let end = if whole || self.json_end == 0 {
+            json.len()
+        } else {
+            text.len().max(self.json_end as usize).min(json.len())
+        };
+        let mut binary = self.binary(which);
         let fd = device.open(OFlag::O_RDWR)?;
-        write_all_at(fd.as_fd(), &unfinished, offset)?;
-        write_all_at(fd.as_fd(), &copy[BINARY..], offset + BINARY as u64)?;
-        nix::unistd::fsync(&fd)?;
-        write_all_at(fd.as_fd(), &copy[..BINARY], offset)?;
+        device::write_at(fd.as_fd(), &binary[..], offset)?;
+        device::write_at(fd.as_fd(), &json[..end], offset + BINARY as u64)?;
+        let sum = checksum(&self.checksum, &binary, &json).ok_or(Errno::EINVAL)?;
+        binary[CHECKSUM][..sum.len()].copy_from_slice(&sum);
+        device::write_at(fd.as_fd(), &binary[..], offset)?;
         nix::unistd::fsync(&fd)
     }
 
-    /// Writes both copies, one after the other. The caller has the lock.
-    pub fn write(&mut self, device: &Device) -> Result {
-        // Neither is touched if one of them cannot be made.
-        let mut next = self.clone();
-        next.sequence = self.sequence.checked_add(1).ok_or(Errno::EOVERFLOW)?;
-        next.bytes(0)?;
-        next.bytes(1)?;
+    /// `LUKS2_hdr_write()`: both copies, one after the other. The caller has the lock. Nothing is written that could not be read again. With
+    /// `whole` nothing of a header that was there before is left.
+    pub fn write(&mut self, device: &Device, whole: bool) -> Result {
+        self.metadata.erase_unused_digests();
+        super::validate::validate(&self.metadata, self.size).map_err(|e| {
+            log_debug!("The LUKS2 metadata would not be valid: {e}.");
+            Errno::EINVAL
+        })?;
+        device::check_size(device, self.metadata.size(), true)?;
+        let text = self.metadata.text();
+        // The NUL at the end belongs to it.
+        if text.len() >= self.size as usize - BINARY {
+            log_debug!("JSON is too large ({} bytes).", text.len());
+            return Err(Errno::EINVAL);
+        }
+        self.sequence = self.sequence.checked_add(1).ok_or(Errno::EOVERFLOW)?;
         for which in [0, 1] {
-            next.write_copy(device, which).map_err(|e| {
-                log_debug_errno!(
-                    e,
-                    "Failed to write the LUKS2 header at {}",
-                    which as u64 * self.size
-                )
+            self.write_copy(device, which, whole).map_err(|e| {
+                // What is there now is not known.
+                self.json_end = 0;
+                log_debug_errno!(e, "Failed to write copy {which} of the LUKS2 header")
             })?;
         }
-        *self = next;
+        self.json_end = text.len() as u64;
         Ok(())
     }
 
-    /// Writes both copies to another device than the one they are from. The caller has the lock.
-    pub fn write_as_it_is(&self, device: &Device) -> Result {
-        self.write_copy(device, 0)?;
-        self.write_copy(device, 1)
+    /// After an error nobody knows what is on the device.
+    pub fn forget_disk(&mut self) {
+        self.json_end = 0;
     }
 
-    /// Whether the header on the disk is still the one that this has come from. The caller has the lock.
-    pub fn is_current(&self, device: &Device) -> Result {
-        let found = read_copies(device)?;
-        if found.is_some_and(|(h, _)| {
-            h.sequence == self.sequence && h.uuid == self.uuid && h.metadata == self.metadata
-        }) {
+    /// `LUKS2_check_sequence_id()`: whether nobody else has changed the header since we have read it. The caller has the lock.
+    pub fn check_sequence(&self, device: &Device) -> Result {
+        let mut b = [0; 512];
+        read_exact_at(device.open(OFlag::O_RDONLY)?.as_fd(), &mut b, 0)?;
+        // Without a header of this volume there is nothing that somebody could have changed.
+        let ours = b[..6] == MAGIC[0][..]
+            && u16::from_be_bytes([b[6], b[7]]) == 2
+            && text(&b[168..168 + UUID]) == self.uuid;
+        if !ours || be64(&b, 16) == self.sequence {
             return Ok(());
         }
-        log_error!(
-            "Somebody else has written the header of {} in the meantime.",
-            device.path()
-        );
+        log_error!("Detected attempt for concurrent LUKS2 metadata update. Aborting operation.");
         Err(Errno::EINVAL)
+    }
+}
+
+/// `LUKS2_hdr_version_unlocked()`: 0 if the first copy does not say.
+pub fn version(device: &Device) -> u16 {
+    let mut b = [0; 8];
+    match device.read_at(&mut b, 0) {
+        Ok(()) if b[..6] == MAGIC[0][..] => u16::from_be_bytes([b[6], b[7]]),
+        _ => 0,
     }
 }
 

@@ -1,8 +1,8 @@
 //! How expensive it is to try a passphrase: the parameters of key derivation, and how many iterations take a given time here.
 //!
-//! The measurements are a translation of libcryptsetup's `lib/crypto_backend/pbkdf_check.c`, LGPL-2.1-or-later: Copyright (C)
-//! 2010-2026 Red Hat, Inc., Copyright (C) 2012-2026 Milan Broz, Copyright (C) 2016-2020 Ondrej Mosnacek
+//! From `lib/utils_pbkdf.c` and `lib/utils_benchmark.c`, and the measurements from `lib/crypto_backend/pbkdf_check.c`.
 
+use std::ffi::CString;
 use std::time::Instant;
 
 use sd_basic::memory_util::Erased;
@@ -24,9 +24,10 @@ pub const ARGON2_MAX_THREADS: u32 = 4;
 const BENCH_MIN_MS: u32 = 250;
 const BENCH_MIN_MS_FAST: u32 = 10;
 
-/// What a digest of the volume key may take, or a slot of the type PBKDF2 unless somebody says something else.
+/// What a slot may take unless somebody says something else
 const DEFAULT_TIME_MS: u32 = 2000;
 const DEFAULT_MEMORY_KB: u32 = 1024 * 1024;
+pub const DEFAULT_HASH: &str = "sha256";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PbkdfKind {
@@ -35,164 +36,278 @@ pub enum PbkdfKind {
     Argon2id,
 }
 
-/// `struct crypt_pbkdf_type`, checked
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl PbkdfKind {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "pbkdf2" => Some(Self::Pbkdf2),
+            "argon2i" => Some(Self::Argon2i),
+            "argon2id" => Some(Self::Argon2id),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pbkdf2 => "pbkdf2",
+            Self::Argon2i => "argon2i",
+            Self::Argon2id => "argon2id",
+        }
+    }
+}
+
+/// `struct crypt_pbkdf_type`, checked and fitted to the machine
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pbkdf {
     pub kind: PbkdfKind,
     pub hash: Hash,
-    pub hash_name: &'static str,
+    pub hash_name: String,
     pub time_ms: u32,
-    /// 0 if it has to be measured
+    /// 0 if it has to be measured. What was measured for Argon2 stays here for the next slot.
     pub iterations: u32,
     pub max_memory_kb: u32,
     pub threads: u32,
     pub benchmark: bool,
 }
 
-fn hash_by_name(name: &str) -> Option<(Hash, &'static str)> {
-    const NAMES: [&str; 3] = ["sha1", "sha256", "sha512"];
-    let name = NAMES.into_iter().find(|n| *n == name)?;
-    Some((Hash::from_name(name)?, name))
+fn sysconf(name: libc::c_int) -> u64 {
+    // SAFETY: takes and returns only integers.
+    u64::try_from(unsafe { libc::sysconf(name) }).unwrap_or_default()
 }
 
-/// Not more threads than processors, and not more than half of the memory
-fn fit_to_machine(mut p: Pbkdf) -> Pbkdf {
-    if p.kind == PbkdfKind::Pbkdf2 {
-        return p;
+fn memory_kb(pages: libc::c_int) -> u64 {
+    sysconf(libc::_SC_PAGESIZE) / 1024 * sysconf(pages)
+}
+
+fn has_swap() -> bool {
+    let info = sd_basic::fileio::read_full_virtual_file_string("/proc/meminfo").unwrap_or_default();
+    let total = info.lines().find_map(|l| l.strip_prefix("SwapTotal:"));
+    let total = total.and_then(|t| t.trim().trim_end_matches("kB").trim().parse::<u64>().ok());
+    total != Some(0)
+}
+
+/// Root measures without being disturbed, `crypt_process_priority()`.
+struct Priority(libc::c_int);
+
+impl Priority {
+    fn raise() -> Self {
+        // SAFETY: takes and returns only integers.
+        let old = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        let new = if nix::unistd::geteuid().is_root() {
+            -18
+        } else {
+            0
+        };
+        Self::set(new);
+        Self(old.max(0))
     }
-    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
-    if p.threads > cpus {
-        log_debug!(
-            "Only {cpus} active CPUs detected, PBKDF threads decreased from {} to {cpus}.",
-            p.threads
-        );
-        p.threads = cpus;
+
+    fn set(priority: libc::c_int) {
+        // SAFETY: takes and returns only integers.
+        if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, priority) } < 0 {
+            log_debug!("Cannot change the priority of the process.");
+        }
     }
-    let memory_kb = sd_basic::limits_util::physical_memory() / 1024 / 2;
-    let memory_kb = u32::try_from(memory_kb).unwrap_or(u32::MAX);
-    if p.max_memory_kb > memory_kb && memory_kb > ARGON2_MIN_MEMORY_KB {
-        log_debug!(
-            "Not enough physical memory detected, PBKDF max memory decreased from {}kB to {memory_kb}kB.",
-            p.max_memory_kb
-        );
-        p.max_memory_kb = memory_kb;
+}
+
+impl Drop for Priority {
+    fn drop(&mut self) {
+        Self::set(self.0);
     }
-    p
+}
+
+/// `pbkdf_adjusted_phys_memory_kb()`: half of the memory, and on small machines without swap not more than half of what is free.
+fn usable_memory_kb() -> u32 {
+    let all = memory_kb(libc::_SC_PHYS_PAGES);
+    if !(128 * 1024..=u64::from(u32::MAX)).contains(&all) {
+        return DEFAULT_MEMORY_KB;
+    }
+    let half = all / 2;
+    if half < 2 * 1024 * 1024 && !has_swap() {
+        let free = memory_kb(libc::_SC_AVPHYS_PAGES) / 2;
+        if free > 64 * 1024 && free < half {
+            return free as u32;
+        }
+    }
+    half as u32
 }
 
 impl Pbkdf {
-    /// What libcryptsetup has for a kind if nobody says anything else. `None` for an unknown kind.
-    pub fn default_for(kind: &str) -> Option<Self> {
-        let kind = match kind {
-            "pbkdf2" => PbkdfKind::Pbkdf2,
-            "argon2i" => PbkdfKind::Argon2i,
-            "argon2id" => PbkdfKind::Argon2id,
-            _ => return None,
+    /// `crypt_get_pbkdf_type_params()`, `None` for an unknown kind.
+    pub fn defaults(kind: PbkdfKind) -> PbkdfType {
+        let (memory, threads) = match kind {
+            PbkdfKind::Pbkdf2 => (0, 0),
+            _ => (DEFAULT_MEMORY_KB, ARGON2_MAX_THREADS),
         };
-        let memory_hard = kind != PbkdfKind::Pbkdf2;
-        Some(fit_to_machine(Self {
-            kind,
-            hash: Hash::Sha256,
-            hash_name: "sha256",
+        PbkdfType {
+            kind: CString::new(kind.name()).unwrap_or_default(),
+            hash: CString::new(DEFAULT_HASH).unwrap_or_default(),
             time_ms: DEFAULT_TIME_MS,
             iterations: 0,
-            max_memory_kb: if memory_hard { DEFAULT_MEMORY_KB } else { 0 },
-            threads: if memory_hard { ARGON2_MAX_THREADS } else { 0 },
-            benchmark: true,
-        }))
+            max_memory_kb: memory,
+            parallel_threads: threads,
+            flags: 0,
+        }
     }
 
-    pub fn new(p: &PbkdfType) -> Result<Self> {
+    /// `verify_pbkdf_params()`. LUKS1 only has PBKDF2.
+    fn check(p: &PbkdfType, luks1: bool) -> Result<(PbkdfKind, Hash)> {
+        let fail = || Err(Errno::EINVAL);
         let kind = p.kind.to_str().unwrap_or_default();
         let hash = p.hash.to_str().unwrap_or_default();
-        let kind = match kind {
-            "pbkdf2" => PbkdfKind::Pbkdf2,
-            "argon2i" => PbkdfKind::Argon2i,
-            "argon2id" => PbkdfKind::Argon2id,
-            _ => {
-                log_error!("Unknown PBKDF type {kind}.");
-                return Err(Errno::EINVAL);
+        let benchmark = p.flags & CRYPT_PBKDF_NO_BENCHMARK == 0;
+        if hash.is_empty() && kind == "pbkdf2" {
+            return fail();
+        }
+        if benchmark && p.time_ms == 0 {
+            log_error!("Requested PBKDF target time cannot be zero.");
+            return fail();
+        }
+        let Some(kind) = PbkdfKind::from_name(kind) else {
+            log_error!("Unknown PBKDF type {kind}.");
+            return fail();
+        };
+        let hash = if hash.is_empty() { DEFAULT_HASH } else { hash };
+        let Some(hash) = Hash::from_name(hash) else {
+            log_error!("Requested hash {hash} is not supported.");
+            return fail();
+        };
+        if luks1 && kind != PbkdfKind::Pbkdf2 {
+            log_error!("Requested PBKDF type is not supported for LUKS1.");
+            return fail();
+        }
+        let too_few = |min| {
+            let few = !benchmark && p.iterations < min;
+            if few {
+                log_error!(
+                    "Forced iteration count is too low for {} (minimum is {min}).",
+                    kind.name()
+                );
+            }
+            few
+        };
+        if kind == PbkdfKind::Pbkdf2 {
+            if p.max_memory_kb != 0 || p.parallel_threads != 0 {
+                log_error!("PBKDF max memory or parallel threads must not be set with pbkdf2.");
+                return fail();
+            }
+            return if too_few(PBKDF2_MIN_ITERATIONS) {
+                fail()
+            } else {
+                Ok((kind, hash))
+            };
+        }
+        let mut bad = too_few(ARGON2_MIN_ITERATIONS);
+        let mut wrong = |wrong: bool, message: &str| {
+            if wrong {
+                log_error!("{message}");
+                bad = true;
             }
         };
-        let hash = if kind != PbkdfKind::Pbkdf2 && hash.is_empty() {
-            "sha256"
-        } else {
-            hash
-        };
-        let Some((hash, hash_name)) = hash_by_name(hash) else {
-            log_error!("Requested hash {hash} is not supported.");
-            return Err(Errno::EINVAL);
-        };
+        wrong(
+            !benchmark && p.max_memory_kb < ARGON2_MIN_MEMORY_KB,
+            &format!(
+                "Forced memory cost is too low for {} (minimum is {ARGON2_MIN_MEMORY_KB} kilobytes).",
+                kind.name()
+            ),
+        );
+        wrong(
+            p.max_memory_kb > ARGON2_MAX_MEMORY_KB,
+            &format!(
+                "Requested maximum PBKDF memory cost is too high (maximum is {ARGON2_MAX_MEMORY_KB} kilobytes)."
+            ),
+        );
+        wrong(
+            p.max_memory_kb == 0,
+            "Requested maximum PBKDF memory cannot be zero.",
+        );
+        wrong(
+            p.parallel_threads > ARGON2_MAX_THREADS,
+            &format!(
+                "Requested maximum PBKDF parallel cost is too high (maximum is {ARGON2_MAX_THREADS})."
+            ),
+        );
+        wrong(
+            p.parallel_threads == 0,
+            "Requested PBKDF parallel threads cannot be zero.",
+        );
+        if bad { fail() } else { Ok((kind, hash)) }
+    }
+
+    /// `init_pbkdf_type()`
+    pub fn new(p: &PbkdfType, luks1: bool) -> Result<Self> {
+        let (kind, hash) = Self::check(p, luks1)?;
         let benchmark = p.flags & CRYPT_PBKDF_NO_BENCHMARK == 0;
-        if benchmark && p.time_ms == 0 && p.iterations == 0 {
-            log_error!("The key derivation has neither a duration nor a number of iterations.");
-            return Err(Errno::EINVAL);
-        }
-        if !benchmark && p.iterations == 0 {
-            log_error!("Without a measurement the number of iterations has to be given.");
-            return Err(Errno::EINVAL);
-        }
-        let min = if kind == PbkdfKind::Pbkdf2 {
-            PBKDF2_MIN_ITERATIONS
-        } else {
-            ARGON2_MIN_ITERATIONS
-        };
-        if p.iterations != 0 && p.iterations < min {
-            log_error!("There must be at least {min} iterations.");
-            return Err(Errno::EINVAL);
-        }
+        let name = p.hash.to_str().unwrap_or_default();
         let mut out = Self {
             kind,
             hash,
-            hash_name,
+            hash_name: if name.is_empty() { DEFAULT_HASH } else { name }.to_owned(),
             time_ms: p.time_ms,
-            iterations: p.iterations,
-            max_memory_kb: 0,
-            threads: 0,
+            iterations: if benchmark { 0 } else { p.iterations },
+            max_memory_kb: p.max_memory_kb,
+            threads: p.parallel_threads,
             benchmark,
         };
-        if kind != PbkdfKind::Pbkdf2 {
-            if !(ARGON2_MIN_MEMORY_KB..=ARGON2_MAX_MEMORY_KB).contains(&p.max_memory_kb) {
-                log_error!(
-                    "The key derivation can take between {ARGON2_MIN_MEMORY_KB} and {ARGON2_MAX_MEMORY_KB} KiB of memory."
+        // Whoever forces the values gets them.
+        if benchmark {
+            let cpus = sysconf(libc::_SC_NPROCESSORS_ONLN).clamp(1, u32::MAX.into()) as u32;
+            if out.threads > cpus {
+                log_debug!(
+                    "Only {cpus} active CPUs detected, PBKDF threads decreased from {} to {cpus}.",
+                    out.threads
                 );
-                return Err(Errno::EINVAL);
+                out.threads = cpus;
             }
-            if !(1..=ARGON2_MAX_THREADS).contains(&p.parallel_threads) {
-                log_error!("The key derivation can have up to {ARGON2_MAX_THREADS} threads.");
-                return Err(Errno::EINVAL);
-            }
-            out.max_memory_kb = p.max_memory_kb;
-            out.threads = p.parallel_threads;
-            out = fit_to_machine(out);
+            out.limit_memory();
         }
         Ok(out)
     }
 
-    /// The costs for a key of this size, measured unless they are given.
-    pub fn costs(&self, key_size: usize) -> Result<Costs> {
-        if self.iterations != 0 && !self.benchmark || self.iterations != 0 && self.time_ms == 0 {
-            log_debug!("Reusing PBKDF values (no benchmark flag is set).");
-            return Ok(Costs {
-                iterations: self.iterations,
-                memory_kb: self.max_memory_kb,
-                threads: self.threads,
-            });
-        }
-        match self.kind {
-            PbkdfKind::Pbkdf2 => {
-                let n = pbkdf2_iterations(self.hash, key_size, self.time_ms)?;
-                Ok(Costs {
-                    iterations: n.max(PBKDF2_MIN_ITERATIONS),
-                    memory_kb: 0,
-                    threads: 0,
-                })
-            }
-            PbkdfKind::Argon2i | PbkdfKind::Argon2id => self.argon2_costs(key_size),
+    fn limit_memory(&mut self) {
+        let usable = usable_memory_kb();
+        if self.max_memory_kb > usable {
+            log_debug!(
+                "Not enough physical memory detected, PBKDF max memory decreased from {}kB to {usable}kB.",
+                self.max_memory_kb
+            );
+            self.max_memory_kb = usable;
         }
     }
 
-    fn argon2_costs(&self, key_size: usize) -> Result<Costs> {
+    /// `crypt_benchmark_pbkdf_internal()`: the costs for a key of this size, measured unless they are given.
+    pub fn costs(&mut self, key_size: usize) -> Result<Costs> {
+        if !self.benchmark || self.iterations != 0 && self.kind != PbkdfKind::Pbkdf2 {
+            log_debug!("Reusing PBKDF values.");
+            return Ok(self.known_costs());
+        }
+        let _priority = Priority::raise();
+        if self.kind == PbkdfKind::Pbkdf2 {
+            self.iterations =
+                pbkdf2_iterations(self.hash, key_size, self.time_ms).inspect_err(|_e| {
+                    log_error!(
+                        "Not compatible PBKDF2 options (using hash algorithm {}).",
+                        self.hash_name
+                    );
+                })?;
+        } else {
+            self.limit_memory();
+            (self.iterations, self.max_memory_kb) =
+                self.argon2_costs(key_size).inspect_err(|_e| {
+                    log_error!("Not compatible PBKDF options.");
+                })?;
+        }
+        Ok(self.known_costs())
+    }
+
+    fn known_costs(&self) -> Costs {
+        Costs {
+            iterations: self.iterations,
+            memory_kb: self.max_memory_kb,
+            threads: self.threads,
+        }
+    }
+
+    fn argon2_costs(&self, key_size: usize) -> Result<(u32, u32)> {
         let id = self.kind == PbkdfKind::Argon2id;
         let threads = self.threads;
         let min_memory = ARGON2_MIN_BENCH_MEMORY_KB
@@ -206,23 +321,25 @@ impl Pbkdf {
             min_memory,
             max_memory: self.max_memory_kb,
         };
-        let (time, memory_kb) = argon2_benchmark(limits, self.time_ms, |time, memory_kb| {
+        argon2_benchmark(limits, self.time_ms, |time, memory_kb| {
             let cost = Argon2Cost {
                 iterations: time,
                 memory_kb,
                 threads,
             };
             let start = Instant::now();
-            argon2(id, b"foobarfo", &[b'x'; 32], cost, key_size)?;
-            Ok(start.elapsed().as_millis() as u32)
-        })?;
-        log_debug!(
-            "{time} iterations with {memory_kb} KiB and {threads} threads take as long as they should."
-        );
-        Ok(Costs {
-            iterations: time,
-            memory_kb,
-            threads,
+            argon2(
+                id,
+                b"foobarfo",
+                b"0123456789abcdef0123456789abcdef",
+                cost,
+                key_size,
+            )?;
+            let ms = start.elapsed().as_millis() as u32;
+            log_debug!(
+                "PBKDF benchmark: memory cost = {memory_kb}, iterations = {time}, threads = {threads} (took {ms} ms)"
+            );
+            Ok(ms)
         })
     }
 }
@@ -248,19 +365,33 @@ impl Costs {
     }
 }
 
-/// `crypt_pbkdf_check()`: how many iterations take this long, by the time of the processor.
+/// The time that all threads of this process have been computing, in milliseconds
+fn cpu_time_ms() -> u64 {
+    // SAFETY: all fields are integers.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: the structure is the one for this call, and outlives it.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) } < 0 {
+        return 0;
+    }
+    let ms = |t: libc::timeval| t.tv_sec as u64 * 1000 + t.tv_usec as u64 / 1000;
+    ms(usage.ru_utime)
+}
+
+/// `crypt_pbkdf_check()`: how many iterations there are in this time. One second is measured, whatever the time is.
 pub fn pbkdf2_iterations(hash: Hash, key_size: usize, time_ms: u32) -> Result<u32> {
     let mut iterations: u32 = 1 << 15;
-    let mut result = 0;
+    let mut per_second = 0;
     for _ in 0..=10 {
-        let start = Instant::now();
+        let start = cpu_time_ms();
         hash.pbkdf2(b"foobarfo", b"01234567890abcdef", iterations, key_size)?;
-        let ms = start.elapsed().as_millis() as u64;
-        if let Some(n) = (u64::from(iterations) * u64::from(time_ms)).checked_div(ms) {
-            result = u32::try_from(n).map_err(|_e| Errno::EINVAL)?;
+        let ms = cpu_time_ms().saturating_sub(start);
+        if let Some(n) = (u64::from(iterations) * 1000).checked_div(ms) {
+            per_second = u32::try_from(n).map_err(|_e| Errno::EINVAL)?;
         }
         if ms > 500 {
-            return Ok(result);
+            let n = u64::from(per_second) * u64::from(time_ms) / 1000;
+            let n = u32::try_from(n).map_err(|_e| Errno::EINVAL)?;
+            return Ok(n.max(PBKDF2_MIN_ITERATIONS));
         }
         iterations = iterations
             .checked_mul(match ms {

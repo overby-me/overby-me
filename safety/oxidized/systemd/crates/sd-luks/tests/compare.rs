@@ -11,6 +11,7 @@
 mod harness;
 
 use harness::*;
+use sd_basic::Errno;
 
 mod with_library {
     use sd_shared::cryptsetup_util::*;
@@ -24,18 +25,52 @@ mod with_crate {
     include!("compare/steps.rs");
 }
 
-/// For the plugin in compare/token-plugin.c. It must not have the name that libcryptsetup has for it, since that would then find it too.
-///
-/// # Safety
-/// As `crypt_token_json_get()`.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mock_token_json_get(
-    cd: *const sd_luks::plugin_api::PluginContext,
-    token: std::ffi::c_int,
-    json: *mut *const std::ffi::c_char,
-) -> std::ffi::c_int {
-    // SAFETY: as the caller says.
-    unsafe { sd_luks::plugin_api::crypt_token_json_get(cd, token, json) }
+/// compare/token-plugin.c in Rust, since nothing is loaded for the crate
+struct Mock;
+
+fn field<'a>(json: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = json.split_once(&format!("\"{name}\":\""))?;
+    rest.split_once('"').map(|(value, _)| value)
+}
+
+impl sd_luks::token::Handler for Mock {
+    unsafe fn open(
+        &self,
+        token: std::ffi::c_int,
+        json: &str,
+        pin: Option<&[u8]>,
+        usrptr: *mut std::ffi::c_void,
+    ) -> sd_basic::Result<sd_basic::memory_util::Erased> {
+        let user = if usrptr.is_null() {
+            c"nobody"
+        } else {
+            // SAFETY: compare/steps.rs passes a string.
+            unsafe { std::ffi::CStr::from_ptr(usrptr.cast()) }
+        };
+        let text = String::from_utf8_lossy(pin.unwrap_or_default());
+        eprintln!(
+            "plugin: token {token}, PIN {text}, for {}",
+            user.to_string_lossy()
+        );
+        if let Some(wanted) = field(json, "pin") {
+            match pin {
+                None => return Err(Errno::ENOANO),
+                Some(pin) if pin != wanted.as_bytes() => return Err(Errno::EPERM),
+                Some(_) => {}
+            }
+        }
+        if let Some(result) = field(json, "result") {
+            return Err(Errno::from_raw(-result.parse::<i32>().unwrap()));
+        }
+        let pass = field(json, "pass").ok_or(Errno::EINVAL)?;
+        Ok(sd_basic::memory_util::Erased::from(
+            pass.as_bytes().to_vec(),
+        ))
+    }
+
+    fn validate(&self, json: &str) -> bool {
+        !json.contains("\"invalid\"")
+    }
 }
 
 /// Not a test: the process that [`run()`] starts.
@@ -46,8 +81,10 @@ fn child() {
         return;
     };
     sd_basic::log::log_setup();
-    if let Ok(path) = std::env::var("SYSTEMD_CRYPTSETUP_TOKEN_PATH") {
-        sd_luks::token::set_external_path(&path);
+    if std::env::var("SYSTEMD_CRYPTSETUP_TOKEN_PATH").is_ok() {
+        for kind in ["mock", "mocka"] {
+            sd_luks::token::register(kind, &Mock).unwrap();
+        }
     }
     match std::env::var("SIDE").unwrap().as_str() {
         "Library" => with_library::run(&steps),

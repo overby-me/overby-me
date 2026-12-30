@@ -12,10 +12,11 @@ use sd_basic::memory_util::Erased;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error};
 
 use sd_crypt::cipher::{CipherSpec, Direction};
-use sd_crypt::device::{Device, SECTOR_SIZE, read_exact_at, write_all_at};
+use sd_crypt::device::{Device, SECTOR_SIZE, read_exact_at};
 use sd_crypt::dm::{Dm, Remove, TableFlags, node};
 use sd_crypt::table::{CryptKey, CryptTable};
 
+use crate::device::write_at;
 use crate::sectors::SectorCipher;
 
 /// A device that goes away when this does.
@@ -177,12 +178,14 @@ impl Storage {
         match &self.access {
             Access::UserSpace(cipher) => {
                 cipher.crypt(Direction::Encrypt, offset / SECTOR_SIZE, buffer)?;
-                self.device.write_at(buffer, self.offset + offset)
+                let fd = self.device.open(OFlag::O_RDWR)?;
+                write_at(fd.as_fd(), buffer, self.offset + offset)?;
+                nix::unistd::fsync(&fd)
             }
             Access::DeviceMapper(t) => {
                 let device = Device::new(&node(&t.name))?;
                 let fd = device.open(OFlag::O_RDWR)?;
-                write_all_at(fd.as_fd(), buffer, offset)?;
+                write_at(fd.as_fd(), buffer, offset)?;
                 nix::unistd::fsync(&fd)
             }
         }

@@ -1981,6 +1981,7 @@ dependencies = [
  "nix",
  "rayon",
  "sd-basic",
+ "sd-blkid",
  "sd-crypt",
  "sd-shared",
  "serde_json",

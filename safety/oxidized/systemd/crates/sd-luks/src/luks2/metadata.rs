@@ -1,43 +1,55 @@
-//! The metadata of LUKS2 in JSON, section 3 of the description of the format.
+//! The metadata of LUKS2, from `lib/luks2/luks2_json_metadata.c`, `luks2_segment.c`, `luks2_digest.c` and `luks2_keyslot.c`.
 //!
-//! What was read stays as it is, with all that nobody here knows about, and so does its order. [`Metadata`] has what we know next to it.
-//! Every change is made to the JSON and then goes through the same checks as a header that is read, so that nothing is written
-//! that would be refused later.
+//! What was read stays as it is, with all that nobody here knows about, and so does its order.
 
-use sd_basic::hexdecoct::{base64mem, unbase64mem};
-use sd_basic::{Errno, Result, log_debug};
-use serde_json::Value;
+use std::fmt;
+use std::ops::{BitOr, BitOrAssign};
 
-use sd_crypt::cipher::CipherSpec;
+use sd_basic::{Errno, Result, log_debug, log_info};
+use serde_json::{Value, json};
 
-/// How many there can be of each. Their names are the numbers below.
+use super::validate;
+use crate::json::{self, Checked, Object};
+use sd_crypt::params::*;
+
+/// Of the binary part of a header
+pub const BINARY: usize = 4096;
+
+/// What one copy can be large, with the binary part, which is also where the second one begins
+pub const HEADER_SIZES: [u64; 9] = [
+    0x4000, 0x8000, 0x1_0000, 0x2_0000, 0x4_0000, 0x8_0000, 0x10_0000, 0x20_0000, 0x40_0000,
+];
+pub const HEADER_SIZE_MAX: u64 = 0x40_0000;
+pub const KEYSLOTS_SIZE_MAX: u64 = 0x800_0000;
+
 pub const KEYSLOTS_MAX: u32 = 32;
 pub const TOKENS_MAX: u32 = 32;
-/// For digests and segments nobody says how many there can be, but they have to fit into the area for JSON.
-const NO_LIMIT: u32 = u32::MAX;
+pub const DIGESTS_MAX: u32 = 8;
 
 pub const AF_STRIPES: u32 = 4000;
 
-/// What is wrong with a header, for the log
-type Checked<T> = std::result::Result<T, String>;
+/// Only used if somebody asks for this slot
+pub const PRIORITY_IGNORE: i64 = 0;
+pub const PRIORITY_NORMAL: i64 = 1;
+pub const PRIORITY_PREFER: i64 = 2;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Kdf {
-    Pbkdf2 {
-        hash: String,
-        iterations: u32,
-        salt: Vec<u8>,
-    },
-    Argon2 {
-        /// Argon2id, otherwise Argon2i
-        id: bool,
-        time: u32,
-        memory_kb: u32,
-        threads: u32,
-        salt: Vec<u8>,
-    },
-    /// The slot cannot be opened.
-    Unknown(String),
+/// The persistent flags, with their names in the header
+const FLAGS: [(u32, &str); 7] = [
+    (CRYPT_ACTIVATE_ALLOW_DISCARDS, "allow-discards"),
+    (CRYPT_ACTIVATE_SAME_CPU_CRYPT, "same-cpu-crypt"),
+    (
+        CRYPT_ACTIVATE_SUBMIT_FROM_CRYPT_CPUS,
+        "submit-from-crypt-cpus",
+    ),
+    (CRYPT_ACTIVATE_NO_JOURNAL, "no-journal"),
+    (CRYPT_ACTIVATE_NO_READ_WORKQUEUE, "no-read-workqueue"),
+    (CRYPT_ACTIVATE_NO_WRITE_WORKQUEUE, "no-write-workqueue"),
+    (CRYPT_ACTIVATE_HIGH_PRIORITY, "high_priority"),
+];
+
+/// How much of the area of a slot is used for a key of this size. The rest is there for alignment.
+pub fn af_size(key_size: u32) -> u64 {
+    (u64::from(key_size) * u64::from(AF_STRIPES)).next_multiple_of(512)
 }
 
 /// Bytes on the device
@@ -51,678 +63,557 @@ impl Area {
     pub fn end(self) -> u64 {
         self.offset.saturating_add(self.size)
     }
+}
 
-    pub fn overlaps(self, other: Self) -> bool {
-        self.offset < other.end() && other.offset < self.end()
+/// What somebody has to know about to use the volume at all
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Requirements(u32);
+
+/// `requirements_flags`
+const REQUIREMENTS: [(Requirements, u32, &str); 6] = [
+    (Requirements::OFFLINE_REENCRYPT, 1, "offline-reencrypt"),
+    (Requirements::ONLINE_REENCRYPT, 2, "online-reencrypt-v2"),
+    (Requirements::ONLINE_REENCRYPT, 3, "online-reencrypt-v3"),
+    (Requirements::ONLINE_REENCRYPT, 1, "online-reencrypt"),
+    (Requirements::INLINE_HW_TAGS, 1, "inline-hw-tags"),
+    (Requirements::OPAL, 1, "opal"),
+];
+
+impl BitOr for Requirements {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum KeyslotKind {
-    Luks2 {
-        encryption: String,
-        encryption_key_size: u32,
-        af_hash: String,
-        kdf: Kdf,
-    },
-    Reencrypt(Box<Reencrypt>),
-    /// Of a type that nobody has told us about
-    Unknown(String),
-}
-
-/// The state of a reencryption that is under way
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reencrypt {
-    pub mode: String,
-    pub direction: String,
-    pub area_type: String,
-    pub hash: Option<String>,
-    pub sector_size: Option<u32>,
-    pub shift_size: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Keyslot {
-    pub id: u32,
-    pub key_size: u32,
-    pub priority: u32,
-    pub area: Option<Area>,
-    pub kind: KeyslotKind,
-}
-
-/// Only used if somebody asks for this slot
-pub const PRIORITY_IGNORE: u32 = 0;
-pub const PRIORITY_NORMAL: u32 = 1;
-pub const PRIORITY_PREFER: u32 = 2;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Digest {
-    pub id: u32,
-    pub keyslots: Vec<u32>,
-    pub segments: Vec<u32>,
-    /// `None` for a type that we do not know
-    pub pbkdf2: Option<Pbkdf2Digest>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pbkdf2Digest {
-    pub hash: String,
-    pub iterations: u32,
-    pub salt: Vec<u8>,
-    pub digest: Vec<u8>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SegmentIntegrity {
-    pub kind: String,
-    pub journal_encryption: String,
-    pub journal_integrity: String,
-    pub key_size: Option<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SegmentKind {
-    Crypt {
-        encryption: CipherSpec,
-        /// The number of the first sector for the initialization vectors, but in bytes
-        iv_tweak: u64,
-        sector_size: u32,
-        integrity: Option<SegmentIntegrity>,
-    },
-    Linear,
-    /// Hardware encryption among others
-    Unknown(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Segment {
-    pub id: u32,
-    /// In bytes
-    pub offset: u64,
-    /// In bytes, `None` for all there is
-    pub size: Option<u64>,
-    pub flags: Vec<String>,
-    pub kind: SegmentKind,
-}
-
-impl Segment {
-    /// These describe the state before or after a reencryption, not what is on the disk.
-    pub fn is_backup(&self) -> bool {
-        self.flags.iter().any(|f| f.starts_with("backup-"))
+impl BitOrAssign for Requirements {
+    fn bitor_assign(&mut self, other: Self) {
+        self.0 |= other.0;
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Token {
-    pub id: u32,
-    pub kind: String,
-    pub keyslots: Vec<u32>,
-}
+impl Requirements {
+    pub const NONE: Self = Self(0);
+    pub const OFFLINE_REENCRYPT: Self = Self(1 << 0);
+    pub const ONLINE_REENCRYPT: Self = Self(1 << 1);
+    pub const OPAL: Self = Self(1 << 2);
+    pub const INLINE_HW_TAGS: Self = Self(1 << 3);
+    pub const UNKNOWN: Self = Self(1 << 31);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Metadata {
-    json: Value,
-    pub keyslots: Vec<Keyslot>,
-    pub digests: Vec<Digest>,
-    pub segments: Vec<Segment>,
-    pub tokens: Vec<Token>,
-    pub keyslots_size: u64,
-    pub flags: Vec<String>,
-    pub requirements: Vec<String>,
-}
-
-type Object = serde_json::Map<String, Value>;
-
-fn field<'a>(o: &'a Object, name: &str) -> Checked<&'a Value> {
-    o.get(name).ok_or_else(|| format!("\"{name}\" is missing"))
-}
-
-fn object<'a>(o: &'a Object, name: &str) -> Checked<&'a Object> {
-    field(o, name)?
-        .as_object()
-        .ok_or_else(|| format!("\"{name}\" is no object"))
-}
-
-fn string<'a>(o: &'a Object, name: &str) -> Checked<&'a str> {
-    field(o, name)?
-        .as_str()
-        .ok_or_else(|| format!("\"{name}\" is no string"))
-}
-
-fn u32_of(o: &Object, name: &str) -> Checked<u32> {
-    field(o, name)?
-        .as_u64()
-        .and_then(|n| u32::try_from(n).ok())
-        .ok_or_else(|| format!("\"{name}\" is no number, or too large"))
-}
-
-fn optional<T>(
-    o: &Object,
-    name: &str,
-    f: impl FnOnce(&Object, &str) -> Checked<T>,
-) -> Checked<Option<T>> {
-    o.contains_key(name).then(|| f(o, name)).transpose()
-}
-
-/// Numbers of 64 bits are strings, only with digits.
-fn parse_u64(s: &str) -> Option<u64> {
-    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| s.parse().ok())
-        .flatten()
-}
-
-fn string_u64(o: &Object, name: &str) -> Checked<u64> {
-    parse_u64(string(o, name)?).ok_or_else(|| format!("\"{name}\" is no number in a string"))
-}
-
-fn base64(o: &Object, name: &str) -> Checked<Vec<u8>> {
-    unbase64mem(string(o, name)?).map_err(|_e| format!("\"{name}\" is no base64"))
-}
-
-fn strings(o: &Object, name: &str) -> Checked<Vec<String>> {
-    let array = field(o, name)?
-        .as_array()
-        .ok_or_else(|| format!("\"{name}\" is no array"))?;
-    array
-        .iter()
-        .map(|v| v.as_str().map(str::to_owned))
-        .collect::<Option<_>>()
-        .ok_or_else(|| format!("\"{name}\" has more than strings in it"))
-}
-
-/// The name of an object, which is its number.
-fn number(name: &str, max: u32) -> Checked<u32> {
-    parse_u64(name)
-        .and_then(|n| u32::try_from(n).ok())
-        // With leading zeros two names would be the same.
-        .filter(|n| *n < max && n.to_string() == name)
-        .ok_or_else(|| format!("\"{name}\" is no number for this kind of object"))
-}
-
-fn numbers(o: &Object, name: &str, max: u32) -> Checked<Vec<u32>> {
-    let mut out = Vec::new();
-    for s in strings(o, name)? {
-        let n = number(&s, max)?;
-        if out.contains(&n) {
-            return Err(format!("\"{name}\" has {n} twice"));
-        }
-        out.push(n);
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
     }
-    Ok(out)
-}
 
-fn cipher(o: &Object, name: &str) -> Checked<CipherSpec> {
-    let s = string(o, name)?;
-    CipherSpec::parse(s).ok_or_else(|| format!("\"{s}\" is no cipher"))
-}
-
-/// All objects of a kind, with their numbers, in order.
-fn all<T>(
-    root: &Object,
-    name: &str,
-    max: u32,
-    parse: impl Fn(u32, &Object) -> Checked<T>,
-) -> Checked<Vec<T>> {
-    let mut out = Vec::new();
-    for (key, value) in object(root, name)? {
-        let id = number(key, max).map_err(|e| format!("{name}: {e}"))?;
-        let value = value
-            .as_object()
-            .ok_or_else(|| format!("{name} {id} is no object"))?;
-        let parsed = parse(id, value).map_err(|e| format!("{name} {id}: {e}"))?;
-        out.push((id, parsed));
+    pub fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
     }
-    out.sort_by_key(|(id, _)| *id);
-    Ok(out.into_iter().map(|(_, v)| v).collect())
-}
 
-/// The type of an object, which is never empty.
-fn type_of(o: &Object) -> Checked<&str> {
-    let kind = string(o, "type")?;
-    if kind.is_empty() {
-        return Err("the type is empty".to_owned());
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
     }
-    Ok(kind)
-}
 
-fn parse_kdf(o: &Object) -> Checked<Kdf> {
-    let kind = type_of(o)?;
-    let salt = base64(o, "salt")?;
-    if salt.is_empty() {
-        return Err("the salt is empty".to_owned());
+    /// As `crypt_persistent_flags_get()` has them
+    pub fn bits(self) -> u32 {
+        self.0
     }
-    Ok(match kind {
-        "pbkdf2" => Kdf::Pbkdf2 {
-            hash: string(o, "hash")?.to_owned(),
-            iterations: u32_of(o, "iterations")?,
-            salt,
-        },
-        "argon2i" | "argon2id" => Kdf::Argon2 {
-            id: kind == "argon2id",
-            time: u32_of(o, "time")?,
-            memory_kb: u32_of(o, "memory")?,
-            threads: u32_of(o, "cpus")?,
-            salt,
-        },
-        other => Kdf::Unknown(other.to_owned()),
-    })
-}
 
-/// How much of the area of a slot is used for a key of this size. The rest is there for alignment.
-pub fn af_size(key_size: u32) -> u64 {
-    (u64::from(key_size) * u64::from(AF_STRIPES)).next_multiple_of(512)
-}
-
-fn parse_keyslot(id: u32, o: &Object) -> Checked<Keyslot> {
-    let kind = type_of(o)?;
-    let key_size = u32_of(o, "key_size")?;
-    let area = object(o, "area")?;
-    let area_type = string(area, "type")?;
-    let priority = optional(o, "priority", u32_of)?.unwrap_or(PRIORITY_NORMAL);
-    if priority > PRIORITY_PREFER {
-        return Err(format!("the priority {priority} does not exist"));
+    fn names(root: &Object) -> Vec<&str> {
+        let mandatory = root
+            .get("config")
+            .and_then(|c| c.get("requirements")?.get("mandatory"));
+        let names = mandatory.and_then(Value::as_array);
+        names
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
     }
-    let place = Area {
-        offset: string_u64(area, "offset")?,
-        size: string_u64(area, "size")?,
-    };
-    let kind = match kind {
-        "luks2" => {
-            if key_size == 0 {
-                return Err("the key has no size".to_owned());
-            }
-            if area_type != "raw" {
-                return Err(format!(
-                    "an area of the type \"{area_type}\" does not belong there"
-                ));
-            }
-            if place.size < af_size(key_size) {
-                return Err("the area is too small".to_owned());
-            }
-            let af = object(o, "af")?;
-            let (af_type, stripes) = (string(af, "type")?, u32_of(af, "stripes")?);
-            if af_type != "luks1" || stripes != AF_STRIPES {
-                return Err(format!(
-                    "the splitter {af_type} with {stripes} stripes is not known"
-                ));
-            }
-            cipher(area, "encryption")?;
-            KeyslotKind::Luks2 {
-                encryption: string(area, "encryption")?.to_owned(),
-                encryption_key_size: u32_of(area, "key_size")?,
-                af_hash: string(af, "hash")?.to_owned(),
-                kdf: parse_kdf(object(o, "kdf")?)?,
-            }
-        }
-        "reencrypt" => {
-            if key_size != 1 {
-                return Err("the size is not 1".to_owned());
-            }
-            KeyslotKind::Reencrypt(Box::new(Reencrypt {
-                mode: string(o, "mode")?.to_owned(),
-                direction: string(o, "direction")?.to_owned(),
-                area_type: area_type.to_owned(),
-                hash: optional(area, "hash", |o, n| string(o, n).map(str::to_owned))?,
-                sector_size: optional(area, "sector_size", u32_of)?,
-                shift_size: optional(area, "shift_size", string_u64)?,
-            }))
-        }
-        other => KeyslotKind::Unknown(other.to_owned()),
-    };
-    Ok(Keyslot {
-        id,
-        key_size,
-        priority,
-        area: Some(place),
-        kind,
-    })
-}
 
-fn parse_digest(id: u32, o: &Object) -> Checked<Digest> {
-    let known = type_of(o)? == "pbkdf2";
-    Ok(Digest {
-        id,
-        keyslots: numbers(o, "keyslots", KEYSLOTS_MAX)?,
-        segments: numbers(o, "segments", NO_LIMIT)?,
-        pbkdf2: if known {
-            Some(Pbkdf2Digest {
-                hash: string(o, "hash")?.to_owned(),
-                iterations: u32_of(o, "iterations")?,
-                salt: base64(o, "salt")?,
-                digest: base64(o, "digest")?,
+    fn by_name(name: &str) -> Self {
+        let known = REQUIREMENTS.iter().find(|(.., n)| *n == name);
+        known.map_or(Self::UNKNOWN, |(r, ..)| *r)
+    }
+
+    pub fn of(root: &Object) -> Self {
+        let names = Self::names(root);
+        names
+            .into_iter()
+            .fold(Self::NONE, |all, n| all | Self::by_name(n))
+    }
+
+    /// Of any version, also of one that is not known
+    pub fn has_online_reencryption(root: &Object) -> bool {
+        Self::names(root).into_iter().any(|n| {
+            let version = n.strip_prefix("online-reencrypt");
+            version.is_some_and(|v| {
+                v.is_empty() || v.strip_prefix("-v").and_then(json::decimal).is_some()
             })
-        } else {
-            None
-        },
-    })
-}
-
-fn parse_segment(id: u32, o: &Object) -> Checked<Segment> {
-    let kind = match type_of(o)? {
-        "crypt" => {
-            let sector_size = u32_of(o, "sector_size")?;
-            if !(512..=4096).contains(&sector_size) || !sector_size.is_power_of_two() {
-                return Err(format!("sectors of {sector_size} bytes do not exist"));
-            }
-            let integrity = |o: &Object, name: &str| {
-                let i = object(o, name)?;
-                Ok(SegmentIntegrity {
-                    kind: string(i, "type")?.to_owned(),
-                    journal_encryption: string(i, "journal_encryption")?.to_owned(),
-                    journal_integrity: string(i, "journal_integrity")?.to_owned(),
-                    key_size: optional(i, "key_size", u32_of)?,
-                })
-            };
-            SegmentKind::Crypt {
-                encryption: cipher(o, "encryption")?,
-                iv_tweak: string_u64(o, "iv_tweak")?,
-                sector_size,
-                integrity: optional(o, "integrity", integrity)?,
-            }
-        }
-        "linear" => SegmentKind::Linear,
-        other => SegmentKind::Unknown(other.to_owned()),
-    };
-    let size = match string(o, "size")? {
-        "dynamic" => None,
-        _ => Some(string_u64(o, "size")?),
-    };
-    let offset = string_u64(o, "offset")?;
-    let unit = match kind {
-        SegmentKind::Crypt { sector_size, .. } => u64::from(sector_size),
-        _ => 512,
-    };
-    let tweak = match kind {
-        SegmentKind::Crypt { iv_tweak, .. } => iv_tweak,
-        _ => 0,
-    };
-    if !offset.is_multiple_of(512)
-        || !tweak.is_multiple_of(unit)
-        || size.is_some_and(|s| s == 0 || !s.is_multiple_of(unit))
-    {
-        return Err("it does not consist of whole sectors".to_owned());
+        })
     }
-    Ok(Segment {
-        id,
-        offset,
-        size,
-        flags: optional(o, "flags", strings)?.unwrap_or_default(),
-        kind,
-    })
 }
 
-fn parse_token(id: u32, o: &Object) -> Checked<Token> {
-    Ok(Token {
-        id,
-        kind: type_of(o)?.to_owned(),
-        keyslots: numbers(o, "keyslots", KEYSLOTS_MAX)?,
-    })
+/// One of the parts of a volume
+#[derive(Clone, Copy)]
+pub struct Segment<'a>(pub &'a Object);
+
+impl<'a> Segment<'a> {
+    fn number(self, name: &str) -> u64 {
+        json::string_u64(self.0, name).unwrap_or_default()
+    }
+
+    pub fn kind(self) -> &'a str {
+        json::string(self.0, "type").unwrap_or_default()
+    }
+
+    /// In bytes
+    pub fn offset(self) -> u64 {
+        self.number("offset")
+    }
+
+    /// In bytes, `None` for all there is
+    pub fn size(self) -> Option<u64> {
+        json::string_u64(self.0, "size").ok()
+    }
+
+    /// The number of the first sector for the initialization vectors, in units of 512 bytes
+    pub fn iv_tweak(self) -> u64 {
+        self.number("iv_tweak")
+    }
+
+    pub fn cipher(self) -> Option<&'a str> {
+        json::string(self.0, "encryption").ok()
+    }
+
+    pub fn sector_size(self) -> u32 {
+        json::integer_u32(self.0, "sector_size").unwrap_or(512)
+    }
+
+    /// The kind of tags, and the size of their key if it is not the usual one.
+    pub fn integrity(self) -> Option<(&'a str, Option<u32>)> {
+        let i = json::object(self.0, "integrity").ok()?;
+        Some((
+            json::string(i, "type").ok()?,
+            json::integer_u32(i, "key_size").ok(),
+        ))
+    }
+
+    /// `LUKS2_integrity_compatible()`: a journal with a key of its own must not be ignored.
+    pub fn journal_is_plain(self) -> bool {
+        let none = |i: &Object, name| json::string(i, name) == Ok("none");
+        json::object(self.0, "integrity")
+            .is_ok_and(|i| none(i, "journal_encryption") && none(i, "journal_integrity"))
+    }
+
+    fn flags(self) -> impl Iterator<Item = &'a str> {
+        let flags = self.0.get("flags").and_then(Value::as_array);
+        flags.into_iter().flatten().filter_map(Value::as_str)
+    }
+
+    pub fn has_flag(self, flag: &str) -> bool {
+        self.flags().any(|f| f == flag)
+    }
+
+    /// These describe the state before or after a reencryption, not what is on the disk.
+    pub fn is_backup(self) -> bool {
+        self.flags().any(|f| f.starts_with("backup-"))
+    }
+
+    /// `json_segment_cmp()`: whether both are encrypted in the same way.
+    pub fn is_like(self, other: Self) -> bool {
+        self.kind() == other.kind()
+            && (self.kind() != "crypt"
+                || self.sector_size() == other.sector_size() && self.cipher() == other.cipher())
+    }
+}
+
+/// The JSON as a whole
+#[derive(Clone, PartialEq)]
+pub struct Metadata(Object);
+
+impl fmt::Debug for Metadata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text())
+    }
+}
+
+fn ids(o: Option<&Object>) -> impl Iterator<Item = (u32, &Object)> {
+    let all = o.into_iter().flatten();
+    all.filter_map(|(name, v)| Some((json::id(name)?, v.as_object()?)))
 }
 
 impl Metadata {
-    /// Everything that [`Self::check()`] can say about JSON, `EINVAL` if it is not as described. `header_size` is that of one copy.
-    pub fn new(json: Value, header_size: u64) -> Result<Self> {
-        Self::check(json, header_size).map_err(|e| {
-            log_debug!("LUKS2 metadata are not valid: {e}.");
-            Errno::EINVAL
+    /// `parse_and_validate_json()`: what is in the area of a header of this size, and how many bytes of it. Known mistakes are corrected.
+    pub fn parse(area: &[u8], header_size: u64) -> Checked<(Self, u64)> {
+        if area.first() != Some(&b'{') {
+            return Err("it does not begin with an object".to_owned());
+        }
+        let (value, end) = json::parse_prefix(area)?;
+        if end >= area.len() || area[end..].iter().any(|b| *b != 0) {
+            return Err("there is something behind the object".to_owned());
+        }
+        let Value::Object(root) = value else {
+            return Err("it is no object".to_owned());
+        };
+        let mut m = Self(root);
+        if let Err(e) = validate::validate(&m, header_size) {
+            log_debug!("Repairing JSON metadata: {e}.");
+            validate::repair(&mut m.0);
+            validate::validate(&m, header_size)?;
+        }
+        Ok((m, end as u64))
+    }
+
+    /// With nothing in it but sizes
+    pub fn new(metadata_size: u64, keyslots_size: u64) -> Self {
+        let mut root = Object::new();
+        for name in ["keyslots", "tokens", "segments", "digests"] {
+            root.insert(name.to_owned(), json!({}));
+        }
+        root.insert(
+            "config".to_owned(),
+            json!({
+                "json_size": (metadata_size - BINARY as u64).to_string(),
+                "keyslots_size": keyslots_size.to_string(),
+            }),
+        );
+        Self(root)
+    }
+
+    pub fn root(&self) -> &Object {
+        &self.0
+    }
+
+    /// As it goes to the disk
+    pub fn text(&self) -> String {
+        serde_json::to_string(&self.0).unwrap_or_default()
+    }
+
+    /// Whether it does, with a NUL behind it
+    pub fn fits(&self) -> bool {
+        (self.text().len() as u64) < self.metadata_size() - BINARY as u64
+    }
+
+    pub fn section(&self, name: &str) -> Option<&Object> {
+        self.0.get(name)?.as_object()
+    }
+
+    pub fn section_mut(&mut self, name: &str) -> Result<&mut Object> {
+        let section = self.0.get_mut(name).and_then(Value::as_object_mut);
+        section.ok_or(Errno::EINVAL)
+    }
+
+    /// All of one kind with their numbers, in the order of the JSON. That is the one in which they are tried.
+    pub fn all(&self, section: &str) -> impl Iterator<Item = (u32, &Object)> {
+        ids(self.section(section))
+    }
+
+    pub fn get(&self, section: &str, id: u32) -> Option<&Object> {
+        self.section(section)?.get(&id.to_string())?.as_object()
+    }
+
+    fn get_mut(&mut self, section: &str, id: u32) -> Option<&mut Object> {
+        let section = self.section_mut(section).ok()?;
+        section.get_mut(&id.to_string())?.as_object_mut()
+    }
+
+    /// Puts something in the place of what has this number, or at the end.
+    pub fn insert(&mut self, section: &str, id: u32, value: Value) -> Result {
+        self.section_mut(section)?.insert(id.to_string(), value);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, section: &str, id: u32) -> Result {
+        // The others keep their order.
+        self.section_mut(section)?.shift_remove(&id.to_string());
+        Ok(())
+    }
+
+    fn free(&self, section: &str, max: u32) -> Option<u32> {
+        (0..max).find(|i| self.get(section, *i).is_none())
+    }
+
+    fn config_size(&self, name: &str) -> u64 {
+        let config = self.section("config");
+        config
+            .and_then(|c| json::string_u64(c, name).ok())
+            .unwrap_or_default()
+    }
+
+    /// Of one copy, with the binary part
+    pub fn metadata_size(&self) -> u64 {
+        self.config_size("json_size").saturating_add(BINARY as u64)
+    }
+
+    pub fn keyslots_size(&self) -> u64 {
+        self.config_size("keyslots_size")
+    }
+
+    /// `LUKS2_hdr_and_areas_size()`
+    pub fn size(&self) -> u64 {
+        2 * self.metadata_size() + self.keyslots_size()
+    }
+
+    // Segments
+
+    pub fn segment(&self, id: u32) -> Option<Segment<'_>> {
+        self.get("segments", id).map(Segment)
+    }
+
+    /// Without those of another state
+    pub fn segments(&self) -> impl Iterator<Item = (u32, Segment<'_>)> {
+        let all = self.all("segments").map(|(id, s)| (id, Segment(s)));
+        all.filter(|(_, s)| !s.is_backup())
+    }
+
+    pub fn segment_by_flag(&self, flag: &str) -> Option<(u32, Segment<'_>)> {
+        let mut all = self.all("segments").map(|(id, s)| (id, Segment(s)));
+        all.find(|(_, s)| s.has_flag(flag))
+    }
+
+    /// `LUKS2_get_default_segment()`: what the volume is, or will be after the reencryption.
+    pub fn default_segment(&self) -> Option<(u32, Segment<'_>)> {
+        if let Some(s) = self.segment_by_flag("backup-final") {
+            return Some(s);
+        }
+        self.segments().next()?;
+        Some((0, self.segment(0)?))
+    }
+
+    /// Where the data begin, in bytes, or will after the reencryption. 0 if they are on another device.
+    pub fn data_offset(&self) -> u64 {
+        if self.requirements().contains(Requirements::ONLINE_REENCRYPT)
+            && let Some((_, new)) = self.segment_by_flag("backup-final")
+        {
+            return new.offset();
+        }
+        self.segments()
+            .map(|(_, s)| s.offset())
+            .min()
+            .unwrap_or_default()
+    }
+
+    /// `LUKS2_get_data_size()`: how much there has to be at least, 0 if any size will do, and whether it can be more than that.
+    pub fn data_size(&self) -> (u64, bool) {
+        let mut sum = 0;
+        for (_, s) in self.segments() {
+            match s.size() {
+                Some(size) => sum += size,
+                None if sum == 0 => return (0, true),
+                None => return (sum + u64::from(s.sector_size()), true),
+            }
+        }
+        (sum, false)
+    }
+
+    // Digests
+
+    pub fn digest_of(&self, section: &str, id: u32) -> Option<u32> {
+        let mut digests = self.all("digests");
+        digests
+            .find(|(_, d)| json::has(d.get(section), id))
+            .map(|(id, _)| id)
+    }
+
+    pub fn default_digest(&self) -> Option<u32> {
+        self.digest_of("segments", self.default_segment()?.0)
+    }
+
+    pub fn free_digest(&self) -> Option<u32> {
+        self.free("digests", DIGESTS_MAX)
+    }
+
+    /// Assigns a key slot or a segment to a digest, or takes it away.
+    pub fn assign(&mut self, digest: u32, section: &str, id: u32, there: bool) -> Result {
+        let digest = self.get_mut("digests", digest).ok_or(Errno::EINVAL)?;
+        json::set(digest.get_mut(section), id, there).ok_or(Errno::EINVAL)
+    }
+
+    /// `LUKS2_digests_erase_unused()`
+    pub fn erase_unused_digests(&mut self) {
+        let is_empty = |d: &Value, name| {
+            d.get(name)
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        };
+        if let Ok(digests) = self.section_mut("digests") {
+            digests.retain(|_, d| !is_empty(d, "segments") || !is_empty(d, "keyslots"));
+        }
+    }
+
+    /// Of the volume key, which only the slots know.
+    pub fn key_size_of_digest(&self, digest: u32) -> Option<u32> {
+        let slots = self.get("digests", digest)?.get("keyslots")?.as_array()?;
+        let slot = json::id(slots.first()?.as_str()?)?;
+        self.key_size_of_slot(slot)
+    }
+
+    pub fn key_size_of_slot(&self, slot: u32) -> Option<u32> {
+        json::integer_u32(self.get("keyslots", slot)?, "key_size").ok()
+    }
+
+    // Key slots
+
+    pub fn area(&self, slot: u32) -> Option<Area> {
+        let area = json::object(self.get("keyslots", slot)?, "area").ok()?;
+        Some(Area {
+            offset: json::string_u64(area, "offset").ok()?,
+            size: json::string_u64(area, "size").ok()?,
         })
     }
 
-    fn check(json: Value, header_size: u64) -> Checked<Self> {
-        let root = json.as_object().ok_or("the metadata are no object")?;
-        let config = object(root, "config")?;
-        let metadata = Self {
-            keyslots: all(root, "keyslots", KEYSLOTS_MAX, parse_keyslot)?,
-            digests: all(root, "digests", NO_LIMIT, parse_digest)?,
-            segments: all(root, "segments", NO_LIMIT, parse_segment)?,
-            tokens: all(root, "tokens", TOKENS_MAX, parse_token)?,
-            keyslots_size: string_u64(config, "keyslots_size")?,
-            flags: optional(config, "flags", strings)?.unwrap_or_default(),
-            requirements: match config.get("requirements") {
-                None => Vec::new(),
-                Some(_) => {
-                    let r = object(config, "requirements")?;
-                    // Another kind than "mandatory" would be something to know about as well.
-                    if let Some(other) = r.keys().find(|k| *k != "mandatory") {
-                        return Err(format!(
-                            "requirements of the kind \"{other}\" are not known"
-                        ));
-                    }
-                    optional(r, "mandatory", strings)?.unwrap_or_default()
-                }
-            },
-            json: Value::Null,
+    pub fn free_slot(&self) -> Option<u32> {
+        self.free("keyslots", KEYSLOTS_MAX)
+    }
+
+    pub fn priority(&self, slot: u32) -> Option<i64> {
+        let slot = self.get("keyslots", slot)?;
+        Some(json::integer(slot, "priority").unwrap_or(PRIORITY_NORMAL))
+    }
+
+    /// Whether the slot has a key for the segment, or for any with `None`.
+    pub fn slot_is_for(&self, slot: u32, segment: Option<u32>) -> bool {
+        let Some(digest) = self.digest_of("keyslots", slot) else {
+            return false;
         };
-        if string_u64(config, "json_size")? != header_size - 4096 {
-            return Err("\"json_size\" is not that of the header".to_owned());
+        let is_for = |segment| self.digest_of("segments", segment) == Some(digest);
+        match segment {
+            Some(segment) => is_for(segment),
+            None => self.segments().any(|(id, _)| is_for(id)),
         }
-        metadata.check_relations(header_size)?;
-        Ok(Self { json, ..metadata })
     }
 
-    fn check_relations(&self, header_size: u64) -> Checked<()> {
-        if !self.keyslots_size.is_multiple_of(4096) {
-            return Err("the area for key slots is not aligned".to_owned());
+    /// `LUKS2_keyslot_active_count()` for the default segment
+    pub fn active_slots(&self) -> usize {
+        let Some((segment, _)) = self.default_segment() else {
+            return 0;
+        };
+        let slots = self.all("keyslots");
+        slots
+            .filter(|(id, _)| self.slot_is_for(*id, Some(segment)))
+            .count()
+    }
+
+    /// `LUKS2_keyslot_info()`, one of the `CRYPT_SLOT_*`
+    pub fn slot_status(&self, slot: i32) -> i32 {
+        let Some(slot) = u32::try_from(slot).ok().filter(|k| *k < KEYSLOTS_MAX) else {
+            return CRYPT_SLOT_INVALID;
+        };
+        if self.get("keyslots", slot).is_none() {
+            return CRYPT_SLOT_INACTIVE;
         }
-        let begin = 2 * header_size;
-        let end = begin
-            .checked_add(self.keyslots_size)
-            .ok_or("the area for key slots is too large")?;
-        for (i, k) in self.keyslots.iter().enumerate() {
-            let Some(area) = k.area else { continue };
-            if area.size == 0 || area.offset < begin || area.end() > end {
-                return Err(format!("the area of key slot {} is somewhere else", k.id));
-            }
-            let mut before = self.keyslots[..i].iter();
-            if let Some(o) = before.find(|o| o.area.is_some_and(|o| o.overlaps(area))) {
-                return Err(format!("the key slots {} and {} overlap", o.id, k.id));
+        let digest = self
+            .digest_of("keyslots", slot)
+            .and_then(|d| self.get("digests", d));
+        let segments = digest.and_then(|d| d.get("segments")?.as_array());
+        if segments.is_none_or(Vec::is_empty) {
+            return CRYPT_SLOT_UNBOUND;
+        }
+        let default = self.default_segment().map(|(id, _)| id);
+        if self.active_slots() == 1 && default.is_some_and(|s| self.slot_is_for(slot, Some(s))) {
+            return CRYPT_SLOT_ACTIVE_LAST;
+        }
+        CRYPT_SLOT_ACTIVE
+    }
+
+    /// Forgets a slot, and that digests and tokens were for it.
+    pub fn remove_slot(&mut self, slot: u32) -> Result {
+        // A slot that nobody knows the kind of stays in them, as with libcryptsetup. The check of the header refuses that then.
+        let kind = self
+            .get("keyslots", slot)
+            .and_then(|k| json::string(k, "type").ok());
+        if matches!(kind, Some("luks2" | "reencrypt")) {
+            for section in ["digests", "tokens"] {
+                for o in self.section_mut(section)?.values_mut() {
+                    json::set(o.get_mut("keyslots"), slot, false).ok_or(Errno::EINVAL)?;
+                }
             }
         }
-        self.check_segments(end)?;
-        for d in &self.digests {
-            if let Some(k) = d.keyslots.iter().find(|k| self.keyslot(**k).is_none()) {
-                return Err(format!(
-                    "digest {} is for key slot {k}, which does not exist",
-                    d.id
-                ));
-            }
-            if let Some(s) = d.segments.iter().find(|s| self.segment(**s).is_none()) {
-                return Err(format!(
-                    "digest {} is for segment {s}, which does not exist",
-                    d.id
-                ));
-            }
+        self.remove("keyslots", slot)
+    }
+
+    // Tokens
+
+    pub fn free_token(&self) -> Option<u32> {
+        self.free("tokens", TOKENS_MAX)
+    }
+
+    pub fn assign_token(&mut self, token: u32, slot: u32, there: bool) -> Result {
+        let token = self.get_mut("tokens", token).ok_or(Errno::EINVAL)?;
+        json::set(token.get_mut("keyslots"), slot, there).ok_or(Errno::EINVAL)
+    }
+
+    // Config
+
+    pub fn requirements(&self) -> Requirements {
+        Requirements::of(&self.0)
+    }
+
+    /// The version of the one for a reencryption, as far as it is known
+    pub fn reencryption_version(&self) -> Option<u32> {
+        let names = Requirements::names(&self.0);
+        let versions = names.iter().filter_map(|name| {
+            let known = REQUIREMENTS.iter().find(|(.., n)| n == name)?;
+            (known.0 == Requirements::ONLINE_REENCRYPT).then_some(known.1)
+        });
+        versions.into_iter().next()
+    }
+
+    /// `LUKS2_config_set_requirement_version()`, or without a version takes the requirement away.
+    pub fn set_requirement(&mut self, which: Requirements, version: Option<u32>) -> Result {
+        let mut names: Vec<Value> = Requirements::names(&self.0)
+            .into_iter()
+            .filter(|n| {
+                let r = Requirements::by_name(n);
+                r != Requirements::UNKNOWN && r != which
+            })
+            .map(Value::from)
+            .collect();
+        if let Some(version) = version {
+            let known = REQUIREMENTS
+                .iter()
+                .find(|(r, v, _)| *r == which && *v == version);
+            names.push(Value::from(known.ok_or(Errno::EINVAL)?.2));
         }
-        for t in &self.tokens {
-            if let Some(k) = t.keyslots.iter().find(|k| self.keyslot(**k).is_none()) {
-                return Err(format!(
-                    "token {} is for key slot {k}, which does not exist",
-                    t.id
-                ));
-            }
+        let config = self.section_mut("config")?;
+        let requirements = config
+            .entry("requirements")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or(Errno::EINVAL)?;
+        if names.is_empty() {
+            requirements.shift_remove("mandatory");
+        } else {
+            requirements.insert("mandatory".to_owned(), Value::Array(names));
         }
-        for k in &self.keyslots {
-            let digests = self.digests.iter().filter(|d| d.keyslots.contains(&k.id));
-            if digests.count() != 1 {
-                return Err(format!("key slot {} does not have one digest", k.id));
-            }
+        if requirements.is_empty() {
+            config.shift_remove("requirements");
         }
         Ok(())
     }
 
-    /// They follow each other without a gap, and so do their numbers. Those that are no longer or not yet true come last. `header_end` is
-    /// where data can begin.
-    fn check_segments(&self, header_end: u64) -> Checked<()> {
-        if self.segments.iter().zip(0..).any(|(s, i)| s.id != i) {
-            return Err("a segment is missing".to_owned());
-        }
-        let active: Vec<&Segment> = self.active_segments().collect();
-        if active.is_empty() {
-            return Err("there is no segment".to_owned());
-        }
-        if self.segments[..active.len()].iter().any(Segment::is_backup) {
-            return Err("a segment for later is among those of now".to_owned());
-        }
-        let reencrypted = |k: &Keyslot| matches!(k.kind, KeyslotKind::Reencrypt(_));
-        let in_reencryption = self.keyslots.iter().any(reencrypted);
-        let required = |r: &String| r.starts_with("online-reencrypt");
-        if in_reencryption != self.requirements.iter().any(required)
-            || !in_reencryption && active.len() != self.segments.len()
-        {
-            return Err("only half of the header says that it is being reencrypted".to_owned());
-        }
-        // 0 is for data on another device.
-        if active[0].offset != 0 && active[0].offset < header_end {
-            return Err("the data overlaps with the header".to_owned());
-        }
-        for (a, b) in active.iter().zip(&active[1..]) {
-            if a.size.and_then(|s| a.offset.checked_add(s)) != Some(b.offset) {
-                return Err(format!(
-                    "segment {} does not begin where the one before ends",
-                    b.id
-                ));
+    /// The `CRYPT_ACTIVATE_*` flags that are used whenever the volume is activated
+    pub fn flags(&self) -> u32 {
+        let names = self
+            .section("config")
+            .and_then(|c| c.get("flags")?.as_array());
+        let names = names.into_iter().flatten().filter_map(Value::as_str);
+        names.fold(0, |all, name| {
+            let known = FLAGS.iter().find(|(_, n)| *n == name);
+            if known.is_none() {
+                log_info!("Ignored unknown flag {name}.");
             }
-        }
-        for s in &self.segments {
-            let digests = self.digests.iter().filter(|d| d.segments.contains(&s.id));
-            match (&s.kind, digests.count()) {
-                (SegmentKind::Crypt { .. }, 1)
-                | (SegmentKind::Linear | SegmentKind::Unknown(_), _) => {}
-                _ => return Err(format!("segment {} does not have one digest", s.id)),
-            }
-        }
+            all | known.map_or(0, |(flag, _)| *flag)
+        })
+    }
+
+    pub fn set_flags(&mut self, flags: u32) -> Result {
+        let names = FLAGS.iter().filter(|(flag, _)| flags & flag != 0);
+        let names = names.map(|(_, name)| Value::from(*name)).collect();
+        self.section_mut("config")?
+            .insert("flags".to_owned(), names);
         Ok(())
     }
-
-    /// As it goes to the disk.
-    pub fn text(&self) -> String {
-        self.json.to_string()
-    }
-
-    pub fn json(&self) -> &Value {
-        &self.json
-    }
-
-    pub fn keyslot(&self, id: u32) -> Option<&Keyslot> {
-        self.keyslots.iter().find(|k| k.id == id)
-    }
-
-    pub fn segment(&self, id: u32) -> Option<&Segment> {
-        self.segments.iter().find(|s| s.id == id)
-    }
-
-    pub fn token(&self, id: u32) -> Option<&Token> {
-        self.tokens.iter().find(|t| t.id == id)
-    }
-
-    /// What the volume consists of now
-    pub fn active_segments(&self) -> impl Iterator<Item = &Segment> {
-        self.segments.iter().filter(|s| !s.is_backup())
-    }
-
-    pub fn digest_of_keyslot(&self, id: u32) -> Option<&Digest> {
-        self.digests.iter().find(|d| d.keyslots.contains(&id))
-    }
-
-    pub fn digest_of_segment(&self, id: u32) -> Option<&Digest> {
-        self.digests.iter().find(|d| d.segments.contains(&id))
-    }
-
-    /// Whether a key for a segment is in there, and not one that somebody has only put there to keep it.
-    pub fn keyslot_is_bound(&self, id: u32) -> bool {
-        self.digest_of_keyslot(id)
-            .is_some_and(|d| !d.segments.is_empty())
-    }
-
-    /// Changes the JSON, and checks the result. If it is refused, everything stays as it was.
-    pub fn change(
-        &mut self,
-        header_size: u64,
-        f: impl FnOnce(&mut Object) -> Option<()>,
-    ) -> Result {
-        let mut json = self.json.clone();
-        json.as_object_mut().and_then(f).ok_or(Errno::EINVAL)?;
-        *self = Self::new(json, header_size)?;
-        Ok(())
-    }
-}
-
-/// The JSON of [`Pbkdf2Digest`], still without anything that it is for
-pub fn digest_json(d: &Pbkdf2Digest) -> Value {
-    serde_json::json!({
-        "type": "pbkdf2",
-        "keyslots": [],
-        "segments": [],
-        "hash": d.hash,
-        "iterations": d.iterations,
-        "salt": base64mem(&d.salt),
-        "digest": base64mem(&d.digest),
-    })
-}
-
-/// The JSON of a slot of the type `luks2`
-pub fn keyslot_json(
-    key_size: u32,
-    area: Area,
-    encryption: &str,
-    encryption_key_size: u32,
-    af_hash: &str,
-    kdf: &Kdf,
-) -> Value {
-    let kdf = match kdf {
-        Kdf::Pbkdf2 {
-            hash,
-            iterations,
-            salt,
-        } => serde_json::json!({
-            "type": "pbkdf2",
-            "hash": hash,
-            "iterations": iterations,
-            "salt": base64mem(salt),
-        }),
-        Kdf::Argon2 {
-            id,
-            time,
-            memory_kb,
-            threads,
-            salt,
-        } => serde_json::json!({
-            "type": if *id { "argon2id" } else { "argon2i" },
-            "time": time,
-            "memory": memory_kb,
-            "cpus": threads,
-            "salt": base64mem(salt),
-        }),
-        Kdf::Unknown(_) => Value::Null,
-    };
-    serde_json::json!({
-        "type": "luks2",
-        "key_size": key_size,
-        "af": {
-            "type": "luks1",
-            "stripes": AF_STRIPES,
-            "hash": af_hash,
-        },
-        "area": {
-            "type": "raw",
-            "offset": area.offset.to_string(),
-            "size": area.size.to_string(),
-            "encryption": encryption,
-            "key_size": encryption_key_size,
-        },
-        "kdf": kdf,
-    })
-}
-
-/// Adds or removes a number in one of the lists of an object.
-pub fn set_member(list: &mut Value, id: u32, there: bool) -> Option<()> {
-    let list = list.as_array_mut()?;
-    let id = id.to_string();
-    list.retain(|v| v.as_str() != Some(&id));
-    if there {
-        list.push(Value::String(id));
-    }
-    Some(())
 }
 
 #[cfg(test)]

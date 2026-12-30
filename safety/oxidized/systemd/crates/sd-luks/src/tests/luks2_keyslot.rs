@@ -1,33 +1,14 @@
 use super::*;
-use crate::luks2::metadata::keyslot_json;
+use crate::pbkdf::Pbkdf;
+use sd_crypt::params::{CRYPT_PBKDF_NO_BENCHMARK, PbkdfType};
 
 fn metadata(slots: &[(u64, u64)]) -> Metadata {
-    let kdf = Kdf::Pbkdf2 {
-        hash: "sha256".into(),
-        iterations: 1000,
-        salt: vec![1; 32],
-    };
-    let mut keyslots = serde_json::Map::new();
-    let mut names = Vec::new();
-    for (i, (offset, size)) in slots.iter().enumerate() {
-        let area = Area {
-            offset: *offset,
-            size: *size,
-        };
-        names.push(i.to_string());
-        keyslots.insert(
-            i.to_string(),
-            keyslot_json(32, area, "aes-xts-plain64", 32, "sha256", &kdf),
-        );
+    let mut m = Metadata::new(16384, 524_288);
+    for ((offset, size), i) in slots.iter().zip(0..) {
+        let area = json!({"offset": offset.to_string(), "size": size.to_string()});
+        m.insert("keyslots", i, json!({"area": area})).unwrap();
     }
-    let json = serde_json::json!({
-        "keyslots": keyslots,
-        "tokens": {},
-        "segments": {"0": {"type": "linear", "offset": "0", "size": "dynamic"}},
-        "digests": {"0": {"type": "foo", "keyslots": names, "segments": []}},
-        "config": {"json_size": "12288", "keyslots_size": "524288"},
-    });
-    Metadata::new(json, 16384).unwrap()
+    m
 }
 
 const SIZE: u64 = 131_072;
@@ -35,14 +16,17 @@ const SIZE: u64 = 131_072;
 #[test]
 fn areas() {
     let find = |slots: &[(u64, u64)], key_size| {
-        find_area(&metadata(slots), 16384, key_size).map(|a| (a.offset, a.size))
+        find_area(&metadata(slots), key_size).map(|a| (a.offset, a.size))
     };
     assert_eq!(find(&[], 32), Some((32768, SIZE)));
     assert_eq!(find(&[(32768, SIZE)], 32), Some((32768 + SIZE, SIZE)));
     // Into a gap, but only if it is large enough
     let gap = [(32768, SIZE), (32768 + 2 * SIZE, SIZE)];
     assert_eq!(find(&gap, 32), Some((32768 + SIZE, SIZE)));
-    assert_eq!(find(&gap, 33), None);
+    assert_eq!(
+        find(&gap, 33),
+        Some((32768 + 3 * SIZE, 135_168)).filter(|(o, s)| o + s <= 32768 + 524_288)
+    );
     let first = [(32768 + SIZE, SIZE)];
     assert_eq!(find(&first, 32), Some((32768, SIZE)));
     assert_eq!(find(&first, 64), Some((32768 + 2 * SIZE, 258_048)));
@@ -54,38 +38,70 @@ fn areas() {
     assert_eq!(find(&[(32768, 3 * SIZE + 4096)], 32), None);
 }
 
+fn pbkdf() -> Pbkdf {
+    let p = PbkdfType {
+        iterations: 1000,
+        flags: CRYPT_PBKDF_NO_BENCHMARK,
+        ..Pbkdf::defaults(PbkdfKind::Pbkdf2)
+    };
+    Pbkdf::new(&p, false).unwrap()
+}
+
 #[test]
 fn digests() {
-    let d = Pbkdf2Digest::new(b"key", 1000, Hash::Sha256, "sha256").unwrap();
-    assert_eq!(d.is_of(b"key"), Ok(true));
-    assert_eq!(d.is_of(b"kex"), Ok(false));
-    let mut empty = d.clone();
-    empty.digest.clear();
-    // With this one every key would be right.
-    assert_eq!(empty.is_of(b"key"), Err(Errno::EINVAL));
-    let unknown = Digest {
-        id: 0,
-        keyslots: Vec::new(),
-        segments: Vec::new(),
-        pbkdf2: None,
+    let mut m = metadata(&[]);
+    for id in 0..8 {
+        assert_eq!(create_digest(&mut m, b"key", &pbkdf()), Ok(id));
+        assert_eq!(verify_digest(&m, id, b"key"), Ok(()));
+        assert_eq!(verify_digest(&m, id, b"kex"), Err(Errno::EPERM));
+    }
+    assert_eq!(create_digest(&mut m, b"key", &pbkdf()), Err(Errno::EINVAL));
+    assert_eq!(verify_digest(&m, 8, b"key"), Err(Errno::EINVAL));
+
+    let with = |name: &str, value: Value| {
+        let mut m = m.clone();
+        let mut d = m.get("digests", 0).unwrap().clone();
+        d.insert(name.to_owned(), value);
+        m.insert("digests", 0, Value::Object(d)).unwrap();
+        verify_digest(&m, 0, b"key")
     };
-    assert_eq!(unknown.verify(b"key"), Err(Errno::ENOTSUP));
+    // With an empty digest every key would be right.
+    for (name, value) in [
+        ("digest", ""),
+        ("digest", "AAAA"),
+        ("salt", "AAAA"),
+        ("hash", "nohash"),
+        ("type", "other"),
+    ] {
+        assert_eq!(with(name, value.into()), Err(Errno::EINVAL), "{name}");
+    }
+    assert_eq!(with("iterations", 0.into()), Err(Errno::EINVAL));
+}
+
+/// PBKDF2 hashes a long key first, so that the key and its hash have the same digest.
+#[test]
+fn a_key_of_another_size() {
+    let mut m = metadata(&[]);
+    let long = [7; 65];
+    let digest = create_digest(&mut m, &long, &pbkdf()).unwrap();
+    let short = Hash::Sha256.digest(&[&long]);
+    assert_eq!(verify_digest(&m, digest, &short), Ok(()));
+    m.insert("keyslots", 0, json!({"key_size": 65})).unwrap();
+    m.assign(digest, "keyslots", 0, true).unwrap();
+    assert_eq!(verify_digest(&m, digest, &short), Err(Errno::EPERM));
+    assert_eq!(verify_digest(&m, digest, &long), Ok(()));
 }
 
 #[test]
 fn costs_that_nobody_would_set() {
-    let kdf = |memory_kb, threads| Kdf::Argon2 {
-        id: true,
-        time: 1,
-        memory_kb,
-        threads,
-        salt: vec![0; 16],
+    let derive = |kind: &str, memory: u32, threads: u32| {
+        let salt = base64mem(&[0; 32]);
+        let kdf = json!({"type": kind, "time": 1, "memory": memory, "cpus": threads, "salt": salt});
+        super::derive(kdf.as_object().unwrap(), b"x", 32, false).map(drop)
     };
-    assert_eq!(derive(&kdf(u32::MAX, 1), b"x", 32), Err(Errno::EINVAL));
-    assert_eq!(derive(&kdf(1 << 20, 100), b"x", 32), Err(Errno::EINVAL));
-    assert!(derive(&kdf(32, 4), b"x", 32).is_ok());
-    assert_eq!(
-        derive(&Kdf::Unknown("x".into()), b"x", 32),
-        Err(Errno::EINVAL)
-    );
+    assert_eq!(derive("argon2id", u32::MAX, 1), Err(Errno::ENOMEM));
+    assert_eq!(derive("argon2id", 1 << 20, 1000), Err(Errno::ENOMEM));
+    assert_eq!(derive("argon2id", 1, 1), Err(Errno::EINVAL));
+    assert_eq!(derive("argon2id", 32, 4), Ok(()));
+    assert_eq!(derive("scrypt", 32, 4), Err(Errno::EINVAL));
 }

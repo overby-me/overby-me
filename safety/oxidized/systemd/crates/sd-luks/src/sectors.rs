@@ -25,7 +25,7 @@ enum Vector {
 }
 
 /// How large the vector is, which is the size of a block for all modes but the two that work on whole sectors.
-fn iv_size(block_cipher: &str, mode: &str) -> Option<usize> {
+pub fn iv_size(block_cipher: &str, mode: &str) -> Option<usize> {
     if mode.eq_ignore_ascii_case("ecb") {
         return Some(0);
     }

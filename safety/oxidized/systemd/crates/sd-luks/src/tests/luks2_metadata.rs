@@ -1,119 +1,87 @@
 use super::*;
-
-const HEADER: u64 = 16384;
-
-/// What cryptsetup has written, with less in it
-fn good() -> Value {
-    json(
-        r#"{"keyslots":{"0":{"type":"luks2","key_size":64,"af":{"type":"luks1","stripes":4000,"hash":"sha256"},"area":{"type":"raw",
-        "offset":"32768","size":"258048","encryption":"aes-xts-plain64","key_size":64},"kdf":{"type":"pbkdf2","hash":"sha256","iterations":1000,
-        "salt":"SDB/O5rOp1BlQJVGWDWzNoaDETm7BQ7+QFR307xA4E4="}}},"tokens":{"1":{"type":"foo","keyslots":["0"],"x":[2.5,"a/b",null]}},
-        "segments":{"0":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":512}},
-        "digests":{"0":{"type":"pbkdf2","keyslots":["0"],"segments":["0"],"hash":"sha256","iterations":1000,"salt":"AAAA","digest":"AAAA"}},
-        "config":{"json_size":"12288","keyslots_size":"16744448","unknown":{}}}"#,
-    )
-}
-
-fn json(s: &str) -> Value {
-    serde_json::from_str(s).unwrap()
-}
-
-fn is_valid(v: Value) -> bool {
-    Metadata::new(v, HEADER).is_ok()
-}
+use crate::luks2::validate::tests::{good, json, parse};
 
 #[test]
 fn nothing_is_lost() {
-    let v = good();
-    let m = Metadata::new(v.clone(), HEADER).unwrap();
-    assert_eq!(m.text(), v.to_string());
-    assert_eq!(m.keyslot(0).unwrap().key_size, 64);
-    assert_eq!(m.token(1).unwrap().kind, "foo");
-    assert!(m.keyslot_is_bound(0) && !m.keyslot_is_bound(1));
-    assert_eq!(m.segment(0).unwrap().size, None);
-}
-
-/// What the comparison with libcryptsetup does with many more changes, in a virtual machine
-#[test]
-fn what_is_refused() {
-    let with = |path: &str, value: &str| {
-        let mut v = good();
-        *v.pointer_mut(path).unwrap() = json(value);
-        v
-    };
-    for (path, value) in [
-        ("/keyslots", "[]"),
-        ("/keyslots/0/type", "1"),
-        ("/keyslots/0/key_size", "0"),
-        ("/keyslots/0/key_size", "4294967296"),
-        ("/keyslots/0/area/offset", "32768"),
-        ("/keyslots/0/area/offset", r#""0""#),
-        ("/keyslots/0/area/offset", r#""18446744073709551615""#),
-        ("/keyslots/0/area/size", r#""1""#),
-        ("/keyslots/0/area/size", r#""16744449""#),
-        ("/keyslots/0/af/stripes", "1"),
-        ("/keyslots/0/kdf/salt", r#""!""#),
-        ("/tokens/1/keyslots", r#"["7"]"#),
-        ("/digests/0/keyslots", "[]"),
-        ("/digests/0/segments", r#"["1"]"#),
-        ("/segments/0/offset", r#""4096""#),
-        ("/segments/0/size", r#""100""#),
-        ("/segments/0/sector_size", "8192"),
-        ("/segments/0/encryption", r#""aes-xts-plain64 0""#),
-        ("/config/json_size", r#""12287""#),
-        ("/config/keyslots_size", r#""18446744073709547520""#),
-    ] {
-        assert!(!is_valid(with(path, value)), "{path} {value}");
-    }
-    for v in ["1", "[]", "{}", r#"{"config":{}}"#] {
-        assert!(!is_valid(json(v)));
-    }
-    assert!(is_valid(good()));
+    let m = parse(&good()).unwrap();
+    assert_eq!(m.text(), good().to_string());
+    assert_eq!((m.metadata_size(), m.size()), (16384, 16 << 20));
+    assert_eq!(m.key_size_of_slot(0), Some(64));
+    assert_eq!(
+        m.area(0),
+        Some(Area {
+            offset: 32768,
+            size: 258_048
+        })
+    );
+    assert!(m.slot_is_for(0, Some(0)) && !m.slot_is_for(0, Some(1)) && !m.slot_is_for(1, None));
+    assert_eq!((m.data_offset(), m.data_size()), (16 << 20, (0, true)));
 }
 
 #[test]
-fn changes() {
-    let mut m = Metadata::new(good(), HEADER).unwrap();
-    let before = m.clone();
-    // One that is not valid changes nothing.
-    let r = m.change(HEADER, |o| o.remove("digests").map(drop));
-    assert_eq!((r, &m), (Err(Errno::EINVAL), &before));
-    let r = m.change(HEADER, |_| None);
-    assert_eq!((r, &m), (Err(Errno::EINVAL), &before));
-    m.change(HEADER, |o| {
-        o.get_mut("tokens")?.as_object_mut()?.remove("1").map(drop)
-    })
-    .unwrap();
-    assert!(m.tokens.is_empty());
+fn slots() {
+    let mut m = parse(&good()).unwrap();
+    let status = |m: &Metadata, slots: [i32; 5]| slots.map(|s| m.slot_status(s));
+    assert_eq!(
+        status(&m, [0, 1, 32, -1, 31]),
+        [
+            CRYPT_SLOT_ACTIVE_LAST,
+            CRYPT_SLOT_INACTIVE,
+            CRYPT_SLOT_INVALID,
+            CRYPT_SLOT_INVALID,
+            CRYPT_SLOT_INACTIVE
+        ]
+    );
+    let slot = Value::Object(m.get("keyslots", 0).unwrap().clone());
+    m.insert("keyslots", 1, slot).unwrap();
+    m.assign(0, "keyslots", 1, true).unwrap();
+    assert_eq!(status(&m, [0, 1, 2, 3, 4])[..2], [CRYPT_SLOT_ACTIVE; 2]);
+    assert_eq!((m.active_slots(), m.free_slot()), (2, Some(2)));
+    m.remove_slot(0).unwrap();
+    assert_eq!(m.slot_status(1), CRYPT_SLOT_ACTIVE_LAST);
+    assert_eq!(m.get("tokens", 1).unwrap()["keyslots"], json("[]"));
+    // It is for nothing now.
+    m.assign(0, "segments", 0, false).unwrap();
+    assert_eq!(m.slot_status(1), CRYPT_SLOT_UNBOUND);
+    m.remove_slot(1).unwrap();
+    m.erase_unused_digests();
+    assert_eq!(m.section("digests").unwrap().len(), 0);
 }
 
 #[test]
-fn members() {
-    let mut list = json(r#"["1","2"]"#);
-    set_member(&mut list, 3, true).unwrap();
-    set_member(&mut list, 3, true).unwrap();
-    set_member(&mut list, 1, false).unwrap();
-    assert_eq!(list.to_string(), r#"["2","3"]"#);
-    assert!(set_member(&mut Value::Null, 1, true).is_none());
+fn flags() {
+    let mut m = parse(&good()).unwrap();
+    let flags = CRYPT_ACTIVATE_ALLOW_DISCARDS | CRYPT_ACTIVATE_HIGH_PRIORITY;
+    // What cannot be stored is left out.
+    m.set_flags(flags | CRYPT_ACTIVATE_READONLY).unwrap();
+    assert_eq!(
+        m.section("config").unwrap()["flags"],
+        json(r#"["allow-discards","high_priority"]"#)
+    );
+    assert_eq!(m.flags(), flags);
+    m.set_flags(0).unwrap();
+    assert_eq!(m.section("config").unwrap()["flags"], json("[]"));
 }
 
 #[test]
-fn numbers_in_strings() {
-    assert_eq!(parse_u64("18446744073709551615"), Some(u64::MAX));
-    for bad in [
-        "",
-        "-1",
-        "+1",
-        " 1",
-        "1 ",
-        "0x1",
-        "18446744073709551616",
-        "1.0",
-    ] {
-        assert_eq!(parse_u64(bad), None, "{bad:?}");
-    }
-    assert_eq!(number("7", 8), Ok(7));
-    for bad in ["8", "07", "", "x"] {
-        assert!(number(bad, 8).is_err());
-    }
+fn requirements() {
+    let mut m = parse(&good()).unwrap();
+    assert!(m.requirements().is_empty());
+    let which = Requirements::ONLINE_REENCRYPT;
+    assert_eq!(m.set_requirement(which, Some(7)), Err(Errno::EINVAL));
+    m.set_requirement(Requirements::OPAL, Some(1)).unwrap();
+    m.set_requirement(which, Some(1)).unwrap();
+    m.set_requirement(which, Some(2)).unwrap();
+    let mandatory = json(r#"{"mandatory":["opal","online-reencrypt-v2"]}"#);
+    assert_eq!(m.section("config").unwrap()["requirements"], mandatory);
+    assert_eq!(
+        (m.requirements(), m.reencryption_version()),
+        (which | Requirements::OPAL, Some(2))
+    );
+    m.set_requirement(which, None).unwrap();
+    m.set_requirement(Requirements::OPAL, None).unwrap();
+    assert_eq!(m.section("config").unwrap().get("requirements"), None);
+    let mut v = good();
+    v["config"]["requirements"] = json(r#"{"mandatory":["something new"]}"#);
+    assert_eq!(parse(&v).unwrap().requirements(), Requirements::UNKNOWN);
 }

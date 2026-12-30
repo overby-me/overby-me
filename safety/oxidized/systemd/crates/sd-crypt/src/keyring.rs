@@ -48,7 +48,7 @@ pub fn add_key(
     })
 }
 
-fn unlink(key: KeySerial, ring: KeySerial) -> Result {
+pub fn unlink(key: KeySerial, ring: KeySerial) -> Result {
     let (key, ring) = (libc::c_long::from(key), libc::c_long::from(ring));
     // SAFETY: only integers are passed.
     serial(unsafe { libc::syscall(libc::SYS_keyctl, KEYCTL_UNLINK, key, ring) }).map(drop)
