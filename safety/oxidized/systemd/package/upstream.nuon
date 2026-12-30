@@ -1,7 +1,5 @@
 # Programs and libraries that stay upstream's, and why. install.nu fails if it finds one that is neither here nor replaced by ours,
 # and with --complete if a pattern matches nothing any more.
 [
-  {files: "lib/kernel/install.d/{50-depmod,90-loaderentry,90-uki-copy}.install", why: "Scripts, which our kernel-install runs like those of others."}
-  {files: "lib/systemd/systemd-update-helper", why: "A shell script for the scriptlets of rpm."}
   {files: "lib/systemd/tests/**/*", why: "Upstream's own tests, of which only the programs in unit-tests/manual have a counterpart here."}
 ]

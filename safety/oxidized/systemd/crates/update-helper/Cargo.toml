@@ -1,0 +1,17 @@
+[package]
+name = "systemd-update-helper"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later"
+
+[[bin]]
+name = "systemd-update-helper"
+path = "src/main.rs"
+
+[dependencies]
+sd-basic = { path = "../sd-basic" }
+sd-shared = { path = "../sd-shared" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

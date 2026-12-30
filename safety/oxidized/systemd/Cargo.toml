@@ -177,6 +177,7 @@ members = [
   "crates/udev",
   "crates/ukify",
   "crates/update-done",
+  "crates/update-helper",
   "crates/update-utmp",
   "crates/user-runtime-dir",
   "crates/user-sessions",

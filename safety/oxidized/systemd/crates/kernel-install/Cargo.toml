@@ -5,9 +5,28 @@ authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 license = "LGPL-2.1-or-later"
 
+# What the plugins share
+[lib]
+doctest = false
+name = "kernel_install_plugin"
+path = "src/plugins/lib.rs"
+
 [[bin]]
 name = "kernel-install"
 path = "src/main.rs"
+
+# The plugins 50-depmod.install and so on. No program can have such a name in cargo.
+[[bin]]
+name = "kernel-install-50-depmod"
+path = "src/plugins/depmod.rs"
+
+[[bin]]
+name = "kernel-install-90-loaderentry"
+path = "src/plugins/loaderentry.rs"
+
+[[bin]]
+name = "kernel-install-90-uki-copy"
+path = "src/plugins/uki_copy.rs"
 
 [dependencies]
 libc = "0.2"

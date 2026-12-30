@@ -326,7 +326,7 @@ Programs have upstream's names and places. The exceptions:
 | `cryptsetup-token-systemd-{fido2,pkcs11,tpm2}` | `/usr/lib/cryptsetup/libcryptsetup-token-systemd-*.so`. They are shared libraries, but only a program can have the version script that they need |
 | `libpam_systemd.so`, `libpam_systemd_home.so`, `libpam_systemd_loadkey.so` | `/usr/lib/security/pam_systemd*.so` |
 | `libnss_{myhostname,mymachines,resolve,systemd}.so` | `/usr/lib/libnss_*.so.2` |
-| `kernel-install-60-ukify` | `/usr/lib/kernel/install.d/60-ukify.install` |
+| `kernel-install-50-depmod`, `-60-ukify`, `-90-loaderentry`, `-90-uki-copy` | `/usr/lib/kernel/install.d/50-depmod.install` and so on. kernel-install runs all programs there, and one of the same name in `/etc/kernel/install.d` takes the place of ours |
 | `test-*` | `/usr/lib/systemd/tests/unit-tests/manual/`, some of upstream's tests call them |
 
 Links that upstream has as well: `systemctl` as `halt`, `poweroff`, `reboot`, `shutdown`; `systemd-run` as `run0`; `systemd-mount` as

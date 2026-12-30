@@ -74,6 +74,9 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | `NETWORK_GPERF_DIR` | upstream's `src/network`, for networkd: are all settings of the gperf tables there? |
 | `UKIFY_REFERENCE="python3 .../ukify"` | upstream's ukify, with pefile for Python: `cargo test -p ukify --test compare -- --ignored --nocapture` compares messages and images for `$N` command lines of six kinds, `$SEED` for others. sbsign, pesign and openssl are used if they are there |
 | `UKIFY_TESTS=.../src/ukify/test` | upstream's own tests of ukify, which run our program instead: `cargo test -p ukify --test upstream -- --ignored`. What they need is in `tests/upstream.rs` |
+| `KERNEL_INSTALL_PLUGINS_REFERENCE=.../lib/kernel/install.d` | upstream's scripts: `cargo test -p kernel-install --test plugins -- --ignored --nocapture` compares what our plugins do with `$N` trees, in a sandbox with a `/lib/modules` that can be written to |
+| `KERNEL_INSTALL_TEST=.../test-kernel-install.sh` | upstream's test for kernel-install and its plugins, for the same |
+| `UPDATE_HELPER_REFERENCE=.../systemd-update-helper` | upstream's script, for `cargo test -p systemd-update-helper --test compare -- --ignored`, in a sandbox with `/run/systemd/system` and in one without |
 | `SYSTEMD_ANALYZE`, `SYSTEMD_CREDS`, `SYSTEMD_ESCAPE`, `SYSTEMD_FSTAB_GENERATOR`, `SYSTEMD_ID128`, `SYSTEMD_SYSCTL`, `SYSTEMD_SYSTEMCTL`, `SYSTEMD_SYSUSERS`, `SYSTEMD_TMPFILES` | upstream's program of that name, for `tests/differential_vs_c.rs` of the crate. Without it the tests pass and test nothing |
 
 ### Random input

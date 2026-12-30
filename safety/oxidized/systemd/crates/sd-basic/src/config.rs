@@ -175,6 +175,8 @@ pub const DEFAULT_LLMNR: &str = option!("DEFAULT_LLMNR", "yes");
 pub const DEFAULT_MDNS: &str = option!("DEFAULT_MDNS", "yes");
 pub const DEFAULT_TIMEOUT_SEC: u32 = parse_u32(option!("DEFAULT_TIMEOUT_SEC", "90"));
 pub const DEFAULT_USER_TIMEOUT_SEC: u32 = parse_u32(option!("DEFAULT_USER_TIMEOUT_SEC", "90"));
+pub const UPDATE_HELPER_USER_TIMEOUT_SEC: u32 =
+    parse_u32(option!("UPDATE_HELPER_USER_TIMEOUT_SEC", "15"));
 pub const DEFAULT_KILL_USER_PROCESSES: bool =
     parse_bool(option!("DEFAULT_KILL_USER_PROCESSES", "true"));
 pub const FIRST_BOOT_FULL_PRESET: bool = parse_bool(option!("FIRST_BOOT_FULL_PRESET", "false"));

@@ -82,8 +82,7 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 ## Not there at all
 
-- **Accepted**: what is no C in upstream is used as it is: units, rules, configuration, hwdb, catalogs, three plugins of kernel-install and
-  `systemd-update-helper` (shell).
+- **Accepted**: what is no program in upstream is used as it is: units, rules, configuration, hwdb, catalogs, manual pages.
 
 ## The C libraries
 
@@ -315,6 +314,16 @@ libcryptsetup 2.8.8 then.
   eight bytes.
 - **Fixed**: a stub that wants its sections aligned to more than 64 KiB, which the specification does not allow, is refused. Upstream fills
   gigabytes with zeros.
+
+## kernel-install and systemd-update-helper
+
+- **Accepted**: the plugins `50-depmod.install`, `60-ukify.install`, `90-loaderentry.install` and `90-uki-copy.install` and
+  `systemd-update-helper` are no scripts, so nobody can copy one and change a line in it. A copy of upstream's works in their place.
+- **Accepted**: they need no shell and none of its tools, and know by themselves whether they run in a container. os-release is read, not
+  executed. The rest of what a shell says about itself is missing: the line of the script, and `set -x` of `systemd-update-helper` with
+  `$SYSTEMD_LOG_LEVEL=debug` shows its calls of systemctl only.
+- **Fixed**: `90-loaderentry.install remove` removes the entries of that version, with or without a counter. Upstream removes all that begin with
+  the name: those of 6.1.10 along with 6.1.1.
 
 ## Images from the network, updates, installation
 

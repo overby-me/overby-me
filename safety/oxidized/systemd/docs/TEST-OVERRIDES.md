@@ -129,14 +129,15 @@ functions in front of upstream's (`LD_PRELOAD`): 36 of 36, 15 of 15 and 22 of 22
 private to upstream, and ran with a stand-in that starts threads. `sd_json_build()` and the four other variadic functions of
 `sd-json.h` were upstream's, since its programs pass commands that are not in the header. For these there is only `c-tests/sd-json.c`.
 
-### Upstream's tests of ukify
+### Upstream's tests of ukify and kernel-install
 
 `src/ukify/test/test_ukify.py` runs unchanged, but the module that it imports is one of ours, `crates/ukify/tests/upstream/ukify.py`, whose functions
 run our program and give back or raise what it says. 64 of the 67 tests pass like that. `test_shell_join`, `test_round_up` and
 `test_apply_config` are about what no command line shows, and skip themselves. Their vectors are in unit tests of the crate.
 
-`src/kernel-install/test-ukify-install.py` loads the plugin as a module of Python. Its four cases are a unit test in
-`crates/ukify/src/kernel_install.rs`.
+`src/kernel-install/test-kernel-install.sh` passes unchanged with our kernel-install, plugins and ukify. It calls a second script,
+`test-ukify-install.py`, which loads the plugin 60-ukify.install as a module of Python, so it is given `true` instead. The four cases of that one
+are a unit test in `crates/ukify/src/kernel_install.rs`.
 
 ### Ignored unit tests
 
@@ -152,7 +153,8 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 3 | sd-pam, compared with libpam, and with upstream's pam_systemd.so | `$LIBPAM`, `$PAM_SYSTEMD` |
 | 21 | sd-shared and resolved: OpenSSL and the crates of `CRYPTO=rust` compared, with random input, Wycheproof's vectors and certificates of others | libcrypto, libssl, `openssl`, `$WYCHEPROOF`, `$CERTIFICATES` |
 | 3 | sd-fido2: comparisons with libfido2 | libfido2, and one of them root in a VM and `/dev/virtual_nci` |
-| 8 | ukify: comparisons with upstream's program, and [upstream's own tests](#upstreams-tests-of-ukify) | `$UKIFY_REFERENCE`, `$UKIFY_TESTS` |
+| 8 | ukify: comparisons with upstream's program, and [upstream's own tests](#upstreams-tests-of-ukify-and-kernel-install) | `$UKIFY_REFERENCE`, `$UKIFY_TESTS` |
+| 5 | kernel-install, its plugins, and systemd-update-helper: comparisons with upstream's scripts, and upstream's test | `$KERNEL_INSTALL_PLUGINS_REFERENCE`, `$KERNEL_INSTALL_TEST`, `$UPDATE_HELPER_REFERENCE` |
 | 24 | sd-tpm2 | a software TPM |
 | 13 | sd-dissect | root in a VM, mountfsd and nsresourced |
 | 9 | core, BPF programs | root in a VM |
@@ -231,6 +233,7 @@ themselves. TEST names are subtests that passed in a VM with our program in upst
 | hostnamed, hostnamectl | 95 | 4 | 15, 37 | TEST-71, TEST-74 varlinkctl |
 | inhibit, mute-console, socket-activate, mount, run | 86 | 2 | 20, 8, 29, 40, 71 | 82 subtests that use systemd-run; TEST-35, TEST-74, TEST-87 mount |
 | journald, journalctl | 110 | 23 | 6,265 command lines of journalctl; both journald side by side on the fuzz corpora | TEST-04, TEST-44 |
+| kernel-install, its plugins | | 6 | 9,000 trees at random, of which 7,091 succeed, 48 calls for depmod | `test-kernel-install.sh`; TEST-74 introspect-cli |
 | localed, localectl | 144 | 4 | 9, 34 | TEST-73 |
 | logind, loginctl, pam-systemd | 201 | 14 | 73 of 82; in a VM 2,747 lines of six probes | TEST-35 and 25 more |
 | machined, machinectl | 298 | 8 | 22, 49; in a VM 653 of 659 | TEST-13, TEST-25 |
@@ -253,6 +256,7 @@ themselves. TEST names are subtests that passed in a VM with our program in upst
 | tmpfiles, sysusers | 110 | 8 | 77, 44, with the files | TEST-22, TEST-74 sysusers |
 | udevd, udevadm | 313 | 72 | all 1,456 devices of one machine; `test-udev.py` 167 of 167 | TEST-17, TEST-64 |
 | ukify, its plugin | | 21 | 13,400 command lines at random, of which 7,584 succeed: messages, status and images, byte by byte | `test_ukify.py` 64 of 67; TEST-86, TEST-70, TEST-87 bootctl, sysinstall |
+| update-helper | | 1 | 4,320 calls, 1,516 of which succeed and call systemctl | TEST-88 |
 | vconsole-setup | 13 | 4 | 6, and 29 on consoles in a VM, with fonts and keymaps | TEST-73 |
 | vmspawn | | 14 | 662 of 678 with the arguments, files and QMP commands for a stand-in of QEMU, of which 357 succeed; 95 of 117 machines in a VM, the rest but one kind are races | TEST-87 vmspawn, vmspawn-drives, vmspawn-nvram, bind-volume, replace-storage |
 

@@ -3825,6 +3825,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-update-helper"
+version = "0.1.0"
+dependencies = [
+ "sd-basic",
+ "sd-shared",
+ "systemd-shared",
+]
+
+[[package]]
 name = "systemd-update-utmp"
 version = "0.1.0"
 dependencies = [

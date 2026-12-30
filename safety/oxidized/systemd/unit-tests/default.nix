@@ -193,6 +193,8 @@ in
         EFI_ADDON = "${pristine}/usr/lib/systemd/boot/efi/addonx64.efi.stub";
         COMPRESSION_LIBRARIES = lib.makeLibraryPath (with pkgs; [bzip2 lz4 xz zlib zstd]);
         FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
+        KERNEL_INSTALL_PLUGINS_REFERENCE = "${pristine}/usr/lib/kernel/install.d";
+        KERNEL_INSTALL_TEST = "${upstreamSource}/src/kernel-install/test-kernel-install.sh";
         LIBAPPARMOR = "${lib.getLib pkgs.libapparmor}/lib/libapparmor.so.1";
         LIBBLKID = "${lib.getLib pkgs.util-linux}/lib/libblkid.so.1";
         LIBCURL = "${lib.getLib pkgs.curl}/lib/libcurl.so.4";
@@ -227,6 +229,7 @@ in
         SYSTEMD_SYSTEMCTL = "${pristine}/usr/bin/systemctl";
         SYSTEMD_SYSUSERS = "${pristine}/usr/bin/systemd-sysusers";
         SYSTEMD_TMPFILES = "${pristine}/usr/bin/systemd-tmpfiles";
+        UPDATE_HELPER_REFERENCE = "${pristine}/usr/lib/systemd/systemd-update-helper";
         UKIFY_REFERENCE = "python3 ${pristine}/usr/bin/ukify";
         UKIFY_TESTS = "${upstreamSource}/src/ukify/test";
       };
