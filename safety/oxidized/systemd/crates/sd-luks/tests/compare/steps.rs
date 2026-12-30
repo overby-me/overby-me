@@ -106,23 +106,36 @@ fn more_steps(cd: &CryptDevice, f: &[&str]) -> bool {
         "reencrypt_run" => show(cd.reencrypt_run()),
         // What this process has in the keyring of cryptsetup
         "keys" => {
-            let all = std::fs::read_to_string("/proc/keys").unwrap();
-            let mut names: Vec<String> = all
-                .lines()
-                .filter(|l| l.contains("logon") || l.contains("cryptsetup-"))
-                .map(|l| {
-                    let words: Vec<&str> = l.split_whitespace().skip(7).collect();
-                    let name = words.join(" ");
-                    // The last part of the name of a keyring is random.
-                    if name.starts_with("keyring") {
-                        name[..27].to_owned()
-                    } else {
-                        name
-                    }
-                })
-                .collect();
-            names.sort();
-            println!("keys {names:?}");
+            let names = || {
+                let all = std::fs::read_to_string("/proc/keys").unwrap();
+                let all = all
+                    .lines()
+                    .filter(|l| l.contains("logon") || l.contains("cryptsetup-"));
+                let mut names: Vec<String> = all
+                    .map(|l| {
+                        let words: Vec<&str> = l.split_whitespace().skip(7).collect();
+                        let name = words.join(" ");
+                        // The last part of the name of a keyring is random.
+                        if name.starts_with("keyring") {
+                            name[..27].to_owned()
+                        } else {
+                            name
+                        }
+                    })
+                    .collect();
+                names.sort();
+                names
+            };
+            // The kernel takes its time to throw away those of the process before.
+            let mut names_now = names();
+            for _ in 0..50 {
+                if names_now.windows(2).all(|n| n[0] != n[1]) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                names_now = names();
+            }
+            println!("keys {names_now:?}");
         }
         // The first of the damaged headers, and how many. The context is another one each time.
         "damage" => {
