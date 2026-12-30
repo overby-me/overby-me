@@ -456,13 +456,10 @@ fn similar_versions() {
 
 /// With depmod, or a program that says how it was called
 #[test]
-#[ignore = "needs $KERNEL_INSTALL_PLUGINS_REFERENCE"]
+#[ignore = "needs $KERNEL_INSTALL_PLUGINS_REFERENCE, and to write to /lib/modules"]
 fn depmod() {
     let modules = Path::new("/lib/modules");
-    if fs::write(modules.join("test"), "").is_err() {
-        println!("/lib/modules cannot be written to, skipping");
-        return;
-    }
+    fs::write(modules.join("test"), "").expect("/lib/modules has to be there, for root");
     fs::remove_file(modules.join("test")).unwrap();
     let reference = std::env::var("KERNEL_INSTALL_PLUGINS_REFERENCE").unwrap();
     let script = [

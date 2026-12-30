@@ -91,7 +91,13 @@
       for f in file_contexts file_contexts.homedirs; do sefcontext_compile $out/compiled/contexts/files/$f; done
     '';
 
-  # The known answers in the sources of libxcrypt, for sd-crypt.
+  # Disks as BitLocker and TrueCrypt make them, from cryptsetup's tests, for sd-crypt.
+  cryptsetupImages = pkgs.runCommand "cryptsetup-images" {} ''
+    mkdir $out
+    for i in bitlk tcrypt; do tar -xOf ${pkgs.cryptsetup.src} --wildcards "*/tests/$i-images.tar.xz" | tar -xJ -C $out; done
+  '';
+
+  # The known answers in the sources of libxcrypt, for sd-crypt-hash.
   libxcryptTests = pkgs.runCommand "libxcrypt-tests" {} ''
     mkdir $out
     tar -xf ${pkgs.libxcrypt-legacy.src} -C $out --strip-components=2 --wildcards '*/test/ka-table.inc'
@@ -117,6 +123,8 @@
 in
   pkgs.testers.runNixOSTest {
     name = "oxidized-systemd-unit-tests";
+    # An hour is not enough if the computer has other work.
+    globalTimeout = 7500;
 
     nodes.machine = {
       systemd.package = package;
@@ -126,6 +134,8 @@ in
       boot.supportedFilesystems = ["btrfs"];
       # The NFC reader of sd-fido2's tests.
       boot.kernelModules = ["virtual_ncidev"];
+      # A test of sd-dissect gives the kernel a key.
+      boot.kernelParams = ["dm_verity.keyring_unsealed=1"];
       services.resolved.enable = true;
       services.homed.enable = true;
       services.userdbd.enable = true;
@@ -143,6 +153,8 @@ in
       };
       systemd.tmpfiles.rules = [
         "d /run/user/0 0700 root root"
+        # For a test of kernel-install
+        "d /lib/modules"
         # Where the tests look, since they are built without the options of NixOS.
         "L /usr/share/zoneinfo - - - - ${pkgs.tzdata}/share/zoneinfo"
         # For scripts in upstream's test of kernel-install
@@ -221,6 +233,8 @@ in
         BOOT_LOADER = "${bootLoader}/lib/boot-loader.so";
         EFI_ADDON = "${pristine}/usr/lib/systemd/boot/efi/addonx64.efi.stub";
         CAVP_CCM = "${pkgs.python3Packages.cryptography.vectors}/${pkgs.python3.sitePackages}/cryptography_vectors/ciphers/AES/CCM";
+        CRYPTSETUP_IMAGES = cryptsetupImages;
+        SYSTEMD_CRYPTSETUP_TEST_VM = "1";
         COMPRESSION_LIBRARIES = lib.makeLibraryPath (with pkgs; [bzip2 lz4 xz zlib zstd]);
         FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
         KERNEL_INSTALL_PLUGINS_REFERENCE = "${pristine}/usr/lib/kernel/install.d";
@@ -289,7 +303,7 @@ in
       machine.wait_for_unit("multi-user.target")
       machine.wait_for_unit("user@1000.service")
       machine.succeed("nu --no-config-file ${./images.nu} /var/lib/test-images ${pkgs.srcOnly pkgs.util-linux} >&2")
-      status, _ = machine.execute("nu --no-config-file ${./run.nu} ${source} /tmp/logs /var/lib/test-images >&2", timeout=3600)
+      status, _ = machine.execute("nu --no-config-file ${./run.nu} ${source} /tmp/logs /var/lib/test-images >&2", timeout=7200)
       machine.copy_from_machine("/tmp/logs")
       assert status == 0, "unit tests failed, see logs/"
     '';

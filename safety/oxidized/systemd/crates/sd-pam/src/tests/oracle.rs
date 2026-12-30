@@ -823,7 +823,8 @@ fn text(r: &mut Random) -> CString {
         "B=2",
         "=",
         "tty1",
-        "/dev/tty1",
+        // Not one that is there: root would wait for what somebody types.
+        "/dev/ttyZ1",
         "long: a b\tc",
         "svc",
         "wheel",

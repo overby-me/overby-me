@@ -45,9 +45,7 @@ fn child() {
 #[test]
 #[ignore = "wants root in a virtual machine"]
 fn verity() {
-    if !in_vm() {
-        return;
-    }
+    need_vm();
     directory();
     let mut t = Tally::default();
     sh("head -c 4M /dev/urandom > data; truncate -s 1M hash fec; truncate -s 1M small");
@@ -306,9 +304,7 @@ fn verity() {
 #[test]
 #[ignore = "wants root in a virtual machine"]
 fn integrity() {
-    if !in_vm() {
-        return;
-    }
+    need_vm();
     directory();
     let mut t = Tally::default();
     sh("truncate -s 16M disk; head -c 32 /dev/zero | tr '\\0' k > key");
@@ -468,7 +464,7 @@ fn integrity() {
         (
             "the device for the data in use",
             format!(
-                "init {m}\nload_integrity 0 0 hmac(sha256)\nset_data {d}\nsh mkfs.ext4 -qF {d} >/dev/null; mount {d} /mnt\nactivate_key v @key 0\nsh umount /mnt"
+                "init {m}\nload_integrity 0 0 hmac(sha256)\nset_data {d}\nsh mkfs.ext4 -qF {d} >/dev/null; mount --mkdir {d} mounted\nactivate_key v @key 0\nsh umount mounted"
             ),
         ),
     ] {
@@ -500,13 +496,8 @@ fn bitlk_images(dir: &str) -> Vec<(String, std::collections::HashMap<String, Str
 #[test]
 #[ignore = "wants root in a virtual machine, and cryptsetup's images in $CRYPTSETUP_IMAGES"]
 fn bitlk() {
-    let Ok(dir) = std::env::var("CRYPTSETUP_IMAGES") else {
-        return println!("no images, nothing tested");
-    };
-    if !in_vm() {
-        return;
-    }
-    let dir = format!("{dir}/bitlk-images");
+    need_vm();
+    let dir = images("bitlk-images");
     directory();
     let mut t = Tally::default();
     let mut right = 0;
@@ -653,17 +644,12 @@ fn bitlk() {
 #[ignore = "wants root in a virtual machine, and cryptsetup's images in $CRYPTSETUP_IMAGES"]
 fn bitlk_damaged() {
     use std::os::unix::fs::FileExt;
-    let Ok(dir) = std::env::var("CRYPTSETUP_IMAGES") else {
-        return println!("no images, nothing tested");
-    };
-    if !in_vm() {
-        return;
-    }
+    need_vm();
     directory();
     let mut t = Tally::default();
     let (mut opened, mut refused) = (0, 0);
     // The protection of the first is suspended, so that all goes quickly.
-    let good = format!("{dir}/bitlk-images/bitlk-aes-xts-128-clearkey-only.img");
+    let good = images("bitlk-images/bitlk-aes-xts-128-clearkey-only.img");
     sh(&format!("cp --sparse=always {good} good; chmod u+w good"));
     let file = std::fs::File::open("good").unwrap();
     let mut boot = [0; 512];
@@ -786,17 +772,12 @@ fn new_veracrypt(file: &str, passphrase: &[u8], keyfiles: &[Vec<u8>]) {
 #[test]
 #[ignore = "wants root in a virtual machine, and cryptsetup's images in $CRYPTSETUP_IMAGES"]
 fn tcrypt() {
-    let Ok(dir) = std::env::var("CRYPTSETUP_IMAGES") else {
-        return println!("no images, nothing tested");
-    };
-    if !in_vm() {
-        return;
-    }
+    need_vm();
     const LEGACY: u32 = 1;
     const HIDDEN: u32 = 2;
     const SYSTEM: u32 = 8;
     const VERA: u32 = 16;
-    let dir = format!("{dir}/tcrypt-images");
+    let dir = images("tcrypt-images");
     directory();
     let mut t = Tally::default();
     let mut names: Vec<String> = std::fs::read_dir(&dir)

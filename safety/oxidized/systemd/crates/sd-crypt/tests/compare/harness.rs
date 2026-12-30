@@ -150,15 +150,20 @@ impl Tally {
     }
 }
 
-/// Root, and not on somebody's computer
-pub fn in_vm() -> bool {
+/// Root, and not on somebody's computer. A comparison that was asked for and cannot be made is no success.
+pub fn need_vm() {
     // SAFETY: only asks for the user.
     let root = unsafe { libc::geteuid() } == 0;
-    if !root || std::env::var("SYSTEMD_CRYPTSETUP_TEST_VM").is_err() {
-        println!("not root in a virtual machine, nothing tested");
-        return false;
-    }
-    true
+    assert!(
+        root && std::env::var("SYSTEMD_CRYPTSETUP_TEST_VM").is_ok(),
+        "wants root in a virtual machine, see docs/TESTING.md"
+    );
+}
+
+/// A directory of `$CRYPTSETUP_IMAGES`
+pub fn images(name: &str) -> String {
+    let dir = std::env::var("CRYPTSETUP_IMAGES").expect("$CRYPTSETUP_IMAGES, see docs/TESTING.md");
+    format!("{dir}/{name}")
 }
 
 /// What the kernel has, and what is in it

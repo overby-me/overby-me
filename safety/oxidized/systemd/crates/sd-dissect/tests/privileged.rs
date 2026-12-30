@@ -785,11 +785,10 @@ fn verity_devices_are_shared_by_processes() {
         fs::remove_file("/run/verity.d/test.crt").unwrap();
     }
 
-    // Takes dm_verity.keyring_unsealed=1 on the kernel command line.
-    if !trust_in_kernel(&dir.path("test.crt")) {
-        eprintln!("The kernel does not let us add a key, not testing what it verifies.");
-        return;
-    }
+    assert!(
+        trust_in_kernel(&dir.path("test.crt")),
+        "wants dm_verity.keyring_unsealed=1 on the kernel command line, and keyctl"
+    );
     let mount = dir.mount_point("a");
     let m = dissect_and_mount(&dir.path("ext.raw"), &mount, Some(&signed), None).unwrap();
     assert_eq!(dm_devices(), [format!("{hash}-verity")]);

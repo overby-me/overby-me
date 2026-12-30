@@ -97,7 +97,7 @@ def main [source: path, logs: path, images: path] {
                     let status = (
                         with-env ($environment | merge $mode.environment) {
                             try {
-                                ^env -C $directory timeout 900 ...$mode.prefix $test.executable --nocapture ...$mode.arguments o+e> $log
+                                ^env -C $directory timeout 1800 ...$mode.prefix $test.executable --nocapture ...$mode.arguments o+e> $log
                                 0
                             } catch {|error| $error.exit_code? | default 1 }
                         }
