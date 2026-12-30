@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use nix::sys::stat::{major, minor};
 use sd_basic::memory_util::Erased;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error, log_info};
 
 use crate::cipher::CipherSpec;
 use crate::device::{self, Device, SECTOR_SIZE};
@@ -366,13 +366,36 @@ pub fn integrity_name(dm: &Dm, name: &str) -> Option<String> {
     (is_one && number == table.device).then_some(below)
 }
 
+/// Whether there is a node for a device that a table has as `7:0`.
+pub fn has_node(number: &str) -> bool {
+    std::path::Path::new(&format!("/dev/block/{number}")).exists()
+}
+
+/// Says that a device below an active volume is not there, which is no reason to do nothing.
+pub fn report_missing(name: &str, target: &Target) {
+    let is_number = |f: &&str| {
+        f.split_once(':').is_some_and(|(a, b)| {
+            [a, b]
+                .iter()
+                .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+    };
+    let mut fields = target.text().unwrap_or_default().split_ascii_whitespace();
+    if fields.any(|f| is_number(&f) && !has_node(f)) {
+        log_info!("Underlying device for crypt device {name} disappeared.");
+    }
+}
+
 /// `crypt_deactivate_by_name()`, with the devices below that belong to it.
 pub fn deactivate(name: &str, flags: u32) -> Result {
     log_debug!("Deactivating volume {name}.");
     let dm = dm()?;
-    if dm.table(name)?.is_none() {
+    let Some(info) = dm.table(name)? else {
         log_error!("Device {name} is not active.");
         return Err(Errno::ENODEV);
+    };
+    for target in info.targets.iter().take(1) {
+        report_missing(name, target);
     }
     let how = Remove {
         deferred: flags & CRYPT_DEACTIVATE_DEFERRED != 0,

@@ -63,6 +63,9 @@ fn step(cd: &mut Option<CryptDevice>, f: &[&str]) {
             "LUKS1" => CRYPT_LUKS1,
             "LUKS2" => CRYPT_LUKS2,
             "BITLK" => CRYPT_BITLK,
+            "VERITY" => CRYPT_VERITY,
+            "INTEGRITY" => CRYPT_INTEGRITY,
+            "TCRYPT" => CRYPT_TCRYPT,
             other => panic!("{other}"),
         }))),
         // passphrase, key files, flags, PIM

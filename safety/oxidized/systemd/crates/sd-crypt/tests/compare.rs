@@ -190,6 +190,45 @@ fn verity() {
             ),
         );
     }
+    // As systemd opens images: only the type, and the device for the data after that
+    let r = root("--salt aabb");
+    for (what, steps) in [
+        (
+            "loaded by its type",
+            format!(
+                "init {h}\nload VERITY\ninfo\nset_data {d}\ninfo\nactivate_key v hex:{r} 1\n{STATE}\ninit_by_name v\ninfo\nhas_signature\nkey -1 -\ndeactivate v 8"
+            ),
+        ),
+        (
+            "loaded by its type, both devices",
+            format!(
+                "init_data {h} {d}\nload VERITY\ninfo\nactivate_key v hex:{r} 1\ndeactivate v 0"
+            ),
+        ),
+        (
+            "loaded by its type, without the data",
+            format!("init {h}\nload VERITY\nactivate_key v hex:{r} 1\ndeactivate v 0"),
+        ),
+        (
+            "loaded, but it is something else",
+            format!("init {d}\nload VERITY\ninfo\nload INTEGRITY\nload TCRYPT\nload BITLK\ninfo"),
+        ),
+        (
+            "loaded as something else",
+            format!("init {h}\nload INTEGRITY\nload TCRYPT\nload BITLK\ninfo\nload VERITY\ninfo"),
+        ),
+    ] {
+        t.steps(what, "true", &steps);
+    }
+    // In the namespace of a service the devices below can be missing.
+    t.steps(
+        "active, but its devices have no node",
+        "true",
+        &format!(
+            "init {h}\nload VERITY\nset_data {d}\nactivate_key v hex:{r} 1\nsh cp -a {d} data-node; cp -a {h} hash-node; rm {d} {h}\ninit_by_name v\ninfo\n\
+             has_signature\nkey -1 -\nactive v\ndeactivate_by_name v 0\nactive v\nsh mv data-node {d}; mv hash-node {h}"
+        ),
+    );
     // What goes wrong
     let r = root("--salt aabb");
     let wrong = r.replace(['a', '1'], "b");
@@ -381,6 +420,14 @@ fn integrity() {
             );
         }
     }
+    t.steps(
+        "active, but its device has no node",
+        "true",
+        &format!(
+            "init {d}\nload_integrity 0 0 crc32c\nactivate_key v - 0\nsh cp -a {d} node; rm {d}\ninit_by_name v\ninfo\nactive v\n\
+             deactivate_by_name v 0\nactive v\nsh mv node {d}"
+        ),
+    );
     // The tags on another device than the data
     sh("truncate -s 24M data; truncate -s 4M tags");
     let l = loops(&["tags", "data"]);
@@ -932,6 +979,14 @@ fn tcrypt() {
     ] {
         t.steps(what, &prepare, &format!("init test\n{steps}"));
     }
+    t.steps(
+        "active, but its device has no node",
+        &format!("{prepare}; [ -e tc ] || losetup --show -f test > tc"),
+        &format!(
+            "sh ln -sf $(cat tc) link\ninit link\nload_tcrypt {p} - 1 0\nactivate_key v - 0\nsh cp -a $(cat tc) node; rm $(cat tc)\ninit_by_name v\ninfo\n\
+             deactivate_by_name v 0\nactive v\nactive v_1\nsh mv node $(cat tc)"
+        ),
+    );
     // libcryptsetup leaves what it has set up so far.
     let steps = format!(
         "init {good}\nload_tcrypt {p} - 1 0\nsh dmsetup create v_1 --table '0 8 zero'\nactivate_key v - 1\nsh dmsetup ls; dmsetup remove v_1"

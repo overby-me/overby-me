@@ -38,7 +38,8 @@ enum Volume {
     },
     Integrity {
         integrity: Integrity,
-        superblock: Superblock,
+        /// `None` for an active volume whose device is not there
+        superblock: Option<Superblock>,
     },
     Bitlk(Box<Bitlk>),
     Tcrypt(Box<Tcrypt>),
@@ -149,17 +150,21 @@ impl CryptDevice {
             return Err(Errno::ENODEV);
         };
         let target = info.targets.first().ok_or(Errno::ENODEV)?;
-        let device = |number: &str| path_of_number(number).and_then(|p| Device::new(&p));
+        // In the namespace of a service there may be no nodes for what is below. The table says enough without them.
+        crypt::report_missing(name, target);
+        let device = |number: &str| {
+            let path = path_of_number(number).ok()?;
+            crypt::has_node(number).then(|| Device::new(&path).ok())?
+        };
         if let Some(t) = VerityTable::parse(target) {
-            let (data, hashes) = (device(&t.data_device)?, device(&t.hash_device)?);
-            let fec = match &t.fec {
-                None => None,
-                Some(f) => Some(Fec {
+            let (data, hashes) = (device(&t.data_device), device(&t.hash_device));
+            let fec = t.fec.as_ref().and_then(|f| {
+                Some(Fec {
                     device: device(&f.device)?,
                     area_offset: f.start * u64::from(t.data_block_size),
                     roots: f.roots,
-                }),
-            };
+                })
+            });
             let verity = Verity {
                 hash_name: t.algorithm,
                 hash_type: t.hash_type,
@@ -177,16 +182,18 @@ impl CryptDevice {
                 root_hash: Some(t.root_hash),
                 signed: t.signature.is_some(),
             };
-            return Ok(Self::new(Some(hashes), Some(data), volume));
+            return Ok(Self::new(hashes, data, volume));
         }
         if let Some(t) = IntegrityTable::parse(target) {
-            let data = device(&t.device)?;
+            let data = device(&t.device);
             let metadata = match &t.meta_device {
-                Some(m) => device(m)?,
-                None => Rc::clone(&data),
+                Some(m) => device(m),
+                None => data.clone(),
             };
+            let superblock = metadata.as_ref();
+            let superblock = superblock.map(|m| Superblock::read(m, t.offset));
             let volume = Volume::Integrity {
-                superblock: Superblock::read(&metadata, t.offset)?,
+                superblock: superblock.transpose()?,
                 integrity: Integrity {
                     algorithm: t.internal_hash.map(|h| h.name),
                     tag_size: t.tag_size,
@@ -195,24 +202,26 @@ impl CryptDevice {
                     journal_commit_time: t.journal_commit_time,
                 },
             };
-            return Ok(Self::new(Some(metadata), Some(data), volume));
+            return Ok(Self::new(metadata, data, volume));
         }
         let table = bad_table(CryptTable::parse(target))?;
-        let below = device(&table.device)?;
+        let below = device(&table.device);
         let volume = Volume::Unknown {
             cipher: CipherSpec::parse(&table.cipher),
             key_size: table.key.size(),
         };
         if info.uuid.starts_with("CRYPT-BITLK-")
-            && let Ok(volume) = Bitlk::load(&below)
+            && let Some(below) = &below
+            && let Ok(volume) = Bitlk::load(below)
         {
             let volume = Volume::Bitlk(Box::new(volume));
-            return Ok(Self::new(Some(Rc::clone(&below)), Some(below), volume));
+            let device = Some(Rc::clone(below));
+            return Ok(Self::new(device.clone(), device, volume));
         }
         if info.uuid.starts_with("CRYPT-TCRYPT-") {
             return Self::active_tcrypt(&dm, name, &table);
         }
-        let mut cd = Self::new(None, Some(below), volume);
+        let mut cd = Self::new(None, below, volume);
         cd.state.get_mut().active_uuid = Some(info.uuid);
         Ok(cd)
     }
@@ -226,30 +235,40 @@ impl CryptDevice {
             tables.push(bad_table(CryptTable::parse(target))?);
         }
         let last = tables.last().ok_or(Errno::ENODEV)?;
-        let device = Device::new(&path_of_number(&last.device)?)?;
+        let device = if crypt::has_node(&last.device) {
+            Some(Device::new(&path_of_number(&last.device)?)?)
+        } else {
+            None
+        };
         let split = tables
             .iter()
             .map(|t| t.cipher.split_once('-').ok_or(Errno::EINVAL));
         let split = split.collect::<Result<Vec<_>>>()?;
         let ciphers: Vec<&str> = split.iter().map(|s| s.0).collect();
         let size = tables.iter().map(|t| t.key.size()).sum();
-        let volume = Tcrypt::active(&ciphers, split[0].1, size, last.offset, &device);
+        let volume = Tcrypt::active(&ciphers, split[0].1, size, last.offset, device.as_ref());
         let volume = volume.ok_or(Errno::EINVAL)?;
-        Ok(Self::new(
-            None,
-            Some(device),
-            Volume::Tcrypt(Box::new(volume)),
-        ))
+        Ok(Self::new(None, device, Volume::Tcrypt(Box::new(volume))))
     }
 
-    /// `crypt_load()`: reads the header, which has to have this type. Here that can only be [`CRYPT_BITLK`].
+    /// `crypt_load()` without parameters: reads the header, which has to have this type.
     pub fn load<'a>(&self, requested_type: impl Into<Option<&'a CStr>>) -> Result {
-        let mut state = self.state.borrow_mut();
-        let device = Rc::clone(state.metadata()?);
-        if requested_type.into() != Some(CRYPT_BITLK) {
+        let requested = requested_type.into();
+        if requested == Some(CRYPT_VERITY) {
+            let params = VerityParams {
+                fec_device: None,
+                hash_area_offset: 0,
+                fec_area_offset: 0,
+                fec_roots: 0,
+            };
+            return self.load_verity(&params, None);
+        }
+        if requested != Some(CRYPT_BITLK) {
             return Err(Errno::EINVAL);
         }
-        state.volume = Volume::Bitlk(Box::new(Bitlk::load(&device)?));
+        let mut state = self.state.borrow_mut();
+        let volume = Bitlk::load(state.metadata()?)?;
+        state.volume = Volume::Bitlk(Box::new(volume));
         Ok(())
     }
 
@@ -627,7 +646,7 @@ impl CryptDevice {
                 journal_watermark,
                 journal_commit_time,
             },
-            superblock,
+            superblock: Some(superblock),
         };
         Ok(())
     }
@@ -845,7 +864,7 @@ impl State {
     fn activate_integrity(&self, name: Option<&str>, key: &[u8], flags: u32) -> Result {
         let Volume::Integrity {
             integrity,
-            superblock,
+            superblock: Some(superblock),
         } = &self.volume
         else {
             return Err(Errno::EINVAL);

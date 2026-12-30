@@ -145,6 +145,7 @@ impl Tally {
         for message in &self.said {
             println!("said by C: {message}");
         }
+        assert!(self.count() > 0, "nothing was compared");
         assert!(self.different.is_empty(), "{} differ", self.different.len());
     }
 }

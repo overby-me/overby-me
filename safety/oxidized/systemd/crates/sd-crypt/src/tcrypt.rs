@@ -534,13 +534,41 @@ pub struct Setup {
     pub ciphers: Vec<(String, Erased)>,
 }
 
+/// The header for a system is outside of its partition. It can be about one partition, or about the whole disk. The vectors always count
+/// from the beginning of the disk, but somebody may have copied only the partition. This finds out what is most likely. `own` is
+/// where the header is.
+fn find_system(own: &Device, h: &Header, s: &mut Setup) {
+    let size = s.size.take().unwrap_or(0);
+    if let Some((start, _)) = partition(&s.device).or_else(|| partition(own)) {
+        (s.offset, s.iv_offset) = (0, start);
+        return;
+    }
+    let of = |disk| find_partition(disk, s.iv_offset, size);
+    if let Some(p) = of(&s.device).or_else(|| of(own)) {
+        log_debug!("The encrypted system is on the partition {}.", p.path());
+        s.device = p;
+        s.offset = 0;
+    } else if s.device.is_same(own) {
+        s.shared = true;
+        s.size = sectors(h.volume_size);
+        log_error!(
+            "Cannot determine TCRYPT system partition offset, activating whole encrypted area."
+        );
+    } else {
+        s.offset = 0;
+        log_error!(
+            "Cannot determine TCRYPT system partition offset, activating device as a system partition."
+        );
+    }
+}
+
 pub struct Tcrypt {
     /// `None` for an active volume, whose header needs a passphrase that nobody has
     header: Option<Header>,
     pub chain: Chain,
     flags: u32,
-    /// Where the header is
-    device: Rc<Device>,
+    /// Where the header is. An active volume may have lost it.
+    device: Option<Rc<Device>>,
     active_offset: u64,
 }
 
@@ -578,7 +606,7 @@ impl Tcrypt {
                         header: Some(header),
                         chain,
                         flags: p.flags,
-                        device: Rc::clone(device),
+                        device: Some(Rc::clone(device)),
                     });
                 }
                 Err(e) => result = e,
@@ -593,7 +621,7 @@ impl Tcrypt {
         mode: &str,
         key_size: usize,
         offset: u64,
-        device: &Rc<Device>,
+        device: Option<&Rc<Device>>,
     ) -> Option<Self> {
         let is = |c: &Chain| {
             c.mode() == mode
@@ -605,7 +633,7 @@ impl Tcrypt {
             header: None,
             chain,
             flags: 0,
-            device: Rc::clone(device),
+            device: device.cloned(),
             active_offset: offset,
         })
     }
@@ -629,7 +657,8 @@ impl Tcrypt {
                 // Such a volume ends where the old hidden header begins.
                 let end = self
                     .device
-                    .size()
+                    .as_ref()
+                    .and_then(|d| d.size().ok())
                     .unwrap_or(0)
                     .checked_sub(h.hidden_volume_size);
                 return end
@@ -692,38 +721,12 @@ impl Tcrypt {
             ciphers: ciphers.collect(),
         };
         if self.flags & CRYPT_TCRYPT_SYSTEM_HEADER != 0 {
-            self.find_system(h, &mut setup);
+            let own = self.device.as_ref().ok_or(Errno::ENOTSUP)?;
+            find_system(own, h, &mut setup);
         } else if self.flags & CRYPT_TCRYPT_HIDDEN_HEADER != 0 {
             setup.size = sectors(h.hidden_volume_size);
         }
         Ok(setup)
-    }
-
-    /// The header for a system is outside of its partition. It can be about one partition, or about the whole disk. The vectors always count
-    /// from the beginning of the disk, but somebody may have copied only the partition. This finds out what is most likely.
-    fn find_system(&self, h: &Header, s: &mut Setup) {
-        let size = s.size.take().unwrap_or(0);
-        if let Some((start, _)) = partition(&s.device).or_else(|| partition(&self.device)) {
-            (s.offset, s.iv_offset) = (0, start);
-            return;
-        }
-        let of = |disk| find_partition(disk, s.iv_offset, size);
-        if let Some(p) = of(&s.device).or_else(|| of(&self.device)) {
-            log_debug!("The encrypted system is on the partition {}.", p.path());
-            s.device = p;
-            s.offset = 0;
-        } else if s.device.is_same(&self.device) {
-            s.shared = true;
-            s.size = sectors(h.volume_size);
-            log_error!(
-                "Cannot determine TCRYPT system partition offset, activating whole encrypted area."
-            );
-        } else {
-            s.offset = 0;
-            log_error!(
-                "Cannot determine TCRYPT system partition offset, activating device as a system partition."
-            );
-        }
     }
 }
 

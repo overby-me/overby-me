@@ -248,7 +248,7 @@ fn sizes() {
 fn an_active_volume() {
     let path = file("active", b"");
     let device = Device::new(&path).unwrap();
-    let active = |c: &[&str], mode, size| Tcrypt::active(c, mode, size, 256, &device);
+    let active = |c: &[&str], mode, size| Tcrypt::active(c, mode, size, 256, Some(&device));
     let v = active(&["serpent", "twofish", "aes"], "xts-plain64", 192).unwrap();
     assert_eq!(
         (v.chain.name().as_str(), v.data_offset()),
