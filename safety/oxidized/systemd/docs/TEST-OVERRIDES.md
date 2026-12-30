@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 385 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 391 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -170,7 +170,8 @@ three more.
 | libfido2 1.17.0, `regress` | written anew | 73 | 11 | 11 | 42 make or read a proof that a token has made a credential or has it, which systemd never looks at, 14 are for keys of other kinds and compression, 6 for setting a PIN, resetting a token and waiting less than we do. With the data in its files the same test has libfido2 answer the same questions, but for the 6 cases with keys |
 | libfido2 1.17.0, `fuzz/wiredata_*.h` | data | 20 | 20 | 20 | its release has these recorded answers of tokens, but not the corpora of the fuzzers. Each one is the answer to 6 questions, as it is and damaged, and ours comes to the same as libfido2 |
 | Project Wycheproof, as in BoringSSL 0.20261105.0 | data | 144,395 | 32,469 | 32,463 | 66,895 for other ciphers, 21,869 for other curves, 23,162 for other algorithms and formats, among them ML-DSA and JSON. The 6 are keys whose two primes differ a lot in size, which `CRYPTO=rust` refuses. OpenSSL 4.1.1 accepts 20 keys that it should not: their curve is given by numbers |
-| libapparmor 5.0.2 | not run | 6 | 0 | 0 | its programs are linked with the static library, so ours cannot take its place, and 4 of them are for messages in the log. Its license does not let us read them. The tests of the whole system in AppArmor's `tests/regression` were not run either |
+| acl 2.4.0, `test/*.run` and `test/root/*.run` | run, by `getfacl` and `setfacl` with ours | 414 | 414 | 414 | 14 scripts, 133 of whose commands run one of the two. Ours reads and writes the attributes, makes a list of a mode, calculates masks, and writes short texts. What else the tools call comes from libacl, such as `acl_check()` and `acl_equiv_mode()`, since no program of systemd asks whether a list is the same as a mode. `test/nfs` wants a server for NFS |
+| libapparmor 5.0.2 | not run | 6 | 0 | 0 | none of the 6 programs asks a library for one of the 8 functions that we have, as their tables of symbols show. 4 are for messages in the log. `tst_features` and `tst_kernel` have files of the library itself compiled in, with 4 of the 8 functions among all others, so ours cannot take their place. The license does not let us read them. The tests of the whole system in AppArmor's `tests/regression` were not run either |
 | p11-kit 0.26.5, the 22 programs in `p11-kit/` | run | 682 | 121 | 121 | [below](#tests-of-p11-kit) |
 | tpm2-tss 4.2.2, ESYS on a TPM in software | run | 103 | 26 | 26 | 70 that also call a function that systemd does not, such as `Esys_Sign()`, 2 for XOR instead of AES for the parameters, 2 for a session in `Esys_GetCapability()`, 1 each for `TPM2_CAP_ACT`, attached components, and `NULL` instead of a structure |
 | tpm2-tss 4.2.2, ESYS with a TPM that is lost, busy, or says no | run | 351 | 108 | 108 | 240 for functions that systemd does not call, 3 for the creation data of a primary key |
@@ -285,7 +286,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 |-|-|-|
 | 92 | 38 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
-| 30 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$COMPRESSION_TESTS`, `$LIBMOUNT`, `$LIBPCRE2`, `$PCRE2_TESTS`, `$UNICODE_DATA`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE` |
+| 36 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$COMPRESSION_TESTS`, `$LIBMOUNT`, `$LIBACL_TESTS` with `$NSS_WRAPPER` and `$LIBSYSTEMD_SHARED`, `$LIBPCRE2`, `$PCRE2_TESTS`, `$UNICODE_DATA`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE`, and root in a VM for one |
 | 14 | sd-http, sd-tls and journal-remote: compared with libcurl, [curl's own tests, x509-limbo, those of BoringSSL and OpenSSL, and tlsfuzzer](#tests-of-the-c-libraries) | `$LIBCURL`, and some minutes for one, `$CURL_TESTS`, and perl, stunnel, nghttpx and openssl for one, `$LIMBO`, `$LIBCRYPTO` and `$LIBGNUTLS`, `$BORINGSSL_TESTS`, `$OPENSSL_TESTS`, `$TLSFUZZER` |
 | 4 | sd-pam: compared with libpam, with upstream's pam_systemd.so, and [Linux-PAM's own tests](#tests-of-the-c-libraries) | `$LIBPAM`, `$PAM_SYSTEMD`, `$LINUX_PAM_TESTS` |
 | 25 | sd-shared and resolved: OpenSSL and the crates of `CRYPTO=rust` compared, with random input, [the vectors of OpenSSL and Wycheproof](#tests-of-the-c-libraries) and certificates of others | libcrypto, libssl, `openssl`, `$OPENSSL_TESTS`, `$WYCHEPROOF`, `$CERTIFICATES` |

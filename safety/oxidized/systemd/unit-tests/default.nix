@@ -284,6 +284,12 @@ in
         FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
         KERNEL_INSTALL_PLUGINS_REFERENCE = "${pristine}/usr/lib/kernel/install.d";
         KERNEL_INSTALL_TEST = "${upstreamSource}/src/kernel-install/test-kernel-install.sh";
+        # For comparisons with upstream's programs, libraries and BPF programs
+        PRISTINE = pristine;
+        LIBSYSTEMD_SHARED = "${pristine}/usr/lib/systemd/libsystemd-shared-262.so";
+        LIBBPF = "${lib.getLib pkgs.libbpf}/lib/libbpf.so.1";
+        LIBACL_TESTS = testsOfLibraries.acl;
+        NSS_WRAPPER = "${pkgs.nss_wrapper}/lib/libnss_wrapper.so";
         LIBAPPARMOR = "${lib.getLib pkgs.libapparmor}/lib/libapparmor.so.1";
         LIBBLKID = "${lib.getLib pkgs.util-linux}/lib/libblkid.so.1";
         BORINGSSL_TESTS = testsOfLibraries.boringssl;

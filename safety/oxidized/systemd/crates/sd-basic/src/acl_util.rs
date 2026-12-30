@@ -1,5 +1,6 @@
 //! `src/shared/acl-util.c`: access control lists. These are read and written in the format of the
-//! extended attribute, without libacl.
+//! extended attribute, without libacl. What it does in between, above all with lists that are written as text, is taken from its
+//! acl_from_text.c, __acl_to_any_text.c, __acl_from_xattr.c and libmisc/, which are LGPL-2.1-or-later as well.
 
 use std::os::fd::{AsRawFd, BorrowedFd};
 
@@ -82,24 +83,34 @@ impl Acl {
                 0x20 => AclTag::Other,
                 _ => return Err(Errno::EINVAL),
             };
-            let perm = AclPerm::from_bits_truncate(u16::from_le_bytes([e[2], e[3]]));
+            let id = match tag {
+                AclTag::User | AclTag::Group => u32::from_le_bytes([e[4], e[5], e[6], e[7]]),
+                _ => UNDEFINED_ID,
+            };
             Ok(AclEntry {
                 tag,
-                perm,
-                id: u32::from_le_bytes([e[4], e[5], e[6], e[7]]),
+                // If there are any that we do not know, the kernel decides about them when they are written.
+                perm: AclPerm::from_bits_retain(u16::from_le_bytes([e[2], e[3]])),
+                id,
             })
         });
-        Ok(Self {
+        let mut acl = Self {
             entries: entries.collect::<Result<_>>()?,
-        })
+        };
+        acl.sort();
+        Ok(acl)
+    }
+
+    fn sort(&mut self) {
+        self.entries.sort_by_key(|e| (e.tag, e.id));
     }
 
     /// The kernel insists on the order.
     fn to_xattr(&self) -> Vec<u8> {
-        let mut entries = self.entries.clone();
-        entries.sort_by_key(|e| (e.tag, e.id));
+        let mut sorted = self.clone();
+        sorted.sort();
         let mut value = XATTR_VERSION.to_le_bytes().to_vec();
-        for e in entries {
+        for e in sorted.entries {
             value.extend_from_slice(&(e.tag as u16).to_le_bytes());
             value.extend_from_slice(&e.perm.bits().to_le_bytes());
             value.extend_from_slice(&e.id.to_le_bytes());
@@ -110,8 +121,8 @@ impl Acl {
     /// `acl_get_fd()`
     pub fn get_fd(fd: BorrowedFd<'_>) -> Result<Self> {
         match fgetxattr_malloc(fd, XATTR_ACCESS) {
-            Ok(value) => Self::from_xattr(&value),
-            Err(Errno::ENODATA) => Ok(Self::from_mode(fstat(fd)?.st_mode)),
+            Ok(value) if !value.is_empty() => Self::from_xattr(&value),
+            Ok(_) | Err(Errno::ENODATA) => Ok(Self::from_mode(fstat(fd)?.st_mode)),
             Err(e) => Err(e),
         }
     }
@@ -134,6 +145,12 @@ impl Acl {
         if has(&[AclTag::Mask]) || !has(&[AclTag::User, AclTag::Group]) {
             return false;
         }
+        self.calc_mask();
+        true
+    }
+
+    /// `acl_calc_mask()`: a mask that does not take anything away, instead of the one that is there.
+    pub fn calc_mask(&mut self) {
         let limited = [AclTag::User, AclTag::GroupObj, AclTag::Group];
         let perm = self
             .entries
@@ -141,12 +158,12 @@ impl Acl {
             .filter(|e| limited.contains(&e.tag))
             .map(|e| e.perm)
             .collect();
+        self.entries.retain(|e| e.tag != AclTag::Mask);
         self.entries.push(AclEntry {
             tag: AclTag::Mask,
             perm,
             id: UNDEFINED_ID,
         });
-        true
     }
 }
 
@@ -171,70 +188,224 @@ pub fn inode_type_can_acl(mode: libc::mode_t) -> bool {
     mode & libc::S_IFMT != libc::S_IFLNK
 }
 
-/// `getpwnam()` or `getgrnam()`, or a number.
-fn acl_id(s: &str, lookup: impl FnOnce(&str) -> nix::Result<Option<u32>>) -> Result<u32> {
-    match s.parse() {
-        Ok(id) => Ok(id),
-        Err(_) => lookup(s).unwrap_or(None).ok_or(Errno::EINVAL),
+/// `strtoul()` with base 0, for all of the text. C wraps around if there is a minus sign.
+fn parse_c_unsigned(s: &[u8]) -> Option<u64> {
+    let s = s.trim_ascii_start();
+    let s = s.strip_prefix(b"\x0b").unwrap_or(s);
+    let (negative, s) = match s {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        _ => (false, s),
+    };
+    let (base, digits) = match s {
+        [b'0', b'x' | b'X', rest @ ..] if !rest.is_empty() => (16, rest),
+        [b'0', rest @ ..] if !rest.is_empty() => (8, rest),
+        _ => (10, s),
+    };
+    if digits.is_empty() {
+        return None;
     }
+    let mut n = 0u64;
+    for c in digits {
+        let digit = (*c as char).to_digit(base)?;
+        // It stops at the largest number.
+        n = n
+            .checked_mul(base.into())
+            .and_then(|n| n.checked_add(digit.into()))
+            .unwrap_or(u64::MAX);
+    }
+    Some(if negative && n != u64::MAX {
+        n.wrapping_neg()
+    } else {
+        n
+    })
 }
 
-impl AclEntry {
-    /// `tag:qualifier:permissions`, where the first letter of the tag is sufficient.
-    fn from_text(s: &str) -> Result<Self> {
-        let (tag, rest) = s.trim_start().split_once(':').ok_or(Errno::EINVAL)?;
-        let is = |name: &str| tag == name || tag == &name[..1];
-        let (user, group, mask, other) = (is("user"), is("group"), is("mask"), is("other"));
-
-        let (tag, id, perms) = if user || group {
-            let (qualifier, perms) = rest.split_once(':').ok_or(Errno::EINVAL)?;
-            match (qualifier, user) {
-                ("", true) => (AclTag::UserObj, UNDEFINED_ID, perms),
-                ("", false) => (AclTag::GroupObj, UNDEFINED_ID, perms),
-                (name, true) => {
-                    let lookup =
-                        |n: &str| Ok(nix::unistd::User::from_name(n)?.map(|u| u.uid.as_raw()));
-                    (AclTag::User, acl_id(name, lookup)?, perms)
-                }
-                (name, false) => {
-                    let lookup =
-                        |n: &str| Ok(nix::unistd::Group::from_name(n)?.map(|g| g.gid.as_raw()));
-                    (AclTag::Group, acl_id(name, lookup)?, perms)
-                }
+/// `get_id()`: small negative numbers are those of 16 bits, such as -2 for 65534.
+fn parse_id(s: &[u8]) -> Option<u32> {
+    let is_space = |b: &u8| b.is_ascii_whitespace() || *b == 0x0b;
+    let s = &s[s.iter().take_while(|b| is_space(b)).count()..];
+    let id = match s {
+        [b'-', rest @ ..] => {
+            let n = parse_c_unsigned(rest)?;
+            if n > 0x7fff {
+                return None;
             }
-        } else if mask || other {
-            // The qualifier is always empty here, and may be left out.
-            let perms = rest.strip_prefix(':').unwrap_or(rest);
-            (
-                if mask { AclTag::Mask } else { AclTag::Other },
-                UNDEFINED_ID,
-                perms,
-            )
-        } else {
-            return Err(Errno::EINVAL);
-        };
-
-        let mut perm = AclPerm::empty();
-        let perms = perms.trim();
-        if !(1..=3).contains(&perms.len()) {
-            return Err(Errno::EINVAL);
+            n.wrapping_neg() & 0xffff
         }
-        for c in perms.bytes() {
-            let p = match c {
+        _ => parse_c_unsigned(s)?,
+    };
+    u32::try_from(id).ok().filter(|id| *id != UNDEFINED_ID)
+}
+
+/// What the text says about colons and the like in names.
+fn quote(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            ':' | ',' | ' ' | '\t' | '\n' | '\r' => out.push_str(&format!("\\{:03o}", c as u32)),
+            '\\' => out.push_str("\\\\"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The contrary. What is after a NUL does not count.
+fn unquote(s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut rest = s;
+    while let [c, tail @ ..] = rest {
+        rest = tail;
+        match (c, tail) {
+            (b'\\', [a @ b'0'..=b'7', b @ b'0'..=b'7', c @ b'0'..=b'7', tail @ ..]) => {
+                let octal = [a, b, c].iter().fold(0u8, |n, d| (n << 3) | (**d - b'0'));
+                out.push(octal);
+                rest = tail;
+            }
+            (b'\\', [b'\\', tail @ ..]) => {
+                out.push(b'\\');
+                rest = tail;
+            }
+            _ => out.push(*c),
+        }
+    }
+    if let Some(end) = out.iter().position(|c| *c == 0) {
+        out.truncate(end);
+    }
+    out
+}
+
+/// A list as text, from the front. There is a NUL after the end, as in C.
+struct Text<'a>(&'a [u8]);
+
+impl<'a> Text<'a> {
+    fn peek(&self) -> u8 {
+        self.0.first().copied().unwrap_or(0)
+    }
+
+    fn skip(&mut self, n: usize) -> &'a [u8] {
+        let (skipped, rest) = self.0.split_at(n);
+        self.0 = rest;
+        skipped
+    }
+
+    fn skip_if(&mut self, c: u8) {
+        if self.peek() == c {
+            self.skip(1);
+        }
+    }
+
+    /// Whitespace, and a comment after it up to the end of its line
+    fn skip_space(&mut self) {
+        let n = |s: &[u8], f: fn(u8) -> bool| s.iter().take_while(|c| f(**c)).count();
+        self.skip(n(self.0, |c| matches!(c, b' ' | b'\t' | b'\n' | b'\r')));
+        if self.peek() == b'#' {
+            self.skip(n(self.0, |c| c != b'\n'));
+        }
+    }
+
+    /// The name of a tag or its first letter, and a colon if there is one.
+    fn skip_tag(&mut self, name: &str) {
+        let n = if self.0.starts_with(name.as_bytes()) {
+            name.len()
+        } else {
+            1
+        };
+        self.skip(n);
+        self.skip_space();
+        self.skip_if(b':');
+    }
+
+    /// A user or a group, unless it is empty.
+    fn qualifier(&mut self) -> Option<Vec<u8>> {
+        let mut end = Text(self.0);
+        end.skip_space();
+        let is_end = |c: &u8| matches!(c, b'\r' | b'\n' | b':' | b',');
+        let more = end.0.iter().position(is_end).unwrap_or(end.0.len());
+        let token = self.skip(self.0.len() - end.0.len() + more);
+        self.skip_if(b':');
+        (!token.is_empty()).then(|| unquote(token))
+    }
+
+    fn permissions(&mut self) -> Result<AclPerm> {
+        let mut perm = AclPerm::empty();
+        for i in 0..3 {
+            let p = match self.peek() {
                 b'r' => AclPerm::READ,
                 b'w' => AclPerm::WRITE,
                 b'x' => AclPerm::EXECUTE,
-                b'-' => continue,
-                _ => return Err(Errno::EINVAL),
+                b'-' => AclPerm::empty(),
+                _ if i == 0 => return Err(Errno::EINVAL),
+                _ => break,
             };
-            if perm.contains(p) {
+            if !p.is_empty() && perm.contains(p) {
                 return Err(Errno::EINVAL);
             }
             perm |= p;
+            self.skip(1);
         }
-        Ok(Self { tag, perm, id })
+        Ok(perm)
     }
 
+    /// `parse_acl_entry()`
+    fn entry(&mut self) -> Result<AclEntry> {
+        self.skip_space();
+        let (tag, id) = match self.peek() {
+            b'u' => {
+                self.skip_tag("user");
+                match self.qualifier() {
+                    Some(name) => {
+                        let lookup =
+                            |n: &str| Ok(nix::unistd::User::from_name(n)?.map(|u| u.uid.as_raw()));
+                        (AclTag::User, acl_id(&name, lookup)?)
+                    }
+                    None => (AclTag::UserObj, UNDEFINED_ID),
+                }
+            }
+            b'g' => {
+                self.skip_tag("group");
+                match self.qualifier() {
+                    Some(name) => {
+                        let lookup =
+                            |n: &str| Ok(nix::unistd::Group::from_name(n)?.map(|g| g.gid.as_raw()));
+                        (AclTag::Group, acl_id(&name, lookup)?)
+                    }
+                    None => (AclTag::GroupObj, UNDEFINED_ID),
+                }
+            }
+            tag @ (b'm' | b'o') => {
+                let (tag, name) = if tag == b'm' {
+                    (AclTag::Mask, "mask")
+                } else {
+                    (AclTag::Other, "other")
+                };
+                self.skip_tag(name);
+                // The empty qualifier may be left out.
+                self.skip_space();
+                self.skip_if(b':');
+                (tag, UNDEFINED_ID)
+            }
+            _ => return Err(Errno::EINVAL),
+        };
+        Ok(AclEntry {
+            tag,
+            perm: self.permissions()?,
+            id,
+        })
+    }
+}
+
+/// A number, or a name.
+fn acl_id(name: &[u8], lookup: impl FnOnce(&str) -> nix::Result<Option<u32>>) -> Result<u32> {
+    if let Some(id) = parse_id(name) {
+        return Ok(id);
+    }
+    let name = std::str::from_utf8(name).map_err(|_e| Errno::EINVAL)?;
+    lookup(name)?.ok_or(Errno::EINVAL)
+}
+
+impl AclEntry {
     /// For which there can be only one entry in a list.
     fn same_subject(&self, other: &Self) -> bool {
         self.tag == other.tag
@@ -245,24 +416,34 @@ impl AclEntry {
 impl Acl {
     /// `acl_from_text()`
     pub fn from_text(s: &str) -> Result<Self> {
-        Ok(Self {
-            entries: s
-                .split(',')
-                .map(AclEntry::from_text)
-                .collect::<Result<_>>()?,
-        })
+        let mut text = Text(s.as_bytes());
+        let mut acl = Self {
+            entries: Vec::new(),
+        };
+        while text.peek() != 0 {
+            acl.entries.push(text.entry()?);
+            text.skip_space();
+            if text.peek() == b',' {
+                text.skip(1);
+                text.skip_space();
+            }
+        }
+        acl.sort();
+        Ok(acl)
     }
 
     /// `acl_to_any_text()` with commas and `TEXT_ABBREVIATE`
     pub fn to_text(&self) -> String {
-        let mut entries = self.entries.clone();
-        entries.sort_by_key(|e| (e.tag, e.id));
+        let user = |uid| nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid));
+        let group = |gid| nix::unistd::Group::from_gid(nix::unistd::Gid::from_raw(gid));
+        let name =
+            |name: Option<String>, id: u32| name.map_or_else(|| id.to_string(), |n| quote(&n));
         let entry = |e: &AclEntry| {
             let (tag, name) = match e.tag {
                 AclTag::UserObj => ("u", String::new()),
-                AclTag::User => ("u", crate::user_util::uid_to_name(e.id)),
+                AclTag::User => ("u", name(user(e.id).ok().flatten().map(|u| u.name), e.id)),
                 AclTag::GroupObj => ("g", String::new()),
-                AclTag::Group => ("g", gid_to_name(e.id)),
+                AclTag::Group => ("g", name(group(e.id).ok().flatten().map(|g| g.name), e.id)),
                 AclTag::Mask => ("m", String::new()),
                 AclTag::Other => ("o", String::new()),
             };
@@ -274,16 +455,20 @@ impl Acl {
                 perm(AclPerm::EXECUTE, 'x')
             )
         };
-        entries.iter().map(entry).collect::<Vec<_>>().join(",")
+        let mut sorted = self.clone();
+        sorted.sort();
+        let entries: Vec<_> = sorted.entries.iter().map(entry).collect();
+        entries.join(",")
     }
 
     /// `acl_get_file()`, for a descriptor that can also be opened with `O_PATH`.
     pub fn get_at(fd: BorrowedFd<'_>, type_: AclType) -> Result<Self> {
         match getxattr_at_malloc(fd, "", type_.xattr(), libc::AT_EMPTY_PATH) {
-            Ok(value) => Self::from_xattr(&value),
-            Err(Errno::ENODATA) => {
+            Ok(value) if !value.is_empty() => Self::from_xattr(&value),
+            Ok(_) | Err(Errno::ENODATA) => {
                 let mode = fstat(fd)?.st_mode;
                 match type_ {
+                    _ if mode & libc::S_IFMT == libc::S_IFLNK => Err(Errno::EOPNOTSUPP),
                     AclType::Access => Ok(Self::from_mode(mode)),
                     AclType::Default if mode & libc::S_IFMT == libc::S_IFDIR => Ok(Self {
                         entries: Vec::new(),
@@ -482,31 +667,18 @@ pub fn devnode_acl(fd: BorrowedFd<'_>, uids: &[libc::uid_t]) -> Result {
         return Ok(());
     }
 
-    // As acl_calc_mask() does: always there, and what the entries need now.
-    let limited = [AclTag::User, AclTag::GroupObj, AclTag::Group];
-    let perm = acl
-        .entries
-        .iter()
-        .filter(|e| limited.contains(&e.tag))
-        .map(|e| e.perm)
-        .collect();
-    acl.entries.retain(|e| e.tag != AclTag::Mask);
-    acl.entries.push(AclEntry {
-        tag: AclTag::Mask,
-        perm,
-        id: UNDEFINED_ID,
-    });
+    acl.calc_mask();
     acl.set_at(fd, AclType::Access)
 }
 
 /// The groups that the default list of a directory names, and whether we are in one of them.
 pub fn acl_search_groups(path: &str) -> Result<(bool, Vec<String>)> {
     let acl = match getxattr_malloc(path, "system.posix_acl_default") {
-        Ok(value) => Acl::from_xattr(&value)?,
-        Err(Errno::ENODATA) if std::path::Path::new(path).is_dir() => Acl {
+        Ok(value) if !value.is_empty() => Acl::from_xattr(&value)?,
+        Ok(_) | Err(Errno::ENODATA) if std::path::Path::new(path).is_dir() => Acl {
             entries: Vec::new(),
         },
-        Err(Errno::ENODATA) => return Err(Errno::EACCES),
+        Ok(_) | Err(Errno::ENODATA) => return Err(Errno::EACCES),
         Err(e) => return Err(e),
     };
     let gids: Vec<_> = acl
@@ -522,3 +694,7 @@ pub fn acl_search_groups(path: &str) -> Result<(bool, Vec<String>)> {
 #[cfg(test)]
 #[path = "tests/acl_util.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/acl_oracle.rs"]
+mod oracle;

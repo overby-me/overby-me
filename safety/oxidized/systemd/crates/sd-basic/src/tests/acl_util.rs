@@ -81,8 +81,8 @@ fn make_read_only_and_writable() {
 fn acl_text_both_ways() {
     let acl = Acl::from_text("user::rwx,group::r-x,u:1000001:rw,mask::r,other:x").unwrap();
     assert_eq!(acl.to_text(), "u::rwx,u:1000001:rw-,g::r-x,m::r--,o::--x");
+    assert_eq!(Acl::from_text("").unwrap().entries, []);
     for bad in [
-        "",
         "u::",
         "u:rwx",
         "x::r",
@@ -93,6 +93,83 @@ fn acl_text_both_ways() {
     ] {
         assert!(Acl::from_text(bad).is_err(), "{bad}");
     }
+}
+
+/// All that libacl reads, `acl_oracle.rs` compares many more with it.
+#[test]
+fn acl_text_as_in_libacl() {
+    let text = |s: &str| Acl::from_text(s).map(|a| a.to_text());
+    // Numbers are octal and hexadecimal as well, and small negative ones have 16 bits.
+    for (id, number) in [
+        ("010", 8),
+        ("0x1f", 31),
+        ("-2", 65534),
+        (" 5", 5),
+        ("+7", 7),
+    ] {
+        let acl = Acl::from_text(&format!("u:{id}:r")).unwrap();
+        assert_eq!(acl.entries[0].id, number, "{id}");
+    }
+    for id in [
+        "4294967295",
+        "4294967296",
+        "-32768",
+        "0x",
+        "09",
+        "1e3",
+        "\\061\\000x:\\0",
+    ] {
+        assert_eq!(text(&format!("u:{id}:r")), Err(Errno::EINVAL), "{id}");
+    }
+    assert_eq!(text("u:\\061\\062:r"), Ok("u:12:r--".to_owned()));
+    assert_eq!(
+        text("user::rwx # the owner\ng::-,\to:r-"),
+        Ok("u::rwx,g::---,o::r--".to_owned())
+    );
+    assert_eq!(text("u::rwx,"), Ok("u::rwx".to_owned()));
+    assert_eq!(text("u:: rwx"), Err(Errno::EINVAL));
+}
+
+#[test]
+fn acl_attributes_as_in_libacl() {
+    // The version, then for each entry its kind, its permissions and an ID
+    let entry = |tag: u8, perm: u8, id: u32| [&[tag, 0, perm, 0][..], &id.to_le_bytes()].concat();
+    let attribute = |entries: &[Vec<u8>]| [&[2, 0, 0, 0][..], &entries.concat()].concat();
+    let read = |b: &[u8]| Acl::from_xattr(b).map(|a| a.to_xattr());
+
+    assert_eq!(read(&attribute(&[])), Ok(attribute(&[])));
+    // An entry without an ID may have a number there, which means nothing.
+    assert_eq!(
+        read(&attribute(&[entry(1, 7, 0)])),
+        Ok(attribute(&[entry(1, 7, u32::MAX)]))
+    );
+    // Permissions that nobody knows are kept, and what is not in order is put into it.
+    let sorted = attribute(&[
+        entry(1, 0x47, u32::MAX),
+        entry(2, 4, 1000),
+        entry(2, 0x80, 1001),
+    ]);
+    let mixed = attribute(&[
+        entry(2, 0x80, 1001),
+        entry(1, 0x47, u32::MAX),
+        entry(2, 4, 1000),
+    ]);
+    assert_eq!(read(&mixed), Ok(sorted));
+}
+
+#[test]
+fn names_are_quoted() {
+    for (name, quoted) in [
+        ("a b", "a\\040b"),
+        ("domain\\user", "domain\\\\user"),
+        ("x:,", "x\\072\\054"),
+    ] {
+        assert_eq!(quote(name), quoted);
+        assert_eq!(unquote(quoted.as_bytes()), name.as_bytes());
+    }
+    // Not three digits, and nothing after a NUL
+    assert_eq!(unquote(b"\\07\\8\\"), b"\\07\\8\\");
+    assert_eq!(unquote(b"a\\000b"), b"a");
 }
 
 #[test]
