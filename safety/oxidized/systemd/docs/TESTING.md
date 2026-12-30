@@ -13,7 +13,7 @@ There are three layers. Each one finds what the others do not:
 ```sh
 cargo test --workspace
 cargo test -p sd-basic -- calendarspec
-nix build .#checks.x86_64-linux.oxidized-systemd-unit-tests -L   # all of them in a virtual machine, 15 minutes
+nix build .#checks.x86_64-linux.oxidized-systemd-unit-tests -L   # all of them in a virtual machine, more than an hour
 ```
 
 They are ports of upstream's `test-*.c` with their vectors, the replay of upstream's fuzz corpora, and tests of our own for what
