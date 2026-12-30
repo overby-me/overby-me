@@ -17,6 +17,8 @@ nix = { version = "0.31", features = ["dir", "fs", "ioctl", "poll", "process", "
 sd-basic = { path = "../sd-basic" }
 sd-blkid = { path = "../sd-blkid" }
 sd-device = { path = "../sd-device" }
+sd-driver = { path = "../sd-driver" }
+sd-driver-loader = { path = "../sd-driver-loader" }
 sd-event = { path = "../sd-event" }
 sd-shared = { path = "../sd-shared" }
 sd-userdb = { path = "../sd-userdb" }
@@ -25,3 +27,10 @@ sha2 = { version = "=0.11.3", default-features = false, features = ["alloc", "ze
 
 [dev-dependencies]
 fuzz-harness = { path = "../fuzz-harness" }
+
+# sd-driver-loader is not used with an option of the build.
+[lints.cargo]
+unused_dependencies = "allow"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(driver_host)"] }

@@ -16,10 +16,34 @@ use crate::{Error, Result};
 pub const MAX_VALUE: usize = 16 * 1024 * 1024;
 
 /// The same for the number of slots.
-const MAX_SLOTS: usize = 65536;
+pub(crate) const MAX_SLOTS: usize = 65536;
 
 /// The same for the number of objects that a search returns.
-const MAX_OBJECTS: u32 = 1 << 20;
+const MAX_OBJECTS: u32 = if cfg!(test) { 1 << 16 } else { 1 << 20 };
+
+/// Sizes that a module may return for these attributes. Any other is one of an attribute that is not there, and an error if the module says there is
+/// none.
+pub(crate) fn checked_sizes(
+    mut r: Result,
+    returned: &[CK_ULONG],
+    wanted: &[Wanted<'_>],
+) -> (Result, Vec<CK_ULONG>) {
+    let check = |(returned, (_, buffer)): (&CK_ULONG, &Wanted<'_>)| {
+        let limit = buffer.as_ref().map_or(MAX_VALUE, |b| b.len());
+        if *returned == CK_UNAVAILABLE_INFORMATION
+            || usize::try_from(*returned).is_ok_and(|n| n <= limit)
+        {
+            return *returned;
+        }
+        if r.is_ok() {
+            log_debug!("An attribute has {returned} bytes, more than {limit}.");
+            r = Err(Error(CKR_GENERAL_ERROR));
+        }
+        CK_UNAVAILABLE_INFORMATION
+    };
+    let sizes = returned.iter().zip(wanted).map(check).collect();
+    (r, sizes)
+}
 
 #[derive(Debug)]
 pub enum FindError<E> {
@@ -246,24 +270,16 @@ impl<'a> Session<'a> {
         object: CK_OBJECT_HANDLE,
         mut wanted: [Wanted<'_>; N],
     ) -> (Result, [CK_ULONG; N]) {
-        let calls = &self.module.calls;
-        let (mut r, returned) = calls.attributes(self.handle, object, &mut wanted);
+        let (r, returned) = self
+            .module
+            .calls
+            .attributes(self.handle, object, &mut wanted);
+        let (r, checked) = checked_sizes(r, &returned, &wanted);
         let mut sizes = [CK_UNAVAILABLE_INFORMATION; N];
-        for ((size, returned), (_, buffer)) in sizes.iter_mut().zip(returned).zip(&wanted) {
-            let limit = buffer.as_ref().map_or(MAX_VALUE, |b| b.len());
-            if returned == CK_UNAVAILABLE_INFORMATION {
-                continue;
-            }
-            if usize::try_from(returned).is_ok_and(|n| n <= limit) {
-                *size = returned;
-            } else if r.is_ok() {
-                log_debug!(
-                    "Module {} returned an attribute with {returned} bytes, more than {limit}.",
-                    self.module.name()
-                );
-                r = Err(Error(CKR_GENERAL_ERROR));
-            }
-        }
+        sizes
+            .iter_mut()
+            .zip(checked)
+            .for_each(|(size, checked)| *size = checked);
         (r, sizes)
     }
 

@@ -20,8 +20,17 @@ name = "pkcs11_test_module"
 [dependencies]
 bitflags = "2"
 libc = "0.2"
-nix = { version = "0.31", features = ["fs", "process", "signal", "socket", "user"] }
+nix = { version = "0.31", features = ["fs", "process", "socket", "user"] }
 sd-basic = { path = "../sd-basic" }
+sd-driver = { path = "../sd-driver" }
+sd-driver-loader = { path = "../sd-driver-loader" }
 
 [dev-dependencies]
 fuzz-harness = { path = "../fuzz-harness" }
+
+# sd-driver-loader is not used with an option of the build.
+[lints.cargo]
+unused_dependencies = "allow"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(driver_host)"] }

@@ -1,6 +1,6 @@
-//! All functions on a token of SoftHSM, once with the module in this process and once with `p11-kit remote`, by libp11-kit and by ours. It is
-//! the token of the test image, see upstream/fixtures.nix: `$SOFTHSM_TOKENS` is its directory, `$SOFTHSM_MODULE` the module, `$P11KIT_PROGRAM`
-//! p11-kit.
+//! All functions on a token of SoftHSM: with the module configured as such, with `p11-kit remote`, and with systemd-driver-host in the place of that
+//! program, each by libp11-kit and by ours. It is the token of the test image, see upstream/fixtures.nix: `$SOFTHSM_TOKENS` is its directory,
+//! `$SOFTHSM_MODULE` the module, `$P11KIT_PROGRAM` p11-kit and `$SYSTEMD_DRIVER_HOST_PATH` the host.
 
 use std::fmt::Debug;
 use std::fs;
@@ -497,6 +497,13 @@ impl Setup {
                 "remote",
                 format!("remote: |{} remote {module}\n", variable("P11KIT_PROGRAM")),
             ),
+            (
+                "host",
+                format!(
+                    "remote: |{} pkcs11 {module}\n",
+                    variable("SYSTEMD_DRIVER_HOST_PATH")
+                ),
+            ),
         ] {
             fs::create_dir_all(root.join(name)).unwrap();
             fs::write(root.join(name).join("softhsm.module"), settings).unwrap();
@@ -536,7 +543,7 @@ fn tokens() {
     let setup = Setup::new();
     let mut encrypted = Vec::new();
     let mut logs = Vec::new();
-    for name in ["local", "remote"] {
+    for name in ["local", "remote", "host"] {
         let d = setup.directories(name);
 
         setup.reset_tokens();
@@ -585,18 +592,23 @@ fn tokens() {
         assert_eq!(again.login(Some(b"x")), Err(Error(CKR_PIN_INCORRECT)));
     }
     let first = &logs[0];
-    for (log, name) in logs
-        .iter()
-        .zip(["libp11-kit", "ours", "libp11-kit, remote", "ours, remote"])
-    {
+    for (log, name) in logs.iter().zip([
+        "libp11-kit",
+        "ours",
+        "libp11-kit, remote",
+        "ours, remote",
+        "libp11-kit, host",
+        "ours, host",
+    ]) {
         assert_eq!(log.len(), first.len(), "{name}");
         for (l, f) in log.iter().zip(first) {
             assert_eq!(l, f, "{name}");
         }
     }
     println!(
-        "{} results are the same, in the process and remote, for libp11-kit and ours",
-        first.len()
+        "{} results are the same in {} setups",
+        first.len(),
+        logs.len()
     );
     for l in first
         .iter()

@@ -102,6 +102,15 @@ const fn parse_pam_modules(s: &str) -> bool {
     }
 }
 
+#[expect(clippy::panic, reason = "it stops the compiler, never a program")]
+const fn parse_drivers(s: &str) -> bool {
+    match s.as_bytes() {
+        b"library" => false,
+        b"process" => true,
+        _ => panic!("$SYSTEMD_OPTION_DRIVERS is neither library nor process"),
+    }
+}
+
 /// Without a slash at the end.
 pub const PREFIX: &str = option!("PREFIX", "/usr");
 /// Upstream supports nothing else. With another one its directories are searched in addition to those below /usr.
@@ -129,6 +138,7 @@ pub const SYSTEMD_LANGUAGE_FALLBACK_MAP: &str = const_concat!(PKGDATADIR, "/lang
 pub const SYSTEMD_CATALOG_DIR: &str = const_concat!(LIBEXECDIR, "/catalog");
 pub const SYSTEMD_CLONESETUP_PATH: &str = const_concat!(LIBEXECDIR, "/systemd-clonesetup");
 pub const SYSTEMD_CRYPTSETUP_PATH: &str = const_concat!(BINDIR, "/systemd-cryptsetup");
+pub const SYSTEMD_DRIVER_HOST_PATH: &str = const_concat!(LIBEXECDIR, "/systemd-driver-host");
 pub const SYSTEMD_EXECUTOR_BINARY_PATH: &str = const_concat!(LIBEXECDIR, "/systemd-executor");
 pub const SYSTEMD_EXPORT_PATH: &str = const_concat!(LIBEXECDIR, "/systemd-export");
 pub const SYSTEMD_FSCK_PATH: &str = const_concat!(LIBEXECDIR, "/systemd-fsck");
@@ -210,6 +220,10 @@ pub const HAVE_SELINUX: bool = parse_bool(option!("SELINUX", "false"));
 pub const HAVE_APPARMOR: bool = parse_bool(option!("APPARMOR", "false"));
 /// Whether libcryptsetup is used, where it is there. With "rust" for this option it is `sd-crypt` instead, see `sd_shared::cryptsetup_util`.
 pub const HAVE_LIBCRYPTSETUP: bool = parse_cryptsetup(option!("CRYPTSETUP", "library"));
+
+/// Whether drivers in C by others, for PKCS#11 and the TPM, are loaded by systemd-driver-host instead of the program that needs them:
+/// `$SYSTEMD_OPTION_DRIVERS` is `process` or `library`. `sd-pkcs11` and `sd-tpm2` have a cfg for it.
+pub const DRIVERS_IN_HOST: bool = parse_drivers(option!("DRIVERS", "library"));
 
 /// Whether crates in pure Rust do the cryptography, and not libcrypto and libssl: `$SYSTEMD_OPTION_CRYPTO` is `rust` or `library`.
 pub const CRYPTO_IN_RUST: bool = match option!("CRYPTO", "library").as_bytes() {

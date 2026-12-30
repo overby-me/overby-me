@@ -1,6 +1,6 @@
 use fuzz_harness::Target;
 
-use super::remote::with_answer;
+use super::remote::{read, with_answer};
 use crate::{For, Uri, config};
 
 #[test]
@@ -49,20 +49,40 @@ fn fuzz_pkcs11_config() {
         });
 }
 
-/// What comes from the other side of `remote:`
+const WORDS: [&[u8]; 9] = [
+    b"vsusv",
+    b"aAu",
+    b"au",
+    b"ay",
+    b"uMuaA",
+    b"uufA",
+    b"\0\0\0\x01",
+    b"\x7f\xff\xff\xff",
+    b"\xff\xff\xff\xff",
+];
+
+/// What comes from the side with the module
 #[test]
 #[ignore = "takes time"]
 fn fuzz_pkcs11_remote() {
-    let words: [&[u8]; 6] = [
-        b"vsusv",
-        b"aAu",
-        b"au",
-        b"ay",
-        b"\0\0\0\x01",
-        b"\xff\xff\xff\xff",
-    ];
+    let answers = super::remote::answers();
+    // The first byte says which function has asked.
+    let seeds = (0..12).flat_map(|f| answers.iter().map(move |a| [&[f][..], a].concat()));
     Target::without_corpus("fuzz-pkcs11-remote")
-        .seeds(super::remote::answers())
-        .words(words)
-        .run(with_answer);
+        .seeds(answers.iter().cloned().chain(seeds))
+        .words(WORDS)
+        .run(|data| {
+            read(data);
+            with_answer(data);
+        });
+}
+
+/// What comes from the side that uses it
+#[test]
+#[ignore = "takes time"]
+fn fuzz_pkcs11_serve() {
+    Target::without_corpus("fuzz-pkcs11-serve")
+        .seeds(super::serve::requests())
+        .words(WORDS)
+        .run(super::serve::with_request);
 }

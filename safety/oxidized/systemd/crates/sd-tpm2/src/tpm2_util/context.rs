@@ -469,7 +469,8 @@ fn open_tcti(device: &str) -> Result<(Box<dyn Tcti>, &str, &str)> {
         OpenError::BadModule => Errno::ENOTRECOVERABLE,
         OpenError::Failed(rc) => log_debug_synthetic!(
             Errno::ENOTRECOVERABLE,
-            "Failed to initialize TCTI context: {rc}"
+            "Failed to initialize TCTI context: {}",
+            Tss2Rc(rc)
         ),
     })?;
     Ok((tcti, driver, param))

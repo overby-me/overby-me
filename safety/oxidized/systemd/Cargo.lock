@@ -1810,6 +1810,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-driver"
+version = "0.1.0"
+dependencies = [
+ "fuzz-harness",
+ "libc",
+ "nix",
+ "sd-basic",
+]
+
+[[package]]
+name = "sd-driver-loader"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-driver",
+]
+
+[[package]]
 name = "sd-elf"
 version = "0.1.0"
 dependencies = [
@@ -2007,6 +2027,8 @@ dependencies = [
  "libc",
  "nix",
  "sd-basic",
+ "sd-driver",
+ "sd-driver-loader",
 ]
 
 [[package]]
@@ -2062,6 +2084,8 @@ dependencies = [
  "sd-basic",
  "sd-blkid",
  "sd-device",
+ "sd-driver",
+ "sd-driver-loader",
  "sd-event",
  "sd-shared",
  "sd-userdb",
@@ -2613,6 +2637,20 @@ dependencies = [
  "sd-machine-shared",
  "sd-shared",
  "sd-varlink",
+ "systemd-shared",
+]
+
+[[package]]
+name = "systemd-driver-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "sd-basic",
+ "sd-driver",
+ "sd-driver-loader",
+ "sd-pkcs11",
+ "sd-shared",
  "systemd-shared",
 ]
 
@@ -3545,6 +3583,7 @@ dependencies = [
  "sd-device",
  "sd-dissect",
  "sd-dns",
+ "sd-driver",
  "sd-elf",
  "sd-event",
  "sd-fdisk",

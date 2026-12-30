@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +13,7 @@ use crate::config::{
     Directories, Settings, UserConfig, is_enabled, is_space, load_globals, load_modules,
     may_use_user_config, parse_boolean, program_name,
 };
+#[cfg(not(driver_host))]
 use crate::library::Library;
 use crate::module::{Calls, Module};
 use crate::remote::Remote;
@@ -25,8 +26,22 @@ pub struct Modules {
 }
 
 enum Backend {
+    #[cfg(not(driver_host))]
     Library(Library),
     Remote(Remote),
+}
+
+impl Backend {
+    /// The same library under another name
+    fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            #[cfg(not(driver_host))]
+            (Self::Library(a), Self::Library(b)) => a.is_same(b),
+            #[cfg(not(driver_host))]
+            (Self::Library(_), _) | (_, Self::Library(_)) => false,
+            (Self::Remote(a), Self::Remote(b)) => a.is_same(b),
+        }
+    }
 }
 
 struct Loaded {
@@ -100,11 +115,17 @@ fn load_one(
         );
         return Ok(None);
     };
+    let path = library_path(module, &d.libraries);
     let address = settings
         .get(b"server-address".as_slice())
-        .and_then(|a| CString::new(a.as_slice()).ok());
-    Library::open(&library_path(module, &d.libraries), address.as_deref())
-        .map(|l| Some(Backend::Library(l)))
+        .filter(|a| !a.contains(&0));
+    #[cfg(driver_host)]
+    return Remote::host(path, address.map(Vec::as_slice), name).map(|r| Some(Backend::Remote(r)));
+    #[cfg(not(driver_host))]
+    {
+        let address = address.and_then(|a| std::ffi::CString::new(a.as_slice()).ok());
+        Library::open(&path, address.as_deref()).map(|l| Some(Backend::Library(l)))
+    }
 }
 
 /// `load_registered_modules_unlocked()`. C goes through the modules in the order of a hash table, this goes by their names.
@@ -126,10 +147,8 @@ fn load(d: &Directories, user: bool, program: &[u8]) -> Result<(Settings, Vec<Lo
             }
             Err(_) => continue,
         };
-        // The same library under another name: the last one counts.
-        let same = loaded.iter_mut().find(|l| {
-            matches!((&l.backend, &backend), (Backend::Library(a), Backend::Library(b)) if a.is_same(b))
-        });
+        // The last one counts.
+        let same = loaded.iter_mut().find(|l| l.backend.is_same(&backend));
         if let Some(same) = same {
             (same.name, same.settings, same.critical) = (name, settings, critical);
         } else {
@@ -155,8 +174,9 @@ fn prepare(globals: &Settings, l: Loaded) -> Option<Module> {
         );
     }
     let calls: Box<dyn Calls> = match l.backend {
+        #[cfg(not(driver_host))]
         Backend::Library(library) => Box::new(library),
-        Backend::Remote(remote) if managed => Box::new(remote),
+        Backend::Remote(remote) if managed || remote.is_host() => Box::new(remote),
         Backend::Remote(_) => return None,
     };
     Some(Module {
@@ -205,6 +225,11 @@ impl Modules {
             }
         }
         result.map(|()| ready)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn modules_mut(&mut self) -> &mut [Module] {
+        &mut self.modules
     }
 
     pub fn modules(&self) -> &[Module] {

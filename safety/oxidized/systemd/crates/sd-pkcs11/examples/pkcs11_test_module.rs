@@ -137,6 +137,16 @@ unsafe extern "C" fn finalize(reserved: *mut c_void) -> CK_RV {
 }
 
 unsafe extern "C" fn get_info(info: *mut CK_INFO) -> CK_RV {
+    // Not for a module in the process of the program that uses it
+    match () {
+        () if is("crashes") => std::process::abort(),
+        () if is("exits") => std::process::exit(0),
+        () if is("hangs") => loop {
+            std::thread::park();
+        },
+        () if is("prints") => println!("a module that says something"),
+        () => {}
+    }
     put(
         info,
         CK_INFO {

@@ -1,0 +1,21 @@
+[package]
+name = "sd-driver"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later"
+description = "The way to drivers in C that run in a process of their own"
+
+[package.metadata.fuzz]
+targets = ["lib"]
+
+[lib]
+doctest = false
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["poll", "socket"] }
+sd-basic = { path = "../sd-basic" }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }

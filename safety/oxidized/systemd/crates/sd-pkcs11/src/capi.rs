@@ -17,10 +17,13 @@ pub const CKR_SLOT_ID_INVALID: CK_RV = 3;
 pub const CKR_GENERAL_ERROR: CK_RV = 5;
 pub const CKR_FUNCTION_FAILED: CK_RV = 6;
 pub const CKR_ARGUMENTS_BAD: CK_RV = 7;
+pub const CKR_ATTRIBUTE_SENSITIVE: CK_RV = 0x11;
 pub const CKR_ATTRIBUTE_TYPE_INVALID: CK_RV = 0x12;
 pub const CKR_DEVICE_ERROR: CK_RV = 0x30;
 pub const CKR_DEVICE_REMOVED: CK_RV = 0x32;
 pub const CKR_FUNCTION_NOT_SUPPORTED: CK_RV = 0x54;
+pub const CKR_MECHANISM_INVALID: CK_RV = 0x70;
+pub const CKR_MECHANISM_PARAM_INVALID: CK_RV = 0x71;
 pub const CKR_PIN_INCORRECT: CK_RV = 0xa0;
 pub const CKR_PIN_LEN_RANGE: CK_RV = 0xa2;
 pub const CKR_PIN_LOCKED: CK_RV = 0xa4;
@@ -98,7 +101,7 @@ pub struct CK_VERSION {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CK_INFO {
     pub cryptokiVersion: CK_VERSION,
     pub manufacturerID: [c_uchar; 32],
@@ -108,7 +111,7 @@ pub struct CK_INFO {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CK_SLOT_INFO {
     pub slotDescription: [c_uchar; 64],
     pub manufacturerID: [c_uchar; 32],
@@ -118,7 +121,7 @@ pub struct CK_SLOT_INFO {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CK_TOKEN_INFO {
     pub label: [c_uchar; 32],
     pub manufacturerID: [c_uchar; 32],
@@ -141,7 +144,7 @@ pub struct CK_TOKEN_INFO {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CK_SESSION_INFO {
     pub slotID: CK_SLOT_ID,
     pub state: CK_ULONG,
@@ -166,7 +169,7 @@ pub struct CK_MECHANISM {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CK_MECHANISM_INFO {
     pub ulMinKeySize: CK_ULONG,
     pub ulMaxKeySize: CK_ULONG,
@@ -205,10 +208,6 @@ pub struct CK_C_INITIALIZE_ARGS {
     pub flags: CK_ULONG,
     pub pReserved: *mut c_void,
 }
-
-pub type C_GetFunctionList = unsafe extern "C" fn(*mut *mut CK_FUNCTION_LIST) -> CK_RV;
-pub type C_GetInterface =
-    unsafe extern "C" fn(*const c_char, *mut CK_VERSION, *mut *mut CK_INTERFACE, CK_ULONG) -> CK_RV;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]

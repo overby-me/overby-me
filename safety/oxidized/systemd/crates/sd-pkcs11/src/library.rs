@@ -1,80 +1,15 @@
-//! A module that is loaded into this process.
-//!
-//! It can do whatever it wants here, no check helps against that. What is checked is what it returns, so that a mistake of a module, or a token
-//! with strange contents, is an error and no more than that.
+//! A module that is loaded into this process: of the program that needs it, or of systemd-driver-host. What it returns is checked, so that a mistake
+//! of a module, or a token with strange contents, is an error and no more than that.
 
-use std::ffi::{CStr, CString, c_uchar, c_void};
+use std::any::Any;
+use std::ffi::{CStr, c_uchar, c_void};
 use std::mem::MaybeUninit;
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
 use std::ptr::{NonNull, null, null_mut};
-
-use sd_basic::dlfcn_util::dlopen_blocked;
-use sd_basic::log_debug;
 
 use crate::capi::*;
 use crate::module::{Calls, Mechanism, Wanted};
 use crate::uri::Attribute;
 use crate::{Error, Result};
-
-/// What `dlopen()` returned, and is closed at the end.
-struct Handle(NonNull<c_void>);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        // SAFETY: the handle is ours, and all that comes from it is gone.
-        unsafe { libc::dlclose(self.0.as_ptr()) };
-    }
-}
-
-fn dlerror() -> String {
-    // SAFETY: it takes nothing, and its state belongs to this thread.
-    let e = unsafe { libc::dlerror() };
-    if e.is_null() {
-        return String::new();
-    }
-    // SAFETY: a string that is valid until the next call of such a function in this thread.
-    unsafe { CStr::from_ptr(e) }.to_string_lossy().into_owned()
-}
-
-impl Handle {
-    fn open(path: &Path) -> Result<Self> {
-        let failed = |e: &str| {
-            log_debug!("couldn't load module: {}: {e}", path.display());
-            Error(CKR_GENERAL_ERROR)
-        };
-        if dlopen_blocked() {
-            return Err(failed("loading further dlopen() modules has been blocked"));
-        }
-        let name = CString::new(path.as_os_str().as_bytes())
-            .map_err(|_has_nul| failed("not a valid path"))?;
-        // SAFETY: the name is a string. The administrator wants the constructors of this library to run.
-        let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_LOCAL | libc::RTLD_NOW) };
-        NonNull::new(handle)
-            .map(Self)
-            .ok_or_else(|| failed(&dlerror()))
-    }
-
-    /// A symbol of the library, or of one that it is linked against.
-    fn symbol(&self, name: &CStr) -> Option<NonNull<c_void>> {
-        // SAFETY: the handle is valid and the name a string.
-        NonNull::new(unsafe { libc::dlsym(self.0.as_ptr(), name.as_ptr()) })
-    }
-
-    /// Whether the function is that of libp11-kit, which a module may be linked against. It is the way to all modules at once and not to this
-    /// one.
-    fn is_of_p11_kit(&self, function: NonNull<c_void>) -> bool {
-        let library = |address: NonNull<c_void>| {
-            let mut info = MaybeUninit::<libc::Dl_info>::zeroed();
-            // SAFETY: any address is allowed, and there is room for the result.
-            let r = unsafe { libc::dladdr(address.as_ptr(), info.as_mut_ptr()) };
-            // SAFETY: the structure is plain data, which zeroes are valid for.
-            (r != 0).then(|| unsafe { info.assume_init() }.dli_fbase)
-        };
-        self.symbol(c"p11_kit_modules_load_and_initialize")
-            .is_some_and(|kit| library(kit).is_some() && library(kit) == library(function))
-    }
-}
 
 /// The locks that a module may use if it has none of its own.
 mod mutex {
@@ -128,7 +63,7 @@ mod mutex {
 pub struct Library {
     functions: NonNull<CK_FUNCTION_LIST>,
     /// The functions are gone without it.
-    _handle: Handle,
+    _owner: Box<dyn Any>,
 }
 
 /// A function that the module does not have is an error, not a crash.
@@ -140,82 +75,6 @@ macro_rules! call {
             None => CKR_FUNCTION_NOT_SUPPORTED,
         })
     };
-}
-
-/// `dlopen_and_get_function_list()`: a module of version 3 has several lists of functions, others have one.
-fn function_list(
-    handle: &Handle,
-    path: &Path,
-    server_address: Option<&CStr>,
-) -> Result<NonNull<CK_FUNCTION_LIST>> {
-    let failed = |function: &str, e: Error| {
-        log_debug!(
-            "call to {function} failed in module: {}: {e}",
-            path.display()
-        );
-        e
-    };
-    let interface = |get: C_GetInterface, name: &CStr| {
-        let mut interface = null_mut::<CK_INTERFACE>();
-        // SAFETY: the name is a string that is only read, any version will do, and there is room for the result.
-        Error::check(unsafe { get(name.as_ptr(), null_mut(), &raw mut interface, 0) })?;
-        // SAFETY: it is NULL, or belongs to the module, which stays loaded.
-        let interface = unsafe { interface.as_ref() }.ok_or(Error(CKR_GENERAL_ERROR))?;
-        NonNull::new(interface.pFunctionList).ok_or(Error(CKR_GENERAL_ERROR))
-    };
-
-    if let Some(get) = handle
-        .symbol(c"C_GetInterface")
-        .filter(|f| !handle.is_of_p11_kit(*f))
-    {
-        // SAFETY: a function of this name has this type.
-        let get = unsafe { std::mem::transmute::<NonNull<c_void>, C_GetInterface>(get) };
-        if let Some(address) = server_address
-            && let Ok(client) = interface(get, c"Vendor p11-kit client")
-        {
-            // SAFETY: that is what the interface of this name consists of.
-            let client = unsafe { client.cast::<ClientInterface>().as_ref() };
-            if let Some(set) = client.set_server_address {
-                // SAFETY: the address is a string that the module copies.
-                unsafe { set(address.as_ptr()) };
-            }
-        }
-        match interface(get, c"PKCS 11") {
-            Err(Error(CKR_FUNCTION_NOT_SUPPORTED)) => {}
-            r => {
-                return r
-                    .map(NonNull::cast)
-                    .map_err(|e| failed("C_GetInterface", e));
-            }
-        }
-    }
-
-    let get = handle.symbol(c"C_GetFunctionList").ok_or_else(|| {
-        log_debug!(
-            "couldn't find C_GetFunctionList entry point in module: {}: {}",
-            path.display(),
-            dlerror()
-        );
-        Error(CKR_GENERAL_ERROR)
-    })?;
-    if handle.is_of_p11_kit(get) {
-        log_debug!("refusing to load the p11-kit-proxy.so module as a registered module");
-        return Err(Error(CKR_FUNCTION_FAILED));
-    }
-    // SAFETY: a function of this name has this type.
-    let get = unsafe { std::mem::transmute::<NonNull<c_void>, C_GetFunctionList>(get) };
-    let mut functions = null_mut();
-    // SAFETY: there is room for the result.
-    Error::check(unsafe { get(&raw mut functions) })
-        .and_then(|()| NonNull::new(functions).ok_or(Error(CKR_GENERAL_ERROR)))
-        .map_err(|e| failed("C_GetFunctionList", e))
-}
-
-/// `struct p11_client_function_list`, of p11-kit-client.so
-#[repr(C)]
-struct ClientInterface {
-    version: CK_VERSION,
-    set_server_address: Option<unsafe extern "C" fn(*const std::ffi::c_char)>,
 }
 
 fn attribute(a: &Attribute) -> CK_ATTRIBUTE {
@@ -264,18 +123,28 @@ fn with_mechanism<T>(m: &Mechanism<'_>, f: impl FnOnce(*mut CK_MECHANISM) -> T) 
 }
 
 impl Library {
-    pub fn open(path: &Path, server_address: Option<&CStr>) -> Result<Self> {
-        let handle = Handle::open(path)?;
-        let functions = function_list(&handle, path, server_address)?;
-        log_debug!("opened module: {}", path.display());
-        Ok(Self {
-            functions,
-            _handle: handle,
-        })
+    /// # Safety
+    ///
+    /// The pointer is what `C_GetFunctionList()` of a module has returned, and is valid as long as its owner is there.
+    pub unsafe fn new(functions: NonNull<c_void>, owner: Box<dyn Any>) -> Self {
+        Self {
+            functions: functions.cast(),
+            _owner: owner,
+        }
+    }
+
+    #[cfg(not(driver_host))]
+    pub(crate) fn open(path: &std::path::Path, server_address: Option<&CStr>) -> Result<Self> {
+        let strerror = |rv| Error(rv).to_string();
+        let driver = sd_driver_loader::pkcs11::Driver::open(path, server_address, strerror)
+            .map_err(Error)?;
+        // SAFETY: that is what the driver has, and it owns them.
+        Ok(unsafe { Self::new(driver.functions(), Box::new(driver)) })
     }
 
     /// Two files may be the same module.
-    pub fn is_same(&self, other: &Self) -> bool {
+    #[cfg(not(driver_host))]
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
         self.functions == other.functions
     }
 

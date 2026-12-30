@@ -1,0 +1,25 @@
+[package]
+name = "systemd-driver-host"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later"
+
+[[bin]]
+name = "systemd-driver-host"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["fs", "process", "signal"] }
+sd-basic = { path = "../sd-basic" }
+sd-driver = { path = "../sd-driver" }
+sd-driver-loader = { path = "../sd-driver-loader" }
+sd-pkcs11 = { path = "../sd-pkcs11" }
+sd-shared = { path = "../sd-shared" }
+
+[dev-dependencies]
+nix = { version = "0.31", features = ["signal", "user"] }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

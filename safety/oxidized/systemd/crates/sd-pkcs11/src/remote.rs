@@ -1,279 +1,31 @@
-//! `rpc-client.c`, `rpc-message.c`, `rpc-transport.c`: a module that runs in another process, `p11-kit remote` or `p11-kit server`, which is at
-//! the other end of a socket. What comes from there is not trusted.
-//!
-//! A message has the number of the function, a text that says which arguments there are, and the arguments. All numbers are in big endian.
+//! `rpc-client.c`, `rpc-transport.c`: a module that runs in another process, `p11-kit remote`, `p11-kit server` or systemd-driver-host, which is at the
+//! other end of a socket.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, OsStr, OsString};
-use std::io::Read;
+use std::io::ErrorKind;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
 
-use nix::sys::socket::{
-    AddressFamily, MsgFlags, SockFlag, SockType, VsockAddr, connect, send, socket,
-};
-use sd_basic::log_debug;
-use sd_basic::memory_util::Erased;
+use nix::sys::socket::{AddressFamily, SockFlag, SockType, VsockAddr, connect, socket};
+use sd_basic::{log_debug, log_warning};
+use sd_driver::host;
+use sd_driver::{Connection, Ending, Limit};
 
 use crate::capi::*;
 use crate::config::is_space;
-use crate::module::{Calls, MAX_VALUE, Mechanism, Wanted};
+use crate::message::{
+    Function, HANDSHAKE, Kind, PARSE_ERROR, Reader, VERSION, Writer, receive, send, size,
+};
+use crate::module::{Calls, Mechanism, Wanted};
 use crate::uri::{Attribute, percent_decode};
 use crate::{Error, Result};
 
-/// The first message, which tells the other side that this is the same protocol.
-const HANDSHAKE: &[u8] = b"PRIVATE-GNOME-KEYRING-PKCS11-PROTOCOL-V-1";
-/// Version 2 only changes functions that are not here, and one that is used as in version 1.
-const VERSION: u8 = 1;
-/// More than any answer needs. C takes up to 4 GiB.
-const MAX_MESSAGE: usize = 2 * MAX_VALUE;
 const MAX_ARGUMENTS: usize = 128;
-const STOP_TIMEOUT: Duration = Duration::from_secs(3);
-
-const PARSE_ERROR: Error = Error(CKR_DEVICE_ERROR);
-
-/// A function: its number, its arguments, and what comes back.
-struct Call(u32, &'static str, &'static str);
-
-const ERROR: Call = Call(0, "", "u");
-const INITIALIZE: Call = Call(1, "ayyay", "");
-const FINALIZE: Call = Call(2, "", "");
-const GET_INFO: Call = Call(3, "", "vsusv");
-const GET_SLOT_LIST: Call = Call(4, "yfu", "au");
-const GET_SLOT_INFO: Call = Call(5, "u", "ssuvv");
-const GET_TOKEN_INFO: Call = Call(6, "u", "ssssuuuuuuuuuuuvvs");
-const GET_MECHANISM_INFO: Call = Call(8, "uu", "uuu");
-const OPEN_SESSION: Call = Call(10, "uu", "u");
-const CLOSE_SESSION: Call = Call(11, "u", "");
-const GET_SESSION_INFO: Call = Call(13, "u", "uuuu");
-const LOGIN: Call = Call(18, "uuay", "");
-const DESTROY_OBJECT: Call = Call(22, "uu", "");
-const GET_ATTRIBUTE_VALUE: Call = Call(24, "uufA", "aAu");
-const FIND_OBJECTS_INIT: Call = Call(26, "uaA", "");
-const FIND_OBJECTS: Call = Call(27, "ufu", "au");
-const FIND_OBJECTS_FINAL: Call = Call(28, "u", "");
-const DECRYPT_INIT: Call = Call(33, "uMu", "");
-const DECRYPT: Call = Call(34, "uayfy", "ay");
-const DERIVE_KEY: Call = Call(62, "uMuaA", "u");
-const GENERATE_RANDOM: Call = Call(64, "ufy", "ay");
-
-/// A request. There may be a PIN in it.
-struct Request(Erased);
-
-fn size(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
-
-impl Request {
-    fn new(call: &Call) -> Self {
-        let mut r = Self(Erased::from(Vec::new()));
-        r.u32(call.0);
-        r.bytes(Some(call.1.as_bytes()));
-        r
-    }
-
-    /// Erases the old memory if the data has to move.
-    fn add(&mut self, data: &[u8]) {
-        let mut new = Vec::with_capacity(self.0.len() + data.len());
-        new.extend_from_slice(&self.0);
-        new.extend_from_slice(data);
-        self.0 = Erased::from(new);
-    }
-
-    fn u8(&mut self, v: u8) {
-        self.add(&[v]);
-    }
-
-    fn u32(&mut self, v: u32) {
-        self.add(&v.to_be_bytes());
-    }
-
-    #[allow(clippy::useless_conversion, reason = "only on 64 bit")]
-    fn ulong(&mut self, v: CK_ULONG) {
-        self.add(&u64::from(v).to_be_bytes());
-    }
-
-    fn bytes(&mut self, v: Option<&[u8]>) {
-        match v {
-            Some(v) => {
-                self.u32(size(v.len()));
-                self.add(v);
-            }
-            None => self.u32(u32::MAX),
-        }
-    }
-
-    /// `ay`, where the first byte says that there is data and not only its size.
-    fn byte_array(&mut self, v: Option<&[u8]>) {
-        self.u8(1);
-        self.bytes(v);
-    }
-
-    /// `aA`
-    fn attributes(&mut self, attributes: &[Attribute]) {
-        self.u32(size(attributes.len()));
-        for a in attributes {
-            self.u32(u32::try_from(a.kind).unwrap_or(u32::MAX));
-            self.u8(1);
-            self.u32(size(a.value.len()));
-            match Kind::of(a.kind) {
-                Kind::Byte => self.u8(a.value.first().copied().unwrap_or_default()),
-                Kind::Ulong => self.ulong(a.as_ulong().unwrap_or_default()),
-                Kind::Bytes => self.bytes(Some(&a.value)),
-            }
-        }
-    }
-
-    /// `M`
-    fn mechanism(&mut self, m: &Mechanism<'_>) {
-        match *m {
-            Mechanism::RsaPkcs => self.u32(size(CKM_RSA_PKCS as usize)),
-            Mechanism::RsaPkcsOaep { hash, mgf } => {
-                self.u32(size(CKM_RSA_PKCS_OAEP as usize));
-                self.u8(1);
-                self.ulong(hash);
-                self.ulong(mgf);
-                self.ulong(CKZ_DATA_SPECIFIED);
-                self.bytes(None);
-            }
-            Mechanism::Ecdh1Derive { public_data } => {
-                self.u32(size(CKM_ECDH1_DERIVE as usize));
-                self.u8(1);
-                self.ulong(CKD_NULL);
-                self.bytes(None);
-                self.bytes(Some(public_data));
-            }
-        }
-    }
-}
-
-/// How the value of an attribute is sent. Only for those that are used here.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Byte,
-    Ulong,
-    Bytes,
-}
-
-impl Kind {
-    fn of(kind: CK_ULONG) -> Self {
-        match kind {
-            CKA_TOKEN | CKA_SENSITIVE | CKA_DECRYPT | CKA_DERIVE | CKA_EXTRACTABLE => Self::Byte,
-            CKA_CLASS | CKA_CERTIFICATE_TYPE | CKA_KEY_TYPE => Self::Ulong,
-            _ => Self::Bytes,
-        }
-    }
-}
-
-/// An answer. Every function fails at its end.
-pub(crate) struct Answer {
-    data: Erased,
-    at: usize,
-}
-
-impl Answer {
-    pub(crate) fn new(data: impl Into<Erased>) -> Self {
-        Self {
-            data: data.into(),
-            at: 0,
-        }
-    }
-
-    fn take(&mut self, n: usize) -> Result<&[u8]> {
-        let end = self.at.checked_add(n).ok_or(PARSE_ERROR)?;
-        let data = self.data.get(self.at..end).ok_or(PARSE_ERROR)?;
-        self.at = end;
-        Ok(data)
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
-        self.take(N)?.try_into().map_err(|_size| PARSE_ERROR)
-    }
-
-    fn u8(&mut self) -> Result<u8> {
-        self.array::<1>().map(|[b]| b)
-    }
-
-    fn u32(&mut self) -> Result<u32> {
-        self.array().map(u32::from_be_bytes)
-    }
-
-    fn ulong(&mut self) -> Result<CK_ULONG> {
-        let n = self.array().map(u64::from_be_bytes)?;
-        CK_ULONG::try_from(n).map_err(|_e| PARSE_ERROR)
-    }
-
-    fn length(&mut self) -> Result<Option<usize>> {
-        match self.u32()? {
-            u32::MAX => Ok(None),
-            n => Ok(Some(n as usize)),
-        }
-    }
-
-    /// Nothing for data that is not there
-    pub(crate) fn bytes(&mut self) -> Result<&[u8]> {
-        let n = self.length()?.unwrap_or(0);
-        self.take(n)
-    }
-
-    fn version(&mut self) -> Result<CK_VERSION> {
-        let [major, minor] = self.array()?;
-        Ok(CK_VERSION { major, minor })
-    }
-
-    /// A text that is padded to this size
-    pub(crate) fn text<const N: usize>(&mut self) -> Result<[u8; N]> {
-        self.bytes()?.try_into().map_err(|_size| {
-            log_debug!("invalid length space padded string received");
-            PARSE_ERROR
-        })
-    }
-
-    /// `ay`. The error comes with the size that is needed.
-    pub(crate) fn byte_array(&mut self) -> Result<std::result::Result<&[u8], CK_ULONG>> {
-        if self.u8()? == 0 {
-            return Ok(Err(self.u32()?.into()));
-        }
-        self.bytes().map(Ok)
-    }
-
-    /// `au`. Returns how many there are.
-    pub(crate) fn ulong_array(&mut self, out: Option<&mut [CK_ULONG]>) -> Result<CK_ULONG> {
-        let valid = self.u8()? != 0;
-        let n = self.u32()?;
-        let Some(out) = out else {
-            return Ok(n.into());
-        };
-        let out = out
-            .get_mut(..n as usize)
-            .filter(|_| valid)
-            .ok_or(Error(CKR_BUFFER_TOO_SMALL))?;
-        for v in out {
-            *v = self.ulong()?;
-        }
-        Ok(n.into())
-    }
-
-    /// One of `aA`: its number, its size, and its value, which is not there if only the size was asked for.
-    pub(crate) fn attribute(&mut self) -> Result<(CK_ULONG, CK_ULONG, Erased)> {
-        let kind = self.u32()?.into();
-        if self.u8()? == 0 {
-            return Ok((kind, CK_UNAVAILABLE_INFORMATION, Erased::from(Vec::new())));
-        }
-        let size = self.u32()?.into();
-        let value = match Kind::of(kind) {
-            Kind::Byte => vec![self.u8()?],
-            Kind::Ulong => self.ulong()?.to_ne_bytes().to_vec(),
-            Kind::Bytes => self.bytes()?.to_vec(),
-        };
-        Ok((kind, size, Erased::from(value)))
-    }
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Address {
@@ -283,6 +35,15 @@ pub(crate) enum Address {
     Unix(PathBuf),
     /// `vsock:cid=NUMBER;port=NUMBER`
     Vsock { cid: u32, port: u32 },
+    /// Not in a configuration: a module that is loaded by systemd-driver-host
+    #[cfg_attr(
+        not(driver_host),
+        expect(dead_code, reason = "with this option modules are loaded here")
+    )]
+    Host {
+        module: PathBuf,
+        server_address: Option<OsString>,
+    },
 }
 
 /// `p11_argv_parse()`: every blank ends an argument, so there are empty ones between two of them.
@@ -362,173 +123,68 @@ impl Address {
             log_debug!("failed to connect to socket: {e}");
             Error(CKR_DEVICE_REMOVED)
         };
-        let (socket, child) = match self {
+        match self {
             Self::Command(arguments) => {
-                let (socket, child) = execute(arguments)?;
-                (socket, Some(child))
+                let (program, rest) = arguments.split_first().ok_or(PARSE_ERROR)?;
+                let mut command = Command::new(program);
+                command.args(rest);
+                // `rpc_exec_connect()`
+                Connection::execute(command, Ending::Terminate).map_err(|e| {
+                    log_debug!("couldn't execute program for rpc: {arguments:?}: {e}");
+                    PARSE_ERROR
+                })
             }
             Self::Unix(path) => {
                 let s = UnixStream::connect(path).map_err(|e| nobody(&e))?;
-                (s.into(), None)
+                Ok(OwnedFd::from(s).into())
             }
             Self::Vsock { cid, port } => {
                 let flags = SockFlag::SOCK_CLOEXEC;
                 let s = socket(AddressFamily::Vsock, SockType::Stream, flags, None)
                     .map_err(|_e| Error(CKR_GENERAL_ERROR))?;
                 connect(s.as_raw_fd(), &VsockAddr::new(*cid, *port)).map_err(|e| nobody(&e))?;
-                (s, None)
+                Ok(s.into())
             }
-        };
-        Ok(Connection {
-            socket: Some(socket),
-            child,
-            next: 0x10,
-        })
-    }
-}
-
-/// `rpc_exec_connect()`: one socket is standard input and output of the program.
-fn execute(arguments: &[OsString]) -> Result<(OwnedFd, Child)> {
-    let failed = |e: &std::io::Error| {
-        log_debug!("couldn't execute program for rpc: {arguments:?}: {e}");
-        PARSE_ERROR
-    };
-    let (ours, theirs) = UnixStream::pair().map_err(|e| failed(&e))?;
-    let again = theirs.try_clone().map_err(|e| failed(&e))?;
-    let (program, arguments) = arguments.split_first().ok_or(PARSE_ERROR)?;
-    let mut command = Command::new(program);
-    command
-        .args(arguments)
-        .stdin(Stdio::from(OwnedFd::from(theirs)))
-        .stdout(Stdio::from(OwnedFd::from(again)));
-    // Nothing else of ours is for this program. Failing on old kernels is no reason to stop.
-    let close_others = || {
-        // SAFETY: the call only marks descriptors, of which this process has a copy of its own.
-        unsafe {
-            libc::syscall(
-                libc::SYS_close_range,
-                3,
-                u32::MAX,
-                libc::CLOSE_RANGE_CLOEXEC,
-            )
-        };
-        Ok(())
-    };
-    // SAFETY: the function only makes a system call.
-    unsafe { command.pre_exec(close_others) };
-    let child = command.spawn().map_err(|e| failed(&e))?;
-    Ok((ours.into(), child))
-}
-
-struct Connection {
-    /// `None` after an error, after which nobody knows where a message starts.
-    socket: Option<OwnedFd>,
-    child: Option<Child>,
-    /// The number of the next message
-    next: u32,
-}
-
-impl Drop for Connection {
-    /// `rpc_exec_wait_or_terminate()`
-    fn drop(&mut self) {
-        self.socket = None;
-        let Some(child) = &mut self.child else {
-            return;
-        };
-        let start = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(None) if start.elapsed() < STOP_TIMEOUT => {
-                    std::thread::sleep(Duration::from_millis(20));
+            Self::Host {
+                module,
+                server_address,
+            } => {
+                let mut arguments = vec![OsStr::new("pkcs11")];
+                if let Some(a) = server_address {
+                    arguments.extend([OsStr::new("--server-address"), a]);
                 }
-                Ok(None) => {
-                    log_debug!("process {} did not exit, terminating", child.id());
-                    let pid = nix::unistd::Pid::from_raw(child.id().cast_signed());
-                    let _ = nix::sys::signal::kill(pid, nix::sys::signal::SIGTERM);
-                    break child.wait();
-                }
-                Ok(Some(status)) => break Ok(status),
-                Err(e) => break Err(e),
+                arguments.extend([OsStr::new("--"), module.as_os_str()]);
+                host::start(&arguments).map_err(|_logged| Error(CKR_GENERAL_ERROR))
             }
-        };
-        match status {
-            Ok(s) if s.success() => {}
-            Ok(s) => match s.signal() {
-                Some(n) => log_debug!("process {} was terminated with signal {n}", child.id()),
-                None => log_debug!("process {} failed: {s}", child.id()),
-            },
-            Err(e) => log_debug!("failed to wait for executed child: {}: {e}", child.id()),
         }
     }
 }
 
-impl Connection {
-    fn write(socket: &OwnedFd, mut data: &[u8]) -> std::io::Result<()> {
-        while !data.is_empty() {
-            match send(socket.as_raw_fd(), data, MsgFlags::MSG_NOSIGNAL) {
-                Ok(n) => data = &data[n..],
-                Err(nix::errno::Errno::EINTR | nix::errno::Errno::EAGAIN) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(())
-    }
-
-    /// Memory is only taken for what has arrived, whatever size the other side claims.
-    fn read(socket: &OwnedFd, n: usize) -> std::io::Result<Vec<u8>> {
-        let mut data = Vec::new();
-        let mut file = std::fs::File::from(socket.try_clone()?);
-        file.by_ref().take(n as u64).read_to_end(&mut data)?;
-        if data.len() < n {
-            return Err(std::io::ErrorKind::UnexpectedEof.into());
-        }
-        Ok(data)
-    }
-
-    /// `rpc_transport_authenticate()`: both say which version they know. The byte is also the place for credentials on some systems.
-    fn authenticate(&self, version: u8) -> Result {
-        let socket = self.socket.as_ref().ok_or(PARSE_ERROR)?;
-        Self::write(socket, &[version])
-            .and_then(|()| Self::read(socket, 1))
-            .map(|_version| ())
-            .map_err(|e| {
-                log_debug!("couldn't exchange socket credentials: {e}");
-                PARSE_ERROR
-            })
-    }
-
-    /// Sends a message and waits for the one with the same number.
-    fn exchange(&mut self, name: &[u8], request: &[u8]) -> Result<Erased> {
-        let socket = self.socket.as_ref().ok_or(PARSE_ERROR)?;
-        let code = self.next;
-        self.next = self.next.wrapping_add(1).max(1);
-        let mut header = Vec::with_capacity(12);
-        for n in [code, size(name.len()), size(request.len())] {
-            header.extend(n.to_be_bytes());
-        }
-        let r = (|| {
-            for part in [&header, name, request] {
-                Self::write(socket, part)?;
-            }
-            let header = Self::read(socket, 12)?;
-            let field = |i: usize| {
-                header
-                    .get(i * 4..)
-                    .and_then(<[u8]>::first_chunk)
-                    .map_or(0, |b| u32::from_be_bytes(*b))
-            };
-            let (options, data) = (field(1) as usize, field(2) as usize);
-            if field(0) != code || options > MAX_MESSAGE || data > MAX_MESSAGE {
-                return Err(std::io::Error::other("invalid header"));
-            }
-            Self::read(socket, options)?;
-            Self::read(socket, data)
-        })();
-        r.map(Erased::from).map_err(|e| {
-            log_debug!("closing socket due to protocol failure: {e}");
-            self.socket = None;
+/// `rpc_transport_authenticate()`: both say which version they know. The byte is also the place for credentials on some systems.
+fn authenticate(connection: &Connection, version: u8, limit: Limit) -> Result {
+    connection
+        .write(&[version], limit)
+        .and_then(|()| connection.read(1, limit))
+        .map(|_version| ())
+        .map_err(|e| {
+            log_debug!("couldn't exchange socket credentials: {e}");
             PARSE_ERROR
         })
+}
+
+/// Sends a message and waits for the one with the same number.
+fn exchange(
+    connection: &Connection,
+    number: u32,
+    name: &[u8],
+    request: &Writer,
+    limit: Limit,
+) -> std::io::Result<Reader> {
+    send(connection, number, name, request.data(), limit)?;
+    match receive(connection, limit)? {
+        Some((n, answer)) if n == number => Ok(answer),
+        Some(_) => Err(std::io::Error::other("invalid header")),
+        None => Err(ErrorKind::UnexpectedEof.into()),
     }
 }
 
@@ -538,73 +194,139 @@ pub struct Remote {
     address: Address,
     /// `None` if there is nobody at the other end. Such a module has no slots.
     connection: RefCell<Option<Connection>>,
+    /// Of the next message
+    number: Cell<u32>,
 }
 
 impl Remote {
+    fn with(address: Address, name: &[u8]) -> Self {
+        Self {
+            name: name.to_vec(),
+            address,
+            connection: RefCell::new(None),
+            number: Cell::new(0x10),
+        }
+    }
+
     /// `p11_rpc_transport_new()`. `None` if nobody understands the address.
     pub fn new(remote: &[u8], name: &[u8]) -> Option<Self> {
         let address = Address::parse(remote);
         if address.is_none() {
             log_debug!("remote not supported: {}", String::from_utf8_lossy(remote));
         }
-        Some(Self {
-            name: name.to_vec(),
-            address: address?,
-            connection: RefCell::new(None),
-        })
+        Some(Self::with(address?, name))
     }
 
-    fn request(&self, call: &Call, arguments: impl FnOnce(&mut Request)) -> Result<Answer> {
-        let mut request = Request::new(call);
+    /// Loads a module that is a file into systemd-driver-host.
+    #[cfg(driver_host)]
+    pub fn host(module: PathBuf, server_address: Option<&[u8]>, name: &[u8]) -> Result<Self> {
+        let address = Address::Host {
+            module,
+            server_address: server_address.map(|a| OsStr::from_bytes(a).to_owned()),
+        };
+        let remote = Self::with(address, name);
+        *remote.connection.borrow_mut() = Some(remote.connect()?);
+        remote.request(Function::Loaded, |_| {})?;
+        Ok(remote)
+    }
+
+    /// With a server that is there already, and whose module has been started.
+    #[cfg(test)]
+    pub fn connected(connection: Connection) -> Self {
+        let remote = Self::with(Address::Command(Vec::new()), b"test");
+        authenticate(&connection, VERSION, Limit::NONE).unwrap();
+        *remote.connection.borrow_mut() = Some(connection);
+        remote
+    }
+
+    pub fn is_host(&self) -> bool {
+        matches!(self.address, Address::Host { .. })
+    }
+
+    /// Whether both are the same module of the host: the dynamic linker looks at the file as well, not at its name.
+    pub fn is_same(&self, other: &Self) -> bool {
+        let (Address::Host { module: a, .. }, Address::Host { module: b, .. }) =
+            (&self.address, &other.address)
+        else {
+            return false;
+        };
+        let file = |p: &PathBuf| std::fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
+        a == b || (file(a).is_some() && file(a) == file(b))
+    }
+
+    /// p11-kit waits for as long as it takes. A driver of the host gets a limit, since that is what the process is for.
+    fn limit(&self, f: Function) -> Limit {
+        if !self.is_host() {
+            return Limit::NONE;
+        }
+        let with_user = matches!(f, Function::Login | Function::Decrypt | Function::DeriveKey);
+        Limit::after(host::limit(with_user))
+    }
+
+    fn request(&self, f: Function, arguments: impl FnOnce(&mut Writer)) -> Result<Reader> {
+        let mut request = Writer::request(f);
         arguments(&mut request);
         let mut connection = self.connection.borrow_mut();
         let connection = connection.as_mut().ok_or(Error(CKR_DEVICE_REMOVED))?;
-        let data = connection.exchange(&self.name, &request.0)?;
+        let number = self.number.get();
+        self.number.set(number.wrapping_add(1).max(1));
+        let limit = self.limit(f);
+        let answer = exchange(connection, number, &self.name, &request, limit).map_err(|e| {
+            if e.kind() == ErrorKind::TimedOut {
+                log_warning!(
+                    "The driver of module {} does not answer, giving up on it.",
+                    String::from_utf8_lossy(&self.name)
+                );
+            }
+            log_debug!("closing socket due to protocol failure: {e}");
+            connection.close();
+            PARSE_ERROR
+        })?;
 
-        let mut answer = Answer::new(data);
-        let number = answer.u32()?;
-        let failed = number == ERROR.0;
-        let expected = if failed { &ERROR } else { call };
-        if number != expected.0 || answer.bytes()? != expected.2.as_bytes() {
-            log_debug!("invalid rpc response: call mismatch");
-            return Err(PARSE_ERROR);
+        match answer.function(Function::answer) {
+            Ok(Function::Error) => {
+                let e = answer.ulong()?;
+                Err(if e == CKR_OK { PARSE_ERROR } else { Error(e) })
+            }
+            Ok(g) if g == f => Ok(answer),
+            _ => {
+                log_debug!("invalid rpc response: call mismatch");
+                Err(PARSE_ERROR)
+            }
         }
-        if failed {
-            let e = answer.ulong()?;
-            return Err(if e == CKR_OK { PARSE_ERROR } else { Error(e) });
-        }
-        Ok(answer)
     }
 
     /// The same for a function that needs a slot or a session, which nobody can have without a connection.
     fn call(
         &self,
-        call: &Call,
+        f: Function,
         without: CK_RV,
-        arguments: impl FnOnce(&mut Request),
-    ) -> Result<Answer> {
+        arguments: impl FnOnce(&mut Writer),
+    ) -> Result<Reader> {
         let connected = self.connection.borrow().is_some();
-        self.request(call, arguments)
+        self.request(f, arguments)
             .map_err(|e| if connected { e } else { Error(without) })
     }
 
-    fn slot(&self, call: &Call, arguments: impl FnOnce(&mut Request)) -> Result<Answer> {
-        self.call(call, CKR_SLOT_ID_INVALID, arguments)
+    fn slot(&self, f: Function, arguments: impl FnOnce(&mut Writer)) -> Result<Reader> {
+        self.call(f, CKR_SLOT_ID_INVALID, arguments)
     }
 
-    fn session(&self, call: &Call, arguments: impl FnOnce(&mut Request)) -> Result<Answer> {
-        self.call(call, CKR_SESSION_HANDLE_INVALID, arguments)
+    fn session(&self, f: Function, arguments: impl FnOnce(&mut Writer)) -> Result<Reader> {
+        self.call(f, CKR_SESSION_HANDLE_INVALID, arguments)
     }
 
     /// An old server only knows version 0 and hangs up otherwise.
     fn connect(&self) -> Result<Connection> {
         let c = self.address.connect()?;
-        if c.authenticate(VERSION).is_ok() {
-            return Ok(c);
+        let limit = self.limit(Function::Initialize);
+        match authenticate(&c, VERSION, limit) {
+            Ok(()) => return Ok(c),
+            Err(e) if self.is_host() => return Err(e),
+            Err(_) => drop(c),
         }
-        drop(c);
         let c = self.address.connect()?;
-        c.authenticate(0).map(|()| c)
+        authenticate(&c, 0, limit).map(|()| c)
     }
 }
 
@@ -616,29 +338,42 @@ fn padded<const N: usize>(s: &str) -> [u8; N] {
 
 impl Calls for Remote {
     fn initialize(&self, reserved: Option<&CStr>) -> Result {
-        match self.connect() {
-            Ok(c) => *self.connection.borrow_mut() = Some(c),
-            Err(Error(CKR_DEVICE_REMOVED)) => return Ok(()),
-            Err(e) => return Err(e),
+        if !self.is_host() {
+            let connected = self.connect();
+            match connected {
+                Ok(c) => *self.connection.borrow_mut() = Some(c),
+                Err(Error(CKR_DEVICE_REMOVED)) => return Ok(()),
+                Err(e) => return Err(e),
+            }
         }
-        self.request(&INITIALIZE, |r| {
+        self.request(Function::Initialize, |r| {
             r.byte_array(Some(HANDSHAKE));
             r.u8(reserved.is_some().into());
             r.byte_array(Some(reserved.unwrap_or_default().to_bytes_with_nul()));
         })
         .map(|_nothing| ())
-        .inspect_err(|_e| *self.connection.borrow_mut() = None)
+        .inspect_err(|_e| {
+            // One in the host may say that it has been initialized already, and works, see Module::start().
+            if !self.is_host() {
+                *self.connection.borrow_mut() = None;
+            }
+        })
     }
 
     fn initialize_unmanaged(&self) -> Result {
-        Err(Error(CKR_FUNCTION_NOT_SUPPORTED))
+        if self.is_host() {
+            self.request(Function::InitializeUnmanaged, |_| {})
+                .map(|_nothing| ())
+        } else {
+            Err(Error(CKR_FUNCTION_NOT_SUPPORTED))
+        }
     }
 
     fn finalize(&self) -> Result {
         if self.connection.borrow().is_none() {
             return Ok(());
         }
-        let r = self.request(&FINALIZE, |_| {});
+        let r = self.request(Function::Finalize, |_| {});
         *self.connection.borrow_mut() = None;
         r.map(|_nothing| ())
     }
@@ -653,7 +388,7 @@ impl Calls for Remote {
                 libraryVersion: CK_VERSION { major: 1, minor: 1 },
             });
         }
-        let mut a = self.request(&GET_INFO, |_| {})?;
+        let a = self.request(Function::GetInfo, |_| {})?;
         Ok(CK_INFO {
             cryptokiVersion: a.version()?,
             manufacturerID: a.text()?,
@@ -667,7 +402,7 @@ impl Calls for Remote {
         if self.connection.borrow().is_none() {
             return Ok(0);
         }
-        self.request(&GET_SLOT_LIST, |r| {
+        self.request(Function::GetSlotList, |r| {
             r.u8(0);
             r.u32(0);
         })?
@@ -675,7 +410,7 @@ impl Calls for Remote {
     }
 
     fn slots(&self, slots: &mut [CK_SLOT_ID]) -> Result<CK_ULONG> {
-        self.request(&GET_SLOT_LIST, |r| {
+        self.request(Function::GetSlotList, |r| {
             r.u8(0);
             r.u32(size(slots.len()));
         })?
@@ -683,7 +418,7 @@ impl Calls for Remote {
     }
 
     fn slot_info(&self, slot: CK_SLOT_ID) -> Result<CK_SLOT_INFO> {
-        let mut a = self.slot(&GET_SLOT_INFO, |r| r.ulong(slot))?;
+        let a = self.slot(Function::GetSlotInfo, |r| r.ulong(slot))?;
         Ok(CK_SLOT_INFO {
             slotDescription: a.text()?,
             manufacturerID: a.text()?,
@@ -694,7 +429,7 @@ impl Calls for Remote {
     }
 
     fn token_info(&self, slot: CK_SLOT_ID) -> Result<CK_TOKEN_INFO> {
-        let mut a = self.slot(&GET_TOKEN_INFO, |r| r.ulong(slot))?;
+        let a = self.slot(Function::GetTokenInfo, |r| r.ulong(slot))?;
         Ok(CK_TOKEN_INFO {
             label: a.text()?,
             manufacturerID: a.text()?,
@@ -718,7 +453,7 @@ impl Calls for Remote {
     }
 
     fn mechanism_info(&self, slot: CK_SLOT_ID, mechanism: CK_ULONG) -> Result<CK_MECHANISM_INFO> {
-        let mut a = self.slot(&GET_MECHANISM_INFO, |r| {
+        let a = self.slot(Function::GetMechanismInfo, |r| {
             r.ulong(slot);
             r.ulong(mechanism);
         })?;
@@ -730,7 +465,7 @@ impl Calls for Remote {
     }
 
     fn open_session(&self, slot: CK_SLOT_ID, flags: CK_ULONG) -> Result<CK_SESSION_HANDLE> {
-        self.slot(&OPEN_SESSION, |r| {
+        self.slot(Function::OpenSession, |r| {
             r.ulong(slot);
             r.ulong(flags);
         })?
@@ -738,12 +473,12 @@ impl Calls for Remote {
     }
 
     fn close_session(&self, session: CK_SESSION_HANDLE) -> Result {
-        self.session(&CLOSE_SESSION, |r| r.ulong(session))
+        self.session(Function::CloseSession, |r| r.ulong(session))
             .map(|_nothing| ())
     }
 
     fn session_info(&self, session: CK_SESSION_HANDLE) -> Result<CK_SESSION_INFO> {
-        let mut a = self.session(&GET_SESSION_INFO, |r| r.ulong(session))?;
+        let a = self.session(Function::GetSessionInfo, |r| r.ulong(session))?;
         Ok(CK_SESSION_INFO {
             slotID: a.ulong()?,
             state: a.ulong()?,
@@ -753,7 +488,7 @@ impl Calls for Remote {
     }
 
     fn login(&self, session: CK_SESSION_HANDLE, user: CK_ULONG, pin: Option<&[u8]>) -> Result {
-        self.session(&LOGIN, |r| {
+        self.session(Function::Login, |r| {
             r.ulong(session);
             r.ulong(user);
             r.byte_array(pin);
@@ -762,7 +497,7 @@ impl Calls for Remote {
     }
 
     fn destroy_object(&self, session: CK_SESSION_HANDLE, object: CK_OBJECT_HANDLE) -> Result {
-        self.session(&DESTROY_OBJECT, |r| {
+        self.session(Function::DestroyObject, |r| {
             r.ulong(session);
             r.ulong(object);
         })
@@ -777,7 +512,7 @@ impl Calls for Remote {
     ) -> (Result, Vec<CK_ULONG>) {
         let mut sizes = vec![CK_UNAVAILABLE_INFORMATION; wanted.len()];
         let mut run = || {
-            let mut a = self.session(&GET_ATTRIBUTE_VALUE, |r| {
+            let a = self.session(Function::GetAttributeValue, |r| {
                 r.ulong(session);
                 r.ulong(object);
                 r.u32(size(wanted.len()));
@@ -809,10 +544,16 @@ impl Calls for Remote {
                     continue;
                 };
                 if !buffer.is_empty() {
+                    // Numbers always have eight bytes here. p11-kit fails if the module says that there are less, but it may be about a key
+                    // that nobody wants.
+                    let value = value
+                        .get(..buffer.len())
+                        .filter(|_| self.is_host() && Kind::of(kind) == Kind::Ulong)
+                        .unwrap_or(&value);
                     if value.len() != buffer.len() {
                         return Err(PARSE_ERROR);
                     }
-                    buffer.copy_from_slice(&value);
+                    buffer.copy_from_slice(value);
                 }
             }
             Error::check(a.ulong()?)
@@ -821,7 +562,7 @@ impl Calls for Remote {
     }
 
     fn find_init(&self, session: CK_SESSION_HANDLE, attributes: &[Attribute]) -> Result {
-        self.session(&FIND_OBJECTS_INIT, |r| {
+        self.session(Function::FindObjectsInit, |r| {
             r.ulong(session);
             r.attributes(attributes);
         })
@@ -831,7 +572,7 @@ impl Calls for Remote {
     fn find_next(&self, session: CK_SESSION_HANDLE) -> Result<Option<CK_OBJECT_HANDLE>> {
         let mut object = [0];
         let n = self
-            .session(&FIND_OBJECTS, |r| {
+            .session(Function::FindObjects, |r| {
                 r.ulong(session);
                 r.u32(1);
             })?
@@ -840,7 +581,7 @@ impl Calls for Remote {
     }
 
     fn find_final(&self, session: CK_SESSION_HANDLE) -> Result {
-        self.session(&FIND_OBJECTS_FINAL, |r| r.ulong(session))
+        self.session(Function::FindObjectsFinal, |r| r.ulong(session))
             .map(|_nothing| ())
     }
 
@@ -850,7 +591,7 @@ impl Calls for Remote {
         mechanism: &Mechanism<'_>,
         key: CK_OBJECT_HANDLE,
     ) -> Result {
-        self.session(&DECRYPT_INIT, |r| {
+        self.session(Function::DecryptInit, |r| {
             r.ulong(session);
             r.mechanism(mechanism);
             r.ulong(key);
@@ -866,7 +607,7 @@ impl Calls for Remote {
     ) -> (Result, CK_ULONG) {
         let mut needed = 0;
         let mut run = || {
-            let mut a = self.session(&DECRYPT, |r| {
+            let a = self.session(Function::Decrypt, |r| {
                 r.ulong(session);
                 r.byte_array(Some(data));
                 // No room is something else than the question for the size.
@@ -900,7 +641,7 @@ impl Calls for Remote {
         key: CK_OBJECT_HANDLE,
         template: &[Attribute],
     ) -> Result<CK_OBJECT_HANDLE> {
-        self.session(&DERIVE_KEY, |r| {
+        self.session(Function::DeriveKey, |r| {
             r.ulong(session);
             r.mechanism(mechanism);
             r.ulong(key);
@@ -910,7 +651,7 @@ impl Calls for Remote {
     }
 
     fn random(&self, session: CK_SESSION_HANDLE, out: &mut [u8]) -> Result {
-        let mut a = self.session(&GENERATE_RANDOM, |r| {
+        let a = self.session(Function::GenerateRandom, |r| {
             r.ulong(session);
             r.u32(size(out.len()));
         })?;

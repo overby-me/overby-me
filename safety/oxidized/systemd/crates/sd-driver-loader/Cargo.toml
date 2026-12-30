@@ -1,0 +1,23 @@
+[package]
+name = "sd-driver-loader"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later AND BSD-3-Clause"
+description = "Loads drivers in C by others, for PKCS#11 and for TPMs"
+
+[lib]
+doctest = false
+
+# A driver for the tests of systemd-driver-host
+[[example]]
+crate-type = ["cdylib"]
+name = "tcti_test_module"
+
+[dependencies]
+libc = "0.2"
+sd-basic = { path = "../sd-basic" }
+sd-driver = { path = "../sd-driver" }
+
+[dev-dependencies]
+nix = { version = "0.31", features = ["process", "signal"] }

@@ -30,6 +30,7 @@ sd-daemon-shared = { path = "../sd-daemon-shared" }
 sd-device = { path = "../sd-device" }
 sd-dissect = { path = "../sd-dissect" }
 sd-dns = { path = "../sd-dns" }
+sd-driver = { path = "../sd-driver" }
 sd-elf = { path = "../sd-elf" }
 sd-event = { path = "../sd-event" }
 sd-fdisk = { path = "../sd-fdisk" }

@@ -3,8 +3,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 
 use super::config::Temporary;
+use crate::message::{Function, Reader};
 use crate::module::Calls;
-use crate::remote::{Address, Answer, Remote, split_arguments};
+use crate::remote::{Address, Remote, split_arguments};
 use crate::*;
 
 fn arguments(s: &str) -> Option<Vec<String>> {
@@ -203,6 +204,22 @@ fn broken_answers() {
     }
 }
 
+/// The numbers and arguments of p11-kit, which are the interface to it.
+#[test]
+fn functions() {
+    for f in Function::ALL {
+        let request = message(*f as u32, f.request(), &[]);
+        assert_eq!(Reader::new(request).function(Function::request), Ok(*f));
+        let answer = message(*f as u32, f.answer(), &[]);
+        assert_eq!(Reader::new(answer).function(Function::answer), Ok(*f));
+    }
+    let unknown = |n, text| Reader::new(message(n, text, &[])).function(Function::request);
+    // C_GetMechanismList(), which is known to p11-kit
+    assert_eq!(unknown(7, "ufu"), Err(Error(CKR_FUNCTION_NOT_SUPPORTED)));
+    assert_eq!(unknown(90, ""), Err(Error(CKR_DEVICE_ERROR)));
+    assert_eq!(unknown(6, "uu"), Err(Error(CKR_DEVICE_ERROR)));
+}
+
 /// Attributes for a request with a label, whose buffer has room for 4 bytes, and a class, of which only the size is asked for.
 #[test]
 fn attributes() {
@@ -263,15 +280,65 @@ pub fn answers() -> Vec<Vec<u8>> {
     ]
 }
 
-/// Everything that an answer can be read as. No call may panic, or take more memory than there is data.
-pub fn with_answer(data: &[u8]) {
-    let new = || Answer::new(data.to_vec());
+/// Everything that a message can be read as. No call may panic, or take more memory than there is data.
+pub fn read(data: &[u8]) {
+    let new = || Reader::new(data.to_vec());
+    let _ = new().function(Function::answer);
     let _ = new().bytes().map(<[u8]>::len);
     let _ = new().byte_array().map(|r| r.map(<[u8]>::len));
     let _ = new().ulong_array(Some(&mut [0; 4]));
     let _ = new().text::<32>();
-    let mut a = new();
+    let a = new();
     while let Ok((_, _, value)) = a.attribute() {
         assert!(value.len() <= data.len().max(8));
+    }
+}
+
+/// Calls all functions, one of which finds this at the other end, where nothing else will come.
+pub fn with_answer(data: &[u8]) {
+    let Some((first, data)) = data.split_first() else {
+        return;
+    };
+    let (client, mut server) = UnixStream::pair().unwrap();
+    // The version, and an answer to the first message
+    let header = [
+        &[1, 0, 0, 0, 0x10, 0, 0, 0, 0][..],
+        &(data.len() as u32).to_be_bytes(),
+    ];
+    server.write_all(&header.concat()).unwrap();
+    server.write_all(data).unwrap();
+    server.shutdown(std::net::Shutdown::Write).unwrap();
+    let r = Remote::connected(std::os::fd::OwnedFd::from(client).into());
+    let attributes = [
+        Attribute::new(CKA_LABEL, b"x"),
+        Attribute::ulong(CKA_CLASS, 3),
+    ];
+    let mechanism = Mechanism::Ecdh1Derive { public_data: b"x" };
+    let mut buffer = [0; 20];
+    match first % 12 {
+        0 => drop(r.info()),
+        1 => drop(r.slot_count()),
+        2 => drop(r.slots(&mut [0; 3])),
+        3 => drop(r.slot_info(1)),
+        4 => drop(r.token_info(1)),
+        5 => drop(r.mechanism_info(1, 2)),
+        6 => {
+            let mut wanted = [
+                (CKA_LABEL, Some(&mut buffer[..])),
+                (CKA_CLASS, None),
+                (CKA_TOKEN, None),
+            ];
+            let (_, sizes) = r.attributes(1, 2, &mut wanted);
+            assert_eq!(sizes.len(), 3);
+        }
+        7 => {
+            if let (Ok(()), n) = r.decrypt(1, b"secret", &mut buffer) {
+                assert!(n <= 20);
+            }
+        }
+        8 => drop(r.find_next(1)),
+        9 => drop(r.derive_key(1, &mechanism, 2, &attributes)),
+        10 => drop(r.random(1, &mut buffer)),
+        _ => drop(r.session_info(1)),
     }
 }
