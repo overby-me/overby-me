@@ -59,6 +59,14 @@ def main [programs: path, tree: path, --complete, --also: path] {
 
     # Upstream's libraries for its own programs are only needed by its tests, for which ours of the same name is no substitute. So they
     # go before ours take their place: without them the tests skip themselves, and TEST-02-UNITTESTS passes.
+    # libsystemd.so.0, libudev.so.1 and the modules for PAM and libc get into programs of others, some of them under licenses that do not go
+    # together with the GPL. The symbols are still there.
+    let gpl = (ls $programs | where type == file | get name
+        | where {|f| ($f | path basename) =~ '^(libsystemd\.so|libudev\.so|libnss_|libpam_)' }
+        | where {|f| (^nm $f | complete).stdout =~ 'sd_luks' })
+    for f in $gpl { print --stderr $"($f): has code of sd-luks, which is under the GPL" }
+    if ($gpl | is-not-empty) { exit 1 }
+
     let private = ($upstream | where file =~ '^lib/systemd/libsystemd-(shared|core)-')
     let tests = $"($tree)/lib/systemd/tests"
     for l in $private {

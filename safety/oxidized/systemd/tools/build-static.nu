@@ -26,6 +26,7 @@ def main --wrapped [--libc: path, --separate, --test, --stay: path, ...args: str
     let flags = $"-C target-feature=+crt-static -C link-arg=-nostartfiles -L native=($libc) -C link-arg=-Wl,-z,pack-relative-relocs --cfg libc_in_rust"
     $env.RUSTFLAGS = $"($env.RUSTFLAGS? | default '') ($flags)"
     if $env.SYSTEMD_OPTION_CRYPTO? == "rust" { $env.RUSTFLAGS += " --cfg crypto_in_rust" }
+    if $env.SYSTEMD_OPTION_CRYPTSETUP? == "rust" { $env.RUSTFLAGS += " --cfg cryptsetup_in_rust" }
     let programs = $"($target)/programs"
     # For the examples in comments.
     if $test { $env.RUSTDOCFLAGS = $"($env.RUSTDOCFLAGS? | default '') ($env.RUSTFLAGS)" }

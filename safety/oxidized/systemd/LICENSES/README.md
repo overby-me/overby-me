@@ -16,6 +16,7 @@ it has the licenses of the sources that it comes from.
 | `crates/sd-basic/src/pcre2_util`: `unicode.rs` is in part from PCRE2, `tables.rs` has data of Unicode | [BSD-3-Clause](../crates/sd-basic/src/pcre2_util/LICENSE), [Unicode-3.0](../crates/sd-basic/src/pcre2_util/LICENSE-unicode), LGPL-2.1-or-later for the rest |
 | `crates/sd-compress/src/zstd`, from libzstd | [BSD-3-Clause](../crates/sd-compress/src/zstd/LICENSE) |
 | `crates/sd-compress/src/lz4_hc.rs`, from LZ4 | [BSD-2-Clause](../crates/sd-compress/src/LICENSE-lz4) |
+| `crates/sd-luks`, from libcryptsetup | [GPL-2.0-or-later](GPL-2.0-or-later.txt), see [below](#cryptsetup) |
 | `crates/sd-fido2/src/rust`, from libfido2, and `pcsc.rs` from pcsc-lite as well | [BSD-2-Clause](../crates/sd-fido2/LICENSE), [BSD-3-Clause](../crates/sd-fido2/LICENSE-pcsclite) |
 | `crates/sd-http`: some functions are from curl | [LGPL-2.1-or-later](../LICENSE), and that of [curl](../crates/sd-http/src/LICENSE) |
 | `crates/sd-pam`, from Linux-PAM | [LGPL-2.1-or-later](../LICENSE), and the first of the two of [Linux-PAM](../crates/sd-pam/src/LICENSE) |
@@ -33,6 +34,26 @@ GPL only could not use them any more.
 
 The files of upstream's package that are installed next to the programs, such as units and the hardware database, come with
 [upstream's licenses](https://github.com/systemd/systemd/blob/v262.2/LICENSES/README.md).
+
+## cryptsetup
+
+`crates/sd-luks` is a translation of libcryptsetup 2.8.8, whose code for LUKS is under version 2 or later of the GPL. Nothing has it unless
+systemd is built with `$SYSTEMD_OPTION_CRYPTSETUP=rust`, and cargo does not even compile it. With that option **libsystemd-shared and all
+programs, since they use that, are under version 2 or later of the GPL as a whole**. These are not, and must never have it in them, as programs
+of others load them: `libsystemd.so.0`, `libudev.so.1`, and the modules for PAM and NSS. The package builds them without the option,
+`package/install.nu` looks for symbols of that crate in them, and `tools/check-pure.nu` does in an installation.
+
+`crates/sd-crypt` has the parts of libcryptsetup's work that are not about LUKS. It is LGPL-2.1-or-later and was written without looking at the files
+under the GPL. If you have read one of those, your code belongs in `sd-luks`.
+
+The files that `sd-luks` comes from carry these notices:
+
+- Copyright (C) 2004 Jana Saout \<jana@saout.de\>
+- Copyright (C) 2004-2007 Clemens Fruhwirth \<clemens@endorphin.org\>
+- Copyright (C) 2009-2026 Red Hat, Inc. All rights reserved.
+- Copyright (C) 2009-2026 Milan Broz
+- Copyright (C) 2015-2026 Ondrej Kozina
+- Copyright (C) 2016-2020 Ondrej Mosnacek
 
 ## Copyright
 

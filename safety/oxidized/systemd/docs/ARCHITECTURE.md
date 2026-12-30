@@ -43,6 +43,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-pkcs11` | libp11-kit's role | modules for security tokens and their URIs, see [PKCS#11](#pkcs11) |
 | `sd-driver`, `sd-driver-loader` | | drivers in C: [in a process of their own](#drivers-in-a-process-of-their-own), and what loads one |
 | `sd-crypt` | libcryptsetup's role, without LUKS | dm-verity, dm-integrity, dm-crypt, BitLocker, TrueCrypt. Only used with a [build option](#build-options) |
+| `sd-luks` | the rest of libcryptsetup's role | LUKS2, LUKS1, plain volumes. **GPL**, and only compiled with the same option |
 | `sd-dissect` | `dissect-image`, `loop-util`, `mstack`, `fdisk-util` ... | disk images, partitions, block devices |
 | `sd-net-shared` | `src/shared/netif-*`, `ethtool-util` ... | what udevd and networkd share |
 | `sd-tpm2` | `tpm2-util`, `pcrextend-util`, `swtpm-util`, and the TSS libraries | TPM 2.0 from the commands up |
@@ -158,7 +159,7 @@ so do the tests.
 |-|-|
 | `libcrypto.so.4` or `.3`, unless `CRYPTO=rust` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup. For TLS, that is for [certificates](#who-judges-certificates) and for keys that ring does not know: imdsd, pull, report, journal-remote, journal-upload, journal-gatewayd |
 | `libssl.so.4` or `.3`, unless `CRYPTO=rust` | resolved (DNS over TLS) |
-| `libcryptsetup.so.12` | cryptsetup, veritysetup, integritysetup, cryptenroll, growfs, homework, repart, and whatever opens an encrypted image |
+| `libcryptsetup.so.12`, unless `CRYPTSETUP=rust` | cryptsetup, veritysetup, integritysetup, cryptenroll, growfs, homework, repart, and whatever opens an encrypted image |
 | `libfido2.so.1`, unless `CRYPTO=rust` | cryptsetup, cryptenroll, homectl, homework, the token plugin |
 | modules for PKCS#11, by the makers of tokens | cryptsetup, cryptenroll, homectl, homework, the token plugin for PKCS#11: those that are configured, see [below](#pkcs11) |
 | `libtss2-tcti-NAME.so.0` | whatever uses a TPM, if `$SYSTEMD_TPM2_DEVICE` says `NAME:...` for a transport other than `device` and `swtpm` |
@@ -235,8 +236,8 @@ take the best there is, so that everything can be tried and reviewed, and say he
 | FIDO2 tokens: what passes between us and one at the USB port, an NFC reader or one for smart cards | `p256` 0.14.0, `aes` 0.9.4, `cbc` 0.2.1, `hmac` 0.13.0, `hkdf` 0.13.0, `sha2` 0.11.3 | as above. The protocol is libfido2's, translated in `sd_fido2::rust` | to listen at the USB port, or near the reader, while somebody enters a PIN. Our key is another one each time, so there is only one try to measure anything |
 | TLS: the journal's programs, systemd-pull, systemd-imdsd, DNS over TLS | `rustls` 0.23.49, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0. What it leaves out is in `sd_tls`: a limit to what one key encrypts with AES-GCM, refusing an X25519 key that gives 0 and compressed points on the other curves, and whether a certificate belongs to its key. All but the last also know P-521, Ed448, keys for PSS only and short RSA keys, as OpenSSL and GnuTLS do. That goes through `sd_crypto` | to sit in the network, or just to connect |
 
-`sd-crypt`, with an option of its own, takes `blake2`, `ccm`, `ripemd`, `streebog` and `whirlpool` in addition. Nobody has written down here yet what is
-wrong with these.
+`sd-crypt` and `sd-luks`, with an option of their own, take `argon2`, `blake2`, `ccm`, `ripemd`, `streebog`, `whirlpool` and `xts-mode` in addition. What is known
+about these, and with which of them a review should begin, is in the heads of both crates' `src/lib.rs`.
 
 What `rust` does not have, and says `EOPNOTSUPP` to:
 
@@ -594,10 +595,19 @@ program looks for a policy, and nothing gets a label. With it a system without a
 loads the profiles below `/etc/apparmor/earlypolicy` at boot. libapparmor is under version 2.1 of the LGPL only, so do not look at its sources:
 `sd_basic::apparmor_util` says what it goes by.
 
-`$SYSTEMD_OPTION_CRYPTSETUP=rust` has `sd-crypt` do the work of libcryptsetup, which nothing but the token plugins loads then. The default is
-`library`. **It is an experiment**: `sd-crypt` has not been reviewed by anybody who knows this field, and it has no LUKS and no plain volumes, for
-which the programs print an error. Both have the same interface in `sd_shared::cryptsetup_util`. Without the option nothing refers to the
-crate, so that no program and no library has a copy of it.
+`$SYSTEMD_OPTION_CRYPTSETUP=rust` has `sd-luks` and `sd-crypt` do the work of libcryptsetup, which nothing loads then. The default is `library`. **It is an
+experiment**: nobody who knows this field has reviewed these crates yet, and a mistake in them can cost somebody their data. Both ways have the same interface
+in `sd_shared::cryptsetup_util`. `sd-luks` is under the GPL, and so is what has it in it, see [LICENSES](../LICENSES/README.md#cryptsetup). So cargo has to
+know the option as well: `RUSTFLAGS="--cfg cryptsetup_in_rust"` goes with it. `tools/build-shared.nu` and `package/` do that. On NixOS it is
+`oxidized-systemd.override {cryptsetup = "rust";}`.
+
+- The three token plugins are part of `systemd-cryptsetup` then: `register_token_plugins()` in `sd_cryptsetup::cryptsetup_token_util`. The files in
+  `lib/cryptsetup/` are still there, for `cryptsetup(8)`.
+- Both use the locks of cryptsetup, in `/run/cryptsetup`, so that they and `cryptsetup(8)` can be used at the same time.
+- A header has two copies, which are written one after the other, with `fsync()` in between. After a power failure at any moment one of them is valid. The unit
+  tests cut off after each sector to see that.
+- The data of a volume are never encrypted by a crate: that is dm-crypt's work, or that of the kernel's interface for programs (`AF_ALG`) when `systemd-repart`
+  encrypts a partition in place. Crates are for the key slots.
 
 `$SYSTEMD_OPTION_CRYPTO=rust` uses crates in place of libcrypto, libssl and libfido2, see [Cryptography](#cryptography). The default is `library`, and
 upstream has nothing like it. Experts have not looked at it yet, so do not turn it on for a system that matters. cargo has to know it as

@@ -46,6 +46,13 @@
 
   boot = callPackage ./boot.nix {options = bootOptions;};
 
+  # By these cargo chooses the crates, see sd_basic::config.
+  cfgs =
+    lib.optional (options.CRYPTO or "library" == "rust") "--cfg crypto_in_rust"
+    ++ lib.optional (options.CRYPTSETUP or "library" == "rust") "--cfg cryptsetup_in_rust";
+  # sd-luks is under the GPL, so whatever gets into programs of others is built without it. install.nu looks whether that is so.
+  forOthers = "SYSTEMD_OPTION_CRYPTSETUP=library RUSTFLAGS='${toString (lib.remove "--cfg cryptsetup_in_rust" cfgs)}'";
+
   # For PAM and libc, and for libcryptsetup. install.nu fails if one is missing here.
   modules = [
     "nss-myhostname"
@@ -96,8 +103,7 @@ in
 
     env =
       lib.mapAttrs' (name: lib.nameValuePair "SYSTEMD_OPTION_${name}") allOptions
-      # By this cargo chooses the crates, see sd_basic::config.
-      // lib.optionalAttrs (options.CRYPTO or "library" == "rust") {RUSTFLAGS = "--cfg crypto_in_rust";};
+      // lib.optionalAttrs (cfgs != []) {RUSTFLAGS = toString cfgs;};
 
     buildPhase = ''
       runHook preBuild
@@ -108,10 +114,10 @@ in
       nu --no-config-file tools/build-shared.nu --rpath ${runpath} \
         --release --frozen --workspace ${lib.concatMapStringsSep " " (p: "--exclude ${p}") (modules ++ plugins ++ unused)} --bins -j $NIX_BUILD_CORES
       # These are loaded into programs of others, and bring everything along.
-      cargo build --profile modules --frozen ${lib.concatMapStringsSep " " (p: "-p ${p}") modules} --lib -j $NIX_BUILD_CORES
+      ${forOthers} cargo build --profile modules --frozen ${lib.concatMapStringsSep " " (p: "-p ${p}") modules} --lib -j $NIX_BUILD_CORES
       cargo build --profile modules --frozen ${lib.concatMapStringsSep " " (p: "-p ${p}") plugins} --bins -j $NIX_BUILD_CORES
       # For the programs of others.
-      nu --no-config-file tools/build-c-libraries.nu --out c-libraries --frozen -j $NIX_BUILD_CORES
+      ${forOthers} nu --no-config-file tools/build-c-libraries.nu --out c-libraries --frozen -j $NIX_BUILD_CORES
       ${lib.optionalString (cLibrary != null) ''
         patchShebangs --build tools/program-as-library.nu
         nu --no-config-file ${scripts}/stays.nu target/release >stays.nuon

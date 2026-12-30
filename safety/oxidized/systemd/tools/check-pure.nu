@@ -6,10 +6,17 @@
 # scripts, and crates that compile C or assembly, and interfaces to modules that others write in C, by a name that whoever loads one has to know. It does not see what a library of others
 # loads by itself.
 #
-# If PACKAGE was built with $SYSTEMD_OPTION_CRYPTO, that has to be set here too: it decides which crates are compiled.
+# If PACKAGE was built with $SYSTEMD_OPTION_CRYPTO or $SYSTEMD_OPTION_CRYPTSETUP, these have to be set here too: they decide which crates are
+# compiled.
+#
+# It also exits with 1 if a library that programs of others load has code of crates/sd-luks, which is under the GPL.
 const ROOT = (path self | path dirname | path dirname)
 # Ours, and what belongs to the dynamic linker of the C library.
 const OWN = '^(libsystemd-shared-|libsystemd\.so|libudev\.so)'
+# For programs of others, which may be under any license.
+const FOR_OTHERS = '(^|/)(libsystemd\.so|libudev\.so|libnss_[a-z]+\.so|pam_[a-z_]+\.so)'
+# The path of its sources is in the messages for a panic.
+const GPL = "crates/sd-luks/src/"
 const C_LIBRARY = '^(libc|libm|libgcc_s|ld-linux-.*)\.so'
 const MODULES = [
     [name what];
@@ -44,7 +51,9 @@ def main [package: path, --analyze: path] {
     let loads = ($elf | each {|e| $e.loaded | uniq | each {|l| {library: $l, file: $e.file} } } | flatten | group-by library --to-table
         | each {|g| {library: $g.library, programs: ($g.items | length)} } | sort-by programs --reverse)
     let scripts = ($files | where kind == "script" | each {|f| {file: $f.file, lines: (open --raw $f.path | lines | length)} })
-    if $env.SYSTEMD_OPTION_CRYPTO? == "rust" { $env.RUSTFLAGS = "--cfg crypto_in_rust" }
+    let cfgs = (if $env.SYSTEMD_OPTION_CRYPTO? == "rust" { ["--cfg crypto_in_rust"] } else { [] })
+        ++ (if $env.SYSTEMD_OPTION_CRYPTSETUP? == "rust" { ["--cfg cryptsetup_in_rust"] } else { [] })
+    if ($cfgs | is-not-empty) { $env.RUSTFLAGS = ($cfgs | str join " ") }
     # The metadata have those of the other builds and of the tests, too.
     let compiled = (^cargo tree --offline --workspace --edges normal,build --prefix none --format "{p}" --manifest-path $"($ROOT)/Cargo.toml"
         | lines | split column " " name version | get name | uniq)
@@ -59,6 +68,17 @@ def main [package: path, --analyze: path] {
     let modules = ($loaders | update files {|m| $m.files | where $it != $DRIVER_HOST | str join " " } | where files != "" | select what files)
     let drivers = ($loaders | where {|m| $DRIVER_HOST in $m.files } | select what)
 
+    let has_gpl = {|f| (^grep --quiet --fixed-strings --text $GPL $f.path | complete).exit_code == 0 }
+    let elf_files = ($files | where kind == "elf")
+    # If it cannot be found where it has to be, it would not be found anywhere.
+    if $env.SYSTEMD_OPTION_CRYPTSETUP? == "rust" and not ($elf_files | any $has_gpl) {
+        error make --unspanned {msg: $"no file in ($package) has code of sd-luks, though the option is set"}
+    }
+    let gpl = ($elf_files | where file =~ $FOR_OTHERS | where $has_gpl | select file)
+    if ($gpl | is-not-empty) {
+        print $"Under the GPL, though programs of others load them: ($gpl | length)" ($gpl | table --index false)
+    }
+
     let left = [
         [what list];
         ["C libraries that are loaded at run time" ($loads | where library !~ $C_LIBRARY)]
@@ -72,5 +92,5 @@ def main [package: path, --analyze: path] {
     for l in $left { print $"($l.what): ($l.list | length)"; if ($l.list | is-not-empty) { print ($l.list | table --index false) } }
     let n = ($left | get list | each { length } | math sum)
     print $"($elf | length) programs and libraries. ($n) things are not Rust."
-    if $n > 0 { exit 1 }
+    if $n > 0 or ($gpl | is-not-empty) { exit 1 }
 }

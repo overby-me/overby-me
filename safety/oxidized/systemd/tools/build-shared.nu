@@ -29,9 +29,12 @@ def main --wrapped [--rpath: string, ...args: string] {
     $env.RUSTFLAGS = $"($env.RUSTFLAGS? | default '') --cfg systemd_shared --sysroot=($copy) -C link-arg=-Wl,-rpath,($rpath) ($SMALLER)"
     # The same as a cfg, by which cargo chooses the crates: see sd_basic::config.
     if $env.SYSTEMD_OPTION_CRYPTO? == "rust" { $env.RUSTFLAGS += " --cfg crypto_in_rust" }
+    if $env.SYSTEMD_OPTION_CRYPTSETUP? == "rust" { $env.RUSTFLAGS += " --cfg cryptsetup_in_rust" }
     let args = (if ($args | is-empty) { ["--workspace" "--bins"] } else { $args })
     # Nothing would link it then, but cargo unites the features of all packages, and those of this one bring parsers into p256.
     let args = $args ++ (if "--workspace" in $args and $env.SYSTEMD_OPTION_CRYPTO? != "rust" { ["--exclude" "sd-crypto"] } else { [] })
+    # Under the GPL, which only programs that somebody wants to have it should be.
+    let args = $args ++ (if "--workspace" in $args and $env.SYSTEMD_OPTION_CRYPTSETUP? != "rust" { ["--exclude" "sd-luks"] } else { [] })
     ^cargo build --manifest-path $"($here)/Cargo.toml" ...$args
     # What rustc calls it cannot have a hyphen.
     for f in (glob $"($target)/{*,*/*}/libsystemd_shared.so") {

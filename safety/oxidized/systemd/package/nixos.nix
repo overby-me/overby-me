@@ -11,7 +11,8 @@
   #
   # "rust" for crates in the place of OpenSSL, see ../docs/ARCHITECTURE.md. Not for a system that matters.
   crypto ? "library",
-  # The same for sd-crypt in the place of libcryptsetup, which has no LUKS, and for our modules in the place of those of Linux-PAM.
+  # The same for sd-luks and sd-crypt in the place of libcryptsetup, and for our modules in the place of those of Linux-PAM. With sd-luks all
+  # programs are under version 2 or later of the GPL.
   cryptsetupLibrary ? "library",
   pamModules ? "library",
   # "process" to load drivers in C, for security tokens and TPMs, in a process of their own. With a C library in Rust that is always so.
@@ -129,16 +130,23 @@ in
       # What is there is what upstream's build has, see install.nu.
       // lib.filterAttrs (name: _: lib.hasPrefix "with" name) upstream.passthru;
 
-    meta = {
-      description = "systemd, rewritten in Rust";
-      homepage = "https://tangled.org/overby.me/overby.me/tree/main/safety/oxidized/systemd";
-      # See ../LICENSES/README.md.
-      license = with lib.licenses; [lgpl21Plus gpl2Plus bsd2 bsd3 cc0 mit mit0 ofl];
-      maintainers = with lib.maintainers; [overby-me];
-      mainProgram = "systemctl";
-      platforms = ["x86_64-linux"];
-      outputsToInstall = ["out" "man"];
-      # As in nixpkgs: other packages may have better programs of the same name.
-      priority = 10;
-    };
+    meta =
+      lib.optionalAttrs (cryptsetupLibrary == "rust") {
+        longDescription = ''
+          With crates/sd-luks, a translation of libcryptsetup, which is under version 2 or later of the GPL. So are all programs and
+          libsystemd-shared as a whole. The other licenses are those of libsystemd.so.0, libudev.so.1, the modules for PAM and libc, and files.
+        '';
+      }
+      // {
+        description = "systemd, rewritten in Rust";
+        homepage = "https://tangled.org/overby.me/overby.me/tree/main/safety/oxidized/systemd";
+        # See ../LICENSES/README.md.
+        license = with lib.licenses; [lgpl21Plus gpl2Plus bsd2 bsd3 cc0 mit mit0 ofl];
+        maintainers = with lib.maintainers; [overby-me];
+        mainProgram = "systemctl";
+        platforms = ["x86_64-linux"];
+        outputsToInstall = ["out" "man"];
+        # As in nixpkgs: other packages may have better programs of the same name.
+        priority = 10;
+      };
   })

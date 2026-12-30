@@ -331,13 +331,31 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
 - **Accepted**: the name of an error can be another one if a module breaks the rules, since p11-kit's protocol has no place for a number like `CKA_CLASS`
   with more than eight bytes.
 
-### sd-crypt in place of libcryptsetup
+### sd-crypt and sd-luks in place of libcryptsetup
 
-`$SYSTEMD_OPTION_CRYPTSETUP=rust` puts it there, see [ARCHITECTURE.md](ARCHITECTURE.md#build-options). These are the differences from
+`$SYSTEMD_OPTION_CRYPTSETUP=rust` puts them there, see [ARCHITECTURE.md](ARCHITECTURE.md#build-options). These are the differences from
 libcryptsetup 2.8.8 then.
 
-- **Accepted**: messages can have other words, and there are fewer at debug level. They have the same words where the library was seen to
-  print them, or where one of its files under the LGPL has them. What an error means for the caller is the same, apart from what follows.
+- **Accepted**: messages can have other words, and there are fewer at debug level. What an error means for the caller is the same, apart from what
+  follows.
+- **Accepted**: what the header of a LUKS2 volume may say is stricter where libcryptsetup ignores it, or would read or write something that does not
+  belong to the volume. It never writes these: key slots with a number above 31 or with zeros in front, a splitter with other than 4000
+  stripes, a key that is larger than its area or than 1024 bytes, numbers of iterations that do not fit into 32 bits, and JSON with comments or
+  commas at the end. Such a header is refused as it is, and its other copy does not take its place.
+- **Fixed**: if the digest of a LUKS2 volume cannot be calculated or compared, no key is the right one.
+- **Accepted**: a volume that is not encrypted, by a segment of another type, is none.
+- **Fixed**: whether a header will be valid is checked before a key slot is erased or data move, not after that.
+- **Accepted**: Argon2 with more than 4 GiB of memory fails with `ENOMEM`.
+- **Accepted**: LUKS1 volumes are only opened, not made or changed. systemd does neither.
+- **Accepted**: volumes in the middle of a reencryption. One that was stopped in an orderly way is opened as it is, a part of it with
+  the old key and one with the new one. One that was interrupted by a crash is refused, and the message says to run `cryptsetup repair`. libcryptsetup
+  repairs it when it is opened.
+- **Accepted**: no OPAL and no tags in the metadata of the disk (`Integrity=inline`): both take hardware to be tried with. They are refused.
+- **Accepted**: the token plugins of others are not loaded, nor are those in `$SYSTEMD_CRYPTSETUP_TOKEN_PATH`. The three of systemd are part of the
+  program.
+- **Accepted**: MD5 is only there for plain volumes, and MD4, SM3 and BLAKE2 with other sizes than 512 and 256 bits nowhere. libcryptsetup has what OpenSSL
+  has.
+- **Accepted**: key slots and headers are read through the cache of the kernel and written with `fsync()`. libcryptsetup goes around the cache.
 - **Accepted**: BitLocker keys that are not the right ones always give `EPERM`, so that `systemd-cryptsetup` asks again. libcryptsetup
   returns `EINVAL` if the last way to open the volume is the one that was tried, and nobody is asked again.
 - **Accepted**: BitLocker metadata with an entry that is too short for its own header, or whose parts lie on each other, are refused when
@@ -347,10 +365,6 @@ libcryptsetup 2.8.8 then.
 - **Accepted**: VeraCrypt volumes with Streebog can be opened. libcryptsetup only can if its cryptographic library has that hash, which
   OpenSSL has not.
 - **Fixed**: if one of the ciphers of a TrueCrypt volume cannot be set up, the devices of the others are removed again.
-- **Gap**: no plain volumes. One whose key is longer than the hash could not be opened anyway: how libcryptsetup makes such a key is in
-  none of the documents that the crate was written from. With a passphrase and nothing else in `/etc/crypttab` this is so, since the hash
-  is RIPEMD-160 then and the key has 256 bits.
-- **Gap**: no LUKS. `systemd-cryptsetup`, `systemd-cryptenroll`, encryption by `systemd-repart` and homes with LUKS fail with a message.
 
 ## TPM2, signing, credentials
 
