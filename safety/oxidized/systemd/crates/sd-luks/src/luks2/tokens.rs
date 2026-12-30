@@ -130,7 +130,7 @@ impl Luks2 {
         for priority in (priority..=PRIORITY_PREFER).rev() {
             for slot in self.slots_of_token(id, s.segment, priority)? {
                 log_debug!("Trying to open keyslot {slot} with token {id} (type {kind}).");
-                match self.open(slot.cast_signed(), &passphrase, false) {
+                match self.open_for(slot.cast_signed(), &passphrase, s.segment) {
                     Err(Errno::EPERM) => result = Errno::EPERM,
                     Err(Errno::ENOENT) => {}
                     r => return r,
@@ -153,8 +153,24 @@ impl Luks2 {
         pin: Option<&[u8]>,
         usrptr: *mut c_void,
     ) -> Result<Opened> {
+        let (segment, _) = self.metadata().default_segment().ok_or(Errno::EINVAL)?;
+        // SAFETY: as the caller says.
+        unsafe { self.open_by_token_for(segment, token, kind, pin, usrptr) }
+    }
+
+    /// The same for a segment that may be one of a reencryption
+    ///
+    /// # Safety
+    /// `usrptr` is what the plugin for this type expects, or NULL.
+    pub unsafe fn open_by_token_for(
+        &self,
+        segment: u32,
+        token: c_int,
+        kind: Option<&str>,
+        pin: Option<&[u8]>,
+        usrptr: *mut c_void,
+    ) -> Result<Opened> {
         let m = self.metadata();
-        let (segment, _) = m.default_segment().ok_or(Errno::EINVAL)?;
         let ids: Vec<u32> = m.all("tokens").map(|(id, _)| id).collect();
         let any = token == CRYPT_ANY_TOKEN;
         let search = Search {

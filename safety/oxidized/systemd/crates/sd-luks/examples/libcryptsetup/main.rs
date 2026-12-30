@@ -737,10 +737,6 @@ export! {
         cd.keep("crypt_get_subsystem", cd.luks2(|l| Ok(l.header.subsystem())).ok())
     }
 
-    fn crypt_get_device_name(cd) -> *const c_char {
-        cd.keep("crypt_get_device_name", cd.cd.device_name())
-    }
-
     fn crypt_get_metadata_device_name(cd) -> *const c_char {
         let (Ok(a), Ok(b)) = (cd.cd.metadata_device(), cd.cd.data_device()) else {
             return null();
@@ -971,6 +967,14 @@ export! {
         });
         status.unwrap_or(INVALID)
     }
+}
+
+/// integritysetup asks before it has a context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_get_device_name(cd: *mut Context) -> *const c_char {
+    unsafe { cd.as_ref() }.map_or(null(), |cd| {
+        cd.keep("crypt_get_device_name", cd.cd.device_name())
+    })
 }
 
 #[unsafe(no_mangle)]

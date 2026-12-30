@@ -343,7 +343,8 @@ fn luks2_moving() {
         format!(
             "{init}\nload LUKS2\ninfo\nslots\nflags\nactivate_pass v -1 @pass 0\n{STATE}\nsh head -c 1M /dev/mapper/v | cmp - random\n\
              drop\ninit_by_name v\ninfo\ndeactivate v 0\ndrop\n{init}\nload LUKS2\nkeyring 0\nactivate_pass v -1 @pass 1\nsh dmsetup table --showkeys v\n\
-             deactivate v 0\nactivate_pass v -1 @wrong 0\nactivate_pass - -1 @pass 0\nset_flags 8\nadd -1 - @other\ndestroy 0"
+             deactivate v 0\nactivate_pass v -1 @wrong 0\nactivate_pass - -1 @pass 0\nset_flags 8\nadd -1 - @other\n\
+             activate_token v - - 0\nsh dmsetup table --showkeys v 2>/dev/null; dmsetup remove v 2>/dev/null || true\ndestroy 0"
         )
     };
     let reencrypt = "cryptsetup reencrypt --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file pass";
@@ -360,6 +361,13 @@ fn luks2_moving() {
         (
             "a new key, prepared",
             format!("{new}; {reencrypt} --init-only {d}"),
+            "",
+        ),
+        (
+            "a new key, prepared, and a token",
+            format!(
+                "{new}; keyctl add user xtest passphrase @u; cryptsetup token add --key-description xtest --key-slot 0 {d}; {reencrypt} --init-only {d}"
+            ),
             "",
         ),
         (

@@ -733,6 +733,18 @@ impl CryptDevice {
         let state = self.state.borrow();
         let l = state.luks2().ok_or(Errno::EINVAL)?;
         self.check_activation(&state, name, flags)?;
+        if l.metadata().reencryption() != Status::None {
+            let mut slot = 0;
+            let keys = l.reencryption_keys(|l, segment, _| {
+                // SAFETY: as the caller says.
+                let o = unsafe { l.open_by_token_for(segment, token, kind, pin, usrptr) }?;
+                slot = o.slot;
+                Ok(o.key)
+            })?;
+            drop(state);
+            self.activate_moving(name, &keys, flags)?;
+            return Ok(slot.cast_signed());
+        }
         // SAFETY: as the caller says.
         let opened = unsafe { l.open_by_token(token, kind, pin, usrptr) }?;
         self.activate(&state, name, &opened.key, opened.digest, flags)?;
