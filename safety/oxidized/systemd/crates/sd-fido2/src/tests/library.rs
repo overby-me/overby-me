@@ -7,7 +7,6 @@ use sd_basic::log::LOG_DEBUG;
 
 use crate::library::{Device, FidoDev};
 use crate::rust::frame::Transport;
-use crate::tests::authenticator::Authenticator;
 use crate::{Error, Result};
 
 type Str = *const c_char;
@@ -32,7 +31,7 @@ fn library() -> &'static LibFido2 {
     LibFido2::get(LOG_DEBUG).expect("libfido2.so.1 has to be in $LD_LIBRARY_PATH")
 }
 
-/// The path is the address of the authenticator.
+/// The path is the address of the [`Transport`].
 unsafe extern "C" fn open(path: Str) -> *mut c_void {
     // SAFETY: the library passes on what it was given.
     let path = unsafe { CStr::from_ptr(path) }.to_str().unwrap();
@@ -41,17 +40,26 @@ unsafe extern "C" fn open(path: Str) -> *mut c_void {
 
 unsafe extern "C" fn close(_: *mut c_void) {}
 
-unsafe extern "C" fn read(a: *mut c_void, buf: *mut c_uchar, size: usize, _ms: c_int) -> c_int {
-    // SAFETY: whoever called `with_device()` has the authenticator, and nobody else uses it.
-    let a = unsafe { &mut *a.cast::<Authenticator>() };
+unsafe extern "C" fn read<T: Transport>(
+    a: *mut c_void,
+    buf: *mut c_uchar,
+    size: usize,
+    _ms: c_int,
+) -> c_int {
+    // SAFETY: whoever called `with_device()` has it, and nobody else uses it.
+    let a = unsafe { &mut *a.cast::<T>() };
     // SAFETY: a buffer of that size
     let buf = unsafe { std::slice::from_raw_parts_mut(buf, size) };
     a.read(buf).map_or(-1, |()| size as c_int)
 }
 
-unsafe extern "C" fn write(a: *mut c_void, buf: *const c_uchar, size: usize) -> c_int {
+unsafe extern "C" fn write<T: Transport>(
+    a: *mut c_void,
+    buf: *const c_uchar,
+    size: usize,
+) -> c_int {
     // SAFETY: as above
-    let a = unsafe { &mut *a.cast::<Authenticator>() };
+    let a = unsafe { &mut *a.cast::<T>() };
     // SAFETY: as above
     let buf = unsafe { std::slice::from_raw_parts(buf, size) };
     a.write(buf).map_or(-1, |()| size as c_int)
@@ -64,12 +72,12 @@ pub fn error_name(code: i32) -> String {
 }
 
 /// `f` gets the token, open.
-pub fn with_device<T>(a: &mut Authenticator, f: impl FnOnce(Result<Device>) -> T) -> T {
+pub fn with_device<T: Transport, R>(a: &mut T, f: impl FnOnce(Result<Device>) -> R) -> R {
     let io = Io {
         open,
         close,
-        read,
-        write,
+        read: read::<T>,
+        write: write::<T>,
     };
     let path = std::ptr::from_mut(a).expose_provenance().to_string();
     let set = library().fido_dev_set_io_functions;

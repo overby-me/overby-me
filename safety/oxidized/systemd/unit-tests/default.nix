@@ -260,6 +260,7 @@ in
         LIBCRYPT = "${pkgs.libxcrypt-legacy}/lib/libcrypt.so.1";
         LIBXCRYPT_TESTS = libxcryptTests;
         LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";
+        LIBFIDO2_TESTS = pkgs.srcOnly pkgs.libfido2;
         LIBGNUTLS = "${lib.getLib pkgs.gnutls}/lib/libgnutls.so.30";
         TLSFUZZER = testsOfLibraries.tlsfuzzer;
         OPENSSL_TESTS = testsOfLibraries.openssl;

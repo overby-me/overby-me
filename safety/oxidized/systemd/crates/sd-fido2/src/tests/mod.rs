@@ -13,6 +13,7 @@ mod authenticator;
 mod card;
 mod library;
 mod reader;
+mod wiredata;
 
 pub use authenticator::decode;
 

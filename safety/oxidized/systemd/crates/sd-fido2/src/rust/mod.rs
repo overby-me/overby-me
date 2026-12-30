@@ -46,3 +46,5 @@ pub fn devices() -> Result<Vec<DeviceInfo>> {
 
 #[cfg(test)]
 pub use cbor::{Item, Value};
+#[cfg(test)]
+pub use pin::{Coordinates, Protocol, SharedSecret};
