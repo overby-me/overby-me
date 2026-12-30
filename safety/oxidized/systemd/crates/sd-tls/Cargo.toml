@@ -9,6 +9,10 @@ description = "TLS with rustls, by the rules of OpenSSL and GnuTLS"
 [package.metadata.fuzz]
 targets = ["lib"]
 
+# In place of BoringSSL for its own tests.
+[[example]]
+name = "boringssl_shim"
+
 [dependencies]
 libc = "0.2"
 rustls = { version = "=0.23.49", default-features = false, features = ["std", "tls12"] }
