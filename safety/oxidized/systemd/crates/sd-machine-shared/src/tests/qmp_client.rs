@@ -6,6 +6,7 @@ use std::io::Read;
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use sd_basic::errno::errno_is_disconnect;
 use sd_basic::json::json;
@@ -254,8 +255,11 @@ fn qmp_client_invoke_failure_closes_fds() {
     };
     // Its number may be in use again after it was closed, since tests run in threads. The other end knows.
     let (fd, mut other) = UnixStream::pair().unwrap();
-    other.set_nonblocking(true).unwrap();
-    let mut is_closed = || matches!(other.read(&mut [0]), Ok(0));
+    let mut is_closed_within = |ms| {
+        let timeout = Duration::from_millis(ms);
+        other.set_read_timeout(Some(timeout)).unwrap();
+        matches!(other.read(&mut [0]), Ok(0))
+    };
 
     let client = QmpClient::connect_fd(ours.into()).unwrap();
     let fired = Rc::new(Cell::new(false));
@@ -272,10 +276,11 @@ fn qmp_client_invoke_failure_closes_fds() {
             },
         )
         .unwrap();
-    assert!(!is_closed());
+    assert!(!is_closed_within(1));
 
     client.close(&mut m);
-    assert!(is_closed());
+    // Another test may be starting a program, which has a copy for a moment.
+    assert!(is_closed_within(10_000));
     assert!(fired.get());
 }
 
