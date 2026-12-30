@@ -284,14 +284,18 @@ impl Metadata {
         &self.0
     }
 
-    /// As it goes to the disk
     pub fn text(&self) -> String {
         serde_json::to_string(&self.0).unwrap_or_default()
     }
 
+    /// As it goes to the disk
+    pub fn bytes(&self) -> Vec<u8> {
+        json::to_bytes(&self.text())
+    }
+
     /// Whether it does, with a NUL behind it
     pub fn fits(&self) -> bool {
-        (self.text().len() as u64) < self.metadata_size() - BINARY as u64
+        (self.bytes().len() as u64) < self.metadata_size() - BINARY as u64
     }
 
     pub fn section(&self, name: &str) -> Option<&Object> {

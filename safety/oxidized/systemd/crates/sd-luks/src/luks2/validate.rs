@@ -411,7 +411,7 @@ pub fn validate(m: &Metadata, header_size: u64) -> Checked<()> {
     if m.metadata_size() != header_size {
         return Err("the size in the metadata is not that of the header".into());
     }
-    if m.text().len() as u64 > header_size - BINARY as u64 {
+    if m.bytes().len() as u64 > header_size - BINARY as u64 {
         return Err("the metadata do not fit into the header".into());
     }
     keyslot_contents(root)

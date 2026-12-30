@@ -1,6 +1,15 @@
 //! JSON in the way that LUKS2 has it: numbers of 64 bits are strings, and objects have numbers for names. What is not known stays as it is, and
 //! so does the order.
+//!
+//! The headers of others were written with json-c. Where that and `serde_json` are not of one mind (tests/compare/damage.rs looks):
+//!
+//! - A name that is in an object twice: both take the last value, and put it where the first one was.
+//! - Numbers beyond 64 bits: json-c makes the largest or smallest one of them that it has, and writes that. Here they stay as they are, as do
+//!   fractions, by the feature `arbitrary_precision`. What we ask for has to fit, or the header is refused.
+//! - Bytes that are not UTF-8, in a token for example: json-c does not mind. They get characters here that nobody uses, see [`from_bytes()`].
+//! - Comments, single quotes, commas at the end, `NaN`: json-c reads these, but does not write them. They are refused.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use serde_json::{Map, Value};
@@ -61,9 +70,53 @@ fn depth(v: &Value) -> usize {
     deepest.map_or(0, |d| d + 1)
 }
 
+/// Stands for the byte 0. These are the last characters of Unicode's second area for private use, and only the bytes from 128 on need one.
+const BYTES: u32 = 0x0010_FF00;
+
+fn is_byte(c: char) -> bool {
+    u32::from(c) >= BYTES + 0x80
+}
+
+/// Text with a character for each byte that is not UTF-8
+pub fn from_bytes(b: &[u8]) -> Checked<Cow<'_, str>> {
+    let s = match str::from_utf8(b) {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_e) => {
+            let mut s = String::with_capacity(b.len() + 16);
+            for chunk in b.utf8_chunks() {
+                if chunk.valid().contains(is_byte) {
+                    return Err(Fault::unsupported("it has characters for private use"));
+                }
+                s.push_str(chunk.valid());
+                let invalid = chunk.invalid().iter();
+                s.extend(invalid.filter_map(|b| char::from_u32(BYTES + u32::from(*b))));
+            }
+            return Ok(Cow::Owned(s));
+        }
+    };
+    if s.contains(is_byte) {
+        return Err(Fault::unsupported("it has characters for private use"));
+    }
+    Ok(s)
+}
+
+/// As it was before [`from_bytes()`]
+pub fn to_bytes(s: &str) -> Vec<u8> {
+    let mut b = Vec::with_capacity(s.len());
+    for c in s.chars() {
+        if is_byte(c) {
+            b.push((u32::from(c) - BYTES) as u8);
+        } else {
+            b.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    }
+    b
+}
+
 /// A value at the beginning of a buffer, and where it ends, with white space behind it.
 pub fn parse_prefix(b: &[u8]) -> Checked<(Value, usize)> {
-    let mut stream = serde_json::Deserializer::from_slice(b).into_iter::<Value>();
+    let text = from_bytes(b)?;
+    let mut stream = serde_json::Deserializer::from_str(&text).into_iter::<Value>();
     let value = match stream.next() {
         None => return Err("there is nothing".into()),
         Some(Err(e)) => return Err(e.to_string().into()),
@@ -72,7 +125,10 @@ pub fn parse_prefix(b: &[u8]) -> Checked<(Value, usize)> {
     if depth(&value) >= DEPTH_MAX {
         return Err("it is nested too deeply".into());
     }
-    let end = stream.byte_offset();
+    let end = match &text {
+        Cow::Borrowed(_) => stream.byte_offset(),
+        Cow::Owned(s) => to_bytes(&s[..stream.byte_offset()]).len(),
+    };
     let space = b[end..].iter().take_while(|b| b" \t\n\r".contains(b));
     Ok((value, end + space.count()))
 }

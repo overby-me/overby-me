@@ -110,9 +110,7 @@ const QUICK: &str = "--batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000";
 #[test]
 #[ignore = "wants root in a virtual machine"]
 fn luks2_open() {
-    if !in_vm() {
-        return;
-    }
+    need_vm();
     directory();
     let mut t = Tally::default();
     sh("printf passphrase > pass; printf other > other; truncate -s 40M disk plain");
@@ -357,12 +355,6 @@ fn luks2_open() {
     ));
     t.steps("no journal for the tags", "true", &format!("init {d}\nload LUKS2\nflags\nactivate_pass v -1 @pass 0\nsh dmsetup table\ndeactivate v 0"));
     t.finish("luks2_open");
-}
-
-/// Where the test images of cryptsetup are, unpacked
-fn images() -> Option<String> {
-    let dir = std::env::var("CRYPTSETUP_IMAGES").ok()?;
-    std::path::Path::new(&dir).is_dir().then_some(dir)
 }
 
 /// The metadata changed with jq, and both copies made valid again, as far as that goes: this is to be refused for what is in it.
@@ -690,6 +682,7 @@ fn verdict(side: Side, file: &str) -> String {
 /// Which of the changed headers are refused by us, though libcryptsetup takes them. It never writes any of these.
 const STRICTER: &[&str] = &[
     // Names that are no numbers, and numbers that libcryptsetup does not look at when it searches for room
+    ".tokens[\"01\"] = {type: \"a\", keyslots: []}",
     ".tokens[\"\"] = {type: \"a\", keyslots: []}",
     ".keyslots |= with_entries(.key = \"32\") | .digests[\"0\"].keyslots = [\"32\"]",
     // It would read what is behind the area of the slot.
@@ -700,7 +693,7 @@ const STRICTER: &[&str] = &[
     // It uses 4000 whatever the header says.
     ".keyslots[\"0\"].af.stripes = 1",
     ".keyslots[\"0\"].af.stripes = 4001",
-    // It takes any key for the right one if the digest cannot be calculated or compared.
+    // It opens the volume although the digest cannot be calculated or compared.
     ".digests[\"0\"].salt = \"\"",
     "del(.digests[\"0\"].digest)",
     ".digests[\"0\"].digest = \"\"",
@@ -759,9 +752,7 @@ fn compare_verdicts(name: &str, cases: impl Iterator<Item = (String, String)>, s
 #[test]
 #[ignore = "wants root in a virtual machine"]
 fn luks2_metadata() {
-    if !in_vm() {
-        return;
-    }
+    need_vm();
     directory();
     sh(&format!(
         "printf passphrase > pass; truncate -s 48M good; cryptsetup {QUICK} --uuid {LUKS_UUID} --sector-size 512 luksFormat good pass"
@@ -778,9 +769,7 @@ fn luks2_metadata() {
 #[test]
 #[ignore = "wants root in a virtual machine"]
 fn luks2_format() {
-    if !in_vm() {
-        return;
-    }
+    need_vm();
     directory();
     let mut t = Tally::default();
     sh(
@@ -1047,10 +1036,8 @@ fn luks2_format() {
 #[test]
 #[ignore = "wants root in a virtual machine, and the images of cryptsetup in $CRYPTSETUP_IMAGES"]
 fn luks2_images() {
-    let Some(dir) = in_vm().then(images).flatten() else {
-        println!("no images, nothing tested");
-        return;
-    };
+    need_vm();
+    let dir = images("luks-images");
     directory();
     let mut t = Tally::default();
     // Passwords as in cryptsetup's tests, where one is known
@@ -1162,10 +1149,11 @@ fn luks2_images() {
 #[test]
 #[ignore = "wants root in a virtual machine, and compare/token-plugin.c in $SYSTEMD_CRYPTSETUP_TOKEN_PATH as mock and mocka"]
 fn luks2_tokens() {
-    if !in_vm() || std::env::var("SYSTEMD_CRYPTSETUP_TOKEN_PATH").is_err() {
-        println!("no plugin, nothing tested");
-        return;
-    }
+    need_vm();
+    let plugins = std::env::var("CRYPTSETUP_TOKEN_PLUGINS");
+    let plugins = plugins.expect("compare/token-plugin.c, compiled, see docs/TESTING.md");
+    // SAFETY: no other thread of this program looks at its environment.
+    unsafe { std::env::set_var("SYSTEMD_CRYPTSETUP_TOKEN_PATH", plugins) };
     directory();
     let mut t = Tally::default();
     sh(&format!(

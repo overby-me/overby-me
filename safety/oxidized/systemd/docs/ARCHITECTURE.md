@@ -237,7 +237,10 @@ take the best there is, so that everything can be tried and reviewed, and say he
 | TLS: the journal's programs, systemd-pull, systemd-imdsd, DNS over TLS | `rustls` 0.23.49, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0. What it leaves out is in `sd_tls`: a limit to what one key encrypts with AES-GCM, refusing an X25519 key that gives 0 and compressed points on the other curves, and whether a certificate belongs to its key. All but the last also know P-521, Ed448, keys for PSS only and short RSA keys, as OpenSSL and GnuTLS do. That goes through `sd_crypto` | to sit in the network, or just to connect |
 
 `sd-crypt` and `sd-luks`, with an option of their own, take `argon2`, `blake2`, `ccm`, `ripemd`, `streebog`, `whirlpool` and `xts-mode` in addition. What is known
-about these, and with which of them a review should begin, is in the heads of both crates' `src/lib.rs`.
+about these, and with which of them a review should begin, is in the heads of both crates' `src/lib.rs`. `sd-luks` has one crate more that is not about
+cryptography: `serde_json` 1.0.157, and with it `itoa`, `zmij`, `memchr` and `foldhash`. It writes the metadata of a header as they were read, whatever others have
+put there, which `sd_basic::json` does not. None of the crates for `sd-luks` is in the default build, in `libsystemd.so.0`, `libudev.so.1` or the modules
+for PAM and NSS (`cargo tree`, 2026-12-30).
 
 What `rust` does not have, and says `EOPNOTSUPP` to:
 
@@ -599,13 +602,13 @@ loads the profiles below `/etc/apparmor/earlypolicy` at boot. libapparmor is und
 experiment**: nobody who knows this field has reviewed these crates yet, and a mistake in them can cost somebody their data. Both ways have the same interface
 in `sd_shared::cryptsetup_util`. `sd-luks` is under the GPL, and so is what has it in it, see [LICENSES](../LICENSES/README.md#cryptsetup). So cargo has to
 know the option as well: `RUSTFLAGS="--cfg cryptsetup_in_rust"` goes with it. `tools/build-shared.nu` and `package/` do that. On NixOS it is
-`oxidized-systemd.override {cryptsetup = "rust";}`.
+`oxidized-systemd.override {cryptsetupLibrary = "rust";}`.
 
 - The three token plugins are part of `systemd-cryptsetup` then: `register_token_plugins()` in `sd_cryptsetup::cryptsetup_token_util`. The files in
   `lib/cryptsetup/` are still there, for `cryptsetup(8)`.
 - Both use the locks of cryptsetup, in `/run/cryptsetup`, so that they and `cryptsetup(8)` can be used at the same time.
-- A header has two copies, which are written one after the other, with `fsync()` in between. After a power failure at any moment one of them is valid. The unit
-  tests cut off after each sector to see that.
+- A header has two copies, which are written one after the other, with `fsync()` in between. After a power failure at any moment one of them is valid,
+  see [TESTING.md](TESTING.md#luks).
 - The data of a volume are never encrypted by a crate: that is dm-crypt's work, or that of the kernel's interface for programs (`AF_ALG`) when `systemd-repart`
   encrypts a partition in place. Crates are for the key slots.
 

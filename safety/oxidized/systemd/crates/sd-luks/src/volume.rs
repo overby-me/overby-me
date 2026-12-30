@@ -152,7 +152,8 @@ fn is_uuid_of(active: &str, uuid: &str) -> bool {
     let id = active
         .strip_prefix("CRYPT-")
         .and_then(|a| a.split_once('-'));
-    id.is_some_and(|(_, id)| id.starts_with(&uuid.replace('-', "")))
+    // Nothing would be at the beginning of everything.
+    check_uuid(uuid).is_ok() && id.is_some_and(|(_, id)| id.starts_with(&uuid.replace('-', "")))
 }
 
 /// The names of the keys that the kernel took from the keyring for a volume

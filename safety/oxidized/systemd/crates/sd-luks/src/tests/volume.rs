@@ -44,6 +44,29 @@ fn key() -> Vec<u8> {
     (0..64).collect()
 }
 
+/// PBKDF2 fills up a key with zeros, so that the digest is the same without those at the end.
+#[test]
+fn a_key_that_is_too_short() {
+    let file = File::new("short", SIZE);
+    let mut key = key();
+    key[63] = 0;
+    let cd = format(&file, &key);
+    let short = &key[..63];
+    for with_slot in [false, true] {
+        if with_slot {
+            assert_eq!(cd.keyslot_add_by_volume_key(1, &key, b"one"), Ok(1));
+        }
+        assert_eq!(cd.activate_by_volume_key(None, &key, 0), Ok(()));
+        assert_eq!(cd.activate_by_volume_key(None, short, 0), Err(Errno::EPERM));
+        assert_eq!(
+            cd.keyslot_add_by_volume_key(0, short, b"two"),
+            Err(Errno::EPERM)
+        );
+    }
+    let cd = load(&file);
+    assert_eq!(cd.activate_by_volume_key(None, short, 0), Err(Errno::EPERM));
+}
+
 #[test]
 fn slots() {
     let file = File::new("slots", SIZE);

@@ -338,23 +338,30 @@ libcryptsetup 2.8.8 then.
 
 - **Accepted**: messages can have other words, and there are fewer at debug level. What an error means for the caller is the same, apart from what
   follows.
-- **Accepted**: what the header of a LUKS2 volume may say is stricter where libcryptsetup ignores it, or would read or write something that does not
-  belong to the volume. It never writes these: key slots with a number above 31 or with zeros in front, a splitter with other than 4000
-  stripes, a key that is larger than its area or than 1024 bytes, numbers of iterations that do not fit into 32 bits, and JSON with comments or
-  commas at the end. Such a header is refused as it is, and its other copy does not take its place.
-- **Fixed**: if the digest of a LUKS2 volume cannot be calculated or compared, no key is the right one.
-- **Accepted**: a volume that is not encrypted, by a segment of another type, is none.
+- **Accepted**: 18 of 266 changed headers of LUKS2 that libcryptsetup takes are refused. `cryptsetup` writes none of these, and
+  `written_by_cryptsetup()` in `crates/sd-luks/tests/compare/volumes.rs` opens what it makes with all of its options. A header like that stays as it is,
+  and its other copy does not take its place. They are:
+  - A key slot with the number 32, and names of tokens that are empty or have a zero in front (3). libcryptsetup does not see these when it looks for room,
+    or finds two for one number.
+  - A key that is larger than the area of its slot (4). libcryptsetup reads what is behind that.
+  - Another number of stripes than 4000 (2). libcryptsetup ignores it.
+  - A digest whose salt, value, hash or number of iterations is missing or damaged (7). The key from a slot cannot be checked then, and libcryptsetup opens the volume without that.
+  - A segment that is not encrypted, or of an unknown type (2). A disk must not become a volume that everybody can write to because somebody has changed a word
+    in its header.
+- **Accepted**: JSON with comments, single quotes or commas at the end counts as damage, and the other copy of the header is used. libcryptsetup reads that, but does
+  not write it. It turns numbers beyond 64 bits in the tokens of others into the largest one that it knows, here they stay.
 - **Fixed**: whether a header will be valid is checked before a key slot is erased or data move, not after that.
 - **Accepted**: Argon2 with more than 4 GiB of memory fails with `ENOMEM`.
 - **Accepted**: LUKS1 volumes are only opened, not made or changed. systemd does neither.
 - **Accepted**: volumes in the middle of a reencryption. One that was stopped in an orderly way is opened as it is, a part of it with
   the old key and one with the new one. One that was interrupted by a crash is refused, and the message says to run `cryptsetup repair`. libcryptsetup
   repairs it when it is opened.
-- **Accepted**: no OPAL and no tags in the metadata of the disk (`Integrity=inline`): both take hardware to be tried with. They are refused.
+- **Gap**: no OPAL, and no tags in the metadata of the disk (`cryptsetup luksFormat --integrity-inline`): both take hardware to be tried with. Such volumes are
+  refused. systemd makes neither.
 - **Accepted**: the token plugins of others are not loaded, nor are those in `$SYSTEMD_CRYPTSETUP_TOKEN_PATH`. The three of systemd are part of the
   program.
-- **Accepted**: MD5 is only there for plain volumes, and MD4, SM3 and BLAKE2 with other sizes than 512 and 256 bits nowhere. libcryptsetup has what OpenSSL
-  has.
+- **Accepted**: MD5 is only there for plain volumes. Of the hashes that OpenSSL has, SHAKE, KECCAK and MD5-SHA1 are missing, with which libcryptsetup can
+  make volumes, too.
 - **Accepted**: key slots and headers are read through the cache of the kernel and written with `fsync()`. libcryptsetup goes around the cache.
 - **Accepted**: BitLocker keys that are not the right ones always give `EPERM`, so that `systemd-cryptsetup` asks again. libcryptsetup
   returns `EINVAL` if the last way to open the volume is the one that was tried, and nobody is asked again.

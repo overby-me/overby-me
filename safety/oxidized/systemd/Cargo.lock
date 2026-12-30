@@ -1694,6 +1694,7 @@ dependencies = [
  "sha1",
  "sha2",
  "sha3",
+ "sm3",
  "streebog",
  "subtle",
  "whirlpool",

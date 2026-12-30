@@ -12,6 +12,8 @@ pub enum Hash {
     Sha256,
     Sha384,
     Sha512,
+    Sha512_224,
+    Sha512_256,
     Sha3_224,
     Sha3_256,
     Sha3_384,
@@ -21,6 +23,7 @@ pub enum Hash {
     Blake2b512,
     Blake2s256,
     Streebog512,
+    Sm3,
 }
 
 /// Runs the expression with `$D` as the type that calculates the hash.
@@ -32,6 +35,8 @@ macro_rules! with_digest {
             Hash::Sha256 => with_digest!(@ sha2::Sha256, $D => $e),
             Hash::Sha384 => with_digest!(@ sha2::Sha384, $D => $e),
             Hash::Sha512 => with_digest!(@ sha2::Sha512, $D => $e),
+            Hash::Sha512_224 => with_digest!(@ sha2::Sha512_224, $D => $e),
+            Hash::Sha512_256 => with_digest!(@ sha2::Sha512_256, $D => $e),
             Hash::Sha3_224 => with_digest!(@ sha3::Sha3_224, $D => $e),
             Hash::Sha3_256 => with_digest!(@ sha3::Sha3_256, $D => $e),
             Hash::Sha3_384 => with_digest!(@ sha3::Sha3_384, $D => $e),
@@ -41,6 +46,7 @@ macro_rules! with_digest {
             Hash::Blake2b512 => with_digest!(@ blake2::Blake2b512, $D => $e),
             Hash::Blake2s256 => with_digest!(@ blake2::Blake2s256, $D => $e),
             Hash::Streebog512 => with_digest!(@ streebog::Streebog512, $D => $e),
+            Hash::Sm3 => with_digest!(@ sm3::Sm3, $D => $e),
         }
     };
     (@ $type:ty, $D:ident => $e:expr) => {{
@@ -50,22 +56,26 @@ macro_rules! with_digest {
 }
 
 impl Hash {
-    /// By the names of the kernel and of libcryptsetup.
+    /// By the names of the kernel and of libcryptsetup, and by those of OpenSSL: a header has the one that somebody has once given to
+    /// `cryptsetup --hash`, which takes all of them.
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {
-            "sha1" => Self::Sha1,
-            "sha224" => Self::Sha224,
-            "sha256" => Self::Sha256,
-            "sha384" => Self::Sha384,
-            "sha512" => Self::Sha512,
+            "sha1" | "sha-1" | "ssl3-sha1" => Self::Sha1,
+            "sha224" | "sha-224" | "sha2-224" => Self::Sha224,
+            "sha256" | "sha-256" | "sha2-256" => Self::Sha256,
+            "sha384" | "sha-384" | "sha2-384" => Self::Sha384,
+            "sha512" | "sha-512" | "sha2-512" => Self::Sha512,
+            "sha512-224" | "sha-512/224" | "sha2-512/224" => Self::Sha512_224,
+            "sha512-256" | "sha-512/256" | "sha2-512/256" => Self::Sha512_256,
             "sha3-224" => Self::Sha3_224,
             "sha3-256" => Self::Sha3_256,
             "sha3-384" => Self::Sha3_384,
             "sha3-512" => Self::Sha3_512,
-            "ripemd160" | "rmd160" => Self::Ripemd160,
+            "ripemd160" | "ripemd-160" | "ripemd" | "rmd160" => Self::Ripemd160,
             "whirlpool" => Self::Whirlpool,
-            "blake2b-512" => Self::Blake2b512,
-            "blake2s-256" => Self::Blake2s256,
+            "blake2b-512" | "blake2b512" => Self::Blake2b512,
+            "blake2s-256" | "blake2s256" => Self::Blake2s256,
+            "sm3" => Self::Sm3,
             "stribog512" => Self::Streebog512,
             _ => return None,
         })
@@ -121,6 +131,7 @@ impl Hash {
             Self::Ripemd160 => eager!(ripemd::Ripemd160, &mut key),
             Self::Whirlpool => eager!(whirlpool::Whirlpool, &mut key),
             Self::Streebog512 => eager!(streebog::Streebog512, &mut key),
+            Self::Sm3 => eager!(sm3::Sm3, &mut key),
             other => with_digest!(other, D => {
                 pbkdf2::pbkdf2::<SimpleHmac<D>>(password, salt, iterations, &mut key)
             }),

@@ -349,9 +349,9 @@ impl Header {
     /// `hdr_write_disk()`. The JSON is only written as far as there was some before, unless all of the area is wanted.
     fn write_copy(&self, device: &Device, which: usize, whole: bool) -> Result {
         let offset = which as u64 * self.size;
-        let text = self.metadata.text();
+        let text = self.metadata.bytes();
         let mut json = vec![0; self.size as usize - BINARY];
-        json[..text.len()].copy_from_slice(text.as_bytes());
+        json[..text.len()].copy_from_slice(&text);
         let end = if whole || self.json_end == 0 {
             json.len()
         } else {
@@ -368,14 +368,14 @@ impl Header {
     }
 
     /// Whether it can be written. For whoever has to change something else on the device before that.
-    pub fn check(&mut self, device: &Device) -> Result<String> {
+    pub fn check(&mut self, device: &Device) -> Result<Vec<u8>> {
         self.metadata.erase_unused_digests();
         super::validate::validate(&self.metadata, self.size).map_err(|e| {
             log_debug!("The LUKS2 metadata would not be valid: {e}.");
             Errno::EINVAL
         })?;
         device::check_size(device, self.metadata.size(), true)?;
-        let text = self.metadata.text();
+        let text = self.metadata.bytes();
         // The NUL at the end belongs to it.
         if text.len() >= self.size as usize - BINARY {
             log_debug!("JSON is too large ({} bytes).", text.len());

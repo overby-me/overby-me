@@ -19,7 +19,7 @@ rayon = "1"
 sd-basic = { path = "../sd-basic" }
 sd-blkid = { path = "../sd-blkid" }
 sd-crypt = { path = "../sd-crypt" }
-serde_json = { version = "1.0", features = ["arbitrary_precision", "preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["arbitrary_precision", "preserve_order"] }
 xts-mode = { version = "=0.6.0", default-features = false }
 
 [dev-dependencies]

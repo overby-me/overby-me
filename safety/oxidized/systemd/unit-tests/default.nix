@@ -92,10 +92,25 @@
       for f in file_contexts file_contexts.homedirs; do sefcontext_compile $out/compiled/contexts/files/$f; done
     '';
 
-  # Disks as BitLocker and TrueCrypt make them, from cryptsetup's tests, for sd-crypt.
+  # Disks as BitLocker and TrueCrypt make them, and with LUKS, some of them damaged, from cryptsetup's tests, for sd-crypt and sd-luks.
   cryptsetupImages = pkgs.runCommand "cryptsetup-images" {} ''
+    mkdir -p $out/luks-images
+    tar -xf ${pkgs.cryptsetup.src} --wildcards '*/tests/*.xz'
+    cd */tests
+    for i in bitlk tcrypt; do tar -xf $i-images.tar.xz -C $out; done
+    # These are of other types, or file systems.
+    rm {bitlk,fvault2,tcrypt}-images.tar.xz *_fs_* xfs_*
+    for i in *.tar.xz; do tar -xf $i -C $out/luks-images; rm $i; done
+    for i in *.xz; do xz -dc $i >$out/luks-images/''${i%.xz}; done
+  '';
+
+  # What token plugins in C do, for sd-luks
+  tokenPlugins = pkgs.runCommandCC "cryptsetup-token-plugins" {} ''
     mkdir $out
-    for i in bitlk tcrypt; do tar -xOf ${pkgs.cryptsetup.src} --wildcards "*/tests/$i-images.tar.xz" | tar -xJ -C $out; done
+    for name in mock mocka; do
+      $CC -shared -fPIC -Wl,--version-script=${../crates/sd-cryptsetup/cryptsetup-token.sym} \
+        -o $out/libcryptsetup-token-$name.so ${../crates/sd-luks/tests/compare/token-plugin.c}
+    done
   '';
 
   # The known answers in the sources of libxcrypt, for sd-crypt-hash.
@@ -260,6 +275,7 @@ in
         CAVP_CCM = "${pkgs.python3Packages.cryptography.vectors}/${pkgs.python3.sitePackages}/cryptography_vectors/ciphers/AES/CCM";
         CRYPTSETUP_IMAGES = cryptsetupImages;
         SYSTEMD_CRYPTSETUP_TEST_VM = "1";
+        CRYPTSETUP_TOKEN_PLUGINS = tokenPlugins;
         COMPRESSION_LIBRARIES = lib.makeLibraryPath (with pkgs; [bzip2 lz4 xz zlib zstd]);
         COMPRESSION_TESTS = pkgs.linkFarm "compression-tests" (
           lib.genAttrs ["bzip2" "lz4" "xz" "zlib" "zstd"] (name: pkgs.srcOnly pkgs.${name})

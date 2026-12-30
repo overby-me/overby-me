@@ -34,6 +34,41 @@ fn a_value_and_what_follows() {
     assert!(parse_prefix(nested(33).as_bytes()).is_err());
 }
 
+/// As json-c does it, see the head of the module
+#[test]
+fn names_that_are_there_twice() {
+    let (v, _) = parse_prefix(br#"{"a":1,"b":2,"a":{"x":3,"x":4}}"#).unwrap();
+    assert_eq!(v.to_string(), r#"{"a":{"x":4},"b":2}"#);
+}
+
+#[test]
+fn numbers_stay_as_they_are() {
+    let text = r#"[18446744073709551616,-9223372036854775809,123456789012345678901234567890,0.10000000000000000000001,1e+400,-0]"#;
+    let (v, _) = parse_prefix(text.as_bytes()).unwrap();
+    assert_eq!(v.to_string(), text);
+    let (o, _) =
+        parse_prefix(br#"{"a":4294967296,"b":18446744073709551616,"c":-1,"d":1.0,"e":4294967295}"#)
+            .unwrap();
+    let o = o.as_object().unwrap();
+    for bad in ["a", "b", "c", "d"] {
+        assert!(integer_u32(o, bad).is_err(), "{bad}");
+    }
+    assert_eq!(integer_u32(o, "e"), Ok(u32::MAX));
+}
+
+#[test]
+fn bytes_that_are_no_text() {
+    let area = b"{\"a\":\"\xe4\xffb\xc3\xa4\xe2\x82\"} \0";
+    let (v, end) = parse_prefix(area).unwrap();
+    assert_eq!(end, area.len() - 1);
+    assert_eq!(to_bytes(&v.to_string()), area[..area.len() - 2]);
+    // Nobody could tell these from the ones above.
+    let private = "{\"a\":\"\u{10ff80}\"}";
+    assert!(parse_prefix(private.as_bytes()).is_err_and(|e| e.unsupported));
+    let both = [private.as_bytes(), b"\xff"].concat();
+    assert!(parse_prefix(&both).is_err_and(|e| e.unsupported));
+}
+
 #[test]
 fn members() {
     let mut list: Value = serde_json::from_str(r#"["1","2"]"#).unwrap();

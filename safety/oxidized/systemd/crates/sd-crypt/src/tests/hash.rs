@@ -2,7 +2,7 @@ use sd_basic::hexdecoct::hexmem;
 
 use super::*;
 
-const ALL: [(&str, &str); 14] = [
+const ALL: [(&str, &str); 17] = [
     ("sha1", "a9993e364706816aba3e25717850c26c9cd0d89d"),
     (
         "sha224",
@@ -19,6 +19,18 @@ const ALL: [(&str, &str); 14] = [
     (
         "sha512",
         "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+    ),
+    (
+        "sha512-224",
+        "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa",
+    ),
+    (
+        "sha512-256",
+        "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23",
+    ),
+    (
+        "sm3",
+        "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0",
     ),
     (
         "sha3-224",

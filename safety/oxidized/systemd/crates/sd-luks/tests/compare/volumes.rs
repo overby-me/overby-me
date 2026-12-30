@@ -9,9 +9,7 @@ const RANDOM: &str =
 #[test]
 #[ignore = "wants root in a virtual machine"]
 fn luks1_open() {
-    if !in_vm() {
-        return;
-    }
+    need_vm();
     directory();
     let mut t = Tally::default();
     sh(
@@ -83,9 +81,7 @@ fn luks1_open() {
 #[test]
 #[ignore = "wants root in a virtual machine"]
 fn plain() {
-    if !in_vm() {
-        return;
-    }
+    need_vm();
     directory();
     let mut t = Tally::default();
     sh("truncate -s 40M disk; head -c 100 /dev/zero | tr '\\0' x > long");
@@ -221,9 +217,7 @@ const SHIFT: u32 = 32768;
 #[test]
 #[ignore = "wants root in a virtual machine"]
 fn luks2_encrypt() {
-    if !in_vm() {
-        return;
-    }
+    need_vm();
     directory();
     let mut t = Tally::default();
     sh(
@@ -330,9 +324,7 @@ fn luks2_encrypt() {
 #[test]
 #[ignore = "wants root in a virtual machine"]
 fn luks2_moving() {
-    if !in_vm() {
-        return;
-    }
+    need_vm();
     directory();
     let mut t = Tally::default();
     sh(
@@ -421,7 +413,8 @@ fn luks2_moving() {
         (
             "decryption",
             format!(
-                "{new}; rm -f header; cryptsetup luksHeaderBackup --header-backup-file header {d}; {reencrypt} --decrypt --init-only --header header {d}"
+                "rm -f header; cryptsetup {QUICK} --uuid {LUKS_UUID} --header header luksFormat {d} pass; cryptsetup open --header header --key-file pass {d} v; \
+                 {RANDOM}; cryptsetup close v; {reencrypt} --decrypt --init-only --header header {d}"
             ),
             "header",
         ),
@@ -439,4 +432,337 @@ fn luks2_moving() {
         sh("rm -f header");
     }
     t.finish("luks2_moving");
+}
+
+/// What `cryptsetup` makes with all that it can be told must not be refused here, whatever else is stricter: somebody could open it yesterday.
+/// Each line is a command for `cryptsetup`, of which some do not work with every kernel or library: then there is no volume.
+#[test]
+#[ignore = "wants root in a virtual machine"]
+fn written_by_cryptsetup() {
+    need_vm();
+    directory();
+    let mut t = Tally::default();
+    sh(
+        "printf passphrase > pass; printf other > other; printf '\\344\\377 a/b' > bytes; truncate -s 64M disk; head -c 4000 /dev/urandom > long",
+    );
+    let d = sh("losetup --show -f disk");
+    let format = |options: &str| {
+        format!("cryptsetup {QUICK} --uuid {LUKS_UUID} {options} luksFormat {d} pass")
+    };
+    let add = |options: &str| {
+        format!("cryptsetup {QUICK} luksAddKey --key-file pass {options} {d} other")
+    };
+    let mut commands: Vec<(String, String)> = Vec::new();
+    for hash in [
+        "sha1",
+        "SHA1",
+        "sha-1",
+        "sha224",
+        "sha256",
+        "SHA256",
+        "SHA-256",
+        "SHA2-256",
+        "sha384",
+        "sha512",
+        "SHA2-512/256",
+        "sha512-224",
+        "sha512-256",
+        "sha3-224",
+        "sha3-256",
+        "SHA3-384",
+        "sha3-512",
+        "ripemd160",
+        "RIPEMD-160",
+        "rmd160",
+        "whirlpool",
+        "blake2b-512",
+        "blake2b512",
+        "blake2s-256",
+        "BLAKE2S-256",
+        "blake2b-256",
+        "sm3",
+        "stribog512",
+        "md5",
+        "md4",
+        "shake256",
+        "KECCAK-256",
+        "md5-sha1",
+    ] {
+        commands.push((format!("hash {hash}"), format(&format!("--hash {hash}"))));
+        commands.push((
+            format!("hash {hash}, Argon2"),
+            format!("{}; cryptsetup luksAddKey --batch-mode --hash {hash} --pbkdf argon2id --pbkdf-force-iterations 4 --pbkdf-memory 32 --pbkdf-parallel 1 --key-file pass {d} other", format("")),
+        ));
+    }
+    for cipher in [
+        "aes-xts-plain --key-size 256",
+        "aes-xts-plain64 --key-size 256",
+        "aes-xts-plain64be --key-size 512",
+        "aes-xts-essiv:sha256 --key-size 512",
+        "aes-xts-benbi --key-size 512",
+        "aes-xts-null --key-size 512",
+        "aes-ecb --key-size 256",
+        "aes-cbc-plain --key-size 192",
+        "aes-cbc-essiv:sha512 --key-size 256",
+        "aes-cbc-benbi --key-size 256",
+        "aes-cbc-tcw --key-size 640",
+        "aes --key-size 256",
+        "aes-plain --key-size 256",
+        "aes-lrw-benbi --key-size 384",
+        "aes-ctr-plain64 --key-size 256",
+        "serpent-xts-plain64 --key-size 512",
+        "twofish-xts-plain64 --key-size 512",
+        "camellia-xts-plain64 --key-size 512",
+        "aria-xts-plain64 --key-size 512",
+        "sm4-xts-plain64 --key-size 256",
+        "blowfish-cbc-plain64 --key-size 256",
+        "des3_ede-cbc-plain64 --key-size 192",
+        "cast5-cbc-plain64 --key-size 128",
+        "aes-adiantum-plain64 --key-size 256",
+        "xchacha12,aes-adiantum-plain64 --key-size 256 --sector-size 4096",
+        "xchacha20,aes-adiantum-plain64 --key-size 256 --sector-size 4096",
+        "aes-hctr2-plain64 --key-size 256 --sector-size 4096",
+        "'capi:xts(aes)-plain64' --key-size 512",
+        "'capi:cbc(serpent)-essiv:sha256' --key-size 256",
+        "'capi:adiantum(xchacha20,aes)-plain64' --key-size 256 --sector-size 4096",
+        "aes-xts-random --key-size 512",
+        "aes-eboiv --key-size 256",
+        "aes-cbc-eboiv --key-size 256",
+    ] {
+        commands.push((
+            format!("cipher {cipher}"),
+            format(&format!("--cipher {cipher}")),
+        ));
+        let one = cipher.split(" --key-size ").collect::<Vec<_>>();
+        let size = one[1].split(' ').next().unwrap();
+        commands.push((
+            format!("a slot with {cipher}"),
+            format!(
+                "{}; {}",
+                format(""),
+                add(&format!(
+                    "--keyslot-cipher {} --keyslot-key-size {size}",
+                    one[0]
+                ))
+            ),
+        ));
+    }
+    for options in [
+        "--integrity hmac-sha1",
+        "--integrity hmac-sha256",
+        "--integrity hmac-sha512",
+        "--integrity hmac-sha256 --integrity-key-size 128",
+        "--integrity cmac-aes",
+        "--cipher aes-gcm-random --integrity aead --key-size 256",
+        "--cipher aes-ccm-random --integrity aead --key-size 256",
+        "--cipher aegis128-random --integrity aead --key-size 128",
+        "--cipher aegis256-random --integrity aead --key-size 256",
+        "--cipher chacha20-random --integrity poly1305 --key-size 256",
+        "--cipher chacha20-plain64 --integrity poly1305 --key-size 256",
+        "--cipher aes-xts-random --integrity hmac-sha256",
+        "--integrity hmac-sha256 --integrity-no-journal",
+        "--integrity hmac-sha256 --sector-size 4096",
+        "--luks2-metadata-size 16k",
+        "--luks2-metadata-size 32k",
+        "--luks2-metadata-size 128k",
+        "--luks2-metadata-size 1m",
+        "--luks2-metadata-size 4m",
+        "--luks2-keyslots-size 256k",
+        "--luks2-keyslots-size 0",
+        "--luks2-keyslots-size 40m",
+        "--luks2-metadata-size 4m --luks2-keyslots-size 256k",
+        "--offset 0",
+        "--offset 1024",
+        "--offset 65536",
+        "--align-payload 1",
+        "--align-payload 4096",
+        "--sector-size 2048",
+        "--volume-key-file long --key-size 1024",
+        "--use-random",
+        "--label ' x\u{e4} ' --subsystem '\"'",
+        "--type luks1",
+        "--type luks1 --hash whirlpool",
+        "--type luks1 --cipher serpent-cbc-plain",
+        "--type luks1 --hash SHA256",
+        "--type luks1 --hash sm3",
+        "--type luks1 --hash sha512-256",
+    ] {
+        commands.push((options.to_owned(), format(options)));
+    }
+    let new = format("");
+    for (what, then) in [
+        (
+            "Argon2i",
+            add("").replace(
+                "--pbkdf pbkdf2 --pbkdf-force-iterations 1000",
+                "--pbkdf argon2i --pbkdf-force-iterations 4 --pbkdf-memory 1000 --pbkdf-parallel 3",
+            ),
+        ),
+        ("a slot far behind", add("--new-key-slot 31")),
+        (
+            "small unbound keys",
+            format!(
+                "{}; {}",
+                add("--unbound --key-size 8"),
+                add("--unbound --key-size 40 --new-key-slot 7")
+            ),
+        ),
+        (
+            "large unbound keys",
+            format!(
+                "{}; {}",
+                add("--unbound --key-size 16384"),
+                add("--unbound --key-size 32000")
+            ),
+        ),
+        (
+            "a slot that is never tried",
+            format!(
+                "{}; cryptsetup config --priority ignore --key-slot 1 {d}",
+                add("")
+            ),
+        ),
+        (
+            "only slots that are not tried",
+            format!("cryptsetup config --priority ignore --key-slot 0 {d}"),
+        ),
+        ("no slot", format!("cryptsetup erase --batch-mode {d}")),
+        (
+            "the first slot is gone",
+            format!(
+                "{}; cryptsetup luksKillSlot --batch-mode {d} 0",
+                add("--new-key-slot 9")
+            ),
+        ),
+        (
+            "a slot that was converted",
+            format!(
+                "cryptsetup luksConvertKey --batch-mode --pbkdf argon2id --pbkdf-force-iterations 4 --pbkdf-memory 32 --pbkdf-parallel 1 --key-file pass {d}"
+            ),
+        ),
+        (
+            "all slots",
+            "for i in $(seq 31); do ADD || break; done".replace("ADD", &add("")),
+        ),
+        (
+            "a token for a key",
+            format!(
+                "cryptsetup token add --key-description 'a: \\ \" %s' {d}; cryptsetup token add --key-description \"$(cat bytes)\" {d}"
+            ),
+        ),
+        (
+            "tokens of others",
+            format!(
+                "printf '%s' '{{\"type\":\"x\",\"keyslots\":[\"0\"],\"a\":1,\"a\":[1.5,1e99,99999999999999999999,null,{{\"b\":{{}}}}]}}' | cryptsetup token import {d}; printf '{{\"type\":\"\\344\",\"keyslots\":[]}}' | cryptsetup token import --token-id 31 {d}"
+            ),
+        ),
+        (
+            "too many tokens",
+            format!(
+                "for i in $(seq 32); do cryptsetup token add --key-description x {d} || exit 1; done"
+            ),
+        ),
+        (
+            "options that stay",
+            format!(
+                "cryptsetup open --key-file pass --persistent --allow-discards --perf-no_read_workqueue --perf-high_priority {d} v; cryptsetup close v"
+            ),
+        ),
+        (
+            "other names",
+            format!("cryptsetup config --label \"$(cat bytes)\" --subsystem x {d}"),
+        ),
+        (
+            "another UUID",
+            format!(
+                "cryptsetup luksUUID --batch-mode --uuid 11111111-2222-3333-4444-555555555555 {d}"
+            ),
+        ),
+        (
+            "a new key",
+            format!("cryptsetup reencrypt {QUICK} --key-file pass {d}"),
+        ),
+        (
+            "another cipher later",
+            format!(
+                "cryptsetup reencrypt {QUICK} --key-file pass --cipher aes-cbc-essiv:sha256 --key-size 256 --hash sha512 {d}"
+            ),
+        ),
+        (
+            "less at the end",
+            format!("cryptsetup reencrypt {QUICK} --key-file pass --reduce-device-size 8M {d}"),
+        ),
+        (
+            "part of the device",
+            format!("cryptsetup reencrypt {QUICK} --key-file pass --device-size 8M {d}"),
+        ),
+        (
+            "only a new header",
+            format!("cryptsetup reencrypt {QUICK} --keep-key --hash sha512 --key-file pass {d}"),
+        ),
+    ] {
+        commands.push((what.to_owned(), format!("{new}; {then}")));
+    }
+    commands.push((
+        "encrypted in place".into(),
+        format!(
+            "cryptsetup reencrypt {QUICK} --encrypt --reduce-device-size 32M --key-file pass {d}"
+        ),
+    ));
+    commands.push((
+        "from LUKS1".into(),
+        format!(
+            "{}; cryptsetup convert --batch-mode --type luks2 {d}",
+            format("--type luks1")
+        ),
+    ));
+    commands.push((
+        "from LUKS1, with a smaller key".into(),
+        format!(
+            "{}; cryptsetup convert --batch-mode --type luks2 {d}",
+            format("--type luks1 --key-size 256 --cipher aes-cbc-plain64")
+        ),
+    ));
+    commands.push((
+        "to LUKS1".into(),
+        format!(
+            "{}; cryptsetup convert --batch-mode --type luks1 {d}",
+            format("--luks2-keyslots-size 4m --sector-size 512")
+        ),
+    ));
+    let (mut opened, mut missing) = (0, Vec::new());
+    for (what, command) in &commands {
+        if !is_wanted(&what.replace('\'', "")) {
+            continue;
+        }
+        sh(&format!(
+            "cryptsetup close v 2>/dev/null || true; dd if=/dev/zero of={d} bs=1M 2>/dev/null || true"
+        ));
+        std::fs::write("command", command).unwrap();
+        if !sh("sh -e command >log 2>&1 || echo failed; cryptsetup close v 2>/dev/null || true")
+            .is_empty()
+        {
+            missing.push(format!("{what}: {}", sh("tail -n 1 log")));
+            continue;
+        }
+        sh(&format!("cp {d} made"));
+        let ours = t.steps(
+            what,
+            &format!("cat made > {d}"),
+            &format!(
+                "init {d}\nload -\ninfo\nslots\nflags\ntoken 0\ntoken 1\nkey -1 @pass\nkey 0 @pass\nkey -1 @other\nkey 1 @other\nkey 7 @other\nactivate_pass v -1 @pass 0\n{STATE}\n\
+                 deactivate v 0\nset_flags 8\nsh cryptsetup luksDump {d} 2>&1 | grep -v Epoch | grep -E '^[A-Z]' || true"
+            ),
+        );
+        opened += usize::from(ours.contains("> activate_pass v -1 @pass 0\nok"));
+    }
+    for m in &missing {
+        println!("cryptsetup does not make this: {m}");
+    }
+    println!(
+        "written_by_cryptsetup: {} commands, {} made a volume, {opened} of these are opened by us",
+        commands.len(),
+        t.count()
+    );
+    t.finish("written_by_cryptsetup");
 }

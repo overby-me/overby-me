@@ -184,6 +184,7 @@ pub const STATE: &str = "sh udevadm settle; dmsetup table --showkeys v 2>&1; dms
      dmsetup status v 2>&1; blockdev --getra --getsz /dev/mapper/v 2>&1; sha256sum </dev/mapper/v; udevadm info -q property /dev/mapper/v | \
      grep -E '^DM_'";
 
+#[allow(dead_code, reason = "the tests of sd-luks have this file, too")]
 pub fn loops(names: &[&str]) -> Vec<String> {
     names
         .iter()

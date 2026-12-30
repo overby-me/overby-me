@@ -241,20 +241,150 @@ fn number(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |n| n.parse().unwrap())
 }
 
+/// JSON that others can have written: what each side makes of it, and what it writes after a change to something else. The third is what we
+/// write if that is not the same: see the head of src/json.rs.
+const FOREIGN: &[(&str, &[u8], Option<&[u8]>)] = &[
+    (
+        "nothing special",
+        br#""a":[1,-2,true,null,"x/y","\u00e4\u20ac"]"#,
+        None,
+    ),
+    ("a name twice", br#""a":1,"b":2,"a":{"x":3,"x":4}"#, None),
+    (
+        "the largest numbers",
+        br#""a":[18446744073709551615,-9223372036854775808,9223372036854775808]"#,
+        None,
+    ),
+    (
+        "larger numbers",
+        br#""a":[18446744073709551616,-9223372036854775809]"#,
+        Some(br#""a":[18446744073709551616,-9223372036854775809]"#),
+    ),
+    (
+        "fractions",
+        br#""a":[2.50,1e3,0.1,-0.0]"#,
+        Some(br#""a":[2.50,1e+3,0.1,-0.0]"#),
+    ),
+    (
+        "characters",
+        "\"\u{e4}\":\"\u{20ac}\u{1f600}\u{fffd}\"".as_bytes(),
+        None,
+    ),
+    (
+        "control characters",
+        br#""a":"\u0000\u0001\n\t\u001f\u007f\\\"""#,
+        None,
+    ),
+    (
+        "bytes that are not UTF-8",
+        b"\"a\":\"\xe4\xff\xc3\xa4\xe2\x82\"",
+        None,
+    ),
+    ("white space", b" \"a\" :\n[ 1 ,\t2 ]", None),
+];
+
+#[test]
+#[ignore = "wants libcryptsetup"]
+fn foreign_json() {
+    let dir = Directory::new("foreign");
+    let good = std::fs::read("luks2").unwrap();
+    let end = BINARY + good[BINARY..].iter().position(|b| *b == 0).unwrap();
+    let json = &good[BINARY..end];
+    let empty = b"\"tokens\":{}";
+    let at = json.windows(empty.len()).position(|w| w == empty).unwrap();
+    let mut bad = 0;
+    for (what, token, ours_only) in FOREIGN {
+        let token = [
+            &b"\"tokens\":{\"0\":{\"type\":\"x\",\"keyslots\":[],"[..],
+            token,
+            b"}}",
+        ]
+        .concat();
+        let mut text = [&json[..at], &token, &json[at + empty.len()..]].concat();
+        text.resize(COPY - BINARY, 0);
+        let mut b = good.clone();
+        for copy in b.chunks_mut(COPY) {
+            copy[BINARY..].copy_from_slice(&text);
+            sum(copy);
+        }
+        let [library, ours] = SIDES.map(|side| {
+            std::fs::write("test", &b).unwrap();
+            sh("truncate -s 20M test");
+            let said = run(
+                side,
+                "init test\nload LUKS2\nkey 0 @pass\nset_flags 8\nflags",
+            );
+            let written = std::fs::read("test").unwrap()[BINARY..COPY].to_vec();
+            let end = written.iter().position(|b| *b == 0).unwrap();
+            (said, written[..end].to_vec())
+        });
+        let find = |b: &[u8]| {
+            let from = b.windows(9).position(|w| w == b"\"tokens\":").unwrap_or(0);
+            let to = b
+                .windows(11)
+                .position(|w| w == b"\"segments\":")
+                .unwrap_or(b.len());
+            String::from_utf8_lossy(&b[from..to]).into_owned()
+        };
+        let expected = ours_only.map_or(library.1.clone(), |o| {
+            [
+                &json[..at],
+                b"\"tokens\":{\"0\":{\"type\":\"x\",\"keyslots\":[],",
+                o,
+                b"}}",
+                &json[at + empty.len()..],
+            ]
+            .concat()
+        });
+        let same = library.0 == ours.0
+            && find(&expected) == find(&ours.1)
+            && library.0.contains("ok \"0x8\"");
+        println!(
+            "{} {what}: C {} R {}",
+            if same { "same" } else { "---" },
+            find(&library.1),
+            find(&ours.1)
+        );
+        if !same {
+            println!("C {}R {}", library.0, ours.0);
+            bad += 1;
+        }
+    }
+    drop(dir);
+    assert_eq!(bad, 0);
+}
+
+/// A new one, with good headers in it
+struct Directory(std::path::PathBuf);
+
+impl Directory {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("sd-luks-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        sh(&format!(
+            "printf pass > pass; truncate -s 20M luks1 luks2 tokens test; cryptsetup --batch-mode --type luks1 --pbkdf-force-iterations 1000 --uuid {LUKS_UUID} \
+             luksFormat luks1 pass; for i in luks2 tokens; do cryptsetup {QUICK} --uuid {LUKS_UUID} luksFormat $i pass; done; \
+             cryptsetup {QUICK} luksAddKey --key-file pass tokens pass; cryptsetup config --priority prefer --key-slot 1 tokens; \
+             cryptsetup token add --key-description x --key-slot 1 tokens; \
+             printf '%s' '{{\"type\":\"foo\",\"keyslots\":[\"0\"],\"a/b\":[1,2.50,null]}}' | cryptsetup token import tokens; \
+             for i in luks1 luks2 tokens; do truncate -s 32K $i; done"
+        ));
+        Self(dir)
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        std::env::set_current_dir("/").unwrap();
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
 #[test]
 #[ignore = "wants libcryptsetup"]
 fn random_damage() {
-    let dir = std::env::temp_dir().join(format!("sd-luks-damage-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::env::set_current_dir(&dir).unwrap();
-    sh(&format!(
-        "printf pass > pass; truncate -s 20M luks1 luks2 tokens test; cryptsetup --batch-mode --type luks1 --pbkdf-force-iterations 1000 --uuid {LUKS_UUID} \
-         luksFormat luks1 pass; for i in luks2 tokens; do cryptsetup {QUICK} --uuid {LUKS_UUID} luksFormat $i pass; done; \
-         cryptsetup {QUICK} luksAddKey --key-file pass tokens pass; cryptsetup config --priority prefer --key-slot 1 tokens; \
-         cryptsetup token add --key-description x --key-slot 1 tokens; \
-         printf '%s' '{{\"type\":\"foo\",\"keyslots\":[\"0\"],\"a/b\":[1,2.50,null]}}' | cryptsetup token import tokens; \
-         for i in luks1 luks2 tokens; do truncate -s 32K $i; done"
-    ));
+    let dir = Directory::new("damage");
     let (first, count) = (number("SEED", 1), number("N", 20000));
     let [library, ours] =
         SIDES.map(|side| run(side, &format!("init test\ndamage {first} {count}")));
@@ -307,7 +437,6 @@ fn random_damage() {
         "random_damage: {count} compared, {same} the same, {taken} of them opened by both, {strict} only by libcryptsetup, {lenient} differ since the JSON of a \
          copy is wrong, {bad} differ otherwise"
     );
-    std::env::set_current_dir("/").unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
+    drop(dir);
     assert_eq!(bad, 0);
 }

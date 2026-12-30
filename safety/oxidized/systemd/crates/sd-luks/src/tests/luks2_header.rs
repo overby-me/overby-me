@@ -110,6 +110,43 @@ fn damaged_copies() {
     assert_eq!(copies(&device, size), before);
 }
 
+/// A copy with metadata that only libcryptsetup takes is no damage: the other one does not take its place, unless it is the newer one.
+#[test]
+fn copies_that_are_not_supported() {
+    let size = HEADER_SIZES[0];
+    let (_file, device, mut h) = file("unsupported", size);
+    let good = copies(&device, size);
+    // Its numbers have a zero in front.
+    let token = json!({"type": "x", "keyslots": []});
+    let tokens = h.metadata.section_mut("tokens").unwrap();
+    tokens.insert("01".to_owned(), token);
+    let text = h.metadata.text();
+    let other = |which: usize, sequence: u8| {
+        let mut b = good[which].clone();
+        b[23] = sequence;
+        b[4096..4096 + text.len()].copy_from_slice(text.as_bytes());
+        b[448..512].fill(0);
+        let sum = Hash::Sha256.digest(&[&b]);
+        b[448..480].copy_from_slice(&sum);
+        b
+    };
+    for which in [0, 1] {
+        for (sequence, opened) in [(1, true), (2, false), (3, false)] {
+            device.write_at(&good[0], 0).unwrap();
+            device.write_at(&good[1], size).unwrap();
+            let other = other(which, sequence);
+            device.write_at(&other, which as u64 * size).unwrap();
+            assert_eq!(read(&device).is_ok(), opened, "{which} {sequence}");
+            let kept = copies(&device, size)[which] == other;
+            assert_eq!(kept, !opened, "{which} {sequence}");
+        }
+        assert_eq!(
+            Header::read(&device, true, Repair::Forced).map(drop),
+            Err(Errno::EINVAL)
+        );
+    }
+}
+
 /// Only as much is written as there is, or was, unless all of it is wanted.
 #[test]
 fn how_much_is_written() {
