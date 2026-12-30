@@ -19,8 +19,13 @@ macro_rules! pki {
     };
 }
 
+#[path = "tlsfuzzer.rs"]
+mod tlsfuzzer;
+
 /// Answers with what it was sent, and with who sent it.
 struct Echo {
+    /// Does neither, so that all of the answer fits into one record.
+    is_silent: bool,
     event: EventLoop<Self>,
     http: HttpServer<Self>,
 }
@@ -89,6 +94,7 @@ impl HttpHandler for Echo {
             };
         }
         let body = match r.url.as_str() {
+            _ if self.is_silent => Body::Bytes(Vec::new()),
             "/count" => Body::Reader(Box::new(Counter {
                 n: 0,
                 pipe: nix::unistd::pipe().unwrap(),
@@ -126,12 +132,17 @@ struct Server {
 
 impl Server {
     fn start(tls: Option<ServerTls>, strict: bool) -> Self {
+        Self::start_as(tls, strict, false)
+    }
+
+    fn start_as(tls: Option<ServerTls>, strict: bool, is_silent: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || {
             let mut m = Echo {
+                is_silent,
                 event: EventLoop::new().unwrap(),
                 http: HttpServer::default(),
             };

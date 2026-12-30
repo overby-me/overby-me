@@ -116,6 +116,8 @@ pub struct Transport {
     tls: Option<Connection>,
     /// The peer was gone without a word, which TLS has one for.
     truncated: bool,
+    /// Something was wrong with what the peer has sent.
+    failed: bool,
 }
 
 fn again(e: &io::Error) -> bool {
@@ -128,6 +130,7 @@ impl Transport {
             carrier: Carrier::Socket(socket),
             tls: None,
             truncated: false,
+            failed: false,
         }
     }
 
@@ -136,6 +139,7 @@ impl Transport {
             carrier: Carrier::Socket(socket),
             tls: Some(tls.into()),
             truncated: false,
+            failed: false,
         }
     }
 
@@ -152,6 +156,7 @@ impl Transport {
             },
             tls: Some(tls.into()),
             truncated: false,
+            failed: false,
         }
     }
 
@@ -236,11 +241,16 @@ impl Transport {
             }
             Ok(_) => {}
             Err(e) if again(&e) => return Ok(Progress::Blocked),
-            Err(e) => return Err(e.into()),
+            // Also what is too much for rustls to keep
+            Err(e) => {
+                self.failed = true;
+                return Err(e.into());
+            }
         }
         if let Err(e) = tls.process_new_packets() {
             // Tell the peer what is wrong with it.
             let _ = self.flush_tls();
+            self.failed = true;
             return Err(TransportError::Tls(e));
         }
         Ok(Progress::Done)
@@ -361,7 +371,10 @@ impl Transport {
     /// Tells the peer that there will be nothing more. What it still sends is dropped, or the kernel would reset
     /// the connection and the peer lose what we sent last.
     pub fn shutdown(mut self) {
-        if let Some(tls) = &mut self.tls {
+        // After an error this would say that all is well and complete, and rustls does not send an alert for every error.
+        if !self.failed
+            && let Some(tls) = &mut self.tls
+        {
             tls.send_close_notify();
             let _ = self.flush_tls();
         }

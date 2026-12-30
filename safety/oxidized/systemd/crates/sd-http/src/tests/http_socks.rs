@@ -138,19 +138,18 @@ fn version_5() {
     }
 }
 
+fn server_key() -> String {
+    let der = include_bytes!("../../../sd-tls/src/tests/pki/server.pkcs8");
+    let der = base64mem_full(der, Some(64));
+    format!("-----BEGIN PRIVATE KEY-----\n{der}\n-----END PRIVATE KEY-----\n")
+}
+
 /// Like the connection to a server through a proxy that is spoken to with TLS.
 #[test]
 fn tls_within_tls() {
-    let key = format!(
-        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-        base64mem_full(
-            include_bytes!("../../../sd-tls/src/tests/pki/server.pkcs8"),
-            Some(64)
-        )
-    );
     let ca = include_bytes!("../../../sd-tls/src/tests/pki/ca.crt");
     let tls = ServerTls::new(
-        key.as_bytes(),
+        server_key().as_bytes(),
         include_bytes!("../../../sd-tls/src/tests/pki/server.crt"),
         None,
     )
@@ -194,6 +193,33 @@ fn tls_within_tls() {
     }
     assert!(answer == data, "{} bytes of {}", answer.len(), data.len());
     assert!(t.flushed());
+}
+
+/// tlsfuzzer: an alert between the two halves of a ClientHello, "Single interleaved ClientHello fragment"
+#[test]
+fn an_error_is_no_goodbye() {
+    let tls = ServerTls::new(
+        server_key().as_bytes(),
+        include_bytes!("../../../sd-tls/src/tests/pki/server.crt"),
+        None,
+    )
+    .unwrap();
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    ours.set_nonblocking(true).unwrap();
+    let connection = ServerConnection::new(tls.config).unwrap();
+    let mut server = Transport::server(OwnedFd::from(ours), connection);
+    let half = [22, 3, 1, 0, 6, 1, 0, 0, 100, 3, 3];
+    let alert = [21, 3, 1, 0, 2, 1, 90];
+    theirs.write_all(&[&half[..], &alert].concat()).unwrap();
+    assert!(matches!(
+        server.read(&mut Vec::new()),
+        Err(TransportError::Tls(_))
+    ));
+    server.shutdown();
+    let mut answer = Vec::new();
+    theirs.read_to_end(&mut answer).unwrap();
+    // Nothing, or something that is fatal.
+    assert!(answer.is_empty() || answer[5] == 2, "{answer:?}");
 }
 
 /// What a proxy says before it hangs up. The first byte says which kind it is, and whether it wants a password.
