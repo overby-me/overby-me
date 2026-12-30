@@ -3,7 +3,7 @@ use crate::vdso::clock_gettime;
 use core::ffi::{c_char, c_double, c_int};
 use core::fmt::Write as _;
 use core::ptr::null_mut;
-use libc::{suseconds_t, time_t, timespec, timeval, tm, EOVERFLOW};
+use libc::{suseconds_t, time_t, timespec, timeval, tm, EINVAL, EOVERFLOW};
 
 pub const SECONDS_OF_DAY: i64 = 86_400;
 
@@ -379,6 +379,29 @@ pub unsafe extern "C" fn strftime_l(
     _l: libc::locale_t,
 ) -> usize {
     strftime(p, room, f, t)
+}
+
+/// In 26 bytes, so the last year is 9999. The errors are glibc's: it hands the null of localtime_r() on to asctime_r(), which calls it invalid.
+#[no_mangle]
+pub unsafe extern "C" fn ctime_r(t: *const time_t, p: *mut c_char) -> *mut c_char {
+    const SIZE: usize = 26;
+    // SAFETY: a structure of numbers and a pointer.
+    let mut fields: tm = unsafe { core::mem::zeroed() };
+    if crate::tz::localtime_r(t, &raw mut fields).is_null() {
+        set(EINVAL);
+        return null_mut();
+    }
+    if strftime(
+        p,
+        SIZE,
+        c"%a %b %e %H:%M:%S %Y\n".as_ptr(),
+        &raw const fields,
+    ) == 0
+    {
+        set(EOVERFLOW);
+        return null_mut();
+    }
+    p
 }
 
 /// What strptime() has read, for the fields that follow from others.

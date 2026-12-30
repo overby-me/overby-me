@@ -595,6 +595,7 @@ fn time(zones: &[&str], many: i64) {
             let f = c"%a %A %b %B %c %C %d %D %e %F %g %G %H %I %j %k %l %m %M %p %P %r %R %S %T %u %U %V %w %W %x %X %y %Y %z %Z %% %5d %-d %_m %^a %010Y";
             let n = unsafe { strftime(buffer.as_mut_ptr().cast(), 400, f.as_ptr(), &raw const tm) };
             s.add(&buffer[..n]);
+            show_ctime(&mut s, t);
             for dst in [tm.tm_isdst, -1] {
                 let mut back = tm;
                 back.tm_isdst = dst;
@@ -713,6 +714,41 @@ fn all_zones() {
     for (region, (s, zones, times)) in regions {
         s.print(&format!("{region}: {zones} zones, {times} times"));
     }
+}
+
+fn show_ctime(s: &mut Sum, t: i64) {
+    let mut line = [0 as c_char; 64];
+    let r = unsafe { libc::ctime_r(&raw const t, line.as_mut_ptr()) };
+    if r.is_null() {
+        s.add(format!("{t} no line, {}", errno()).as_bytes());
+    } else {
+        s.add(unsafe { text(r) }.as_bytes());
+    }
+}
+
+fn lines_of_time() {
+    let mut s = sum();
+    for t in [
+        0,
+        -1,
+        253_402_300_799,
+        253_402_300_800,
+        -62_135_596_800,
+        -62_167_219_201,
+        -99_999_999_999_999,
+        i64::from(i32::MAX) * 31_556_952,
+        i64::MAX,
+        i64::MIN,
+    ] {
+        show_ctime(&mut s, t);
+        let mut line = [0 as c_char; 64];
+        let r = unsafe { libc::ctime_r(&raw const t, line.as_mut_ptr()) };
+        println!(
+            "ctime_r {t}: {:?}",
+            (!r.is_null()).then(|| unsafe { text(r) })
+        );
+    }
+    s.print("the ends of ctime_r()");
 }
 
 fn parsing_time() {
@@ -2857,6 +2893,7 @@ fn main() {
     run("printing", &printing);
     run("time", &|| time(&zones, 20_000));
     run("zones", &all_zones);
+    run("lines of time", &lines_of_time);
     run("parsing", &parsing_time);
     run("patterns", &patterns);
     run("environment", &environment);
