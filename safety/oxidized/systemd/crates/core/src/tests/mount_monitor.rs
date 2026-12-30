@@ -52,7 +52,7 @@ fn utab_is_found_wherever_it_appears() {
     let dir = Directory::new("mount-monitor");
     let event = dir.path("run/mount/utab.event");
     let mut monitor = MountMonitor::open(&dir.path("run/mount/utab")).unwrap();
-    let mut write = || std::fs::write(&event, "").unwrap();
+    let write = || std::fs::write(&event, "").unwrap();
     assert!(!changed(&mut monitor));
 
     std::fs::create_dir(dir.path("run")).unwrap();

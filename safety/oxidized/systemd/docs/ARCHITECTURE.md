@@ -184,7 +184,7 @@ Most counterparts are the only way. These have to do with who may do what, so he
 | libselinux: `sd_basic::selinux` | if SELinux is compiled in, `$SYSTEMD_OPTION_SELINUX=true` | It is in Fedora, and not in nixpkgs or upstream's reference build. The kernel enforces the policy, ours loads it and looks up labels |
 | libapparmor: `sd_basic::apparmor_util` | if AppArmor is compiled in, `$SYSTEMD_OPTION_APPARMOR=true` | It is in nixpkgs, and not in upstream's reference build. The kernel enforces the profiles |
 | libpam: `sd-pam` | always, with the modules in C that the system has | Modules get its handle, so there cannot be a second libpam in the process. 1,000,000 random stacks had the same result as with libpam |
-| modules of PAM: `sd_pam::modules`, `sd-pam-modules` | **no**, only with `$SYSTEMD_OPTION_PAM_MODULES=rust` | They decide, and a mistake lets somebody in. Nobody with experience has reviewed them yet, and pam_loginuid and pam_keyinit are missing |
+| modules of PAM: `sd_pam::modules`, `sd-pam-modules` | **no**, only with `$SYSTEMD_OPTION_PAM_MODULES=rust` | They decide, and a mistake lets somebody in. Nobody with experience has reviewed them yet |
 | libp11-kit: `sd-pkcs11` | always, with the modules in C that the system has | The token does what is secret. Ours finds the modules and passes on what they say, checked for sizes. Compared with libp11-kit on 23,000 random configurations, 5,000,000 URIs, and a token of SoftHSM |
 
 For disk encryption the default is libcryptsetup, and for [cryptography](#cryptography) OpenSSL: see [Build options](#build-options).
