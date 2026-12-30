@@ -634,6 +634,87 @@ fn time(zones: &[&str], many: i64) {
     }
 }
 
+/// Every zone that the system has, a second before, at, and after each change that it knows of, and at times for which only the rule at the end of
+/// the file is there.
+fn all_zones() {
+    fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            // Those in `right` count leap seconds, which ours does not.
+            if p.file_name() == Some("right".as_ref()) {
+                continue;
+            }
+            if p.is_dir() {
+                files(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    /// The times in the second part of a file, which are those with 64 bits.
+    fn changes(b: &[u8]) -> Option<Vec<i64>> {
+        let count = |at: usize, i: usize| {
+            Some(u32::from_be_bytes(b.get(at + 20 + i * 4..)?.get(..4)?.try_into().ok()?) as usize)
+        };
+        if b.get(..4)? != b"TZif" || *b.get(4)? < b'2' {
+            return None;
+        }
+        let [utc, std, leap, times, types, chars] = [0, 1, 2, 3, 4, 5].map(|i| count(0, i));
+        let second = 44 + times? * 5 + types? * 6 + chars? + leap? * 8 + std? + utc?;
+        let n = count(second, 3)?;
+        Some(
+            b.get(second + 44..)?
+                .chunks_exact(8)
+                .take(n)
+                .map(|t| i64::from_be_bytes(t.try_into().unwrap()))
+                .collect(),
+        )
+    }
+    let dir = std::env::var("TZDIR").unwrap_or_else(|_| "/usr/share/zoneinfo".to_owned());
+    let mut all = Vec::new();
+    files(dir.as_ref(), &mut all);
+    all.sort();
+    let mut r = Random(8);
+    let mut regions = std::collections::BTreeMap::<String, (Sum, usize, usize)>::new();
+    for p in all {
+        let Some(changes) = std::fs::read(&p).ok().and_then(|b| changes(&b)) else {
+            continue;
+        };
+        let name = p.strip_prefix(&dir).unwrap().to_str().unwrap();
+        unsafe {
+            libc::setenv(c"TZ".as_ptr(), c(name).as_ptr(), 1);
+            tzset();
+        }
+        let region = name.split_once('/').map_or("", |(region, _)| region);
+        let (s, zones, times) = regions
+            .entry(region.to_owned())
+            .or_insert_with(|| (sum(), 0, 0));
+        *zones += 1;
+        let later = (0..200).map(|_| 2_100_000_000 + r.next() as i64 % 4_000_000_000);
+        // Before 1900 is the time of the sun, with a change that some tables put at the beginning of all time.
+        for t in changes
+            .iter()
+            .filter(|t| **t > -5_000_000_000)
+            .flat_map(|t| [t - 1, *t, t + 1])
+            .chain(later)
+        {
+            *times += 1;
+            let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+            unsafe { libc::localtime_r(&raw const t, &raw mut tm) };
+            s.add(
+                format!("{name} {t} {} {}", show_tm(&tm), unsafe {
+                    text(tm.tm_zone)
+                })
+                .as_bytes(),
+            );
+            s.add(&unsafe { libc::mktime(&raw mut tm) }.to_le_bytes());
+        }
+    }
+    for (region, (s, zones, times)) in regions {
+        s.print(&format!("{region}: {zones} zones, {times} times"));
+    }
+}
+
 fn parsing_time() {
     let formats = [
         ("2024-02-29 12:34:56", "%Y-%m-%d %H:%M:%S"),
@@ -2772,6 +2853,7 @@ fn main() {
     run("mathematics", &mathematics);
     run("printing", &printing);
     run("time", &|| time(&zones, 20_000));
+    run("zones", &all_zones);
     run("parsing", &parsing_time);
     run("patterns", &patterns);
     run("environment", &environment);

@@ -12,7 +12,7 @@ Its first user is [`../systemd`](../systemd), as a build option. What that needs
 |-|-|
 | Functions | 744, in 12,000 lines. 260 of them are a system call and nothing else |
 | Processors | x86-64. `src/arch.rs`, `Tcb` and the relocations would have to be written again for another one |
-| Compared with glibc 2.44 | `tests/compare.nu` calls both and compares what they do: 5.2 million results, all equal but for the [differences](#differences) |
+| Compared with glibc 2.44 | `tests/compare.nu` calls both and compares what they do: 6.2 million results, all equal but for the [differences](#differences) |
 | Tests of others | those of Rust for its own library, musl's libc-test, the Open POSIX Test Suite and two more: [below](#tests) |
 | Crates | `libc` (types and constants), `libm`, `unwinding` and `gimli` (panics and backtraces). All are MIT or Apache-2.0 |
 
@@ -100,6 +100,7 @@ that was about another host than the one asked for.
 From glibc, as far as `tests/compare.nu` has found any:
 
 - A sum of `strtod()` that is too small for all of its digits does not set `ERANGE`, unless it becomes 0.
+- Zones that count leap seconds, those in `right/`, are read without them, so with such a zone all times are 27 seconds off.
 - `mktime()`: another hour if the clock on the wall was never there and `tm_isdst` contradicts, or for zones with a negative summer time.
 - `fnmatch()` with `FNM_PATHNAME`: a slash in brackets ends them.
 - `getaddrinfo()` asks for IPv6 and IPv4 one after the other. `x.localhost` is always this machine. If a server refuses, or does not understand, the error is always `EAI_AGAIN`. It
