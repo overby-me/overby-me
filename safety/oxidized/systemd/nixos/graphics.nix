@@ -156,7 +156,8 @@ in
       def heard(unit, *expected):
           """What the compositor has written since the last time, sorted: the order of the devices is no promise."""
           for _ in range(50):
-              got = sorted(machine.succeed(f"cat /run/{unit}.log").splitlines())
+              # Not even the file is there right after the start.
+              got = sorted(machine.succeed(f"cat /run/{unit}.log || true").splitlines())
               if len(got) >= len(expected):
                   break
               time.sleep(0.2)
