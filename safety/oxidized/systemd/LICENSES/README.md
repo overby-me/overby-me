@@ -43,8 +43,11 @@ programs, since they use that, are under version 2 or later of the GPL as a whol
 of others load them: `libsystemd.so.0`, `libudev.so.1`, and the modules for PAM and NSS. The package builds them without the option,
 `package/install.nu` looks for symbols of that crate in them, and `tools/check-pure.nu` does in an installation.
 
-`crates/sd-crypt` has the parts of libcryptsetup's work that are not about LUKS. It is LGPL-2.1-or-later and was written without looking at the files
-under the GPL. If you have read one of those, your code belongs in `sd-luks`.
+`crates/sd-crypt` has the parts of libcryptsetup's work that are not about LUKS. It is LGPL-2.1-or-later and was first written without looking at the
+files under the GPL. That does not hold for all of it any more: whoever wrote `sd-luks` had read them and changed this crate afterwards. These
+changes, of 2026-12-30, are names of hashes, tags without dm-integrity, the option `allow_discards_keyed`, what a comparison with the library had
+shown to be different, and functions that `sd-luks` calls. They were read again and none looks like a translation, but nobody has compared them with
+the files under the GPL, so a review of the licenses should begin there. From now on, if you have read one of those files, your code belongs in `sd-luks`.
 
 The files that `sd-luks` comes from carry these notices:
 
