@@ -146,6 +146,20 @@ functions: 50 of the 55 in `test-uri.c`, 14 of 16 in `test-conf.c`, 3 of 3 in `t
 12 in `test-modules.c`, 2 of 5 in `test-managed.c`, 4 of 7 in `test-init.c`. The others are about functions that are not there: matching of URIs with
 modules and objects, trusted modules, asking for options and flags, several users of a module, threads, forks, certificates in files.
 
+### Tests of the C libraries
+
+Where a crate stands in for a C library it also has to pass what the library's own tests say, as far as they are about functions that systemd calls. "Run"
+means that their programs run unchanged with a library around ours, which only exists for that: an example of the crate that is never installed. "Data" are
+files of theirs that a test of ours reads. "Written anew" is a test of ours for each of theirs, with its name. The C library runs the same way first, so
+that we know that we understand its tests. Each of our tests ends with an error if one of these numbers changes.
+
+| Library | How | Cases | Apply | Pass | The others |
+|-|-|-|-|-|-|
+| libseccomp 2.6.2, system calls in a simulator | run | 7,838 | 7,359 | 7,359 | 288 filters for processors with the other byte order, of which systemd makes none, 120 for m68k and sh, which it does not know, 71 for functions that it does not call: merging, transactions, compiling in advance, a rule for system call -1 |
+| libseccomp 2.6.2, filters in the kernel | run | 11 | 8 | 8 | 2 for filters for all threads, 1 for the notifications of a supervisor |
+| libseccomp 2.6.2, functions | run | 10 | 1 | 1 | versions, levels of the interface, reading attributes, filters as text, all of which systemd does not use |
+| kmod 31 | data | 93 | 26 | 26 | 31 for data structures of C, 18 for `depmod` and `modinfo`, 7 for options of `modprobe` that systemd does not use, such as `--force`, 6 for its other programs and for functions that systemd does not call, 5 for the testsuite itself |
+
 ### Ignored unit tests
 
 They are `#[ignore]`d since they need something that a plain `cargo test` must not or cannot use. The check `oxidized-systemd-unit-tests`
@@ -155,7 +169,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 |-|-|-|
 | 82 | 36 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
-| 11 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR` |
+| 16 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE` |
 | 4 | sd-http, compared with libcurl | `$LIBCURL`, and some minutes for one |
 | 3 | sd-pam, compared with libpam, and with upstream's pam_systemd.so | `$LIBPAM`, `$PAM_SYSTEMD` |
 | 21 | sd-shared and resolved: OpenSSL and the crates of `CRYPTO=rust` compared, with random input, Wycheproof's vectors and certificates of others | libcrypto, libssl, `openssl`, `$WYCHEPROOF`, `$CERTIFICATES` |

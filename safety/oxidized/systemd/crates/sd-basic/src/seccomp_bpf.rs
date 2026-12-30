@@ -33,7 +33,7 @@ pub enum Compare {
     Eq(u64),
     Ge(u64),
     Gt(u64),
-    /// Mask and expected value.
+    /// Mask and expected value, of which only the bits in the mask count.
     MaskedEq(u64, u64),
 }
 
@@ -119,15 +119,24 @@ impl SeccompFilter {
         if arguments.len() < conditions.len() || arguments.iter().any(|arg| *arg >= ARGUMENTS_MAX) {
             return Err(Errno::EINVAL);
         }
-        let name = seccomp_syscall_resolve_num_arch(NATIVE_ARCH, syscall).ok_or(Errno::EFAULT)?;
+        let name = seccomp_syscall_resolve_num_arch(NATIVE_ARCH, syscall);
         for i in 0..self.archs.len() {
             let arch = self.archs[i].arch;
-            let nr = match seccomp_syscall_resolve_name_arch(arch, name) {
+            let nr = match name {
+                Some(name) => seccomp_syscall_resolve_name_arch(arch, name),
+                // We may be older than the kernel. What it is called elsewhere nobody can say then.
+                None if arch == NATIVE_ARCH && syscall >= 0 => Some(syscall),
+                None => return Err(Errno::EFAULT),
+            };
+            let nr = match nr {
                 Some(nr) => nr,
                 None if exact => return Err(Errno::EDOM),
                 None => continue,
             };
-            if is_multiplexed(arch) && is_multiplexable(nr) {
+            if let Some(name) = name
+                && is_multiplexed(arch)
+                && is_multiplexable(nr)
+            {
                 // The arguments are in memory for one of the ways to make these calls.
                 if exact && !conditions.is_empty() {
                     return Err(Errno::EINVAL);
@@ -144,20 +153,11 @@ impl SeccompFilter {
                     let others = conditions.iter().copied().filter(|(arg, _)| *arg != 0);
                     self.archs[i].add(
                         entry,
-                        Rule {
-                            conditions: std::iter::once(subcall).chain(others).collect(),
-                            action,
-                        },
-                    );
+                        Rule::new(std::iter::once(subcall).chain(others).collect(), action),
+                    )?;
                 }
                 if let Some(direct) = syscall_number(arch, name) {
-                    self.archs[i].add(
-                        direct,
-                        Rule {
-                            conditions: conditions.to_vec(),
-                            action,
-                        },
-                    );
+                    self.archs[i].add(direct, Rule::new(conditions.to_vec(), action))?;
                 }
             } else {
                 let nr = match u32::try_from(nr) {
@@ -165,13 +165,7 @@ impl SeccompFilter {
                     Err(_) if exact => return Err(Errno::EDOM),
                     Err(_) => continue,
                 };
-                self.archs[i].add(
-                    nr,
-                    Rule {
-                        conditions: conditions.to_vec(),
-                        action,
-                    },
-                );
+                self.archs[i].add(nr, Rule::new(conditions.to_vec(), action))?;
             }
         }
         Ok(())
@@ -289,15 +283,66 @@ impl SeccompFilter {
 }
 
 impl ArchFilter {
-    fn add(&mut self, nr: u32, rule: Rule) {
+    /// `EEXIST` if the rule would apply to all that another one does, with another action: libseccomp has no place for both then.
+    fn add(&mut self, nr: u32, rule: Rule) -> Result {
         let rules = self.syscalls.entry(nr).or_default();
         if rules.iter().any(|r| r.conditions.is_empty()) {
-            return;
+            return Ok(());
         }
         if rule.conditions.is_empty() {
             rules.clear();
+        } else if rules
+            .iter()
+            .any(|r| r.action != rule.action && r.conditions.starts_with(&rule.conditions))
+        {
+            return Err(Errno::EEXIST);
         }
-        rules.push(rule);
+        let at = rules.partition_point(|r| !rule.goes_before(r));
+        rules.insert(at, rule);
+        Ok(())
+    }
+}
+
+impl Rule {
+    fn new(mut conditions: Vec<Condition>, action: u32) -> Self {
+        conditions.sort_by_key(|(argument, _)| *argument);
+        Self { conditions, action }
+    }
+
+    /// Which of two rules is tried first if both may match, as libseccomp 2.6 does it: later arguments before earlier ones, equality
+    /// before order, and then the value that fewer numbers match. Among equals it is the one that was there first.
+    fn goes_before(&self, other: &Self) -> bool {
+        let pairs = self.conditions.iter().zip(&other.conditions);
+        for (i, ((a, x), (b, y))) in pairs.enumerate() {
+            if a != b {
+                return a > b;
+            }
+            if x == y {
+                continue;
+            }
+            return match (x.precedence(), y.precedence()) {
+                ((c, _), (d, _)) if c != d => c < d,
+                ((0, Some(v)), (0, Some(w))) => v > w,
+                ((1, Some(v)), (1, Some(w))) => v < w,
+                // Unless the other one wants nothing else.
+                ((2, Some(v)), (2, Some(w))) => {
+                    v > w && (other.conditions.len() > i + 1 || self.conditions.len() == i + 1)
+                }
+                _ => false,
+            };
+        }
+        false
+    }
+}
+
+impl Compare {
+    fn precedence(self) -> (u8, Option<u64>) {
+        match self {
+            Self::Ne(v) | Self::Eq(v) => (0, Some(v)),
+            Self::MaskedEq(mask, v) => (0, (mask == u64::MAX).then_some(v)),
+            Self::Lt(v) | Self::Le(v) => (1, Some(v)),
+            Self::Ge(v) | Self::Gt(v) => (2, Some(v)),
+        }
     }
 }
 
@@ -401,7 +446,8 @@ fn compare(arch: u32, (arg, op): Condition, rest: usize) -> Vec<sock_filter> {
         Compare::Eq(v) => (Test::MaskedEq(u64::MAX, v), false),
         Compare::Ge(v) => (Test::Order(libc::BPF_JGE, v), false),
         Compare::Gt(v) => (Test::Order(libc::BPF_JGT, v), false),
-        Compare::MaskedEq(mask, v) => (Test::MaskedEq(mask, v), false),
+        // Bits of the value that the mask does not have say nothing, as in libseccomp.
+        Compare::MaskedEq(mask, v) => (Test::MaskedEq(mask, v & mask), false),
     };
     let halves: &[bool] = if is_64bit(arch) {
         &[true, false]

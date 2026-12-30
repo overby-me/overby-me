@@ -118,6 +118,8 @@
     tar -xOf ${pkgs.icu.src} --wildcards '*/IdnaTestV2.txt' >$out
   '';
 
+  testsOfLibraries = import ./tests-of-libraries.nix {inherit pkgs;};
+
   # These are the outputs for compiling.
   libraries = lib.concatMapStringsSep ":" (p: "${p.lib or p.out or p}/lib") package.buildInputs;
 in
@@ -261,6 +263,8 @@ in
         P11KIT_LIBRARY = "${lib.getLib pkgs.p11-kit}/lib/libp11-kit.so.0";
         P11KIT_PROGRAM = "${lib.getBin pkgs.p11-kit}/bin/p11-kit";
         LIBPAM = "${lib.getLib pkgs.linux-pam}/lib/libpam.so.0";
+        LIBSECCOMP_TESTS = testsOfLibraries.libseccomp;
+        KMOD_TESTSUITE = "${pkgs.kmod.src}/testsuite";
         LIBSELINUX = "${lib.getLib pkgs.libselinux}/lib/libselinux.so.1";
         LIBSEPOL = "${lib.getLib pkgs.libsepol}/lib/libsepol.so.2";
         SEFCONTEXT_COMPILE = "${lib.getBin pkgs.libselinux}/bin/sefcontext_compile";

@@ -11,6 +11,11 @@ targets = ["lib"]
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(crypto_in_rust)", "cfg(systemd_shared)"] }
 
+# In place of libseccomp for its own tests.
+[[example]]
+crate-type = ["cdylib"]
+name = "seccomp_for_tests"
+
 [dependencies]
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "zeroize"] }
 bitflags = "2"

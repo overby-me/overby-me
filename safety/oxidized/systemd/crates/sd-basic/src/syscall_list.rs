@@ -176,6 +176,8 @@ pub(crate) fn is_multiplexed(arch: u32) -> bool {
         SCMP_ARCH_X86
             | SCMP_ARCH_S390
             | SCMP_ARCH_S390X
+            | SCMP_ARCH_MIPS
+            | SCMP_ARCH_MIPSEL
             | SCMP_ARCH_PPC
             | SCMP_ARCH_PPC64
             | SCMP_ARCH_PPC64LE
@@ -290,6 +292,12 @@ mod tests {
         assert_eq!(resolve(SCMP_ARCH_X86, "socket"), Some(-101));
         assert_eq!(syscall_number(SCMP_ARCH_X86, "socket"), Some(359));
         assert_eq!(syscall_number(SCMP_ARCH_X86, "accept"), None);
+        assert_eq!(resolve(SCMP_ARCH_MIPSEL, "accept"), Some(-105));
+        assert_eq!(syscall_number(SCMP_ARCH_MIPSEL, "accept"), Some(4168));
+        assert_eq!(resolve(SCMP_ARCH_MIPSEL64, "accept"), Some(5042));
+        // Only processors with 32 bits have two kinds of time.
+        assert_eq!(resolve(SCMP_ARCH_PARISC, "futex_time64"), Some(422));
+        assert!(resolve(SCMP_ARCH_PARISC64, "futex_time64").unwrap() < 0);
         assert_eq!(resolve(SCMP_ARCH_X32, "execve"), Some(0x4000_0000 + 520));
         assert_eq!(resolve(SCMP_ARCH_AARCH64, "openat"), Some(56));
     }

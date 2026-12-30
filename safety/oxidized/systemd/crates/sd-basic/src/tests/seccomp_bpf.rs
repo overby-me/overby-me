@@ -299,3 +299,65 @@ fn one_condition_for_each_argument() {
     assert_eq!(add(&[c(6)]), Err(Errno::EINVAL));
     assert_eq!(add(&[c(5), c(0)]), Ok(()));
 }
+
+/// What libseccomp's own tests found: 12-sim-basic_masked_ops, 08-sim-subtree_checks, 42-sim-adv_chains and 43-sim-a2_order.
+#[test]
+fn rules_that_only_libseccomps_tests_have() {
+    let filter = || {
+        let mut f = SeccompFilter::new(SCMP_ACT_ALLOW, SCMP_ACT_ALLOW);
+        f.add_arch(NATIVE_ARCH);
+        f
+    };
+    let nr = 1000;
+    let at = |f: &SeccompFilter, a: u64, b: u64| {
+        run(
+            &f.compile(),
+            &Data {
+                nr,
+                arch: audit_arch(NATIVE_ARCH),
+                args: [a, b, 0, 0, 0, 0],
+            },
+        )
+    };
+    let deny = scmp_act_errno;
+
+    // A number that nobody has a name for yet, and bits of a value that the mask leaves out.
+    let mut f = filter();
+    f.rule_add_exact(deny(1), nr as i32, &[(0, Compare::MaskedEq(0xf0, 0x3ff))])
+        .unwrap();
+    assert_eq!(at(&f, 0xff0, 0), deny(1));
+    assert_eq!(at(&f, 0xf0, 0), deny(1));
+    assert_eq!(at(&f, 0x3e0, 0), SCMP_ACT_ALLOW);
+
+    // The narrower range counts, whichever rule was first.
+    let ranges = [512, 128, 256].map(|n| (n, deny(n as i32)));
+    let mut f = filter();
+    for (n, action) in ranges {
+        f.rule_add_exact(action, nr as i32, &[(0, Compare::Lt(n))])
+            .unwrap();
+        f.rule_add_exact(action, nr as i32, &[(1, Compare::Ge(n))])
+            .unwrap();
+    }
+    for (a, b, action) in [
+        (1, 0, 128),
+        (128, 0, 256),
+        (511, 0, 512),
+        // Later arguments come first.
+        (1, 300, 256),
+        (1, 600, 512),
+    ] {
+        assert_eq!(at(&f, a, b), deny(action), "{a} {b}");
+    }
+    assert_eq!(at(&f, 512, 0), SCMP_ACT_ALLOW);
+
+    let mut f = filter();
+    let (a, b) = ((0, Compare::Eq(1)), (1, Compare::Eq(1)));
+    let mut add =
+        |action, conditions: &[Condition]| f.rule_add_exact(action, nr as i32, conditions);
+    assert_eq!(add(deny(1), &[a, b]), Ok(()));
+    assert_eq!(add(deny(1), &[b, a]), Ok(()));
+    assert_eq!(add(deny(2), &[b, a]), Err(Errno::EEXIST));
+    assert_eq!(add(deny(2), &[a]), Err(Errno::EEXIST));
+    assert_eq!(add(deny(2), &[b]), Ok(()));
+    assert_eq!(add(deny(2), &[]), Ok(()));
+}

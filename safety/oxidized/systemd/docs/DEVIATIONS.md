@@ -135,6 +135,9 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   connection is being set up. Names that are gone are removed afterwards. In C it waits, for minutes if the bus is slow.
 - **Accepted**: the kernel is told about system call filters, BPF programs and nftables sets by code of ours, not by libseccomp
   and libbpf. The filters are compiled as libseccomp 2.6 does it.
+- **Fixed**: with some combinations of rules that have conditions libseccomp forgets one of them, or refuses a rule because it shares half of a
+  number with another one that has another action. Ours does neither. Only OCI bundles can have such rules. If several of theirs with
+  different actions match, the same one counts as with libseccomp, but for conditions with a mask or on numbers of more than 32 bits.
 - **Accepted**: systemd-executor runs the modules for `PAMName=` itself, without libpam. Whether `/etc/pam.conf` is read next to `/etc/pam.d` and
   whether a lock file stops everything are options of libpam's build, which are off. A module that wants a function that libpam 1.7.3 does not have
   cannot be loaded. The program has the name `libpam.so.0` for the dynamic linker, which is not to be taken for a library that the package provides.
