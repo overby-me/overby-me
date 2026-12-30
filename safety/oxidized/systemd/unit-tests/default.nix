@@ -261,6 +261,8 @@ in
         LIBXCRYPT_TESTS = libxcryptTests;
         LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";
         LIBGNUTLS = "${lib.getLib pkgs.gnutls}/lib/libgnutls.so.30";
+        TLSFUZZER = testsOfLibraries.tlsfuzzer;
+        OPENSSL_TESTS = testsOfLibraries.openssl;
         LIMBO = "${testsOfLibraries.limbo}/limbo.json";
         LIBCRACK = "${lib.getLib pkgs.cracklib}/lib/libcrack.so.2";
         CRACKLIB_DICT = "${lib.getLib pkgs.cracklib}/share/cracklib/pw_dict";
@@ -295,7 +297,7 @@ in
         # A look at each target, always with the same input. `just fuzz` is for more.
         FUZZ_ROUNDS = "1000";
         FUZZ_SECONDS = "20";
-        CERTIFICATES = "${pkgs.boringssl.src}:/etc/ssl/certs";
+        CERTIFICATES = "${pkgs.boringssl.src}:${testsOfLibraries.openssl}/certs:/etc/ssl/certs";
         WYCHEPROOF = "${pkgs.boringssl.src}/third_party/wycheproof_testvectors";
         NETDEV_DIR = "${upstreamSource}/test/test-network/conf";
         NETWORK_GPERF_DIR = "${upstreamSource}/src/network";

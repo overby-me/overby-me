@@ -727,3 +727,53 @@ fn unit_test_of_curl_cert_hostcheck() {
     assert!(wrong.is_empty(), "{wrong:?}");
     assert_eq!(all, 47);
 }
+
+/// Three cases of OpenSSL's `test_verify`: "fail non-CA trust-store intermediate", "fail trusted Ed25519-signed self-issued X25519 cert"
+/// and "Too many names and constraints to check"
+#[test]
+fn the_end_of_a_chain() {
+    let (_, provider) = providers().remove(0);
+    let algorithms = &provider.signature_verification_algorithms;
+    let verdict = |store: &TrustStore, chain: &[Certificate]| {
+        store.verify_to_root(chain, OID_SERVER_AUTH, NOW, algorithms)
+    };
+    let root = certificates(pem!("root")).remove(0);
+    let mut end = certificates(pem!("eku-leaf")).remove(0);
+    let mut ca = certificates(pem!("eku-ca")).remove(0);
+    (end.purposes, ca.purposes) = (None, None);
+
+    // Whoever is in the middle has to say that he may sign, trusted or not. For the last one its key usage is enough.
+    ca.key_usage = Some(KEY_USAGE_CERT_SIGN);
+    let mut root_by_usage = root.clone();
+    root_by_usage.basic_constraints = None;
+    root_by_usage.key_usage = Some(KEY_USAGE_CERT_SIGN);
+    let store = TrustStore(vec![root_by_usage, ca.clone()]);
+    assert_eq!(verdict(&store, &[end.clone()]), Ok(()));
+    let mut plain = ca.clone();
+    plain.basic_constraints = None;
+    let store = TrustStore(vec![root.clone(), plain]);
+    assert_eq!(verdict(&store, &[end.clone()]), Err(VerifyError::NotACa));
+
+    // Its name alone does not make it one that signs itself.
+    assert!(root.signs_itself(Library::OpenSsl));
+    let mut x25519 = root.clone();
+    x25519.key_algorithm = vec![6, 3, 0x2b, 0x65, 0x6e];
+    x25519.key_usage = None;
+    assert!(!x25519.signs_itself(Library::OpenSsl));
+    let store = TrustStore(vec![x25519.clone()]);
+    assert_eq!(verdict(&store, &[x25519]), Err(VerifyError::SelfSigned));
+
+    // Names in the subject count like the others.
+    let mail = |i: usize| Attribute {
+        oid: OID_EMAIL_ADDRESS.to_vec(),
+        tag: IA5_STRING,
+        value: format!("{i}@example.com").into_bytes(),
+        whole: Vec::new(),
+    };
+    for (n, expected) in [(1000, Ok(())), (1030, Err(VerifyError::UnknownIssuer))] {
+        end.subject_name = (0..n).map(|i| vec![mail(i)]).collect();
+        ca.name_constraints = constraints(&[], &vec![dns("example.org"); 1024]);
+        let chain = [end.clone(), ca.clone()];
+        assert_eq!(verdict(&TrustStore(vec![root.clone()]), &chain), expected);
+    }
+}

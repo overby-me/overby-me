@@ -17,5 +17,8 @@ pub mod x509;
 #[path = "tests/limbo.rs"]
 mod limbo;
 #[cfg(test)]
+#[path = "tests/recipes.rs"]
+mod recipes;
+#[cfg(test)]
 #[path = "tests/references.rs"]
 mod references;

@@ -618,6 +618,26 @@ impl Certificate {
                     && same(&Some(self.serial.clone()), &c.authority_serial))
     }
 
+    /// Whether it is the end of a chain by its own account. As in OpenSSL the signature is not looked at, only whether the key could
+    /// have made it.
+    fn signs_itself(&self, library: Library) -> bool {
+        const RSA: &[u8] = &[6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1];
+        const ECDSA: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 4];
+        const DSA: &[u8] = &[6, 7, 0x2a, 0x86, 0x48, 0xce, 0x38, 4, 1];
+        let (key, signature) = (&self.key_algorithm, &self.signature_algorithm);
+        let fits = match self.key_kind() {
+            KeyKind::Rsa => signature.starts_with(RSA),
+            _ if key.starts_with(EC_PUBLIC_KEY) => signature.get(2..8) == Some(ECDSA),
+            _ if key.starts_with(DSA) => true,
+            // These are for one kind of signature, whose name they have.
+            _ => {
+                let oid = |a: &[u8]| Der(a).expect(OID).map(|v| v.content.to_vec());
+                oid(key) == oid(signature)
+            }
+        };
+        fits && self.matches_issuer_of(self, library)
+    }
+
     fn self_issued(&self) -> bool {
         self.subject == self.issuer
     }
@@ -762,8 +782,9 @@ impl Certificate {
     }
 
     /// As the issuer of a certificate with `below` CAs between the two and the end. In GnuTLS' view a
-    /// trusted certificate that signs itself is a CA unless it says that it is none.
-    fn verify_ca(&self, trusted: bool, library: Library, below: usize) -> Result<(), VerifyError> {
+    /// trusted certificate that signs itself is a CA unless it says that it is none. `last` is for one that is trusted and has no issuer
+    /// in the chain.
+    fn verify_ca(&self, last: bool, library: Library, below: usize) -> Result<(), VerifyError> {
         // Whoever has no name either would be the issuer of all that do not say who theirs is.
         if self.subject.is_empty() {
             return Err(VerifyError::NotACa);
@@ -774,11 +795,11 @@ impl Certificate {
             Some((true, Some(_))) => return Err(VerifyError::PathLength),
             Some((false, _)) => return Err(VerifyError::NotACa),
             // Version 1 has no way to say so, thus whoever trusts it says it.
-            None if trusted
+            None if last
                 && self.self_issued()
                 && (library == Library::GnuTls || self.version == 0) => {}
             // OpenSSL takes the word of the key usage for it.
-            None if trusted
+            None if last
                 && library == Library::OpenSsl
                 && self.key_usage.is_some_and(|u| u & KEY_USAGE_CERT_SIGN != 0) => {}
             None => return Err(VerifyError::NotACa),
@@ -1213,7 +1234,7 @@ struct Search<'a> {
 
 impl<'a> Search<'a> {
     fn is_end(&self, c: &Certificate) -> bool {
-        self.partial_chain || c.matches_issuer_of(c, self.library)
+        self.partial_chain || c.signs_itself(self.library)
     }
 
     /// `path` leads from the end to where we are.
@@ -1268,7 +1289,7 @@ impl<'a> Search<'a> {
     ) -> Result<(), VerifyError> {
         // Those that renew their own certificate do not make the path longer.
         issuer.verify_ca(
-            trusted,
+            trusted && self.is_end(issuer),
             self.library,
             path.iter().skip(1).filter(|p| !p.self_issued()).count(),
         )?;
@@ -1276,7 +1297,10 @@ impl<'a> Search<'a> {
             return Err(VerifyError::Purpose);
         }
         if let Some(constraints) = &issuer.name_constraints {
-            let names: usize = path.iter().map(|p| p.alternative_names.len() + 2).sum();
+            let names = |p: &&Certificate| {
+                p.alternative_names.len() + p.subject_name.iter().flatten().count() + 1
+            };
+            let names: usize = path.iter().map(names).sum();
             let n = names * (constraints.permitted.len() + constraints.excluded.len());
             self.name_checks = self
                 .name_checks

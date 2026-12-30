@@ -116,4 +116,33 @@
       }}/bin/* $out/bin/
     '';
   };
+
+  # Scripts that ask a server for all kinds of things. They need the TLS of tlslite-ng, which needs python-ecdsa. That one is marked as
+  # insecure since the time that a signature takes says something about the key (CVE-2024-23342). It only gets keys that are public here.
+  tlsfuzzer = let
+    fetch = repo: rev: hash:
+      pkgs.fetchFromGitHub {
+        owner = "tlsfuzzer";
+        inherit repo rev hash;
+      };
+    scripts = fetch "tlsfuzzer" "51aad6e9ae42f5b045fa9b76129fe0746631784d" "sha256-QTJgP5+nRgRl9+JomZ4zwpVp0we42VO8j2OLsiOajCo=";
+    tlslite = fetch "tlslite-ng" "7e95ea1a86c0d42d8d931ff14134d31f01ce1d76" "sha256-l0M/pR0RUF2e03dpLh/qL8no22/owGn0dgGTq/yV/Y4=";
+    python = pkgs.python3.withPackages (packages: [
+      (packages.ecdsa.overridePythonAttrs (old: {
+        doCheck = false;
+        meta = old.meta // {knownVulnerabilities = [];};
+      }))
+    ]);
+  in
+    pkgs.runCommand "tlsfuzzer-tests" {nativeBuildInputs = [pkgs.makeWrapper];} ''
+      mkdir $out
+      cp -r ${scripts}/scripts ${scripts}/tlsfuzzer ${tlslite}/tlslite $out/
+      makeWrapper ${python}/bin/python3 $out/bin/python3 --set PYTHONPATH $out --set PYTHONDONTWRITEBYTECODE 1
+    '';
+
+  # What our tests read of OpenSSL's: vectors, and certificates with a list of what is wrong with them.
+  openssl = pkgs.runCommand "openssl-tests" {} ''
+    tar -xf ${pkgs.openssl_4_1.src} --strip-components=1 --wildcards '*/test/certs' '*/test/pkcs7_test.c' '*/test/recipes/25-test_verify.t' '*/test/recipes/30-test_evp_data'
+    mv test $out
+  '';
 }

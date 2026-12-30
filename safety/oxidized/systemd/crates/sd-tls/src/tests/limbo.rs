@@ -208,11 +208,7 @@ const ACCEPTED_BY_LIBCRYPTO: &[&str] = &[
 const ACCEPTED_BY_CURL: Judged = &[
     (
         "Without any other name the common name counts. The manual of systemd-journal-upload makes certificates like that.",
-        &[
-            "pathological::nc-dos-3",
-            "webpki::san::no-san",
-            "webpki::v1-cert",
-        ],
+        &["webpki::san::no-san", "webpki::v1-cert"],
     ),
     (
         "Every certificate that is trusted is the end, whatever it says about its issuer.",
@@ -355,9 +351,9 @@ fn limbo() {
     ]
     .map(|w| n[w]);
     let expected = if cfg!(crypto_in_rust) {
-        [9810, 27, 10, 9732, 9654]
+        [9810, 27, 10, 9732, 9655]
     } else {
-        [9810, 27, 10, 9731, 9653]
+        [9810, 27, 10, 9731, 9654]
     };
     assert_eq!(numbers, expected);
 }
