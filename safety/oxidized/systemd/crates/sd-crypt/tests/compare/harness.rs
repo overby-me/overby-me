@@ -78,6 +78,18 @@ pub fn is_wanted(what: &str) -> bool {
     sh(&format!("printf %s '{what}' | grep -cE '{only}' || true")) != "0"
 }
 
+/// Both name a temporary device after their process.
+fn without_pid(text: &str) -> String {
+    const NAME: &str = "temporary-cryptsetup-";
+    let mut parts = text.split(NAME);
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out.push_str(NAME);
+        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    out
+}
+
 /// Counts what was compared, and collects what was different.
 #[derive(Default)]
 pub struct Tally {
@@ -90,6 +102,7 @@ pub struct Tally {
 
 impl Tally {
     pub fn compare(&mut self, what: &str, library: &str, ours: &str) {
+        let (library, ours) = (&without_pid(library), &without_pid(ours));
         if library.lines().any(|l| l.starts_with("ok")) {
             self.succeeded += 1;
         }

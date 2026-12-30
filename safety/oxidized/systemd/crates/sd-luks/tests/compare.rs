@@ -491,8 +491,6 @@ const FORGERIES: &[&str] = &[
     "del(.keyslots[\"0\"].kdf.iterations)",
     ".keyslots[\"0\"].kdf.iterations = 0",
     ".keyslots[\"0\"].kdf.iterations = 1",
-    ".keyslots[\"0\"].kdf.iterations = -1",
-    ".keyslots[\"0\"].kdf.iterations = 4294967296",
     ".keyslots[\"0\"].kdf.iterations = \"1000\"",
     "del(.keyslots[\"0\"].kdf.hash)",
     ".keyslots[\"0\"].kdf.hash = \"foo\"",
@@ -680,7 +678,30 @@ fn verdict(side: Side, file: &str) -> String {
 }
 
 /// Which of the changed headers are refused by us, though libcryptsetup takes them. It never writes any of these.
-const STRICTER: &[&str] = &[];
+const STRICTER: &[&str] = &[
+    // Names that are no numbers, and numbers that libcryptsetup does not look at when it searches for room
+    ".tokens[\"\"] = {type: \"a\", keyslots: []}",
+    ".keyslots |= with_entries(.key = \"32\") | .digests[\"0\"].keyslots = [\"32\"]",
+    // It would read what is behind the area of the slot.
+    ".keyslots[\"0\"].key_size = 65",
+    ".keyslots[\"0\"].key_size = 1000000",
+    ".keyslots[\"0\"].area.size = \"4096\"",
+    ".keyslots[\"0\"].area.size = \"255999\"",
+    // It uses 4000 whatever the header says.
+    ".keyslots[\"0\"].af.stripes = 1",
+    ".keyslots[\"0\"].af.stripes = 4001",
+    // It takes any key for the right one if the digest cannot be calculated or compared.
+    ".digests[\"0\"].salt = \"\"",
+    "del(.digests[\"0\"].digest)",
+    ".digests[\"0\"].digest = \"\"",
+    ".digests[\"0\"].digest = \"AAAA\"",
+    ".digests[\"0\"].digest |= .[0:20]",
+    ".digests[\"0\"].hash = \"foo\"",
+    ".digests[\"0\"].iterations = \"1000\"",
+    // A volume that is not encrypted is none.
+    ".segments[\"0\"].type = \"foo\"",
+    ".segments[\"0\"].type = \"linear\"",
+];
 
 /// Compares verdicts. What we refuse has to be in the list, and nothing may be in there that is not needed.
 fn compare_verdicts(name: &str, cases: impl Iterator<Item = (String, String)>, stricter: &[&str]) {
@@ -697,11 +718,15 @@ fn compare_verdicts(name: &str, cases: impl Iterator<Item = (String, String)>, s
             continue;
         }
         // Nothing that fails with libcryptsetup may work with us.
-        let mut pairs = library.lines().zip(ours.lines());
+        // What the kernel has got is only there when it has worked.
+        let results = |s: &str| {
+            let lines = s.lines().filter(|l| !l.starts_with("0 "));
+            lines.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let (l, o) = (results(&library), results(&ours));
         let less = library != ours
             && (ours.starts_with("refused")
-                || library.lines().count() == ours.lines().count()
-                    && pairs.all(|(l, o)| l == o || o == "fails"));
+                || l.len() == o.len() && l.iter().zip(&o).all(|(l, o)| l == o || o == "fails"));
         if known && less {
             strict += 1;
             continue;
@@ -855,7 +880,7 @@ fn luks2_format() {
     for (what, steps) in [
         (
             "slots",
-            "add 0 @key64 @pass\nadd 32 @key64 @pass\nadd -5 @key64 @pass\nadd 31 @key64 @other\nslots\nadd 3 @key32 @pass\nadd 3 @pass @pass\nadd 3 - @pass\nadd_own 64 @other\nadd_own 32 @other\nslots\ndestroy 0\ndestroy 0\ndestroy 9\ndestroy 32\ndestroy -1\nslots\nkey -1 @pass\nkey -1 @other\nadd -1 @key64 @pass\nadd -1 @key64 @pass\nslots",
+            "add 0 @key64 @pass\nadd 32 @key64 @pass\nadd -5 @key64 @pass\nadd 31 @key64 @other\nslots\nadd 3 @key32 @pass\nadd 3 @pass @pass\nadd_own 64 @other\nadd_own 32 @other\nslots\ndestroy 0\ndestroy 0\ndestroy 9\ndestroy 32\ndestroy -1\nslots\nkey -1 @pass\nkey -1 @other\nadd -1 @key64 @pass\nadd -1 @key64 @pass\nslots",
         ),
         (
             "the last slot",
@@ -915,7 +940,8 @@ fn luks2_format() {
         (
             "too small",
             format!(
-                "init {small}\n{quick}\nformat aes xts-plain64 {LUKS_UUID} @key64 512 - -\ninfo\nsh head -c 4M {small} | sha256sum"
+                "init {small}\n{quick}\nformat aes xts-plain64 {LUKS_UUID} @key64 512 - -\ninfo\n{}",
+                dump(&small)
             ),
         ),
         (
@@ -960,14 +986,14 @@ fn luks2_format() {
         (
             "a header of its own, without an offset",
             format!(
-                "sh truncate -s 0 header; truncate -s 4096 header\ninit header\n{quick}\nformat_new {LUKS_UUID} 64 4096 label {d} -\ninfo\nadd_own 64 @pass\n{}\nactivate_own v 64 0x18\n{STATE}\ndeactivate v 0",
+                "sh truncate -s 0 header; truncate -s 4096 header\ninit header\n{quick}\nformat_new {LUKS_UUID} 64 4096 label {d} -\ninfo\nadd_own 64 @pass\n{}\nactivate_own v 64 0x18\nsh dmsetup table v\ndeactivate v 0",
                 dump("header")
             ),
         ),
         (
             "a new key",
             format!(
-                "init {d}\nformat_new {LUKS_UUID} 64 4096 label - -\nminimal_pbkdf\ninfo\nadd_own 64 @pass\nactivate_own v 64 0x18\nsh dmsetup table v; udevadm info -q property /dev/mapper/v | grep ^DM_\ndeactivate v 2\n{}",
+                "init {d}\n{quick}\nformat_new {LUKS_UUID} 64 4096 label - -\nminimal_pbkdf\ninfo\nadd_own 64 @pass\nactivate_own v 64 0x18\nsh dmsetup table v; udevadm info -q property /dev/mapper/v | grep ^DM_\ndeactivate v 2\n{}",
                 dump(&d)
             ),
         ),

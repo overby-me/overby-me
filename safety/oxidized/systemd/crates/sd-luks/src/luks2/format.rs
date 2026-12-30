@@ -203,6 +203,12 @@ fn metadata(
     sector_size: u32,
     pbkdf: &Pbkdf,
 ) -> Result<Metadata> {
+    if place.keyslots < HEADER_SIZE_MAX - 2 * METADATA_SIZE {
+        log_notice!(
+            "WARNING: keyslots area ({} bytes) is very small, available LUKS2 keyslot count is very limited.",
+            place.keyslots
+        );
+    }
     let mut m = Metadata::new(place.metadata, place.keyslots);
     let digest = create_digest(&mut m, new.key, pbkdf)?;
     m.assign(digest, "segments", 0, true)?;

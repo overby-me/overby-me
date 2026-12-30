@@ -9,10 +9,12 @@ use sd_basic::memory_util::Erased;
 use sd_basic::random_util::crypto_random_bytes_allocate_iovec;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error};
 use sd_crypt::cipher::CipherSpec;
-use sd_crypt::crypt::{self, Mapping, check_free, dm};
+use sd_crypt::crypt::{self, Mapping, check_free, create_device, dm, dm_uuid};
 use sd_crypt::device::Device;
+use sd_crypt::dm::{Info, TableFlags};
 use sd_crypt::keyring::{self, KeySerial, add_key, parse_keyring};
 use sd_crypt::params::*;
+use sd_crypt::table::CryptKey;
 
 use crate::luks1::Luks1;
 use crate::luks2::header::{self, Repair};
@@ -20,6 +22,7 @@ use crate::luks2::keyslot::SlotCipher;
 use crate::luks2::metadata::{
     HEADER_SIZES, KEYSLOTS_MAX, KEYSLOTS_SIZE_MAX, Requirements, TOKENS_MAX,
 };
+use crate::luks2::reencrypt::{Progress, Status};
 use crate::luks2::{Luks2, NewVolume};
 use crate::pbkdf::{PBKDF2_MIN_ITERATIONS, Pbkdf, PbkdfKind};
 use crate::plain::Plain;
@@ -76,6 +79,8 @@ struct State {
     pbkdf: Option<Pbkdf>,
     slot_cipher: Option<SlotCipher>,
     link: Option<Link>,
+    /// An encryption that was begun and waits for [`CryptDevice::reencrypt_run()`]
+    encryption: Option<Progress>,
     /// Whether the data were said to be on another device than the header
     detached: bool,
     /// For the next volume that is formatted: bytes, bytes, and sectors
@@ -123,6 +128,7 @@ impl From<sd_crypt::CryptDevice> for CryptDevice {
                 pbkdf: None,
                 slot_cipher: None,
                 link: None,
+                encryption: None,
                 detached: false,
                 metadata_size: 0,
                 keyslots_size: 0,
@@ -261,17 +267,22 @@ impl CryptDevice {
 
     /// `onlyLUKS2()`, without the requirements: with a message if it is something else.
     fn luks2(&self) -> Result<RefMut<'_, Luks2>> {
+        self.luks2_for("LUKS2")
+    }
+
+    fn luks2_for(&self, what: &str) -> Result<RefMut<'_, Luks2>> {
+        if self.header_type() != Some(CRYPT_LUKS2) {
+            if self.header_type().is_none() {
+                log_error!("Cannot determine device type. Incompatible activation of device?");
+            }
+            log_error!("This operation is supported only for {what} device.");
+            return Err(Errno::EINVAL);
+        }
         RefMut::filter_map(self.state.borrow_mut(), |s| match &mut s.volume {
             Volume::Luks2(l) => Some(&mut **l),
             _ => None,
         })
-        .map_err(|_state| {
-            if self.header_type().is_none() {
-                log_error!("Cannot determine device type. Incompatible activation of device?");
-            }
-            log_error!("This operation is supported only for LUKS2 device.");
-            Errno::EINVAL
-        })
+        .map_err(|_state| Errno::EINVAL)
     }
 
     /// `crypt_get_type()`, one of the `CRYPT_*` strings.
@@ -352,6 +363,14 @@ impl CryptDevice {
         }
     }
 
+    pub fn sector_size(&self) -> u32 {
+        match &self.state.borrow().volume {
+            Volume::Luks2(l) => l.sector_size(),
+            Volume::Plain(p) => p.sector_size,
+            _ => 512,
+        }
+    }
+
     /// `EINVAL` if there is none.
     pub fn volume_key_size(&self) -> Result<usize> {
         let state = self.state.borrow();
@@ -403,6 +422,8 @@ impl CryptDevice {
         volume_key: &[u8],
         passphrase: &[u8],
     ) -> Result<c_int> {
+        // LUKS1 is only opened here.
+        drop(self.luks2_for("LUKS")?);
         let own = self.state.borrow().volume_key.as_ref().map(|k| k.len());
         self.init_pbkdf()?;
         let mut state = self.state.borrow_mut();
@@ -413,8 +434,7 @@ impl CryptDevice {
             ..
         } = &mut *state;
         let (Volume::Luks2(luks), Some(pbkdf)) = (volume, pbkdf) else {
-            drop(state);
-            return self.luks2().map(|_l| 0).and(Err(Errno::EINVAL));
+            return Err(Errno::EINVAL);
         };
         let cipher = slot_cipher.clone().unwrap_or_else(|| luks.slot_cipher(own));
         let slot = luks.add_slot(keyslot, volume_key, passphrase, pbkdf, &cipher)?;
@@ -438,7 +458,7 @@ impl CryptDevice {
     ) -> Result<c_int> {
         let key = self.state.borrow().volume_key.clone();
         let Some(key) = key else {
-            if self.luks2()?.metadata().active_slots() != 0 {
+            if self.luks2_for("LUKS")?.metadata().active_slots() != 0 {
                 return Err(Errno::ENOENT);
             }
             log_error!("Cannot add key slot, all slots disabled and no volume key provided.");
@@ -460,7 +480,7 @@ impl CryptDevice {
     }
 
     pub fn keyslot_destroy(&self, keyslot: c_int) -> Result {
-        self.luks2()?.destroy_slot(keyslot)
+        self.luks2_for("LUKS")?.destroy_slot(keyslot)
     }
 
     /// `crypt_keyslot_status()`, one of the `CRYPT_SLOT_*`.
@@ -578,6 +598,17 @@ impl CryptDevice {
                 let (slot, key) = l.open(keyslot, passphrase)?;
                 (slot, 0, key)
             }
+            Volume::Luks2(l) if l.metadata().reencryption() != Status::None => {
+                let mut slot = 0;
+                let keys = l.reencryption_keys(|l, segment, _| {
+                    let o = l.open_for(keyslot, passphrase, segment)?;
+                    slot = o.slot;
+                    Ok(o.key)
+                })?;
+                drop(state);
+                self.activate_moving(name, &keys, flags)?;
+                return Ok(slot.cast_signed());
+            }
             Volume::Luks2(l) => {
                 let o = l.open(keyslot, passphrase, false)?;
                 (o.slot, o.digest, o.key)
@@ -660,6 +691,11 @@ impl CryptDevice {
             _ => volume_key,
         };
         let digest = match &state.volume {
+            Volume::Luks2(l) if l.metadata().reencryption() != Status::None => {
+                let keys = l.reencryption_keys(|_, _, _| Ok(Erased::from(key.to_vec())))?;
+                drop(state);
+                return self.activate_moving(name, &keys, flags);
+            }
             Volume::Luks1(l) => l.verify_volume_key(key).map(|()| 0),
             Volume::Luks2(l) => l.verify_volume_key(key),
             Volume::Plain(p) if p.key_size == key.len() => Ok(0),
@@ -682,10 +718,10 @@ impl CryptDevice {
     ) -> Result {
         let l = match (&state.volume, name) {
             (Volume::Luks1(l), Some(name)) => {
-                return self.base.activate_mapping(name, &l.mapping(), key, flags);
+                return self.activate_mapping(name, &l.mapping(), key, flags);
             }
             (Volume::Plain(p), Some(name)) => {
-                return self.base.activate_mapping(name, &p.mapping(), key, flags);
+                return self.activate_mapping(name, &p.mapping(), key, flags);
             }
             (Volume::Luks2(l), _) => l,
             _ => return Ok(()),
@@ -698,7 +734,7 @@ impl CryptDevice {
             && (name.is_some() && !cipher.is_null() || flags & CRYPT_ACTIVATE_KEYRING_KEY != 0);
         let linked = if in_keyring {
             let uuid = l.header.uuid();
-            let description = l.key_description(digest);
+            let description = l.key_description(digest)?;
             self.base.load_key(Some(&uuid), Some(&description), key)?;
             self.link(state, key)?
         } else {
@@ -742,7 +778,134 @@ impl CryptDevice {
             log_error!("Discard/TRIM is not supported.");
             return Err(Errno::EINVAL);
         }
-        self.base.activate_mapping(name, &mapping, key, flags)
+        self.activate_mapping(name, &mapping, key, flags)
+    }
+
+    fn activate_mapping(&self, name: &str, m: &Mapping<'_>, key: &[u8], flags: u32) -> Result {
+        // A cipher that does nothing takes no key.
+        let key = if m.cipher.is_null() { &[] } else { key };
+        self.base.activate_mapping(name, m, key, flags)
+    }
+
+    /// `_activate_reencrypt_device_by_vk()`: a volume of which a part is encrypted in another way than the rest, or not at all. One that was
+    /// interrupted in the middle of a piece is refused: what has to be done then depends on how that was protected, and `cryptsetup repair`
+    /// knows all the ways.
+    fn activate_moving(&self, name: Option<&str>, keys: &[(u32, Erased)], flags: u32) -> Result {
+        let mut state = self.state.borrow_mut();
+        let Volume::Luks2(l) = &mut state.volume else {
+            return Err(Errno::EINVAL);
+        };
+        l.verify_reencryption(keys)?;
+        let Some(name) = name else {
+            return Ok(());
+        };
+        let _lock = l.lock_reencryption().inspect_err(|e| {
+            if *e == Errno::EBUSY {
+                log_error!("Reencryption in-progress. Cannot activate device.");
+            } else {
+                log_error!("Failed to get reencryption lock.");
+            }
+        })?;
+        match l.metadata().reencryption() {
+            Status::Clean => {}
+            Status::Crash => {
+                log_error!(
+                    "The volume was interrupted while it was being reencrypted. Please run \"cryptsetup repair\" for recovery."
+                );
+                return Err(Errno::EINVAL);
+            }
+            // Somebody has finished it in the meantime.
+            Status::None => {
+                let (digest, key) = keys.last().ok_or(Errno::EINVAL)?;
+                if l.verify_volume_key(key)? != *digest {
+                    return Err(Errno::EPERM);
+                }
+                drop(state);
+                return self.activate(&self.state.borrow(), Some(name), key, *digest, flags);
+            }
+        }
+        l.verify_reencryption(keys)?;
+        l.check_requirements(Requirements::ONLINE_REENCRYPT)?;
+
+        let in_keyring = KEYRING.load(Ordering::Relaxed) && keyring::is_supported();
+        let uuid = l.header.uuid();
+        let mut table_keys = Vec::new();
+        for (digest, key) in keys {
+            let description = l.key_description(*digest)?;
+            table_keys.push((
+                *digest,
+                if in_keyring {
+                    self.base.load_key(Some(&uuid), Some(&description), key)?;
+                    CryptKey::Keyring {
+                        size: key.len(),
+                        kind: "logon".to_owned(),
+                        description,
+                    }
+                } else {
+                    CryptKey::Inline(key.clone())
+                },
+            ));
+        }
+        let data = self.base.data_device()?;
+        data.make_block()?;
+        let flags = flags | l.flags();
+        let (targets, usable) = l.moving_targets(&data, &table_keys, flags)?;
+        let linked = match keys {
+            [(_, key)] if in_keyring => self.link(&state, key)?,
+            _ => Linked(None),
+        };
+        let table_flags = TableFlags {
+            readonly: usable.readonly || flags & CRYPT_ACTIVATE_READONLY != 0,
+            private: flags & CRYPT_ACTIVATE_PRIVATE != 0,
+        };
+        let id = dm_uuid("LUKS2", Some(&uuid), name);
+        create_device(&dm()?, name, &id, &targets, &data, table_flags)?;
+        linked.keep();
+        Ok(())
+    }
+
+    /// `crypt_reencrypt_init_by_passphrase()` to encrypt a plain device in place, from its end. What is in it moves by `data_shift` sectors,
+    /// to make room for the header. With `initialize_only` this just prepares the header, which is somewhere else.
+    pub fn reencrypt_init_encrypt(
+        &self,
+        passphrase: &[u8],
+        f: &Luks2NewKey<'_>,
+        data_shift: u64,
+        initialize_only: bool,
+    ) -> Result {
+        self.luks2()?
+            .check_requirements(Requirements::ONLINE_REENCRYPT)?;
+        self.init_pbkdf()?;
+        let data = self.base.data_device()?;
+        let shift = data_shift.checked_mul(512).ok_or(Errno::EINVAL)?;
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        let (Volume::Luks2(l), Some(pbkdf)) = (&mut state.volume, &state.pbkdf) else {
+            return Err(Errno::EINVAL);
+        };
+        // libcryptsetup is told to take the first slot, too.
+        if initialize_only {
+            let r = l.begin_encryption(&data, 0, passphrase, f.sector_size, shift, pbkdf);
+            return r.inspect_err(|_e| {
+                log_error!("Failed to initialize LUKS2 reencryption in metadata.");
+            });
+        }
+        state.encryption = Some(l.resume_encryption(&data, 0, passphrase, shift)?);
+        Ok(())
+    }
+
+    /// `crypt_reencrypt_run()`: does what [`Self::reencrypt_init_encrypt()`] has prepared.
+    pub fn reencrypt_run(&self) -> Result {
+        let data = self.base.data_device()?;
+        let mut state = self.state.borrow_mut();
+        let progress = state.encryption.take().ok_or_else(|| {
+            log_error!("Missing or invalid reencrypt context.");
+            Errno::EINVAL
+        })?;
+        let Volume::Luks2(l) = &mut state.volume else {
+            return Err(Errno::EINVAL);
+        };
+        l.encrypt(&data, &progress)
     }
 
     // Formatting
@@ -800,6 +963,10 @@ impl CryptDevice {
         Ok(())
     }
 
+    pub fn pbkdf_type(&self) -> Option<PbkdfType> {
+        self.state.borrow().pbkdf.as_ref().map(Pbkdf::get)
+    }
+
     /// `cryptsetup_set_minimal_pbkdf()`, for keys that have high entropy already.
     pub fn set_minimal_pbkdf(&self) -> Result {
         self.set_pbkdf_type(&PbkdfType {
@@ -853,8 +1020,7 @@ impl CryptDevice {
         if self.header_type().is_none()
             && let Some(path) = f.data_device
         {
-            self.base.set_devices(None, Some(Device::new(path)?));
-            self.state.borrow_mut().detached = true;
+            self.set_devices_for_format(Device::new(path)?);
         }
         let key = Erased::from(crypto_random_bytes_allocate_iovec(f.volume_key_size)?);
         self.format(
@@ -867,6 +1033,12 @@ impl CryptDevice {
                 ..NewVolume::new("aes", "xts-plain64", &key)
             },
         )
+    }
+
+    /// The data of the next volume will be there.
+    pub fn set_devices_for_format(&self, data: Rc<Device>) {
+        self.base.set_devices(None, Some(data));
+        self.state.borrow_mut().detached = true;
     }
 
     /// `_crypt_format_luks2()`. The sizes and the offset that were set before are used up, whether it works or not.
@@ -945,7 +1117,18 @@ impl CryptDevice {
     ) -> Result {
         let keyring = keyring.ok_or(Errno::EINVAL)?;
         let known = Requirements::OPAL | Requirements::ONLINE_REENCRYPT;
-        self.luks2()?.check_requirements(known)?;
+        {
+            let l = self.luks2()?;
+            l.check_requirements(known)?;
+            // Each key would need a name of its own.
+            if let (Status::Clean | Status::Crash, [Some(old), Some(new)]) = (
+                l.metadata().reencryption(),
+                l.metadata().reencryption_digests(),
+            ) && old != new
+            {
+                return Err(Errno::ESRCH);
+            }
+        }
         let kind = key_type.unwrap_or("user");
         if !matches!(kind, "user" | "logon") {
             return Err(Errno::EINVAL);
@@ -984,11 +1167,7 @@ impl CryptDevice {
     }
 
     /// `dm_uuid_type_cmp()` and `dm_uuid_cmp()`: whether an active volume is the one of this context.
-    fn check_active(&self, name: &str) -> Result {
-        let info = dm()?.status(name)?.ok_or_else(|| {
-            log_error!("Volume {name} is not active.");
-            Errno::EINVAL
-        })?;
+    fn check_active(&self, info: &Info) -> Result {
         let luks = ["CRYPT-LUKS1-", "CRYPT-LUKS2-"];
         if !luks.iter().any(|k| info.uuid.starts_with(k)) {
             log_error!("This operation is supported only for LUKS device.");
@@ -1016,28 +1195,49 @@ impl CryptDevice {
             }
             _ => {}
         }
-        self.check_active(name)?;
+        let info = dm()?.status(name)?.ok_or_else(|| {
+            log_error!("Volume {name} is not active.");
+            Errno::EINVAL
+        })?;
+        if info.suspended {
+            log_debug!("Cannot read volume key while suspended.");
+            return Err(Errno::EINVAL);
+        }
+        self.check_active(&info)?;
         crypt::suspend(name)
+    }
+
+    /// The first steps of `crypt_resume_by_keyslot_context()`
+    fn check_suspended(&self, name: &str) -> Result {
+        let info = dm()?.status(name)?.ok_or(Errno::ENODEV)?;
+        if !info.suspended {
+            log_error!("Volume {name} is not suspended.");
+            return Err(Errno::EINVAL);
+        }
+        self.check_active(&info)
     }
 
     pub fn resume_by_volume_key(&self, name: &str, volume_key: &[u8]) -> Result {
         let state = self.state.borrow();
+        let wrong = |e: &Errno| {
+            if *e == Errno::EPERM {
+                log_error!("Volume key does not match the volume.");
+            }
+        };
         let (uuid, description) = match &state.volume {
             Volume::Luks1(l) => {
-                self.check_active(name)?;
-                l.verify_volume_key(volume_key)?;
+                self.check_suspended(name)?;
+                l.verify_volume_key(volume_key).inspect_err(wrong)?;
                 (l.header.uuid.clone(), None)
             }
             Volume::Luks2(l) => {
                 l.check_requirements(Requirements::NONE)?;
-                self.check_active(name)?;
-                let digest = l.verify_volume_key(volume_key)?;
+                self.check_suspended(name)?;
+                let digest = l.verify_volume_key(volume_key).inspect_err(wrong)?;
                 let encrypted = l.cipher_spec().is_some_and(|c| !c.is_null());
                 let in_keyring = KEYRING.load(Ordering::Relaxed) && encrypted;
-                (
-                    l.header.uuid(),
-                    in_keyring.then(|| l.key_description(digest)),
-                )
+                let description = in_keyring.then(|| l.key_description(digest));
+                (l.header.uuid(), description.transpose()?)
             }
             _ => {
                 log_error!("This operation is supported only for LUKS device.");
@@ -1054,7 +1254,8 @@ impl CryptDevice {
         Ok(())
     }
 
-    /// For tests and the C interface that they have: what the header says, as text
+    // For the C interface that tests have, `examples/libcryptsetup`
+
     pub fn with_luks2<T>(&self, f: impl FnOnce(&mut Luks2) -> Result<T>) -> Result<T> {
         f(&mut *self.luks2()?)
     }

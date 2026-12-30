@@ -263,6 +263,22 @@ impl Pbkdf {
         Ok(out)
     }
 
+    pub fn get(&self) -> PbkdfType {
+        PbkdfType {
+            kind: CString::new(self.kind.name()).unwrap_or_default(),
+            hash: CString::new(&*self.hash_name).unwrap_or_default(),
+            time_ms: self.time_ms,
+            iterations: self.iterations,
+            max_memory_kb: self.max_memory_kb,
+            parallel_threads: self.threads,
+            flags: if self.benchmark {
+                0
+            } else {
+                CRYPT_PBKDF_NO_BENCHMARK
+            },
+        }
+    }
+
     fn limit_memory(&mut self) {
         let usable = usable_memory_kb();
         if self.max_memory_kb > usable {

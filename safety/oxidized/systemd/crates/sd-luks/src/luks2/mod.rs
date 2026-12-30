@@ -103,9 +103,14 @@ impl Luks2 {
 
     /// Changes the metadata on the disk: nobody else gets in between, and it only happens if they are still what we have. If it does not
     /// work, everything here stays as it was.
-    pub(super) fn change(&mut self, f: impl FnOnce(&mut Metadata) -> Result) -> Result {
+    pub fn change(&mut self, f: impl FnOnce(&mut Metadata) -> Result) -> Result {
+        self.change_header(|h| f(&mut h.metadata))
+    }
+
+    /// The same with the names that are not in the metadata
+    pub fn change_header(&mut self, f: impl FnOnce(&mut Header) -> Result) -> Result {
         let mut next = self.header.clone();
-        f(&mut next.metadata)?;
+        f(&mut next)?;
         let _lock = self.write_lock()?;
         self.write(next)
     }
@@ -147,7 +152,7 @@ impl Luks2 {
     }
 
     pub fn cipher_spec(&self) -> Option<CipherSpec> {
-        CipherSpec::parse(self.cipher()?)
+        cipher::parse(self.cipher()?)
     }
 
     /// In sectors of 512 bytes
@@ -183,8 +188,13 @@ impl Luks2 {
     }
 
     /// The name that a volume key has in the kernel's keyring
-    pub fn key_description(&self, digest: u32) -> String {
-        format!("cryptsetup:{}-d{digest}", self.header.uuid())
+    pub fn key_description(&self, digest: u32) -> Result<String> {
+        // libcryptsetup has room for one digit, and makes no digests with others.
+        if digest > 9 {
+            log_debug!("Invalid key description");
+            return Err(Errno::EINVAL);
+        }
+        Ok(format!("cryptsetup:{}-d{digest}", self.header.uuid()))
     }
 
     /// What `LUKS2_activate()` makes of the default segment. The names are those of [`Self::cipher_spec()`] and of the header.
@@ -194,13 +204,23 @@ impl Luks2 {
         uuid: &'a str,
         in_keyring: bool,
     ) -> Result<Mapping<'a>> {
-        self.check_requirements(Requirements::NONE)?;
+        self.check_requirements(Requirements::OPAL | Requirements::INLINE_HW_TAGS)?;
         let (id, segment) = self.metadata().default_segment().ok_or(Errno::EINVAL)?;
+        // libcryptsetup takes any other type for a volume that is not encrypted, but it only writes that during a reencryption. A disk
+        // that does not come from whom one thinks must not be a volume all the same.
         if segment.kind() != "crypt" {
             log_error!(
                 "Segments of the type {} are not supported here.",
                 segment.kind()
             );
+            return Err(Errno::ENOTSUP);
+        }
+        let inline = self
+            .metadata()
+            .requirements()
+            .contains(Requirements::INLINE_HW_TAGS);
+        if inline && self.tag_size() != 0 {
+            log_error!("Volumes with tags in the metadata of the disk are not supported here.");
             return Err(Errno::ENOTSUP);
         }
         let tags = segment.integrity().map(|(kind, key_size)| Tags {
@@ -217,8 +237,8 @@ impl Luks2 {
             kind: "LUKS2",
             uuid: Some(uuid),
             cipher,
-            // libcryptsetup does not look at `iv_tweak` here, which is always 0 for a volume with one segment.
-            iv_offset: segment.iv_tweak(),
+            // Not `iv_tweak`, which libcryptsetup only uses during a reencryption. It is 0 for a volume with one segment.
+            iv_offset: 0,
             offset: self.data_offset(),
             size: (!dynamic).then_some(size / SECTOR_SIZE),
             sector_size: segment.sector_size(),
@@ -226,7 +246,8 @@ impl Luks2 {
             tags,
             key_description: digest
                 .filter(|_| in_keyring && !cipher.is_null())
-                .map(|d| self.key_description(d)),
+                .map(|d| self.key_description(d))
+                .transpose()?,
         })
     }
 
@@ -275,6 +296,16 @@ impl Luks2 {
             passphrase,
             access,
         )
+    }
+
+    /// [`Self::open()`] for a segment that may be one of a reencryption
+    pub fn open_for(&self, slot: i32, passphrase: &[u8], segment: u32) -> Result<Opened> {
+        let slot = match slot {
+            CRYPT_ANY_SLOT => None,
+            slot => Some(u32::try_from(slot).map_err(|_e| Errno::ENOENT)?),
+        };
+        let (m, access) = (self.metadata(), self.access());
+        keyslot::open(m, &self.device, slot, Some(segment), passphrase, access)
     }
 
     /// `keyslot_verify_or_find_empty()`

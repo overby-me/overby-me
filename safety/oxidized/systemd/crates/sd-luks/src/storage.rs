@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use nix::fcntl::OFlag;
 use sd_basic::memory_util::Erased;
-use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error};
+use sd_basic::{Errno, Result, log_debug, log_debug_errno};
 
 use sd_crypt::cipher::{CipherSpec, Direction};
 use sd_crypt::device::{Device, SECTOR_SIZE, read_exact_at};
@@ -64,12 +64,32 @@ pub struct Encryption<'a> {
 }
 
 impl Storage {
-    /// `ENOTSUP` with a message if there is no way to do it.
+    /// The area of a key slot. `ENOTSUP`, `ENOENT` or `EIO` if there is no way to do it.
     pub fn open(
         device: &Rc<Device>,
         offset: u64,
         size: u64,
         encryption: Encryption<'_>,
+    ) -> Result<Self> {
+        Self::open_with(device, offset, size, encryption, SectorCipher::new)
+    }
+
+    /// The data of a volume, which only the kernel encrypts: `xts-mode` is for key slots, see lib.rs.
+    pub fn open_for_data(
+        device: &Rc<Device>,
+        offset: u64,
+        size: u64,
+        encryption: Encryption<'_>,
+    ) -> Result<Self> {
+        Self::open_with(device, offset, size, encryption, SectorCipher::with_kernel)
+    }
+
+    fn open_with(
+        device: &Rc<Device>,
+        offset: u64,
+        size: u64,
+        encryption: Encryption<'_>,
+        new: fn(&CipherSpec, &[u8], u32, bool) -> Result<SectorCipher>,
     ) -> Result<Self> {
         let sector = u64::from(encryption.sector_size);
         if size == 0 || !size.is_multiple_of(sector) || !offset.is_multiple_of(SECTOR_SIZE) {
@@ -80,16 +100,12 @@ impl Storage {
             key,
             sector_size,
         } = encryption;
-        let access = match SectorCipher::new(cipher, key, sector_size, false) {
+        let access = match new(cipher, key, sector_size, false) {
             Ok(c) => Access::UserSpace(c),
-            Err(Errno::ENOTSUP | Errno::ENOENT) => {
+            // Whether a key of another size is right is up to the kernel as well.
+            Err(Errno::ENOTSUP | Errno::ENOENT | Errno::EINVAL) => {
                 log_debug!("Using a temporary dm-crypt device for {cipher}.");
-                let device = Self::map(device, offset, size, encryption).inspect_err(|_e| {
-                    log_error!(
-                        "Cannot use the cipher {cipher}: only the kernel has it, and it is not available there, or only for root."
-                    );
-                })?;
-                Access::DeviceMapper(device)
+                Access::DeviceMapper(Self::map(device, offset, size, encryption)?)
             }
             Err(e) => return Err(e),
         };
@@ -143,7 +159,7 @@ impl Storage {
                 "Failed to set up a temporary device for {}",
                 encryption.cipher
             );
-            Errno::ENOTSUP
+            Errno::EIO
         })?;
         Ok(TemporaryDevice { dm, name })
     }

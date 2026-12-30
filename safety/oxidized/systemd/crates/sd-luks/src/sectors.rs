@@ -1,7 +1,7 @@
-//! Encryption of sectors like dm-crypt's, for key slots and never for the data of a volume.
+//! Encryption of sectors like dm-crypt's, for key slots, and for the data of a volume that is encrypted in place.
 //!
-//! AES-XTS, which nearly all slots have, comes from the crates `aes` and `xts-mode`, so that it depends neither on the kernel nor on being
-//! root. All other ciphers are the kernel's. The initialization vectors are those of libcryptsetup's `lib/crypto_backend/crypto_storage.c`,
+//! For slots AES-XTS, which nearly all have, comes from the crates `aes` and `xts-mode`, so that it depends neither on the kernel nor on
+//! being root. The data of a volume and all other ciphers are left to the kernel. The initialization vectors are those of libcryptsetup's `lib/crypto_backend/crypto_storage.c`,
 //! LGPL-2.1-or-later.
 
 use aes::cipher::KeyInit;
@@ -107,6 +107,26 @@ impl SectorCipher {
     /// `ENOTSUP` or `ENOENT` for a cipher other than AES-XTS that the kernel does not have for user space, though it may have it in
     /// dm-crypt.
     pub fn new(spec: &CipherSpec, key: &[u8], sector_size: u32, large_iv: bool) -> Result<Self> {
+        Self::with(spec, key, sector_size, large_iv, true)
+    }
+
+    /// Always with the cipher of the kernel
+    pub fn with_kernel(
+        spec: &CipherSpec,
+        key: &[u8],
+        sector_size: u32,
+        large_iv: bool,
+    ) -> Result<Self> {
+        Self::with(spec, key, sector_size, large_iv, false)
+    }
+
+    fn with(
+        spec: &CipherSpec,
+        key: &[u8],
+        sector_size: u32,
+        large_iv: bool,
+        own_xts: bool,
+    ) -> Result<Self> {
         if !(512..=4096).contains(&sector_size) || !sector_size.is_power_of_two() {
             return Err(Errno::EINVAL);
         }
@@ -123,7 +143,7 @@ impl SectorCipher {
         let block_cipher = spec.block_cipher().ok_or(Errno::EINVAL)?;
         let iv_size = iv_size(block_cipher, &mode).ok_or(Errno::ENOENT)?;
         // XTS has no use for 192 bits in its standard, but the kernel does take them.
-        let cipher = if algorithm == "xts(aes)" && key.len() != 48 {
+        let cipher = if own_xts && algorithm == "xts(aes)" && key.len() != 48 {
             Cipher::AesXts(AesXts::new(key)?)
         } else {
             Cipher::Kernel(KernelCipher::new(&algorithm, key)?)

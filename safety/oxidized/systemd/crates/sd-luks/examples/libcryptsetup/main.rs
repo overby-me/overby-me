@@ -1,0 +1,863 @@
+//! `libcryptsetup.so.12` on top of this crate, so that cryptsetup's programs and its own tests can run with it: docs/TESTING.md. It is only
+//! for that, is never installed, and is not a replacement for the library: what systemd does not use is not there. A function that is
+//! missing says so on the standard error output, `not in sd-luks: NAME`, so that a test that wants it is not taken for one that passed.
+//!
+//! It is linked like a shared library, since rustc passes a version script of its own for a `cdylib`: build.rs.
+
+#![no_main]
+#![allow(
+    clippy::missing_safety_doc,
+    clippy::undocumented_unsafe_blocks,
+    clippy::multiple_unsafe_ops_per_block,
+    clippy::too_many_arguments,
+    clippy::unwrap_used,
+    reason = "the contract of every function here is that of libcryptsetup.h, and nobody but tests calls them"
+)]
+
+mod abi;
+mod dump;
+mod keyfile;
+mod slots;
+mod state;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ptr::{null, null_mut};
+use std::rc::Rc;
+
+use abi::*;
+use sd_basic::memory_util::Erased;
+use sd_basic::{Errno, Result};
+use sd_crypt::device::Device;
+use sd_luks::luks2::NewVolume;
+use sd_luks::*;
+
+/// `struct crypt_device`
+pub struct Context {
+    pub cd: CryptDevice,
+    /// What the pointers that were returned last point to, by the function that did
+    strings: RefCell<HashMap<&'static str, CString>>,
+    pbkdf: RefCell<Option<(PbkdfType, Box<CryptPbkdfType>)>>,
+    log: Option<(LogCallback, *mut c_void)>,
+    confirm: Option<(Confirm, *mut c_void)>,
+    header_device: Option<String>,
+    rng: c_int,
+    compatibility: u32,
+}
+
+type Confirm = unsafe extern "C" fn(*const c_char, *mut c_void) -> c_int;
+
+static LOG: std::sync::Mutex<Option<(LogCallback, usize)>> = std::sync::Mutex::new(None);
+
+pub fn missing(name: &str) -> c_int {
+    eprintln!("not in sd-luks: {name}");
+    -libc::ENOTSUP
+}
+
+pub fn code(r: Result<c_int>) -> c_int {
+    r.unwrap_or_else(|e| -(e as c_int))
+}
+
+pub fn done(r: Result) -> c_int {
+    code(r.map(|()| 0))
+}
+
+impl Context {
+    pub fn new(cd: CryptDevice) -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            cd,
+            strings: RefCell::default(),
+            pbkdf: RefCell::default(),
+            log: None,
+            confirm: None,
+            header_device: None,
+            rng: 0,
+            compatibility: 0,
+        }))
+    }
+
+    /// Keeps a string for the caller until the next call of the same function.
+    pub fn keep(&self, function: &'static str, s: Option<String>) -> *const c_char {
+        let Some(s) = s.and_then(|s| CString::new(s).ok()) else {
+            return null();
+        };
+        let mut strings = self.strings.borrow_mut();
+        strings.insert(function, s);
+        strings[function].as_ptr()
+    }
+
+    pub fn luks2<T>(&self, f: impl FnOnce(&mut luks2::Luks2) -> Result<T>) -> Result<T> {
+        self.cd.with_luks2(f)
+    }
+}
+
+pub fn log(cd: Option<&Context>, level: c_int, message: &str) {
+    let message = CString::new(message).unwrap_or_default();
+    let own = cd.and_then(|c| c.log);
+    let default = LOG.lock().unwrap().map(|(f, p)| (f, p as *mut c_void));
+    match own.or(default) {
+        Some((f, p)) => unsafe { f(level, message.as_ptr(), p) },
+        None => eprintln!("{}", message.to_string_lossy().trim_end()),
+    }
+}
+
+/// Functions with the names and the types of the library. `cd` is the context in each of them.
+macro_rules! export {
+    ($(fn $name:ident($cd:ident $(, $arg:ident: $t:ty)* $(,)?) -> $r:ty $body:block)*) => {$(
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name($cd: *mut $crate::Context $(, $arg: $t)*) -> $r {
+            let $cd = unsafe { $cd.as_ref() }.expect("a function was called without a context");
+            $body
+        }
+    )*};
+}
+pub(crate) use export;
+
+fn setup() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(sd_basic::log::log_setup);
+}
+
+fn init(out: *mut *mut Context, f: impl FnOnce() -> Result<CryptDevice>) -> c_int {
+    setup();
+    match f() {
+        Ok(cd) => {
+            unsafe { out.write(Context::new(cd)) };
+            0
+        }
+        Err(e) => -(e as c_int),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_init(out: *mut *mut Context, device: *const c_char) -> c_int {
+    if device.is_null() {
+        return missing("crypt_init() without a device");
+    }
+    init(out, || {
+        CryptDevice::init(string(device).ok_or(Errno::EINVAL)?)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_init_data_device(
+    out: *mut *mut Context,
+    device: *const c_char,
+    data_device: *const c_char,
+) -> c_int {
+    let device = string(device).unwrap_or_default();
+    let r = init(out, || match string(data_device) {
+        Some(data) => CryptDevice::init_data_device(device, data),
+        None => CryptDevice::init(device),
+    });
+    if r == 0 && !data_device.is_null() {
+        unsafe { (**out).header_device = Some(device.to_owned()) };
+    }
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_init_by_name_and_header(
+    out: *mut *mut Context,
+    name: *const c_char,
+    header: *const c_char,
+) -> c_int {
+    let name = string(name).unwrap_or_default();
+    let r = init(out, || {
+        let cd = CryptDevice::init_by_name(name)?;
+        let Some(header) = string(header) else {
+            return Ok(cd);
+        };
+        let data = cd.device_name().ok_or(Errno::ENODEV)?;
+        let cd = CryptDevice::init_data_device(header, &data)?;
+        let _ = cd.load(None);
+        Ok(cd)
+    });
+    if r == 0
+        && let Some(header) = string(header)
+    {
+        unsafe { (**out).header_device = Some(header.to_owned()) };
+    }
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_init_by_name(out: *mut *mut Context, name: *const c_char) -> c_int {
+    unsafe { crypt_init_by_name_and_header(out, name, null()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_free(cd: *mut Context) {
+    if !cd.is_null() {
+        drop(unsafe { Box::from_raw(cd) });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_set_log_callback(
+    cd: *mut Context,
+    f: Option<LogCallback>,
+    p: *mut c_void,
+) {
+    match unsafe { cd.as_mut() } {
+        Some(cd) => cd.log = f.map(|f| (f, p)),
+        None => *LOG.lock().unwrap() = f.map(|f| (f, p as usize)),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_set_confirm_callback(
+    cd: *mut Context,
+    f: Option<Confirm>,
+    p: *mut c_void,
+) {
+    if let Some(cd) = unsafe { cd.as_mut() } {
+        cd.confirm = f.map(|f| (f, p));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_log(cd: *mut Context, level: c_int, message: *const c_char) {
+    log(
+        unsafe { cd.as_ref() },
+        level,
+        string(message).unwrap_or_default(),
+    );
+}
+
+unsafe extern "C" {
+    fn vsnprintf(
+        buffer: *mut c_char,
+        size: usize,
+        format: *const c_char,
+        arguments: std::ffi::VaList<'_>,
+    ) -> c_int;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_logf(
+    cd: *mut Context,
+    level: c_int,
+    format: *const c_char,
+    arguments: ...
+) {
+    let mut buffer = [0 as c_char; 4096];
+    let n = unsafe { vsnprintf(buffer.as_mut_ptr(), buffer.len() - 1, format, arguments) };
+    // All but what is printed as it is ends with a newline.
+    if level != 0 && (1..4094).contains(&n) {
+        buffer[n as usize] = b'\n' as c_char;
+    }
+    unsafe { crypt_log(cd, level, buffer.as_ptr()) };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn crypt_set_debug_level(level: c_int) {
+    setup();
+    let level = if level == 0 {
+        sd_basic::log::LOG_INFO
+    } else {
+        sd_basic::log::LOG_DEBUG
+    };
+    sd_basic::log::log_set_max_level(level);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn crypt_get_dir() -> *const c_char {
+    c"/dev/mapper".as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn crypt_get_default_type() -> *const c_char {
+    CRYPT_LUKS2.as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn crypt_memory_lock(_cd: *mut Context, _lock: c_int) -> c_int {
+    0
+}
+
+// Memory that is erased
+
+#[unsafe(no_mangle)]
+pub extern "C" fn crypt_safe_alloc(size: usize) -> *mut c_void {
+    if size == 0 {
+        null_mut()
+    } else {
+        unsafe { libc::calloc(1, size) }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_safe_memzero(p: *mut c_void, size: usize) {
+    if !p.is_null() {
+        unsafe { libc::explicit_bzero(p, size) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_safe_free(p: *mut c_void) {
+    if !p.is_null() {
+        unsafe { libc::explicit_bzero(p, libc::malloc_usable_size(p)) };
+        unsafe { libc::free(p) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_safe_realloc(p: *mut c_void, size: usize) -> *mut c_void {
+    let new = crypt_safe_alloc(size);
+    if !p.is_null() && !new.is_null() {
+        let old = unsafe { libc::malloc_usable_size(p) };
+        unsafe {
+            new.cast::<u8>()
+                .copy_from_nonoverlapping(p.cast(), old.min(size))
+        };
+    }
+    unsafe { crypt_safe_free(p) };
+    new
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_safe_memcpy(
+    to: *mut c_void,
+    from: *const c_void,
+    size: usize,
+) -> *mut c_void {
+    unsafe { libc::memcpy(to, from, size) }
+}
+
+/// A copy that the caller frees with `crypt_safe_free()`
+pub fn give(data: &[u8]) -> *mut c_char {
+    let p = crypt_safe_alloc(data.len().max(1)).cast::<u8>();
+    unsafe { p.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
+    p.cast()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_keyfile_device_read(
+    _cd: *mut Context,
+    path: *const c_char,
+    key: *mut *mut c_char,
+    key_size: *mut usize,
+    offset: u64,
+    size: usize,
+    flags: u32,
+) -> c_int {
+    setup();
+    unsafe { key.write(null_mut()) };
+    unsafe { key_size.write(0) };
+    match keyfile::read(string(path), offset, size, flags & 1 != 0) {
+        Ok(k) => {
+            unsafe { key.write(give(&k)) };
+            unsafe { key_size.write(k.len()) };
+            0
+        }
+        Err(e) => -(e as c_int),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_keyfile_read(
+    cd: *mut Context,
+    path: *const c_char,
+    key: *mut *mut c_char,
+    key_size: *mut usize,
+    offset: usize,
+    size: usize,
+    flags: u32,
+) -> c_int {
+    unsafe { crypt_keyfile_device_read(cd, path, key, key_size, offset as u64, size, flags) }
+}
+
+// Headers
+
+fn load_other(cd: &Context, kind: &CStr, params: *mut c_void) -> Result {
+    if kind == CRYPT_VERITY {
+        let Some(p) = (unsafe { params.cast::<CryptParamsVerity>().as_ref() }) else {
+            return cd.cd.load(kind);
+        };
+        let salt = bytes(p.salt, p.salt_size as usize);
+        let data_device = string(p.data_device).unwrap_or_default();
+        let without = VerityWithoutHeader {
+            hash_name: string(p.hash_name),
+            data_device,
+            salt: (!p.salt.is_null()).then_some(salt),
+            salt_size: p.salt_size,
+            hash_type: p.hash_type,
+            data_block_size: p.data_block_size,
+            hash_block_size: p.hash_block_size,
+            data_size: p.data_size,
+            uuid: None,
+        };
+        let verity = VerityParams {
+            fec_device: string(p.fec_device),
+            hash_area_offset: p.hash_area_offset,
+            fec_area_offset: p.fec_area_offset,
+            fec_roots: p.fec_roots,
+        };
+        let no_header = p.flags & 1 != 0;
+        cd.cd.load_verity(&verity, no_header.then_some(&without))?;
+        if !no_header && !data_device.is_empty() {
+            cd.cd.set_data_device(data_device)?;
+        }
+        return Ok(());
+    }
+    if kind == CRYPT_TCRYPT {
+        let p = unsafe { params.cast::<CryptParamsTcrypt>().as_ref() }.ok_or(Errno::EINVAL)?;
+        let files = 0..p.keyfiles_count as usize;
+        let keyfiles: Vec<String> = files
+            .filter_map(|i| Some(string(unsafe { *p.keyfiles.add(i) })?.to_owned()))
+            .collect();
+        return cd.cd.load_tcrypt(&TcryptParams {
+            passphrase: bytes(p.passphrase, p.passphrase_size),
+            keyfiles: &keyfiles,
+            flags: p.flags,
+            veracrypt_pim: p.veracrypt_pim,
+        });
+    }
+    cd.cd.load(kind)
+}
+
+export! {
+    fn crypt_load(cd, kind: *const c_char, params: *mut c_void) -> c_int {
+        done(match text(kind) {
+            None => cd.cd.load(None),
+            Some(k) if k == CRYPT_LUKS1 || k == CRYPT_LUKS2 => cd.cd.load(k),
+            Some(k) if k == CRYPT_INTEGRITY || k == CRYPT_FVAULT2 => return missing("crypt_load() of this type"),
+            Some(k) => load_other(cd, k, params),
+        })
+    }
+
+    fn crypt_repair(cd, _kind: *const c_char, _params: *mut c_void) -> c_int {
+        done(cd.cd.repair())
+    }
+
+    fn crypt_set_data_device(cd, device: *const c_char) -> c_int {
+        done(cd.cd.set_data_device(string(device).unwrap_or_default()))
+    }
+
+    fn crypt_set_data_offset(cd, offset: u64) -> c_int {
+        done(cd.cd.set_data_offset(offset))
+    }
+
+    fn crypt_set_metadata_size(cd, metadata: u64, keyslots: u64) -> c_int {
+        done(cd.cd.set_metadata_size(metadata, keyslots))
+    }
+
+    fn crypt_set_uuid(cd, uuid: *const c_char) -> c_int {
+        let new = sd_basic::id128::sd_id128_randomize().to_uuid_string();
+        let uuid = string(uuid).unwrap_or(&new);
+        if uuid.len() != 36 || sd_basic::id128::sd_id128_from_string(uuid).is_err() {
+            return -libc::EINVAL;
+        }
+        done(cd.luks2(|l| l.change_header(|h| { h.set_uuid(uuid); Ok(()) })))
+    }
+
+    fn crypt_set_label(cd, label: *const c_char, subsystem: *const c_char) -> c_int {
+        let (label, subsystem) = (string(label).unwrap_or_default(), string(subsystem).unwrap_or_default());
+        done(cd.luks2(|l| l.change_header(|h| h.set_labels(label, subsystem))))
+    }
+
+    fn crypt_header_restore(cd, kind: *const c_char, file: *const c_char) -> c_int {
+        if text(kind).is_some_and(|k| k != CRYPT_LUKS2) {
+            return missing("crypt_header_restore() of LUKS1");
+        }
+        if let Some((f, p)) = cd.confirm
+            && unsafe { f(c"Restore?".as_ptr(), p) } == 0
+        {
+            return -libc::EINVAL;
+        }
+        done(cd.cd.header_restore(string(file).unwrap_or_default()))
+    }
+
+    fn crypt_header_backup(cd, kind: *const c_char, file: *const c_char) -> c_int {
+        if text(kind).is_some_and(|k| k != CRYPT_LUKS2) || cd.cd.header_type() == Some(CRYPT_LUKS1) {
+            return missing("crypt_header_backup() of LUKS1");
+        }
+        done(cd.luks2(|l| {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut header = vec![0; l.metadata().size().next_multiple_of(4096) as usize];
+            l.device().read_at(&mut header, 0)?;
+            let mut options = std::fs::OpenOptions::new();
+            let file = options.write(true).create_new(true).mode(0o400).open(string(file).unwrap_or_default());
+            file.and_then(|mut f| f.write_all(&header)).map_err(|_e| Errno::EINVAL)
+        }))
+    }
+
+    fn crypt_format(
+        cd,
+        kind: *const c_char,
+        cipher: *const c_char,
+        mode: *const c_char,
+        uuid: *const c_char,
+        key: *const c_char,
+        key_size: usize,
+        params: *mut c_void,
+    ) -> c_int {
+        let kind = text(kind).unwrap_or_default();
+        let (cipher, mode) = (string(cipher).unwrap_or_default(), string(mode).unwrap_or_default());
+        if kind == CRYPT_PLAIN {
+            let p = unsafe { params.cast::<CryptParamsPlain>().as_ref() };
+            return done(cd.cd.format_plain(&PlainParams {
+                cipher,
+                cipher_mode: mode,
+                hash: p.and_then(|p| string(p.hash)),
+                volume_key_size: key_size,
+                offset: p.map_or(0, |p| p.offset),
+                skip: p.map_or(0, |p| p.skip),
+                sector_size: p.map_or(0, |p| p.sector_size),
+            }));
+        }
+        if kind != CRYPT_LUKS2 {
+            return missing(&format!("crypt_format() of {}", kind.to_string_lossy()));
+        }
+        let random = sd_basic::random_util::crypto_random_bytes_allocate_iovec(key_size).map(Erased::from);
+        let key = if key.is_null() { random } else { Ok(Erased::from(bytes(key, key_size).to_vec())) };
+        let Ok(key) = key else { return -libc::EINVAL };
+        let mut new = NewVolume { uuid: string(uuid), ..NewVolume::new(cipher, mode, &key) };
+        let mut pbkdf = None;
+        if let Some(p) = unsafe { params.cast::<CryptParamsLuks2>().as_ref() } {
+            pbkdf = unsafe { p.pbkdf.as_ref() }.map(CryptPbkdfType::get);
+            new.label = string(p.label).unwrap_or_default();
+            new.subsystem = string(p.subsystem).unwrap_or_default();
+            new.sector_size = p.sector_size;
+            new.data_alignment = p.data_alignment as u64;
+            new.integrity = string(p.integrity);
+            let i = unsafe { p.integrity_params.as_ref() };
+            new.integrity_key_size = i.map(|i| i.integrity_key_size).filter(|s| *s != 0);
+            if let Some(data) = string(p.data_device) {
+                let data = match Device::new(data) {
+                    Ok(d) => d,
+                    Err(e) => return -(e as c_int),
+                };
+                cd.cd.set_devices_for_format(data);
+            }
+        }
+        done(cd.cd.format(pbkdf.as_ref(), &new))
+    }
+
+    // The volume
+
+    fn crypt_get_type(cd) -> *const c_char {
+        cd.cd.header_type().map_or(null(), CStr::as_ptr)
+    }
+
+    fn crypt_get_cipher(cd) -> *const c_char {
+        cd.keep("crypt_get_cipher", cd.cd.cipher())
+    }
+
+    fn crypt_get_cipher_mode(cd) -> *const c_char {
+        cd.keep("crypt_get_cipher_mode", cd.cd.cipher_mode())
+    }
+
+    fn crypt_get_uuid(cd) -> *const c_char {
+        cd.keep("crypt_get_uuid", cd.cd.uuid())
+    }
+
+    fn crypt_get_label(cd) -> *const c_char {
+        cd.keep("crypt_get_label", cd.luks2(|l| Ok(l.header.label())).ok())
+    }
+
+    fn crypt_get_subsystem(cd) -> *const c_char {
+        cd.keep("crypt_get_subsystem", cd.luks2(|l| Ok(l.header.subsystem())).ok())
+    }
+
+    fn crypt_get_device_name(cd) -> *const c_char {
+        cd.keep("crypt_get_device_name", cd.cd.device_name())
+    }
+
+    fn crypt_get_metadata_device_name(cd) -> *const c_char {
+        cd.keep("crypt_get_metadata_device_name", cd.header_device.clone())
+    }
+
+    fn crypt_header_is_detached(cd) -> c_int {
+        let (Ok(a), Ok(b)) = (cd.cd.metadata_device(), cd.cd.data_device()) else {
+            return -libc::EINVAL;
+        };
+        c_int::from(!a.is_same(&b))
+    }
+
+    fn crypt_get_data_offset(cd) -> u64 {
+        cd.cd.data_offset()
+    }
+
+    fn crypt_get_iv_offset(_cd) -> u64 {
+        0
+    }
+
+    fn crypt_get_volume_key_size(cd) -> c_int {
+        cd.cd.volume_key_size().map_or(0, |s| s as c_int)
+    }
+
+    fn crypt_get_old_volume_key_size(_cd) -> c_int {
+        0
+    }
+
+    fn crypt_get_sector_size(cd) -> c_int {
+        cd.cd.sector_size() as c_int
+    }
+
+    fn crypt_get_hw_encryption_type(_cd) -> c_int {
+        0
+    }
+
+    fn crypt_get_hw_encryption_key_size(_cd) -> c_int {
+        0
+    }
+
+    fn crypt_get_metadata_size(cd, metadata: *mut u64, keyslots: *mut u64) -> c_int {
+        done(cd.luks2(|l| {
+            if let Some(m) = unsafe { metadata.as_mut() } {
+                *m = l.metadata().metadata_size();
+            }
+            if let Some(k) = unsafe { keyslots.as_mut() } {
+                *k = l.metadata().keyslots_size();
+            }
+            Ok(())
+        }))
+    }
+
+    fn crypt_get_integrity_info(cd, info: *mut CryptParamsIntegrity) -> c_int {
+        let found = cd.luks2(|l| {
+            let segment = l.metadata().default_segment().ok_or(Errno::EINVAL)?.1;
+            let (kind, size) = segment.integrity().unwrap_or_default();
+            Ok((kind.to_owned(), size, l.tag_size(), segment.sector_size()))
+        });
+        let (kind, key_size, tag_size, sector_size) = match found {
+            Ok(f) => f,
+            Err(_e) => return -libc::ENOTSUP,
+        };
+        let mut new: CryptParamsIntegrity = unsafe { std::mem::zeroed() };
+        new.integrity_key_size = key_size.unwrap_or_else(|| sd_crypt::integrity::key_size(&kind, None).unwrap_or(0));
+        new.integrity = cd.keep("crypt_get_integrity_info", Some(kind).filter(|k| !k.is_empty()));
+        (new.tag_size, new.sector_size) = (tag_size, sector_size);
+        unsafe { info.write(new) };
+        0
+    }
+
+    fn crypt_get_verity_info(_cd, _info: *mut CryptParamsVerity) -> c_int {
+        missing("crypt_get_verity_info")
+    }
+
+    fn crypt_dump(cd) -> c_int {
+        if cd.cd.header_type() != Some(CRYPT_LUKS2) {
+            return missing("crypt_dump() of this type");
+        }
+        done(cd.luks2(|l| {
+            log(Some(cd), 0, &dump::header(l));
+            Ok(())
+        }))
+    }
+
+    fn crypt_dump_json(cd, json: *mut *const c_char, flags: u32) -> c_int {
+        if flags != 0 {
+            return -libc::EINVAL;
+        }
+        done(cd.luks2(|l| {
+            let pretty = serde_json::to_string_pretty(l.metadata().root()).map_err(|_e| Errno::EINVAL)?;
+            if json.is_null() {
+                log(Some(cd), 0, &pretty);
+            } else {
+                unsafe { json.write(cd.keep("crypt_dump_json", Some(pretty))) };
+            }
+            Ok(())
+        }))
+    }
+
+    // How slots are made
+
+    fn crypt_set_pbkdf_type(cd, pbkdf: *const CryptPbkdfType) -> c_int {
+        let default = luks2_pbkdf();
+        let p = unsafe { pbkdf.as_ref() }.map_or(default, CryptPbkdfType::get);
+        done(cd.cd.set_pbkdf_type(&p))
+    }
+
+    fn crypt_get_pbkdf_type(cd) -> *const CryptPbkdfType {
+        let Some(p) = cd.cd.pbkdf_type() else { return null() };
+        let c = Box::new(CryptPbkdfType::of(&p));
+        let at = &raw const *c;
+        cd.pbkdf.replace(Some((p, c)));
+        at
+    }
+
+    fn crypt_set_iteration_time(cd, ms: u64) -> () {
+        let mut p = cd.cd.pbkdf_type().unwrap_or_else(luks2_pbkdf);
+        p.time_ms = ms as u32;
+        p.flags = 0;
+        let _ = cd.cd.set_pbkdf_type(&p);
+    }
+
+    fn crypt_set_rng_type(_cd, _kind: c_int) -> () {}
+
+    fn crypt_get_rng_type(cd) -> c_int {
+        cd.rng
+    }
+
+    fn crypt_set_compatibility(_cd, _flags: u32) -> () {}
+
+    fn crypt_get_compatibility(cd) -> u32 {
+        cd.compatibility
+    }
+
+    fn crypt_convert(_cd, _kind: *const c_char, _params: *mut c_void) -> c_int {
+        missing("crypt_convert")
+    }
+
+    fn crypt_format_inline(
+        _cd, _kind: *const c_char, _cipher: *const c_char, _mode: *const c_char, _uuid: *const c_char, _key: *const c_char,
+        _key_size: usize, _params: *mut c_void,
+    ) -> c_int {
+        missing("crypt_format_inline")
+    }
+
+    fn crypt_format_luks2_opal(
+        _cd, _cipher: *const c_char, _mode: *const c_char, _uuid: *const c_char, _keys: *const c_char, _size: usize,
+        _params: *mut c_void, _opal: *mut c_void,
+    ) -> c_int {
+        missing("crypt_format_luks2_opal")
+    }
+
+    fn crypt_wipe_hw_opal(_cd, _segment: c_int, _password: *const c_char, _size: usize, _flags: u32) -> c_int {
+        missing("crypt_wipe_hw_opal")
+    }
+
+    // Reencryption
+
+    fn crypt_reencrypt_init_by_passphrase(
+        cd, name: *const c_char, passphrase: *const c_char, passphrase_size: usize, _old: c_int, _new: c_int,
+        _cipher: *const c_char, _mode: *const c_char, params: *const CryptParamsReencrypt,
+    ) -> c_int {
+        let p = unsafe { params.as_ref() }.unwrap();
+        let ours = name.is_null() && (p.mode, p.direction) == (1, 1) && string(p.resilience) == Some("datashift");
+        if !ours {
+            return missing("crypt_reencrypt_init_by_passphrase() other than offline encryption");
+        }
+        let new = Luks2NewKey {
+            uuid: "",
+            volume_key_size: 0,
+            sector_size: unsafe { p.luks2.as_ref() }.map_or(512, |l| l.sector_size.max(512)),
+            label: "",
+            data_device: None,
+            integrity: None,
+        };
+        let only = p.flags & 1 != 0;
+        done(cd.cd.reencrypt_init_encrypt(bytes(passphrase, passphrase_size), &new, p.data_shift, only))
+    }
+
+    fn crypt_reencrypt_init_by_keyring(
+        _cd, _name: *const c_char, _description: *const c_char, _old: c_int, _new: c_int, _cipher: *const c_char,
+        _mode: *const c_char, _params: *const CryptParamsReencrypt,
+    ) -> c_int {
+        missing("crypt_reencrypt_init_by_keyring")
+    }
+
+    fn crypt_reencrypt_init_by_keyslot_context(
+        _cd, _name: *const c_char, _old_kc: *mut c_void, _new_kc: *mut c_void, _old: c_int, _new: c_int, _cipher: *const c_char,
+        _mode: *const c_char, _params: *const CryptParamsReencrypt,
+    ) -> c_int {
+        missing("crypt_reencrypt_init_by_keyslot_context")
+    }
+
+    fn crypt_reencrypt_run(cd, _progress: Option<ProgressCallback>, _usrptr: *mut c_void) -> c_int {
+        done(cd.cd.reencrypt_run())
+    }
+
+    fn crypt_reencrypt(cd, _progress: Option<ProgressCallback>) -> c_int {
+        done(cd.cd.reencrypt_run())
+    }
+
+    fn crypt_reencrypt_status(cd, params: *mut CryptParamsReencrypt) -> c_int {
+        if let Some(p) = unsafe { params.as_mut() } {
+            *p = unsafe { std::mem::zeroed() };
+        }
+        let status = cd.luks2(|l| {
+            let m = l.metadata();
+            let online = luks2::metadata::Requirements::ONLINE_REENCRYPT;
+            Ok(if !m.requirements().contains(online) {
+                0
+            } else if m.segment_by_flag("in-reencryption").is_some() {
+                2
+            } else {
+                1
+            })
+        });
+        status.unwrap_or(0)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_volume_key_keyring(_cd: *mut Context, enable: c_int) -> c_int {
+    // It is for all contexts, but only a context can be asked.
+    let null = CryptDevice::init("/dev/null").or_else(|_e| CryptDevice::init("/proc/self/exe"));
+    done(null.and_then(|cd| cd.volume_key_keyring(enable != 0)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_metadata_locking(_cd: *mut Context, enable: c_int) -> c_int {
+    let null = CryptDevice::init("/proc/self/exe");
+    done(null.and_then(|cd| cd.metadata_locking(enable != 0)))
+}
+
+fn luks2_pbkdf() -> PbkdfType {
+    pbkdf::Pbkdf::defaults(pbkdf::PbkdfKind::Argon2id)
+}
+
+/// Those of the library stay where they are.
+fn pbkdf_defaults(kind: pbkdf::PbkdfKind) -> *const CryptPbkdfType {
+    let p = Box::leak(Box::new(pbkdf::Pbkdf::defaults(kind)));
+    Box::leak(Box::new(CryptPbkdfType::of(p)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn crypt_get_pbkdf_type_params(kind: *const c_char) -> *const CryptPbkdfType {
+    let kind = string(kind).and_then(pbkdf::PbkdfKind::from_name);
+    kind.map_or(null(), pbkdf_defaults)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn crypt_get_pbkdf_default(kind: *const c_char) -> *const CryptPbkdfType {
+    match text(kind) {
+        Some(k) if k == CRYPT_LUKS2 => pbkdf_defaults(pbkdf::PbkdfKind::Argon2id),
+        Some(k) if k == CRYPT_LUKS1 => pbkdf_defaults(pbkdf::PbkdfKind::Pbkdf2),
+        _ => null(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn crypt_benchmark(
+    _cd: *mut Context,
+    _cipher: *const c_char,
+    _mode: *const c_char,
+    _key_size: usize,
+    _iv_size: usize,
+    _buffer_size: usize,
+    _encryption: *mut f64,
+    _decryption: *mut f64,
+) -> c_int {
+    missing("crypt_benchmark")
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crypt_benchmark_pbkdf(
+    _cd: *mut Context,
+    p: *mut CryptPbkdfType,
+    _password: *const c_char,
+    _password_size: usize,
+    _salt: *const c_char,
+    _salt_size: usize,
+    key_size: usize,
+    _progress: *mut c_void,
+    _usrptr: *mut c_void,
+) -> c_int {
+    let p = unsafe { &mut *p };
+    let r = pbkdf::Pbkdf::new(&p.get(), false).and_then(|mut k| k.costs(key_size));
+    done(r.map(|c| {
+        p.iterations = c.iterations;
+        p.max_memory_kb = c.memory_kb;
+    }))
+}
+
+pub fn device(path: &str) -> Result<Rc<Device>> {
+    Device::new(path)
+}

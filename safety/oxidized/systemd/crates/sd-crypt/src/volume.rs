@@ -396,6 +396,10 @@ impl CryptDevice {
 
     /// `crypt_wipe()` of a whole device with zeros, which initializes its integrity tags.
     pub fn wipe_zero(&self, dev_path: &str, _wipe_block_size: usize) -> Result {
+        if !std::path::Path::new(dev_path).exists() {
+            log_debug!("There is no {dev_path} to wipe.");
+            return Err(Errno::EINVAL);
+        }
         let device = Device::new(dev_path)?;
         device.zero(0, device.size()?)
     }

@@ -12,13 +12,13 @@ use serde_json::{Value, json};
 use super::metadata::{AF_STRIPES, Area, KEYSLOTS_MAX, Metadata, af_size};
 use crate::af;
 use crate::argon::{Argon2Cost, argon2};
+use crate::cipher::parse;
 use crate::json::{self, Object};
 use crate::lock::Lock;
 use crate::pbkdf::{
     ARGON2_MAX_MEMORY_KB, Costs, PBKDF2_MIN_ITERATIONS, Pbkdf, PbkdfKind, pbkdf2_iterations,
 };
 use crate::storage::{Encryption, Storage};
-use sd_crypt::cipher::CipherSpec;
 use sd_crypt::device::Device;
 use sd_crypt::hash::{Hash, same_secret};
 
@@ -66,8 +66,18 @@ fn hash(name: &str) -> Result<Hash> {
 
 // Digests
 
-/// `PBKDF2_digest_verify()`: `EPERM` if the key is another one.
+/// `LUKS2_digest_verify_by_digest()`: `EPERM` if the key is another one.
 pub fn verify_digest(m: &Metadata, digest: u32, key: &[u8]) -> Result {
+    verify_any_size(m, digest, key)?;
+    // A longer key could have the same digest: PBKDF2 hashes keys that are longer than a block.
+    match m.key_size_of_digest(digest) {
+        Some(size) if size as usize != key.len() => Err(Errno::EPERM),
+        _ => Ok(()),
+    }
+}
+
+/// `PBKDF2_digest_verify()`
+pub fn verify_any_size(m: &Metadata, digest: u32, key: &[u8]) -> Result {
     let d = m.get("digests", digest).ok_or(Errno::EINVAL)?;
     if json::string(d, "type") != Ok("pbkdf2") {
         log_debug!("Digest {digest} is of a type that is not known.");
@@ -85,11 +95,7 @@ pub fn verify_digest(m: &Metadata, digest: u32, key: &[u8]) -> Result {
         log_debug!("The key is not that of digest {digest}.");
         return Err(Errno::EPERM);
     }
-    // A longer key could have the same digest: PBKDF2 hashes keys that are longer than a block.
-    match m.key_size_of_digest(digest) {
-        Some(size) if size as usize != key.len() => Err(Errno::EPERM),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 /// `LUKS2_digest_create()`: returns the number of the new digest, which is for nothing yet.
@@ -182,7 +188,7 @@ fn read_key(
     let key_size = field(json::integer_u32(k, "key_size"))?;
     let area_key_size = field(json::integer_u32(area, "key_size"))? as usize;
     let af_hash = field(json::object(k, "af").and_then(|af| json::string(af, "hash")))?;
-    let spec = CipherSpec::parse(cipher).ok_or(Errno::EINVAL)?;
+    let spec = parse(cipher).ok_or(Errno::EINVAL)?;
     if spec.is_null() && !passphrase.is_empty() {
         // Somebody may have put it there to have us take any passphrase for right.
         log_debug!("Key slot {slot} is not encrypted, which is no use with a passphrase.");
@@ -203,7 +209,14 @@ fn read_key(
             key: &area_key,
             sector_size: 512,
         };
-        Storage::open(device, offset, stripes.len() as u64, encryption)?.read(&mut stripes, 0)?;
+        let storage = Storage::open(device, offset, stripes.len() as u64, encryption);
+        let storage = storage.inspect_err(|_e| {
+            log_error!("Cannot use {cipher} cipher for keyslot encryption.");
+        })?;
+        storage.read(&mut stripes, 0).map_err(|_e| {
+            log_error!("IO error while decrypting keyslot.");
+            Errno::EIO
+        })?;
     }
     let size = key_size as usize;
     let used = size * AF_STRIPES as usize;
@@ -391,7 +404,7 @@ impl Prepared {
         passphrase: &[u8],
         key: &[u8],
     ) -> Result {
-        let spec = CipherSpec::parse(&cipher.cipher).ok_or(Errno::EINVAL)?;
+        let spec = parse(&cipher.cipher).ok_or(Errno::EINVAL)?;
         let area_key = self
             .costs
             .derive(pbkdf, passphrase, &self.salt, cipher.key_size)?;
@@ -405,9 +418,17 @@ impl Prepared {
             key: &area_key,
             sector_size: 512,
         };
-        Storage::open(device, self.area.offset, sectors.len() as u64, encryption)
-            .and_then(|s| s.write(&mut sectors, 0))
-            .inspect_err(|_e| log_error!("IO error while encrypting keyslot."))
+        let storage = Storage::open(device, self.area.offset, sectors.len() as u64, encryption);
+        let storage = storage.inspect_err(|_e| {
+            log_error!(
+                "Cannot use {} cipher for keyslot encryption.",
+                cipher.cipher
+            );
+        })?;
+        storage.write(&mut sectors, 0).map_err(|_e| {
+            log_error!("IO error while encrypting keyslot.");
+            Errno::EIO
+        })
     }
 }
 

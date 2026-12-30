@@ -2,17 +2,29 @@
 
 use std::rc::Rc;
 
+use sd_basic::Result;
 use sd_basic::random_util::crypto_random_bytes_allocate_iovec;
-use sd_basic::{Errno, Result, log_error};
 use sd_crypt::cipher::CipherSpec;
 use sd_crypt::device::Device;
 
 use crate::sectors::iv_size;
 use crate::storage::{Encryption, Storage};
 
+/// `crypt_parse_name_and_mode()`. `None` for a name that only the kernel knows, and for drivers with a hyphen in their names.
+pub fn parse(s: &str) -> Option<CipherSpec> {
+    match s.split_once('-') {
+        Some((name, mode)) if name.starts_with("capi:") => {
+            (!mode.contains(')')).then(|| CipherSpec::new(name, mode))
+        }
+        Some((name, "plain")) if !name.is_empty() => Some(CipherSpec::new(name, "cbc-plain")),
+        None if s == "null" => Some(CipherSpec::new("cipher_null", "ecb")),
+        _ => CipherSpec::parse(s),
+    }
+}
+
 /// `LUKS2_keyslot_cipher_incompatible()`, without the part about tags: whether the area of a slot can be encrypted with it.
 pub fn is_usable_for_slots(cipher: &str) -> bool {
-    let Some(spec) = CipherSpec::parse(cipher) else {
+    let Some(spec) = parse(cipher) else {
         return false;
     };
     // `paes` has keys that only the hardware can use, which no passphrase can be derived into.
@@ -33,16 +45,7 @@ pub fn check(device: &Rc<Device>, cipher: &CipherSpec, key_size: usize) -> Resul
         key: &key,
         sector_size: 512,
     };
-    Storage::open(device, 0, 512, encryption)
-        .map(drop)
-        .map_err(|_e| {
-            log_error!(
-                "Failed to setup dm-crypt key mapping for device {}.\n\
-             Check that kernel supports {cipher} cipher (check syslog for more info).",
-                device.path()
-            );
-            Errno::EINVAL
-        })
+    Storage::open(device, 0, 512, encryption).map(drop)
 }
 
 #[cfg(test)]
