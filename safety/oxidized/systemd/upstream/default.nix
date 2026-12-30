@@ -28,6 +28,17 @@
   # They want the policy or the packages of a distribution.
   fedoraTests = ["TEST-06-SELINUX" "TEST-88-UPGRADE"];
 
+  # Tests that want a library of ours to need one that is written in C, see ../docs/TEST-OVERRIDES.md#tests-that-are-changed. `upstream`
+  # runs them as they are.
+  changed.TEST-65-ANALYZE = pkgs.runCommand "TEST-65-ANALYZE-without-libmount" {} ''
+    units=usr/lib/systemd/tests/testdata/units
+    mkdir -p $out/$units
+    cp ${pristine}/$units/TEST-65-ANALYZE.sh $out/$units/
+    chmod u+w $out/$units/TEST-65-ANALYZE.sh
+    substituteInPlace $out/$units/TEST-65-ANALYZE.sh --replace-fail \
+      "index(\"libmount.so.1\") != null))')\" 'true'" "index(\"libmount.so.1\") != null))')\" 'false'"
+  '';
+
   runner = systemd: fedoraPackages: let
     run = image: import ./run.nix {inherit pkgs pristine image;};
     own = run (image systemd);
@@ -47,7 +58,18 @@
 in {
   inherit pristine package fedora;
   upstream = runner pristine fedora.packages;
-  ours = runner package fedora.ourPackages;
+  ours = let
+    tests = runner package fedora.ourPackages;
+  in
+    tests
+    // {
+      check = args:
+        tests.check (lib.optionalAttrs (changed ? ${args.name}) {
+            patch = changed.${args.name};
+            checkName = "${args.name}-changed";
+          }
+          // args);
+    };
 
   # Every test upstream registers. `registry` fails when this list is stale.
   tests = lib.filter (t: t != "") (lib.splitString "\n" (lib.readFile ./tests.txt));

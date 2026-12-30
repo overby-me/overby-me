@@ -83,6 +83,8 @@ def initrd-part [patch: path, initrd: path] {
 
 # Adds what makes the guest confirm the files in `tree`.
 def seal-patch [tree: path, check: path] {
+    # Both can come from the Nix store, where nothing may be written to.
+    ^chmod --recursive u+w $tree
     ^cp --recursive $"($check)/." $tree
     ^chmod --recursive u+w $tree
     ^bash -c 'cd "$1"; mkdir -p usr/share; find . -type f -print0 | sort -z | xargs -0 sha256sum | sed "s,  \.,  ," >../patch.sha256; mv ../patch.sha256 usr/share/' bash $tree

@@ -90,8 +90,11 @@ in rec {
     subtest ? "",
     testcase ? "",
     checkName ? name,
+    # A tree that is copied over the image, with an entry in ../docs/TEST-OVERRIDES.md if it changes a test.
+    patch ? null,
   }:
     pkgs.runCommand "systemd-upstream-${checkName}" {requiredSystemFeatures = ["kvm"];} ''
-      ${boot} ${name} $out --match-subtest ${lib.escapeShellArg subtest} --match-testcase ${lib.escapeShellArg testcase}
+      ${boot} ${name} $out --match-subtest ${lib.escapeShellArg subtest} --match-testcase ${lib.escapeShellArg testcase} \
+        ${lib.optionalString (patch != null) "--patch ${patch}"}
     '';
 }

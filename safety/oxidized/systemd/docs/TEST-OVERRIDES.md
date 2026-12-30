@@ -8,7 +8,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 
 | | Number | Override |
 |-|-|-|
-| Integration tests that upstream registers | 106 | none is patched, replaced or shortened |
+| Integration tests that upstream registers | 106 | 1 fails as it is and has one word changed, [below](#tests-that-are-changed). No other is patched, replaced or shortened |
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
@@ -21,6 +21,15 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 for byte (compared on 2026-12-28). The guest's own exit status is the verdict, and a test that skips never counts as a pass:
 [TESTING.md](TESTING.md#upstreams-integration-suite). 17 of the 105 tests that do not skip consist of subtests, 246 together,
 which makes 334 units that boot on their own.
+
+### Tests that are changed
+
+| Test | What is changed | Why | What it would take |
+|-|-|-|-|
+| TEST-65-ANALYZE | one word, `true` to `false`, in the check whether libsystemd-shared declares that it loads `libmount.so.1` | "libmount is unconditionally pulled into libsystemd-shared, so its note must be present", says the script. Ours reads and watches the mounts itself and loads no libmount, so a note about it would be wrong, and packages would get a dependency that nothing uses | to use libmount again, or upstream's test asking for another library |
+
+As upstream ships it the test **fails** with ours, at this line, since 2026-12-29. With the word changed it wants the contrary, that no such note is there, and all of the script
+runs: `ours.check` in `upstream/default.nix` does that, `upstream.check` runs the script as it is. The numbers of the suite in README.md count it as failed.
 
 ### Tests that skip
 
