@@ -27,6 +27,7 @@ def main --wrapped [project: path, library: path, ...args: string] {
     }
     do $run glibc ""
     do $run ours $"-C target-feature=+crt-static -C link-arg=-nostartfiles -L native=($library)"
+    ^$nu.current-exe --no-config-file $"($library)/check-calls.nu" $"($target)/ours/x86_64-unknown-linux-gnu/release/examples/compare"
     let results = (["glibc" "ours"] | each {|n| open --raw $"($target)/($n).txt" })
     if $results.0 != $results.1 {
         ^diff --unified=0 $"($target)/glibc.txt" $"($target)/ours.txt" | complete | get stdout | print

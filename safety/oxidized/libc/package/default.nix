@@ -1,6 +1,7 @@
 # The library as the linker looks for it. It fits every compiler, since there is nothing of Rust in its interface.
 {
   lib,
+  nushell,
   rustPlatform,
 }:
 rustPlatform.buildRustPackage {
@@ -19,6 +20,8 @@ rustPlatform.buildRustPackage {
   # They are at a fixed distance from the thread pointer, as in everything that is linked into a program.
   env.RUSTFLAGS = "-Z tls-model=local-exec";
 
+  nativeBuildInputs = [nushell];
+
   buildPhase = ''
     runHook preBuild
     cargo build --release --frozen --lib --target x86_64-unknown-linux-gnu -j $NIX_BUILD_CORES
@@ -35,6 +38,9 @@ rustPlatform.buildRustPackage {
     names() { nm --extern-only --format=just-symbols "$@" $archive | grep -v ':$' | sort -u; }
     comm -23 <(names --defined-only) <(names --undefined-only) >weak
     objcopy --weaken-symbols=weak $archive $out/lib/libc.a
+    # Whoever links programs with it can check them as well.
+    cp ${../tests/check-calls.nu} $out/lib/check-calls.nu
+    nu --no-config-file $out/lib/check-calls.nu $out/lib/libc.a
     # What is in other archives with glibc and GCC. Rust's standard library names them all.
     for name in m dl rt pthread util gcc gcc_eh; do
       ar rcs $out/lib/lib$name.a
