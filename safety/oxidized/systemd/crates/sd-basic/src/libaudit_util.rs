@@ -13,6 +13,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+const AUDIT_GET: u16 = 1000;
 const AUDIT_GET_FEATURE: u16 = 1019;
 const AUDIT_USER: u16 = 1005;
 pub const AUDIT_ADD_USER: i32 = 1114;
@@ -107,6 +108,37 @@ pub fn open_audit_fd_or_warn() -> Result<OwnedFd> {
         };
         log_full_errno!(level, e, "Failed to connect to audit log, ignoring")
     })
+}
+
+/// Whether auditd has told the kernel that it takes the messages.
+pub fn audit_daemon_is_running() -> Result<bool> {
+    // struct audit_status: mask, enabled, failure, pid ...
+    const PID: usize = HEADER + 3 * size_of::<u32>();
+    let fd = audit_open()?;
+    let seq = send_request(fd.as_fd(), AUDIT_GET, &[])?;
+    let mut buffer = [0u8; 9000];
+    for _ in 0..ACK_RETRIES {
+        let r = nix::sys::socket::recv(fd.as_raw_fd(), &mut buffer, MsgFlags::MSG_DONTWAIT);
+        let n = match r {
+            Err(Errno::EINTR) => continue,
+            Err(Errno::EAGAIN) => {
+                fd_wait_for_event(fd.as_fd(), libc::POLLIN, ACK_TIMEOUT)?;
+                continue;
+            }
+            r => r?,
+        };
+        let message = &buffer[..n];
+        match parse_reply(message) {
+            Some((AUDIT_GET, s, _)) if s == seq => {
+                let pid = message.get(PID..PID + 4).ok_or(Errno::EBADMSG)?;
+                return Ok(pid != [0; 4]);
+            }
+            Some((_, s, Some(e))) if s == seq && e != 0 => return Err(Errno::from_raw(-e)),
+            // The acknowledgement, which can come first, or something else.
+            _ => {}
+        }
+    }
+    Err(Errno::ETIMEDOUT)
 }
 
 /// Whether there is any point in talking to audit.

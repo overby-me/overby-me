@@ -34,7 +34,8 @@ fn only_modules_of_the_system_are_replaced() {
     for (path, known) in [
         ("/there/is/none/pam_unix.so", true),
         ("/usr/lib/security/pam_systemd.so", true),
-        ("/there/is/none/pam_loginuid.so", false),
+        ("/there/is/none/pam_loginuid.so", true),
+        ("/there/is/none/pam_exec.so", false),
         ("/there/is/pam_unix.so", false),
         ("/there/is/none/x/pam_unix.so", false),
         ("/there/is/none/pam_unix", false),

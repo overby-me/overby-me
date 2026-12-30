@@ -1,11 +1,13 @@
 //! Modules of Linux-PAM in Rust and upstream's, which take the place of those in C if the build wants it (`$SYSTEMD_OPTION_PAM_MODULES=rust`). As nixpkgs builds
 //! them: without libeconf, and with logind to count sessions.
 //!
-//! They only have the functions that a [`Transaction`](crate::Transaction) calls, so nothing here reads a password. pam_loginuid and pam_keyinit are
-//! missing: their sources are under the GPL.
+//! They only have the functions that a [`Transaction`](crate::Transaction) calls, so nothing here reads a password. The sources of
+//! pam_loginuid and pam_keyinit are under the GPL, so these two are written from their manual pages.
 
 mod env;
+mod keyinit;
 mod limits;
+mod loginuid;
 mod mkhomedir;
 mod nologin;
 mod umask;
@@ -50,7 +52,7 @@ const SESSION: [&CStr; 2] = [c"pam_sm_open_session", c"pam_sm_close_session"];
 const PASSWORD: &CStr = c"pam_sm_chauthtok";
 const ALL: &[&CStr] = &[AUTH[0], AUTH[1], ACCOUNT, SESSION[0], SESSION[1], PASSWORD];
 
-static BUILTINS: [Builtin; 11] = [
+static BUILTINS: [Builtin; 13] = [
     Builtin {
         name: "pam_deny.so",
         symbols: ALL,
@@ -73,9 +75,19 @@ static BUILTINS: [Builtin; 11] = [
         run: env::run,
     },
     Builtin {
+        name: "pam_keyinit.so",
+        symbols: &[AUTH[0], AUTH[1], SESSION[0], SESSION[1]],
+        run: keyinit::run,
+    },
+    Builtin {
         name: "pam_limits.so",
         symbols: &SESSION,
         run: limits::run,
+    },
+    Builtin {
+        name: "pam_loginuid.so",
+        symbols: &SESSION,
+        run: loginuid::run,
     },
     Builtin {
         name: "pam_mkhomedir.so",

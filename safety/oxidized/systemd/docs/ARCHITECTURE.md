@@ -272,9 +272,9 @@ program, and in their `(sd-pam)`, but nowhere else. Where `systemd-executor-c` i
 - A service without `PAMName=` never gets there.
 
 **Modules in Rust** are linked into systemd-executor and take the place of files if it is built with `$SYSTEMD_OPTION_PAM_MODULES=rust`: pam_deny, pam_env,
-pam_limits, pam_mkhomedir, pam_nologin, pam_permit, pam_umask, pam_unix and our own three. That is [not the
-default](#in-use-by-default). pam_loginuid and pam_keyinit are not among them. Their sources are under the GPL, so they have to be
-written by somebody who does not know these sources.
+pam_keyinit, pam_limits, pam_loginuid, pam_mkhomedir, pam_nologin, pam_permit, pam_umask, pam_unix and our own three. That is [not the
+default](#in-use-by-default). The sources of pam_loginuid and pam_keyinit are under the GPL, so these two are written from their manual
+pages and compared with the modules in C.
 
 A module in Rust stands for the one of the system: for a name without a path, or with the directory from which libpam takes these. Another path is
 another module, whatever its name.
