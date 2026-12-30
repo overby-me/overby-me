@@ -1,4 +1,4 @@
-//! `src/shared/cryptsetup-util.c`: libcryptsetup, loaded at run time, or `sd-crypt` in its place if systemd is built with
+//! `src/shared/cryptsetup-util.c`: libcryptsetup, loaded at run time, or `sd-luks` and `sd-crypt` in its place if systemd is built with
 //! `$SYSTEMD_OPTION_CRYPTSETUP=rust`.
 
 use std::ffi::c_int;
@@ -12,19 +12,9 @@ use sd_varlink::json::{self, FormatFlags, ParseFlags, Value};
 
 #[cfg(cryptsetup_in_rust)]
 mod in_rust;
-#[cfg_attr(
-    cryptsetup_in_rust,
-    allow(dead_code, reason = "only plugins use the library then")
-)]
+#[cfg(not(cryptsetup_in_rust))]
 mod libcryptsetup;
-
-/// For the token plugins, which are always loaded by libcryptsetup and get its contexts.
-pub mod library {
-    pub use super::libcryptsetup::{
-        CRYPT_LOG_DEBUG, CRYPT_LOG_ERROR, CRYPT_LOG_NORMAL, CRYPT_LOG_VERBOSE, LibCryptsetup,
-        crypt_device, dlopen_cryptsetup,
-    };
-}
+pub mod plugin;
 
 #[cfg(cryptsetup_in_rust)]
 pub use in_rust::*;

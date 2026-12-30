@@ -1,7 +1,7 @@
 //! The binding to libcryptsetup, which is loaded at run time.
 //!
-//! [`CryptDevice`] has the calls that programs need so far. For another one add a method here, and to `sd-crypt`: the function is
-//! probably in [`LibCryptsetup`] already.
+//! [`CryptDevice`] has the calls that programs need so far. For another one add a method here, and to `sd-luks` or `sd-crypt`: the
+//! function is probably in [`LibCryptsetup`] already.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::ptr::{NonNull, null, null_mut};
@@ -9,23 +9,11 @@ use std::sync::Once;
 
 use sd_basic::cryptsetup_params::*;
 use sd_basic::env_util::secure_getenv;
-use sd_basic::log::{
-    LOG_DEBUG, LOG_ERR, LOG_INFO, LOG_NOTICE, LogTarget, log_get_max_level, log_get_target,
-    log_set_max_level, log_set_target_and_open,
-};
+use sd_basic::log::LOG_DEBUG;
 use sd_basic::memory_util::Erased;
-use sd_basic::{Errno, Result, dlsym_table, log_debug, log_debug_errno, log_error, log_full};
+use sd_basic::{Errno, Result, dlsym_table, log_debug, log_debug_errno};
 
-/// `struct crypt_device`
-#[allow(non_camel_case_types)]
-pub enum crypt_device {}
-
-pub const CRYPT_LOG_NORMAL: c_int = 0;
-pub const CRYPT_LOG_ERROR: c_int = 1;
-pub const CRYPT_LOG_VERBOSE: c_int = 2;
-pub const CRYPT_LOG_DEBUG: c_int = -1;
-const CRYPT_DEBUG_ALL: c_int = -1;
-const CRYPT_DEBUG_NONE: c_int = 0;
+use super::plugin::{LogCallback, crypt_device, cryptsetup_log_glue, debug_level};
 
 /// `struct crypt_pbkdf_type`
 #[repr(C)]
@@ -65,7 +53,6 @@ struct CryptParamsLuks2 {
     subsystem: *const c_char,
 }
 
-type LogCallback = unsafe extern "C" fn(c_int, *const c_char, *mut c_void);
 type Progress = unsafe extern "C" fn(u64, u64, *mut c_void) -> c_int;
 type Cd = *mut crypt_device;
 type Str = *const c_char;
@@ -102,7 +89,6 @@ dlsym_table! {
         crypt_keyslot_max: fn(Str) -> c_int,
         crypt_keyslot_status: fn(Cd, c_int) -> c_int,
         crypt_load: fn(Cd, Str, *mut c_void) -> c_int,
-        crypt_logf: fn(Cd, c_int, Str; ...),
         crypt_metadata_locking: fn(Cd, c_int) -> c_int,
         crypt_persistent_flags_get: fn(Cd, c_int, *mut u32) -> c_int,
         crypt_persistent_flags_set: fn(Cd, c_int, u32) -> c_int,
@@ -138,64 +124,12 @@ dlsym_table! {
     }
 }
 
-unsafe extern "C" fn cryptsetup_log_glue(level: c_int, msg: *const c_char, _: *mut c_void) {
-    let level = match level {
-        CRYPT_LOG_NORMAL => LOG_NOTICE,
-        CRYPT_LOG_ERROR => LOG_ERR,
-        CRYPT_LOG_VERBOSE => LOG_INFO,
-        CRYPT_LOG_DEBUG => LOG_DEBUG,
-        _ => {
-            log_error!("Unknown libcryptsetup log level: {level}");
-            LOG_ERR
-        }
-    };
-    if !msg.is_null() {
-        // SAFETY: the library passes a string.
-        let msg = unsafe { CStr::from_ptr(msg) };
-        log_full!(level, "{}", msg.to_string_lossy().trim_end_matches('\n'));
-    }
-}
-
-/// Upstream shares the log settings of a program with its token plugins, since both use libsystemd-shared. Ours have a copy each. So
-/// the programs export this function, which takes an option for the linker (crates/cryptsetup/build.rs), and the plugins call it.
-#[unsafe(no_mangle)]
-extern "C" fn systemd_share_log_settings(take: extern "C" fn(c_int, *const u8, usize)) {
-    let target = log_get_target().as_str();
-    take(log_get_max_level(), target.as_ptr(), target.len());
-}
-
-extern "C" fn take_log_settings(max_level: c_int, target: *const u8, size: usize) {
-    log_set_max_level(max_level);
-    // SAFETY: the function above passes a string.
-    let target = unsafe { std::slice::from_raw_parts(target, size) };
-    if let Some(target) = str::from_utf8(target).ok().and_then(LogTarget::from_string) {
-        log_set_target_and_open(target);
-    }
-}
-
-/// Without effect in the program itself, and if it is not ours.
-fn take_log_settings_of_program() {
-    type Share = extern "C" fn(extern "C" fn(c_int, *const u8, usize));
-    // SAFETY: the name is a string.
-    let share = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"systemd_share_log_settings".as_ptr()) };
-    if !share.is_null() && share != systemd_share_log_settings as *mut c_void {
-        // SAFETY: only our programs have a function of that name, and it is the one above.
-        let share = unsafe { std::mem::transmute::<*mut c_void, Share>(share) };
-        share(take_log_settings);
-    }
-}
-
 fn enable_logging(lib: &LibCryptsetup, cd: Cd) {
-    let level = if log_get_max_level() >= LOG_DEBUG {
-        CRYPT_DEBUG_ALL
-    } else {
-        CRYPT_DEBUG_NONE
-    };
     // SAFETY: the context is valid or null, which stands for the default of all contexts, and the callback has no
     // use for its last argument.
     unsafe { (lib.crypt_set_log_callback)(cd, Some(cryptsetup_log_glue), null_mut()) };
     // SAFETY: this only sets a variable of the library.
-    unsafe { (lib.crypt_set_debug_level)(level) };
+    unsafe { (lib.crypt_set_debug_level)(debug_level()) };
 }
 
 /// Loads the library. It logs like we do from then on.
@@ -203,7 +137,6 @@ pub fn dlopen_cryptsetup(log_level: i32) -> Result<&'static LibCryptsetup> {
     static ONCE: Once = Once::new();
     let lib = LibCryptsetup::get(log_level)?;
     ONCE.call_once(|| {
-        take_log_settings_of_program();
         enable_logging(lib, null_mut());
         if let Some(e) = secure_getenv("SYSTEMD_CRYPTSETUP_TOKEN_PATH") {
             let (Ok(l), Ok(path)) = (LibCryptsetup27::get(LOG_DEBUG), CString::new(e.as_str())) else {

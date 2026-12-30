@@ -46,7 +46,9 @@ use sd_basic::{
     log_warning_errno_field,
 };
 use sd_cryptsetup::cryptsetup_fido2::{Fido2Salt, acquire_fido2_key, acquire_fido2_key_auto};
+use sd_cryptsetup::cryptsetup_token_util::register_token_plugins;
 use sd_cryptsetup::cryptsetup_util::*;
+use sd_cryptsetup::luks2_tpm2::Tpm2PluginParams;
 use sd_cryptsetup::pkcs11_util::{
     Pkcs11CryptDevice, Pkcs11RsaPadding, systemd_pkcs11_plugin_params,
 };
@@ -868,16 +870,6 @@ fn attach_luks_or_plain_or_bitlk_by_pkcs11(
     )
 }
 
-/// What systemd-cryptsetup passes to the token plugin through libcryptsetup: `systemd_tpm2_plugin_params` of
-/// `src/shared/tpm2-util.h`.
-#[repr(C)]
-struct Tpm2PluginParams {
-    search_pcr_mask: u32,
-    device: *const std::ffi::c_char,
-    signature_path: *const std::ffi::c_char,
-    pcrlock_path: *const std::ffi::c_char,
-}
-
 fn attach_luks2_by_tpm2_via_plugin(args: &Args, v: &Volume<'_>) -> Result {
     if !use_token_plugins(args) {
         return Err(log_debug_synthetic!(
@@ -1635,6 +1627,7 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
         Some(_) => return CLI.command_print_help(None),
     }
     dlopen_cryptsetup(LOG_ERR)?;
+    register_token_plugins()?;
     CLI.dispatch_verb(&parser.args(), &mut Args::default())
 }
 

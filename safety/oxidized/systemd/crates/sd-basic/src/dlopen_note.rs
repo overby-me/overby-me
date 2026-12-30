@@ -40,11 +40,6 @@ macro_rules! __dlopen_library {
         $crate::__dlopen_emit! { $kind cryptsetup $p "cryptsetup"
             "Support for disk encryption, integrity, and authentication" "libcryptsetup.so.12" }
     };
-    // Its plugins need it whatever the programs use.
-    ($kind:ident $p:ident cryptsetup_of_plugin) => {
-        $crate::__dlopen_emit! { $kind cryptsetup_of_plugin $p "cryptsetup"
-            "Support for disk encryption, integrity, and authentication" "libcryptsetup.so.12" }
-    };
     ($kind:ident $p:ident "libfido2.so.1") => {
         $crate::__dlopen_emit! { $kind fido2 $p "fido2" "Support fido2 for encryption and authentication" "libfido2.so.1" }
     };

@@ -10,6 +10,7 @@ pub mod fido2_util;
 pub mod libfido2_util;
 pub mod luks2_fido2;
 pub mod luks2_pkcs11;
+pub mod luks2_tpm2;
 pub mod pkcs11_util;
 
 pub use sd_pkcs11 as pkcs11;

@@ -1,7 +1,7 @@
 //! `luks2-pkcs11.c` and `cryptsetup-token-systemd-pkcs11.c` of `src/cryptsetup/cryptsetup-tokens`: the plugin for the tokens
 //! that `systemd-cryptenroll --pkcs11-token-uri=` makes.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 
 use sd_basic::ask_password_api::AskPasswordFlags;
 use sd_basic::errno::strerror;
@@ -20,7 +20,7 @@ use crate::pkcs11_util::{
     systemd_pkcs11_plugin_params,
 };
 
-const TOKEN_NAME: &str = "systemd-pkcs11";
+pub const TOKEN_NAME: &str = "systemd-pkcs11";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Luks2Pkcs11 {
@@ -154,7 +154,13 @@ pub struct Pkcs11Plugin;
 
 impl TokenPlugin for Pkcs11Plugin {
     /// `usrptr` is a [`systemd_pkcs11_plugin_params`].
-    unsafe fn open(cd: TokenDevice, json: &str, pin: &[u8], usrptr: *mut c_void) -> Result<Erased> {
+    unsafe fn open(
+        cd: TokenDevice,
+        _token: c_int,
+        json: &str,
+        pin: &[u8],
+        usrptr: *mut c_void,
+    ) -> Result<Erased> {
         let pin = (!pin.is_empty()).then_some(pin);
         // SAFETY: the caller says that it is NULL or a structure of this type.
         let params = unsafe { usrptr.cast::<systemd_pkcs11_plugin_params>().as_ref() };

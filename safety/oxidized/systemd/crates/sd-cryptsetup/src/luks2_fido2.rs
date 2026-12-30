@@ -1,7 +1,7 @@
 //! `luks2-fido2.c` and `cryptsetup-token-systemd-fido2.c` of `src/cryptsetup/cryptsetup-tokens`: the plugin for the tokens
 //! that `systemd-cryptenroll --fido2-device=` makes.
 
-use std::ffi::{CStr, c_void};
+use std::ffi::{CStr, c_int, c_void};
 
 use sd_basic::hexdecoct::{base64mem, unbase64mem};
 use sd_basic::memory_util::Erased;
@@ -14,7 +14,7 @@ use crate::cryptsetup_token_util::{
 };
 use crate::libfido2_util::{Fido2EnrollFlags, fido2_use_hmac_hash};
 
-const TOKEN_NAME: &str = "systemd-fido2";
+pub const TOKEN_NAME: &str = "systemd-fido2";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Luks2Fido2 {
@@ -105,7 +105,13 @@ pub struct Fido2Plugin;
 
 impl TokenPlugin for Fido2Plugin {
     /// `usrptr` is the path of the device, a string.
-    unsafe fn open(cd: TokenDevice, json: &str, pin: &[u8], usrptr: *mut c_void) -> Result<Erased> {
+    unsafe fn open(
+        cd: TokenDevice,
+        _token: c_int,
+        json: &str,
+        pin: &[u8],
+        usrptr: *mut c_void,
+    ) -> Result<Erased> {
         let pin = crypt_normalize_pin(pin)
             .and_then(|p| {
                 p.map(|p| {

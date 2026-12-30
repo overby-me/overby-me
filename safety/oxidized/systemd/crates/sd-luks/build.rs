@@ -1,8 +1,12 @@
-//! `$SYSTEMD_OPTION_CRYPTSETUP=rust` has programs use this crate instead of libcryptsetup.
+//! examples/libcryptsetup is a program that is linked like a library, see there.
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=SYSTEMD_OPTION_CRYPTSETUP");
-    if std::env::var("SYSTEMD_OPTION_CRYPTSETUP").is_ok_and(|v| v == "rust") {
-        println!("cargo:rustc-cfg=cryptsetup_in_rust");
-    }
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/libcryptsetup/libcryptsetup.sym"
+    );
+    println!("cargo:rerun-if-changed={script}");
+    println!("cargo:rustc-link-arg-examples=-shared");
+    println!("cargo:rustc-link-arg-examples=-Wl,--version-script={script}");
+    println!("cargo:rustc-link-arg-examples=-Wl,-soname,libcryptsetup.so.12");
 }

@@ -11,7 +11,6 @@ libc = "0.2"
 nix = { version = "0.31", features = ["dir", "fs", "hostname", "ioctl", "mount", "poll", "process", "signal", "socket", "term", "time", "uio", "user", "zerocopy"] }
 sd-archive = { path = "../sd-archive" }
 sd-basic = { path = "../sd-basic" }
-sd-crypt = { path = "../sd-crypt" }
 sd-device = { path = "../sd-device" }
 sd-elf = { path = "../sd-elf" }
 sd-event = { path = "../sd-event" }
@@ -24,9 +23,9 @@ sd-crypto = { path = "../sd-crypto" }
 [target."cfg(crypto_in_rust)".dependencies]
 sd-crypto = { path = "../sd-crypto" }
 
-# sd-crypt is only used with an option of the build.
-[lints.cargo]
-unused_dependencies = "allow"
+# Under the GPL, see LICENSES
+[target."cfg(cryptsetup_in_rust)".dependencies]
+sd-luks = { path = "../sd-luks" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(crypto_in_rust)", "cfg(cryptsetup_in_rust)"] }

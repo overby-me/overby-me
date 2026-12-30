@@ -85,15 +85,6 @@ const fn parse_bool(s: &str) -> bool {
 }
 
 #[expect(clippy::panic, reason = "it stops the compiler, never a program")]
-const fn parse_cryptsetup(s: &str) -> bool {
-    match s.as_bytes() {
-        b"library" => true,
-        b"rust" => false,
-        _ => panic!("$SYSTEMD_OPTION_CRYPTSETUP is neither library nor rust"),
-    }
-}
-
-#[expect(clippy::panic, reason = "it stops the compiler, never a program")]
 const fn parse_pam_modules(s: &str) -> bool {
     match s.as_bytes() {
         b"library" => false,
@@ -224,8 +215,17 @@ pub const PAM_MODULES_IN_RUST: bool = parse_pam_modules(option!("PAM_MODULES", "
 pub const HAVE_SELINUX: bool = parse_bool(option!("SELINUX", "false"));
 /// The same for libapparmor.
 pub const HAVE_APPARMOR: bool = parse_bool(option!("APPARMOR", "false"));
-/// Whether libcryptsetup is used, where it is there. With "rust" for this option it is `sd-crypt` instead, see `sd_shared::cryptsetup_util`.
-pub const HAVE_LIBCRYPTSETUP: bool = parse_cryptsetup(option!("CRYPTSETUP", "library"));
+/// Whether libcryptsetup is used, where it is there. With "rust" for this option it is `sd-luks` instead, see `sd_shared::cryptsetup_util`.
+pub const HAVE_LIBCRYPTSETUP: bool = match option!("CRYPTSETUP", "library").as_bytes() {
+    b"library" => true,
+    b"rust" => false,
+    _ => panic!("$SYSTEMD_OPTION_CRYPTSETUP is neither library nor rust"),
+};
+// `sd-luks` is under the GPL, so cargo must not even compile it otherwise.
+const _: () = assert!(
+    HAVE_LIBCRYPTSETUP != cfg!(cryptsetup_in_rust),
+    "$SYSTEMD_OPTION_CRYPTSETUP=rust and RUSTFLAGS='--cfg cryptsetup_in_rust' go together"
+);
 
 /// Whether drivers in C by others, for PKCS#11 and the TPM, are loaded by systemd-driver-host instead of the program that needs them:
 /// `$SYSTEMD_OPTION_DRIVERS` is `process` or `library`. `sd-pkcs11` and `sd-tpm2` have a cfg for it.

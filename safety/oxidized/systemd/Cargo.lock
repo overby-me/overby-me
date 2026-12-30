@@ -406,11 +406,7 @@ dependencies = [
 name = "cryptsetup-token-tpm2"
 version = "0.1.0"
 dependencies = [
- "libc",
- "sd-basic",
- "sd-shared",
- "sd-tpm2",
- "sd-varlink",
+ "sd-cryptsetup",
 ]
 
 [[package]]
@@ -1768,6 +1764,7 @@ dependencies = [
  "sd-fido2",
  "sd-pkcs11",
  "sd-shared",
+ "sd-tpm2",
  "sd-varlink",
 ]
 
@@ -2088,11 +2085,11 @@ dependencies = [
  "nix",
  "sd-archive",
  "sd-basic",
- "sd-crypt",
  "sd-crypto",
  "sd-device",
  "sd-elf",
  "sd-event",
+ "sd-luks",
  "sd-varlink",
 ]
 
