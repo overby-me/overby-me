@@ -229,3 +229,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/bpf_restrict_ifaces_oracle.rs"]
+mod oracle;

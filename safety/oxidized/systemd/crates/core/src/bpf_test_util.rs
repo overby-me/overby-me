@@ -1,6 +1,8 @@
 //! For the tests of the BPF modules that run on a real kernel. The process moves itself into a cgroup
 //! that the programs are attached to, so there can be only one such test at a time.
 
+use std::fs::File;
+use std::io::Write;
 use std::net::{IpAddr, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -8,7 +10,7 @@ use std::time::Duration;
 
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
-use sd_basic::cgroup_util::{cg_attach, cg_create, cg_get_path, cg_pid_get_path, cg_trim};
+use sd_basic::cgroup_util::{cg_create, cg_get_path, cg_pid_get_path, cg_trim};
 use sd_basic::errno::errno_of;
 use sd_basic::mountpoint_util::path_to_handle_u64;
 use sd_basic::{Errno, Result};
@@ -18,23 +20,51 @@ use crate::bpf_program::*;
 static LOCK: Mutex<()> = Mutex::new(());
 
 pub struct TestCgroup {
-    old: String,
     path: String,
-    _lock: MutexGuard<'static, ()>,
+    /// `cgroup.procs` of the one before and of this one, open since a test may forbid that
+    old: File,
+    procs: File,
+    _lock: Option<MutexGuard<'static, ()>>,
 }
 
 impl TestCgroup {
     pub fn enter(name: &str) -> Self {
         let lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let old = cg_pid_get_path(0).unwrap();
+        let cgroup = Self::new(name, Some(lock));
+        cgroup.join();
+        cgroup
+    }
+
+    /// Two, for upstream's program and for ours. The process is in none of them yet.
+    pub fn pair(name: &str) -> [Self; 2] {
+        let lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        [
+            Self::new(&format!("{name}-ours"), Some(lock)),
+            Self::new(&format!("{name}-upstream"), None),
+        ]
+    }
+
+    fn new(name: &str, lock: Option<MutexGuard<'static, ()>>) -> Self {
         let path = format!("/test-{name}.scope");
         cg_create(&path).unwrap();
-        cg_attach(&path, 0).unwrap();
+        let procs = |path: &str| {
+            let file = cg_get_path(path, Some("cgroup.procs"));
+            File::options().write(true).open(file).unwrap()
+        };
         Self {
-            old,
+            old: procs(&cg_pid_get_path(0).unwrap()),
+            procs: procs(&path),
             path,
             _lock: lock,
         }
+    }
+
+    pub fn join(&self) {
+        (&self.procs).write_all(b"0").unwrap();
+    }
+
+    pub fn leave(&self) {
+        (&self.old).write_all(b"0").unwrap();
     }
 
     pub fn path(&self) -> &str {
@@ -61,7 +91,7 @@ impl TestCgroup {
 
 impl Drop for TestCgroup {
     fn drop(&mut self) {
-        let _ = cg_attach(&self.old, 0);
+        self.leave();
         let _ = cg_trim(&self.path, true);
     }
 }

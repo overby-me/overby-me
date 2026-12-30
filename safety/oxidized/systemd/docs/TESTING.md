@@ -97,6 +97,8 @@ library, and passes in any case.
 | `CRYPTSETUP_TOKEN_PLUGINS=DIRECTORY` | the same for `luks2_tokens`, with `libcryptsetup-token-mock.so` and `-mocka.so`: how to compile them is in the head of `crates/sd-luks/tests/compare/token-plugin.c` |
 | `SYSTEMD_TPM2_DEVICE_TEST=swtpm:path=SOCKET` | a software TPM for sd-tpm2: `-- --ignored --test-threads=1`. Never the TPM of your machine. `pcap:swtpm:path=SOCKET` is the same one behind a driver in C, `libtss2-tcti-pcap.so` in `$LD_LIBRARY_PATH` |
 | `SYSTEMD_OPTION_DRIVERS=process`, `SYSTEMD_DRIVER_HOST_PATH` | the unit tests of sd-pkcs11 and sd-tpm2 with [drivers in a process of their own](ARCHITECTURE.md#drivers-in-a-process-of-their-own): build systemd-driver-host first, with the same option |
+| `PRISTINE=...`, `LIBBPF=.../lib/libbpf.so.1` | upstream's package, of `upstream/systemd.nix`, and libbpf, which loads the BPF programs in it: in a virtual machine and as root, `cargo test -p systemd-core -p systemd-nsresourced -p systemd-networkd -- --ignored --test-threads=1 oracle` has them and ours [decide about the same things](TEST-OVERRIDES.md#bpf-programs-compared-with-upstreams), `$ROUNDS` random ones, `$SEED` for others. `/var/tmp` has to be on Btrfs. The harness is `crates/bpf-oracle` |
+| `PRISTINE=...`, `SWTPM=.../bin/swtpm` | upstream's package, and a TPM in software. After `cargo build -p systemd-creds -p systemd-cryptenroll`, in a virtual machine: `cargo test -p sd-tpm2 --test forged_answers -- --ignored --nocapture` [changes the answers of the TPM](TEST-OVERRIDES.md#answers-of-a-tpm-that-somebody-changes) on their way to upstream's programs and to ours. That takes up to twenty minutes, or less with `$FORGED_ANSWERS_EVERY=20`, only each twentieth change. `$FORGED_ANSWERS_LOG` is a file for how each run ends |
 | `TEST_VARLINK_IDL`, `TEST_VARLINKCTL` | upstream's `test-varlink-idl` and `varlinkctl`, for sd-varlink |
 | `UNIT_TESTS` | the directory of upstream's compiled unit tests, for sd-dns: compares mutated records |
 | `NETWORK_GPERF_DIR` | upstream's `src/network`, for networkd: are all settings of the gperf tables there? |
@@ -502,6 +504,7 @@ example, and takes the systemd as an argument: upstream's of nixpkgs passes all 
 | Test | What is in it |
 |-|-|
 | `apparmor` | services with a profile, and a policy that PID 1 loads |
+| `bpf` | units with random lists of ports, interfaces and file systems that change while they run, on a machine with ours, and then on one with upstream's: what their processes may do has to be the same |
 | `pam` | services with `PAMName=`: limits, umask, keyring, login UID, environment, messages, audit, sessions of logind, and stacks that say no. With C's systemd in `package` its report should be the same |
 | `sleep` | lid and power keys, inhibitors, hibernation into a partition and a file and back, suspend-then-hibernate with a battery |
 | `graphics` | a graphics card, input and hidraw devices that logind hands from one session to the next, on seats with terminals and without |

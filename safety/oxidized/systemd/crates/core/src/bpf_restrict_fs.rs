@@ -299,3 +299,7 @@ mod tests {
         assert_eq!(errno_of_open(proc), None);
     }
 }
+
+#[cfg(test)]
+#[path = "tests/bpf_restrict_fs_oracle.rs"]
+mod oracle;

@@ -35,6 +35,9 @@ use sd_bpf::bpf_ringbuf::RingBuffer;
 
 use nsresourced::userns_restrict::{UsernsRestrictBpf, userns_restrict_install};
 
+#[path = "userns_restrict/oracle.rs"]
+mod oracle;
+
 const REASON: &str = "this kernel runs without the BPF LSM, nothing can be tested";
 
 fn install() -> UsernsRestrictBpf {

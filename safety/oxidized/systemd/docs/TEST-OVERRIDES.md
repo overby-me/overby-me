@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 391 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 405 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -277,6 +277,63 @@ Those of `sfdisk` for GPT use a disk with physical sectors of 4096 bytes.
 What they found: attributes were refused if they had `RequiredPartition` without its second `i`, as `sfdisk` wrote it until 2.28 and still reads it, or numbers
 in hexadecimal. A number with a zero in front was taken for a decimal one. systemd-repart writes neither.
 
+### Answers of a TPM that somebody changes
+
+`crates/sd-tpm2/tests/forged_answers.rs` sits between a TPM in software and `systemd-creds` or `systemd-cryptenroll`, upstream's with tpm2-tss 4.2.2 and
+ours, and changes one answer. It does so for each answer and each of 56 changes while they encrypt a credential, with and without a storage root key in the
+TPM, decrypt it, do both with a signed policy, give a disk a key with a PIN, and unlock it. Undisturbed they send the same commands, with the same
+sessions, and neither sends or gets the secret, the PIN, or what is made of it in the clear. On 2026-12-30:
+
+| What changes | Times | Both refuse | Both go on, with the right result | Both go on, with another | Only ours refuses | Upstream's crashes |
+|-|-|-|-|-|-|-|
+| the HMAC of a session: a bit, zeros, shorter, none | 64 | 64 | 0 | 0 | 0 | 0 |
+| an HMAC where the TPM sent none | 6 | 0 | 6 | 0 | 0 | 0 |
+| its nonce: a bit, none, longer, an earlier one | 59 | 59 | 0 | 0 | 0 | 0 |
+| its attributes | 62 | 44 | 18 | 0 | 0 | 0 |
+| an encrypted parameter | 24 | 24 | 0 | 0 | 0 | 0 |
+| a parameter that is not encrypted | 326 | 111 | 188 | 11 | 2 | 14 |
+| the public part of a key and its name, those of another one | 9 | 5 | 4 | 0 | 0 | 0 |
+| the handle | 36 | 36 | 0 | 0 | 0 | 0 |
+| the response code and the tag | 1,050 | 796 | 254 | 0 | 0 | 0 |
+| the size, of all and of the parameters | 913 | 703 | 210 | 0 | 0 | 0 |
+| all of it, for an earlier answer | 205 | 147 | 27 | 0 | 29 | 2 |
+| no sessions where some were asked for | 54 | 54 | 0 | 0 | 0 | 0 |
+| sessions that nobody asked for | 132 | 0 | 22 | 0 | 110 | 0 |
+| a bit somewhere | 420 | 241 | 162 | 12 | 1 | 4 |
+| together | 3,360 | 2,284 | 891 | 23 | 142 | 20 |
+
+What both take is not protected in either: capabilities, sessions that are only a password, and whether a key was removed. The values of PCRs are not
+signed when something is sealed: then it can never be read again. Upstream's program ends with an assertion if a list of capabilities says that there is
+more and there is not, or if the values of PCRs are of other PCRs. Ours alone refuses sessions that nobody asked for, a public area that does not belong
+to its name, and the values of other PCRs than those that it asked for, where upstream's asks again.
+
+What was wrong in ours: after an answer that no TPM would give the TSS sends nothing more, but ours did, and went on where a failure does not count, as
+in `TPM2_FlushContext()`. It did not notice that a persistent key is another one than the key that it had just made persistent. And it did not look at
+the tag of an answer without sessions.
+
+### BPF programs, compared with upstream's
+
+`crates/bpf-oracle` takes upstream's compiled programs out of the files of its package, and libbpf loads them. Then both decide about the same random
+cases, on the same kernel, 7.4: each has a cgroup or a user namespace of its own, or they take turns where a program concerns the whole system. All
+answers of the kernel were the same, on 2026-12-30:
+
+| Settings | What is tried | Tries |
+|-|-|-|
+| `SocketBindAllow=`, `SocketBindDeny=` | sockets for TCP, UDP, MPTCP and IP, IPv4, IPv6 and one inside of the other, bound to ports at the ends of ranges. Up to 128 rules, or none | 384,000 sockets, 52,769 denied |
+| `RestrictNetworkInterfaces=` | what the program says about a packet of each of 65 interfaces, and packets over four of them and back. Full maps | 390,000 answers and 24,000 packets |
+| `RestrictFileSystems=` | 61 files on 15 and more kinds of file systems, pipes and namespaces among them. All names there are, and names of nothing | 2,440,000 opened, 1,119,512 denied |
+| `RestrictFileSystemAccess=` | execve(), scripts, interpreters, mmap(), mprotect(), shared memory, on tmpfs, btrfs and two overlayfs, where the devices are signed, not signed or the initramfs. ptrace() and the files of PID 1, and the maps, programs and links of the policy by their IDs | 684,560 with 400 policies, 245,208 denied |
+| user namespaces of nsresourced | 60 operations in each of 3,000 pairs, whose users are of people, services and containers, in up to 40 pieces: on file systems with and without an ID mapping, overlayfs, cgroups, subvolumes, sockets, `setgroups()`, and in one more namespace. Whether nsresourced is told that one is gone | 180,000 |
+| what networkd says about sysctls | writes by itself and by others, of values that are too long, or the same but for white space | 200,000, 118,829 reported |
+| `BindNetworkInterface=` | to which interface a new socket belongs | 10 |
+
+The lists change while sockets and connections are open. In `nixos/bpf.nix` they are those of units, and change with `systemctl set-property`, in a slice
+around the unit too, and after `daemon-reload` and `daemon-reexec`: 12 units, 50 settings, and 2,024 answers
+about ports, interfaces and files, 431 of them no.
+
+Not compared: what PID 1 itself may do under `RestrictFileSystemAccess=`, since the policy was in effect without it, and how the programs learn that a
+device is signed. TEST-90-RESTRICT-FSACCESS has signed devices, and wants the same of both.
+
 ### Ignored unit tests
 
 They are `#[ignore]`d since they need something that a plain `cargo test` must not or cannot use. The check `oxidized-systemd-unit-tests`
@@ -300,6 +357,8 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 24 | sd-tpm2 | a software TPM |
 | 13 | sd-dissect | root in a VM, mountfsd and nsresourced |
 | 9 | core, BPF programs | root in a VM |
+| 7 | core, nsresourced and networkd: [BPF programs compared with upstream's](#bpf-programs-compared-with-upstreams) | root in a VM, `/var/tmp` on Btrfs, `$PRISTINE`, `$LIBBPF` |
+| 7 | sd-tpm2: [answers of a TPM that somebody changes](#answers-of-a-tpm-that-somebody-changes) | `$SWTPM`, `$PRISTINE`, openssl and cryptsetup, and our programs |
 | 7 | nsresourced (`test-userns-restrict.c`, which no upstream suite runs either) | root in a VM, `/var/tmp` on Btrfs |
 | 7 | networkd: traffic control, bridges, a route | root in a VM |
 | 4 | networkd | `$NETDEV_DIR`, `$NETWORK_GPERF_DIR` |

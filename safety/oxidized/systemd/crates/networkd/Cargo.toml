@@ -32,6 +32,7 @@ sd-userdb = { path = "../sd-userdb" }
 sd-varlink = { path = "../sd-varlink" }
 
 [dev-dependencies]
+bpf-oracle = { path = "../bpf-oracle" }
 fuzz-harness = { path = "../fuzz-harness" }
 
 [target."cfg(systemd_shared)".dependencies]

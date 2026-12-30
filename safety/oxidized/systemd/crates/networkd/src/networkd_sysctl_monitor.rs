@@ -181,3 +181,7 @@ impl SysctlWriteEvent {
         }))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/networkd_sysctl_monitor_oracle.rs"]
+mod oracle;

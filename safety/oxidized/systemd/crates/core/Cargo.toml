@@ -29,6 +29,7 @@ sd-tpm2 = { path = "../sd-tpm2" }
 sd-varlink = { path = "../sd-varlink" }
 
 [dev-dependencies]
+bpf-oracle = { path = "../bpf-oracle" }
 fuzz-harness = { path = "../fuzz-harness" }
 
 [target."cfg(systemd_shared)".dependencies]

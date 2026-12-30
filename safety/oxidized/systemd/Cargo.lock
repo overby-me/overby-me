@@ -165,6 +165,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bpf-oracle"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sd-basic",
+]
+
+[[package]]
 name = "busctl"
 version = "0.1.0"
 dependencies = [
@@ -2564,6 +2572,7 @@ name = "systemd-core"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "bpf-oracle",
  "fuzz-harness",
  "indexmap",
  "libc",
@@ -3245,6 +3254,7 @@ name = "systemd-networkd"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "bpf-oracle",
  "fuzz-harness",
  "indexmap",
  "libc",
@@ -3324,6 +3334,7 @@ dependencies = [
 name = "systemd-nsresourced"
 version = "0.1.0"
 dependencies = [
+ "bpf-oracle",
  "indexmap",
  "libc",
  "nix",

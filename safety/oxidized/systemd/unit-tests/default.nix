@@ -33,6 +33,8 @@
       [ "$PWD" = ${source} ]
       export CARGO_TARGET_DIR=$PWD/target
       cargo test --workspace --frozen --no-run --message-format=json -j $NIX_BUILD_CORES >messages.json
+      # The line above only builds programs of crates that have a directory with tests. One of sd-tpm2 runs this one.
+      cargo build -p systemd-cryptenroll --frozen --message-format=json -j $NIX_BUILD_CORES >>messages.json
       runHook postBuild
     '';
 
@@ -356,6 +358,8 @@ in
         NETWORK_GPERF_DIR = "${upstreamSource}/src/network";
         UNIT_TESTS = "${pristine}/usr/lib/systemd/tests/unit-tests";
         SWTPM = lib.getExe pkgs.swtpm;
+        # All of them take twenty minutes.
+        FORGED_ANSWERS_EVERY = "20";
         TPM2TSS_TESTS = testsOfLibraries.tpm2-tss;
         TEST_VARLINK_IDL = "${pristine}/usr/lib/systemd/tests/unit-tests/test-varlink-idl";
         TEST_VARLINKCTL = "${pristine}/usr/bin/varlinkctl";

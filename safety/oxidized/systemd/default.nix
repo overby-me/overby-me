@@ -59,6 +59,7 @@ in {
             package = pkgs.oxidized-systemd;
           })) [
         "apparmor"
+        "bpf"
         "sleep"
         "graphics"
         "radios"

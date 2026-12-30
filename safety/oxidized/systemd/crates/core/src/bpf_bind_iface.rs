@@ -173,3 +173,7 @@ mod tests {
         assert_eq!(bound_ifindex(), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "tests/bpf_bind_iface_oracle.rs"]
+mod oracle;

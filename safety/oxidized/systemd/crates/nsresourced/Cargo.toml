@@ -32,5 +32,8 @@ sd-shared = { path = "../sd-shared" }
 sd-userdb = { path = "../sd-userdb" }
 sd-varlink = { path = "../sd-varlink" }
 
+[dev-dependencies]
+bpf-oracle = { path = "../bpf-oracle" }
+
 [target."cfg(systemd_shared)".dependencies]
 systemd-shared = { path = "../systemd-shared" }

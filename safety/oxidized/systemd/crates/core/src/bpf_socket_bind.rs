@@ -403,3 +403,7 @@ mod tests {
         assert!(is_allowed(false, Tcp, 6666));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/bpf_socket_bind_oracle.rs"]
+mod oracle;

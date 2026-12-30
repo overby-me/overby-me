@@ -1024,3 +1024,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/bpf_restrict_fsaccess_oracle.rs"]
+mod oracle;

@@ -1,0 +1,11 @@
+[package]
+name = "bpf-oracle"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later"
+description = "Upstream's compiled BPF programs, for unit tests that compare what they decide with what ours decide"
+
+[dependencies]
+libc = "0.2"
+sd-basic = { path = "../sd-basic" }
