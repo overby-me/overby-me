@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 350 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 357 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -195,6 +195,10 @@ three more.
 | pcre2 10.49, `testdata/testinput*`: 1, 2, 4, 5, 9, 10, 15, 21, 22, 26 and 27 | data | 11,124 | 8,702 | 8,701 | they set options of the library that no pattern can set (extended classes 543, partial matches 586, callouts, anchors), or are about its functions to replace text (667) and to copy groups. The one that fails wants an error for less memory than ours needs |
 | pcre2 10.49, the same for its other matcher, `pcre2_dfa_match()`: 6 and 7 | data | 3,500 | 3,079 | 3,076 | the same reasons, and 10 patterns that this matcher refuses. It tells all matches at a place, so ours has to be one of them. The three that fail do so with `pcre2_match()` as well |
 | pcre2 10.49, the others: 3, 8, 11 to 14, 16 to 20, 23 to 25, 28 and 29 | not run | | 0 | 0 | about a locale, the size of compiled patterns, 16 and 32 bits, JIT, the POSIX functions, compiled patterns in files, a build without `\C`, conversion of globs, EBCDIC |
+| libarchive 3.8.10, `test_write_format_{7zip,iso9660}*.c`, 35 of the 936 | run, with ours in place of the library | 35 | 16 | 16 | they want another compression than LZMA (12), options for ISO 9660 such as a boot image (5), a birth time and the number of links, neither of which systemd says (1), or a private function (1) |
+
+libarchive's programs get the functions that write from `examples/libarchive_interface.rs`, a small library over ours that is never installed,
+and those that read from libarchive.
 
 ### Tests of p11-kit
 
@@ -248,9 +252,9 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
 | Number | Where | Needs |
 |-|-|-|
-| 88 | 37 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
+| 89 | 37 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
-| 22 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$PCRE2_TESTS`, `$UNICODE_DATA`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE` |
+| 23 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$PCRE2_TESTS`, `$UNICODE_DATA`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE` |
 | 14 | sd-http, sd-tls and journal-remote: compared with libcurl, [curl's own tests, x509-limbo, those of BoringSSL and OpenSSL, and tlsfuzzer](#tests-of-the-c-libraries) | `$LIBCURL`, and some minutes for one, `$CURL_TESTS`, and perl, stunnel, nghttpx and openssl for one, `$LIMBO`, `$LIBCRYPTO` and `$LIBGNUTLS`, `$BORINGSSL_TESTS`, `$OPENSSL_TESTS`, `$TLSFUZZER` |
 | 4 | sd-pam: compared with libpam, with upstream's pam_systemd.so, and [Linux-PAM's own tests](#tests-of-the-c-libraries) | `$LIBPAM`, `$PAM_SYSTEMD`, `$LINUX_PAM_TESTS` |
 | 25 | sd-shared and resolved: OpenSSL and the crates of `CRYPTO=rust` compared, with random input, [the vectors of OpenSSL and Wycheproof](#tests-of-the-c-libraries) and certificates of others | libcrypto, libssl, `openssl`, `$OPENSSL_TESTS`, `$WYCHEPROOF`, `$CERTIFICATES` |
@@ -269,7 +273,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 7 | sd-varlink | upstream's `test-varlink-idl` and `varlinkctl` |
 | 2 | core, D-Bus | `$DUMP_BUS_INTERFACES`, dbus-daemon |
 | 11 | sd-idn, one of them [libidn2's own tests](#tests-of-the-c-libraries) | `$LIBIDN2`, `$LIBIDN2_TESTS`, or the data of Unicode in `$UNICODE_DATA`, `$UNICODE_IDNA` and `$IDNA_TEST` |
-| 5 | sd-archive, one of them [libarchive's own tests](#tests-of-the-c-libraries) | `$LIBARCHIVE`, `$LIBARCHIVE_PROGRAMS` |
+| 10 | sd-archive: comparisons with libarchive, [its own tests](#tests-of-the-c-libraries), and what others make of our archives | `$LIBARCHIVE`, `$LIBARCHIVE_PROGRAMS`, `$LIBARCHIVE_WRITER_TESTS`, `$ARCHIVE_READERS`, and one of them root |
 | 6 | sd-crypt-hash, two of them [libxcrypt's own tests](#tests-of-the-c-libraries) | `$LIBCRYPT`, `$LIBXCRYPT_TESTS`, `$LIBXCRYPT_PROGRAMS` |
 | 6 | sd-pwquality, two of them [cracklib's own tests](#tests-of-the-c-libraries) | `$LIBPWQUALITY`, `$LIBCRACK`, `$CRACKLIB_DICT`, `$CRACKLIB_TESTS` |
 | 5 | sd-xkb, one of them [libxkbcommon's own tests](#tests-of-the-c-libraries) | `$LIBXKBCOMMON`, `$XKB_CONFIG_ROOT`, `$LIBXKBCOMMON_TESTS` |

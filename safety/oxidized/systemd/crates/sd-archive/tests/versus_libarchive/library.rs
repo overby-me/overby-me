@@ -78,6 +78,7 @@ functions! {
     archive_read_support_filter_all: fn(P) -> c_int;
     archive_read_support_format_cpio: fn(P) -> c_int;
     archive_read_support_format_raw: fn(P) -> c_int;
+    archive_read_support_format_iso9660: fn(P) -> c_int;
     archive_read_support_format_tar: fn(P) -> c_int;
     archive_read_support_format_zip: fn(P) -> c_int;
     archive_write_close: fn(P) -> c_int;
@@ -146,23 +147,30 @@ impl LibArchive {
     }
 
     pub fn read(&self, file: &OwnedFd) -> Vec<Dump> {
-        self.read_formats(file, false)
+        self.read_formats(file, |a| unsafe {
+            (self.archive_read_support_format_tar)(a);
+            (self.archive_read_support_format_cpio)(a);
+        })
     }
 
     pub fn read_zip(&self, file: &OwnedFd) -> Vec<Dump> {
-        self.read_formats(file, true)
+        self.read_formats(file, |a| unsafe {
+            (self.archive_read_support_format_zip)(a);
+        })
     }
 
-    fn read_formats(&self, file: &OwnedFd, zip: bool) -> Vec<Dump> {
+    /// Of an ISO 9660 image
+    pub fn read_image(&self, file: &OwnedFd) -> Vec<Dump> {
+        self.read_formats(file, |a| unsafe {
+            (self.archive_read_support_format_iso9660)(a);
+        })
+    }
+
+    fn read_formats(&self, file: &OwnedFd, support: impl Fn(P)) -> Vec<Dump> {
         let mut l = Vec::new();
         unsafe {
             let a = (self.archive_read_new)();
-            if zip {
-                (self.archive_read_support_format_zip)(a);
-            } else {
-                (self.archive_read_support_format_tar)(a);
-                (self.archive_read_support_format_cpio)(a);
-            }
+            support(a);
             if (self.archive_read_open_fd)(a, file.as_raw_fd(), 65536) != 0 {
                 l.push(Dump::Error(self.error(a)));
             } else {

@@ -402,7 +402,12 @@ libcryptsetup 2.8.8 then.
   its ACL, and a cpio archive 256 MiB of names of files that wait for further links. An attribute or a file counts at least 128 bytes there.
   C goes on until there is no memory left.
 - **Accepted**: `systemd-dissect --make-archive` compresses with zlib-rs for `.tar.gz` and `.zip`. The contents are the same, the bytes are not.
-- **Gap**: `systemd-dissect --make-archive` does not write `.iso` and `.7z`.
+- **Fixed**: `systemd-dissect --make-archive` with an `.iso`: a symbolic link whose target is so long that it needs several fields of Rock Ridge
+  points where it should, libarchive loses a slash if the second one starts with it. Directories can be so deep that they are too deep once
+  more after they moved to `rr_moved`, where C gives up, and there can be other files in front of a directory of that name, where C crashes.
+  Two files whose names only differ in a dot at the end have different short names.
+- **Fixed**: `systemd-dissect --make-archive` with a `.7z` refuses every name that is not in the character set of the locale. C does not notice it
+  for the first file that has contents, and writes other characters.
 - **Gap**: Network Time Security, which the old timesyncd of this port had, is gone. Upstream has no such thing.
 
 ## Small programs

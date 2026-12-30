@@ -17,7 +17,7 @@ Each line only depends on lines above it, and all depend on sd-basic.
 | `sd-basic` | `src/basic`, `src/fundamental`, the part of `src/shared` that needs no event loop, bus or Varlink | strings, files, processes, mounts, logging, unit files, parsers, namespaces, seccomp, credentials, JSON |
 | `sd-compress` | `src/basic/compress.c`, and the libraries it needs | xz, LZ4, Zstandard, gzip, bzip2 |
 | `sd-crypto` | libcrypto's role, with one of the [build options](#build-options) | digests, ciphers, keys, certificates and PKCS#7, from [crates](#cryptography) |
-| `sd-archive` | the part of libarchive that `tar-util.c` uses | reads tar and cpio, writes tar and zip |
+| `sd-archive` | the part of libarchive that `tar-util.c` uses | reads tar and cpio, writes tar, zip, 7z and ISO 9660 |
 | `sd-crypt-hash` | libxcrypt, and `libcrypt-util.c` | hashes of passwords: yescrypt, scrypt, bcrypt, SHA-2, SM3, MD5 |
 | `sd-pwquality` | libpwquality, cracklib and `password-quality-util.c` | checks new passwords and suggests some |
 | `sd-xkb` | the part of libxkbcommon that compiles keymaps | says whether there is a keyboard layout |

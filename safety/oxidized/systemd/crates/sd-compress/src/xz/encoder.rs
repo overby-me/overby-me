@@ -1,4 +1,4 @@
-//! The encoder of LZMA2, from `lzma2_encoder.c`, `lzma_encoder*.c` and `src/liblzma/rangecoder` of liblzma 5.8.4 (0BSD,
+//! The encoders of LZMA and LZMA2, from `lzma2_encoder.c`, `lzma_encoder*.c` and `src/liblzma/rangecoder` of liblzma 5.8.4 (0BSD,
 //! by Igor Pavlov and Lasse Collin). With the same options the output is the same.
 
 use std::ops::Range;
@@ -12,6 +12,8 @@ use super::lzma::{
 use super::match_finder::{Finder, Match, MatchFinder, OPTS, Options};
 
 const CHUNK_MAX: usize = 1 << 16;
+/// Another symbol may not fit into a chunk of this size.
+const CHUNK_FULL: usize = CHUNK_MAX - (OPTS + 1);
 const UNCOMPRESSED_MAX: usize = 1 << 21;
 /// lc = 3, lp = 0, pb = 2, which all presets have.
 const LC: u32 = 3;
@@ -20,8 +22,11 @@ const PROPS: u8 = 2 * 45 + 3;
 
 impl Options {
     /// `level` is from 0 to 9.
-    pub fn preset(level: usize) -> Option<Self> {
-        let log = *[18, 20, 21, 22, 22, 23, 23, 24, 25, 26].get(level)?;
+    pub const fn preset(level: usize) -> Option<Self> {
+        if level > 9 {
+            return None;
+        }
+        let log = [18, 20, 21, 22, 22, 23, 23, 24, 25, 26][level];
         let fast = level <= 3;
         Some(Self {
             dict_size: 1 << log,
@@ -721,9 +726,9 @@ impl Lzma {
         }
     }
 
-    /// Goes on until there is too little data for the match finder, which gives false, or until the chunk is full: if its
-    /// size gets close to the maximum, or the position in the buffer reaches `limit`.
-    fn encode(&mut self, mf: &mut MatchFinder, limit: usize) -> bool {
+    /// Goes on until there is too little data for the match finder, which gives false, or until the output reaches `max_size`
+    /// or the position in the buffer `limit`.
+    fn encode(&mut self, mf: &mut MatchFinder, limit: usize, max_size: usize) -> bool {
         if !self.started {
             if mf.read_pos >= mf.read_limit {
                 return false;
@@ -736,7 +741,7 @@ impl Lzma {
             self.position = 1;
             self.started = true;
         }
-        while mf.encode_pos() < limit && self.rc.size() < CHUNK_MAX - (OPTS + 1) {
+        while mf.encode_pos() < limit && self.rc.size() < max_size {
             if mf.read_pos >= mf.read_limit {
                 if !mf.finishing {
                     return false;
@@ -1140,7 +1145,7 @@ impl Lzma2 {
         }
         let start = self.mf.encode_pos();
         let limit = (start + UNCOMPRESSED_MAX - self.uncompressed).saturating_sub(MATCH_LEN_MAX);
-        let is_complete = self.lzma.encode(&mut self.mf, limit);
+        let is_complete = self.lzma.encode(&mut self.mf, limit, CHUNK_FULL);
         self.uncompressed += self.mf.encode_pos() - start;
         if !is_complete {
             return;
@@ -1173,5 +1178,53 @@ impl Lzma2 {
         }
         self.need_dict_reset = false;
         self.uncompressed = 0;
+    }
+}
+
+/// One stream of LZMA without a header, as 7-Zip has it: with the options of level 6, and a marker at the end.
+pub struct LzmaEncoder {
+    mf: MatchFinder,
+    lzma: Lzma,
+}
+
+impl Default for LzmaEncoder {
+    fn default() -> Self {
+        Self {
+            mf: MatchFinder::new(&Self::OPTIONS, None),
+            lzma: Lzma::new(&Self::OPTIONS),
+        }
+    }
+}
+
+impl LzmaEncoder {
+    const OPTIONS: Options = match Options::preset(6) {
+        Some(o) => o,
+        None => panic!(),
+    };
+
+    /// What a decoder has to know: lc, lp and pb, and the size of the window.
+    pub const PROPERTIES: [u8; 5] = {
+        let [a, b, c, d] = Self::OPTIONS.dict_size.to_le_bytes();
+        [PROPS, a, b, c, d]
+    };
+
+    /// Appends to `out` what is ready.
+    pub fn write(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        self.encode(data, false, out);
+    }
+
+    pub fn finish(mut self, out: &mut Vec<u8>) {
+        self.encode(&[], true, out);
+        self.lzma
+            .encode_symbol(&self.mf, Symbol::Match(u32::MAX), MATCH_LEN_MIN);
+        out.append(&mut self.lzma.rc.finish());
+    }
+
+    fn encode(&mut self, mut input: &[u8], finish: bool, out: &mut Vec<u8>) {
+        while !input.is_empty() || finish && !self.mf.finishing {
+            self.mf.fill(&mut input, finish);
+            self.lzma.encode(&mut self.mf, usize::MAX, usize::MAX);
+            out.append(&mut self.lzma.rc.out);
+        }
     }
 }

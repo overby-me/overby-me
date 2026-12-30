@@ -21,6 +21,9 @@ mod window;
 mod xz;
 mod zstd;
 
+pub use xz::crc32;
+pub use xz::encoder::LzmaEncoder;
+
 string_table! {
     /// The names are those importd uses, the variants have the numbers that the journal stores.
     #[derive(Default)]

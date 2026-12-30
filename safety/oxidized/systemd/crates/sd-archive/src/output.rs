@@ -1,8 +1,13 @@
 //! `archive_write.c` and `archive_write_open_fd.c`, the part below the formats: compression, and blocks.
 
+use std::fs::File;
+use std::io::Write;
 use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::unix::fs::FileExt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use nix::fcntl::OFlag;
+use sd_basic::tmpfile_util::open_tmpfile_unlinkable;
 use sd_compress::{Compression, Compressor};
 
 use crate::{Error, Result};
@@ -131,5 +136,47 @@ impl<'a> Output<'a> {
             self.buffer.resize(self.buffer.len() + missing as usize, 0);
         }
         self.flush(1)
+    }
+}
+
+/// Contents that have to wait for what comes before them in the archive and depends on them.
+#[derive(Default)]
+pub(crate) struct Temporary {
+    file: Option<File>,
+    pub size: u64,
+}
+
+impl Temporary {
+    pub fn write(&mut self, data: &[u8]) -> Result {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let file = match &mut self.file {
+            Some(f) => f,
+            none => none.insert(
+                open_tmpfile_unlinkable(None, OFlag::O_RDWR | OFlag::O_CLOEXEC)
+                    .map_err(|_e| Error::from("Couldn't create temporary file"))?
+                    .into(),
+            ),
+        };
+        file.write_all(data)
+            .map_err(|_e| Error::from("write function failed"))?;
+        self.size += data.len() as u64;
+        Ok(())
+    }
+
+    /// Writes a part of it to the archive.
+    pub fn copy(&self, offset: u64, size: u64, out: &mut Output) -> Result {
+        let mut buffer = vec![0; BUFFER_SIZE.min(size as usize)];
+        let (mut at, end) = (offset, offset + size);
+        while at < end {
+            let n = (end - at).min(BUFFER_SIZE as u64) as usize;
+            let file = self.file.as_ref().ok_or("Can't read temporary file")?;
+            file.read_exact_at(&mut buffer[..n], at)
+                .map_err(|_e| Error::from("Can't read temporary file"))?;
+            out.write(&buffer[..n])?;
+            at += n as u64;
+        }
+        Ok(())
     }
 }

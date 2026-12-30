@@ -3,7 +3,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::AsFd;
 use std::process::Command;
 
-use sd_basic::hexdecoct::unhexmem;
+use sd_basic::hexdecoct::{hexmem, unhexmem};
 use sd_basic::path_util::find_executable;
 use sd_basic::random_util::random_bytes;
 use sd_basic::sha256::sha256_direct_hex;
@@ -619,6 +619,28 @@ fn xz_presets() {
     assert_eq!(
         sha256_direct_hex(compress_push(c, &data)),
         "d4faa0726123bf38251d33ffeaecd0223680fedd51408f478af97cc4e7d2a6e5"
+    );
+}
+
+/// The output is the same as that of `lzma_raw_encoder()` with the preset 6.
+#[test]
+fn lzma1() {
+    let data = lines(6000);
+    let compress = |data: &[u8]| {
+        let (mut e, mut out) = (LzmaEncoder::default(), Vec::new());
+        data.chunks(1000).for_each(|d| e.write(d, &mut out));
+        e.finish(&mut out);
+        out
+    };
+    assert_eq!(LzmaEncoder::PROPERTIES, [0x5d, 0, 0, 0x80, 0]);
+    assert_eq!(hexmem(&compress(b"")), "0083fffbffffc0000000");
+    assert_eq!(
+        hexmem(&compress(b"aaaaaaaab")),
+        "0030ea94a0fffffffff0000000"
+    );
+    assert_eq!(
+        sha256_direct_hex(compress(&data)),
+        "fca0d35c489e483bc6efaf2be1ef0022ba655b75275c59fd7b421f4278a8dc12"
     );
 }
 

@@ -1,6 +1,6 @@
 //! `archive_write_set_format_zip.c`: zip with deflate, as Info-ZIP has it on Unix.
 
-use sd_compress::{Compression, Compressor};
+use sd_compress::{Compression, Compressor, crc32};
 
 use crate::charset::Charset;
 use crate::entry::Entry;
@@ -64,14 +64,6 @@ impl Deflate {
         let crc = self.buffer.first_chunk().copied().unwrap_or_default();
         Ok((end, u32::from_le_bytes(crc)))
     }
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    !data.iter().fold(!0, |crc, b| {
-        (0..8).fold(crc ^ u32::from(*b), |c, _| {
-            c >> 1 ^ (0xEDB8_8320 & (c & 1).wrapping_neg())
-        })
-    })
 }
 
 /// `__archive_unix_to_dos()`: local time from 1980 on, in steps of two seconds.
@@ -198,7 +190,7 @@ impl Zip {
                 e.version = 45;
             }
         } else {
-            e.crc = crc32(target);
+            e.crc = crc32(0, target);
             e.uncompressed = size;
             e.compressed = size;
         }

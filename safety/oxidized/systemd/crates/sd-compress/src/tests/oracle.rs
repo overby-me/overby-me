@@ -94,7 +94,10 @@ fn compress_ours(c: Compression, pieces: &[&[u8]]) -> Vec<u8> {
 }
 
 fn compress_theirs(c: Compression, pieces: &[&[u8]]) -> Vec<u8> {
-    let mut compressor = libraries::compressor_new(c).unwrap();
+    push_theirs(libraries::compressor_new(c).unwrap(), pieces)
+}
+
+fn push_theirs(mut compressor: libraries::Compressor, pieces: &[&[u8]]) -> Vec<u8> {
     let (mut out, mut buffer) = (Vec::new(), Vec::new());
     for piece in pieces {
         compressor.start(piece, &mut buffer).unwrap();
@@ -322,4 +325,27 @@ fn raw_deflate() {
         }
     }
     println!("18000 calls, {n_accepted} accepted");
+}
+
+/// What the header and the contents of a 7-Zip archive are
+#[test]
+#[ignore = "needs $COMPRESSION_LIBRARIES"]
+fn lzma1() {
+    libraries::load();
+    let mut random = Random(0x1234_5678_9abc_def1);
+    let mut size = 0;
+    // The last ones are larger than the window.
+    let sizes = [100, 5000, 200_000, 1 << 20].map(|n| [n; 50]);
+    for max in sizes.concat().into_iter().chain([1 << 25; 4]) {
+        let data = random.data(max);
+        let pieces = random.pieces(&data);
+        let mut encoder = LzmaEncoder::default();
+        let mut ours = Vec::new();
+        pieces.iter().for_each(|p| encoder.write(p, &mut ours));
+        encoder.finish(&mut ours);
+        let theirs = push_theirs(libraries::compressor_new_lzma1().unwrap(), &pieces);
+        assert!(ours == theirs, "{} bytes, less than {max}", data.len());
+        size += data.len();
+    }
+    println!("204 streams of {size} bytes");
 }

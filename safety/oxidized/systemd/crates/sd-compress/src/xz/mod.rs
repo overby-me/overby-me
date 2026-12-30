@@ -8,7 +8,7 @@ use filters::Filter;
 use match_finder::{Finder, Options};
 
 mod decoder;
-mod encoder;
+pub(super) mod encoder;
 mod filters;
 mod lzma;
 mod match_finder;
@@ -54,7 +54,8 @@ const CRC64: [[u64; 256]; 8] = {
     tables
 };
 
-fn crc32(crc: u32, data: &[u8]) -> u32 {
+/// Goes on from `crc`, which is 0 at the start.
+pub fn crc32(crc: u32, data: &[u8]) -> u32 {
     let (words, rest) = data.as_chunks::<8>();
     let mut crc = !crc;
     for word in words {

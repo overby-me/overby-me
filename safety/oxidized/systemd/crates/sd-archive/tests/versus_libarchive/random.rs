@@ -489,6 +489,132 @@ impl Random {
         s.into_bytes()
     }
 
+    /// A tree with names that become the same ones, and with many levels. None ends with a dot, not even when it is cut:
+    /// for libarchive it is less than the same name without it, and that is less than it as well, so its order depends on chance.
+    pub fn image_entries(&mut self) -> Vec<New> {
+        const NAMES: [&str; 28] = [
+            "a",
+            "A",
+            "b",
+            "c",
+            "d",
+            "_",
+            ".a",
+            ".A.b",
+            "a.b",
+            "a.c",
+            "a.B",
+            "a.txt",
+            "a.text",
+            "a.b.c",
+            "a b",
+            "a:b",
+            "a?b",
+            "e\u{301}",
+            "\u{e9}",
+            "日本",
+            "\u{1F600}",
+            "longfilename1.txt",
+            "longfilename2.txt",
+            "longfilename",
+            "longfilename2",
+            "rr_moved",
+            "abcdefgh.xyz",
+            "x-1.tar.gz",
+        ];
+        let mut directories = vec![String::from(".")];
+        let mut l = vec![New {
+            pathname: b".".to_vec(),
+            mode: 0o40755,
+            ..New::default()
+        }];
+        let n = self.pick(&[3, 10, 40, 150]);
+        let is_deep = self.chance(3);
+        for _ in 0..self.below(n) {
+            let at = if is_deep && !self.chance(4) {
+                directories.len() - 1
+            } else {
+                self.below(directories.len())
+            };
+            let mut name = self.pick(&NAMES).to_owned();
+            match self.below(40) {
+                0 => name = name.repeat(self.below(120) + 1),
+                // With 63 they would be cut behind the dot.
+                1 => {
+                    let n = self.pick(&[60, 61, 62, 64, 65]);
+                    name = "x".repeat(n) + self.pick(&["", ".b", ".bcde"]);
+                }
+                2 => name = "日".repeat(60 + self.below(8)) + &name,
+                3..10 => name = format!("{name}{}", self.below(100)),
+                _ => {}
+            }
+            let slash = self.pick(&["/", "/", "/", "/", "//", "/./", "/x/../"]);
+            let path = format!("{}{slash}{name}", directories[at]);
+            let kind = self.pick(&[
+                0o100000, 0o100000, 0o40000, 0o40000, 0o40000, 0o120000, 0o20000, 0o60000, 0o10000,
+            ]);
+            let mut e = New {
+                pathname: path.clone().into_bytes(),
+                mode: kind | self.below(0o10000) as u32,
+                uid: self.pick(&[0, 1000, 0xFFFF_FFFE]),
+                gid: self.pick(&[0, 100, 0xFFFF_FFFE]),
+                mtime: (self.pick(&[0, -1, 1_700_000_000, 0x1_FFFF_FFFF]), 5),
+                ctime: (self.pick(&[0, 1_700_000_000]), 0),
+                ..New::default()
+            };
+            match kind {
+                0o40000 => directories.push(path),
+                0o120000 => {
+                    let target = (0..self.pick(&[1, 2, 5, 60])).map(|_| {
+                        let part = self.pick(&[
+                            "/",
+                            "/",
+                            "..",
+                            "../",
+                            ".",
+                            "./",
+                            "a",
+                            "bc",
+                            ".b",
+                            "...",
+                            "日本",
+                            "0123456789",
+                            "//",
+                        ]);
+                        part.repeat(self.pick(&[1, 1, 1, 3, 30]))
+                    });
+                    let target: String = target.collect();
+                    e.symlink = Some(target.chars().take(1300).collect::<String>().into_bytes());
+                }
+                0o20000 | 0o60000 => {
+                    let n = [0, 1, 8, 262143, 0xFFFFF];
+                    e.rdev = Some((self.pick(&n), self.pick(&n)));
+                }
+                0o100000 => {
+                    let n = self.pick(&[0, 1, 2047, 2048, 2049, 9000]);
+                    e.size = Some(n as i64);
+                    e.data = vec![self.below(256) as u8; self.pick(&[n, n, n, n / 2, 0, n + 1])];
+                }
+                _ => {}
+            }
+            if self.chance(30) {
+                e = New {
+                    hardlink: Some(b"a".to_vec()),
+                    pathname: e.pathname,
+                    ..New::default()
+                };
+                directories.retain(|d| d.as_bytes() != e.pathname);
+            }
+            l.push(e);
+        }
+        // Then some of the directories have no entry.
+        if self.chance(10) {
+            let start = self.below(l.len());
+            l.rotate_left(start);
+        }
+        l
+    }
+
     /// What systemd has from a file system.
     pub fn entries(&mut self) -> Vec<New> {
         let mut l = vec![New {

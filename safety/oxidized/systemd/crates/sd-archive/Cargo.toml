@@ -13,8 +13,14 @@ targets = ["lib"]
 crate-type = ["cdylib"]
 name = "archive_beside"
 
+# The same for the tests of what writes 7z and ISO 9660, see tests/upstream_writers.rs
+[[example]]
+crate-type = ["cdylib"]
+name = "libarchive_interface"
+
 [dependencies]
 libc = "0.2"
+nix = { version = "0.31", features = ["fs", "user"] }
 sd-basic = { path = "../sd-basic" }
 sd-compress = { path = "../sd-compress" }
 

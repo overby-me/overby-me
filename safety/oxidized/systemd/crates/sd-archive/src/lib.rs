@@ -2,7 +2,8 @@
 //!
 //! - [`Reader`] reads tar (the old ones, ustar, pax, GNU, Solaris and star, with all their ways to write long names, holes, ACLs and
 //!   extended attributes) and cpio (binary, odc, newc, crc, afio), not compressed.
-//! - [`Writer`] writes pax, and what the suffix of a file name stands for: tar, also compressed, and zip.
+//! - [`Writer`] writes pax, and what the suffix of a file name stands for: tar, also compressed, zip, 7z, and
+//!   ISO 9660.
 //!
 //! The bytes that are written, what is made of a damaged archive, and the texts of errors and warnings are the library's. Not here
 //! are its other formats, options, passwords, and names in the archive that nobody asks for (of users and groups).
@@ -22,6 +23,8 @@ mod read;
 mod read_cpio;
 mod read_tar;
 mod write;
+mod write_7zip;
+mod write_iso9660;
 mod write_pax;
 mod write_zip;
 

@@ -266,6 +266,8 @@ in
         LIBFDISK = "${lib.getLib pkgs.util-linux}/lib/libfdisk.so.1";
         LIBARCHIVE = "${lib.getLib pkgs.libarchive}/lib/libarchive.so.13";
         LIBARCHIVE_TESTS = "${pkgs.libarchive.src}/libarchive/test";
+        LIBARCHIVE_WRITER_TESTS = import ./libarchive.nix {inherit pkgs;};
+        ARCHIVE_READERS = lib.makeBinPath (with pkgs; [_7zz libarchive xorriso]);
         LIBCRYPT = "${pkgs.libxcrypt-legacy}/lib/libcrypt.so.1";
         LIBXCRYPT_TESTS = libxcryptTests;
         LIBARCHIVE_PROGRAMS = testsOfLibraries.libarchive;

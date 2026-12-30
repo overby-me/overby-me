@@ -7,6 +7,8 @@ use sd_compress::Compression;
 use crate::charset::Charset;
 use crate::entry::Entry;
 use crate::output::Output;
+use crate::write_7zip::SevenZip;
+use crate::write_iso9660::Iso9660;
 use crate::write_pax::Pax;
 use crate::write_zip::Zip;
 use crate::{Error, Result};
@@ -15,6 +17,8 @@ use crate::{Error, Result};
 enum Format {
     Pax(Box<Pax>),
     Zip(Box<Zip>),
+    SevenZip(Box<SevenZip>),
+    Iso9660(Box<Iso9660>),
     /// ar and cpio cannot have what comes first in every archive of systemd's: a directory, or one without a size.
     Ar {
         started: bool,
@@ -56,6 +60,10 @@ fn by_suffix(filename: &str) -> Result<(Format, Compression)> {
     let has = |suffix: &str| filename.ends_with(suffix);
     if has(".zip") || has(".jar") {
         Ok((Format::Zip(Box::default()), Compression::None))
+    } else if has(".7z") {
+        Ok((Format::SevenZip(Box::default()), Compression::None))
+    } else if has(".iso") {
+        Ok((Format::Iso9660(Box::default()), Compression::None))
     } else if has(".cpio") {
         Ok((Format::Cpio, Compression::None))
     } else if has(".a") || has(".ar") {
@@ -107,6 +115,8 @@ impl Writer<'_> {
         match &mut self.format {
             Format::Pax(f) => f.write_header(out, charset, entry)?,
             Format::Zip(f) => f.write_header(out, charset, entry)?,
+            Format::SevenZip(f) => f.write_header(charset, entry)?,
+            Format::Iso9660(f) => f.write_header(charset, entry)?,
             Format::Ar { started } => {
                 if !*started {
                     *started = true;
@@ -125,6 +135,8 @@ impl Writer<'_> {
         match &mut self.format {
             Format::Pax(f) => f.write_data(&mut self.out, data),
             Format::Zip(f) => f.write_data(&mut self.out, data),
+            Format::SevenZip(f) => f.write_data(data),
+            Format::Iso9660(f) => f.write_data(data),
             Format::Ar { .. } | Format::Cpio => Ok(()),
         }
     }
@@ -136,6 +148,8 @@ impl Writer<'_> {
         match &mut self.format {
             Format::Pax(f) => f.finish_entry(&mut self.out),
             Format::Zip(f) => f.finish_entry(&mut self.out),
+            Format::SevenZip(f) => f.finish_entry(),
+            Format::Iso9660(f) => f.finish_entry(),
             Format::Ar { .. } | Format::Cpio => Ok(()),
         }
     }
@@ -149,6 +163,8 @@ impl Writer<'_> {
         match &mut self.format {
             Format::Pax(_) => self.out.write_zeros(1024)?,
             Format::Zip(f) => f.finish(&mut self.out)?,
+            Format::SevenZip(f) => f.finish(&mut self.out)?,
+            Format::Iso9660(f) => f.finish(&mut self.out, &self.charset)?,
             Format::Ar { .. } | Format::Cpio => {}
         }
         self.out.finish()

@@ -38,11 +38,23 @@ const LZMA_CHECK_CRC64: c_int = 4;
 const LZMA_TELL_UNSUPPORTED_CHECK: u32 = 0x02;
 const LZMA_CONCATENATED: u32 = 0x08;
 
+/// `lzma_options_lzma`, of which only the library knows the contents
+type LzmaOptions = [u64; 32];
+
+/// `lzma_filter`
+#[repr(C)]
+struct LzmaFilter {
+    id: u64,
+    options: *const LzmaOptions,
+}
+
 dlsym_table! {
     struct Lzma("liblzma.so.5", without note) {
         lzma_code: fn(*mut LzmaStream, c_int) -> c_int,
         lzma_easy_encoder: fn(*mut LzmaStream, u32, c_int) -> c_int,
         lzma_end: fn(*mut LzmaStream),
+        lzma_lzma_preset: fn(*mut LzmaOptions, u32) -> u8,
+        lzma_raw_encoder: fn(*mut LzmaStream, *const LzmaFilter) -> c_int,
         lzma_stream_decoder: fn(*mut LzmaStream, u64, u32) -> c_int,
     }
 }
@@ -391,6 +403,32 @@ pub fn decompressor_new(type_: Compression) -> Result<Decompressor> {
     Ok(Compressor {
         codec,
         encoding: false,
+        finished: false,
+    })
+}
+
+/// Without a header, as libarchive has it in 7-Zip
+pub fn compressor_new_lzma1() -> Result<Compressor> {
+    const LZMA_FILTER_LZMA1: u64 = 0x4000_0000_0000_0001;
+    let lib = Lzma::get(LOG_ERR)?;
+    let mut options = [0; 32];
+    // SAFETY: the structure is smaller than the array.
+    assert_eq!(
+        unsafe { (lib.lzma_lzma_preset)(&mut options, LZMA_PRESET_DEFAULT) },
+        0
+    );
+    let filters = [(LZMA_FILTER_LZMA1, &raw const options), (u64::MAX, null())]
+        .map(|(id, options)| LzmaFilter { id, options });
+    // SAFETY: LZMA_STREAM_INIT is zero.
+    let mut s = unsafe { zeroed::<LzmaStream>() };
+    // SAFETY: the structure is initialized as documented, and the filters are only read in this call.
+    let r = unsafe { (lib.lzma_raw_encoder)(stream(&mut s), filters.as_ptr()) };
+    if r != LZMA_OK {
+        return Err(Errno::EIO);
+    }
+    Ok(Compressor {
+        codec: Codec::Xz(lib, s),
+        encoding: true,
         finished: false,
     })
 }

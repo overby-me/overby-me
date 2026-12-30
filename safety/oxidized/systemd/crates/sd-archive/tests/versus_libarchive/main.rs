@@ -4,10 +4,12 @@
 //! `$LIBARCHIVE` is the path of libarchive.so.13, `$LIBARCHIVE_TESTS` the directory `libarchive/test` of its sources, whose archives
 //! are read as they are and damaged. `$ARCHIVE_CORPUS` is a directory with more archives, and `$N` the number of random cases.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use sd_archive::{AclEntry, AclTag, AclType, ArchiveFormat, Entry, Reader};
 
@@ -459,6 +461,156 @@ fn random_archives() {
     });
 }
 
+type Written = (Vec<u8>, Option<String>);
+
+/// An image by libarchive in a process of its own, as it crashes for some. `None` then.
+fn image_of_library(entries: &[New]) -> Option<Written> {
+    let (out, error) = (memfd(), memfd());
+    // SAFETY: the other thread of this program only waits, and the new process ends without returning.
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        let (data, e) = library().write(Some("x.iso"), entries);
+        File::from(out).write_all(&data).unwrap();
+        if let Some(e) = e {
+            File::from(error).write_all(e.as_bytes()).unwrap();
+        }
+        // SAFETY: this always works.
+        unsafe { libc::_exit(0) };
+    }
+    let mut status = 0;
+    // SAFETY: it is our child, and nobody else waits for it.
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    if libc::WIFSIGNALED(status) {
+        return None;
+    }
+    let error = String::from_utf8(rewind(error)).unwrap();
+    Some((rewind(out), (!error.is_empty()).then_some(error)))
+}
+
+fn is_long_link(e: &New) -> bool {
+    // Each component has two bytes more. The name is in the same record.
+    let name = e.pathname.rsplit(|c| *c == b'/').next().unwrap();
+    let size = |s: &Vec<u8>| s.len() + s.iter().filter(|c| **c == b'/').count();
+    e.symlink
+        .as_ref()
+        .is_some_and(|s| name.len() + size(s) > 100)
+}
+
+fn is_moved(e: &New) -> bool {
+    e.mode & libc::S_IFMT == libc::S_IFDIR && e.pathname.ends_with(b"rr_moved")
+}
+
+/// Its type, its contents, and where a link points
+type FileInImage = (u32, Vec<u8>, Option<Vec<u8>>);
+
+/// Where libarchive cannot write one it can read ours at least.
+fn check_image((image, error): &Written, entries: &[New]) -> Result<(), String> {
+    if let Some(e) = error {
+        let is_known = |known: &&str| e.contains(known);
+        let known = [
+            "longer than 240 bytes",
+            "duplicate entries",
+            "is not directory",
+            "cannot be converted",
+            // Two of the same name are too deep.
+            "Unable to insert rr_moved entry",
+        ];
+        assert!(known.iter().any(is_known), "{e}, {entries:#?}");
+        return Ok(());
+    }
+    let clean = |path: &[u8]| {
+        let mut l: Vec<&[u8]> = Vec::new();
+        for part in path.split(|c| *c == b'/') {
+            match part {
+                b"" | b"." => {}
+                b".." => drop(l.pop()),
+                part => l.push(part),
+            }
+        }
+        l.join(&b'/')
+    };
+    // The last one of each name, and the directories that are between
+    let mut expected = BTreeMap::new();
+    for e in entries {
+        let path = clean(&e.pathname);
+        for (i, _) in path.iter().enumerate().filter(|(_, c)| **c == b'/') {
+            expected
+                .entry(path[..i].to_vec())
+                .or_insert((libc::S_IFDIR, vec![], None));
+        }
+        let mut data = e.data.clone();
+        if !data.is_empty() {
+            data.resize(e.size.unwrap_or(0) as usize, 0);
+        }
+        let kind = if path.is_empty() {
+            libc::S_IFDIR
+        } else {
+            e.mode & libc::S_IFMT
+        };
+        // Rock Ridge has no path that starts with two slashes.
+        let link = e.symlink.as_deref();
+        let link = link.map(|l| {
+            l.strip_prefix(b"/")
+                .filter(|r| r.starts_with(b"/"))
+                .unwrap_or(l)
+        });
+        expected.insert(path, (kind, data, link.map(<[u8]>::to_vec)));
+    }
+
+    let mut found = BTreeMap::new();
+    let mut last = Vec::new();
+    for d in library().read_image(&memfd_with(image)) {
+        match d {
+            Dump::Entry {
+                pathname,
+                mode,
+                symlink,
+                ..
+            } => {
+                last = clean(&pathname.unwrap());
+                found.insert(last.clone(), (mode & libc::S_IFMT, vec![], symlink));
+            }
+            Dump::Contents(parts, end, None) => {
+                let mut data = vec![0; end as usize];
+                for (at, part) in parts {
+                    data[at as usize..][..part.len()].copy_from_slice(&part);
+                }
+                found.get_mut(&last).unwrap().1 = data;
+            }
+            other => panic!("{other:?}, {entries:#?}"),
+        }
+    }
+    // Where the deep ones are, which is not always shown
+    for l in [&mut expected, &mut found] {
+        l.retain(|path, (mode, ..)| path != b"rr_moved" || *mode != libc::S_IFDIR);
+    }
+    // Without the directory, as libarchive leaves some of those that moved where they are.
+    let text = |l: &BTreeMap<Vec<u8>, FileInImage>| -> Vec<String> {
+        let line = |(path, (mode, data, link)): (&Vec<u8>, &FileInImage)| {
+            format!(
+                "{} {mode:o} {} {:?} {:?}",
+                String::from_utf8_lossy(path.rsplit(|c| *c == b'/').next().unwrap()),
+                data.len(),
+                data.first(),
+                link.as_ref().map(|l| String::from_utf8_lossy(l))
+            )
+        };
+        let mut lines: Vec<_> = l.iter().map(line).collect();
+        lines.sort();
+        lines
+    };
+    let (found, expected) = (text(&found), text(&expected));
+    if found != expected {
+        let only = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|l| !b.contains(l)).cloned().collect()
+        };
+        let (more, less) = (only(&found, &expected), only(&expected, &found));
+        return Err(format!("not expected: {more:#?}\nmissing: {less:#?}"));
+    }
+    Ok(())
+}
+
 /// All records of a zip archive, without the compressed data and the numbers that depend on its size.
 fn zip_records(zip: &[u8]) -> Vec<u8> {
     let number = |at: usize, n: usize| {
@@ -494,7 +646,7 @@ fn zip_records(zip: &[u8]) -> Vec<u8> {
 }
 
 /// The file names of `systemd-dissect --make-archive`, and none.
-const FORMATS: [Option<&str>; 9] = [
+const FORMATS: [Option<&str>; 11] = [
     None,
     Some("x.tar"),
     Some("x.tar.xz"),
@@ -504,24 +656,92 @@ const FORMATS: [Option<&str>; 9] = [
     Some("x.ar"),
     Some("x.zip"),
     Some("x.tar.gz"),
+    Some("x.7z"),
+    Some("x.iso"),
 ];
 
+/// `$FORMAT` for only one of them
 #[test]
 #[ignore = "wants $LIBARCHIVE"]
 fn written_archives() {
+    let only = std::env::var("FORMAT").ok().map(|f| {
+        let is_it = |name: &Option<&str>| name.is_some_and(|n| n[1..] == f);
+        FORMATS.iter().position(is_it).expect("no such $FORMAT")
+    });
     in_locales(|locale| {
         let mut r = Random::new(3);
         let mut written = [0; FORMATS.len()];
-        for i in 0..count() {
+        let mut n_spoiled = 0;
+        let mut n_deep = 0;
+        let mut n_links = 0;
+        let mut n_crashes = 0;
+        'all: for i in 0..count() {
             // The compressors are slow, and have tests of their own.
-            let f = if r.below(20) == 0 {
+            let f = if let Some(f) = only {
+                f
+            } else if r.below(20) == 0 {
                 r.below(FORMATS.len())
             } else {
                 r.below(2)
             };
-            let entries = r.entries();
-            let (mut theirs, their_error) = library().write(FORMATS[f], &entries);
-            let (mut ours, our_error) = write(FORMATS[f], &entries);
+            let entries = if FORMATS[f] == Some("x.iso") && r.below(5) > 0 {
+                r.image_entries()
+            } else {
+                r.entries()
+            };
+            // An image has the time when it was made, in seconds.
+            let ((mut theirs, their_error), (mut ours, our_error)) = loop {
+                let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+                let theirs = if FORMATS[f] == Some("x.iso") {
+                    image_of_library(&entries)
+                } else {
+                    Some(library().write(FORMATS[f], &entries))
+                };
+                let ours = write(FORMATS[f], &entries);
+                let Some(theirs) = theirs else {
+                    // Another file is before the directory for those that are too deep, or a long link ends where its
+                    // record does.
+                    let is_known = |e: &New| is_moved(e) || is_long_link(e);
+                    assert!(entries.iter().any(is_known), "{entries:#?}");
+                    check_image(&ours, &entries).unwrap();
+                    n_crashes += 1;
+                    continue 'all;
+                };
+                let end = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+                // The clock of time() is behind by a tick.
+                let is_same = start.as_secs() == end.as_secs() && start.subsec_millis() > 20;
+                if FORMATS[f] != Some("x.iso") || is_same {
+                    break (theirs, ours);
+                }
+            };
+            // libarchive forgets its warning if it has just begun with the compression, and goes on with a
+            // name that is spoiled.
+            let is_name = |e: &String| e.starts_with("A filename cannot");
+            if FORMATS[f] == Some("x.7z")
+                && their_error != our_error
+                && our_error.as_ref().is_some_and(is_name)
+            {
+                let has_contents =
+                    |e: &&New| e.symlink.is_some() || e.size.is_some_and(|size| size > 0);
+                let first = entries.iter().find(has_contents);
+                assert!(
+                    first.is_some_and(|e| !e.pathname.is_ascii()),
+                    "{entries:#?}"
+                );
+                n_spoiled += 1;
+                continue;
+            }
+            // It has directories twice that are too deep even after they moved, and says that it cannot.
+            if FORMATS[f] == Some("x.iso")
+                && their_error.as_deref() == Some("Unable to insert rr_moved entry")
+                && their_error != our_error
+            {
+                let depth = |e: &New| e.pathname.iter().filter(|c| **c == b'/').count();
+                assert!(entries.iter().any(|e| depth(e) >= 14), "{entries:#?}");
+                check_image(&(ours, our_error), &entries).unwrap();
+                n_deep += 1;
+                continue;
+            }
             assert_eq!(their_error, our_error, "{:?}, {entries:#?}", FORMATS[f]);
             if our_error.is_none() {
                 written[f] += 1;
@@ -543,6 +763,17 @@ fn written_archives() {
             if locale == "C" && entries.iter().any(cut) {
                 continue;
             }
+            // Where a long link goes on with a slash libarchive loses it.
+            if FORMATS[f] == Some("x.iso")
+                && our_error.is_none()
+                && theirs != ours
+                && entries.iter().any(is_long_link)
+            {
+                assert!(check_image(&(theirs, None), &entries).is_err());
+                check_image(&(ours, None), &entries).unwrap();
+                n_links += 1;
+                continue;
+            }
             // Nobody uses what is there after an error.
             if our_error.is_none() && theirs != ours {
                 let at = theirs.iter().zip(&ours).take_while(|(a, b)| a == b).count();
@@ -553,7 +784,8 @@ fn written_archives() {
             }
         }
         println!(
-            "{locale}: {} times written, without errors {FORMATS:?} {written:?}",
+            "{locale}: {} times written, without errors {FORMATS:?} {written:?}, {n_spoiled} names spoiled in 7z, \
+             {n_deep} images too deep for libarchive, {n_links} with wrong links, {n_crashes} crashes",
             count()
         );
     });

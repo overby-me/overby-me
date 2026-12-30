@@ -97,6 +97,12 @@ impl Charset {
             Self::Other(name) => convert(s, c"UTF-8", name),
         }
     }
+
+    /// As [`Self::encode`], for formats of others.
+    pub fn encode_utf16(&self, s: &[u8]) -> Option<Vec<u16>> {
+        let s = self.encode(s)?;
+        Some(String::from_utf8_lossy(&s).encode_utf16().collect())
+    }
 }
 
 fn convert(s: &[u8], to: &CStr, from: &CStr) -> Option<Vec<u8>> {

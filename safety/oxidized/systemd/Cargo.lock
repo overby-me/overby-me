@@ -1568,6 +1568,7 @@ version = "0.1.0"
 dependencies = [
  "fuzz-harness",
  "libc",
+ "nix",
  "sd-basic",
  "sd-compress",
 ]

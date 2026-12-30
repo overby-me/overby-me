@@ -26,6 +26,8 @@ pub struct Entry {
     /// Seconds and nanoseconds.
     pub mtime: Option<(i64, u32)>,
     pub ctime: Option<(i64, u32)>,
+    /// Only 7z and ISO 9660 have it here.
+    pub atime: Option<(i64, u32)>,
     /// Major and minor number.
     pub rdev: Option<(u32, u32)>,
     /// `FS_*_FL` that are on, and those that are off.
