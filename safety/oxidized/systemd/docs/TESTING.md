@@ -6,7 +6,7 @@ There are three layers. Each one finds what the others do not:
 |-|-|-|
 | [Unit tests](#unit-tests) | functions behave like upstream's, with upstream's vectors | `cargo test`, and all of them in one Nix check |
 | [Upstream's integration suite](#upstreams-integration-suite) | the programs work together in a system, as upstream wants it | one Nix check per test |
-| [Comparisons with C](#comparing-with-c) | same output, status, files and messages, also where nobody has written a test | one Nix check for what works without a running system, one for the C libraries |
+| [Comparisons with C](#comparing-with-c) | same output, status, files and messages, also where nobody has written a test | one Nix check for what works without a running system, one for the boot loader, one for the C libraries |
 
 ## Unit tests
 
@@ -389,7 +389,7 @@ see `comparisons/default.nix`:
 nu comparisons/compare.nu --reference PRISTINE --ours OURS --corpus SYSTEMD/test --random 5000 --seed 7 calendar load tmpfiles
 ```
 
-The scripts for daemons, for what talks to them, for images and for the [boot loader](#the-boot-loader) are not in the repository, see [ROADMAP.md](ROADMAP.md#5-keeping-it-right).
+The boot loader has a comparison [of its own](#the-boot-loader). The scripts for daemons, for what talks to them and for images are not in the repository, see [ROADMAP.md](ROADMAP.md#5-keeping-it-right).
 
 What makes such a comparison worth something:
 
@@ -441,18 +441,37 @@ tree, such as `TREE/usr/lib/systemd/tests/testdata/units/TEST-74-AUX-UTILS.zz-mi
 
 ### The boot loader
 
-What can be asked without a firmware is in the unit tests, with `$BOOT_LOADER`. The rest was compared in QEMU: the same disk, variables and
-keys for both programs, then what they drew on the serial console, the variables, the TPM's event log, and the files on the ESP. Instead of
-a kernel the boot loader starts a small EFI program that prints its options, its initrd and all of that to `-debugcon`.
+What can be asked without a firmware is in the unit tests, with `$BOOT_LOADER`. The rest is `comparisons/boot/`: it starts upstream's
+systemd-boot or systemd-stub in QEMU, and then ours with the same disk, variables, TPM and keys. Then it compares what they drew on the console,
+the variables, the options and the initrd of the kernel, the TPM's event log, and the names of the files on the disks.
 
-- nixpkgs' OVMF with Secure Boot wants `-machine q35,smm=on,hpet=off,kernel-irqchip=split -smp 2 -global ICH9-LPC.disable_s3=1
-  -global driver=cfi.pflash01,property=secure,value=on`. Without these it stops now and then, with a TPM most of the time, and with
-  upstream's program as well.
-- QEMU looks like a virtual machine in two places. For keys that are enrolled after a warning only, and for the `LoaderTime*USec` variables, take
-  `-cpu host,-hypervisor` and a table of your own for SMBIOS type 0.
-- PCR 4 has the hash of the boot loader itself. Mask that one event, not the PCR.
-- Random seeds are the same with `-cpu qemu64`, which has no random numbers, `-rtc base=...,clock=vm`, and a `LoaderSystemToken`.
-- For HTTP the firmware needs the driver, which Fedora's has. `-netdev user,restrict=on,guestfwd=...` keeps all of it in the machine.
+```sh
+nix build .#checks.x86_64-linux.oxidized-systemd-comparisons-boot -L     # all cases, several machines at a time
+```
+
+By hand, for some of them or with more at random. `$tools` has QEMU, the firmware, keys and all else, and `$pristine` and `$ours` are upstream's
+build and our package, `(import ./upstream {...}).pristine` and `.package`, or any directories with files in `usr/lib/systemd/boot/efi`:
+
+```sh
+tools=$(nix build .#checks.x86_64-linux.oxidized-systemd-comparisons-boot.tools --no-link --print-out-paths)
+nu comparisons/boot/compare.nu --tools $tools --reference $pristine --ours $ours 'boot-enroll-.*' stub-basic
+nu comparisons/boot/compare.nu --tools $tools --reference $pristine --ours $ours --random 200 --seed 7 '.*-random-.*'
+```
+
+It needs `/dev/kvm`. A machine has 1 GiB of memory, but some of the stub's have more, up to 6 GiB: `--largest 1024` leaves those out. `loader.nu` and `stub.nu` have the
+cases, `accepted.nuon` the differences that are meant to be there. With `--verbose` it shows everything that ours has said. A case at random has
+the same name and contents each time, `boot-random-SEED-NUMBER`.
+
+Instead of a kernel most of them start `kernel.c`, which says what it was given, and `launch/` starts the programs and says what they leave behind.
+What to know if you change something there:
+
+- nixpkgs' OVMF with Secure Boot wants `smm=on` and what goes with it, see `machine.nu`. Without it it hangs now and then, with a TPM most of
+  the time, and with upstream's programs as well.
+- QEMU looks like a virtual machine in two places. For keys that are enrolled after a warning only, and for the `LoaderTime*USec` variables, it
+  takes `-cpu host,-hypervisor` and a table of our own for SMBIOS type 0.
+- PCR 4 has the hash of the programs themselves. Only that of their events is left out.
+- If the headers of a kernel are changed until its code is not the same in memory anymore, only what the stub says before its start is compared. What
+  such a kernel does depends on what is left in the registers.
 
 ## Debugging
 

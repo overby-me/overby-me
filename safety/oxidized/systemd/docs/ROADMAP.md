@@ -132,8 +132,8 @@ What is missing in a program is an entry in [DEVIATIONS.md](DEVIATIONS.md) with 
   crates and what is ours, such as the X.509 code of `sd-tls`, in the order that [ARCHITECTURE.md](ARCHITECTURE.md#cryptography) has for that.
 - **Fuzzing.** Each of upstream's targets is there and runs for a moment in the check of the unit tests. Somebody has to let `just fuzz` run for
   hours now and then. What has no target: the replies of netlink, QEMU's protocol, `/proc` and `/sys`.
-- **Comparisons with C** for the daemons and what talks to them, for homed, cryptsetup, repart and images, and for the boot loader and the
-  stub in QEMU: `comparisons/` only has what works without a running system, [TESTING.md](TESTING.md#comparing-with-c).
+- **Comparisons with C** for the daemons and what talks to them, for homed, cryptsetup, repart and images: `comparisons/` only has what works
+  without a running system, and the boot loader, [TESTING.md](TESTING.md#comparing-with-c).
 - **Tests that only run by hand**: 77 of the 87 that nixpkgs has for its systemd: [TESTING.md](TESTING.md#on-nixos).
 - **New releases of systemd.** The version is pinned: a check fails when nixpkgs moves on. Then `tools/upstream-changes.nu OLD NEW` lists
   the files of upstream that differ, with their ports. Without tests, 262.3 has 337 of them with 8,300 new lines and 3,000 removed, and

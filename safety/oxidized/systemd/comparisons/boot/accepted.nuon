@@ -1,0 +1,32 @@
+[
+    {
+        name: "^boot-unsupported$"
+        line: ""
+        reason: "C looks into an image that is gone, DEVIATIONS.md: Boot loader"
+    }
+    {
+        name: "^stub-"
+        tag: refused
+        line: "^(options|options-null|options-type|var) ?"
+        reason: "options that the stub refuses reach the kernel with C, DEVIATIONS.md: systemd-stub"
+    }
+    {
+        name: "^stub-"
+        tag: dtb-again
+        line: "^dtb "
+        reason: "the device tree of the firmware is not there again with C, DEVIATIONS.md: systemd-stub"
+    }
+    {
+        name: "^stub-"
+        tag: handover-memory
+        line: ""
+        reason: "the kernel gets too little memory with C, DEVIATIONS.md: systemd-stub"
+    }
+    {
+        name: "^stub-random-"
+        tag: overlap
+        line: "^console: Installed new initrd of size "
+        always: false
+        reason: "C writes to a section of the kernel that is read-only already, DEVIATIONS.md: systemd-stub"
+    }
+]

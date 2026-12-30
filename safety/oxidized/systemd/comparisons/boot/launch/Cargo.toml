@@ -1,0 +1,17 @@
+[package]
+name = "launch"
+version = "0.1.0"
+edition = "2024"
+description = "Starts a boot loader or a stub in ../compare.nu, and says what they leave behind"
+
+[dependencies]
+boot = { path = "../../../crates/boot" }
+
+# It can only be compiled for UEFI, see ../default.nix.
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+panic = "abort"
+codegen-units = 1

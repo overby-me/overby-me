@@ -102,6 +102,12 @@ in {
             inherit pkgs;
             inherit (upstream pkgs) pristine package;
           }))
+        # systemd-boot and systemd-stub, which run on the firmware.
+        (check "comparisons-boot" (pkgs:
+          import ./comparisons/boot {
+            inherit pkgs;
+            inherit (upstream pkgs) pristine package;
+          }))
         (check "c-libraries" (pkgs: (libraries pkgs).compare))
         (check "c-libraries-programs" (pkgs: (libraries pkgs).programs))
         (check "upstream-registry" (pkgs: (upstream pkgs).registry))
