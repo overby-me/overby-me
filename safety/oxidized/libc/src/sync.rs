@@ -133,8 +133,12 @@ pub unsafe extern "C" fn pthread_mutex_init(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn pthread_mutex_destroy(_m: *mut libc::pthread_mutex_t) -> c_int {
-    0
+pub unsafe extern "C" fn pthread_mutex_destroy(m: *mut libc::pthread_mutex_t) -> c_int {
+    if (*m.cast::<Mutex>()).lock.0.load(Ordering::Relaxed) == 0 {
+        0
+    } else {
+        EBUSY
+    }
 }
 
 #[no_mangle]

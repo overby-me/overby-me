@@ -1701,8 +1701,138 @@ fn keys() {
     }
 }
 
+/// What a child has of the thread that has made it, and of the others.
+fn forks() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static ORDER: AtomicU64 = AtomicU64::new(0);
+    macro_rules! hook {
+        ($($name:ident $n:literal;)*) => {$(
+            unsafe extern "C" fn $name() {
+                ORDER.store(ORDER.load(Ordering::Relaxed) * 10 + $n, Ordering::Relaxed);
+            }
+        )*};
+    }
+    hook! { before1 1; before2 2; parent1 3; parent2 4; child1 5; child2 6; }
+    /// Runs in the child, which ends with what it returns.
+    fn child(f: impl FnOnce() -> c_int) -> String {
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            let r = f();
+            unsafe { libc::_exit(r) };
+        }
+        let mut status = -1;
+        unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        format!("{} {}", libc::WIFEXITED(status), libc::WEXITSTATUS(status))
+    }
+    unsafe {
+        println!(
+            "atfork: {}",
+            libc::pthread_atfork(Some(before1), Some(parent1), Some(child1))
+        );
+        println!(
+            "atfork: {}",
+            libc::pthread_atfork(Some(before2), Some(parent2), Some(child2))
+        );
+        println!(
+            "order in the child: {}",
+            child(|| c_int::from(ORDER.load(Ordering::Relaxed) != 2156))
+        );
+        println!("order in the parent: {}", ORDER.load(Ordering::Relaxed));
+
+        // From a thread that is not the first, with locks in its hands.
+        std::thread::spawn(|| {
+            for kind in [
+                libc::PTHREAD_MUTEX_NORMAL,
+                libc::PTHREAD_MUTEX_RECURSIVE,
+                libc::PTHREAD_MUTEX_ERRORCHECK,
+            ] {
+                let mut attr: libc::pthread_mutexattr_t = std::mem::zeroed();
+                libc::pthread_mutexattr_init(&raw mut attr);
+                libc::pthread_mutexattr_settype(&raw mut attr, kind);
+                let mut mutex: libc::pthread_mutex_t = std::mem::zeroed();
+                let m = &raw mut mutex;
+                libc::pthread_mutex_init(m, &raw const attr);
+                libc::pthread_mutex_lock(m);
+                println!(
+                    "mutex of kind {kind}, locked again: {}",
+                    child(|| libc::pthread_mutex_trylock(m))
+                );
+                println!("unlocked: {}", child(|| libc::pthread_mutex_unlock(m)));
+                println!(
+                    "locked and unlocked by a thread of the child: {}",
+                    child(|| {
+                        let m = m as usize;
+                        let theirs =
+                            std::thread::spawn(move || libc::pthread_mutex_trylock(m as *mut _))
+                                .join()
+                                .unwrap();
+                        theirs + 100 * c_int::from(libc::pthread_mutex_destroy(m as *mut _) != 0)
+                    })
+                );
+                libc::pthread_mutex_unlock(m);
+            }
+            let mut key = 0;
+            libc::pthread_key_create(&raw mut key, None);
+            libc::pthread_setspecific(key, 5 as *const c_void);
+            let me = libc::pthread_self();
+            println!(
+                "the child is this thread: {}",
+                child(|| {
+                    let same = libc::pthread_equal(me, libc::pthread_self()) != 0
+                        && libc::pthread_getspecific(key) as usize == 5;
+                    let first = libc::syscall(libc::SYS_gettid) == c_long::from(libc::getpid());
+                    c_int::from(!(same && first))
+                })
+            );
+            println!(
+                "with threads of its own: {}",
+                child(|| {
+                    let sum: i32 = (0..20)
+                        .map(|i| std::thread::spawn(move || i))
+                        .map(|t| t.join().unwrap())
+                        .sum();
+                    sum - 190
+                })
+            );
+            println!(
+                "a child of a child: {}",
+                child(|| c_int::from(child(|| 7) != "true 7"))
+            );
+            println!("alarms stay: {}", {
+                libc::alarm(100);
+                let r = child(|| libc::alarm(0) as c_int);
+                libc::alarm(0);
+                r
+            });
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigaddset(&raw mut set, libc::SIGUSR1);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, null_mut());
+            libc::pthread_kill(libc::pthread_self(), libc::SIGUSR1);
+            println!(
+                "blocked signals stay blocked, and what waits stays here: {}",
+                child(|| {
+                    let (mut now, mut waits): (libc::sigset_t, libc::sigset_t) =
+                        (std::mem::zeroed(), std::mem::zeroed());
+                    libc::pthread_sigmask(libc::SIG_BLOCK, null(), &raw mut now);
+                    libc::sigpending(&raw mut waits);
+                    libc::sigismember(&raw const now, libc::SIGUSR1) * 2
+                        + libc::sigismember(&raw const waits, libc::SIGUSR1)
+                })
+            );
+            let mut s = 0;
+            println!(
+                "here it waits: {} {s}",
+                libc::sigwait(&raw const set, &raw mut s)
+            );
+        })
+        .join()
+        .unwrap();
+    }
+}
+
 fn threads() {
     keys();
+    forks();
     use std::sync::{mpsc, Arc, Barrier, Condvar, Mutex};
     std::thread_local!(static LOCAL: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) });
     let total = Arc::new(Mutex::new(0_u64));
