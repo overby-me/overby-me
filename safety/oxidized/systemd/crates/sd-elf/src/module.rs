@@ -24,6 +24,7 @@ const DT_SYMTAB: u64 = 6;
 const DT_STRSZ: u64 = 10;
 const DT_SONAME: u64 = 14;
 const DT_DEBUG: u64 = 21;
+const DT_GNU_HASH: u64 = 0x6fff_fef5;
 
 /// More than anybody has loaded. The list may be a circle, and a file may be in memory as often as Linux allows it.
 const MODULES_MAX: usize = 10_000;
@@ -41,8 +42,10 @@ pub struct Module<'a> {
     id: Option<Vec<u8>>,
     /// The executable, if this is the program and nobody else knows where it is.
     executable: Option<File>,
-    /// Memory that has the whole file.
+    /// Memory that has all pages of the file.
     image: Option<Elf<'a>>,
+    /// Whether they are not in the order of the file, so that a table which is not loaded would be read from the wrong page.
+    is_out_of_order: bool,
     /// What memory has of a file otherwise.
     pub(crate) dynamic: Option<DynamicSymbols<'a>>,
     /// From the list of the dynamic linker, whose file was opened then.
@@ -62,6 +65,8 @@ pub(crate) struct DynamicSymbols<'a> {
 /// What is known from the header at the start of a segment.
 struct Image<'a> {
     elf: Elf<'a>,
+    /// In the list of the dynamic linker, if that has one
+    name: Option<String>,
     start: u64,
     end: u64,
     bias: u64,
@@ -77,10 +82,30 @@ impl<'a> Image<'a> {
         let bias = start.wrapping_sub(address);
         Some(Self {
             elf,
+            name: None,
             start,
             end: end.checked_next_multiple_of(PAGE_SIZE)?.wrapping_add(bias),
             bias,
         })
+    }
+
+    /// Looks for it in the list, sorted by the biases. A small file is in memory twice from its start, and if the first one is not in the core file the list still
+    /// knows where that was.
+    fn place(&mut self, links: &[Link<'_>]) -> Option<()> {
+        let first = self.start.wrapping_sub(self.bias);
+        let dynamic = self.elf.segment(PT_DYNAMIC)?.address;
+        let i = links.partition_point(|link| link.bias <= self.bias);
+        let link = &links[i.checked_sub(1)?];
+        let size = self.end - self.start;
+        if link.dynamic != dynamic.wrapping_add(link.bias) || self.bias - link.bias >= size {
+            return None;
+        }
+        self.bias = link.bias;
+        self.start = first.wrapping_add(link.bias);
+        self.end = self.start.wrapping_add(size);
+        let path = Path::new(OsStr::from_bytes(link.path));
+        self.name = Some(file_name(path)).filter(|name| !name.is_empty());
+        Some(())
     }
 
     /// The part of memory that a segment is in.
@@ -120,11 +145,37 @@ impl<'a> Image<'a> {
             .or_else(|| core.memory(address.wrapping_add(self.bias)))
     }
 
+    /// The number of symbols by the hash table of GNU: that of the last one in the last chain, whose hash has its lowest bit set. In front of these are some
+    /// that nobody looks for.
+    fn gnu_symbols(&self, table: &[u8]) -> Option<u64> {
+        let number = |i: usize| {
+            let at = i.checked_mul(4)?;
+            Some(self.elf.number(table.get(at..at.checked_add(4)?)?))
+        };
+        let (buckets, first) = (number(0)?, number(1)?);
+        let filter = usize::try_from(number(2)?).ok()?;
+        let filter_size = filter.checked_mul(self.elf.word_size() / 4)?;
+        let buckets_start = filter_size.checked_add(4)?;
+        let chains_start = buckets_start.checked_add(usize::try_from(buckets).ok()?)?;
+        let mut last = 0;
+        for i in buckets_start..chains_start {
+            last = last.max(number(i)?);
+        }
+        let Some(mut at) = last.checked_sub(first) else {
+            return Some(first);
+        };
+        while number(chains_start.checked_add(usize::try_from(at).ok()?)?)? & 1 == 0 {
+            at += 1;
+        }
+        Some(first + at + 1)
+    }
+
     fn dynamic_symbols(&self, core: &Core<'a>) -> Option<DynamicSymbols<'a>> {
         // gABI, "Hash Table": the number of chains is the one of symbols.
-        let count = self
-            .elf
-            .number(self.dynamic_memory(core, DT_HASH)?.get(4..8)?);
+        let count = match self.dynamic_memory(core, DT_HASH) {
+            Some(table) => self.elf.number(table.get(4..8)?),
+            None => self.gnu_symbols(self.dynamic_memory(core, DT_GNU_HASH)?)?,
+        };
         let size = count.checked_mul(if self.elf.is_64 { 24 } else { 16 })?;
         let strings = self.dynamic_memory(core, DT_STRTAB)?;
         Some(DynamicSymbols {
@@ -163,6 +214,7 @@ impl<'a> Module<'a> {
             id: build_id,
             executable: None,
             image: None,
+            is_out_of_order: false,
             dynamic: None,
             file: OnceCell::new(),
             names: OnceCell::new(),
@@ -177,6 +229,12 @@ impl<'a> Module<'a> {
     /// The file, which is looked for when somebody asks for it, or what memory has of it.
     pub fn elf(&self, places: &Places) -> Option<Elf<'_>> {
         self.file(places).and_then(File::elf).or(self.image)
+    }
+
+    /// The same if it has its tables of names, which are not loaded.
+    pub(crate) fn elf_with_names(&self, places: &Places) -> Option<Elf<'_>> {
+        let image = self.image.filter(|_| !self.is_out_of_order);
+        self.file(places).and_then(File::elf).or(image)
     }
 
     /// Not that of `executable`: libdwfl was seen to ask for it later.
@@ -214,10 +272,20 @@ impl<'a> Module<'a> {
     }
 }
 
-/// An entry of the list of the dynamic linker: the bias, and the path.
+/// An entry of the list of the dynamic linker.
 struct Link<'a> {
     bias: u64,
     path: &'a [u8],
+    /// Where its dynamic section is.
+    dynamic: u64,
+}
+
+impl Link<'_> {
+    /// Whether this can be the file. That of a prelinked library has other addresses if it is not the same one, and may be over everything else.
+    fn fits(&self, elf: &Elf<'_>) -> bool {
+        let dynamic = elf.segment(PT_DYNAMIC);
+        dynamic.is_some_and(|s| s.address.wrapping_add(self.bias) == self.dynamic)
+    }
 }
 
 /// <link.h>, for a process that has a list.
@@ -235,17 +303,15 @@ fn links<'a>(core: &Core<'a>, program: &Elf<'_>, bias: u64) -> Option<Vec<Link<'
     let mut links = Vec::new();
     while next != 0 && links.len() < MODULES_MAX {
         let field = |i: u64| core.word(next.checked_add(i * size)?);
-        let Some((bias, name, following)) = field(0)
-            .zip(field(1))
-            .zip(field(3))
-            .map(|((b, n), f)| (b, n, f))
-        else {
+        let fields = || Some((field(0)?, field(1)?, field(2)?, field(3)?));
+        let Some((bias, name, dynamic, following)) = fields() else {
             break;
         };
         let path = core.memory(name).and_then(|bytes| string_at(bytes, 0));
         links.push(Link {
             bias,
             path: path.unwrap_or_default(),
+            dynamic,
         });
         next = following;
     }
@@ -312,7 +378,7 @@ fn with_file<'a>(
 
 /// All modules, in the order of libdwfl: those that are only known from memory, and then the list from its end.
 pub fn find<'a>(core: &Core<'a>, executable: Option<&str>, places: &Places) -> Vec<Module<'a>> {
-    let images: Vec<_> = core
+    let mut images: Vec<_> = core
         .segments()
         .iter()
         .filter_map(|s| Image::read(core, s.address))
@@ -336,7 +402,7 @@ pub fn find<'a>(core: &Core<'a>, executable: Option<&str>, places: &Places) -> V
             .find(|image| program_bias(core, &image.elf) == Some(image.bias))
             .map(|image| (image.elf, image.bias))
     });
-    let links = program
+    let mut links = program
         .and_then(|(elf, bias)| links(core, &elf, bias))
         .unwrap_or_default();
 
@@ -346,10 +412,17 @@ pub fn find<'a>(core: &Core<'a>, executable: Option<&str>, places: &Places) -> V
         let path = Path::new(OsStr::from_bytes(link.path));
         if path.is_absolute()
             && let Some(file) = places.open(path)
+            && file.elf().is_some_and(|elf| link.fits(&elf))
         {
             linked.extend(with_file(&images, core, file, link.bias));
         }
     }
+    links.sort_by_key(|link| link.bias);
+    for image in &mut images {
+        image.place(&links);
+    }
+    images.sort_by_key(|image| image.start);
+
     let mut of_program = executable.and_then(|(file, bias)| with_file(&images, core, file, bias));
     linked.extend(
         of_program.take_if(|module| module.elf(places).is_some_and(|elf| is_dynamic(&elf))),
@@ -395,12 +468,13 @@ fn from_image<'a>(core: &Core<'a>, image: &Image<'a>, files: &[MappedFile<'_>]) 
         .map(|i| &files[i])
         .filter(|file| image.start < file.end)
         .and_then(|file| path_text(file.path))
+        .or_else(|| image.name.clone())
         .or_else(|| image.soname(core))
         .unwrap_or_else(|| {
-            String::from(if image.elf.kind == ET_EXEC {
-                "[exe]"
-            } else {
-                "[dso]"
+            String::from(match image.elf.kind {
+                ET_EXEC => "[exe]",
+                _ if image.elf.segment(PT_INTERP).is_some() => "[pie]",
+                _ => "[dso]",
             })
         });
     let mut module = Module::new(
@@ -411,9 +485,13 @@ fn from_image<'a>(core: &Core<'a>, image: &Image<'a>, files: &[MappedFile<'_>]) 
         image.build_id(core),
     );
     let size = usize::try_from(image.end.wrapping_sub(image.start)).unwrap_or(usize::MAX);
+    let first = image.start.wrapping_sub(image.bias);
+    let mut segments = image.elf.segments().filter(|s| s.kind == PT_LOAD);
+    module.is_out_of_order = !segments.all(|s| s.address.wrapping_sub(s.offset) == first);
     if image.elf.data.len() >= size {
         module.image = Some(image.elf);
-    } else {
+    }
+    if module.image.is_none() || module.is_out_of_order {
         module.dynamic = image.dynamic_symbols(core);
     }
     module

@@ -68,7 +68,7 @@ impl<'a> Program<'a> {
     /// The function that an address of a module is in: its name for the linker, or else the one in the source.
     pub fn function(&self, module: &Module<'_>, address: u64) -> Option<String> {
         let names = module.names(&self.places, &self.budget);
-        let elf = module.elf(&self.places);
+        let elf = module.elf_with_names(&self.places);
         names.find(elf, address.wrapping_sub(module.bias), &self.budget)
     }
 

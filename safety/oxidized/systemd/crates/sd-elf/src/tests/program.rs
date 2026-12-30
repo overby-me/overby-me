@@ -412,6 +412,22 @@ struct Linked {
     directory: PathBuf,
     program: PathBuf,
     library: PathBuf,
+    /// What the list says: how much to add to addresses in the file, and where the dynamic section is.
+    link: [u64; 2],
+    /// Which page of the library has its header, as far as it is in the core file.
+    page: u64,
+    /// Whether the kernel has written a list of files.
+    has_files: bool,
+}
+
+/// Where the dynamic section of the library is.
+const DYNAMIC: u64 = 0x2800;
+
+fn linked_library(id: &[u8]) -> ElfSpec {
+    let mut spec = library(&["function"], &[], id);
+    let empty = LARGE.words(&[0, 0]);
+    spec.segments.push((PT_DYNAMIC, DYNAMIC, empty, 0));
+    spec
 }
 
 const LIBRARY: u64 = 0x7000_0000;
@@ -432,6 +448,9 @@ impl Linked {
             program: directory.join("program"),
             library: directory.join("library.so.1.2"),
             directory,
+            link: [LIBRARY, LIBRARY + DYNAMIC],
+            page: LIBRARY,
+            has_files: true,
         };
         std::fs::write(&linked.program, program.build()).unwrap();
         linked.write_library(b"library");
@@ -439,7 +458,7 @@ impl Linked {
     }
 
     fn write_library(&self, id: &[u8]) {
-        std::fs::write(&self.library, library(&["function"], &[], id).build()).unwrap();
+        std::fs::write(&self.library, linked_library(id).build()).unwrap();
     }
 
     /// Only the first pages of the files are in it.
@@ -453,7 +472,7 @@ impl Linked {
         let heap = [
             &LARGE.words(&[1, HEAP + 0x20, 0, 0])[..],
             &LARGE.words(&[BASE, HEAP + 0x80, 0, HEAP + 0x50, 0, 0]),
-            &LARGE.words(&[LIBRARY, HEAP + 0x88, 0, 0, 0, 0]),
+            &LARGE.words(&[self.link[0], HEAP + 0x88, self.link[1], 0, 0, 0]),
             &[0; 8],
             &path(&self.library),
         ]
@@ -465,6 +484,11 @@ impl Linked {
             &library_path,
         ]
         .concat();
+        let files = if self.has_files {
+            LARGE.note("CORE", 0x4649_4c45, &files)
+        } else {
+            Vec::new()
+        };
         let mut program = library(&["main"], &[], b"program");
         program
             .segments
@@ -476,12 +500,12 @@ impl Linked {
             LARGE,
             EM_X86_64,
             &[(1, x86_64(LIBRARY + TEXT, STACK, 0))],
-            &[auxiliary, LARGE.note("CORE", 0x4649_4c45, &files)],
+            &[auxiliary, files],
             &[
                 (BASE, page(program)),
                 (BASE + 0x2000, LARGE.words(&[21, HEAP, 0, 0])),
                 (HEAP, heap),
-                (LIBRARY, page(library(&["function"], &[], b"library"))),
+                (self.page, page(linked_library(b"library"))),
             ],
         )
     }
@@ -525,7 +549,7 @@ fn list_of_the_dynamic_linker() {
     // Nobody knows where the file of the program is.
     assert_eq!(
         linked.modules(None, Places::default()),
-        [module("[dso]", BASE, None), library]
+        [module("[pie]", BASE, None), library]
     );
 
     // Another file with that name, and none at all.
@@ -542,6 +566,130 @@ fn list_of_the_dynamic_linker() {
     );
 }
 
+/// The addresses in a prelinked library are those where it is. Its file on this computer is another one, and may not be where the list says nothing is.
+#[test]
+fn prelinked_library() {
+    let mut linked = Linked::new();
+    linked.link[0] = 0;
+    linked.write_library(b"another one");
+    let path = linked.library.to_str().unwrap();
+    assert_eq!(
+        linked.modules(linked.program.to_str(), Places::default()),
+        [
+            module(path, LIBRARY, None),
+            module("program", BASE, Some("main"))
+        ]
+    );
+}
+
+/// The header of a small file is in memory again behind its code, which may be left out of the core file.
+#[test]
+fn second_copy_of_a_header() {
+    let mut linked = Linked::new();
+    linked.page = LIBRARY + 0x1000;
+    linked.has_files = false;
+    std::fs::remove_file(&linked.library).unwrap();
+    let modules = linked.modules(linked.program.to_str(), Places::default());
+    assert_eq!(modules[0], module("library.so.1.2", LIBRARY, None));
+    // Without the list nobody knows better.
+    linked.link[1] = 0;
+    let modules = linked.modules(linked.program.to_str(), Places::default());
+    assert_eq!(modules[0], module("[dso]", LIBRARY + 0x1000, None));
+}
+
+/// All pages of a program can be next to each other without being in the order of the file. Its names would be read from the wrong one then.
+#[test]
+fn whole_file_in_memory() {
+    for (is_in_order, name) in [(true, Some("function")), (false, None)] {
+        let mut spec = library(&["function"], &[], b"id");
+        if !is_in_order {
+            spec.segments.push((PT_LOAD, 0x2000, vec![1], 0));
+        }
+        let registers = [(1, x86_64(0, 0, 0))];
+        let memory = [(BASE, in_memory(&spec))];
+        let file = core(LARGE, EM_X86_64, &registers, &[], &memory);
+        let program = program(&file);
+        let found = program.function(&program.modules[0], BASE + TEXT);
+        assert_eq!(found.as_deref(), name);
+    }
+}
+
+/// Without a hash table of the kind that has the number of symbols, the other one leads to it.
+#[test]
+fn symbols_of_the_dynamic_linker() {
+    for (f, size) in [(LARGE, 24), (SMALL, 16)] {
+        let (table, names) = symbols(
+            f,
+            &[
+                ("absent", 0, 0, GLOBAL),
+                ("one", TEXT, 16, GLOBAL),
+                ("two", TEXT + 16, 16, GLOBAL),
+            ],
+        );
+        // Two buckets, of which one is empty. The first symbol in there is the one with number 2, behind a filter of one word.
+        let hash = [2, 2, 1, 0].iter().copied();
+        let filter = std::iter::repeat_n(0, if f.is_64 { 2 } else { 1 });
+        let hash: Vec<_> = hash.chain(filter).chain([0, 2, 0x10, 0x11]).collect();
+        let hash: Vec<_> = hash.into_iter().flat_map(|n| f.half(n)).collect();
+        assert_eq!(table.len(), 4 * size);
+        // The chain has no end, or the names are not in the core file.
+        for damage in ["", "chain", "names"] {
+            let (mut hash, mut names) = (hash.clone(), names.clone());
+            if damage == "chain" {
+                let at = hash.len() - 4;
+                hash[at..].copy_from_slice(&f.half(0x10));
+            } else if damage == "names" {
+                names.fill(0);
+            }
+            let mut spec = ElfSpec::new(f, ET_DYN);
+            let [tables, strings, hashes] = [0x400, 0x500, 0x600];
+            let dynamic = [
+                (6, tables),
+                (5, strings),
+                (10, names.len() as u64),
+                (0x6fff_fef5, hashes),
+                (0, 0),
+            ];
+            let dynamic: Vec<_> = dynamic
+                .iter()
+                .flat_map(|(a, b)| f.words(&[*a, *b]))
+                .collect();
+            spec.segments = vec![
+                (PT_LOAD, 0, Vec::new(), 0x2000),
+                (PT_DYNAMIC, 0x700, dynamic.clone(), 0),
+            ];
+            let mut memory = spec.build();
+            assert!(memory.len() < 0x400);
+            memory.resize(0x800, 0);
+            for (at, data) in [
+                (tables, &table),
+                (strings, &names),
+                (hashes, &hash),
+                (0x700, &dynamic),
+            ] {
+                let at = at as usize;
+                memory[at..at + data.len()].copy_from_slice(data);
+            }
+            // The table of hashes is the last thing in memory.
+            memory.truncate(0x800);
+            let end = 0x600 + hash.len();
+            let (start, rest) = memory.split_at(0x700);
+            let start = &start[..end];
+            let (machine, registers) = if f.is_64 {
+                (EM_X86_64, x86_64(0, 0, 0))
+            } else {
+                (EM_386, i386(0, 0, 0))
+            };
+            let parts = [(BASE, start.to_vec()), (BASE + 0x700, rest.to_vec())];
+            let file = core(f, machine, &[(1, registers)], &[], &parts);
+            let program = program(&file);
+            let name = program.function(&program.modules[0], BASE + TEXT + 20);
+            let expected = damage.is_empty().then_some("two");
+            assert_eq!(name.as_deref(), expected);
+        }
+    }
+}
+
 #[test]
 fn files_in_another_root() {
     let linked = Linked::new();
@@ -554,7 +702,7 @@ fn files_in_another_root() {
     let root = linked.directory.join("root");
     std::fs::create_dir(&root).unwrap();
     // It has nothing. What is outside counts only if it is asked for.
-    let unnamed = module("[dso]", BASE, None);
+    let unnamed = module("[pie]", BASE, None);
     assert_eq!(
         linked.modules(None, places(false)),
         [unnamed.clone(), module(path, LIBRARY, None)]

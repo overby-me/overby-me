@@ -59,7 +59,7 @@ pub struct Names {
 impl Module<'_> {
     pub(crate) fn names(&self, places: &Places, budget: &Budget) -> &Names {
         self.names.get_or_init(|| {
-            let Some(elf) = self.elf(places) else {
+            let Some(elf) = self.elf_with_names(places) else {
                 return self
                     .dynamic
                     .as_ref()
@@ -137,6 +137,12 @@ impl Names {
             is_loaded,
             budget,
         );
+        // Zeros stand for what was not written to the core file.
+        let is_named = |symbol: &Symbol| {
+            let name = string_at(dynamic.strings, symbol.name.into());
+            name.is_some_and(|name| !name.is_empty())
+        };
+        names.symbols.retain(is_named);
         names
             .strings
             .push((false, Data::Owned(dynamic.strings.to_vec())));
