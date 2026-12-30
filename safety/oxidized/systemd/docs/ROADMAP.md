@@ -62,6 +62,8 @@ can show, with the hardware that QEMU and the kernel emulate, is in the tests in
   would take a third longer.
 - Memory: 2.0 MB for each process of a booted system (proportional set size), C has 1.7. Most of it is code that is mapped, of which there
   is twice as much. The heap of PID 1 has 2.6 MB, that of C's 2.0. In other daemons it is 0.1 to 0.4 MB more.
+- `sd-crypt`, the experiment in place of libcryptsetup, which is off unless one asks for it: no LUKS and no plain volumes. Before anybody
+  turns it on, somebody who knows the subject has to review it, first `aes_ccm.rs` with the crate `ccm`, which was never audited.
 
 What is missing in a program is an entry in [DEVIATIONS.md](DEVIATIONS.md) with the mark "Gap" as well.
 
