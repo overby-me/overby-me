@@ -124,6 +124,8 @@ in
         "d /run/user/0 0700 root root"
         # Where the tests look, since they are built without the options of NixOS.
         "L /usr/share/zoneinfo - - - - ${pkgs.tzdata}/share/zoneinfo"
+        # For scripts in upstream's test of kernel-install
+        "L /bin/bash - - - - ${pkgs.bash}/bin/bash"
         # For ukify, ours and upstream's
         "L /usr/lib/systemd/boot/efi - - - - ${pristine}/usr/lib/systemd/boot/efi"
         "L /usr/lib/systemd/systemd-keyutil - - - - ${pristine}/usr/lib/systemd/systemd-keyutil"
@@ -145,7 +147,9 @@ in
       };
 
       environment.systemPackages = with pkgs; [
-        (python3.withPackages (ps: with ps; [cryptography pefile pillow pytest]))
+        (python3.withPackages (ps: with ps; [cryptography lz4 pefile pillow pytest]))
+        # Upstream's tests of ukify only look for it in $PATH.
+        (runCommand "systemd-measure" {} "mkdir -p $out/bin; ln -s ${pristine}/usr/lib/systemd/systemd-measure $out/bin/")
         acl
         apfsprogs
         bcache-tools
