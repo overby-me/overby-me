@@ -98,6 +98,7 @@ fn integrity() {
         buffer_sectors: 0,
         fix_padding: true,
         fix_hmac: false,
+        keyed_discards: false,
         internal_hash: Some(IntegrityAlgorithm {
             name: "hmac(sha256)".into(),
             key: Erased::from(vec![0xab; 2]),
@@ -117,7 +118,13 @@ fn integrity() {
         text(&t.target(8)),
         "7:0 0 32 B 3 sectors_per_bit:5 block_size:4096 fix_padding"
     );
-    assert_eq!(IntegrityTable::parse(&t.target(8)), Some(t));
+    assert_eq!(IntegrityTable::parse(&t.target(8)), Some(t.clone()));
+    t.flags |= CRYPT_ACTIVATE_ALLOW_DISCARDS;
+    for (keyed, option) in [(false, " allow_discards"), (true, " allow_discards_keyed")] {
+        t.keyed_discards = keyed;
+        assert!(text(&t.target(8)).ends_with(option));
+        assert_eq!(IntegrityTable::parse(&t.target(8)), Some(t.clone()));
+    }
 }
 
 #[test]

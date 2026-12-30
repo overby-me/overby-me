@@ -16,6 +16,8 @@ const MAX_VERSION: u8 = 7;
 
 const FLAG_RECALCULATING: u32 = 1 << 1;
 const FLAG_INLINE: u32 = 1 << 5;
+/// Once a volume was opened with `allow_discards_keyed` the kernel does not take the older option for it.
+const FLAG_KEYED_DISCARDS: u32 = 1 << 6;
 
 const SUPERBLOCK: usize = 64;
 
@@ -162,6 +164,7 @@ impl Integrity {
             buffer_sectors: 0,
             fix_padding: true,
             fix_hmac: self.algorithm.is_some(),
+            keyed_discards: sb.is_some_and(|sb| sb.flags & FLAG_KEYED_DISCARDS != 0),
             internal_hash: self.algorithm.as_ref().map(|name| IntegrityAlgorithm {
                 name: name.clone(),
                 key: Erased::from(key.to_vec()),

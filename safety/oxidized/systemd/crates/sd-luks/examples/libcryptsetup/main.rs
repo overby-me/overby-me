@@ -47,7 +47,6 @@ pub struct Context {
     confirm: Option<(Confirm, *mut c_void)>,
     header_device: Option<String>,
     rng: c_int,
-    compatibility: u32,
     /// What somebody has set for the next slots
     pub slot_cipher: RefCell<Option<luks2::keyslot::SlotCipher>>,
     /// What somebody has set for the next header
@@ -82,7 +81,6 @@ impl Context {
             confirm: None,
             header_device: None,
             rng: 0,
-            compatibility: 0,
             slot_cipher: RefCell::default(),
             sizes: std::cell::Cell::default(),
         }))
@@ -184,11 +182,15 @@ pub unsafe extern "C" fn crypt_init_by_name_and_header(
         if is_moving(name) {
             missing("an active volume that is being reencrypted");
         }
-        let cd = CryptDevice::init_by_name(name)?;
         let Some(header) = string(header) else {
-            return Ok(cd);
+            return CryptDevice::init_by_name(name);
         };
-        let data = cd.device_name().ok_or(Errno::ENODEV)?;
+        // Nothing is read from the device with the data then, which may be suspended.
+        let cd = sd_crypt::CryptDevice::init_by_name(name)?;
+        let has_own = sd_crypt::crypt::integrity_name(&sd_crypt::dm::Dm::open()?, name).is_some();
+        let data = cd.data_device()?;
+        let below = has_own.then(|| sd_crypt::crypt::device_below(&data));
+        let data = below.flatten().unwrap_or(data).path().to_owned();
         let new = || CryptDevice::init_data_device(header, &data);
         let with_header = new()?;
         let loaded = with_header.load(None);
@@ -396,6 +398,18 @@ pub unsafe extern "C" fn crypt_keyfile_read(
 }
 
 // Headers
+
+/// `CRYPT_COMPAT_LEGACY_INTEGRITY_DISCARD`, unless the superblock says otherwise
+fn compatibility(cd: &Context) -> u32 {
+    let mut b = [0; 28];
+    let device = cd.cd.metadata_device();
+    let is_integrity = cd.cd.header_type() == Some(CRYPT_INTEGRITY);
+    if !is_integrity || device.and_then(|d| d.read_at(&mut b, 0)).is_err() || b[24] & 1 << 6 != 0 {
+        0
+    } else {
+        1 << 3
+    }
+}
 
 /// Only as systemd-repart does it: the data move towards the end to make room for the header
 fn encrypt(
@@ -867,14 +881,14 @@ export! {
         cd.rng
     }
 
-    fn crypt_set_compatibility(_cd, flags: u32) -> () {
-        if flags != 0 {
+    fn crypt_set_compatibility(cd, flags: u32) -> () {
+        if flags != compatibility(cd) {
             missing("crypt_set_compatibility()");
         }
     }
 
     fn crypt_get_compatibility(cd) -> u32 {
-        cd.compatibility
+        compatibility(cd)
     }
 
     fn crypt_convert(_cd, _kind: *const c_char, _params: *mut c_void) -> c_int {

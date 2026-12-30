@@ -848,9 +848,9 @@ impl CryptDevice {
         let uuid = l.header.uuid();
         let mapping: Mapping<'_> = l.mapping(cipher, &uuid, in_keyring)?;
         let flags = l.flags_with(flags);
-        if mapping.tags.as_ref().is_some_and(|t| !t.inline) {
+        if mapping.tags.as_ref().is_none_or(|t| !t.inline) {
             l.check_journal()?;
-            if flags & CRYPT_ACTIVATE_ALLOW_DISCARDS != 0 {
+            if mapping.tags.is_some() && flags & CRYPT_ACTIVATE_ALLOW_DISCARDS != 0 {
                 log_error!("Discard/TRIM is not supported.");
                 return Err(Errno::EINVAL);
             }

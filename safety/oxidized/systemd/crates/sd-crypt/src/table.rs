@@ -357,6 +357,8 @@ pub struct IntegrityTable {
     /// Whether the kernel knows how to lay out new volumes without two old mistakes
     pub fix_padding: bool,
     pub fix_hmac: bool,
+    /// Whether what is discarded has tags as well, which older kernels do not know
+    pub keyed_discards: bool,
     pub internal_hash: Option<IntegrityAlgorithm>,
     pub meta_device: Option<String>,
 }
@@ -407,7 +409,8 @@ impl IntegrityTable {
             opts.push("recalculate".to_owned());
         }
         if self.flags & CRYPT_ACTIVATE_ALLOW_DISCARDS != 0 {
-            opts.push("allow_discards".to_owned());
+            let keyed = if self.keyed_discards { "_keyed" } else { "" };
+            opts.push(format!("allow_discards{keyed}"));
         }
         let n = opts.len() + usize::from(self.internal_hash.is_some());
         let mut params = format!(
@@ -455,6 +458,7 @@ impl IntegrityTable {
             buffer_sectors: 0,
             fix_padding: false,
             fix_hmac: false,
+            keyed_discards: false,
             internal_hash: None,
             meta_device: None,
         };
@@ -470,6 +474,10 @@ impl IntegrityTable {
             let (name, value) = o.split_once(':').unwrap_or((o, ""));
             match name {
                 "allow_discards" => table.flags |= CRYPT_ACTIVATE_ALLOW_DISCARDS,
+                "allow_discards_keyed" => {
+                    table.flags |= CRYPT_ACTIVATE_ALLOW_DISCARDS;
+                    table.keyed_discards = true;
+                }
                 "recalculate" => table.flags |= CRYPT_ACTIVATE_RECALCULATE,
                 "fix_padding" => table.fix_padding = true,
                 "fix_hmac" => table.fix_hmac = true,

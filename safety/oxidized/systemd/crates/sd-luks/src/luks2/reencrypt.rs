@@ -668,9 +668,17 @@ impl Luks2 {
                         log_error!("Missing key for dm-crypt segment {id}");
                         Errno::EINVAL
                     })?;
+                    // A cipher that does nothing takes no key.
+                    let name = s.cipher().unwrap_or_default();
+                    let is_null = cipher::parse(name).is_some_and(|c| c.is_null());
+                    let key = if is_null {
+                        CryptKey::Inline(Erased::default())
+                    } else {
+                        key.clone()
+                    };
                     let table = CryptTable {
-                        cipher: s.cipher().unwrap_or_default().to_owned(),
-                        key: key.clone(),
+                        cipher: name.to_owned(),
+                        key,
                         iv_offset: s.iv_tweak(),
                         device: device.clone(),
                         offset: s.offset() / SECTOR_SIZE,

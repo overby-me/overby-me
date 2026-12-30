@@ -390,6 +390,14 @@ fn luks2_moving() {
             "",
         ),
         (
+            "the first cipher, prepared",
+            format!(
+                "{}; {reencrypt} --init-only --cipher aes-xts-plain64 --key-size 512 {d}",
+                new.replace("luksFormat", "--cipher null luksFormat")
+            ),
+            "",
+        ),
+        (
             "larger sectors",
             format!(
                 "{new}; {reencrypt} --init-only --force-offline-reencrypt --sector-size 4096 {d}"
