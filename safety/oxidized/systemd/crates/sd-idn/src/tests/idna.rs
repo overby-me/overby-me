@@ -22,6 +22,16 @@ fn names() {
 }
 
 /// Characters of each class that RFC 5893 knows, next to a letter that is written from right to left.
+/// `test-lookup` of libidn2 wants this error.
+#[test]
+fn underscores_are_no_digits() {
+    for mode in [Mode::Nontransitional, Mode::Transitional] {
+        assert_eq!(to_ascii("xn--te_", mode), Err(Error::RoundTrip));
+        assert_eq!(to_ascii("xn--a_-c1a", mode).as_deref(), Ok("xn--a_-c1a"));
+    }
+    assert_eq!(to_unicode("xn--te_"), Err(Error::BadPunycode));
+}
+
 #[test]
 fn directions() {
     for (name, is_good) in [

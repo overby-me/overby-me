@@ -148,7 +148,7 @@ pub fn to_ascii(name: &str, mode: Mode) -> Result<String> {
     let labels: Vec<_> = name
         .split(|c| *c == '.')
         .map(|text| {
-            let decoded = strip_prefix(text).map(decode).transpose()?;
+            let decoded = strip_prefix(text).map(decode_for_ascii).transpose()?;
             Ok(Label { text, decoded })
         })
         .collect::<Result<_>>()?;
@@ -278,6 +278,18 @@ fn decode(encoded: &[char]) -> Result<Vec<char>> {
         return Err(Error::BadPunycode);
     }
     punycode::decode(encoded, LABEL_MAX)
+}
+
+/// The library takes "_" for the digit "a", and finds out when the label is not the same after encoding it again, if not before.
+fn decode_for_ascii(encoded: &[char]) -> Result<Vec<char>> {
+    let digits = encoded.iter().rposition(|c| *c == '-').map_or(0, |i| i + 1);
+    let mut encoded = encoded.to_vec();
+    for c in &mut encoded[digits..] {
+        if *c == '_' {
+            *c = 'a';
+        }
+    }
+    decode(&encoded)
 }
 
 /// The rules of RFC 5892 for characters, joiners and directions. Those for other characters that need a context are not

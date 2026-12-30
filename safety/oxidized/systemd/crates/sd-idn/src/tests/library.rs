@@ -116,6 +116,10 @@ fn decodes_to_surrogate(label: &str) -> bool {
     }
 }
 
+fn has_prefix(label: &str) -> bool {
+    label.to_ascii_lowercase().starts_with("xn--")
+}
+
 struct Compare {
     lib: LibIdn2,
     /// Characters that this version of the library refuses, but we do not.
@@ -143,17 +147,23 @@ impl Compare {
         }
     }
 
-    /// Characters that the library does not know, and what it takes for Punycode though it is none: "_" for the digit "a",
-    /// and U+DC00 to U+DFFF for characters.
+    /// Characters that the library does not know, and U+DC00 to U+DFFF, which it takes for some.
     fn is_left_out(&self, name: &str) -> bool {
         let is_newer = |name: &str| name.contains(|c| self.newer.binary_search(&c).is_ok());
         is_newer(name)
             || name.split('.').any(|label| {
-                let has_prefix = label.to_ascii_lowercase().starts_with("xn--");
-                let digits = label.rsplit('-').next().unwrap_or_default();
-                to_unicode(label).is_ok_and(|label| is_newer(&label))
-                    || has_prefix && (digits.contains('_') || decodes_to_surrogate(label))
+                // What the library takes it for, see below.
+                let label = label.replace('_', "a");
+                to_unicode(&label).is_ok_and(|label| is_newer(&label))
+                    || has_prefix(&label) && decodes_to_surrogate(&label)
             })
+    }
+
+    /// The library also takes "_" for the digit "a", which the round trip only finds on the way to ASCII. Ours never does.
+    fn has_bad_digit(name: &str) -> bool {
+        let digits = |label: &str| label.rsplit('-').next().is_some_and(|d| d.contains('_'));
+        name.split('.')
+            .any(|label| has_prefix(label) && digits(label))
     }
 
     fn check(&mut self, name: &str) {
@@ -161,7 +171,11 @@ impl Compare {
             *self.counts.entry("left out".into()).or_default() += 1;
             return;
         }
-        let (ours, theirs) = (ours(name), self.lib.all(name));
+        let (mut ours, theirs) = (ours(name), self.lib.all(name));
+        if Self::has_bad_digit(name) {
+            assert!(ours[2].is_err(), "{name:?}");
+            ours[2].clone_from(&theirs[2]);
+        }
         for (i, what) in ["nontransitional", "transitional", "to Unicode"]
             .iter()
             .enumerate()
