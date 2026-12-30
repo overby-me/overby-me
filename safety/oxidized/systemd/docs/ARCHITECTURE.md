@@ -185,20 +185,24 @@ take the best there is, so that everything can be tried and reviewed, and say he
 | P-192, P-224, brainpool P256 and P384: the keys of rare TPMs and tokens | `p192` and `p224` 0.14.0-rc.15, `bp256` and `bp384` 0.14.0 | as above, with fewer users, and two are release candidates | control of the TPM or the token: we only use them for ECDH with a new key each time |
 | Ed25519: homed, systemd-report, DNSSEC | `ed25519-dalek` 3.0.0, `curve25519-dalek` 5.1.1 | audited by Quarkslab in 2019, in another version. Before 5.1 points were wrong with AVX-512 | a mistake that the comparisons miss |
 | Ed448 | `ed448-goldilocks` 0.14.0-pre.15 | "This code has not been audited or reviewed", and it is a pre-release. It ignores seven bits of a signature, which `sd_crypto::eddsa` checks itself | somebody who chooses such a key. Nothing makes one |
-| RSA with the public key: verifying PKCS#1 v1.5, encrypting with OAEP | `rsa` 0.10.0 | audited by Include Security in 2019, but it has changed a lot since | a forged signature that it accepts: for DNSSEC and for the signatures of disk images that is what everything rests on |
-| RSA with the private key: signing with PKCS#1 v1.5 | `rsa` 0.10.0 | RUSTSEC-2023-0071 ("Marvin"): how long it took told something about the key. 0.10.0 of November 2026 answers that with another library for large numbers, blinding, and a tool that looks for branches on secrets in the machine code. That is new and not audited | many signatures and their exact times. `systemd-sbsign`, `systemd-measure`, `bootctl` and `systemd-repart` are started by hand and give nobody that. A server of the journal does, see below |
+| RSA with the public key: verifying PKCS#1 v1.5 and PSS, encrypting with OAEP | `rsa` 0.10.0 | audited by Include Security in 2019, but it has changed a lot since | a forged signature that it accepts: for DNSSEC and for the signatures of disk images that is what everything rests on |
+| RSA with the private key: signing with PKCS#1 v1.5 and PSS | `rsa` 0.10.0 | RUSTSEC-2023-0071 ("Marvin"): how long it took told something about the key. 0.10.0 of November 2026 answers that with another library for large numbers, blinding, and a tool that looks for branches on secrets in the machine code. That is new and not audited | many signatures and their exact times. `systemd-sbsign`, `systemd-measure`, `bootctl` and `systemd-repart` are started by hand and give nobody that. A server of the journal does, see below |
 | Private keys in files, also encrypted | `pkcs8` 0.11.0, `pkcs1` 0.8.0, `sec1` 0.8.1, `pkcs5` 0.8.1, `base64ct` 1.8.3 | no audit known to us | write access to the file |
 | Certificates and public keys | `der` 0.8.3, `spki` 0.8.1, and the structures of RFC 5280 in `sd_crypto::x509` | the structures are ours. `x509-cert` has them too, but needs `flagset`, whose license is Apache-2.0 only | a certificate that we understand in another way than whoever signed it |
 | PKCS#7 signatures: dm-verity, Secure Boot | the structures of RFC 2315 in `sd_crypto::pkcs7`, and the signatures of the rows above | ours as well, since `cms` needs `x509-cert` | a disk image whose signature we take for good |
 | Sealing the journal: powers modulo a product of two primes, and finding these (**by default**) | `crypto-bigint` 0.7.12, `crypto-primes` 0.7.2 | never audited. They erase what they return, but not what they had in between | to break in, and to find an old state of the seal in the memory of `journalctl` or systemd-journald. Then older entries can be forged |
-| FIDO2 tokens: what passes between us and one at the USB port | `p256` 0.14.0, `aes` 0.9.4, `cbc` 0.2.1, `hmac` 0.13.0, `hkdf` 0.13.0, `sha2` 0.11.3 | as above. The protocol is libfido2's, translated in `sd_fido2::rust` | to listen at the USB port while somebody enters a PIN. Our key is another one each time, so there is only one try to measure anything |
-| TLS: the journal's programs, DNS over TLS | `rustls` 0.23.49, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0. Four things that it leaves out are in `sd_tls`: a limit to what one key encrypts with AES-GCM, refusing an X25519 key that gives 0, refusing RSA keys below 2048 bits, and whether a certificate belongs to its key | to sit in the network, or just to connect |
+| FIDO2 tokens: what passes between us and one at the USB port or an NFC reader | `p256` 0.14.0, `aes` 0.9.4, `cbc` 0.2.1, `hmac` 0.13.0, `hkdf` 0.13.0, `sha2` 0.11.3 | as above. The protocol is libfido2's, translated in `sd_fido2::rust` | to listen at the USB port, or near the reader, while somebody enters a PIN. Our key is another one each time, so there is only one try to measure anything |
+| TLS: the journal's programs, DNS over TLS | `rustls` 0.23.49, `rustls-rustcrypto` 0.1.0-pre.0 | rustls was audited by Cure53 in 2020. The provider says "do not use this in production", is a pre-release and was never audited. It is 1700 lines between rustls and the crates above, `x25519-dalek` 3.0.0 and `chacha20poly1305` 0.11.0. What it leaves out is in `sd_tls`: a limit to what one key encrypts with AES-GCM, refusing an X25519 key that gives 0, and whether a certificate belongs to its key. The journal's programs also know P-521, Ed448, keys for PSS only and short RSA keys, as OpenSSL and GnuTLS do. That goes through `sd_crypto` | to sit in the network, or just to connect |
+
+`sd-crypt`, with an option of its own, takes `blake2`, `ccm`, `ripemd`, `streebog` and `whirlpool` in addition. Nobody has written down here yet what is
+wrong with these.
 
 What `rust` does not have, and says `EOPNOTSUPP` to:
 
 - Private keys behind an engine or provider of OpenSSL (`--private-key-source=`, `--certificate-source=`), because these are libraries for OpenSSL.
-- Keys on other curves, or on a curve that is described by its parameters and not by its name. DSA, ML-DSA, and RSA keys that are restricted to PSS,
-  that have more than 8192 bits, or whose two primes differ a lot in size.
+- Keys on other curves, or on a curve that is described by its parameters and not by its name. DSA, ML-DSA, and RSA keys that
+  have more than 8192 bits, or whose two primes differ a lot in size.
+- PSS with one digest for the data and another one for the mask, and keys that are restricted to that.
 - Private keys in the old PEM encryption (`Proc-Type: 4,ENCRYPTED`). That of PKCS#8 works.
 - The two key derivation functions that upstream only has tests for: `kdf_ss_derive()` and `kdf_kb_hmac_derive()`. They are not even there.
 - Ciphers that OpenSSL has beyond those above: other modes, SM4, DES.
@@ -208,7 +212,7 @@ harm: whoever cares for the default build begins with 5, 7 and 9.
 
 1. `rustls-rustcrypto`. Anybody in the network talks to it, and it is a pre-release.
 2. `sd_crypto::x509` and `sd_crypto::pkcs7`, and how `sd_crypto::key` reads keys. They are ours, nobody else has looked at them, and they decide
-   which disk image is trusted.
+   which disk image is trusted, and whether somebody has signed a certificate with an algorithm that `rustls-rustcrypto` does not have.
 3. `rsa` with `crypto-bigint`. A server of the journal with an RSA key signs for everybody who connects, as often as they like, and they can
    measure how long it takes. That is the situation of RUSTSEC-2023-0071. Use a key on P-256 or Ed25519 until this is done.
 4. `ecdsa`, `p256` and `p384` with `primeorder` and `elliptic-curve`, for the same reason: a nonce of which a few bits are known gives away the key.
@@ -301,8 +305,8 @@ crate, so that no program and no library has a copy of it.
 `$SYSTEMD_OPTION_CRYPTO=rust` uses crates in place of libcrypto, libssl and libfido2, see [Cryptography](#cryptography). The default is `library`, and
 upstream has nothing like it. Experts have not looked at it yet, so do not turn it on for a system that matters. cargo has to know it as
 well, or it would compile the crates of both ways: `RUSTFLAGS="--cfg crypto_in_rust"` goes with it. `tools/build-shared.nu` and `package/` do that,
-and without it nothing compiles. On NixOS it is `oxidized-systemd.override {crypto = "rust";}`. The programs take 4.5 MB more then, 77 instead of
-72.6, of which 3 are in libsystemd-shared. `--version` says `+OPENSSL` in either case, since scripts ask it whether there is cryptography at all.
+and without it nothing compiles. On NixOS it is `oxidized-systemd.override {crypto = "rust";}`. The programs take 5.4 MB more then, 67.6 instead
+of 62.2, of which 3.3 are in libsystemd-shared. `--version` says `+OPENSSL` in either case, since scripts ask it whether there is cryptography at all.
 
 Some options are not upstream's. nixpkgs patches its systemd for them, and none of them is set in the programs that upstream's tests run:
 
