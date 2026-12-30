@@ -1,7 +1,7 @@
 //! Message queues, semaphores and shared memory of System V and POSIX, timers with signals, and the system's log.
 use crate::errno::{check, fail};
 use crate::util::{sys, Line};
-use core::ffi::{c_char, c_int, c_long, c_uint, c_void, VaList};
+use core::ffi::{c_char, c_int, c_uint, c_void, VaList};
 use core::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 use libc::{mode_t, mq_attr, mqd_t, timespec, EINVAL};
 
@@ -208,5 +208,3 @@ pub unsafe extern "C" fn vsyslog(priority: c_int, format: *const c_char, args: V
 pub unsafe extern "C" fn syslog(priority: c_int, format: *const c_char, args: ...) {
     vsyslog(priority, format, args);
 }
-
-const _: () = assert!(size_of::<c_long>() == size_of::<usize>());

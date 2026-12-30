@@ -172,7 +172,12 @@ unsafe fn hexadecimal(s: *const c_char, mut i: usize) -> Option<(f64, usize)> {
             i = k;
         }
     }
-    Some((libm::ldexp(m as f64, exponent), i))
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "it rounds, which is what we want"
+    )]
+    let m = m as f64;
+    Some((libm::ldexp(m, exponent), i))
 }
 
 unsafe fn float<T>(
@@ -180,7 +185,7 @@ unsafe fn float<T>(
     end: *mut *mut c_char,
     parse: fn(&str) -> Option<T>,
     from: fn(f64) -> T,
-    infinite: fn(&T) -> bool,
+    extreme: fn(&T) -> (bool, bool),
 ) -> T {
     let mut i = 0;
     while is_space(at(s, i)) {
@@ -243,21 +248,11 @@ unsafe fn float<T>(
     let nothing = (start..i)
         .take_while(|k| at(s, *k) | 0x20 != b'e')
         .all(|k| matches!(at(s, k), b'0' | b'.'));
-    if infinite(&v) || (!nothing && parse("0").is_some_and(|zero| same(&v, &zero))) {
+    let (infinite, zero) = extreme(&v);
+    if infinite || (zero && !nothing) {
         set(ERANGE);
     }
     v
-}
-
-/// Whether both are zero, of either sign.
-fn same<T>(a: &T, zero: &T) -> bool {
-    // SAFETY: both are f32 or f64, whose zeros differ in the sign bit only.
-    unsafe {
-        let n = size_of::<T>();
-        let byte =
-            |p: *const T, i: usize| *p.cast::<u8>().add(i) & if i == n - 1 { 0x7f } else { 0xff };
-        (0..n).all(|i| byte(a, i) == byte(zero, i))
-    }
 }
 
 #[no_mangle]
@@ -267,7 +262,7 @@ pub unsafe extern "C" fn strtod(s: *const c_char, end: *mut *mut c_char) -> c_do
         end,
         |t| t.parse::<f64>().ok(),
         |v| v,
-        |v| v.is_infinite(),
+        |v| (v.is_infinite(), *v == 0.0),
     )
 }
 
@@ -278,7 +273,7 @@ pub unsafe extern "C" fn strtof(s: *const c_char, end: *mut *mut c_char) -> c_fl
         end,
         |t| t.parse::<f32>().ok(),
         |v| v as f32,
-        |v| v.is_infinite(),
+        |v| (v.is_infinite(), *v == 0.0),
     )
 }
 

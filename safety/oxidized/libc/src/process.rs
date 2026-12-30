@@ -6,16 +6,18 @@ use libc::{pid_t, EACCES, EINVAL, ENOENT, ENOEXEC, ENOTDIR};
 
 /// The end of a program that must not go on. The first signal is for its handler, the second for the case that it returns.
 pub fn die() -> ! {
-    // SAFETY: only system calls, and structures of this function.
-    unsafe {
-        let mut all: libc::sigset_t = core::mem::zeroed();
-        crate::signal::sigaddset(&raw mut all, libc::SIGABRT);
-        crate::signal::sigprocmask(libc::SIG_UNBLOCK, &raw const all, null_mut());
-        crate::signal::raise(libc::SIGABRT);
-        crate::signal::signal(libc::SIGABRT, libc::SIG_DFL);
-        crate::signal::raise(libc::SIGABRT);
-    }
+    // SAFETY: it asks nothing of its caller.
+    unsafe { end_by_signal() };
     crate::arch::trap()
+}
+
+unsafe fn end_by_signal() {
+    let mut all: libc::sigset_t = core::mem::zeroed();
+    crate::signal::sigaddset(&raw mut all, libc::SIGABRT);
+    crate::signal::sigprocmask(libc::SIG_UNBLOCK, &raw const all, null_mut());
+    crate::signal::raise(libc::SIGABRT);
+    crate::signal::signal(libc::SIGABRT, libc::SIG_DFL);
+    crate::signal::raise(libc::SIGABRT);
 }
 
 #[no_mangle]

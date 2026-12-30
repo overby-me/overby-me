@@ -1,6 +1,6 @@
 //! Who is logged in: an array of records in a file, each with a lock while it changes.
 use crate::errno::{check, fail, set};
-use crate::util::sys;
+use crate::util::{global, sys};
 use core::ffi::{c_char, c_int};
 use core::ptr::null_mut;
 use libc::{
@@ -27,19 +27,19 @@ static mut STATE: State = {
         path[i] = default[i];
         i += 1;
     }
-    // SAFETY: a structure of numbers.
     State {
         path,
         fd: -1,
         writable: false,
         at: 0,
+        // SAFETY: a structure of numbers.
         record: unsafe { core::mem::zeroed() },
     }
 };
 
 /// Not for several threads at once, as POSIX says about all of these.
 unsafe fn state() -> &'static mut State {
-    &mut *(&raw mut STATE)
+    global(&raw mut STATE)
 }
 
 unsafe fn lock(fd: c_int, kind: c_int) -> bool {

@@ -155,22 +155,24 @@ impl Buffer {
         if size > self.left {
             return None;
         }
-        // SAFETY: that much is left, and it belongs to the caller of new().
-        unsafe {
-            let r = self.p.add(pad).cast();
-            self.p = self.p.add(size);
-            self.left -= size;
-            Some(r)
-        }
+        // That much is left, and it belongs to the caller of new().
+        let r = self.p.wrapping_add(pad).cast();
+        self.p = self.p.wrapping_add(size);
+        self.left -= size;
+        Some(r)
     }
 
     pub fn string(&mut self, s: &[u8]) -> Option<*mut c_char> {
         let p = self.aligned::<u8>(s.len() + 1)?;
         // SAFETY: there is room for the string and a NUL.
-        unsafe {
-            core::ptr::copy_nonoverlapping(s.as_ptr(), p, s.len());
-            *p.add(s.len()) = 0;
-        }
+        unsafe { p.copy_from_nonoverlapping(s.as_ptr(), s.len()) };
+        // SAFETY: as above.
+        unsafe { p.wrapping_add(s.len()).write(0) };
         Some(p.cast())
     }
+}
+
+/// A `static mut`. Functions of C that return a pointer into one say themselves that they are not for several threads at once, and the others have a lock.
+pub unsafe fn global<T>(p: *mut T) -> &'static mut T {
+    &mut *p
 }

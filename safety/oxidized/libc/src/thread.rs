@@ -166,7 +166,10 @@ struct Attr {
     size: usize,
 }
 
-const _: () = assert!(size_of::<Attr>() <= size_of::<pthread_attr_t>());
+const _: () = assert!(
+    size_of::<Attr>() <= size_of::<pthread_attr_t>(),
+    "it has to fit"
+);
 
 unsafe fn attr<'a>(a: *const pthread_attr_t) -> &'a mut Attr {
     &mut *a.cast_mut().cast()

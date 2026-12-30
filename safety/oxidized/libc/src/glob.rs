@@ -431,8 +431,13 @@ impl Walk {
                 0
             };
         }
-        let flags = libc::FNM_PERIOD * c_int::from(self.flags & libc::GLOB_PERIOD == 0)
-            | libc::FNM_NOESCAPE * c_int::from(self.flags & libc::GLOB_NOESCAPE != 0);
+        let mut flags = 0;
+        if self.flags & libc::GLOB_PERIOD == 0 {
+            flags |= libc::FNM_PERIOD;
+        }
+        if self.flags & libc::GLOB_NOESCAPE != 0 {
+            flags |= libc::FNM_NOESCAPE;
+        }
         let before = at.len;
         let mut r = 0;
         while r == 0 {

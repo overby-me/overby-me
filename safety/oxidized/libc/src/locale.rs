@@ -48,7 +48,7 @@ unsafe fn is_installed(name: &[u8]) -> bool {
             bytes(v)
         }
     };
-    for name in [name, &normal_name(name).as_bytes()] {
+    for name in [name, normal_name(name).as_bytes()] {
         let mut path = Line::new();
         path.push(variable(c"LOCPATH", b"/usr/lib/locale"));
         path.push(b"/");

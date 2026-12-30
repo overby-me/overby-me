@@ -1,5 +1,16 @@
 //! Calls the functions of the C library that it was linked with and prints what they do. Linked with glibc and with ours the output has to be
 //! the same: tests/compare.nu does that. Only what both promise is printed, no addresses, times or process IDs.
+#![allow(
+    clippy::float_cmp,
+    clippy::missing_assert_message,
+    clippy::multiple_unsafe_ops_per_block,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::undocumented_unsafe_blocks,
+    clippy::unwrap_used,
+    reason = "it does nothing but call functions of C, and stops at the first surprise"
+)]
+
 use std::ffi::{c_char, c_int, c_long, c_void, CStr, CString};
 use std::ptr::{null, null_mut};
 
@@ -389,8 +400,8 @@ fn time(zones: &[&str], many: i64) {
                 "{zone:?}: {} {} {} {}",
                 text((&raw const TZNAME).cast::<*const c_char>().read()),
                 text((&raw const TZNAME).cast::<*const c_char>().add(1).read()),
-                timezone,
-                daylight
+                (&raw const timezone).read(),
+                (&raw const daylight).read()
             );
         }
         for i in 0..many {
@@ -1154,6 +1165,37 @@ fn threads() {
     drop(done);
     t.join().unwrap();
     println!("condition: true");
+    // The child has the allocator in the state in which another thread was using it.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let busy: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let mut n = 0_usize;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    n += vec![1_u8; 10 + n % 3000].len() % 2;
+                }
+                n
+            })
+        })
+        .collect();
+    let mut good = 0;
+    for _ in 0..500 {
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            let v: Vec<Vec<u8>> = (0..50).map(|i| vec![i; 100 * usize::from(i)]).collect();
+            let t = std::thread::spawn(move || v.iter().map(Vec::len).sum::<usize>());
+            unsafe { libc::_exit(i32::from(t.join().ok() != Some(122_500))) };
+        }
+        let mut status = -1;
+        unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        good += i32::from(status == 0);
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for t in busy {
+        let _ = t.join();
+    }
+    println!("children of a process with threads: {good}");
     if cfg!(panic = "unwind") {
         std::panic::set_hook(Box::new(|_| {}));
         println!(
@@ -1496,6 +1538,220 @@ fn interfaces() {
     }
 }
 
+/// A name server for the names below, at 127.0.0.1. Only in a network namespace, see tests/compare.nu.
+fn name_server() {
+    use std::io::{Read, Write};
+    fn name(s: &str) -> Vec<u8> {
+        let mut v: Vec<u8> = s
+            .split('.')
+            .flat_map(|l| [&[l.len() as u8], l.as_bytes()].concat())
+            .collect();
+        v.push(0);
+        v
+    }
+    fn record(owner: &[u8], kind: u8, data: &[u8]) -> Vec<u8> {
+        [
+            owner,
+            &[
+                0,
+                kind,
+                0,
+                1,
+                0,
+                0,
+                0,
+                60,
+                (data.len() >> 8) as u8,
+                data.len() as u8,
+            ],
+            data,
+        ]
+        .concat()
+    }
+    /// `None` for no answer at all.
+    fn answer(q: &[u8], stream: bool) -> Option<Vec<u8>> {
+        let end = 12 + q[12..].iter().position(|b| *b == 0)? + 1;
+        let kind = q[end + 1];
+        let mut asked = String::new();
+        let mut at = 12;
+        while q[at] != 0 {
+            let n = usize::from(q[at]);
+            asked += &format!("{}.", String::from_utf8_lossy(&q[at + 1..at + 1 + n]));
+            at += n + 1;
+        }
+        let me: &[u8] = &[0xc0, 12];
+        let four = |i: u8| record(me, 1, &[192, 0, 2, i]);
+        let six = |i: u8| {
+            record(
+                me,
+                28,
+                &[0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, i],
+            )
+        };
+        let (mut code, mut flags) = (0, 0x80);
+        let records: Vec<Vec<u8>> =
+            match (asked.trim_end_matches('.').to_lowercase().as_str(), kind) {
+                ("a.test" | "short.test", 1) => vec![four(1), four(2)],
+                ("a.test" | "short.test", 28) => vec![six(1)],
+                ("only4.test", 1) => vec![four(4)],
+                ("alias.test", 1) => {
+                    let real = name("real.test");
+                    vec![record(me, 5, &real), record(&real, 1, &[192, 0, 2, 9])]
+                }
+                ("big.test", 1) if stream => (1..40).map(four).collect(),
+                ("big.test", 1) => {
+                    flags = 0x82;
+                    vec![four(1)]
+                }
+                ("4.2.0.192.in-addr.arpa", 12) => vec![record(me, 12, &name("name.test"))],
+                ("only4.test" | "alias.test" | "big.test", _) => vec![],
+                ("silent.test", _) => return None,
+                ("broken.test", _) => {
+                    code = 2;
+                    vec![]
+                }
+                _ => {
+                    code = 3;
+                    vec![]
+                }
+            };
+        let mut a = q[..2].to_vec();
+        a.extend([
+            flags | 1,
+            0x80 | code,
+            0,
+            1,
+            0,
+            records.len() as u8,
+            0,
+            0,
+            0,
+            0,
+        ]);
+        a.extend(&q[12..end + 4]);
+        a.extend(records.concat());
+        Some(a)
+    }
+    let udp = std::net::UdpSocket::bind("127.0.0.1:53").unwrap();
+    let tcp = std::net::TcpListener::bind("127.0.0.1:53").unwrap();
+    std::thread::spawn(move || {
+        let mut b = [0; 1500];
+        while let Ok((n, from)) = udp.recv_from(&mut b) {
+            if let Some(a) = answer(&b[..n], false) {
+                // What somebody sends who does not know the question comes first.
+                let mut wrong = a.clone();
+                wrong[0] ^= 1;
+                let _ = udp.send_to(&wrong, from);
+                let _ = udp.send_to(&a, from);
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        for s in tcp.incoming() {
+            let Ok(mut s) = s else { continue };
+            std::thread::spawn(move || {
+                let mut n = [0; 2];
+                while s.read_exact(&mut n).is_ok() {
+                    let mut q = vec![0; usize::from(u16::from_be_bytes(n))];
+                    s.read_exact(&mut q).unwrap();
+                    if let Some(a) = answer(&q, true) {
+                        s.write_all(&[&(a.len() as u16).to_be_bytes()[..], &a].concat())
+                            .unwrap();
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn names() {
+    name_server();
+    for name in [
+        "a.test",
+        "A.TEST.",
+        "short",
+        "only4.test",
+        "alias.test",
+        "big.test",
+        "missing.test",
+        "broken.test",
+        "silent.test",
+        "in-hosts",
+        "a..b",
+        &"l".repeat(70),
+    ] {
+        for family in [0, libc::AF_INET, libc::AF_INET6] {
+            // glibc says something else for one family, by the last domain that it has tried.
+            if family != 0 && ["broken.test", "silent.test"].contains(&name) {
+                continue;
+            }
+            let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+            (hints.ai_family, hints.ai_socktype) = (family, libc::SOCK_STREAM);
+            let mut r = null_mut();
+            let e = unsafe {
+                libc::getaddrinfo(
+                    c(name).as_ptr(),
+                    c"1".as_ptr(),
+                    &raw const hints,
+                    &raw mut r,
+                )
+            };
+            let mut found = Vec::new();
+            let mut a = r;
+            while e == 0 && !a.is_null() {
+                let mut host = [0 as c_char; 100];
+                unsafe {
+                    libc::getnameinfo(
+                        (*a).ai_addr,
+                        (*a).ai_addrlen,
+                        host.as_mut_ptr(),
+                        100,
+                        null_mut(),
+                        0,
+                        libc::NI_NUMERICHOST,
+                    );
+                    found.push(text(host.as_ptr()));
+                    a = (*a).ai_next;
+                }
+            }
+            // Which one comes first depends on the network.
+            found.sort();
+            println!("{name} {family}: {e} {found:?}");
+            if e == 0 {
+                unsafe { libc::freeaddrinfo(r) };
+            }
+        }
+    }
+    for ip in ["192.0.2.4", "192.0.2.5", "192.0.2.77"] {
+        let ip: std::net::Ipv4Addr = ip.parse().unwrap();
+        let mut a: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+        a.sin_family = libc::AF_INET as u16;
+        a.sin_addr.s_addr = u32::from_ne_bytes(ip.octets());
+        let mut host = [0 as c_char; 100];
+        for flags in [0, libc::NI_NAMEREQD] {
+            let e = unsafe {
+                libc::getnameinfo(
+                    (&raw const a).cast(),
+                    16,
+                    host.as_mut_ptr(),
+                    100,
+                    null_mut(),
+                    0,
+                    flags,
+                )
+            };
+            println!(
+                "{ip}: {e} {}",
+                if e == 0 {
+                    unsafe { text(host.as_ptr()) }
+                } else {
+                    String::new()
+                }
+            );
+        }
+    }
+}
+
 fn main() {
     let zones = [
         "UTC",
@@ -1544,6 +1800,9 @@ fn main() {
     run("interfaces", &interfaces);
     run("allocations", &allocations);
     run("threads", &threads);
+    if part == "names" {
+        run("names", &names);
+    }
     if !dir.is_empty() {
         run("files", &|| files(&dir));
     }

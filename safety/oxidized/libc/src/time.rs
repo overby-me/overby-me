@@ -124,6 +124,7 @@ pub unsafe extern "C" fn gettimeofday(out: *mut timeval, _zone: *mut core::ffi::
     r
 }
 
+#[expect(clippy::cast_precision_loss, reason = "the interface wants that type")]
 #[no_mangle]
 pub extern "C" fn difftime(a: time_t, b: time_t) -> c_double {
     a.wrapping_sub(b) as f64
@@ -174,12 +175,9 @@ impl core::fmt::Write for Text {
         if self.len + s.len() >= self.room {
             return Err(core::fmt::Error);
         }
+        let to = self.p.wrapping_add(self.len);
         // SAFETY: there is room for it and a NUL.
-        unsafe {
-            self.p
-                .add(self.len)
-                .copy_from_nonoverlapping(s.as_ptr(), s.len())
-        };
+        unsafe { to.copy_from_nonoverlapping(s.as_ptr(), s.len()) };
         self.len += s.len();
         Ok(())
     }
@@ -572,7 +570,7 @@ impl Parser<'_> {
                     t.tm_wday = self.number(0, 6, 1)? as c_int;
                     seen.weekday = true;
                 }
-                b'U' | b'V' | b'W' => drop(self.number(0, 53, 2)?),
+                b'U'..=b'W' => drop(self.number(0, 53, 2)?),
                 b'g' => drop(self.number(0, 99, 2)?),
                 b'y' => {
                     let v = self.number(0, 99, 2)?;

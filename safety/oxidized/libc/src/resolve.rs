@@ -153,36 +153,32 @@ impl Config {
 
     /// The domains of the last line that has some.
     fn search(&self) -> impl Iterator<Item = &[u8]> {
-        let last = self
-            .file
-            .iter()
-            .flat_map(|f| f.as_bytes().split(|c| *c == b'\n'))
-            .filter(|l| matches!(words(l).next(), Some(b"search" | b"domain")))
-            .last();
+        let all = self.file.as_ref().map_or(&b""[..], File::as_bytes);
+        let mut lines = all.rsplit(|c| *c == b'\n');
+        let last = lines.find(|l| matches!(words(l).next(), Some(b"search" | b"domain")));
         last.into_iter().flat_map(|l| words(l).skip(1)).take(6)
     }
 }
 
 /// An address for the kernel, in the memory for the larger of the two kinds.
 fn to_sockaddr((ip, scope): (IpAddr, u32), port: u16) -> (sockaddr_in6, u32) {
-    // SAFETY: a structure of numbers, and one that is smaller in its place.
-    unsafe {
-        let mut a: sockaddr_in6 = core::mem::zeroed();
-        match ip {
-            IpAddr::V4(ip) => {
-                let v4 = &mut *(&raw mut a).cast::<sockaddr_in>();
-                v4.sin_family = libc::AF_INET as u16;
-                v4.sin_port = port.to_be();
-                v4.sin_addr.s_addr = u32::from_ne_bytes(ip.octets());
-                (a, size_of::<sockaddr_in>() as u32)
-            }
-            IpAddr::V6(ip) => {
-                a.sin6_family = libc::AF_INET6 as u16;
-                a.sin6_port = port.to_be();
-                a.sin6_addr.s6_addr = ip.octets();
-                a.sin6_scope_id = scope;
-                (a, size_of::<sockaddr_in6>() as u32)
-            }
+    // SAFETY: a structure of numbers.
+    let mut a: sockaddr_in6 = unsafe { core::mem::zeroed() };
+    match ip {
+        IpAddr::V4(ip) => {
+            // SAFETY: also one of numbers, and smaller.
+            let v4 = unsafe { &mut *(&raw mut a).cast::<sockaddr_in>() };
+            v4.sin_family = libc::AF_INET as u16;
+            v4.sin_port = port.to_be();
+            v4.sin_addr.s_addr = u32::from_ne_bytes(ip.octets());
+            (a, size_of::<sockaddr_in>() as u32)
+        }
+        IpAddr::V6(ip) => {
+            a.sin6_family = libc::AF_INET6 as u16;
+            a.sin6_port = port.to_be();
+            a.sin6_addr.s6_addr = ip.octets();
+            a.sin6_scope_id = scope;
+            (a, size_of::<sockaddr_in6>() as u32)
         }
     }
 }
@@ -530,7 +526,9 @@ unsafe fn search(name: &[u8], families: [bool; 2], out: &mut Addresses) -> c_int
         for line in hosts.as_bytes().split(|c| *c == b'\n') {
             let line = line.split(|c| *c == b'#').next().unwrap_or(b"");
             let mut w = words(line);
-            let Some((ip, zone)) = w.next().and_then(address) else {
+            // glibc does not know interfaces here.
+            let ip = w.next().filter(|a| !a.contains(&b'%'));
+            let Some((ip, zone)) = ip.and_then(address) else {
                 continue;
             };
             if families[usize::from(ip.is_ipv6())] && w.any(|n| n.eq_ignore_ascii_case(name)) {

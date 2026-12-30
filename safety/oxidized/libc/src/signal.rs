@@ -247,7 +247,10 @@ struct Queued {
     rest: [u64; 12],
 }
 
-const _: () = assert!(size_of::<Queued>() == size_of::<siginfo_t>());
+const _: () = assert!(
+    size_of::<Queued>() == size_of::<siginfo_t>(),
+    "it has to fit"
+);
 
 #[no_mangle]
 pub unsafe extern "C" fn sigqueue(pid: pid_t, sig: c_int, value: sigval) -> c_int {

@@ -22,7 +22,10 @@ struct Attr {
     cgroup: c_int,
 }
 
-const _: () = assert!(size_of::<Attr>() <= size_of::<posix_spawnattr_t>());
+const _: () = assert!(
+    size_of::<Attr>() <= size_of::<posix_spawnattr_t>(),
+    "it has to fit"
+);
 
 unsafe fn attr<'a>(a: *const posix_spawnattr_t) -> &'a mut Attr {
     &mut *a.cast_mut().cast()

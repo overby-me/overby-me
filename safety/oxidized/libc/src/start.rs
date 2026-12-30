@@ -67,14 +67,11 @@ pub extern "C" fn getauxval(kind: c_ulong) -> c_ulong {
 /// One of the two random words that the kernel has put on the stack.
 pub fn random(i: usize) -> u64 {
     let p = aux(libc::AT_RANDOM) as *const u64;
-    // SAFETY: the kernel has put 16 bytes there.
-    unsafe {
-        if p.is_null() {
-            &raw const p as u64
-        } else {
-            p.add(i & 1).read_unaligned()
-        }
+    if p.is_null() {
+        return &raw const p as u64;
     }
+    // SAFETY: the kernel has put 16 bytes there.
+    unsafe { p.wrapping_add(i & 1).read_unaligned() }
 }
 
 const DT_RELA: usize = 7;

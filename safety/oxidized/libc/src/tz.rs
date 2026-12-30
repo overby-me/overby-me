@@ -2,7 +2,7 @@
 use crate::errno::set;
 use crate::sync::Lock;
 use crate::time::{civil, days, fields, SECONDS_OF_DAY as DAY};
-use crate::util::{bytes, File, Line};
+use crate::util::{bytes, global, File, Line};
 use core::ffi::{c_char, c_int, c_long};
 use core::ops::Range;
 use core::ptr::null_mut;
@@ -128,8 +128,8 @@ impl Reader<'_> {
             Day::Julian(self.number(365).filter(|d| *d > 0)?)
         } else if self.eat(b'M') {
             let m = self.number(12).filter(|m| *m > 0)?;
-            let w = self.eat(b'.').then_some(())?;
-            let w = self.number(5).filter(|n| *n > 0 && w == ())?;
+            self.eat(b'.').then_some(())?;
+            let w = self.number(5).filter(|n| *n > 0)?;
             self.eat(b'.').then_some(())?;
             Day::Month(m, w, self.number(6)?)
         } else {
@@ -410,7 +410,7 @@ static LOCK: Lock = Lock::new();
 /// A copy of the name that stays as long as the program.
 unsafe fn keep(name: &Short) -> *mut c_char {
     static mut NAMES: [Short; 64] = [[0; 16]; 64];
-    let names = &mut *(&raw mut NAMES);
+    let names = global(&raw mut NAMES);
     let i = names
         .iter()
         .position(|n| n == name || n[0] == 0)
@@ -456,7 +456,7 @@ unsafe fn path_of(name: &[u8]) -> Line {
 }
 
 unsafe fn update(again: bool) {
-    let s = &mut *(&raw mut STATE);
+    let s = global(&raw mut STATE);
     if s.ready && !again {
         return;
     }
@@ -521,7 +521,7 @@ pub unsafe extern "C" fn tzset() {
 unsafe fn local(t: i64, out: *mut tm, again: bool) -> *mut tm {
     LOCK.lock();
     update(again);
-    let l = (*(&raw const STATE)).zone.at(t);
+    let l = global(&raw mut STATE).zone.at(t);
     let zone = keep(&l.name);
     LOCK.unlock();
     let Some(f) = t.checked_add(l.offset).and_then(fields) else {
@@ -566,7 +566,7 @@ pub unsafe extern "C" fn mktime(out: *mut tm) -> time_t {
     let wanted = (*out).tm_isdst;
     LOCK.lock();
     update(true);
-    let zone = &(*(&raw const STATE)).zone;
+    let zone = &global(&raw mut STATE).zone;
     let t = solve(zone, wall, wanted);
     if let Some(t) = t {
         LAST.store(wall.wrapping_sub(t), Ordering::Relaxed);

@@ -5,7 +5,7 @@
 //! modules in C, such as LDAP or sssd, come through that as well, if systemd-userdbd has the C library that these modules need.
 use crate::errno::{fail, get, set};
 use crate::sync::Lock;
-use crate::util::{bytes, number, Buffer, File};
+use crate::util::{bytes, global, number, Buffer, File};
 use core::arch::naked_asm;
 use core::ffi::{c_char, c_int, c_long};
 use core::ptr::null_mut;
@@ -289,8 +289,8 @@ struct Result<T> {
 
 impl<T> Result<T> {
     const fn new() -> Self {
-        // SAFETY: structures of numbers and pointers.
         Self {
+            // SAFETY: structures of numbers and pointers.
             entry: unsafe { core::mem::zeroed() },
             p: null_mut(),
             len: 0,
@@ -327,27 +327,27 @@ static mut SHADOW: Result<spwd> = Result::new();
 
 #[no_mangle]
 pub unsafe extern "C" fn getpwnam(name: *const c_char) -> *mut passwd {
-    (*(&raw mut PASSWD)).with(|o, b, n, f| getpwnam_r(name, o, b, n, f))
+    global(&raw mut PASSWD).with(|o, b, n, f| getpwnam_r(name, o, b, n, f))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn getpwuid(uid: uid_t) -> *mut passwd {
-    (*(&raw mut PASSWD)).with(|o, b, n, f| getpwuid_r(uid, o, b, n, f))
+    global(&raw mut PASSWD).with(|o, b, n, f| getpwuid_r(uid, o, b, n, f))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn getgrnam(name: *const c_char) -> *mut group {
-    (*(&raw mut GROUP)).with(|o, b, n, f| getgrnam_r(name, o, b, n, f))
+    global(&raw mut GROUP).with(|o, b, n, f| getgrnam_r(name, o, b, n, f))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn getgrgid(gid: gid_t) -> *mut group {
-    (*(&raw mut GROUP)).with(|o, b, n, f| getgrgid_r(gid, o, b, n, f))
+    global(&raw mut GROUP).with(|o, b, n, f| getgrgid_r(gid, o, b, n, f))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn getspnam(name: *const c_char) -> *mut spwd {
-    (*(&raw mut SHADOW)).with(|o, b, n, f| getspnam_r(name, o, b, n, f))
+    global(&raw mut SHADOW).with(|o, b, n, f| getspnam_r(name, o, b, n, f))
 }
 
 /// A walk over all entries: the file, and then what the module has.
@@ -426,7 +426,7 @@ static LOCK: Lock = Lock::new();
 #[no_mangle]
 pub unsafe extern "C" fn setpwent() {
     LOCK.lock();
-    (*(&raw mut USERS)).reset(module_endpwent());
+    global(&raw mut USERS).reset(module_endpwent());
     LOCK.unlock();
 }
 
@@ -438,7 +438,7 @@ pub unsafe extern "C" fn endpwent() {
 #[no_mangle]
 pub unsafe extern "C" fn setgrent() {
     LOCK.lock();
-    (*(&raw mut GROUPS)).reset(module_endgrent());
+    global(&raw mut GROUPS).reset(module_endgrent());
     LOCK.unlock();
 }
 
@@ -450,8 +450,8 @@ pub unsafe extern "C" fn endgrent() {
 #[no_mangle]
 pub unsafe extern "C" fn getpwent() -> *mut passwd {
     LOCK.lock();
-    let r = (*(&raw mut PASSWD)).with(|o, b, n, f| {
-        (*(&raw mut USERS)).next(o, b, n, f, module_setpwent(), module_getpwent())
+    let r = global(&raw mut PASSWD).with(|o, b, n, f| {
+        global(&raw mut USERS).next(o, b, n, f, module_setpwent(), module_getpwent())
     });
     LOCK.unlock();
     r
@@ -460,8 +460,8 @@ pub unsafe extern "C" fn getpwent() -> *mut passwd {
 #[no_mangle]
 pub unsafe extern "C" fn getgrent() -> *mut group {
     LOCK.lock();
-    let r = (*(&raw mut GROUP)).with(|o, b, n, f| {
-        (*(&raw mut GROUPS)).next(o, b, n, f, module_setgrent(), module_getgrent())
+    let r = global(&raw mut GROUP).with(|o, b, n, f| {
+        global(&raw mut GROUPS).next(o, b, n, f, module_setgrent(), module_getgrent())
     });
     LOCK.unlock();
     r

@@ -168,6 +168,11 @@ unsafe fn unmap(p: *mut u8, len: usize) {
     }
 }
 
+/// `p` is at the beginning of a page.
+fn header(p: *mut u8) -> *mut Large {
+    p.cast::<c_void>().cast()
+}
+
 impl Heap {
     /// The spans and what is known about them, with a page without access between the two.
     #[cold]
@@ -401,7 +406,7 @@ impl Heap {
             unmap(p.add(skip + need), extra - skip);
             p = p.add(skip);
         }
-        let l = p.cast::<Large>();
+        let l = header(p);
         *l = Large {
             check: self.check(l),
             map: p,
@@ -417,7 +422,7 @@ impl Heap {
         if !(p as usize).is_multiple_of(PAGE) {
             corrupt("free(): invalid pointer");
         }
-        let l = p.sub(PAGE).cast::<Large>();
+        let l = header(p.sub(PAGE));
         if (*l).check != self.check(l) || (*l).map != l.cast() {
             corrupt("free(): invalid pointer");
         }

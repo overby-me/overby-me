@@ -122,8 +122,9 @@ pub unsafe extern "C" fn getloadavg(out: *mut f64, n: c_int) -> c_int {
     let mut i: libc::sysinfo = core::mem::zeroed();
     crate::calls::sysinfo(&raw mut i);
     let n = n.clamp(0, 3);
-    for k in 0..n as usize {
-        *out.add(k) = i.loads[k] as f64 / 65_536.0;
+    for (k, load) in i.loads.iter().enumerate().take(n as usize) {
+        // Fixed point, with 16 bits behind it.
+        *out.add(k) = f64::from((load >> 16) as u32) + f64::from(*load as u16) / 65_536.0;
     }
     n
 }

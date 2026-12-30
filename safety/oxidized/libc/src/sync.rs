@@ -3,7 +3,7 @@ use crate::util::sys;
 use core::ffi::{c_int, c_void};
 use core::ptr::null;
 use core::sync::atomic::{AtomicU32, Ordering};
-use libc::{EBUSY, EDEADLK, EINTR, EINVAL, EPERM, ETIMEDOUT};
+use libc::{EBUSY, EDEADLK, EINVAL, EPERM, ETIMEDOUT};
 
 /// Waits as long as the word is `value`, or until a time of the clock CLOCK_REALTIME or CLOCK_MONOTONIC.
 pub unsafe fn wait(
@@ -338,8 +338,7 @@ unsafe fn rw(l: *mut libc::pthread_rwlock_t, write: bool, block: bool) -> c_int 
             if !block {
                 return EBUSY;
             }
-            let r = wait(state, now, null(), false);
-            debug_assert!(r != EINTR || r == EINTR);
+            wait(state, now, null(), false);
             now = state.load(Ordering::Relaxed);
             continue;
         }
