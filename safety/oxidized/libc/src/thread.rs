@@ -515,6 +515,31 @@ pub unsafe extern "C" fn pthread_setname_np(thread: pthread_t, name: *const c_ch
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn pthread_getname_np(
+    thread: pthread_t,
+    out: *mut c_char,
+    size: usize,
+) -> c_int {
+    if size < 16 {
+        return libc::ERANGE;
+    }
+    let Some(tid) = tid_of(thread) else {
+        return ESRCH;
+    };
+    let mut path = crate::util::Line::new();
+    let _ = core::fmt::write(&mut path, format_args!("/proc/self/task/{tid}/comm"));
+    let Some(file) = crate::util::File::read(path.as_ptr(), 64) else {
+        return libc::ENOENT;
+    };
+    // With a newline behind it.
+    let name = file.as_bytes();
+    let n = name.len().saturating_sub(1).min(15);
+    memcpy(out.cast(), name.as_ptr().cast(), n);
+    *out.add(n) = 0;
+    0
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn pthread_getcpuclockid(
     thread: pthread_t,
     clock: *mut libc::clockid_t,
