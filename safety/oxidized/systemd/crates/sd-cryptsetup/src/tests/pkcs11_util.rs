@@ -110,6 +110,21 @@ fn hostile_modules_decrypt() {
     }
 }
 
+/// A token with a pad for the PIN is not given one.
+#[test]
+#[ignore = "needs the test module of sd-pkcs11"]
+fn protected_authentication_path() {
+    let login = |kind, pin| {
+        with_module(kind, URI, |t| {
+            pkcs11_token_login_by_pin(t, &t.token_info, "test", pin)
+        })
+    };
+    assert_eq!(login("pin-pad", None), Ok(()));
+    assert_eq!(login("pin-pad", Some(b"9999".as_slice())), Ok(()));
+    assert_eq!(login("ok", None), Err(Errno::ENOANO));
+    assert_eq!(login("ok", Some(b"9999".as_slice())), Err(Errno::ENOLCK));
+}
+
 #[test]
 #[ignore = "needs the test module of sd-pkcs11"]
 fn hostile_modules_public_key() {

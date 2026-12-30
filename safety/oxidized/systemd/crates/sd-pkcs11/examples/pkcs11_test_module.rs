@@ -204,7 +204,13 @@ unsafe extern "C" fn get_token_info(slot: CK_SLOT_ID, info: *mut CK_TOKEN_INFO) 
             model: padded("Model T"),
             serialNumber: padded("0815"),
             // Of the token, and of its slot, which systemd looks for here too
-            flags: CKF_LOGIN_REQUIRED | CKF_TOKEN_PRESENT,
+            flags: CKF_LOGIN_REQUIRED
+                | CKF_TOKEN_PRESENT
+                | if is("pin-pad") {
+                    CKF_PROTECTED_AUTHENTICATION_PATH
+                } else {
+                    0
+                },
             ulMaxSessionCount: 0,
             ulSessionCount: 0,
             ulMaxRwSessionCount: 0,
@@ -281,13 +287,19 @@ unsafe extern "C" fn login(
     pin: *mut c_uchar,
     n: CK_ULONG,
 ) -> CK_RV {
+    // Somebody types the PIN there.
+    let on_pad = is("pin-pad") && pin.is_null();
     let pin = if pin.is_null() {
         &[]
     } else {
         // SAFETY: the PIN has this size.
         unsafe { std::slice::from_raw_parts(pin, usize::try_from(n).unwrap_or(0)) }
     };
-    let rv = if pin == PIN { CKR_OK } else { RV_PIN_INCORRECT };
+    let rv = if on_pad || pin == PIN {
+        CKR_OK
+    } else {
+        RV_PIN_INCORRECT
+    };
     log(&format!("C_Login {session} {user} {}", pin.len()), rv)
 }
 

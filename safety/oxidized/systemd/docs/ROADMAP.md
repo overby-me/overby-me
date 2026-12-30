@@ -45,7 +45,7 @@ can show, with the hardware that QEMU and the kernel emulate, is in the tests in
   have habits of their own, first of all with sleep.
 - **Chassis types** from device trees, which x86-64 does not have.
 - **Security tokens**: a FIDO2 token that has to be touched or checks a fingerprint, a PKCS#11 token with a PIN pad. QEMU's CanoKey
-  is always touched, and SoftHSM has no pad. The TPM was always `swtpm`.
+  is always touched, and SoftHSM has no pad, which only a module made for tests said it has. The TPM was always `swtpm`.
 - **Network**: a real ModemManager, since nothing emulates a modem. An answer over LLMNR that is cut short: resolved never sends one.
 - **Disks**: writable discs, since QEMU's drives only read, tapes and DASD.
 - **Boot loader and stub**: real firmware, first of all, and that of Apple's computers. A real shim, whose protocols were only imitated.

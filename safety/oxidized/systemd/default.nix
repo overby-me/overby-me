@@ -63,6 +63,7 @@ in {
         "graphics"
         "radios"
         "tokens"
+        "pkcs11"
         "terminal"
         "shutdown"
         "disks"

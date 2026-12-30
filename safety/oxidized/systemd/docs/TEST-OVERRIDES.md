@@ -163,7 +163,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 8 | ukify: comparisons with upstream's program, and [upstream's own tests](#upstreams-tests-of-ukify-and-kernel-install) | `$UKIFY_REFERENCE`, `$UKIFY_TESTS` |
 | 5 | kernel-install, its plugins, and systemd-update-helper: comparisons with upstream's scripts, and upstream's test | `$KERNEL_INSTALL_PLUGINS_REFERENCE`, `$KERNEL_INSTALL_TEST`, `$UPDATE_HELPER_REFERENCE` |
 | 5 | sd-pkcs11: comparisons with libp11-kit, and with p11-kit and SoftHSM | `$P11KIT_LIBRARY`, `$P11KIT_PROGRAM`, `$SOFTHSM_MODULE`, `$SOFTHSM_TOKENS` |
-| 2 | sd-cryptsetup: modules for PKCS#11 that break the rules | the module in the examples of sd-pkcs11, which `cargo test --workspace` builds |
+| 3 | sd-cryptsetup: modules for PKCS#11 that break the rules, and a token with a PIN pad | the module in the examples of sd-pkcs11, which `cargo test --workspace` builds |
 | 24 | sd-tpm2 | a software TPM |
 | 13 | sd-dissect | root in a VM, mountfsd and nsresourced |
 | 9 | core, BPF programs | root in a VM |
@@ -232,7 +232,7 @@ themselves. TEST names are subtests that passed in a VM with our program in upst
 | cgls, cgtop | 58 | 3 | 31, 26 | TEST-74 cgls, cgtop |
 | coredump, coredumpctl | 124 | 1 | 2, 83 | TEST-87 coredump |
 | creds | 143 | 2 | 118 of 123, 52 credentials in both directions | TEST-54, TEST-70 creds, measure |
-| cryptenroll, cryptsetup's token plugin and homework, with tokens for PKCS#11 | | 8 | 101 of 123 calls with SoftHSM and with 23 modules, most of which break the rules, where the others differ; 16 of 16 volumes are opened by the other side; homes with an RSA and an EC key in a VM | TEST-24 |
+| cryptenroll, cryptsetup's token plugin and homework, with tokens for PKCS#11 | | 8 | 105 of 127 calls of cryptenroll with SoftHSM and with 24 modules, most of which break the rules, where the others differ; 16 of 16 volumes open with either plugin | TEST-24, and `pkcs11` of our own |
 | cryptsetup, veritysetup, integritysetup | 412 | 11 | 352, 117, 62; generators 53, 30, 17; 141 volumes in a VM | TEST-24, TEST-67, TEST-70, TEST-86, TEST-90 |
 | delta, detect-virt | 20 | 2 | 42, 22 | TEST-74, TEST-87 |
 | dissect | 100 | 5 | 144 of 146, 103 of 104 in a VM | TEST-50, TEST-29, TEST-13 |

@@ -403,6 +403,7 @@ example, and takes the systemd as an argument: upstream's of nixpkgs passes all 
 | `graphics` | a graphics card, input and hidraw devices that logind hands from one session to the next, on seats with terminals and without |
 | `radios` | wifi with networkd next to iwd and wpa_supplicant, rfkill, `systemd-battery-check`, the type of the chassis |
 | `tokens` | a FIDO2 token (QEMU's CanoKey) with a PIN: cryptenroll, cryptsetup, homed and a login, and a token that is plugged in late |
+| `pkcs11` | a token of SoftHSM with a PIN: cryptenroll, cryptsetup with and without its plugin, and homed, with the module in the process and behind `p11-kit remote`, and wrong PINs |
 | `terminal` | questions to somebody at a keyboard: cryptenroll and cryptsetup with the PIN of a TPM, firstboot, polkit, and the password agents on two consoles, with Plymouth and with `--wall` |
 | `shutdown` | a disk that does not answer while the machine goes down, a swap in use, a hardware watchdog, a core dump of PID 1 |
 | `disks` | the names of ATA, SCSI, SAS, NVMe, USB and SD disks, a disc that is taken out, raw flash, BitLocker, btrfs behind `/dev/root`, and what pcrlock says of a disk the firmware has measured |
