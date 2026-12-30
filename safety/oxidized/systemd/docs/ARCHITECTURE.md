@@ -145,7 +145,7 @@ only forks itself for short helpers, for example to change the owner of a scope'
 
 ## Libraries loaded at run time
 
-Every program is linked against libc and libgcc_s only. What else upstream links or loads is either Rust here or loaded when the
+Every program is linked against libc and libgcc_s only, or against [nothing](#without-a-c-library). What else upstream links or loads is either Rust here or loaded when the
 first function of it is needed, like upstream does with `dlopen()`. `sd_basic::dlfcn_util::dlsym_table!` declares a library and its
 functions, and `block_dlopen()` forbids it before a namespace of others is entered.
 
@@ -282,10 +282,10 @@ program of systemd checks a password with PAM, so there is no `pam_authenticate(
 libpam is taken by systemd-executor itself: it has the name `libpam.so.0` (`DT_SONAME`) and exports libpam's functions (`sd_pam::capi`). So the dynamic linker gives ours to a module, no matter if it is linked against libpam or calls `dlopen()`, and does not load C's.
 It must not: C's functions would take our handle for one of theirs.
 
-**When programs have no C library any more**, the sources of the executor make two programs. `systemd-executor` only has modules in Rust, linked
+**In a build [without a C library](#without-a-c-library)** the sources of the executor make two programs. `systemd-executor` only has modules in Rust, linked
 in. `systemd-executor-c` is linked against the C library of the system and can load others. The first one reads the stacks for `PAMName=` before it does
-anything else. If they name a module that it does not have, it executes the second, which starts from the beginning with the same arguments and
-descriptors, and PID 1 sees one process. Then a C library is in the processes of services that need such a module until they execute their
+anything else (`crates/executor/src/c_library.rs`). If they name a module that it does not have, it executes the second, which starts from the beginning with the
+same arguments and descriptors, and PID 1 sees one process. Then a C library is in the processes of services that need such a module until they execute their
 program, and in their `(sd-pam)`, but nowhere else. Where `systemd-executor-c` is not installed these services do not start.
 
 - Not PID 1 decides, since that would bring the parser and the files of `/etc/pam.d` into it.
@@ -391,6 +391,121 @@ against upstream's headers, with the same versions. The names of the modules are
   symbols with upstream's list, and [c-tests](TESTING.md#comparing-with-c) what the functions do.
 - `oxidized-systemd-libs` of the flake has only these two, with upstream's headers.
 
+## Without a C library
+
+A build option, off by default: `oxidized-systemd.override {libc = oxidized-libc;}` on NixOS. The programs are linked with the C library in Rust of
+[`safety/oxidized/libc`](https://tangled.org/overby.me/overby.me/tree/main/safety/oxidized/libc), statically, and nothing in the file was ever C. **It is an
+experiment**, for the reasons that the README of that library has.
+
+### What it takes
+
+The programs and `libsystemd-shared-262.so` need 447 functions of glibc and libgcc_s. 241 of them are called by name in 1,066 places, the others by Rust's standard library and by
+crates.
+
+| Group | Functions | Called by name in | Without glibc |
+|-|-|-|-|
+| system calls | 205 | 729 places | one line each. Arguments go to the kernel as they are |
+| processes: `fork()`, `posix_spawn()`, `exec*()` | 29 | 33 | new. The stack for the child is the part in assembly |
+| files: directories, patterns, `realpath()`, utmp | 27 | 20 | new |
+| signals | 25 | 56 | new. 32 and 33 stay reserved, since `SIGRTMIN+3` is an interface of PID 1 |
+| start, environment, `sysconf()` | 21 | 42 | new, with relocation and the auxiliary vector |
+| memory and strings | 21 | 68 | new, with an allocator |
+| threads | 20 | 3 | new. Mutexes and conditions of Rust only need `futex()` |
+| time and time zones | 18 | 15 | new. The clock comes from the vDSO |
+| users and groups | 16 | 17 | the files in `/etc`, then our own `nss-systemd`, linked in: see below |
+| terminals | 14 | 12 | new |
+| formats: `printf()`, `strtod()`, texts of errors | 14 | 13 | new, on top of Rust's `core` |
+| unwinding | 12 | 0 | the crates `unwinding` and `gimli` |
+| names of hosts and interfaces | 12 | 8 | `/etc/hosts`, then DNS with the servers in `/etc/resolv.conf`: that is resolved's stub, where resolved runs |
+| locales | 6 | 24 | `C` and `C.UTF-8` only |
+| loading libraries | 5 | 26 | **not possible** |
+| math | 2 | 0 | the crate `libm` |
+
+Formats, time and the like could also be taken from crates in our own code. They are in the library instead, because the standard library or a crate wants some of
+them anyway, and so that the same sources run on glibc: every unit test, and every program, can be compared with itself.
+
+### Which standard library
+
+The one for `x86_64-unknown-linux-gnu` that the compiler brings along, on our `libc.a`. The alternatives:
+
+- **A target of our own.** The standard library would have to be compiled for it with each compiler, and crates that ask for `target_env = "gnu"` would find something else.
+  Nothing would be better for it.
+- **The standard library without a C library**, as Mustang had it for a while: a patched copy that has to be brought to every new compiler, each six weeks. And the 1,066 places
+  above would still have to be written anew.
+- **Eyra**, which `safety/oxidized/libc` was to adopt: `sendmsg()` with descriptors, `setgroups()`, `setuid()`, and any option of `setsockopt()`, `prctl()` or `fcntl()` that it does not
+  know end the program. See the [README there](https://tangled.org/overby.me/overby.me/tree/main/safety/oxidized/libc).
+- **musl** as the C library works today, but it is C.
+
+### One program or many
+
+Without a dynamic linker there is no `libsystemd-shared-262.so`. `tools/build-static.nu` makes one program, `systemd-programs`, that all others are links to: it does what
+the one would do by whose name it was executed. PID 1 is a file of its own, as it has no `main()` of Rust, and shares nothing with the others anyway.
+
+Measured on 2026-12-30: 152 programs, and a NixOS in a virtual machine with journald, udevd, logind, networkd, resolved, timesyncd and oomd running. Times are the better of
+two rounds, and vary by a tenth from run to run.
+
+| | upstream | ours, glibc and `libsystemd-shared` | ours, `systemd-programs` | ours, `--separate` |
+|-|-|-|-|-|
+| Size of the 152 programs | 25.6 MB | 57.5 MB, and 4.2 MB of glibc | 54.0 MB | 313 MB |
+| `systemd-escape`, on the computer that compiles | 1.46 ms | 1.42 ms | 1.40 ms | 0.50 ms |
+| `systemd-escape`, in the virtual machine | 1.4 ms | 1.8 ms | 1.1 ms | |
+| Starting a service that does nothing | 23.3 ms | 22.1 ms | 13.8 ms | |
+| `daemon-reload` | 158 ms | 164 ms | 139 ms | |
+| Executing PID 1 again | 319 ms | 327 ms | 284 ms | |
+| 50,000 lines through journald | 11.8 s | 12.2 s | 10.3 s | |
+| Memory of the nine processes, proportional | 29.7 MB | 42.0 MB | 39.8 MB | |
+| of which nobody else can use | 9.5 MB | 12.8 MB | 15.9 MB | |
+
+The last line is the price of one large program that may be loaded anywhere: 1.5 MB of pointers are different in each process. Three tenths of them are the descriptions of
+Varlink interfaces and the tables of PID 1's crate, which systemd-executor and systemd-analyze use. `libsystemd-shared` has 0.7 MB of them. For the same reason a small program is quicker, which is
+why systemd-executor is a file of its own: every service starts with it.
+
+What speaks against it:
+
+- **Labels.** SELinux and AppArmor tell programs apart by their file. All of ours would run in one domain, or in none. A system with SELinux has to take `--separate`,
+  or copies that share their blocks (`cp --reflink`), which share no memory.
+- `/proc/PID/exe` is the same for all, so `pidof` and `killall` need names. The name of the process, `comm`, stays right: the kernel takes it from the link.
+- Whoever updates one program updates all. That is so with `libsystemd-shared` as well.
+
+Upstream can put PID 1 and systemd-executor into one program since 262 (`-Dsystemd-multicall-binary=true`). Its static build has no `dlopen()` either, and looks up users in
+the files only.
+
+### What stays on a C library
+
+| What | Why | How |
+|-|-|-|
+| `libsystemd.so.0`, `libudev.so.1` | programs of others load them, and have a C library | as they are |
+| `pam_systemd*.so`, `libnss_*.so.2`, plugins for cryptsetup | the same | as they are |
+| `systemd-executor-c` | modules of PAM change the process that calls them, so no helper can run them | systemd-executor looks at the stacks for `PAMName=` before it does anything else. If they name a module in C it executes this one, which starts from the beginning |
+| `systemd-userwork` | asks the NSS modules of others for `io.systemd.NameServiceSwitch` | a worker of systemd-userdbd, which is a process of its own anyway |
+| programs that need libcryptsetup, libarchive and others | [libraries that are loaded at run time](#libraries-loaded-at-run-time) | `package/c-library.nuon` lists them. One after the other leaves it when its library has a counterpart |
+
+PKCS#11 drivers and transports of the TPM (`libtss2-tcti-*.so`) are modules in C as well. Both only answer requests, so a helper process can have them: p11-kit has one
+for this purpose (`p11-kit remote`, over a pipe), and a transport for the TPM can be tried with `swtpm:` or `device:`, for which nothing is loaded. Neither helper is written.
+
+### Users and groups
+
+The library reads `/etc/passwd`, `/etc/group`, `/etc/shadow` and `/etc/gshadow`, and then asks our own `nss-systemd`, which is linked in: that is what `files systemd` means in
+`nsswitch.conf`. It knows the users of `DynamicUser=`, systemd-homed, systemd-machined and `/etc/userdb`, and by way of systemd-userdbd all that the C library
+of the system finds: LDAP, sssd, winbind.
+
+Where that is not enough:
+
+- **Without systemd-userdbd** users of LDAP do not exist for a program without a C library. It must not be turned off on such a system.
+- **PID 1** only asks the files, like upstream's static build. It looks for free numbers for `DynamicUser=` itself, and would not see that LDAP uses one of them already. Users of
+  services are looked up by systemd-executor, which asks everybody.
+- **Before `basic.target`** nobody but the files can be asked, but that is so with NSS as well: sssd is a service.
+- **In a chroot** (`--root=`) only the files of that directory were ever looked at.
+- **Passwords** are checked by PAM modules, which run elsewhere.
+
+### Security
+
+- Position independent, with `relro` and `now`. There is one random address for the program where there was one for each library, so an attacker who knows one address
+  in it knows all.
+- The allocator keeps what it knows about blocks away from them, and ends the program if one is given back twice.
+- The stack protector only ever covered code in C. There is none left.
+- A library that nobody else uses has mistakes that nobody else finds: signals, fork() with threads, time zones. The comparisons with glibc are broad, not deep.
+
 ## What is installed where
 
 Programs have upstream's names and places. The exceptions:
@@ -441,6 +556,9 @@ upstream has nothing like it. Experts have not looked at it yet, so do not turn 
 well, or it would compile the crates of both ways: `RUSTFLAGS="--cfg crypto_in_rust"` goes with it. `tools/build-shared.nu` and `package/` do that,
 and without it nothing compiles. On NixOS it is `oxidized-systemd.override {crypto = "rust";}`. The programs take 5.4 MB more then, 67.6 instead
 of 62.2, of which 3.3 are in libsystemd-shared. `--version` says `+OPENSSL` in either case, since scripts ask it whether there is cryptography at all.
+
+`tools/build-static.nu --libc DIR` links programs statically with a C library in Rust: [Without a C library](#without-a-c-library). Code asks for `cfg(libc_in_rust)`.
+On NixOS it is `oxidized-systemd.override {libc = oxidized-libc;}`.
 
 `$SYSTEMD_OPTION_PAM_MODULE_DIR` and `$SYSTEMD_OPTION_PAM_VENDORDIR` are what the libpam of the system was built with: where modules without a path are, and
 where `pam.d` is apart from `/etc` and `/usr/lib`. `$SYSTEMD_OPTION_PAM_SCONFIGDIR` is the directory for the files of its modules, `/etc/security`.

@@ -30,10 +30,10 @@ is only loaded by the token plugins, which are its own. No script is left. The w
    ours, and are off until somebody with experience has reviewed the crates that do it. `sd-crypt`, in place of libcryptsetup, has no LUKS yet either.
 2. What connects to the rest of the system: modules for PAM, tokens and TPMs that others write in C. They need a C library in the process that loads
    them, so that has to be a program of its own. For tokens and TPMs there is [one](ARCHITECTURE.md#drivers-in-a-process-of-their-own), see below. For
-   [PAM](ARCHITECTURE.md#pam) it is not there yet. libpam and libp11-kit are not needed any more, and the modules of PAM that most services have are
-   there in Rust. They wait for a review as well (`$SYSTEMD_OPTION_PAM_MODULES=rust`).
-3. The C library itself, which Rust's standard library stands on. That takes one in Rust, `safety/oxidized/libc`, of which there is only a plan, and
-   programs that load nothing at run time.
+   [PAM](ARCHITECTURE.md#pam) it is `systemd-executor-c`, in the build of the next point. libpam and libp11-kit are not needed any more, and the
+   modules of PAM that most services have are there in Rust. They wait for a review as well (`$SYSTEMD_OPTION_PAM_MODULES=rust`).
+3. The C library itself, which Rust's standard library stands on. `safety/oxidized/libc` is one in Rust, and most programs run on it if the package has the
+   option `libc`: [ARCHITECTURE.md](ARCHITECTURE.md#without-a-c-library).
 
 `libsystemd.so.0`, `libudev.so.1`, and the modules for PAM and NSS are Rust, but the programs that load them bring their own C library.
 

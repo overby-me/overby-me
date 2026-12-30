@@ -25,6 +25,8 @@ def main --wrapped [--libc: path, --separate, --test, ...args: string] {
     $env.RUSTFLAGS = $"($env.RUSTFLAGS? | default '') ($flags)"
     if $env.SYSTEMD_OPTION_CRYPTO? == "rust" { $env.RUSTFLAGS += " --cfg crypto_in_rust" }
     let programs = $"($target)/programs"
+    # For the examples in comments.
+    if $test { $env.RUSTDOCFLAGS = $"($env.RUSTDOCFLAGS? | default '') ($env.RUSTFLAGS)" }
     $env.RUSTC_WORKSPACE_WRAPPER = $"($HERE)/program-as-library.nu"
     if not ($separate or $test) {
         mkdir $programs

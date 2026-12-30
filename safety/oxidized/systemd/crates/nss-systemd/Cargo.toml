@@ -17,3 +17,6 @@ libc = "0.2"
 sd-basic = { path = "../sd-basic" }
 sd-shared = { path = "../sd-shared" }
 sd-userdb = { path = "../sd-userdb" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(libc_in_rust)"] }

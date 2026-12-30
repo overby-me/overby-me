@@ -87,6 +87,7 @@ fn catalog(message: &str, translation: &str) -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(libc_in_rust, ignore = "the C library in Rust has no translations")]
 fn messages_are_translated() {
     unsafe extern "C" {
         fn bindtextdomain(domainname: *const c_char, dirname: *const c_char) -> *mut c_char;

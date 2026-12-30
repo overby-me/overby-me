@@ -261,6 +261,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(libc_in_rust, ignore = "a static program loads no libraries")]
     fn symbols() {
         let m = LibM::get(LOG_DEBUG).unwrap();
         // SAFETY: a pure function.

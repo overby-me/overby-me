@@ -2,6 +2,9 @@
 //!
 //! What is not ignored asks no service, so it is the same on every machine.
 
+// It loads the module as glibc does.
+#![cfg(not(libc_in_rust))]
+
 mod driver;
 
 use std::ffi::{CStr, CString};

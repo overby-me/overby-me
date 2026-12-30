@@ -166,6 +166,17 @@ boot TEST-01-BASIC OUTPUT-DIRECTORY --timeout 300 --patch TREE
 The line in the script is `/usr/lib/oxidized/unit-tests --ignored --test-threads=1 --nocapture`, and the result is in `console.txt`.
 Mount a Btrfs over `/var/tmp` first for `nsresourced`, `nspawn` and `sd-machine-shared`.
 
+### On the C library in Rust
+
+```sh
+libc=$(nix build --no-link --print-out-paths .#oxidized-libc)/lib
+SYSTEMD_OPTION_CRYPTO=rust nu tools/build-static.nu --libc $libc --test -p sd-basic     # instead of cargo test
+SYSTEMD_OPTION_CRYPTO=rust nu tools/build-static.nu --libc $libc --test --workspace --exclude libsystemd ...
+```
+
+What cannot run like that is in [TEST-OVERRIDES.md](TEST-OVERRIDES.md#unit-tests-of-one-build-only). The virtual machine of the check still takes glibc. For whole systems
+give the tests [on NixOS](#on-nixos) a package with `libc`. What the functions of the library do is compared with glibc in `safety/oxidized/libc/tests/compare.nu`.
+
 ### Adding tests
 
 - Port upstream's test with its vectors, under the name of its C file. If one does not make sense here, it goes into

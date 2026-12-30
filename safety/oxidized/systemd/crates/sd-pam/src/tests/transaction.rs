@@ -12,6 +12,10 @@ fn start(files: &Files) -> Result<Transaction, c_int> {
 
 /// Runs a stack in which no module can be loaded.
 #[test]
+#[cfg_attr(
+    libc_in_rust,
+    ignore = "a static program does not even try to load them"
+)]
 fn modules_that_are_not_there() {
     let f = Files::new(&[(
         "svc",
