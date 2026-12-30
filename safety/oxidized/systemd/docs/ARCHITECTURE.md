@@ -301,7 +301,8 @@ crate, so that no program and no library has a copy of it.
 `$SYSTEMD_OPTION_CRYPTO=rust` uses crates in place of libcrypto, libssl and libfido2, see [Cryptography](#cryptography). The default is `library`, and
 upstream has nothing like it. Experts have not looked at it yet, so do not turn it on for a system that matters. cargo has to know it as
 well, or it would compile the crates of both ways: `RUSTFLAGS="--cfg crypto_in_rust"` goes with it. `tools/build-shared.nu` and `package/` do that,
-and without it nothing compiles. On NixOS it is `oxidized-systemd.override {crypto = "rust";}`. `--version` says `+OPENSSL` in either case, since scripts ask it whether there is cryptography at all.
+and without it nothing compiles. On NixOS it is `oxidized-systemd.override {crypto = "rust";}`. The programs take 4.5 MB more then, 77 instead of
+72.6, of which 3 are in libsystemd-shared. `--version` says `+OPENSSL` in either case, since scripts ask it whether there is cryptography at all.
 
 Some options are not upstream's. nixpkgs patches its systemd for them, and none of them is set in the programs that upstream's tests run:
 
