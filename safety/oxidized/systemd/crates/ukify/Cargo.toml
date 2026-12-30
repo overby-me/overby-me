@@ -1,0 +1,36 @@
+[package]
+name = "ukify"
+version = "0.1.0"
+authors = ["Niclas Overby <niclas@overby.me>"]
+edition = "2024"
+license = "LGPL-2.1-or-later"
+description = "Builds and signs unified kernel images"
+
+[package.metadata.fuzz]
+targets = ["lib"]
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "ukify"
+path = "src/main.rs"
+test = false
+
+# 60-ukify.install, a plugin of kernel-install. No program can have that name in cargo.
+[[bin]]
+name = "kernel-install-60-ukify"
+path = "src/kernel_install.rs"
+
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["feature", "fs", "hostname", "user"] }
+sd-basic = { path = "../sd-basic" }
+sd-compress = { path = "../sd-compress" }
+sd-shared = { path = "../sd-shared" }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }
+
+[target."cfg(systemd_shared)".dependencies]
+systemd-shared = { path = "../systemd-shared" }

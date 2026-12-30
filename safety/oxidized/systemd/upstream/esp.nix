@@ -7,6 +7,8 @@
 {
   pkgs,
   pristine,
+  # Whose ukify makes the images, see ./uki.nix.
+  uki,
   tree,
   fixtures,
   kernel,
@@ -19,6 +21,7 @@
   inherit
     (import ./uki.nix {
       inherit pkgs pristine fixtures;
+      systemd = uki;
       linux = "${kernel}/bzImage";
       inherit (tree) osRelease;
       uname = kernel.modDirVersion;

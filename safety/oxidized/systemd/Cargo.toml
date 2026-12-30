@@ -175,6 +175,7 @@ members = [
   "crates/tpm2-swtpm",
   "crates/tty-ask-password-agent",
   "crates/udev",
+  "crates/ukify",
   "crates/update-done",
   "crates/update-utmp",
   "crates/user-runtime-dir",

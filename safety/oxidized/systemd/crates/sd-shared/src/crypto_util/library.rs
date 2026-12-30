@@ -257,6 +257,7 @@ symbol_table! {
         EVP_PKEY_CTX_set0_rsa_oaep_label: unsafe extern "C" fn(*mut EVP_PKEY_CTX, *mut c_void, c_int) -> c_int,
         EVP_PKEY_CTX_set_ec_paramgen_curve_nid: unsafe extern "C" fn(*mut EVP_PKEY_CTX, c_int) -> c_int,
         EVP_PKEY_CTX_set_rsa_oaep_md: unsafe extern "C" fn(*mut EVP_PKEY_CTX, *const EVP_MD) -> c_int,
+        EVP_PKEY_CTX_set_rsa_keygen_bits: unsafe extern "C" fn(*mut EVP_PKEY_CTX, c_int) -> c_int,
         EVP_PKEY_CTX_set_rsa_padding: unsafe extern "C" fn(*mut EVP_PKEY_CTX, c_int) -> c_int,
         EVP_PKEY_CTX_set_rsa_pss_saltlen: unsafe extern "C" fn(*mut EVP_PKEY_CTX, c_int) -> c_int,
         EVP_PKEY_derive: unsafe extern "C" fn(*mut EVP_PKEY_CTX, *mut c_uchar, *mut usize) -> c_int,
@@ -712,6 +713,25 @@ impl Pkey {
         if unsafe { (lib.EVP_PKEY_keygen)(ctx.p, &raw mut pkey) } <= 0 {
             return Err(failed("Failed to generate Ed25519 key pair."));
         }
+        Ok(Self::new(Owned { p: pkey, lib }))
+    }
+
+    /// A new private key with the public exponent 65537.
+    pub fn generate_rsa(bits: u16) -> Result<Self> {
+        let lib = libcrypto(LOG_DEBUG)?;
+        // SAFETY: the function takes any number, and NULL stands for no engine.
+        let p = unsafe { (lib.EVP_PKEY_CTX_new_id)(EVP_PKEY_RSA, null_mut()) };
+        let ctx = lib.own(p, "Failed to allocate RSA key generation context")?;
+        // SAFETY: the context is valid.
+        let r = unsafe { (lib.EVP_PKEY_keygen_init)(ctx.p) };
+        lib.check(r > 0, "Failed to initialize RSA key generation context")?;
+        // SAFETY: the context is one for generating RSA keys.
+        let r = unsafe { (lib.EVP_PKEY_CTX_set_rsa_keygen_bits)(ctx.p, bits.into()) };
+        lib.check(r > 0, "Failed to set the size of the RSA key")?;
+        let mut pkey = null_mut();
+        // SAFETY: the context is valid, and NULL has the library make a new key.
+        let r = unsafe { (lib.EVP_PKEY_keygen)(ctx.p, &raw mut pkey) };
+        lib.check(r > 0, "Failed to generate RSA key pair")?;
         Ok(Self::new(Owned { p: pkey, lib }))
     }
 

@@ -150,6 +150,43 @@ fn decompress_xz_single_byte() {
 }
 
 #[test]
+fn decompress_lzma_alone() {
+    // Made by liblzma, which does not write down the size but an end marker.
+    const COMPRESSED: &str = "\
+        5d00000100ffffffffffffffff002a1a08a2032566f14b78c5a205ff2ee6d9d2201aaf02eeb3b8d413c54ec0e58491e054ec12b578b6ddfaf66f2ac0213b6d0044b8446f0d20cd40533592\
+         85394cb41c5691b64f22ae553bfe6048a8e143ebe5b58ebe1b8621d27e74d3f42112a80b6e5b0982a82d91177c35a02c2ff5025d0185c86ce67b71f0e4a27a19acf128f733038e5099e712\
+         94fb9d0a93548180b3e56a8035d5f69aa30119a5575a81d3d02f31e5d16de43ad7416486526c36ef74fec1b31f2ba9da75aadac78844270b7b8a3faf2d746f265ce46b6babca8b9b41fc0e\
+         706aa21d36983e5cead1cbac70a6f62b0c61dffbe8aa0547fbd03a3f2383b95cf5d214fb1f59e136fc79fb33f10b203214f19a38c0c9c451d04e232715b816dbcdcb58dd2ba8e117acee89\
+         cb4d6be07a8f8d7f3057d8691cb81c94cc5324108b704cb582e66046f8577e3710293d9bf900757296be69811e4c96a73fd9acd6e90dfffecf2800";
+    let compressed = unhexmem(COMPRESSED).unwrap();
+    let mut data = b"The quick brown fox. ".repeat(7000);
+    data.truncate(140_000);
+    data.extend(0..=u8::MAX);
+    let decompress = |data: &[u8]| crate::decompress_lzma_alone(data, data.len() * 1000);
+    assert_eq!(decompress(&compressed).unwrap(), data);
+    assert_eq!(
+        decompress(&[&compressed[..], b"junk"].concat()).unwrap(),
+        data
+    );
+    assert!(crate::decompress_lzma_alone(&compressed, data.len() - 1).is_err());
+
+    // With the size the marker may stay.
+    let mut sized = compressed.clone();
+    sized[5..13].copy_from_slice(&(data.len() as u64).to_le_bytes());
+    assert_eq!(decompress(&sized).unwrap(), data);
+    for size in [data.len() as u64 - 1, data.len() as u64 + 1, 1 << 40] {
+        sized[5..13].copy_from_slice(&size.to_le_bytes());
+        assert!(decompress(&sized).is_err(), "{size}");
+    }
+    for n in 0..compressed.len() {
+        assert!(decompress(&compressed[..n]).is_err(), "{n}");
+        let mut damaged = compressed.clone();
+        damaged[n] ^= 0x55;
+        let _ = decompress(&damaged);
+    }
+}
+
+#[test]
 fn compress_blob_limits() {
     for c in compressions() {
         let data = random_data();

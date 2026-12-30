@@ -190,6 +190,9 @@
         -e 's|^( *--define "meson_build ).*|\1%{__meson} compile -C %{_vpath_builddir} triggers.systemd.sh" \\|' \
         -e 's|^( *--define "meson_install ).*|\1cp -r --preserve=mode,links ours/. %{buildroot}/" \\|' $script
       [ $(grep -c 'triggers.systemd.sh\|ours/' $script) = 2 ]
+      # Upstream's ukify is a script, which can be used anywhere. Ours is a program.
+      sed -i '/^%package ukify/,/^%description ukify/{/^BuildArch: *noarch/d}' /systemd/pkg/fedora/systemd.spec
+      [ $(grep -c '^BuildArch: *noarch' /systemd/pkg/fedora/systemd.spec) = $(($(grep -c '^BuildArch: *noarch' ${spec}/systemd.spec) - 1)) ]
     '';
     arguments = "--format=none";
     after = ''

@@ -82,8 +82,8 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
 
 ## Not there at all
 
-- **Accepted**: what is no C in upstream is used as it is: units, rules, configuration, hwdb, catalogs, `ukify` (Python), the
-  plugins of kernel-install and `systemd-update-helper` (shell).
+- **Accepted**: what is no C in upstream is used as it is: units, rules, configuration, hwdb, catalogs, three plugins of kernel-install and
+  `systemd-update-helper` (shell).
 
 ## The C libraries
 
@@ -302,6 +302,20 @@ libcryptsetup 2.8.8 then.
 - **Fixed**: `systemd-sbsign` writes signing times after 2049 with the right ASN.1 tag.
 - **Accepted**: the text for a file that is not ASN.1 is ours, not that of libcrypto.
 
+## ukify
+
+- **Accepted**: it is no module for programs in Python any more. The plugin 60-ukify.install loads upstream's as one. Ours runs the program that
+  `$KERNEL_INSTALL_UKIFY` names, or the first `ukify` in `$PATH`, which may be upstream's.
+- **Accepted**: of Python's traceback only the last line is there. It is the same as upstream's where the text is upstream's. If something is
+  wrong with JSON or with compressed data, the exception has the same name, but other words.
+- **Accepted**: `--help` goes through systemd's pager (`$SYSTEMD_PAGER`). Upstream takes `$MANPAGER`, and Python 3.14 has colors in it.
+- **Accepted**: the splash image is checked as if Pillow were installed, without which upstream does not look at it.
+- **Accepted**: in the default name of a new certificate the host has no domain if only an alias in `/etc/hosts` has one.
+- **Fixed**: a kernel that begins with `MZ`, but neither is a PE file nor compressed, goes into the image as it is. Upstream forgets its first
+  eight bytes.
+- **Fixed**: a stub that wants its sections aligned to more than 64 KiB, which the specification does not allow, is refused. Upstream fills
+  gigabytes with zeros.
+
 ## Images from the network, updates, installation
 
 - **Accepted**: systemd-pull and systemd-imdsd do without libcurl. For TLS the same goes as for the [journal](#journal). Two transfers from the same server at
@@ -412,6 +426,8 @@ They look wrong, but scripts and other programs may rely on them, or a client wo
 - repart: `Flags=` with one of the lower 48 bits loses all flags without a message.
 - homework: updating an active home of storage `subvolume` leaves `.identity` with the wrong owner, and later updates fail with
   `EOVERFLOW`. Homes on block devices cannot be resized.
+- ukify: a kernel in the first format of LZ4, `lz4 -l`, is recognized, and then the library does not know it. The flag that a stub without symbols
+  should have after they were removed (`IMAGE_FILE_LOCAL_SYMS_STRIPPED`) is never set.
 - homectl: empty `--pkcs11-token-uri=` and `--fido2-device=` fail if the record has no `perMachine` section. At debug level it prints
   the whole record with its password hashes.
 - importd: `io.systemd.Import.Pull` called without `more` returns the ID and then ends the transfer.

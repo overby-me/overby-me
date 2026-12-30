@@ -16,7 +16,7 @@ use sd_crypto::digest::{Digest, Hasher};
 use sd_crypto::ec::{Curve, EcPrivateKey, EcPublicKey};
 use sd_crypto::eddsa::{EdCurve, EdPrivateKey};
 use sd_crypto::key::{PrivateKey as Private, PublicKey as Public, curve_from_parameters};
-use sd_crypto::rsa::{Pss, RsaPublicKey};
+use sd_crypto::rsa::{Pss, RsaPrivateKey, RsaPublicKey};
 use sd_crypto::x509::Certificate;
 use sd_crypto::{kdf, pkcs7};
 
@@ -349,6 +349,13 @@ impl Pkey {
         EdPrivateKey::generate(EdCurve::Ed25519)
             .and_then(|k| Private::Ed(k).try_into())
             .map_err(|_e| log_error_synthetic!(Errno::EIO, "Failed to generate Ed25519 key pair."))
+    }
+
+    /// A new private key with the public exponent 65537.
+    pub fn generate_rsa(bits: u16) -> Result<Self> {
+        RsaPrivateKey::generate(bits.into())
+            .and_then(|k| Private::Rsa(k).try_into())
+            .map_err(|_e| log_error_synthetic!(Errno::EIO, "Failed to generate RSA key pair."))
     }
 
     /// The private key in a PEM file with these contents, `None` if there is none.

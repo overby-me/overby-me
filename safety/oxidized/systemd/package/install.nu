@@ -11,7 +11,7 @@ const HERE = path self .
 # Which program of upstream is ours, by the name that cargo gives it.
 def destination [upstream: table<name: string, file: string>] {
     let name = $in
-    let parts = ($name | parse --regex '^(?:libnss_(?<nss>.+)\.so|libpam_(?<pam>.+)\.so|cryptsetup-token-(?<token>.+))$')
+    let parts = ($name | parse --regex '^(?:libnss_(?<nss>.+)\.so|libpam_(?<pam>.+)\.so|cryptsetup-token-(?<token>.+)|kernel-install-(?<plugin>[0-9]{2}-.+))$')
     if $name == "libsystemd_shared.so" {
         # A library between our programs, which the version of upstream names. rustc cannot give it a name with a hyphen.
         return "lib/systemd/libsystemd-shared-262.so"
@@ -20,7 +20,15 @@ def destination [upstream: table<name: string, file: string>] {
         $name
     } else {
         let p = ($parts | first)
-        if ($p.nss | is-not-empty) { $"libnss_($p.nss).so.2" } else if ($p.pam | is-not-empty) { $"pam_($p.pam).so" } else { $"libcryptsetup-token-($p.token).so" }
+        if ($p.nss | is-not-empty) {
+            $"libnss_($p.nss).so.2"
+        } else if ($p.pam | is-not-empty) {
+            $"pam_($p.pam).so"
+        } else if ($p.token | is-not-empty) {
+            $"libcryptsetup-token-($p.token).so"
+        } else {
+            $"($p.plugin).install"
+        }
     })
     $upstream | where name == $name | get file | get 0?
 }

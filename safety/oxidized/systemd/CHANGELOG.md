@@ -40,6 +40,7 @@ journal had a second file format. What is below this entry describes that code.
   `systemd-vmspawn`, `systemd-stdio-bridge`, the ssh helpers, `systemd-fsck`, `systemd-quotacheck`, `systemd-remount-fs`, `systemd-volatile-root`,
   `systemd-update-utmp`, `systemd-hibernate-resume`, `systemd-time-wait-sync`, `systemd-user-runtime-dir`, udev's helpers, and all
   generators but those for fstab and the network, which were there.
+- `ukify` and the plugin of kernel-install that calls it, which upstream has in Python: `crates/ukify`.
 - NSS modules `nss-systemd`, `nss-resolve`, `nss-myhostname`, `nss-mymachines`, PAM modules `pam_systemd_home` and `pam_systemd_loadkey`,
   token plugins of libcryptsetup for FIDO2, PKCS#11 and TPM2.
 - TPM 2.0 without the TSS libraries: `crates/sd-tpm2`.

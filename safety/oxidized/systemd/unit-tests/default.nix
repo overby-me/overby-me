@@ -120,6 +120,12 @@ in
         "d /run/user/0 0700 root root"
         # Where the tests look, since they are built without the options of NixOS.
         "L /usr/share/zoneinfo - - - - ${pkgs.tzdata}/share/zoneinfo"
+        # For ukify, ours and upstream's
+        "L /usr/lib/systemd/boot/efi - - - - ${pristine}/usr/lib/systemd/boot/efi"
+        "L /usr/lib/systemd/systemd-keyutil - - - - ${pristine}/usr/lib/systemd/systemd-keyutil"
+        "L /usr/lib/systemd/systemd-measure - - - - ${pristine}/usr/lib/systemd/systemd-measure"
+        "L /usr/lib/systemd/systemd-sbsign - - - - ${pristine}/usr/lib/systemd/systemd-sbsign"
+        "L /boot/vmlinuz-test - - - - ${pkgs.linuxPackages_latest.kernel}/bzImage"
       ];
 
       virtualisation = {
@@ -135,10 +141,12 @@ in
       };
 
       environment.systemPackages = with pkgs; [
+        (python3.withPackages (ps: with ps; [cryptography pefile pillow pytest]))
         acl
         apfsprogs
         bcache-tools
         bcachefs-tools
+        binutils
         btrfs-progs
         cramfsprogs
         cryptsetup
@@ -160,10 +168,13 @@ in
         lz4
         mtdutils
         nilfs-utils
+        nss.tools
         ntfs3g
         nushell
         openssl
         parted
+        pesign
+        sbsigntool
         squashfsTools
         swtpm
         udftools
@@ -179,6 +190,7 @@ in
         UNIT_TEST_LIBRARIES = libraries;
 
         BOOT_LOADER = "${bootLoader}/lib/boot-loader.so";
+        EFI_ADDON = "${pristine}/usr/lib/systemd/boot/efi/addonx64.efi.stub";
         COMPRESSION_LIBRARIES = lib.makeLibraryPath (with pkgs; [bzip2 lz4 xz zlib zstd]);
         FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
         LIBAPPARMOR = "${lib.getLib pkgs.libapparmor}/lib/libapparmor.so.1";
@@ -215,6 +227,8 @@ in
         SYSTEMD_SYSTEMCTL = "${pristine}/usr/bin/systemctl";
         SYSTEMD_SYSUSERS = "${pristine}/usr/bin/systemd-sysusers";
         SYSTEMD_TMPFILES = "${pristine}/usr/bin/systemd-tmpfiles";
+        UKIFY_REFERENCE = "python3 ${pristine}/usr/bin/ukify";
+        UKIFY_TESTS = "${upstreamSource}/src/ukify/test";
       };
     };
 

@@ -129,6 +129,15 @@ functions in front of upstream's (`LD_PRELOAD`): 36 of 36, 15 of 15 and 22 of 22
 private to upstream, and ran with a stand-in that starts threads. `sd_json_build()` and the four other variadic functions of
 `sd-json.h` were upstream's, since its programs pass commands that are not in the header. For these there is only `c-tests/sd-json.c`.
 
+### Upstream's tests of ukify
+
+`src/ukify/test/test_ukify.py` runs unchanged, but the module that it imports is one of ours, `crates/ukify/tests/upstream/ukify.py`, whose functions
+run our program and give back or raise what it says. 64 of the 67 tests pass like that. `test_shell_join`, `test_round_up` and
+`test_apply_config` are about what no command line shows, and skip themselves. Their vectors are in unit tests of the crate.
+
+`src/kernel-install/test-ukify-install.py` loads the plugin as a module of Python. Its four cases are a unit test in
+`crates/ukify/src/kernel_install.rs`.
+
 ### Ignored unit tests
 
 They are `#[ignore]`d since they need something that a plain `cargo test` must not or cannot use. The check `oxidized-systemd-unit-tests`
@@ -136,13 +145,14 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
 | Number | Where | Needs |
 |-|-|-|
-| 70 | 29 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
+| 72 | 30 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
 | 11 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR` |
 | 4 | sd-http, compared with libcurl | `$LIBCURL`, and some minutes for one |
 | 3 | sd-pam, compared with libpam, and with upstream's pam_systemd.so | `$LIBPAM`, `$PAM_SYSTEMD` |
 | 21 | sd-shared and resolved: OpenSSL and the crates of `CRYPTO=rust` compared, with random input, Wycheproof's vectors and certificates of others | libcrypto, libssl, `openssl`, `$WYCHEPROOF`, `$CERTIFICATES` |
 | 3 | sd-fido2: comparisons with libfido2 | libfido2, and one of them root in a VM and `/dev/virtual_nci` |
+| 8 | ukify: comparisons with upstream's program, and [upstream's own tests](#upstreams-tests-of-ukify) | `$UKIFY_REFERENCE`, `$UKIFY_TESTS` |
 | 24 | sd-tpm2 | a software TPM |
 | 13 | sd-dissect | root in a VM, mountfsd and nsresourced |
 | 9 | core, BPF programs | root in a VM |
@@ -242,6 +252,7 @@ themselves. TEST names are subtests that passed in a VM with our program in upst
 | timedated, timedatectl, timesyncd | 205 | 10 | 11, 33, 9; 71 lines with a time server | TEST-45, TEST-30 |
 | tmpfiles, sysusers | 110 | 8 | 77, 44, with the files | TEST-22, TEST-74 sysusers |
 | udevd, udevadm | 313 | 72 | all 1,456 devices of one machine; `test-udev.py` 167 of 167 | TEST-17, TEST-64 |
+| ukify, its plugin | | 21 | 13,400 command lines at random, of which 7,584 succeed: messages, status and images, byte by byte | `test_ukify.py` 64 of 67; TEST-86, TEST-70, TEST-87 bootctl, sysinstall |
 | vconsole-setup | 13 | 4 | 6, and 29 on consoles in a VM, with fonts and keymaps | TEST-73 |
 | vmspawn | | 14 | 662 of 678 with the arguments, files and QMP commands for a stand-in of QEMU, of which 357 succeed; 95 of 117 machines in a VM, the rest but one kind are races | TEST-87 vmspawn, vmspawn-drives, vmspawn-nvram, bind-volume, replace-storage |
 

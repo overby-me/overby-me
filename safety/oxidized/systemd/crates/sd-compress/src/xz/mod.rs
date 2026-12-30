@@ -207,6 +207,23 @@ enum State {
     Padding(u64),
 }
 
+/// `.lzma`, the format before .xz, as `lzma_alone_decoder()` reads it: at most `dst_max` bytes, `EBADMSG` if there are more. What follows
+/// the end is ignored.
+pub fn decompress_alone(src: &[u8], dst_max: usize) -> Result<Vec<u8>> {
+    let decode = || {
+        let (header, data) = src.split_first_chunk::<13>()?;
+        let [props, d0, d1, d2, d3, size @ ..] = header;
+        let size = u64::from_le_bytes(*size);
+        decoder::Lzma2::new(u32::from_le_bytes([*d0, *d1, *d2, *d3]))?.decode_alone(
+            *props,
+            data,
+            (size != u64::MAX).then_some(size),
+            dst_max,
+        )
+    };
+    decode().ok_or(Errno::EBADMSG)
+}
+
 pub struct Xz {
     /// Whether other streams may follow. A `StreamEnd` is only reported if not.
     concatenated: bool,

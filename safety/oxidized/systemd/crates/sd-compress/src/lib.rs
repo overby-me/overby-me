@@ -260,6 +260,7 @@ pub fn decompress_blob(c: Compression, src: &[u8], dst_max: usize) -> Result<Vec
 }
 
 pub use gzip_bzip2::decompress_zlib_raw;
+pub use xz::decompress_alone as decompress_lzma_alone;
 
 /// Whether what `src` contains starts with `prefix`, followed by the byte `extra`.
 fn decompress_startswith_with(

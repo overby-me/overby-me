@@ -13,7 +13,10 @@
   tree = import ./tree.nix {inherit pkgs systemd;};
   fixtures = import ./fixtures.nix {inherit pkgs pristine;};
   initrd = import ./initrd.nix {inherit pkgs pristine systemd tree kernel;};
-  esp = import ./esp.nix {inherit pkgs pristine tree fixtures kernel initrd;};
+  esp = import ./esp.nix {
+    inherit pkgs pristine tree fixtures kernel initrd;
+    uki = systemd;
+  };
   src = "${pristine.src}/mkosi";
 
   programs = import ./programs.nix {inherit pkgs;};

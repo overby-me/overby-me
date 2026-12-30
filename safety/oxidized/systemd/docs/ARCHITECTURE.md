@@ -59,6 +59,9 @@ Some programs use code of another program, as in upstream:
 - `journal-upload` and `journal-gatewayd` use the library half of `journal-remote`, which has the HTTP server.
 - `pull` uses `import`, `resolvectl` uses `resolved`, `rfkill` uses `udev`.
 
+`crates/ukify` is the one that upstream has in Python. It accepts what Python's argparse and configparser accept, reads PE files as the module
+pefile does, and reports errors as the last line of a traceback, so that images and messages are the same as upstream's.
+
 ### From a C file to a Rust one
 
 - `src/core/job.c` is `crates/core/src/job.rs`. Where a C file is very long the module has parts: `service.c` is `service.rs` and
@@ -323,6 +326,7 @@ Programs have upstream's names and places. The exceptions:
 | `cryptsetup-token-systemd-{fido2,pkcs11,tpm2}` | `/usr/lib/cryptsetup/libcryptsetup-token-systemd-*.so`. They are shared libraries, but only a program can have the version script that they need |
 | `libpam_systemd.so`, `libpam_systemd_home.so`, `libpam_systemd_loadkey.so` | `/usr/lib/security/pam_systemd*.so` |
 | `libnss_{myhostname,mymachines,resolve,systemd}.so` | `/usr/lib/libnss_*.so.2` |
+| `kernel-install-60-ukify` | `/usr/lib/kernel/install.d/60-ukify.install` |
 | `test-*` | `/usr/lib/systemd/tests/unit-tests/manual/`, some of upstream's tests call them |
 
 Links that upstream has as well: `systemctl` as `halt`, `poweroff`, `reboot`, `shutdown`; `systemd-run` as `run0`; `systemd-mount` as

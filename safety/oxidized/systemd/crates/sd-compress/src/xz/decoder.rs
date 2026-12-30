@@ -210,6 +210,8 @@ pub struct Lzma2 {
     pb_mask: usize,
     need_dict_reset: bool,
     need_props: bool,
+    /// Whether decoding has ended at an end marker, which is a mistake in LZMA2.
+    marker: bool,
 }
 
 impl Lzma2 {
@@ -236,7 +238,48 @@ impl Lzma2 {
             pb_mask: 0,
             need_dict_reset: true,
             need_props: true,
+            marker: false,
         })
+    }
+
+    /// Decodes `data` without chunks: `size` bytes, or up to the end marker. That may also follow the last of `size` bytes.
+    pub fn decode_alone(
+        &mut self,
+        props: u8,
+        data: &[u8],
+        size: Option<u64>,
+        max: usize,
+    ) -> Option<Vec<u8>> {
+        self.set_props(props)?;
+        let mut rc = RangeDecoder::new(data)?;
+        let mut out = Vec::new();
+        let mut left = size.unwrap_or(u64::MAX);
+        while left > 0 {
+            let end = self.next_part(usize::try_from(left).unwrap_or(usize::MAX).min(1 << 16));
+            let start = self.pos;
+            let decoded = self.decode_part(&mut rc, end);
+            if decoded.is_none() && !(self.marker && size.is_none()) {
+                return None;
+            }
+            if out.len() + (self.pos - start) > max {
+                return None;
+            }
+            out.extend_from_slice(&self.dict[start..self.pos]);
+            left -= (self.pos - start) as u64;
+            if self.marker {
+                break;
+            }
+        }
+        rc.normalize();
+        if rc.code != 0 {
+            // Only an end marker can be left.
+            let end = self.next_part(1);
+            if self.decode_part(&mut rc, end).is_some() || !self.marker {
+                return None;
+            }
+            rc.normalize();
+        }
+        (self.pending == 0 && rc.code == 0 && rc.pos <= data.len()).then_some(out)
     }
 
     /// Decodes a chunk with its header, but not the end marker, and appends the result to `out`.
@@ -378,8 +421,12 @@ impl Lzma2 {
                 (rep3, rep2, rep1) = (rep2, rep1, rep0);
                 len = local.length(&mut probs.match_len, pos_state);
                 rep0 = local.distance(probs, len);
-                // The end marker is not allowed here, its distance is too long for any dictionary.
+                // The distance of the end marker is too long for any dictionary.
                 if rep0 as usize >= full {
+                    self.marker = rep0 == u32::MAX;
+                    self.pending = 0;
+                    self.pos = pos;
+                    *rc = local;
                     return None;
                 }
                 continue;

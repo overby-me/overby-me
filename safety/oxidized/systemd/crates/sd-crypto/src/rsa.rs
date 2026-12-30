@@ -192,6 +192,13 @@ impl RsaPublicKey {
 pub struct RsaPrivateKey(Box<rsa::PrivateKey>);
 
 impl RsaPrivateKey {
+    /// With the public exponent 65537, and with 1024 bits at least.
+    pub fn generate(bits: usize) -> Result<Self> {
+        rsa::PrivateKey::new(&mut SysRng, bits)
+            .map(|k| Self(Box::new(k)))
+            .map_err(failed)
+    }
+
     /// `RSAPrivateKey` of PKCS#1, with 1024 to 8192 bits
     pub fn from_der(der: &[u8]) -> Result<Self> {
         rsa::PrivateKey::from_pkcs1_der(der)

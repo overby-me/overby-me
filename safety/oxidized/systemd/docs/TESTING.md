@@ -72,6 +72,8 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | `TEST_VARLINK_IDL`, `TEST_VARLINKCTL` | upstream's `test-varlink-idl` and `varlinkctl`, for sd-varlink |
 | `UNIT_TESTS` | the directory of upstream's compiled unit tests, for sd-dns: compares mutated records |
 | `NETWORK_GPERF_DIR` | upstream's `src/network`, for networkd: are all settings of the gperf tables there? |
+| `UKIFY_REFERENCE="python3 .../ukify"` | upstream's ukify, with pefile for Python: `cargo test -p ukify --test compare -- --ignored --nocapture` compares messages and images for `$N` command lines of six kinds, `$SEED` for others. sbsign, pesign and openssl are used if they are there |
+| `UKIFY_TESTS=.../src/ukify/test` | upstream's own tests of ukify, which run our program instead: `cargo test -p ukify --test upstream -- --ignored`. What they need is in `tests/upstream.rs` |
 | `SYSTEMD_ANALYZE`, `SYSTEMD_CREDS`, `SYSTEMD_ESCAPE`, `SYSTEMD_FSTAB_GENERATOR`, `SYSTEMD_ID128`, `SYSTEMD_SYSCTL`, `SYSTEMD_SYSTEMCTL`, `SYSTEMD_SYSUSERS`, `SYSTEMD_TMPFILES` | upstream's program of that name, for `tests/differential_vs_c.rs` of the crate. Without it the tests pass and test nothing |
 
 ### Random input
@@ -170,7 +172,7 @@ nix build .#checks.x86_64-linux.c-systemd-upstream-TEST-07-PID1 -L           # t
 |------|------|
 | `systemd.nix` | Upstream's tree, unpatched, with prefix `/usr` and its tests installed. |
 | `tree.nix`, `image.nix`, `initrd.nix`, `fixtures.nix`, `files/` | A distribution-like image, following upstream's `mkosi/` configuration, made of Nix packages. Our binaries replace upstream's of the same name. |
-| `esp.nix`, `uki.nix` | Its EFI system partition: systemd-boot and a unified kernel image, signed for Secure Boot and with expected PCR values by upstream's `ukify`. |
+| `esp.nix`, `uki.nix` | Its EFI system partition: systemd-boot and a unified kernel image, signed for Secure Boot and with expected PCR values by the `ukify` that is tested. |
 | `fedora/` | [Another image](#the-fedora-image): Fedora, for the tests that want a distribution. |
 | `kernel.nix` | nixpkgs' latest kernel, configured as the tests expect it. |
 | `programs.nix` | Programs the tests use that nixpkgs does not have: dfuzzer and ISC's `dhcpd`. |

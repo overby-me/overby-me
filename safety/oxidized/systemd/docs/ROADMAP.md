@@ -30,7 +30,7 @@ NixOS: 12 libraries, four parts of the C library, and `ring`, which contains C a
 3. What connects to the rest of the system: PAM and p11-kit. Modules of PAM and drivers of tokens that others write in C need
    a C library in the process that loads them, so that has to be one of its own: for PAM see [ARCHITECTURE.md](ARCHITECTURE.md#pam). libpam is not needed
    any more, and the modules that most services have are there in Rust. They wait for a review as well (`$SYSTEMD_OPTION_PAM_MODULES=rust`).
-4. Outside of NixOS: `ukify` is Python, and `systemd-update-helper` and four plugins of kernel-install are shell scripts.
+4. Outside of NixOS: `systemd-update-helper` and three plugins of kernel-install are shell scripts.
 5. The C library itself, which Rust's standard library stands on. That takes one in Rust, `safety/oxidized/libc`, of which there is only a plan, and
    programs that load nothing at run time.
 
