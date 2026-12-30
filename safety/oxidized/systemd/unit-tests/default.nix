@@ -91,6 +91,12 @@
       for f in file_contexts file_contexts.homedirs; do sefcontext_compile $out/compiled/contexts/files/$f; done
     '';
 
+  # The known answers in the sources of libxcrypt, for sd-crypt.
+  libxcryptTests = pkgs.runCommand "libxcrypt-tests" {} ''
+    mkdir $out
+    tar -xf ${pkgs.libxcrypt-legacy.src} -C $out --strip-components=2 --wildcards '*/test/ka-table.inc'
+  '';
+
   # Programs that crashed in many ways, for sd-shared.
   coreDumps =
     pkgs.runCommandCC "core-dumps" {
@@ -225,8 +231,9 @@ in
         LIBARCHIVE = "${lib.getLib pkgs.libarchive}/lib/libarchive.so.13";
         LIBARCHIVE_TESTS = "${pkgs.libarchive.src}/libarchive/test";
         LIBCRYPT = "${pkgs.libxcrypt-legacy}/lib/libcrypt.so.1";
-        LIBCRACK = "${pkgs.cracklib}/lib/libcrack.so.2";
-        CRACKLIB_DICT = "${pkgs.cracklib}/share/cracklib/pw_dict";
+        LIBXCRYPT_TESTS = libxcryptTests;
+        LIBCRACK = "${lib.getLib pkgs.cracklib}/lib/libcrack.so.2";
+        CRACKLIB_DICT = "${lib.getLib pkgs.cracklib}/share/cracklib/pw_dict";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
         ELFUTILS = "${lib.getLib pkgs.elfutils}/lib";
         CORE_DUMPS = coreDumps;

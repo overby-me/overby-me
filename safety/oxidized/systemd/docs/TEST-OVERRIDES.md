@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 252 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 280 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -172,6 +172,12 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 4 | networkd | `$NETDEV_DIR`, `$NETWORK_GPERF_DIR` |
 | 7 | sd-varlink | upstream's `test-varlink-idl` and `varlinkctl` |
 | 2 | core, D-Bus | `$DUMP_BUS_INTERFACES`, dbus-daemon |
+| 10 | sd-idn | `$LIBIDN2`, or the data of Unicode in `$UNICODE_DATA`, `$UNICODE_IDNA` and `$IDNA_TEST` |
+| 4 | sd-archive | `$LIBARCHIVE` |
+| 4 | sd-crypt-hash | `$LIBCRYPT`, `$LIBXCRYPT_TESTS` |
+| 4 | sd-pwquality | `$LIBPWQUALITY`, `$LIBCRACK`, `$CRACKLIB_DICT` |
+| 4 | sd-xkb | `$LIBXKBCOMMON`, `$XKB_CONFIG_ROOT` |
+| 2 | sd-shared, core files | `$ELFUTILS`, `$CORE_DUMPS` |
 | 4 | sd-device, those that go over all devices | a VM: they read files of every device, which wakes hardware such as graphics cards |
 | 3 | nss-systemd, compared with upstream's module | a sandbox with services to ask, and `$NSS_NAMES` |
 | 1 | sd-dns | upstream's unit tests |
