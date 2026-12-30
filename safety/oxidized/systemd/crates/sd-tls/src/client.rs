@@ -1,4 +1,5 @@
-//! A client that behaves like one of OpenSSL with its default settings: TLS 1.2 or later, and the certificates that the system trusts
+//! A client that behaves like one of OpenSSL with its default settings: TLS 1.2 or later, and the certificates that the system trusts. It is
+//! for resolved with `CRYPTO=rust`, which has libssl otherwise, and only knows our own judgement of certificates.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -13,7 +14,7 @@ use sd_basic::log_debug;
 
 use crate::provider::{algorithms, provider};
 use crate::tls::{now_seconds, refuse_certificate, supported_schemes, verify_handshake_signature};
-use crate::x509::{Certificate, OID_SERVER_AUTH, TrustStore};
+use crate::x509::rust::{Certificate, OID_SERVER_AUTH, TrustStore};
 
 /// Where the certificates are that the system trusts. The first one that is there counts: NixOS and Debian, Fedora, others.
 const FILES: [&str; 4] = [

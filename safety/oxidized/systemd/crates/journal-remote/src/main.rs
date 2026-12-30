@@ -3,7 +3,7 @@
 sd_basic::link_shared_library!();
 
 sd_basic::dlopen_notes! {
-    suggested: "libcrypto.so.4";
+    recommended: "libcrypto.so.4";
 }
 
 mod journal_remote;
@@ -27,6 +27,7 @@ use ::journal_remote::microhttpd_util::{
     check_permissions, mhd_respond, mhd_respond_with_encoding, setup_gnutls_logger,
 };
 use ::journal_remote::tls::ServerTls;
+use ::journal_remote::x509;
 use sd_basic::conf_parser::{
     ConfigParseFlags, config_item_perf_lookup, config_parse, config_parse_bool, config_parse_enum,
     config_parse_iec_uint64, config_parse_path, config_parse_standard_file_with_dropins,
@@ -752,6 +753,7 @@ fn parse_argv(argv: Vec<OsString>, args: &mut Args) -> Result<bool> {
 
 fn load_certificates(args: &Args) -> Result<ServerTls> {
     use ReadFullFileFlags as F;
+    x509::available().map_err(|e| log_error_synthetic!(Errno::EOPNOTSUPP, "{e}"))?;
     let read = |what: &str, path: &str, flags| {
         read_full_file_full(AT_FDCWD, path, None, None, flags, None)
             .map_err(|e| log_error_errno!(e, "Failed to read {what} file '{path}'"))

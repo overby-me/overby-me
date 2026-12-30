@@ -73,9 +73,9 @@ fn only(p: &CryptoProvider, suite: CipherSuite, group: NamedGroup) -> Arc<Crypto
     Arc::new(p)
 }
 
-struct Pair {
-    client: ClientConnection,
-    server: ServerConnection,
+pub(crate) struct Pair {
+    pub client: ClientConnection,
+    pub server: ServerConnection,
 }
 
 impl Pair {
@@ -101,15 +101,18 @@ impl Pair {
             .with_no_client_auth()
             .with_single_cert(chain, PrivateKeyDer::from_pem_slice(key).unwrap())
             .unwrap();
+        Self::with(Arc::new(client), Arc::new(server))
+    }
+
+    pub fn with(client: Arc<ClientConfig>, server: Arc<ServerConfig>) -> Self {
         Self {
-            client: ClientConnection::new(Arc::new(client), "example.com".try_into().unwrap())
-                .unwrap(),
-            server: ServerConnection::new(Arc::new(server)).unwrap(),
+            client: ClientConnection::new(client, "example.com".try_into().unwrap()).unwrap(),
+            server: ServerConnection::new(server).unwrap(),
         }
     }
 
     /// Moves what is there to the other side until nothing is left. `change` sees all of it first.
-    fn exchange(&mut self, mut change: impl FnMut(&mut Vec<u8>)) -> Result<(), Error> {
+    pub fn exchange(&mut self, mut change: impl FnMut(&mut Vec<u8>)) -> Result<(), Error> {
         loop {
             let (mut to_server, mut to_client) = (Vec::new(), Vec::new());
             while self.client.wants_write() {
@@ -145,7 +148,7 @@ const EC: (&[u8], &[u8]) = (
     include_bytes!("pki/client-ec.crt"),
 );
 
-fn pem(key: &[u8], label: &str) -> Vec<u8> {
+pub(crate) fn pem(key: &[u8], label: &str) -> Vec<u8> {
     if key.starts_with(b"-----") {
         return key.to_vec();
     }

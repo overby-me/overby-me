@@ -151,11 +151,12 @@ functions, and `block_dlopen()` forbids it before a namespace of others is enter
 
 A missing library is not an error at start: the feature fails, or is left out, with a message at debug level. **So a package has to
 put the directories of these libraries into the RUNPATH**, and a test that needs one passes without testing anything if it is
-not there.
+not there. TLS is the exception: without libcrypto [nobody can judge a certificate](#who-judges-certificates), so every connection fails and says why, and
+so do the tests.
 
 | Library | Used by |
 |-|-|
-| `libcrypto.so.4` or `.3`, unless `CRYPTO=rust` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup, and imdsd and the journal's network programs for keys that ring does not know |
+| `libcrypto.so.4` or `.3`, unless `CRYPTO=rust` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup. For TLS, that is for [certificates](#who-judges-certificates) and for keys that ring does not know: imdsd, pull, report, journal-remote, journal-upload, journal-gatewayd |
 | `libssl.so.4` or `.3`, unless `CRYPTO=rust` | resolved (DNS over TLS) |
 | `libcryptsetup.so.12` | cryptsetup, veritysetup, integritysetup, cryptenroll, growfs, homework, repart, and whatever opens an encrypted image |
 | `libfido2.so.1`, unless `CRYPTO=rust` | cryptsetup, cryptenroll, homectl, homework, the token plugin |
@@ -170,9 +171,9 @@ These have a counterpart in Rust, written for this port: libseccomp (`sd_basic::
 libmicrohttpd (`journal-remote`), libcurl (`sd-http`), libpam (`sd-pam`), libp11-kit (`sd-pkcs11`), liblzma, liblz4 and libzstd
 (`sd-compress`, where crates stand in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`), libarchive (`sd-archive`),
 libxcrypt (`sd-crypt-hash`), libpwquality and cracklib (`sd-pwquality`), libxkbcommon (`sd-xkb`), libidn2 (`sd-idn`), elfutils
-(`sd-elf`, where the crate `gimli` reads DWARF). rustls stands in for GnuTLS and OpenSSL where there is HTTP, `sd-tls`. What is
-security relevant and new here is worth a second look: the seccomp compiler, `sd_basic::selinux`, the X.509 code of `sd-tls`,
-`sd-http`, `sd-pam`, `sd-crypt-hash`, and `sd_tpm2::tss`.
+(`sd-elf`, where the crate `gimli` reads DWARF). rustls stands in for GnuTLS and OpenSSL where there is HTTP, `sd-tls`, but for the
+certificates. What is security relevant and new here is worth a second look: the seccomp compiler, `sd_basic::selinux`, `sd-http`,
+`sd-pam`, `sd-crypt-hash`, and `sd_tpm2::tss`.
 
 Some are translations, whose license has to stay with the source and to go along with the programs: the encoder for zstd and parts
 of the decoder of libzstd (`src/zstd/LICENSE` of `sd-compress`), `sd-fido2` of libfido2 (`LICENSE`), `sd-archive` of libarchive
@@ -187,6 +188,7 @@ Most counterparts are the only way. These have to do with who may do what, so he
 | Instead of | Used | Reason |
 |-|-|-|
 | libcurl: `sd-http`, `sd-tls` | always | Compared with libcurl in transfers, dates, damaged answers and timeouts, and what stayed different is in [DEVIATIONS.md](DEVIATIONS.md). systemd-pull checks signatures and checksums besides, unless it is told not to |
+| certificates in libssl and GnuTLS: `sd_tls::x509::rust` | **no**, only with `$SYSTEMD_OPTION_CRYPTO=rust` | It decides whom a connection trusts, and nobody with experience has reviewed it yet. libcrypto [judges](#who-judges-certificates) them |
 | libselinux: `sd_basic::selinux` | if SELinux is compiled in, `$SYSTEMD_OPTION_SELINUX=true` | It is in Fedora, and not in nixpkgs or upstream's reference build. The kernel enforces the policy, ours loads it and looks up labels |
 | libapparmor: `sd_basic::apparmor_util` | if AppArmor is compiled in, `$SYSTEMD_OPTION_APPARMOR=true` | It is in nixpkgs, and not in upstream's reference build. The kernel enforces the profiles |
 | libpam: `sd-pam` | always, with the modules in C that the system has | Modules get its handle, so there cannot be a second libpam in the process. 1,000,000 random stacks had the same result as with libpam |
@@ -248,12 +250,11 @@ What `rust` does not have, and says `EOPNOTSUPP` to:
 - Ciphers that OpenSSL has beyond those above: other modes, SM4, DES.
 
 A review should go through this in the following order, the most dangerous first. Until somebody turns the option on, only what is marked can do any
-harm: whoever cares for the default build begins with 2, 5, 7 and 9.
+harm: whoever cares for the default build begins with 5, 7 and 9.
 
 1. `rustls-rustcrypto`. Anybody in the network talks to it, and it is a pre-release.
-2. `sd_tls::x509`, **by default** for every program that downloads or sends something, and for the servers of the journal: it finds the path from a
-   certificate to one that is trusted, and has the rules for names, constraints and purposes. Other rules than those of OpenSSL and GnuTLS are in
-   `src/tests/limbo.rs` and `src/tests/recipes.rs`, each with a reason. Then
+2. `sd_tls::x509::rust`: it finds the path from a certificate to one that is trusted, and has the rules for names, constraints and purposes. Other
+   rules than those of OpenSSL and GnuTLS are in `src/tests/limbo.rs` and `src/tests/recipes.rs`, each with a reason. Then
    `sd_crypto::x509` and `sd_crypto::pkcs7`, and how `sd_crypto::key` reads keys. They are ours, nobody else has looked at them, and they decide
    which disk image is trusted, and whether somebody has signed a certificate with an algorithm that `rustls-rustcrypto` does not have.
 3. `rsa` with `crypto-bigint`. A server of the journal with an RSA key signs for everybody who connects, as often as they like, and they can
@@ -272,6 +273,25 @@ harm: whoever cares for the default build begins with 2, 5, 7 and 9.
 
 The versions and their known problems are those of 2026-12-29, from the documentation and the changelogs of the crates. Nobody has asked the
 database of RustSec: run `cargo audit` first. All crates are Apache-2.0 OR MIT, MIT, ISC or BSD-3-Clause.
+
+### Who judges certificates
+
+`sd_tls::x509` has two sides with the same interface, and the option chooses one. **By default that is libcrypto** (`x509/library.rs`, on `sd_shared::crypto_util::chain`): it
+reads the certificates and asks `X509_verify_cert()`. With `CRYPTO=rust` it is our own code, `x509/rust.rs`, which is not compiled otherwise. So there is nothing to fall
+back to: without libcrypto a client does not connect, a server does not start, and both say that certificates cannot be checked.
+
+| | Clients of `sd-http`, like libcurl with OpenSSL | Servers of the journal, like libmicrohttpd with GnuTLS |
+|-|-|-|
+| purpose | server | any |
+| security level | 2: keys and signatures that are worth 112 bits | 1: 80 bits, for the profile LOW |
+| end of a path | any certificate that is trusted | any certificate that is trusted |
+| length of a path | 100 certificates between the first and the last | 14, since GnuTLS has 16 in all |
+| common name | counts if there is no other name, also for constraints | counts for constraints, if there is no other name of a host |
+| name of the host | curl's rules, and `X509_check_host()` or `X509_check_ip()` has to agree | is not checked |
+
+rustls and ring check the signatures of the handshake, with the key that libcrypto has read. What is ours in the default build has no say in whom to trust: the name of a client
+as GnuTLS writes it, which becomes the name of a file, and curl's rules for hosts, that can only refuse more. What differs from C is in [DEVIATIONS.md](DEVIATIONS.md). resolved
+does not take part: it has libssl by default, and `sd_tls::client` with the option.
 
 ## PAM
 

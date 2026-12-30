@@ -20,7 +20,7 @@ use sd_basic::time::{USEC_PER_SEC, now};
 
 use crate::provider::{algorithms, provider};
 use crate::tls_libcrypto;
-use crate::x509::{Certificate, KeyKind, Library, OID_SERVER_AUTH, TrustStore, VerifyError};
+use crate::x509::{self, Certificate, KeyKind, Library, TrustStore, VerifyError};
 
 pub(crate) fn supported_schemes() -> Vec<SignatureScheme> {
     let mut schemes = algorithms().supported_schemes();
@@ -50,6 +50,8 @@ pub enum KeyPairError {
     ShortKey,
     /// Of the signature of the certificate, likewise
     WeakDigest,
+    /// Nobody can say anything about certificates: see [`x509::available()`].
+    NoLibrary,
 }
 
 impl fmt::Display for KeyPairError {
@@ -62,6 +64,9 @@ impl fmt::Display for KeyPairError {
             Self::Mismatch => "Private key does not match the certificate public key",
             Self::ShortKey => "The key of the certificate is too short.",
             Self::WeakDigest => "The certificate has a signature with a weak digest.",
+            Self::NoLibrary => {
+                return f.write_str(&x509::available().err().unwrap_or_default());
+            }
         })
     }
 }
@@ -274,12 +279,13 @@ impl ServerTls {
         certificates: &[u8],
         trust: Option<&[u8]>,
     ) -> Result<Self, String> {
+        x509::available()?;
         let key = load_key_pair(key, certificates, Library::GnuTls)
             .map_err(|e| format!("GnuTLS failed to setup x509 certificate/key: {e}"))?;
         let key = SingleKey(Arc::new(key));
         let trust = match trust {
             Some(pem) => Some(Arc::new(
-                TrustStore::from_pem(pem).ok_or("Bad trust certificate format.")?,
+                TrustStore::for_clients(pem).ok_or("Bad trust certificate format.")?,
             )),
             None => None,
         };
@@ -301,8 +307,9 @@ impl ServerTls {
     }
 
     pub fn verify_client(&self, chain: &[Certificate]) -> Result<(), VerifyError> {
-        let trust = self.trust.as_ref().ok_or(VerifyError::UnknownIssuer)?;
-        trust.verify(chain, None, now_seconds(), &algorithms())
+        let trust = self.trust.as_ref();
+        let trust = trust.ok_or_else(VerifyError::unknown_issuer)?;
+        trust.verify_client(chain, now_seconds())
     }
 }
 
@@ -350,18 +357,13 @@ impl VerifyServer {
             return Ok(ServerCertVerified::assertion());
         };
         let error = |s| refuse_certificate(ServerCertificateError(s));
-        let chain: Vec<_> = std::iter::once(end)
-            .chain(intermediates)
-            .map_while(|c| Certificate::from_der(c))
-            .collect();
-        trust
-            .verify(&chain, Some(OID_SERVER_AUTH), now, &algorithms())
-            .map_err(|e| {
-                let (message, code) = e.openssl_status();
-                error(format!(
-                    "SSL certificate OpenSSL verify result: {message} ({code})"
-                ))
-            })?;
+        let chain = x509::read_chain(std::iter::once(end).chain(intermediates));
+        trust.verify_server(&chain, now).map_err(|e| {
+            let (message, code) = e.openssl_status();
+            error(format!(
+                "SSL certificate OpenSSL verify result: {message} ({code})"
+            ))
+        })?;
         chain[0].verify_host(&self.host).map_err(error)?;
         Ok(ServerCertVerified::assertion())
     }
@@ -428,6 +430,7 @@ pub(crate) fn client_config_within(
     trust: Option<TrustStore>,
     http2: bool,
 ) -> Result<Arc<ClientConfig>, KeyPairError> {
+    x509::available().map_err(|_said| KeyPairError::NoLibrary)?;
     let builder = ClientConfig::builder_with_provider(limits.provider)
         .with_protocol_versions(&limits.versions)
         .expect("the provider supports both versions of TLS")

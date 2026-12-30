@@ -7,8 +7,10 @@ use std::net::IpAddr;
 use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
-use sd_basic::hexdecoct::hexmem;
 
+use super::names::{self, *};
+use super::{KeyKind, Library};
+use crate::provider::algorithms;
 use crate::tls_libcrypto;
 
 const MAX_DEPTH: usize = 16;
@@ -17,23 +19,12 @@ const MAX_SIGNATURES: usize = 100;
 /// How often one chain may have a name compared with a constraint, for the same reason. OpenSSL's NAME_CHECK_MAX
 const MAX_NAME_CHECKS: usize = 1 << 20;
 
-const SEQUENCE: u8 = 0x30;
-const SET: u8 = 0x31;
 const BOOLEAN: u8 = 0x01;
 const INTEGER: u8 = 0x02;
 const BIT_STRING: u8 = 0x03;
 const OCTET_STRING: u8 = 0x04;
-const OID: u8 = 0x06;
-const UTF8_STRING: u8 = 0x0c;
-const NUMERIC_STRING: u8 = 0x12;
-const PRINTABLE_STRING: u8 = 0x13;
-const TELETEX_STRING: u8 = 0x14;
-const IA5_STRING: u8 = 0x16;
 const UTC_TIME: u8 = 0x17;
 const GENERALIZED_TIME: u8 = 0x18;
-const UNIVERSAL_STRING: u8 = 0x1c;
-const BMP_STRING: u8 = 0x1e;
-
 const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
 const OID_EMAIL_ADDRESS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 1];
 const EC_PUBLIC_KEY: &[u8] = &[6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1];
@@ -49,27 +40,19 @@ const KEY_USAGE_DIGITAL_SIGNATURE: u8 = 0x80;
 const KEY_USAGE_TLS: u8 = 0x80 | 0x20 | 0x08;
 const KEY_USAGE_CERT_SIGN: u8 = 0x04;
 
-/// Whose idea of a good certificate counts: the one that the program uses in C.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Library {
-    /// Of libmicrohttpd: the servers.
-    GnuTls,
-    /// Of libcurl: the clients.
-    OpenSsl,
+/// There is always something to work with.
+pub fn available() -> Result<(), String> {
+    Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyKind {
-    Rsa,
-    /// Only for signatures with this padding.
-    RsaPss,
-    P224,
-    P256,
-    P384,
-    P521,
-    Ed25519,
-    Ed448,
-    Other,
+/// What the other side has sent, its own certificate first, up to one that cannot be read
+pub fn read_chain<'a>(
+    certificates: impl IntoIterator<Item = &'a CertificateDer<'a>>,
+) -> Vec<Certificate> {
+    let certificates = certificates.into_iter();
+    certificates
+        .map_while(|c| Certificate::from_der(c))
+        .collect()
 }
 
 /// What is wrong with a chain, in the order of what matters most.
@@ -99,6 +82,10 @@ pub enum VerifyError {
 }
 
 impl VerifyError {
+    pub fn unknown_issuer() -> Self {
+        Self::UnknownIssuer
+    }
+
     /// `gnutls_certificate_verification_status_print()`
     pub fn gnutls_status(self) -> &'static str {
         match self {
@@ -151,50 +138,7 @@ impl VerifyError {
     }
 }
 
-/// A sequence of DER values.
-#[derive(Clone, Copy)]
-struct Der<'a>(&'a [u8]);
-
-struct Value<'a> {
-    tag: u8,
-    content: &'a [u8],
-    /// Including tag and length
-    whole: &'a [u8],
-}
-
 impl<'a> Der<'a> {
-    fn value(&mut self) -> Option<Value<'a>> {
-        let data = self.0;
-        let (tag, first) = (*data.first()?, *data.get(1)? as usize);
-        // Nothing in a certificate has a tag of more than one byte.
-        if tag & 0x1f == 0x1f {
-            return None;
-        }
-        let (header, len) = match first {
-            ..=0x7f => (2, first),
-            0x81..=0x84 => {
-                let digits = data.get(2..2 + (first & 0x7f))?;
-                (
-                    2 + digits.len(),
-                    digits.iter().fold(0usize, |n, d| n << 8 | *d as usize),
-                )
-            }
-            _ => return None,
-        };
-        let end = header.checked_add(len)?;
-        let content = data.get(header..end)?;
-        self.0 = &data[end..];
-        Some(Value {
-            tag,
-            content,
-            whole: &data[..end],
-        })
-    }
-
-    fn expect(&mut self, tag: u8) -> Option<Value<'a>> {
-        self.value().filter(|v| v.tag == tag)
-    }
-
     fn optional(&mut self, tag: u8) -> Option<Value<'a>> {
         if self.0.first() == Some(&tag) {
             self.value()
@@ -204,51 +148,19 @@ impl<'a> Der<'a> {
     }
 }
 
-/// `None` as an item stands for a syntax error, after which there is nothing more.
-impl<'a> Iterator for Der<'a> {
-    type Item = Option<Value<'a>>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.0.is_empty() {
-            return None;
+fn attribute_value_to_utf8(a: &Attribute) -> Option<String> {
+    Some(match a.tag {
+        BMP_STRING => bmp_to_utf8(&a.value)?,
+        UNIVERSAL_STRING => {
+            let c = a
+                .value
+                .chunks(4)
+                .map(|c| char::from_u32(u32::from_be_bytes(c.try_into().ok()?)));
+            c.collect::<Option<_>>()?
         }
-        let v = self.value();
-        if v.is_none() {
-            self.0 = &[];
-        }
-        Some(v)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Attribute {
-    oid: Vec<u8>,
-    tag: u8,
-    value: Vec<u8>,
-    whole: Vec<u8>,
-}
-
-/// Relative distinguished names, most of which have one attribute.
-type Name = Vec<Vec<Attribute>>;
-
-fn parse_name(name: &[u8]) -> Option<Name> {
-    Der(name)
-        .map(|rdn| {
-            let rdn = rdn.filter(|v| v.tag == SET)?;
-            Der(rdn.content)
-                .map(|a| {
-                    let mut a = Der(a.filter(|v| v.tag == SEQUENCE)?.content);
-                    let (oid, value) = (a.expect(OID)?, a.value()?);
-                    Some(Attribute {
-                        oid: oid.content.to_vec(),
-                        tag: value.tag,
-                        value: value.content.to_vec(),
-                        whole: value.whole.to_vec(),
-                    })
-                })
-                .collect()
-        })
-        .collect()
+        TELETEX_STRING => a.value.iter().map(|c| char::from(*c)).collect(),
+        _ => String::from_utf8_lossy(&a.value).into_owned(),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -369,8 +281,16 @@ fn has_weak_digest(algorithm: &[u8]) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many certificates this thread has read here. Nobody can judge one without that.
+    pub(crate) static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Certificate {
     pub fn from_der(der: &[u8]) -> Option<Self> {
+        #[cfg(test)]
+        READ.set(READ.get() + 1);
         let mut certificate = Der(Der(der).expect(SEQUENCE)?.content);
         let tbs = certificate.expect(SEQUENCE)?;
         let signature_algorithm = certificate.expect(SEQUENCE)?.content.to_vec();
@@ -440,25 +360,8 @@ impl Certificate {
         (is_ca || c.name_constraints.is_none()).then_some(c)
     }
 
-    pub fn der(&self) -> &[u8] {
-        &self.der
-    }
-
     pub fn key_kind(&self) -> KeyKind {
-        match self.key_algorithm.as_slice() {
-            [6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1, ..] => KeyKind::Rsa,
-            [6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 10, ..] => KeyKind::RsaPss,
-            [6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, curve @ ..] => match curve {
-                [6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7] => KeyKind::P256,
-                [6, 5, 0x2b, 0x81, 4, 0, 0x21] => KeyKind::P224,
-                [6, 5, 0x2b, 0x81, 4, 0, 0x22] => KeyKind::P384,
-                [6, 5, 0x2b, 0x81, 4, 0, 0x23] => KeyKind::P521,
-                _ => KeyKind::Other,
-            },
-            [6, 3, 0x2b, 0x65, 0x70] => KeyKind::Ed25519,
-            [6, 3, 0x2b, 0x65, 0x71] => KeyKind::Ed448,
-            _ => KeyKind::Other,
-        }
+        KeyKind::of(&self.key_algorithm)
     }
 
     /// The length of the modulus
@@ -493,7 +396,7 @@ impl Certificate {
             (KeyKind::Other, _) if self.has_nameless_curve() => false,
             // GnuTLS does not know any other curve. OpenSSL does, and an elliptic curve has to have as many bits as P-224.
             (KeyKind::Other, Library::GnuTls) => false,
-            (KeyKind::Other, Library::OpenSsl) => tls_libcrypto::key_bits(self) >= 224,
+            (KeyKind::Other, Library::OpenSsl) => tls_libcrypto::key_bits(&self.key_info) >= 224,
             _ => true,
         }
     }
@@ -519,7 +422,7 @@ impl Certificate {
             .filter(|a| a.public_key_alg_id().as_ref() == issuer.key_algorithm)
             .collect();
         let good = if candidates.is_empty() || issuer.has_short_rsa_key() {
-            tls_libcrypto::verify_certificate(self, issuer)
+            tls_libcrypto::verify_certificate(&self.der, &issuer.key_info)
                 .ok_or(VerifyError::UnsupportedAlgorithm)?
         } else {
             issuer.verify_signature(&candidates, &self.tbs, &self.signature)
@@ -642,70 +545,28 @@ impl Certificate {
         self.subject == self.issuer
     }
 
-    /// `gnutls_x509_crt_get_dn()`. `None` if there is no name, or none that can be written down.
+    /// [`names::distinguished_name()`] of the subject
     pub fn distinguished_name(&self) -> Option<String> {
-        let rdns: Vec<String> = self
-            .subject_name
-            .iter()
-            .map(|rdn| {
-                rdn.iter()
-                    .map(attribute_to_string)
-                    .collect::<Option<Vec<_>>>()
-                    .map(|a| a.join("+"))
-            })
-            .collect::<Option<_>>()?;
-        (!rdns.is_empty()).then(|| rdns.join(","))
+        names::distinguished_name(&self.subject_name)
     }
 
     /// The last one, which is the most specific one.
-    pub fn common_name(&self) -> Option<String> {
-        let a = self
-            .subject_name
-            .iter()
-            .flatten()
-            .rev()
-            .find(|a| a.oid == OID_COMMON_NAME)?;
-        attribute_value_to_utf8(a)
+    fn common_name(&self) -> Option<String> {
+        let mut all = self.subject_name.iter().flatten();
+        attribute_value_to_utf8(all.rfind(|a| a.oid == OID_COMMON_NAME)?)
     }
 
-    /// What curl's `ossl_verifyhost()` says about the server that `host` should be.
+    /// [`names::verify_host()`]
     pub fn verify_host(&self, host: &str) -> Result<(), String> {
-        let address: Option<IpAddr> = host.parse().ok();
-        let what = match address {
-            None => "hostname",
-            Some(IpAddr::V4(_)) => "IPv4 address",
-            Some(IpAddr::V6(_)) => "IPv6 address",
-        };
-        let mut named = false;
-        for name in &self.alternative_names {
-            let matches = match (name, address) {
-                (GeneralName::Dns(pattern), None) => hostcheck(pattern, host),
-                (GeneralName::Ip(ip), Some(IpAddr::V4(a))) => a.octets()[..] == ip[..],
-                (GeneralName::Ip(ip), Some(IpAddr::V6(a))) => a.octets()[..] == ip[..],
-                _ => false,
-            };
-            if matches {
-                return Ok(());
-            }
-            named |= matches!(name, GeneralName::Dns(_) | GeneralName::Ip(_));
-        }
-        if named {
-            return Err(format!(
-                "SSL: no alternative certificate subject name matches target {what} '{host}'"
-            ));
-        }
-        let Some(cn) = self.common_name() else {
-            return Err("SSL: unable to obtain common name from peer certificate".into());
-        };
-        if cn.contains('\0') {
-            return Err("SSL: illegal cert name field".into());
-        }
-        if !hostcheck(cn.as_bytes(), host) {
-            return Err(format!(
-                "SSL: certificate subject name '{cn}' does not match target hostname '{host}'"
-            ));
-        }
-        Ok(())
+        let dns = self.alternative_names.iter().filter_map(|n| match n {
+            GeneralName::Dns(d) => Some(&d[..]),
+            _ => None,
+        });
+        let ip = self.alternative_names.iter().filter_map(|n| match n {
+            GeneralName::Ip(a) => Some(&a[..]),
+            _ => None,
+        });
+        names::verify_host(dns, ip, self.common_name(), host).map(drop)
     }
 
     /// `X509_check_host()` with `X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS`, as OpenSSL 4 has it: the common name does not count.
@@ -732,10 +593,13 @@ impl Certificate {
         message: &[u8],
         signature: &[u8],
     ) -> bool {
-        algorithms
-            .iter()
-            .filter(|a| a.public_key_alg_id().as_ref() == self.key_algorithm)
-            .any(|a| a.verify_signature(&self.key, message, signature).is_ok())
+        super::verify_signature(
+            &self.key_algorithm,
+            &self.key,
+            algorithms,
+            message,
+            signature,
+        )
     }
 
     /// Whether its signature is not worth anything, that of somebody who signs for himself aside.
@@ -953,23 +817,6 @@ fn within(name: &GeneralName, subtree: &GeneralName, excluded: bool) -> Option<b
     }
 }
 
-/// curl's `Curl_cert_hostcheck()`: a wildcard stands for the whole first label only.
-fn hostcheck(pattern: &[u8], host: &str) -> bool {
-    let pattern = pattern.strip_suffix(b".").unwrap_or(pattern);
-    let host = host.strip_suffix('.').unwrap_or(host).as_bytes();
-    let Some(suffix) = pattern.strip_prefix(b"*.") else {
-        return !pattern.is_empty() && pattern.eq_ignore_ascii_case(host);
-    };
-    if !suffix.contains(&b'.')
-        || std::str::from_utf8(host).is_ok_and(|h| h.parse::<IpAddr>().is_ok())
-    {
-        return false;
-    }
-    host.iter()
-        .position(|c| *c == b'.')
-        .is_some_and(|i| i > 0 && host[i + 1..].eq_ignore_ascii_case(suffix))
-}
-
 /// The same as OpenSSL has it: a wildcard stands for the whole first label only, and at least two others have to follow. A dot at the
 /// end is part of a name here.
 fn hostcheck_openssl(pattern: &[u8], host: &str) -> bool {
@@ -995,128 +842,6 @@ fn hostcheck_openssl(pattern: &[u8], host: &str) -> bool {
         })
 }
 
-fn oid_to_string(oid: &[u8]) -> String {
-    let mut numbers = Vec::new();
-    let mut n = 0u128;
-    for b in oid {
-        n = n << 7 | u128::from(b & 0x7f);
-        if b & 0x80 == 0 {
-            if numbers.is_empty() {
-                let first = (n / 40).min(2);
-                numbers.push(first.to_string());
-                n -= first * 40;
-            }
-            numbers.push(n.to_string());
-            n = 0;
-        }
-    }
-    numbers.join(".")
-}
-
-/// GnuTLS' table: how an attribute is called, and which type of string it has, 0 for any.
-fn attribute_name(oid: &str) -> Option<(&'static str, u8)> {
-    Some(match oid {
-        "1.3.6.1.5.5.7.9.2" => ("placeOfBirth", 0),
-        "1.3.6.1.5.5.7.9.3" => ("gender", PRINTABLE_STRING),
-        "1.3.6.1.5.5.7.9.4" => ("countryOfCitizenship", PRINTABLE_STRING),
-        "1.3.6.1.5.5.7.9.5" => ("countryOfResidence", PRINTABLE_STRING),
-        "2.5.4.6" => ("C", PRINTABLE_STRING),
-        "2.5.4.9" => ("street", 0),
-        "2.5.4.12" => ("title", 0),
-        "2.5.4.10" => ("O", 0),
-        "2.5.4.11" => ("OU", 0),
-        "2.5.4.3" => ("CN", 0),
-        "2.5.4.7" => ("L", 0),
-        "2.5.4.8" => ("ST", 0),
-        "2.5.4.13" => ("description", 0),
-        "2.5.4.5" => ("serialNumber", PRINTABLE_STRING),
-        "2.5.4.20" => ("telephoneNumber", PRINTABLE_STRING),
-        "2.5.4.4" => ("surName", 0),
-        "2.5.4.43" => ("initials", 0),
-        "2.5.4.44" => ("generationQualifier", 0),
-        "2.5.4.42" => ("givenName", 0),
-        "2.5.4.65" => ("pseudonym", 0),
-        "2.5.4.46" => ("dnQualifier", PRINTABLE_STRING),
-        "2.5.4.17" => ("postalCode", 0),
-        "2.5.4.41" => ("name", 0),
-        "2.5.4.15" => ("businessCategory", 0),
-        "0.9.2342.19200300.100.1.25" => ("DC", IA5_STRING),
-        "0.9.2342.19200300.100.1.1" => ("UID", 0),
-        "1.2.840.113556.1.4.656" => ("userPrincipalName", 0),
-        "1.3.6.1.4.1.311.60.2.1.1" => ("jurisdictionOfIncorporationLocalityName", 0),
-        "1.3.6.1.4.1.311.60.2.1.2" => ("jurisdictionOfIncorporationStateOrProvinceName", 0),
-        "1.3.6.1.4.1.311.60.2.1.3" => ("jurisdictionOfIncorporationCountryName", PRINTABLE_STRING),
-        "1.2.840.113549.1.9.1" => ("EMAIL", IA5_STRING),
-        "1.3.6.1.5.5.7.8.5" => ("XmppAddr", UTF8_STRING),
-        "1.2.643.100.1" => ("OGRN", NUMERIC_STRING),
-        "1.2.643.100.3" => ("SNILS", NUMERIC_STRING),
-        "1.2.643.100.5" => ("OGRNIP", NUMERIC_STRING),
-        "1.2.643.3.131.1.1" => ("INN", NUMERIC_STRING),
-        _ => return None,
-    })
-}
-
-fn bmp_to_utf8(value: &[u8]) -> Option<String> {
-    let units: Vec<u16> = value
-        .chunks(2)
-        .map(|c| Some(u16::from_be_bytes(c.try_into().ok()?)))
-        .collect::<Option<_>>()?;
-    String::from_utf16(&units).ok()
-}
-
-fn attribute_value_to_utf8(a: &Attribute) -> Option<String> {
-    Some(match a.tag {
-        BMP_STRING => bmp_to_utf8(&a.value)?,
-        UNIVERSAL_STRING => {
-            let c = a
-                .value
-                .chunks(4)
-                .map(|c| char::from_u32(u32::from_be_bytes(c.try_into().ok()?)));
-            c.collect::<Option<_>>()?
-        }
-        TELETEX_STRING => a.value.iter().map(|c| char::from(*c)).collect(),
-        _ => String::from_utf8_lossy(&a.value).into_owned(),
-    })
-}
-
-/// `KEY=value`, escaped as in RFC 4514
-fn attribute_to_string(a: &Attribute) -> Option<String> {
-    let oid = oid_to_string(&a.oid);
-    let hex = |data: &[u8]| Some(format!("#{}", hexmem(data)));
-    let (name, tag) = attribute_name(&oid).unzip();
-    let name = name.unwrap_or(&oid);
-    let value = match (tag, a.tag) {
-        (Some(0), _) if a.value.is_empty() => return None,
-        (Some(0), BMP_STRING) => bmp_to_utf8(&a.value).or_else(|| hex(&a.value))?,
-        (Some(0), UNIVERSAL_STRING) => hex(&a.value)?,
-        (Some(0), TELETEX_STRING) if !a.value.iter().all(|c| (0x20..0x7f).contains(c)) => {
-            hex(&a.value)?
-        }
-        (Some(0), TELETEX_STRING | PRINTABLE_STRING | UTF8_STRING | IA5_STRING) => {
-            String::from_utf8_lossy(&a.value).into_owned()
-        }
-        (Some(wanted), is) if wanted == is => String::from_utf8_lossy(&a.value).into_owned(),
-        // What does not have the type it should have is shown as it is.
-        _ => return Some(format!("{name}={}", hex(&a.whole)?)),
-    };
-    if value.contains('\0') {
-        return Some(format!("{name}={}", hex(&a.whole)?));
-    }
-
-    let mut out = format!("{name}=");
-    let last = value.len().wrapping_sub(1);
-    for (i, c) in value.char_indices() {
-        if matches!(c, ',' | '+' | '"' | '\\' | '<' | '>' | ';')
-            || i == 0 && matches!(c, '#' | ' ')
-            || i == last && c == ' '
-        {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    Some(out)
-}
-
 /// What is trusted, usually one certificate authority.
 #[derive(Clone, Debug)]
 pub struct TrustStore(Vec<Certificate>);
@@ -1129,6 +854,11 @@ impl TrustStore {
             .filter_map(|c| Certificate::from_der(&c))
             .collect();
         (!certificates.is_empty()).then_some(Self(certificates))
+    }
+
+    /// The same for a server, which does not make a difference here
+    pub fn for_clients(pem: &[u8]) -> Option<Self> {
+        Self::from_pem(pem)
     }
 
     /// Those of the certificates in PEM format that can be read, in addition.
@@ -1161,6 +891,16 @@ impl TrustStore {
         algorithms: &WebPkiSupportedAlgorithms,
     ) -> Result<(), VerifyError> {
         self.verify_with(chain, purpose, now, algorithms, true)
+    }
+
+    /// Whether libcurl would talk to a server with these certificates, whoever it is.
+    pub fn verify_server(&self, chain: &[Certificate], now: i64) -> Result<(), VerifyError> {
+        self.verify(chain, Some(OID_SERVER_AUTH), now, &algorithms())
+    }
+
+    /// Whether libmicrohttpd would know a client with these certificates.
+    pub fn verify_client(&self, chain: &[Certificate], now: i64) -> Result<(), VerifyError> {
+        self.verify(chain, None, now, &algorithms())
     }
 
     /// The same by the default rules of OpenSSL: the chain has to end at a certificate of ours that signs itself. Another one of ours,
@@ -1322,5 +1062,5 @@ impl<'a> Search<'a> {
 }
 
 #[cfg(test)]
-#[path = "tests/x509.rs"]
+#[path = "../tests/x509.rs"]
 mod tests;

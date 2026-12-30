@@ -5,9 +5,9 @@ use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 
 use crate::provider::algorithms;
-use crate::references;
+use crate::references::{self, Rules};
 use crate::tls::now_seconds;
-use crate::x509::{Certificate, OID_SERVER_AUTH, TrustStore};
+use crate::x509::rust::{Certificate, OID_SERVER_AUTH, TrustStore};
 
 struct Case {
     certificate: String,
@@ -40,7 +40,11 @@ fn cases(recipe: &str) -> Vec<Case> {
     let mut cases = Vec::new();
     for (i, _) in recipe.match_indices("verify(") {
         let before = recipe[..i].trim_end();
-        let is_good = !before.ends_with('!');
+        // One is inside of a function that waits for the program to fail.
+        let fails = before
+            .rsplit_once("ok(")
+            .is_some_and(|b| b.0.trim_end().ends_with("sub {"));
+        let is_good = !before.ends_with('!') && !fails;
         let before = before.trim_end_matches('!').trim_end();
         if !(before.ends_with("ok(") || before.ends_with("ok_nofips(")) {
             continue;
@@ -66,6 +70,19 @@ fn cases(recipe: &str) -> Vec<Case> {
         });
     }
     cases
+}
+
+fn recipe() -> (String, Vec<Case>) {
+    let directory = std::env::var("OPENSSL_TESTS").expect("$OPENSSL_TESTS is not set");
+    let recipe = std::fs::read_to_string(format!("{directory}/recipes/25-test_verify.t")).unwrap();
+    let cases = cases(&recipe);
+    (directory, cases)
+}
+
+/// The certificates of all files, in DER
+fn der(pem: &[u8]) -> Vec<Vec<u8>> {
+    let all = CertificateDer::pem_slice_iter(pem);
+    all.map(|c| c.unwrap().to_vec()).collect()
 }
 
 /// `None` for one that the recipe has only just made, and for one with OpenSSL's additions about whom to trust.
@@ -103,10 +120,7 @@ const WITHOUT_LIBCRYPTO: [&str; 4] = [
 #[test]
 #[ignore = "needs $OPENSSL_TESTS and $LIBCRYPTO"]
 fn verify_of_openssl() {
-    let directory = std::env::var("OPENSSL_TESTS").expect("$OPENSSL_TESTS is not set");
-    let recipe = format!("{directory}/recipes/25-test_verify.t");
-    let recipe = std::fs::read_to_string(recipe).unwrap();
-    let cases = cases(&recipe);
+    let (directory, cases) = recipe();
     let (mut others, mut servers, mut more) = (0, 0, 0);
     let mut unexpected = Vec::new();
     for c in &cases {
@@ -132,16 +146,16 @@ fn verify_of_openssl() {
             others += 1;
             continue;
         };
-        let der = |pem: &[u8]| -> Vec<Vec<u8>> {
-            let all = CertificateDer::pem_slice_iter(pem);
-            all.map(|c| c.unwrap().to_vec()).collect()
-        };
         let chain: Vec<_> = der(&end)
             .into_iter()
             .take(1)
             .chain(der(&untrusted))
             .collect();
-        let reference = references::openssl(&der(&trusted), &chain, now, None, partial_chain);
+        let rules = Rules {
+            partial_chain,
+            common_name: false,
+        };
+        let reference = references::openssl(&der(&trusted), &chain, now, None, rules);
 
         let trust = TrustStore::from_pem(&trusted).unwrap_or(TrustStore::empty());
         let read: Option<Vec<_>> = chain.iter().map(|c| Certificate::from_der(c)).collect();
@@ -185,4 +199,95 @@ fn verify_of_openssl() {
     // OpenSSL 3 does not know two of them either.
     assert!(judged.len() >= JUDGED.len(), "{judged:#?}");
     assert_eq!([cases.len(), others, servers, more], [205, 85, 28, 92]);
+}
+
+/// The way to libcrypto that all programs take by default, with the settings of the recipe instead of theirs
+#[cfg(not(crypto_in_rust))]
+#[test]
+#[ignore = "needs $OPENSSL_TESTS and $LIBCRYPTO"]
+fn verify_of_openssl_with_libcrypto() {
+    use sd_shared::crypto_util::X509;
+    use sd_shared::crypto_util::chain::{Settings, Store};
+
+    let (directory, cases) = recipe();
+    let mut others = 0;
+    let mut tried = std::collections::BTreeMap::<&str, usize>::new();
+    let mut unexpected = Vec::new();
+    for c in &cases {
+        let defaults = match &c.purpose[..] {
+            "" => Some(None),
+            "sslserver" => Some(Some(c"ssl_server")),
+            "sslclient" => Some(Some(c"ssl_client")),
+            _ => None,
+        };
+        let mut s = Settings {
+            defaults: defaults.flatten(),
+            security_level: 1,
+            depth: None,
+            partial_chain: false,
+            common_name: false,
+            now: now_seconds(),
+        };
+        let mut knows = defaults.is_some() && !c.certificate.is_empty();
+        let mut options = c.options.iter();
+        while let Some(o) = options.next() {
+            match &o[..] {
+                "-partial_chain" => s.partial_chain = true,
+                "-attime" => s.now = options.next().unwrap().parse().unwrap(),
+                "-auth_level" => s.security_level = options.next().unwrap().parse().unwrap(),
+                "-verify_depth" => s.depth = Some(options.next().unwrap().parse().unwrap()),
+                _ => knows = false,
+            }
+        }
+        let end = read(&directory, &c.certificate);
+        let untrusted: Option<Vec<_>> = c.untrusted.iter().map(|n| read(&directory, n)).collect();
+        // Here also those with OpenSSL's additions
+        let trusted = c.trusted.iter();
+        let trusted: Result<Vec<_>, _> = trusted
+            .map(|n| std::fs::read(format!("{directory}/certs/{n}.pem")))
+            .collect();
+        let (Some(end), Some(untrusted), Ok(trusted), true) = (end, untrusted, trusted, knows)
+        else {
+            others += 1;
+            continue;
+        };
+        let mut store = Store::new().unwrap();
+        store.add_pem(&trusted.concat(), true).unwrap();
+        let chain: Vec<_> = der(&end)
+            .into_iter()
+            .take(1)
+            .chain(der(&untrusted.concat()))
+            .map(|c| X509::from_peer(&c).unwrap())
+            .collect();
+        let verdict = store.verify(&chain.iter().collect::<Vec<_>>(), &s);
+        *tried.entry(&c.purpose).or_default() += 1;
+        if verdict.is_ok() != c.is_good {
+            unexpected.push(format!(
+                "{} {:?} {:?} {:?} {:?}: {} {verdict:?}",
+                c.certificate, c.purpose, c.trusted, c.untrusted, c.options, c.is_good
+            ));
+        }
+    }
+    println!("{} cases, {others} others, {tried:?}", cases.len());
+    // The recipe is that of OpenSSL 4.1, and `openssl verify` of 3.5 fails here as well.
+    let is_old = std::env::var("LIBCRYPTO").is_ok_and(|l| l.ends_with(".so.3"));
+    let known: &[&str] = if is_old {
+        &[
+            "ee-cert-dsa-sha384 ",
+            "ee-cert-dsa-sha512 ",
+            "badcn1-cert ",
+            "badalt6-cert ",
+            "badalt7-cert ",
+            "ee-expired2 ",
+        ]
+    } else {
+        &[]
+    };
+    unexpected.retain(|what| !known.iter().any(|k| what.starts_with(k)));
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+    assert_eq!([cases.len(), others], [205, 35]);
+    assert_eq!(
+        Vec::from_iter(tried),
+        [("", 84), ("sslclient", 6), ("sslserver", 80)]
+    );
 }

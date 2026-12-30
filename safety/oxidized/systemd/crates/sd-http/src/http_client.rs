@@ -1006,6 +1006,7 @@ impl Request<'_> {
             }
         }
         if url.tls {
+            crate::x509::available()?;
             let trust =
                 match &self.options.tls.trust {
                     _ if self.system_trust => Some(system_trust()),
@@ -1340,7 +1341,7 @@ fn tls_connection(
         KeyPairError::BadKey => bad_key(),
         KeyPairError::ShortKey => bad_certificate("error:0A00018F:SSL routines::ee key too small"),
         KeyPairError::WeakDigest => bad_certificate("error:0A00018E:SSL routines::ca md too weak"),
-        KeyPairError::Mismatch => e.to_string(),
+        KeyPairError::Mismatch | KeyPairError::NoLibrary => e.to_string(),
     })?;
     // What is not a valid name is not sent. The certificate is compared with the real one.
     let (config, name) = match ServerName::try_from(url.host.clone()) {

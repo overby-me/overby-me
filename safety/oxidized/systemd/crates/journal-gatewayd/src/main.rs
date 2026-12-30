@@ -21,6 +21,7 @@ use journal_remote::http_server::{
 };
 use journal_remote::microhttpd_util::{check_permissions, mhd_respond, setup_gnutls_logger};
 use journal_remote::tls::ServerTls;
+use journal_remote::x509;
 use sd_basic::config::DOCUMENT_ROOT;
 use sd_basic::errno::{errno_of, strerror};
 use sd_basic::fd_util::AT_FDCWD;
@@ -858,6 +859,7 @@ fn run(argv: Vec<OsString>) -> Result<i32> {
     let failed = || log_error_synthetic!(Errno::EINVAL, "Failed to start daemon!");
     let tls = match (&args.key_pem, &args.cert_pem) {
         (Some(key), Some(cert)) => {
+            x509::available().map_err(|e| log_error_synthetic!(Errno::EOPNOTSUPP, "{e}"))?;
             let tls = ServerTls::new(key, cert, args.trust_pem.as_deref()).map_err(|e| {
                 log_info!("microhttpd: Failed to initialize TLS support: {e}");
                 failed()

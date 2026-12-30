@@ -9,9 +9,10 @@ use sd_basic::json::Value;
 
 use crate::client::{Peer, Verify};
 use crate::provider::algorithms;
-use crate::references::{self, Name};
+use crate::references::{self, Name, Rules};
 use crate::tls::{VerifyServer, certificate_error};
-use crate::x509::{Certificate, OID_SERVER_AUTH, TrustStore};
+use crate::x509;
+use crate::x509::rust::{Certificate, OID_SERVER_AUTH, TrustStore};
 
 /// For cases that do not have a time. Their certificates are valid from 1970 to 2969.
 const NOW: i64 = 1_798_600_000;
@@ -70,16 +71,12 @@ impl<'a> Case<'a> {
     }
 
     /// Without a name there is only the chain.
-    fn chain_only(&self, partial_chain: bool) -> Result<(), String> {
+    fn chain_only(&self) -> Result<(), String> {
         let trust = TrustStore::from_pem(self.trust.as_bytes()).unwrap_or(TrustStore::empty());
         let read = |c: &Vec<u8>| Certificate::from_der(c);
         let chain: Option<Vec<_>> = self.chain.iter().map(read).collect();
         let chain = chain.ok_or("malformed")?;
-        let r = if partial_chain {
-            trust.verify(&chain, Some(OID_SERVER_AUTH), self.now, &algorithms())
-        } else {
-            trust.verify_to_root(&chain, OID_SERVER_AUTH, self.now, &algorithms())
-        };
+        let r = trust.verify_to_root(&chain, OID_SERVER_AUTH, self.now, &algorithms());
         r.map_err(|e| e.openssl_status().0.to_owned())
     }
 
@@ -88,53 +85,87 @@ impl<'a> Case<'a> {
         let peer = match self.name {
             Some(Name::Host(h)) => Peer::Host(h.into()),
             Some(Name::Address(a)) => Peer::Address(a),
-            None => return self.chain_only(false),
+            None => return self.chain_only(),
         };
         let trust = TrustStore::from_pem(self.trust.as_bytes()).unwrap_or(TrustStore::empty());
         let verify = Verify {
             trust: Arc::new(trust),
             peer: Some(peer),
         };
-        let chain: Vec<_> = self
-            .chain
-            .iter()
-            .map(|c| CertificateDer::from(&c[..]))
-            .collect();
+        let chain = self.certificates();
         let r = verify.verify_at(self.now, &chain[0], &chain[1..]);
         r.map(drop).map_err(|e| certificate_error(&e).unwrap())
     }
 
-    /// By the clients that upload journals, download, and so on
-    fn curl(&self) -> Result<(), String> {
-        let host = match self.name {
-            Some(Name::Host(h)) => h.into(),
-            Some(Name::Address(a)) => a.to_string(),
-            None => return self.chain_only(true),
+    fn certificates(&self) -> Vec<CertificateDer<'_>> {
+        self.chain
+            .iter()
+            .map(|c| CertificateDer::from(&c[..]))
+            .collect()
+    }
+
+    fn host(&self) -> Option<String> {
+        self.name.map(|n| match n {
+            Name::Host(h) => h.into(),
+            Name::Address(a) => a.to_string(),
+        })
+    }
+
+    /// By libcrypto, with nothing of ours in between
+    fn openssl(&self, partial_chain: bool, common_name: bool) -> i32 {
+        let rules = Rules {
+            partial_chain,
+            common_name,
         };
-        let trust = TrustStore::from_pem(self.trust.as_bytes()).unwrap_or(TrustStore::empty());
+        references::openssl(&self.trusted, &self.chain, self.now, self.name, rules)
+    }
+
+    /// By the clients that upload journals, download, and so on. `None` for a case without a name, since they always have one.
+    fn client(&self) -> Option<Result<(), String>> {
+        let trust = x509::TrustStore::from_pem(self.trust.as_bytes());
         let verify = VerifyServer {
-            trust: Some(trust),
-            host,
+            trust: Some(trust.unwrap_or(x509::TrustStore::empty())),
+            host: self.host()?,
         };
-        let chain: Vec<_> = self
-            .chain
-            .iter()
-            .map(|c| CertificateDer::from(&c[..]))
-            .collect();
+        let chain = self.certificates();
         let r = verify.verify_at(self.now, &chain[0], &chain[1..]);
-        r.map(drop).map_err(|e| certificate_error(&e).unwrap())
-    }
-
-    /// By the servers, which look at the certificates of clients, but not at the names in them.
-    fn server(&self) -> Result<(), String> {
-        let trust = TrustStore::from_pem(self.trust.as_bytes());
-        let trust = trust.ok_or("nothing is trusted")?;
-        let read = |c: &Vec<u8>| Certificate::from_der(c);
-        let chain: Vec<_> = self.chain.iter().map_while(read).collect();
-        let r = trust.verify(&chain, None, self.now, &algorithms());
-        r.map_err(|e| e.gnutls_status().to_owned())
+        Some(r.map(drop).map_err(|e| certificate_error(&e).unwrap()))
     }
 }
+
+/// What such a client says, and a server, if this module of [`x509`] judges
+macro_rules! judge {
+    ($name:ident, $module:ident) => {
+        mod $name {
+            use super::Case;
+            use crate::x509::$module::{TrustStore, read_chain};
+
+            pub fn curl(c: &Case<'_>) -> Result<(), String> {
+                let trust = TrustStore::from_pem(c.trust.as_bytes());
+                let chain = read_chain(&c.certificates());
+                let r = trust
+                    .unwrap_or(TrustStore::empty())
+                    .verify_server(&chain, c.now);
+                r.map_err(|e| {
+                    let (text, code) = e.openssl_status();
+                    format!("SSL certificate OpenSSL verify result: {text} ({code})")
+                })?;
+                c.host().map_or(Ok(()), |h| chain[0].verify_host(&h))
+            }
+
+            /// Servers look at the certificates of clients, but not at the names in them.
+            pub fn server(c: &Case<'_>) -> Result<(), String> {
+                let trust = TrustStore::for_clients(c.trust.as_bytes());
+                let trust = trust.ok_or("nothing is trusted")?;
+                let r = trust.verify_client(&read_chain(&c.certificates()), c.now);
+                r.map_err(|e| e.gnutls_status().to_owned())
+            }
+        }
+    };
+}
+judge!(ours, rust);
+#[cfg(not(crypto_in_rust))]
+judge!(libcrypto, library);
 
 /// Optional parts of limbo that ours does not have either: lists of revoked certificates, which no program of systemd reads, and a limit for
 /// the length of a chain that the caller chooses.
@@ -285,7 +316,7 @@ fn limbo() {
             continue;
         }
         let gnutls = references::gnutls(c.trust.as_bytes(), &c.chain, c.now);
-        let server = c.server();
+        let server = ours::server(&c);
         let is_only_ours = server.is_ok() && gnutls != 0;
         count("chains that only GnuTLS refuses", is_only_ours);
         count(
@@ -306,8 +337,8 @@ fn limbo() {
         }
         count("servers", true);
         let resolved = c.resolved();
-        for (curl, ours) in [(false, &resolved), (true, &c.curl())] {
-            let reference = references::openssl(&c.trusted, &c.chain, c.now, c.name, curl);
+        for (curl, ours) in [(false, &resolved), (true, &ours::curl(&c))] {
+            let reference = c.openssl(curl, false);
             let [right, reference_right] = if curl {
                 [
                     "servers, right with curl",
@@ -356,4 +387,127 @@ fn limbo() {
         [9810, 27, 10, 9731, 9654]
     };
     assert_eq!(numbers, expected);
+}
+
+/// How libcrypto judges clients, where GnuTLS says something else: they are accepted here. All but two of them are good for limbo as well.
+#[cfg(not(crypto_in_rust))]
+const MORE_THAN_GNUTLS: &[&str] = &[
+    // It does not try another path if there is one with something wrong in it.
+    "bettertls::pathbuilding::tc48",
+    "bettertls::pathbuilding::tc49",
+    "bettertls::pathbuilding::tc51",
+    "bettertls::pathbuilding::tc55",
+    "bettertls::pathbuilding::tc57",
+    // It counts authorities that have issued themselves.
+    "pathlen::self-issued-certs-pathlen",
+    // Constraints for kinds of names that it does not have
+    "rfc5280::nc::nc-forbids-othername-noop",
+    "rfc5280::nc::permitted-dn-match",
+    // Nor does it have this algorithm.
+    "rfc9881::ml-dsa-44",
+    "rfc9881::ml-dsa-44-key-agreement",
+    "rfc9881::ml-dsa-44-key-encipherment",
+    "rfc9881::ml-dsa-65",
+    "rfc9881::ml-dsa-87",
+];
+
+/// Likewise, and they are refused here.
+#[cfg(not(crypto_in_rust))]
+const LESS_THAN_GNUTLS: &[&str] = &[
+    // More than 2^20 comparisons of names
+    "pathological::nc-dos-3",
+    // Extensions that it knows, and that must not be critical
+    "rfc5280::aki::critical-aki",
+    "rfc5280::ee-critical-aia-invalid",
+    // An address of the wrong size, which it ignores
+    "bettertls::nameconstraints::tc8866",
+    // It has constraints for the last certificate only, and not for the authorities in between.
+    "rfc5280::nc::intermediate-with-own-nc-rejected-by-issuer-nc",
+    "rfc5280::nc::intermediate-with-san-rejected-by-intermediate-nc",
+    "rfc5280::nc::intermediate-with-san-rejected-by-root-nc",
+    "rfc5280::nc::nc-forbids-same-chain-ica",
+];
+
+/// In OpenSSL 3 a certificate has expired in the last second in which it is valid.
+#[cfg(not(crypto_in_rust))]
+const LESS_THAN_GNUTLS_BY_OPENSSL_3: &[&str] = &[
+    "rfc5280::validity::notafter-exact",
+    "rfc5280::validity::notafter-fractional",
+];
+
+/// With libcrypto as the judge there is nothing to choose: it says what [`references::openssl()`] says, which has nothing of ours in between.
+#[cfg(not(crypto_in_rust))]
+#[test]
+#[ignore = "needs $LIMBO, $LIBCRYPTO and $LIBGNUTLS"]
+fn limbo_with_libcrypto() {
+    let path = std::env::var("LIMBO").expect("$LIMBO is not set");
+    let text = std::fs::read_to_string(path).unwrap();
+    let all: Value = text.parse().unwrap();
+    let is_old = std::env::var("LIBCRYPTO").is_ok_and(|l| l.ends_with(".so.3"));
+    let [mut clients, mut servers, mut right, mut reference_right] = [0; 4];
+    let [mut by_common_name, mut not_by_common_name] = [0; 2];
+    let (mut more, mut less) = (BTreeSet::new(), BTreeSet::new());
+    let mut unexpected = Vec::new();
+    for case in all["testcases"].as_array().unwrap() {
+        let c = Case::new(case);
+        if c.features.iter().any(|f| NOT_APPLICABLE.contains(f)) {
+            continue;
+        }
+        let gnutls = references::gnutls(c.trust.as_bytes(), &c.chain, c.now);
+        let server = libcrypto::server(&c);
+        match (server.is_ok(), gnutls == 0) {
+            (true, false) => more.insert(c.id),
+            (false, true) => less.insert(c.id),
+            _ => false,
+        };
+        if c.is_client {
+            clients += 1;
+            continue;
+        }
+        servers += 1;
+        let curl = libcrypto::curl(&c);
+        if let Some(client) = c.client() {
+            assert_eq!(client, curl, "{}", c.id);
+        }
+        let reference = c.openssl(true, false);
+        right += usize::from(curl.is_ok() == c.is_good);
+        reference_right += usize::from((reference == 0) == c.is_good);
+        let agrees = match (&curl, reference) {
+            (Ok(()), 0) => true,
+            // curl takes the common name if there is no other, which OpenSSL 4 only does on demand.
+            (Ok(()), 62) => {
+                by_common_name += 1;
+                c.openssl(true, true) == 0
+            }
+            (Ok(()), _) => false,
+            // OpenSSL 3 even takes it if there is an address, which curl does not.
+            (Err(e), 0) => {
+                not_by_common_name += 1;
+                is_old && e.starts_with("SSL: no alternative certificate subject name matches")
+            }
+            // There may be something wrong with the chain as well.
+            (Err(_), 62 | 64) => true,
+            (Err(e), -1) => e.ends_with("(1)"),
+            (Err(e), n) => e.ends_with(&format!("({n})")),
+        };
+        if !agrees {
+            unexpected.push(format!("{} {curl:?}, OpenSSL says {reference}", c.id));
+        }
+    }
+    println!("{clients} clients, {servers} servers, {right} right, {reference_right} by OpenSSL");
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+    let mut known: BTreeSet<_> = LESS_THAN_GNUTLS.iter().copied().collect();
+    if is_old {
+        known.extend(LESS_THAN_GNUTLS_BY_OPENSSL_3);
+    }
+    assert_eq!(more, MORE_THAN_GNUTLS.iter().copied().collect());
+    assert_eq!(less, known);
+    let numbers = [servers, right, reference_right];
+    let (expected, names) = if is_old {
+        ([9773, 9561, 9529], [0, 32])
+    } else {
+        ([9773, 9651, 9689], [38, 0])
+    };
+    assert_eq!(numbers, expected);
+    assert_eq!([by_common_name, not_by_common_name], names);
 }

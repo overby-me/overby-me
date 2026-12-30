@@ -13,6 +13,10 @@ targets = ["lib"]
 [[example]]
 name = "boringssl_shim"
 
+[features]
+# Compiles our own judgement of certificates in addition to libcrypto's, for tests of others that compare. Nothing uses it because of that.
+own-certificates = []
+
 [dependencies]
 libc = "0.2"
 rustls = { version = "=0.23.49", default-features = false, features = ["std", "tls12"] }

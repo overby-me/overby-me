@@ -15,7 +15,7 @@ fn what_a_refused_server_is_told() {
         peer: Some(Peer::Host("localhost".into())),
     };
     let curl = VerifyServer {
-        trust: Some(TrustStore::empty()),
+        trust: Some(crate::x509::TrustStore::empty()),
         host: "localhost".into(),
     };
     let refusals = [

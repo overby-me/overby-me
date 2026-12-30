@@ -65,13 +65,13 @@ ours has too are [at the end](#mistakes-of-upstream-that-ours-has-as-well).
   [ARCHITECTURE.md](ARCHITECTURE.md#cryptography) has the kinds of keys, files and ciphers that are missing. Of damaged certificates and keys OpenSSL still
   understands some that they do not. DNS over TLS has no key exchange with P-521 or X448, and in TLS 1.2 only ciphers with forward secrecy and
   authentication. It refuses a server with a certificate that is not for signing, even if nobody asks who the server is, and reads the certificates
-  in `/etc/ssl/certs` once instead of each time.
+  in `/etc/ssl/certs` once instead of each time. Our own code judges the certificates of TLS then. It refuses some things that RFC 5280 forbids and
+  that OpenSSL or GnuTLS let pass: constraints for names that are empty or not in the certificate of an authority, an excluded name below a wildcard, an
+  authority without a name, an extension that is there twice. It also finds a path where they stop at the first one that does not work.
+  `crates/sd-tls/src/tests/limbo.rs` has all differences.
 - **Gap**: with the same option FIDO2 tokens are only found at the USB port and at NFC readers that the kernel has a driver for. libfido2, which the
   default build uses, also asks pcscd, the daemon for smart card readers. A token that says it has more than 256 answers to one question is refused,
   where libfido2 reserves memory for as many as the token likes.
-- **Fixed**: in the certificates of TLS we refuse some things that RFC 5280 forbids and that OpenSSL or GnuTLS let pass: constraints for names that are empty
-  or not in the certificate of an authority, an excluded name below a wildcard, an authority without a name, an extension that is there twice. A path is
-  also found where they stop at the first one that does not work. `crates/sd-tls/src/tests/limbo.rs` has all differences.
 - **Accepted**: with SELinux, an invalid pattern in `file_contexts` only stops the labels of paths that begin like it, with libselinux those of
   every path that the pattern is tried for. A policy that is newer than the kernel is made older for it, as libsepol does it, but only down to version 33,
   which all kernels have that systemd supports.
@@ -186,6 +186,17 @@ Only with the build option `cLibrary`, see [ARCHITECTURE.md](ARCHITECTURE.md#wit
   GCM or ChaCha20, and no key exchange with P-521, X448, finite fields or ML-KEM. Keys and signatures that ring does not have are left to
   libcrypto, if there is one: P-521, Ed448, and RSA below 2048 bits, which only the servers accept, as in C. Messages about handshakes
   that fail are others. `--gnutls-log=` is checked and has no effect.
+- **Accepted**: libcrypto [judges certificates](ARCHITECTURE.md#who-judges-certificates) for the servers as well, where C has GnuTLS. Of the 9,783 chains of x509-limbo they
+  see 21 in another way with OpenSSL 4.1.1, 23 with 3.5.9. OpenSSL accepts 13: 5 with ML-DSA, 5 where the first path does not work and another one does, and 3 with constraints
+  that GnuTLS does not understand or counts in another way. It refuses the others: names in the certificates of authorities that a constraint forbids, two extensions that must not be critical, an address of the wrong size, more than a million
+  comparisons of names, and with 3.5.9 a certificate in the last second in which it is valid. `crates/sd-tls/src/tests/limbo.rs` has their names. An authority that is only trusted for
+  something (`BEGIN TRUSTED CERTIFICATE`) is not read, as with GnuTLS.
+- **Accepted**: for the clients it is libcrypto as in C, with the settings of libcurl, but the security level is always 2. OpenSSL before 3.2 has 1, and any can have another one in
+  `openssl.cnf`, which only libssl reads.
+- **Fixed**: curl takes the common name of a server that has no other, while OpenSSL 4 does not. So C with OpenSSL 4 ignores it if an authority on the path may not sign for that
+  name. Ours has OpenSSL look at it, as OpenSSL 3 always does.
+- **Fixed**: whatever curl accepts as the name of a server, `X509_check_host()` or `X509_check_ip()` has to accept too. They refuse an address that is only the common name, and a name with a
+  dot at its end.
 - **Accepted**: journal-upload does not offer GSSAPI to a SOCKS5 proxy, and gives up on a server that has more than 300 KiB between two
   chunks of its answer. libcurl waits for the end.
 - **Fixed**: an upload over HTTP/2 whose server wants HTTP/1.1 instead fails if some of the data was sent already. With C the server

@@ -59,6 +59,7 @@ library!(LibCrypto, "LIBCRYPTO", {
 });
 
 const X509_PURPOSE_SSL_SERVER: c_int = 2;
+const X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT: c_uint = 0x1;
 const X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS: c_uint = 0x4;
 const X509_V_FLAG_PARTIAL_CHAIN: c_ulong = 0x80000;
 /// What a connection has by default
@@ -71,13 +72,21 @@ pub enum Name<'a> {
     Address(IpAddr),
 }
 
+/// What a connection asks for, and what else
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Rules {
+    pub partial_chain: bool,
+    /// Also the common name can be that of a host, which OpenSSL 4 only believes if it is told.
+    pub common_name: bool,
+}
+
 /// The number of the error, 0 if there is none. -1 stands for a certificate that it cannot read.
 pub fn openssl(
     trust: &[Vec<u8>],
     chain: &[Vec<u8>],
     now: i64,
     name: Option<Name<'_>>,
-    partial_chain: bool,
+    rules: Rules,
 ) -> c_int {
     let lib = LibCrypto::get();
     let read = |der: &Vec<u8>| {
@@ -107,17 +116,18 @@ pub fn openssl(
             (lib.X509_VERIFY_PARAM_set_purpose)(param, X509_PURPOSE_SSL_SERVER);
             (lib.X509_VERIFY_PARAM_set_auth_level)(param, SECURITY_LEVEL);
             (lib.X509_VERIFY_PARAM_set_time)(param, now);
-            if partial_chain {
+            let mut flags = X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS;
+            if rules.common_name {
+                flags |= X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT;
+            }
+            (lib.X509_VERIFY_PARAM_set_hostflags)(param, flags);
+            if rules.partial_chain {
                 (lib.X509_VERIFY_PARAM_set_flags)(param, X509_V_FLAG_PARTIAL_CHAIN);
             }
             match name {
                 None => {}
                 Some(Name::Host(host)) => {
                     let host = CString::new(host).unwrap();
-                    (lib.X509_VERIFY_PARAM_set_hostflags)(
-                        param,
-                        X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS,
-                    );
                     (lib.X509_VERIFY_PARAM_set1_host)(param, host.as_ptr(), 0);
                 }
                 Some(Name::Address(a)) => {

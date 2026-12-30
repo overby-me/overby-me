@@ -44,7 +44,7 @@ sd-varlink = { path = "../sd-varlink" }
 [dev-dependencies]
 fuzz-harness = { path = "../fuzz-harness" }
 sd-crypto = { path = "../sd-crypto" }
-sd-tls = { path = "../sd-tls" }
+sd-tls = { path = "../sd-tls", features = ["own-certificates"] }
 
 [target."cfg(crypto_in_rust)".dependencies]
 sd-crypto = { path = "../sd-crypto" }

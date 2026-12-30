@@ -13,7 +13,7 @@ use sd_tls::client::{Peer, config, system_trust};
 use sd_tls::rustls::pki_types::ServerName;
 use sd_tls::rustls::{ClientConfig, ClientConnection};
 use sd_tls::tls::certificate_error;
-use sd_tls::x509::TrustStore;
+use sd_tls::x509::rust::TrustStore;
 
 use super::*;
 

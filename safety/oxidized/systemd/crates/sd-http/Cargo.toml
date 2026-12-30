@@ -24,3 +24,6 @@ sd-tls = { path = "../sd-tls" }
 
 [dev-dependencies]
 fuzz-harness = { path = "../fuzz-harness" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(crypto_in_rust)"] }

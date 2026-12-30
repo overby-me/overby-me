@@ -21,3 +21,6 @@ systemd-journal-remote = { path = "../journal-remote" }
 
 [target."cfg(systemd_shared)".dependencies]
 systemd-shared = { path = "../systemd-shared" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(crypto_in_rust)"] }

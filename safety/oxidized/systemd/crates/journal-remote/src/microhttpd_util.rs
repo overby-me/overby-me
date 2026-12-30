@@ -4,7 +4,7 @@ use sd_basic::{Errno, Result, log_debug, log_error, log_warning};
 use sd_shared::log_error_synthetic;
 
 use crate::http_server::{Action, Body, Peer, Response};
-use crate::x509::Certificate;
+use crate::x509::read_chain;
 
 /// `message` without its newline.
 pub fn mhd_respond_with_encoding(status: u16, encoding: Option<&str>, message: &str) -> Action {
@@ -60,11 +60,7 @@ pub fn check_permissions(peer: &Peer<'_>) -> std::result::Result<String, Action>
             "Authorization through certificate is required",
         ));
     }
-    let chain: Vec<_> = peer
-        .certificates
-        .iter()
-        .map_while(|c| Certificate::from_der(c))
-        .collect();
+    let chain = read_chain(peer.certificates);
     let Some(client) = chain.first() else {
         log_error!("Failed to import client certificate");
         return Err(mhd_respond(

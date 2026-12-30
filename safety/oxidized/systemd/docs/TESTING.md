@@ -43,6 +43,8 @@ LD_LIBRARY_PATH=$libs cargo test -p sd-shared -- --nocapture
 
 In sd-shared about 40 messages of that kind go away with it. sd-basic, sd-cryptsetup, sd-dissect, sd-dns, resolved, sd-tpm2,
 sd-home-shared, homework, repart, import and pull need libraries as well. resolved's tests also want `openssl` in `$PATH`.
+**sd-tls, sd-http and journal-remote fail without libcrypto**, as [TLS does](ARCHITECTURE.md#who-judges-certificates). `without_libcrypto` of the first two proves that. It never loads the
+library, and passes in any case.
 
 ### With other things
 
@@ -64,7 +66,7 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 | `PAM_SYSTEMD=.../lib/security/pam_systemd.so` | for sd-pam: `-- --ignored our_module` loads this one, ours or upstream's, neither of which is linked against libpam |
 | `LIBAPPARMOR=.../lib/libapparmor.so.1` | for sd-basic: `-- --ignored same_caches` makes up features and policies, and compares what libapparmor and ours find and load |
 | `CURL_TESTS=...` | curl's build directory with its test servers, of `unit-tests/tests-of-libraries.nix`. `cargo test -p sd-http -p sd-tls -- --ignored of_curl`, after `cargo build -p sd-http --examples`, reads the tables in its unit tests, and has its own script run all of its tests with a program of ours, which takes a minute. That wants perl, stunnel, nghttpx and openssl in `$PATH`, and `ip6-localhost` in `/etc/hosts` for one of them |
-| `LIMBO=.../limbo.json`, `LIBCRYPTO=.../libcrypto.so.4`, `LIBGNUTLS=.../libgnutls.so.30` | x509-limbo, of `unit-tests/tests-of-libraries.nix`, and who judges its certificates as well: `cargo test -p sd-tls --lib -- --ignored limbo --nocapture` |
+| `LIMBO=.../limbo.json`, `LIBCRYPTO=.../libcrypto.so.4`, `LIBGNUTLS=.../libgnutls.so.30` | x509-limbo, of `unit-tests/tests-of-libraries.nix`, and who judges its certificates as well: `cargo test -p sd-tls --lib -- --ignored limbo --nocapture`. `limbo_with_libcrypto` is the judgement of the default build, whose library, in `$LD_LIBRARY_PATH`, has to be the same one. The other is ours |
 | `BORINGSSL_TESTS=...` | BoringSSL's test runner and its own program for it, of the same file: `cargo test -p sd-tls --test boringssl -- --ignored --nocapture`, after `cargo build -p sd-tls --examples`. With `CRYPTO=rust` as well |
 | `OPENSSL_TESTS=...` | the directory `test` of OpenSSL's sources, with the files that the same file names. `cargo test -p sd-tls --lib -- --ignored verify_of_openssl` wants `$LIBCRYPTO` as well, `-p sd-shared -- --ignored vectors_of_openssl` libcrypto in `$LD_LIBRARY_PATH` |
 | `TLSFUZZER=...` | tlsfuzzer with its Python, of the same file: `cargo test -p systemd-journal-remote --lib -- --ignored tlsfuzzer --nocapture` lets its scripts talk to our server, which takes half a minute |

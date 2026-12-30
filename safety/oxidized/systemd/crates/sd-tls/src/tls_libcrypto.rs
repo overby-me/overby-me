@@ -10,8 +10,10 @@ use rustls::{Error, SignatureAlgorithm, SignatureScheme};
 use sd_basic::log::LOG_DEBUG;
 use sd_shared::crypto_util::{
     Pkey, RsaPadding, digest_and_sign_full, digest_verify_full, dlopen_libcrypto, evp_pkey_eq,
-    openssl_pubkey_from_der, x509_from_der, x509_verify,
+    openssl_pubkey_from_der,
 };
+#[cfg(any(test, crypto_in_rust, feature = "own-certificates"))]
+use sd_shared::crypto_util::{x509_from_der, x509_verify};
 
 use crate::x509::{Certificate, KeyKind};
 
@@ -77,20 +79,18 @@ pub fn verify_handshake_signature(
             == Ok(true)
 }
 
-/// How long the key of the certificate is, 0 if libcrypto does not know it either.
-pub fn key_bits(certificate: &Certificate) -> u32 {
-    openssl_pubkey_from_der(certificate.key_info()).map_or(0, |key| key.bits())
+/// How long a key is, 0 if libcrypto does not know it either.
+#[cfg(any(test, crypto_in_rust, feature = "own-certificates"))]
+pub fn key_bits(key_info: &[u8]) -> u32 {
+    openssl_pubkey_from_der(key_info).map_or(0, |key| key.bits())
 }
 
-/// Whether `issuer` has signed the certificate, `None` without libcrypto.
-pub fn verify_certificate(certificate: &Certificate, issuer: &Certificate) -> Option<bool> {
+/// Whether the owner of this key has signed the certificate, `None` without libcrypto.
+#[cfg(any(test, crypto_in_rust, feature = "own-certificates"))]
+pub fn verify_certificate(certificate: &[u8], issuer_key_info: &[u8]) -> Option<bool> {
     dlopen_libcrypto(LOG_DEBUG).ok()?;
-    let good = x509_from_der(certificate.der()).and_then(|c| {
-        Ok(x509_verify(
-            &c,
-            &openssl_pubkey_from_der(issuer.key_info())?,
-        ))
-    });
+    let good = x509_from_der(certificate)
+        .and_then(|c| Ok(x509_verify(&c, &openssl_pubkey_from_der(issuer_key_info)?)));
     Some(good == Ok(true))
 }
 
