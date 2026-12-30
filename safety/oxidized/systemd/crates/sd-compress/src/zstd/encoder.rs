@@ -1,23 +1,25 @@
-//! What level 3 of libzstd 1.6.0 does, from `zstd_double_fast.c`, `zstd_compress*.c` and `zstd_preSplit.c` (Copyright (c)
+//! What the levels 3 and 4 of libzstd 1.6.0 do, from `zstd_double_fast.c`, `zstd_compress*.c` and `zstd_preSplit.c` (Copyright (c)
 //! Meta Platforms, Inc. and affiliates, BSD-3-Clause, see `LICENSE` in this directory).
 //!
-//! For each position it looks at the last ones with the same 8 bytes and with the same 4 or 5, and at the last distance.
+//! For each position it looks at the last ones with the same 8 bytes and with the same 4 or 5, and at the last distance. What higher
+//! levels do instead is in [`lazy`].
 
 use std::ops::Range;
 
 use super::BLOCK_SIZE_MAX;
 use super::fse::{BitWriter, SYMBOLS, Table, normalize, optimal_table_log, write_norm};
 use super::huffman::Codes;
+use super::lazy::{self, Parameters};
 use crate::match_len;
 
 /// Positions before this one are never used, so 0 in the tables is none.
 pub const FIRST: u32 = 2;
 const MIN_MATCH: usize = 3;
 /// A distance in a sequence is this much larger, smaller values stand for one of the last distances.
-const N_REPS: u32 = 3;
+pub const N_REPS: u32 = 3;
 /// So many literals are copied at once.
 const LITERALS_PIECE: usize = 16;
-const LAST_DISTANCE: u32 = 1;
+pub const LAST_DISTANCE: u32 = 1;
 
 const RAW: u8 = 0;
 const RLE: u8 = 1;
@@ -37,6 +39,7 @@ struct Sequence {
 
 /// For one of the three parts of a sequence.
 struct Part {
+    default_norm: &'static [i16],
     default: Table,
     default_log: u32,
     /// Larger symbols are not in the default table.
@@ -44,8 +47,9 @@ struct Part {
     max_log: u32,
 }
 
-const fn part(norm: &[i16], default_log: u32, max_log: u32) -> Part {
+const fn part(norm: &'static [i16], default_log: u32, max_log: u32) -> Part {
     Part {
+        default_norm: norm,
         default: Table::new(norm, default_log),
         default_log,
         default_max: norm.len() - 1,
@@ -118,7 +122,7 @@ fn match_code(n: u32) -> (u8, u8) {
 }
 
 #[inline(always)]
-fn read_32(buf: &[u8], at: usize) -> u32 {
+pub fn read_32(buf: &[u8], at: usize) -> u32 {
     let b = buf.get(at..).and_then(|b| b.first_chunk());
     b.map_or(0, |b| u32::from_le_bytes(*b))
 }
@@ -221,6 +225,8 @@ pub struct Encoder {
     /// Bytes less than there were so far.
     saved: i64,
     is_first: bool,
+    /// For a single block with a higher level
+    parameters: Option<Parameters>,
 }
 
 impl Encoder {
@@ -247,7 +253,23 @@ impl Encoder {
             literals: Vec::new(),
             saved: 0,
             is_first: true,
+            parameters: None,
         }
+    }
+
+    /// For so much data that comes at once.
+    pub fn with_level(total: usize, level: i32) -> Self {
+        let mut this = Self::new(Some(total as u64));
+        this.parameters = Parameters::new(level, total);
+        if this.parameters.is_some() {
+            (this.long, this.short) = (Vec::new(), Vec::new());
+        } else if level > 3 && total <= lazy::SIZE_MAX {
+            let window = this.window_size.ilog2();
+            this.long = vec![0; 1 << 17.min(window + 1)];
+            this.short = vec![0; 1 << 17.min(window)];
+            this.min_4 = true;
+        }
+        this
     }
 
     #[cfg(test)]
@@ -318,7 +340,16 @@ impl Encoder {
             self.sequences.clear();
             self.literals.clear();
             let old_reps = self.reps;
-            let last_literals = if self.min_4 {
+            let last_literals = if let Some(p) = self.parameters {
+                lazy::find_sequences(data, p, |literals, distance, len| {
+                    self.sequences.push(Sequence {
+                        literals: literals.len() as u32,
+                        distance,
+                        match_len: (len - MIN_MATCH) as u32,
+                    });
+                    self.literals.extend_from_slice(&data[literals]);
+                })
+            } else if self.min_4 {
                 self.find_sequences::<4, 0, 0>(w, range)
             } else if self.long.len() == 1 << LONG_LOG && self.short.len() == 1 << SHORT_LOG {
                 self.find_sequences::<5, LONG_LOG, SHORT_LOG>(w, range)
@@ -558,7 +589,8 @@ impl Encoder {
         let mut last_table = 0;
         for (i, part) in [&LITERALS, &DISTANCES, &MATCHES].into_iter().enumerate() {
             let start = out.len();
-            let (kind, table) = build_table(part, &symbols, i, out)?;
+            let effort = self.parameters.map(|p| p.depth);
+            let (kind, table) = build_table(part, &symbols, i, effort, out)?;
             out[head] |= kind << (6 - 2 * i);
             if kind == COMPRESSED {
                 last_table = out.len() - start;
@@ -743,12 +775,36 @@ fn histogram(data: &[u8]) -> [u32; 256] {
     sum
 }
 
+/// In units of 1/256 bit, for a symbol that comes so many times in 256
+fn cost(n: u32) -> usize {
+    (256.0 * (256.0 / f64::from(n)).log2()) as usize
+}
+
+/// How many bits the symbols take with the default table
+fn default_cost(part: &Part, count: &[u32]) -> usize {
+    let costs = part.default_norm.iter().zip(count).map(|(norm, n)| {
+        let norm = u32::from(norm.unsigned_abs());
+        *n as usize * cost(norm << (8 - part.default_log))
+    });
+    costs.sum::<usize>() >> 8
+}
+
+/// Of a table of its own that has no mistakes by rounding
+fn own_cost(count: &[u32], total: usize) -> usize {
+    let costs = count.iter().filter(|n| **n > 0).map(|n| {
+        let part = 256 * *n as usize / total;
+        *n as usize * cost(part.max(1) as u32)
+    });
+    costs.sum::<usize>() >> 8
+}
+
 /// Chooses between the default table, a single symbol and a table of its own, which is described in `out`. Returns the
-/// table, unless it is the default one.
+/// table, unless it is the default one. `effort` is the depth of [`Parameters`], if there are any.
 fn build_table(
     part: &Part,
     symbols: &[[u8; 3]],
     i: usize,
+    effort: Option<u32>,
     out: &mut Vec<u8>,
 ) -> Option<(u8, Option<Table>)> {
     let mut count = [0u32; SYMBOLS];
@@ -766,12 +822,27 @@ fn build_table(
         out.push(max_symbol as u8);
         return Some((RLE, Some(Table::single())));
     }
-    if default_allowed
-        && (total < 1 << part.default_log || most_frequent < total >> (part.default_log - 1))
-    {
+    let log = optimal_table_log(part.max_log, total, max_symbol, 2);
+    let is_default_better = match effort {
+        _ if !default_allowed => false,
+        Some(1..) => {
+            let count = &count[..=max_symbol];
+            let mut table = Vec::new();
+            write_norm(
+                &mut table,
+                &normalize(log, count, total, total >= 2048)?,
+                log,
+            )?;
+            default_cost(part, count) <= 8 * table.len() + own_cost(count, total)
+        }
+        _ => {
+            let few = if effort.is_some() { 7 } else { 8 };
+            total < few << part.default_log >> 3 || most_frequent < total >> (part.default_log - 1)
+        }
+    };
+    if is_default_better {
         return Some((RAW, None));
     }
-    let log = optimal_table_log(part.max_log, total, max_symbol, 2);
     // The last symbol is not encoded: it is in the initial state.
     let last = usize::from(symbols.last()?[i]);
     let total = if count[last] > 1 {

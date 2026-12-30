@@ -81,7 +81,7 @@ fn same_as_libzstd() {
             "26b29c9b3054ed4c84d996ce99c1135f23a0122caef498c1a79f4e7b449b56df",
         ),
     ] {
-        let v = compress_blob(data, usize::MAX).unwrap();
+        let v = compress_blob(data, usize::MAX, -1).unwrap();
         assert_eq!(sha256_direct_hex(&v), hash, "{}", data.len());
         assert_contents(&v, data);
     }

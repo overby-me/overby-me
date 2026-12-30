@@ -644,6 +644,125 @@ fn lzma1() {
     );
 }
 
+/// The output is the same as that of `ZSTD_compress()` and `LZ4_compress_HC()`.
+#[test]
+fn levels() {
+    let data = lines(6000);
+    let blob = |c, data: &[u8], level| {
+        let v = compress_blob(c, data, usize::MAX, level).unwrap();
+        assert!(decompress_blob(c, &v, 0).unwrap() == data, "{level}");
+        v
+    };
+    let c = Compression::Zstd;
+    for (level, hash) in [
+        (
+            4,
+            "b3ef2e3c57e4052eac61733b3d01a3adfb2f987d7451833dece742621064c68c",
+        ),
+        (
+            5,
+            "daa2717ecc9dce028e5f650f76c5ee39b851abf78253fe8ad661fdb1603ad119",
+        ),
+        (
+            6,
+            "8801b79027cf61c1767d5486e044e57af9219e122a5d5d806ff9314fde86c33f",
+        ),
+        (
+            7,
+            "fb7fe3e210bb3edc475534a2b0c16e0178343991f0195d707ba344cc86b301b1",
+        ),
+        (
+            8,
+            "7a9bd026823eac72ef20af224539d13f2a3f947cae78cb50283ee4475c2be016",
+        ),
+    ] {
+        let both = [
+            blob(c, &data[..10_000], level),
+            blob(c, &data[..100_000], level),
+        ];
+        assert_eq!(sha256_direct_hex(both.concat()), hash, "zstd {level}");
+    }
+    for (level, hash) in [
+        (
+            9,
+            "f29ecfbdddeb695f2da8bf8188ab153d988eddb45f83863cb0ab8ca13c6049ec",
+        ),
+        (
+            10,
+            "6d81edb84be8186c7cf4957edbe9fd6b175f6265e8e6b98c422169981639efe6",
+        ),
+    ] {
+        assert_eq!(
+            sha256_direct_hex(blob(c, &data[..100_000], level)),
+            hash,
+            "zstd {level}"
+        );
+    }
+    // The others are like the nearest one, and there is one for much data.
+    for (level, other, size) in [
+        (0, 3, 100_000),
+        (1, 3, 100_000),
+        (2, 3, 100_000),
+        (11, 10, 100_000),
+        (22, 10, 100_000),
+        (9, 8, 10_000),
+        (22, 8, 10_000),
+        (9, 3, data.len()),
+    ] {
+        assert_eq!(
+            blob(c, &data[..size], level),
+            blob(c, &data[..size], other),
+            "zstd {level}"
+        );
+    }
+    assert_ne!(blob(c, &data[..100_000], 4), blob(c, &data[..100_000], 3));
+
+    let c = Compression::Lz4;
+    for (level, hash) in [
+        (
+            3,
+            "376908a06da0129ad4d873af0f908b704de8f52145c6f081c10fa4de0dde26d6",
+        ),
+        (
+            4,
+            "f3b3e5573864ab629f76c3cd9a1d452991b4413884c23e7b1cae6fa778c04d68",
+        ),
+        (
+            5,
+            "4b1751b0d7a16b85c575cb0360982dc70e56ff581ca6f96ff606d3331405a5ee",
+        ),
+        (
+            6,
+            "60481435f3335034f82dbb2e406eb39267a0adc75a805a5d18c07adf53517181",
+        ),
+        (
+            7,
+            "77e458206640a05cea6ea3c6d23cc4b69e586e53cdbe5de00daa15658b76c2e0",
+        ),
+        (
+            8,
+            "3c7399785029d7832989c8e1046a89da8c25e1380260a64663faf4c2b5b7bf31",
+        ),
+    ] {
+        let both = [blob(c, &data[..10_000], level), blob(c, &data, level)];
+        assert_eq!(sha256_direct_hex(both.concat()), hash, "lz4 {level}");
+    }
+    for (level, other) in [(1, 3), (2, 3), (9, 8), (12, 8), (100, 8)] {
+        assert_eq!(blob(c, &data, level), blob(c, &data, other), "lz4 {level}");
+    }
+
+    // The ends are the difficult part.
+    for size in 9..300 {
+        let repeated = vec![b'x'; size];
+        for level in 1..=12 {
+            for data in [&data[..size], &repeated] {
+                blob(Compression::Zstd, data, level);
+                blob(Compression::Lz4, data, level);
+            }
+        }
+    }
+}
+
 /// What a corrupted input gives does not matter, as long as it is an answer.
 #[test]
 fn corrupted_input() {

@@ -103,7 +103,7 @@ fn fuzz_decompress() {
     });
 }
 
-/// What the compressor of streams gets in pieces comes back as it was.
+/// What the compressor of streams gets in pieces, or all at once with a level, comes back as it was.
 #[test]
 #[ignore = "takes long"]
 fn fuzz_compressor() {
@@ -116,6 +116,13 @@ fn fuzz_compressor() {
             };
             let algorithm = Compression::ALL[header[0] as usize % Compression::ALL.len()];
             let size = usize::from(u16::from_le_bytes([header[1], header[2]])) + 1;
+            if matches!(algorithm, Compression::Zstd | Compression::Lz4) && !data.is_empty() {
+                let level = i32::from(header[1] % 13);
+                if let Ok(blob) = compress_blob(algorithm, data, usize::MAX, level) {
+                    let result = decompress_blob(algorithm, &blob, 0).unwrap();
+                    assert!(result == data, "{algorithm:?} with level {level}");
+                }
+            }
             let mut c = Compressor::new(algorithm).unwrap();
             let mut compressed = Vec::new();
             for chunk in data.chunks(size) {

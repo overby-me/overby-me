@@ -6,6 +6,7 @@ use lz4_flex::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
 use sd_basic::{Errno, Result};
 use twox_hash::XxHash32;
 
+use super::lz4_hc;
 use super::window::{Block, SLACK, Window};
 use super::{Decoder, Encoder, Step, fill};
 
@@ -88,13 +89,18 @@ fn long_length(src: &[u8], ip: &mut usize) -> Option<usize> {
     }
 }
 
-/// A block with the size of the content in front, in 8 bytes.
-pub fn compress_blob(src: &[u8]) -> Result<Vec<u8>> {
+/// A block with the size of the content in front, in 8 bytes. From level 1 on it takes longer, and is smaller.
+pub fn compress_blob(src: &[u8], level: i32) -> Result<Vec<u8>> {
     if src.len() < 9 {
         return Err(Errno::ENOBUFS);
     }
     if src.len() > i32::MAX as usize {
         return Err(Errno::EFBIG);
+    }
+    if level > 0 {
+        let mut dst = (src.len() as u64).to_le_bytes().to_vec();
+        lz4_hc::compress(src, level, &mut dst);
+        return Ok(dst);
     }
     let mut dst = vec![0; 8 + lz4_flex::block::get_maximum_output_size(src.len())];
     dst[..8].copy_from_slice(&(src.len() as u64).to_le_bytes());

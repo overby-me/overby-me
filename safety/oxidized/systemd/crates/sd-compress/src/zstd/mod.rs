@@ -12,6 +12,7 @@ mod decoder;
 mod encoder;
 mod fse;
 mod huffman;
+mod lazy;
 
 const MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 const BLOCK_SIZE_MAX: usize = 128 * 1024;
@@ -292,9 +293,9 @@ impl Decoder for Zstd {
 
 /// A frame with the size of the content in the header, which previous versions of the journal require. `ENOBUFS` if it is
 /// longer than `max_size`.
-pub fn compress_blob(src: &[u8], max_size: usize) -> Result<Vec<u8>> {
+pub fn compress_blob(src: &[u8], max_size: usize, level: i32) -> Result<Vec<u8>> {
     let n = src.len() as u64;
-    let mut encoder = encoder::Encoder::new(Some(n));
+    let mut encoder = encoder::Encoder::with_level(src.len(), level);
     let (flag, size) = match n {
         0..256 => (0, 1),
         256..65792 => (1, 2),

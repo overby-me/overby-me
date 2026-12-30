@@ -349,3 +349,58 @@ fn lzma1() {
     }
     println!("204 streams of {size} bytes");
 }
+
+/// The levels that journal-upload can have
+#[test]
+#[ignore = "needs $COMPRESSION_LIBRARIES"]
+fn levels() {
+    libraries::load();
+    let mut random = Random(0x0123_4567_89ab_cdef);
+    let journal = std::env::var_os("JOURNAL_EXPORT").map(|p| std::fs::read(p).unwrap());
+    let mut n = 0;
+    for round in 0..3000 {
+        let max = random.below(5);
+        let max = [100, 3000, 16 << 10, 40_000, 128 << 10][max];
+        let data = match &journal {
+            Some(j) if round % 2 == 0 => {
+                let start = random.below(j.len());
+                let size = random.below(max + 1);
+                j[start..].iter().take(size).copied().collect()
+            }
+            _ => random.data(max),
+        };
+        if data.is_empty() {
+            continue;
+        }
+        for level in 3..=10 {
+            // For little data libzstd has other ways from 9 on.
+            let is_same = level < 9 || data.len() > 16 << 10;
+            let ours = compress_blob(Compression::Zstd, &data, usize::MAX, level).unwrap();
+            if is_same {
+                let theirs = libraries::compress_blob_with_level(Compression::Zstd, &data, level);
+                assert!(
+                    ours == theirs,
+                    "zstd {level}, round {round}, {} bytes",
+                    data.len()
+                );
+            }
+            assert!(decompress_blob(Compression::Zstd, &ours, 0).unwrap() == data);
+            n += usize::from(is_same);
+        }
+        if data.len() < 9 {
+            continue;
+        }
+        for level in 3..=8 {
+            let ours = compress_blob(Compression::Lz4, &data, usize::MAX, level).unwrap();
+            let theirs = libraries::compress_blob_with_level(Compression::Lz4, &data, level);
+            assert!(
+                ours == theirs,
+                "lz4 {level}, round {round}, {} bytes",
+                data.len()
+            );
+            assert!(decompress_blob(Compression::Lz4, &ours, 0).unwrap() == data);
+            n += 1;
+        }
+    }
+    println!("{n} blobs");
+}

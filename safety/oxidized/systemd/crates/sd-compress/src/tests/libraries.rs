@@ -92,6 +92,7 @@ dlsym_table! {
         LZ4F_freeCompressionContext: fn(*mut c_void) -> usize,
         LZ4F_freeDecompressionContext: fn(*mut c_void) -> usize,
         LZ4F_isError: fn(usize) -> c_uint,
+        LZ4_compress_HC: fn(*const u8, *mut u8, c_int, c_int, c_int) -> c_int,
     }
 }
 
@@ -121,6 +122,7 @@ dlsym_table! {
     #[allow(non_snake_case, reason = "the names of the library")]
     struct Zstd("libzstd.so.1", without note) {
         ZSTD_CCtx_setParameter: fn(*mut c_void, c_int, c_int) -> usize,
+        ZSTD_compress: fn(*mut u8, usize, *const u8, usize, c_int) -> usize,
         ZSTD_compressStream2: fn(*mut c_void, *mut ZstdOut, *mut ZstdIn, c_int) -> usize,
         ZSTD_createCCtx: fn() -> *mut c_void,
         ZSTD_createDCtx: fn() -> *mut c_void,
@@ -1001,4 +1003,32 @@ pub fn decompress_zlib_raw(src: &[u8], dst: &mut [u8], wbits: i32) -> Result {
         return Err(Errno::EBADMSG);
     }
     Ok(())
+}
+
+/// What upstream does for blobs with a level
+pub fn compress_blob_with_level(c: Compression, src: &[u8], level: i32) -> Vec<u8> {
+    let mut dst = vec![0; 2 * src.len() + 1024];
+    let size = dst.len();
+    let n = if c == Compression::Lz4 {
+        let lib = Lz4::get(LOG_ERR).unwrap();
+        // SAFETY: both buffers have the given sizes.
+        let n = unsafe {
+            let (src_size, size) = (src.len() as c_int, size as c_int);
+            (lib.LZ4_compress_HC)(src.as_ptr(), dst.as_mut_ptr(), src_size, size, level)
+        };
+        assert!(n > 0);
+        n as usize
+    } else {
+        let lib = Zstd::get(LOG_ERR).unwrap();
+        // SAFETY: as above.
+        let n =
+            unsafe { (lib.ZSTD_compress)(dst.as_mut_ptr(), size, src.as_ptr(), src.len(), level) };
+        assert!(n <= size);
+        n
+    };
+    dst.truncate(n);
+    if c == Compression::Lz4 {
+        return [&(src.len() as u64).to_le_bytes()[..], &dst].concat();
+    }
+    dst
 }

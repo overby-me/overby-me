@@ -170,7 +170,9 @@ Only with the build option `cLibrary`, see [ARCHITECTURE.md](ARCHITECTURE.md#wit
 - **Fixed**: journal-upload can compress over HTTPS, and data that does not get smaller. `--follow=no FILE` uploads the file, C
   does not end. journal-remote still reads a pipe whose writer is gone.
 - **Fixed**: `journalctl --follow | grep -m1 ...` ends with status 0. C is often killed by `SIGPIPE` if entries keep coming.
-- **Gap**: the level in `Compression=` of journal-upload has no effect for zstd, where it is always 3, the default, and for LZ4.
+- **Accepted**: the level in `Compression=` of journal-upload counts for zstd from 3 to 10, and for LZ4 from 3 to 8, with the same result as in C.
+  Each other level is like the nearest one of these. For 64 KiB of a journal, which is as much as it sends at once, those of zstd that are higher save
+  up to 7% more and take 2 to 100 times as long, those of LZ4 save nothing. zstd has 9 and 10 only for more than 16 KiB.
 - **Accepted**: a pattern that takes too much time or memory gives up at another point than PCRE2 does, often sooner. journald ignores
   the patterns of a unit if they need more than 64 MiB. A pattern whose sets of characters have more than a million ranges together is
   refused as too large. What `\C` leads to in the middle of a character with `(*UTF)` is undefined according to PCRE2, and can be something

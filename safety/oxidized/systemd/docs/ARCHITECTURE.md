@@ -176,7 +176,7 @@ certificates. What is security relevant and new here is worth a second look: the
 `sd-pam`, `sd-crypt-hash`, and `sd_tpm2::tss`.
 
 Some are translations, whose license has to stay with the source and to go along with the programs: the encoder for zstd and parts
-of the decoder of libzstd (`src/zstd/LICENSE` of `sd-compress`), `sd-fido2` of libfido2 (`LICENSE`) and pcsc-lite (`LICENSE-pcsclite`), `sd-archive` of libarchive
+of the decoder of libzstd (`src/zstd/LICENSE` of `sd-compress`), the levels of LZ4 (`src/LICENSE-lz4` there), `sd-fido2` of libfido2 (`LICENSE`) and pcsc-lite (`LICENSE-pcsclite`), `sd-archive` of libarchive
 (`LICENSE-libarchive`), `sd-crypt-hash` of libxcrypt (`LICENSE-libxcrypt`), `sd-pwquality` of libpwquality (`LICENSE-libpwquality`),
 `sd-xkb` of libxkbcommon (`LICENSE-libxkbcommon`). The tables of `sd-idn` come from files with the license of Unicode
 (`LICENSE-unicode`).

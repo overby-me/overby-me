@@ -259,6 +259,8 @@ gl_pathc = "gl_pathc"
 CapInh = "CapInh"
 INDEX_NODE_CHILDS = "INDEX_NODE_CHILDS"
 IST = "IST"
+# The author of LZ4, in the license of what safety/oxidized/systemd has from it.
+Collet = "Collet"
 # A misspelling that systemd's calendar expressions accept for compatibility.
 anually = "anually"
 # Foo and bar in every mixture of cases, from systemd's tests of strings.

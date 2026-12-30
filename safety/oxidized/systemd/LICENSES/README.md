@@ -15,6 +15,7 @@ it has the licenses of the sources that it comes from.
 | `crates/sd-idn`, with data of Unicode | [Unicode-3.0](../crates/sd-idn/LICENSE-unicode) for `tables.rs`, LGPL-2.1-or-later for the rest |
 | `crates/sd-basic/src/pcre2_util`: `unicode.rs` is in part from PCRE2, `tables.rs` has data of Unicode | [BSD-3-Clause](../crates/sd-basic/src/pcre2_util/LICENSE), [Unicode-3.0](../crates/sd-basic/src/pcre2_util/LICENSE-unicode), LGPL-2.1-or-later for the rest |
 | `crates/sd-compress/src/zstd`, from libzstd | [BSD-3-Clause](../crates/sd-compress/src/zstd/LICENSE) |
+| `crates/sd-compress/src/lz4_hc.rs`, from LZ4 | [BSD-2-Clause](../crates/sd-compress/src/LICENSE-lz4) |
 | `crates/sd-fido2/src/rust`, from libfido2, and `pcsc.rs` from pcsc-lite as well | [BSD-2-Clause](../crates/sd-fido2/LICENSE), [BSD-3-Clause](../crates/sd-fido2/LICENSE-pcsclite) |
 | `crates/sd-http`: some functions are from curl | [LGPL-2.1-or-later](../LICENSE), and that of [curl](../crates/sd-http/src/LICENSE) |
 | `crates/sd-pam`, from Linux-PAM | [LGPL-2.1-or-later](../LICENSE), and the first of the two of [Linux-PAM](../crates/sd-pam/src/LICENSE) |

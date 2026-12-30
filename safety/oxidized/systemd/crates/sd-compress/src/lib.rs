@@ -1,10 +1,12 @@
 //! `src/basic/compress.c`: xz, LZ4, Zstandard, gzip and bzip2, without the libraries of these names.
 //!
 //! What compresses knows the levels that systemd uses for streams: 6 of xz, 3 of zstd, 6 of gzip, 9 of bzip2 and the default of LZ4.
-//! Blobs can have other levels, except with zstd and LZ4. What decompresses takes all that the libraries do, but no dictionaries.
+//! Blobs can have other levels. With zstd these are 3 to 10, and with LZ4 3 to 8: others are like the nearest one of those, since they
+//! save little more and take much longer. What decompresses takes all that the libraries do, but no dictionaries.
 //!
 //! - xz: ours, the encoder and its output are those of liblzma (0BSD).
 //! - zstd: the encoder is a translation of libzstd's (BSD-3-Clause, see `zstd/LICENSE`), with the same output.
+//! - LZ4: the crate `lz4_flex`, and for levels a translation of liblz4 (BSD-2-Clause, see `LICENSE-lz4`), with the same output.
 //! - gzip and bzip2: the crates `zlib-rs` and `libbz2-rs-sys`.
 
 use std::os::fd::BorrowedFd;
@@ -17,6 +19,7 @@ use sd_basic::{Errno, Result, log_debug, string_table};
 
 mod gzip_bzip2;
 mod lz4;
+mod lz4_hc;
 mod window;
 mod xz;
 mod zstd;
@@ -175,8 +178,8 @@ pub fn compress_blob_journal(
 ) -> Result<Vec<u8>> {
     let v = match c {
         Compression::Xz => xz::compress_blob(src, max_size, level)?,
-        Compression::Lz4 => lz4::compress_blob(src)?,
-        Compression::Zstd => zstd::compress_blob(src, max_size)?,
+        Compression::Lz4 => lz4::compress_blob(src, level)?,
+        Compression::Zstd => zstd::compress_blob(src, max_size, level)?,
         _ => return Err(Errno::EOPNOTSUPP),
     };
     if v.len() > max_size {
@@ -186,7 +189,7 @@ pub fn compress_blob_journal(
     }
 }
 
-/// `ENOBUFS` if the result would be longer than `max_size`. `level` -1 is the default.
+/// `ENOBUFS` if the result would be longer than `max_size`. `level` -1 is the default. zstd has levels for up to 128 KiB.
 pub fn compress_blob(c: Compression, src: &[u8], max_size: usize, level: i32) -> Result<Vec<u8>> {
     let v = match c {
         Compression::Gzip => gzip_bzip2::compress_blob_gzip(src, level)?,
