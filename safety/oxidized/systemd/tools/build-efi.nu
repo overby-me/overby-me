@@ -13,6 +13,10 @@ const PROGRAMS = [
 ]
 # Where the linker puts the first section, in memory and in the file
 const FIRST_SECTION = 8192
+# What sections are aligned to in upstream's files, in memory and in the file, and the size of a header of a section
+const PAGE = 4096
+const SECTOR = 512
+const HEADER = 40
 
 # -Dsbat-distro=auto, upstream's default: what this system says about itself. Options that are set stay.
 def sbat-options []: nothing -> record {
@@ -37,9 +41,6 @@ def sbat-options []: nothing -> record {
 # The linker only makes such room by a large alignment, and in the headers that must not stay: EDK2 frees the wrong memory if an image fails to
 # load that wants more than a page, so a damaged addon would take the computer down instead of being ignored.
 def pack [size: int]: binary -> binary {
-    const PAGE = 4096
-    const SECTOR = 512
-    const HEADER = 40
     let image = $in
     let number = {|at, size| $image | bytes at $at..<($at + $size) | into int --endian little }
     let le = {|n| $n | into binary | bytes at 0..<4 }
@@ -62,6 +63,37 @@ def pack [size: int]: binary -> binary {
     (bytes build
         ($image | bytes at 0..<($pe + 56)) (do $le $PAGE) (do $le $SECTOR) ($image | bytes at ($pe + 64)..<($pe + 84)) (do $le $size)
         ($image | bytes at ($pe + 88)..<$table) ...$sections.headers ($image | bytes at ($table + $HEADER * $n)..<$size) ...$sections.data)
+}
+
+# What is not as in upstream's files, for the case that another linker or a change here does something else. The tools that take these files
+# further and the firmware rely on it, see `pack`.
+def unlike-upstream []: binary -> list<string> {
+    let image = $in
+    let number = {|at, size| $image | bytes at $at..<($at + $size) | into int --endian little }
+    let pe = (do $number 60 4)
+    let optional = $pe + 24
+    let headers = (do $number ($optional + 60) 4)
+    let table = $optional + (do $number ($pe + 20) 2)
+    let sections = (0..<(do $number ($pe + 6) 2) | each {|i|
+        let field = {|offset| do $number ($table + $HEADER * $i + $offset) 4 }
+        {size: (do $field 8), address: (do $field 12), stored: (do $field 16), offset: (do $field 20)}
+    })
+    let ends = ($sections | each {|s| {memory: ($s.address + $s.size), file: ($s.offset + $s.stored)} })
+    let behind = {|list, first| $list | zip [$first ...($ends | drop 1)] }
+    let expected = [
+        ["the sections are aligned to a page in memory" ((do $number ($optional + 32) 4) == $PAGE and ($sections | all { $in.address mod $PAGE == 0 }))]
+        ["and to 512 bytes in the file" ((do $number ($optional + 36) 4) == $SECTOR and ($sections | all { $in.offset mod $SECTOR == 0 and $in.stored mod $SECTOR == 0 }))]
+        ["they are behind the headers and each other" (
+            $table + $HEADER * ($sections | length) <= $headers and
+            (do $behind $sections {memory: $headers, file: $headers} | all {|s| $s.0.address >= $s.1.memory and $s.0.offset >= $s.1.file })
+        )]
+        ["all of them are there" (($ends.file | math max) == ($image | bytes length) and ($ends.memory | math max) <= (do $number ($optional + 56) 4))]
+        ["it is a program for UEFI" ((do $number ($optional + 68) 2) == 10)]
+        # High addresses, any address, and no memory that can be written to and executed
+        ["it can be loaded anywhere, with NX" ((do $number ($optional + 70) 2) == 0x160)]
+        ["it does not name a file with symbols" ((do $number ($optional + 112 + 6 * 8 + 4) 4) == 0)]
+    ]
+    $expected | where {|e| not $e.1 } | each {|e| $"not true: ($e.0)" }
 }
 
 def --wrapped main [--sysroot: path, --out (-o): path, ...args: string] {
@@ -97,6 +129,8 @@ def --wrapped main [--sysroot: path, --out (-o): path, ...args: string] {
     for p in $PROGRAMS {
         open --raw $"($target)/x86_64-unknown-uefi/release/($p.program).efi" | into binary | pack $p.headers
         | save --raw --force $"($out)/($p.file)"
+        let wrong = (open --raw $"($out)/($p.file)" | into binary | unlike-upstream)
+        if ($wrong | is-not-empty) { error make {msg: $"($p.file): ($wrong | str join ', ')"} }
     }
     ls $out | select name size | print
 }
