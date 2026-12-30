@@ -11,6 +11,12 @@
     upstream = pristine;
     prefixInOutput = "/usr";
     complete = true;
+    # As in ./systemd.nix, which has no `mesonFlags` to read them from. Without them there is no .sbat, which the stub measures.
+    bootOptions = {
+      SBAT_DISTRO = "systemd-test";
+      SBAT_DISTRO_SUMMARY = "systemd test image";
+      SBAT_DISTRO_URL = "https://systemd.io/";
+    };
   };
 
   image = systemd: import ./image.nix {inherit pkgs kernelPackages pristine systemd;};
