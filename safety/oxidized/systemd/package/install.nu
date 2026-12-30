@@ -59,7 +59,8 @@ def main [programs: path, tree: path, --complete, --also: path] {
         let to = $"($tree)/($o.to)"
         rm --force $to
         cp $o.from $to
-        ^chmod 0755 $to
+        # Nobody here executes what the firmware does.
+        ^chmod (if $o.name =~ '\.efi(\.stub)?$' { "0644" } else { "0755" }) $to
     }
 
     # nixpkgs wraps some programs. Ours has replaced the wrapper, and upstream's program is still next to it.
