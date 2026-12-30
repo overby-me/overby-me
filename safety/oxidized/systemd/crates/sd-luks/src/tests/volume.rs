@@ -197,6 +197,8 @@ fn interrupted_anywhere() {
     let steps: [&dyn Fn(&CryptDevice) -> Result; 4] = [&flags, &add, &token, &remove];
     for (n, step) in steps.iter().enumerate() {
         let cd = load(&file);
+        // Otherwise the new slot takes a gigabyte.
+        cd.set_pbkdf_type(&quick()).unwrap();
         let device = file.device();
         let end = 1 << 20;
         let mut old = vec![0; end];
