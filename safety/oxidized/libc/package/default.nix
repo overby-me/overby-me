@@ -10,7 +10,8 @@ rustPlatform.buildRustPackage {
 
   src = lib.fileset.toSource {
     root = ../.;
-    fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../src ../examples];
+    # Without the examples, or whoever takes the library would be built again for each new comparison.
+    fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../src];
   };
   cargoLock.lockFile = ../Cargo.lock;
   auditable = false;
