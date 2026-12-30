@@ -339,26 +339,41 @@ impl Luks2 {
         }
     }
 
-    /// `crypt_keyslot_add_by_volume_key()`. Returns the slot. `EPERM` if the key is not that of the volume.
+    /// The digest of a key that is not that of the volume, a new one if there is none.
+    fn digest_of_other(&self, next: &mut Metadata, key: &[u8], pbkdf: &Pbkdf) -> Result<u32> {
+        let ids: Vec<u32> = next.all("digests").map(|(id, _)| id).collect();
+        let known = ids
+            .into_iter()
+            .find(|id| verify_digest(next, *id, key).is_ok());
+        known.map_or_else(|| keyslot::create_digest(next, key, pbkdf), Ok)
+    }
+
+    /// `crypt_keyslot_add_by_volume_key()`. Returns the slot. `EPERM` if the key is not that of the volume, unless `any_key` says that it need
+    /// not be.
     pub fn add_slot(
         &mut self,
         slot: i32,
         key: &[u8],
+        any_key: bool,
         passphrase: &[u8],
         pbkdf: &mut Pbkdf,
         cipher: &SlotCipher,
     ) -> Result<u32> {
         self.check_requirements(Requirements::OPAL | Requirements::INLINE_HW_TAGS)?;
         let slot = self.free_slot(slot)?;
-        let digest = self.verify_volume_key(key).inspect_err(|_e| {
-            log_error!("Volume key does not match the volume.");
-        })?;
+        let mut next = self.header.clone();
+        let digest = if any_key {
+            self.digest_of_other(&mut next.metadata, key, pbkdf)?
+        } else {
+            self.verify_volume_key(key).inspect_err(|_e| {
+                log_error!("Volume key does not match the volume.");
+            })?
+        };
         let new = NewSlot {
             slot,
             digest,
             cipher,
         };
-        let mut next = self.header.clone();
         let prepared = keyslot::prepare(&mut next.metadata, &new, key, pbkdf)?;
         let _lock = self.write_lock()?;
         prepared.store(&self.device, cipher, pbkdf, passphrase, key)?;

@@ -12,7 +12,7 @@ use sd_luks::luks2::metadata::PRIORITY_NORMAL;
 use sd_luks::*;
 use serde_json::Value;
 
-use crate::abi::{CryptTokenParamsLuks2Keyring, bytes, string, text};
+use crate::abi::{CryptPbkdfType, CryptTokenParamsLuks2Keyring, bytes, string, text};
 use crate::{Context, code, done, export, keyfile, missing};
 
 /// `struct crypt_keyslot_context`
@@ -36,6 +36,8 @@ enum Secret {
     },
     /// Without a key it is the one of the context.
     Key(Option<Erased>),
+    /// The same, or a new one of this size for no volume
+    New(usize),
     Signed {
         key: Erased,
         signature: Erased,
@@ -83,7 +85,7 @@ impl Context {
     fn volume_key(&self, s: &Secret, slot: c_int) -> Result<(c_int, Erased)> {
         match s {
             Secret::Key(Some(key)) | Secret::Signed { key, .. } => Ok((0, key.clone())),
-            Secret::Key(None) => {
+            Secret::Key(None) | Secret::New(_) => {
                 let own = self.cd.own_volume_key();
                 own.map(|k| (0, k)).ok_or(Errno::EINVAL)
             }
@@ -116,6 +118,7 @@ impl Context {
             return Err(Errno::ENOTSUP);
         }
         match s {
+            Secret::New(_) => self.cd.activate_by_volume_key(name, &[], flags).map(|()| 0),
             Secret::Key(key) => {
                 let key = key.as_deref().unwrap_or_default();
                 self.cd.activate_by_volume_key(name, key, flags).map(|()| 0)
@@ -172,8 +175,14 @@ impl Context {
         new: &Secret,
         flags: u32,
     ) -> Result<c_int> {
-        if flags != 0 {
-            missing("volume keys for no segment, or another one");
+        const NO_SEGMENT: u32 = 1;
+        const SET: u32 = 2;
+        const REUSE: u32 = 4;
+        if flags & (NO_SEGMENT | SET) == NO_SEGMENT | SET {
+            return Err(Errno::EINVAL);
+        }
+        if flags & SET != 0 {
+            missing("another volume key for the volume");
             return Err(Errno::ENOTSUP);
         }
         if let Secret::Token { .. } = new {
@@ -181,9 +190,27 @@ impl Context {
             return Err(Errno::ENOTSUP);
         }
         self.only_luks2("a new slot")?;
-        let (_, key) = self.volume_key(old, old_slot)?;
-        self.cd
-            .keyslot_add_by_volume_key(slot, &key, &self.passphrase(new)?)
+        let key = match old {
+            // One that is made here
+            Secret::New(size) if flags & NO_SEGMENT != 0 => {
+                sd_basic::random_util::crypto_random_bytes_allocate_iovec(*size)?.into()
+            }
+            _ => self.volume_key(old, old_slot)?.1,
+        };
+        let passphrase = self.passphrase(new)?;
+        if flags & NO_SEGMENT == 0 {
+            return self.cd.keyslot_add_by_volume_key(slot, &key, &passphrase);
+        }
+        let known = |l: &mut luks2::Luks2| {
+            let m = l.metadata();
+            let mut ids = m.all("digests").map(|(id, _)| id);
+            Ok(ids.any(|id| luks2::keyslot::verify_digest(m, id, &key).is_ok()))
+        };
+        if flags & REUSE == 0 && self.luks2(known)? {
+            missing("a second digest for the same key");
+            return Err(Errno::ENOTSUP);
+        }
+        self.cd.keyslot_add_by_key(slot, &key, true, &passphrase)
     }
 
     /// `crypt_keyslot_change_by_passphrase()`: the new slot takes the place of the old one.
@@ -222,6 +249,14 @@ impl Context {
 
 fn erased(p: *const c_char, size: usize) -> Erased {
     Erased::from(bytes(p, size).to_vec())
+}
+
+fn volume_key(key: *const c_char, size: usize) -> Secret {
+    if key.is_null() {
+        Secret::New(size)
+    } else {
+        Secret::Key(Some(erased(key, size)))
+    }
 }
 
 fn file(path: *const c_char, size: usize, offset: u64) -> Secret {
@@ -291,10 +326,7 @@ pub unsafe extern "C" fn crypt_keyslot_context_init_by_volume_key(
     size: usize,
     out: *mut *mut KeyslotContext,
 ) -> c_int {
-    context(
-        out,
-        Secret::Key((!key.is_null()).then(|| erased(key, size))),
-    )
+    context(out, volume_key(key, size))
 }
 
 #[unsafe(no_mangle)]
@@ -374,7 +406,7 @@ pub unsafe extern "C" fn crypt_keyslot_context_get_type(kc: *const KeyslotContex
         Some(Secret::Passphrase(_)) => 1,
         Some(Secret::Keyfile { .. }) => 2,
         Some(Secret::Token { .. }) => 3,
-        Some(Secret::Key(_)) => 4,
+        Some(Secret::Key(_) | Secret::New(_)) => 4,
         Some(Secret::Keyring(_)) => 5,
         Some(Secret::KeyInKeyring(_)) => 6,
         Some(Secret::Signed { .. }) => 7,
@@ -526,17 +558,15 @@ export! {
     }
 
     fn crypt_keyslot_add_by_volume_key(cd, slot: c_int, key: Str, size: usize, passphrase: Str, passphrase_size: usize) -> c_int {
-        let key = (!key.is_null()).then(|| erased(key, size));
         let new = Secret::Passphrase(erased(passphrase, passphrase_size));
-        code(cd.add(CRYPT_ANY_SLOT, &Secret::Key(key), slot, &new, 0))
+        code(cd.add(CRYPT_ANY_SLOT, &volume_key(key, size), slot, &new, 0))
     }
 
     fn crypt_keyslot_add_by_key(
         cd, slot: c_int, key: Str, size: usize, passphrase: Str, passphrase_size: usize, flags: u32,
     ) -> c_int {
-        let key = (!key.is_null()).then(|| erased(key, size));
         let new = Secret::Passphrase(erased(passphrase, passphrase_size));
-        code(cd.add(CRYPT_ANY_SLOT, &Secret::Key(key), slot, &new, flags))
+        code(cd.add(CRYPT_ANY_SLOT, &volume_key(key, size), slot, &new, flags))
     }
 
     fn crypt_keyslot_change_by_passphrase(
@@ -608,8 +638,32 @@ export! {
         cd.keep("crypt_keyslot_get_encryption", Some(cipher))
     }
 
-    fn crypt_keyslot_get_pbkdf(_cd, _slot: c_int, _pbkdf: *mut c_void) -> c_int {
-        missing("crypt_keyslot_get_pbkdf")
+    fn crypt_keyslot_get_pbkdf(cd, slot: c_int, pbkdf: *mut CryptPbkdfType) -> c_int {
+        if slot == CRYPT_ANY_SLOT || pbkdf.is_null() {
+            return -libc::EINVAL;
+        }
+        let found = cd.luks2(|l| {
+            let slot = l.metadata().get("keyslots", slot.cast_unsigned()).ok_or(Errno::ENOENT)?;
+            Ok((slot["kdf"].clone(), slot.get("af").and_then(|a| a["hash"].as_str()).map(str::to_owned)))
+        });
+        let (kdf, hash) = match found {
+            Ok(f) => f,
+            Err(e) => return -(e as c_int),
+        };
+        let number = |name: &str| kdf[name].as_u64().unwrap_or(0) as u32;
+        let is_pbkdf2 = kdf["type"] == "pbkdf2";
+        let hash = if is_pbkdf2 { kdf["hash"].as_str().map(str::to_owned) } else { hash };
+        let new = CryptPbkdfType {
+            kind: cd.keep("crypt_keyslot_get_pbkdf", kdf["type"].as_str().map(str::to_owned)),
+            hash: cd.keep("crypt_keyslot_get_pbkdf, hash", hash),
+            time_ms: 0,
+            iterations: number(if is_pbkdf2 { "iterations" } else { "time" }),
+            max_memory_kb: number("memory"),
+            parallel_threads: number("cpus"),
+            flags: 0,
+        };
+        unsafe { pbkdf.write(new) };
+        0
     }
 
     // Tokens

@@ -103,6 +103,6 @@ pub fn mangle_none(s: Option<&str>) -> Option<&str> {
     s.filter(|s| !matches!(*s, "" | "-" | "none"))
 }
 
-#[cfg(all(test, not(cryptsetup_in_rust)))]
+#[cfg(test)]
 #[path = "../tests/cryptsetup_util.rs"]
 mod tests;

@@ -463,15 +463,26 @@ impl CryptDevice {
         volume_key: &[u8],
         passphrase: &[u8],
     ) -> Result<c_int> {
+        self.keyslot_add_by_key(keyslot, volume_key, false, passphrase)
+    }
+
+    /// With `any_key` it can be one for something else than the volume.
+    pub fn keyslot_add_by_key(
+        &self,
+        keyslot: c_int,
+        volume_key: &[u8],
+        any_key: bool,
+        passphrase: &[u8],
+    ) -> Result<c_int> {
         // LUKS1 is only opened here.
         drop(self.luks2_for("LUKS")?);
         let own = self.state.borrow().volume_key.as_ref().map(|k| k.len());
-        self.state
-            .borrow()
-            .check_size(volume_key)
-            .inspect_err(|_e| {
+        if !any_key {
+            let state = self.state.borrow();
+            state.check_size(volume_key).inspect_err(|_e| {
                 log_error!("Volume key does not match the volume.");
             })?;
+        }
         self.init_pbkdf()?;
         let mut state = self.state.borrow_mut();
         let State {
@@ -484,7 +495,7 @@ impl CryptDevice {
             return Err(Errno::EINVAL);
         };
         let cipher = slot_cipher.clone().unwrap_or_else(|| luks.slot_cipher(own));
-        let slot = luks.add_slot(keyslot, volume_key, passphrase, pbkdf, &cipher)?;
+        let slot = luks.add_slot(keyslot, volume_key, any_key, passphrase, pbkdf, &cipher)?;
         Ok(slot.cast_signed())
     }
 
