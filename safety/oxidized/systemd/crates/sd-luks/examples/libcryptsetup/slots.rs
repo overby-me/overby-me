@@ -239,9 +239,17 @@ impl Context {
         self.only_luks2("another passphrase")?;
         let (old, key) = self.cd.volume_key_get(old, from)?;
         let in_place = new == CRYPT_ANY_SLOT || new == old;
-        let added = self.cd.keyslot_add_by_volume_key(
+        let has_room = self
+            .luks2(|l| Ok(luks2::keyslot::find_area(l.metadata(), key.len() as u32).is_some()))?;
+        if in_place && !has_room {
+            missing("another passphrase in a slot if there is no room for a second one");
+            return Err(Errno::ENOTSUP);
+        }
+        // It need not be the key of the volume.
+        let added = self.cd.keyslot_add_by_key(
             if in_place { CRYPT_ANY_SLOT } else { new },
             &key,
+            true,
             to,
         )?;
         let (a, b) = (old.cast_unsigned(), added.cast_unsigned());

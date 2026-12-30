@@ -571,6 +571,7 @@ fn written_by_cryptsetup() {
         "--cipher aes-xts-random --integrity hmac-sha256",
         "--integrity hmac-sha256 --integrity-no-journal",
         "--integrity hmac-sha256 --sector-size 4096",
+        "--integrity hmac-sha256 --sector-size 4096 --cipher aes-xts-random --integrity-legacy-padding",
         "--luks2-metadata-size 16k",
         "--luks2-metadata-size 32k",
         "--luks2-metadata-size 128k",

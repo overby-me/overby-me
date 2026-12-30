@@ -185,9 +185,16 @@ pub unsafe extern "C" fn crypt_init_by_name_and_header(
             return Ok(cd);
         };
         let data = cd.device_name().ok_or(Errno::ENODEV)?;
-        let cd = CryptDevice::init_data_device(header, &data)?;
-        let _ = cd.load(None);
-        Ok(cd)
+        let new = || CryptDevice::init_data_device(header, &data);
+        let with_header = new()?;
+        let loaded = with_header.load(None);
+        let of_header = with_header.uuid().unwrap_or_default().replace('-', "");
+        let of_volume = cd.active_uuid().unwrap_or_default();
+        if loaded.is_ok() && of_volume.contains(&of_header) {
+            Ok(with_header)
+        } else {
+            new()
+        }
     });
     if r == 0
         && let Some(header) = string(header)
@@ -467,8 +474,12 @@ export! {
     }
 
     fn crypt_repair(cd, kind: *const c_char, _params: *mut c_void) -> c_int {
-        if text(kind) == Some(CRYPT_LUKS1) {
+        let version = cd.cd.metadata_device().map(|d| luks2::header::version(&d));
+        if version == Ok(1) {
             return missing("crypt_repair() of LUKS1");
+        }
+        if text(kind) == Some(CRYPT_LUKS1) {
+            return -libc::EINVAL;
         }
         done(cd.cd.repair())
     }
@@ -494,6 +505,9 @@ export! {
         let uuid = string(uuid).unwrap_or(&new);
         if uuid.len() != 36 || sd_basic::id128::sd_id128_from_string(uuid).is_err() {
             return -libc::EINVAL;
+        }
+        if cd.cd.header_type() == Some(CRYPT_LUKS1) {
+            return missing("crypt_set_uuid() of LUKS1");
         }
         done(cd.luks2(|l| l.change_header(|h| { h.set_uuid(uuid); Ok(()) })))
     }
@@ -604,7 +618,11 @@ export! {
     }
 
     fn crypt_get_cipher(cd) -> *const c_char {
-        cd.keep("crypt_get_cipher", cd.cd.cipher())
+        let cipher = cd.cd.cipher();
+        if cd.cd.header_type().is_none() && cipher.as_ref().is_some_and(|c| c.starts_with("capi:")) {
+            missing("the cipher of an active volume with tags, without its header");
+        }
+        cd.keep("crypt_get_cipher", cipher)
     }
 
     fn crypt_get_cipher_mode(cd) -> *const c_char {
@@ -764,7 +782,11 @@ export! {
         cd.rng
     }
 
-    fn crypt_set_compatibility(_cd, _flags: u32) -> () {}
+    fn crypt_set_compatibility(_cd, flags: u32) -> () {
+        if flags != 0 {
+            missing("crypt_set_compatibility()");
+        }
+    }
 
     fn crypt_get_compatibility(cd) -> u32 {
         cd.compatibility

@@ -10,7 +10,7 @@ use sd_basic::random_util::crypto_random_bytes_allocate_iovec;
 use sd_basic::{Errno, Result, log_debug, log_debug_errno, log_error};
 use sd_crypt::cipher::CipherSpec;
 use sd_crypt::crypt::{self, Mapping, check_free, create_device, dm, dm_uuid};
-use sd_crypt::device::Device;
+use sd_crypt::device::{Device, SECTOR_SIZE};
 use sd_crypt::dm::{Dm, Info, TableFlags};
 use sd_crypt::keyring::{self, KeySerial, add_key, parse_keyring};
 use sd_crypt::params::*;
@@ -1236,6 +1236,11 @@ impl CryptDevice {
         let active = Dm::open()?.table(&crypt::name_of(name))?;
         if active.is_some_and(|i| i.suspended) {
             log_error!("Device {name} is suspended.");
+            return Err(Errno::EINVAL);
+        }
+        let sectors = u64::from(self.base.data_device()?.block_size()) / SECTOR_SIZE;
+        if !new_size.is_multiple_of(sectors) {
+            log_error!("Device size is not aligned to device logical block size.");
             return Err(Errno::EINVAL);
         }
         self.base.resize(name, new_size)

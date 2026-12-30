@@ -275,6 +275,12 @@ fn luks2_open() {
             "keyring 0\nactivate_pass v -1 @pass 0\nresize v 1000\nsh dmsetup table --showkeys v\ndeactivate v 0",
         ),
         (
+            "resized while it is suspended",
+            &format!(
+                "activate_pass v -1 @pass 0\nsuspend v\nresize v 0\nresize v 1000\nresume v {key}\nresize v 1000\nsh dmsetup table v\ndeactivate v 0"
+            ),
+        ),
+        (
             "in use",
             "activate_pass v -1 @pass 0\nsh (sleep 7 </dev/mapper/v >/dev/null 2>&1 &) ; sleep 0.5\ndeactivate v 0\ndeactivate v 1\nsh dmsetup table v; sleep 7; dmsetup ls",
         ),
@@ -314,6 +320,14 @@ fn luks2_open() {
         "resize an active one with the key in its table",
         "true",
         &format!("{begin}\ninit {d}\nload LUKS2\nresize v 1000\nresize v 0\n{end}"),
+    );
+    let large = sh("losetup --sector-size 4096 --show -f disk");
+    t.steps(
+        "a size that the disk cannot have",
+        "true",
+        &format!(
+            "init {large}\nload LUKS2\nactivate_pass v -1 @pass 0\nresize v 1000\nresize v 1001\nresize v 0\nsh dmsetup table v\ndeactivate v 0"
+        ),
     );
 
     // The header is somewhere else.
