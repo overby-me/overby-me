@@ -75,7 +75,7 @@ impl<'a> Reader<'a> {
     pub fn tpm2b(&mut self, max: usize) -> Result<Vec<u8>> {
         let size = usize::from(self.u16()?);
         if size > max {
-            return Err(Tss2Rc::MU_BAD_SIZE);
+            return Err(Tss2Rc::MU_INSUFFICIENT_BUFFER);
         }
         self.bytes(size).map(<[u8]>::to_vec)
     }
@@ -92,7 +92,7 @@ impl<'a> Reader<'a> {
     ) -> Result<Vec<T>> {
         let count = self.u32()? as usize;
         if count > max {
-            return Err(Tss2Rc::MU_BAD_SIZE);
+            return Err(Tss2Rc::SYS_MALFORMED_RESPONSE);
         }
         (0..count).map(|_| element(self)).collect()
     }
@@ -139,7 +139,7 @@ pub fn unmarshal_2b<T: Unmarshal>(r: &mut Reader<'_>) -> Result<T> {
     let mut inner = Reader::new(r.bytes(size)?);
     let v = T::unmarshal(&mut inner)?;
     if !inner.is_empty() {
-        return Err(Tss2Rc::MU_BAD_SIZE);
+        return Err(Tss2Rc::MU_INSUFFICIENT_BUFFER);
     }
     Ok(v)
 }
@@ -188,7 +188,7 @@ impl Unmarshal for TpmsPcrSelection {
         };
         let n = usize::from(s.size_of_select);
         if n > TPM2_PCR_SELECT_MAX {
-            return Err(Tss2Rc::MU_BAD_SIZE);
+            return Err(Tss2Rc::MU_INSUFFICIENT_BUFFER);
         }
         s.pcr_select[..n].copy_from_slice(r.bytes(n)?);
         Ok(s)
@@ -332,7 +332,9 @@ impl Marshal for TpmuPublicParms {
     }
 }
 
-fn unmarshal_public_parms(r: &mut Reader<'_>, alg: TPM2_ALG_ID) -> Result<TpmuPublicParms> {
+/// Public for the C interface in `examples/mu_interface.rs`.
+#[doc(hidden)]
+pub fn unmarshal_public_parms(r: &mut Reader<'_>, alg: TPM2_ALG_ID) -> Result<TpmuPublicParms> {
     Ok(match alg {
         TPM2_ALG_KEYEDHASH => TpmuPublicParms::KeyedHash { scheme: r.get()? },
         TPM2_ALG_SYMCIPHER => TpmuPublicParms::SymCipher { sym: r.get()? },

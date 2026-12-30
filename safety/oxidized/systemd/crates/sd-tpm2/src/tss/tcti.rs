@@ -7,6 +7,7 @@ use std::net::TcpStream;
 use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use sd_basic::{Errno, log_debug_errno};
@@ -61,6 +62,12 @@ pub fn open_any() -> Result<Box<dyn Tcti>, Tss2Rc> {
 /// The module of somebody else, in this process or in systemd-driver-host.
 struct Module(Box<dyn Transport>);
 
+/// A transport that is there already, for the C interface in `examples/esys_interface.rs`.
+#[doc(hidden)]
+pub fn over(transport: Box<dyn Transport>) -> Box<dyn Tcti> {
+    Box::new(Module(transport))
+}
+
 impl Module {
     /// The first of these files that works.
     fn open(files: &[&str], param: Option<&str>) -> Result<Self, OpenError> {
@@ -83,8 +90,14 @@ impl Module {
 impl Tcti for Module {
     fn transceive(&mut self, command: &[u8]) -> Result<Vec<u8>, Tss2Rc> {
         self.0.transmit(command).map_err(Tss2Rc)?;
-        let response = self.0.receive(TIMEOUT_BLOCK).map_err(Tss2Rc)?;
-        Ok(response.to_vec())
+        loop {
+            match self.0.receive(TIMEOUT_BLOCK).map_err(Tss2Rc) {
+                Ok(response) => return Ok(response.to_vec()),
+                // Not all of them wait, though they are told to.
+                Err(Tss2Rc::TCTI_TRY_AGAIN) => std::thread::sleep(Duration::from_millis(1)),
+                Err(e) => return Err(e),
+            }
+        }
     }
 }
 
@@ -160,6 +173,7 @@ trait Stream: Read + Write {}
 impl<T: Read + Write> Stream for T {}
 
 /// The socket interface of swtpm(8). Every command uses a connection of its own, swtpm handles one at a time.
+#[derive(Debug, PartialEq, Eq)]
 struct Swtpm {
     path: Option<String>,
     host: String,
@@ -170,21 +184,27 @@ const CMD_SET_LOCALITY: u32 = 5;
 
 impl Swtpm {
     /// `param` is a list such as "path=/run/swtpm.sock" or "host=localhost,port=2321".
-    fn open(param: &str) -> sd_basic::Result<Self> {
+    fn parse(param: &str) -> sd_basic::Result<Self> {
         let mut t = Self {
             path: None,
             host: "localhost".to_owned(),
             port: 2321,
         };
         for pair in param.split(',').filter(|p| !p.is_empty()) {
-            let (key, value) = pair.split_once('=').ok_or(Errno::EINVAL)?;
+            let pair = pair.split_once('=').filter(|(_, value)| !value.is_empty());
+            let (key, value) = pair.ok_or(Errno::EINVAL)?;
             match key {
                 "path" => t.path = Some(value.to_owned()),
                 "host" => {
                     t.host = value.to_owned();
                     t.path = None;
                 }
-                "port" => t.port = value.parse().map_err(|_e| Errno::EINVAL)?,
+                "port" => {
+                    t.port = value.parse().map_err(|_e| Errno::EINVAL)?;
+                    if t.port == 0 {
+                        return Err(Errno::EINVAL);
+                    }
+                }
                 _ => {
                     return Err(log_debug_errno!(
                         Errno::EINVAL,
@@ -193,6 +213,11 @@ impl Swtpm {
                 }
             }
         }
+        Ok(t)
+    }
+
+    fn open(param: &str) -> sd_basic::Result<Self> {
+        let t = Self::parse(param)?;
         let failed = |e: std::io::Error| {
             log_debug_errno!(sd_basic::errno::errno_of(&e), "Failed to connect to swtpm")
         };
@@ -205,10 +230,13 @@ impl Swtpm {
         match &self.path {
             Some(p) if control => Ok(Box::new(UnixStream::connect(format!("{p}.ctrl"))?)),
             Some(p) => Ok(Box::new(UnixStream::connect(p)?)),
-            None => Ok(Box::new(TcpStream::connect((
-                self.host.as_str(),
-                self.port + u16::from(control),
-            ))?)),
+            None => {
+                let port = self
+                    .port
+                    .checked_add(control.into())
+                    .ok_or(std::io::ErrorKind::InvalidInput)?;
+                Ok(Box::new(TcpStream::connect((self.host.as_str(), port))?))
+            }
         }
     }
 

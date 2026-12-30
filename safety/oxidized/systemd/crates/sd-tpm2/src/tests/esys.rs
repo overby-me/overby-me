@@ -1,8 +1,95 @@
-//! These need a TPM that nobody else uses, a swtpm: they are run with `--ignored`, and its device string in
+//! Those that are ignored need a TPM that nobody else uses, a swtpm: it is run with `--ignored`, and its device string in
 //! $SYSTEMD_TPM2_DEVICE_TEST.
+
+use std::rc::Rc;
 
 use super::*;
 use crate::tss::tcti;
+
+/// Gives these answers, and keeps the commands.
+struct Fake(Vec<Vec<u8>>, Rc<RefCell<Vec<Vec<u8>>>>);
+
+impl Tcti for Fake {
+    fn transceive(&mut self, command: &[u8]) -> Result<Vec<u8>> {
+        let mut commands = self.1.borrow_mut();
+        commands.push(command.to_vec());
+        Ok(self.0[(commands.len() - 1).min(self.0.len() - 1)].clone())
+    }
+}
+
+fn fake(answers: &[(TPM2_RC, &[u8])]) -> (Esys, Rc<RefCell<Vec<Vec<u8>>>>) {
+    let answer = |(rc, body): &(TPM2_RC, &[u8])| {
+        let mut out = TPM2_ST_NO_SESSIONS.to_be_bytes().to_vec();
+        put_u32(&mut out, 10 + body.len() as u32);
+        put_u32(&mut out, *rc);
+        out.extend(*body);
+        out
+    };
+    let commands = Rc::default();
+    let fake = Fake(answers.iter().map(answer).collect(), Rc::clone(&commands));
+    (Esys::new(Box::new(fake)), commands)
+}
+
+/// `esys-resubmissions.c` of tpm2-tss
+#[test]
+fn busy() {
+    for rc in [TPM2_RC_YIELDED, TPM2_RC_RETRY, TPM2_RC_TESTING] {
+        let (e, commands) = fake(&[(rc, &[])]);
+        assert_eq!(e.startup(TPM2_SU_CLEAR), Err(Tss2Rc(rc)));
+        let commands = commands.borrow();
+        assert_eq!(commands.len(), 5);
+        assert!(commands.iter().all(|c| *c == commands[0]));
+    }
+    let (e, commands) = fake(&[(TPM2_RC_YIELDED, &[]), (0, &[])]);
+    assert_eq!(e.startup(TPM2_SU_CLEAR), Ok(()));
+    assert_eq!(commands.borrow().len(), 2);
+}
+
+/// `esys-create-session-auth-long.int.c`: the TPM refuses an authValue that is longer than the digests of the object.
+#[test]
+fn long_auth_value() {
+    let long: Vec<u8> = (0..33).collect();
+    let digest = hash(TPM2_ALG_SHA256, &[&long]).unwrap();
+    let key = Tr::new(1, Vec::new(), Resource::Key(srk_template(false)));
+    key.set_auth(&long);
+    assert_eq!(**key.auth.borrow(), digest);
+    key.set_auth(&[&long[..32], &[0, 0]].concat());
+    assert_eq!(**key.auth.borrow(), long[..32]);
+    // A hierarchy has no algorithm, and may have another one than SHA-256.
+    let owner = Tr::permanent(TPM2_RH_OWNER);
+    owner.set_auth(&long);
+    assert_eq!(**owner.auth.borrow(), long);
+
+    let sensitive = TpmsSensitiveCreate {
+        user_auth: long,
+        data: vec![7],
+    };
+    let p = Esys::create_parameters(&sensitive, &srk_template(false));
+    let expected = [&[0, 37, 0, 32][..], &digest, &[0, 1, 7]].concat();
+    assert_eq!(p[..expected.len()], expected);
+}
+
+/// `esys-create-session-null-bind-no-tpm-key.int.c`: the TPM calculates no key for a session that is bound to nothing.
+#[test]
+fn session_bound_to_nothing() {
+    let answer = [&[2, 0, 0, 0, 0, 32][..], &[9; 32]].concat();
+    let key = |bind: TPM2_HANDLE| {
+        let (e, _) = fake(&[(0, &answer)]);
+        let bind = Tr::permanent(bind);
+        let tr = e.start_auth_session(
+            None,
+            Some(&bind),
+            [None; 3],
+            TPM2_SE_HMAC,
+            TpmtSymDef::NULL,
+            TPM2_ALG_SHA256,
+        );
+        let session = tr.unwrap().session().unwrap().clone();
+        (session.session_key.len(), session.bound_entity.is_some())
+    };
+    assert_eq!(key(TPM2_RH_NULL), (0, false));
+    assert_eq!(key(TPM2_RH_OWNER), (32, true));
+}
 
 fn esys() -> Esys {
     let device = std::env::var("SYSTEMD_TPM2_DEVICE_TEST").expect("no TPM to test with");

@@ -71,6 +71,20 @@ pub fn calculate_name(name_alg: TPM2_ALG_ID, public: &impl Marshal) -> Option<Ve
     Some(name)
 }
 
+/// An authValue as the TPM keeps it: without zeros at the end, and the digest of one that is longer than that.
+fn adapt_auth(auth: &[u8], name_alg: TPM2_ALG_ID) -> Erased {
+    let strip = |auth: &[u8]| {
+        let len = auth.iter().rposition(|b| *b != 0).map_or(0, |n| n + 1);
+        auth[..len].to_vec()
+    };
+    let auth = Erased::from(strip(auth));
+    match digest_size(name_alg) {
+        Some(n) if auth.len() > n => hash(name_alg, &[&auth])
+            .map_or(auth, |digest| Erased::from(strip(&Erased::from(digest)))),
+        _ => auth,
+    }
+}
+
 impl Tr {
     fn new(handle: TPM2_HANDLE, name: Vec<u8>, rsrc: Resource) -> Self {
         Self {
@@ -103,8 +117,12 @@ impl Tr {
 
     /// Esys_TR_SetAuth()
     pub fn set_auth(&self, auth: &[u8]) {
-        let len = auth.iter().rposition(|b| *b != 0).map_or(0, |n| n + 1);
-        *self.auth.borrow_mut() = Erased::from(auth[..len].to_vec());
+        let name_alg = match &*self.rsrc.borrow() {
+            Resource::Key(p) => p.name_alg,
+            Resource::Nv(p) => p.name_alg,
+            Resource::WithoutMisc | Resource::Session(_) => TPM2_ALG_NULL,
+        };
+        *self.auth.borrow_mut() = adapt_auth(auth, name_alg);
     }
 
     fn session(&self) -> Option<Ref<'_, Session>> {
@@ -292,7 +310,7 @@ pub struct Esys {
     tcti: RefCell<Box<dyn Tcti>>,
 }
 
-/// How often a command is sent again if the TPM was too busy for it.
+/// How often a command is sent if the TPM is too busy for it.
 const MAX_SUBMISSIONS: u32 = 5;
 
 impl Esys {
@@ -303,7 +321,7 @@ impl Esys {
     }
 
     fn transceive(&self, command: &[u8]) -> Result<Vec<u8>> {
-        let mut n = 0;
+        let mut n = 1;
         loop {
             let response = self.tcti.borrow_mut().transceive(command)?;
             let mut r = Reader::new(&response);
@@ -314,7 +332,7 @@ impl Esys {
             match r.u32()? {
                 0 => return Ok(response),
                 TPM2_RC_RETRY | TPM2_RC_TESTING | TPM2_RC_YIELDED if n < MAX_SUBMISSIONS => {
-                    std::thread::sleep(Duration::from_millis(5 << n));
+                    std::thread::sleep(Duration::from_millis(5 << (n - 1)));
                     n += 1;
                 }
                 rc => return Err(Tss2Rc(rc)),
@@ -665,6 +683,8 @@ impl Esys {
         })?;
         let nonce_tpm = response.reader().tpm2b(TPM2B_NONCE_MAX)?;
 
+        // TPM2_RH_NULL is the same as nothing, and has no part in the key.
+        let bind = bind.filter(|b| b.handle != TPM2_RH_NULL);
         let bound_entity = bind.map(|b| (b.name(), b.auth.borrow().clone()));
         let mut session_key = Erased::default();
         if tpm_key.is_some() || bind.is_some() {
@@ -742,7 +762,14 @@ impl Esys {
     }
 
     fn create_parameters(sensitive: &TpmsSensitiveCreate, public: &TpmtPublic) -> Vec<u8> {
-        let mut p = marshal_2b(sensitive);
+        let mut sensitive = TpmsSensitiveCreate {
+            user_auth: adapt_auth(&sensitive.user_auth, public.name_alg).to_vec(),
+            data: sensitive.data.clone(),
+        };
+        let mut p = marshal_2b(&sensitive);
+        for secret in [&mut sensitive.user_auth, &mut sensitive.data] {
+            sd_basic::memory_util::explicit_bzero_safe(secret);
+        }
         p.extend(marshal_2b(public));
         put_2b(&mut p, &[]);
         put_u32(&mut p, 0);
@@ -1236,7 +1263,7 @@ impl Esys {
         public: &TpmsNvPublic,
     ) -> Result<Tr> {
         let mut p = Vec::new();
-        put_2b(&mut p, auth);
+        put_2b(&mut p, &adapt_auth(auth, public.name_alg));
         p.extend(marshal_2b(public));
         self.simple(
             TPM2_CC_NV_DefineSpace,

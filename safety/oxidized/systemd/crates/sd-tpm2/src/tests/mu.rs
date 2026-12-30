@@ -65,3 +65,19 @@ fn fuzz_tpm2_structures() {
             }
         });
 }
+
+/// `tpm2b_unmarshal_subtype_smaller_than_size` and `tpml_unmarshal_invalid_count` of tpm2-tss: they end up in messages, so they should be the same.
+#[test]
+fn return_codes() {
+    let mut point = vec![0, 0x10, 0, 4, 1, 2, 3, 4, 0, 4, 5, 6, 7, 8, 0, 0, 0, 0];
+    let read = |data: &[u8]| unmarshal_2b::<TpmsEccPoint>(&mut Reader::new(data));
+    assert_eq!(read(&point), Err(Tss2Rc::MU_INSUFFICIENT_BUFFER));
+    point[1] = 8;
+    assert_eq!(read(&point), Err(Tss2Rc::MU_INSUFFICIENT_BUFFER));
+    point[1] = 12;
+    assert!(read(&point).is_ok());
+    let too_many = TpmlPcrSelection::unmarshal(&mut Reader::new(&[0, 0, 0, 18]));
+    assert_eq!(too_many, Err(Tss2Rc::SYS_MALFORMED_RESPONSE));
+    let too_long = Reader::new(&[0, 65]).tpm2b(TPM2B_DIGEST_MAX);
+    assert_eq!(too_long, Err(Tss2Rc::MU_INSUFFICIENT_BUFFER));
+}

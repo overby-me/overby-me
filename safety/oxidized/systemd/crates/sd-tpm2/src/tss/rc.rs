@@ -10,6 +10,7 @@ pub struct Tss2Rc(pub u32);
 
 const LAYER_SHIFT: u32 = 16;
 const LAYER_ESYS: u32 = 7 << LAYER_SHIFT;
+const LAYER_SYS: u32 = 8 << LAYER_SHIFT;
 const LAYER_MU: u32 = 9 << LAYER_SHIFT;
 const LAYER_TCTI: u32 = 10 << LAYER_SHIFT;
 
@@ -22,11 +23,13 @@ impl Tss2Rc {
     pub const ESYS_MULTIPLE_DECRYPT_SESSIONS: Self = Self(LAYER_ESYS + 25);
     pub const ESYS_MULTIPLE_ENCRYPT_SESSIONS: Self = Self(LAYER_ESYS + 26);
     pub const ESYS_RSP_AUTH_FAILED: Self = Self(LAYER_ESYS + 27);
+    /// What tss2-mu says about a TPML with too many elements
+    pub const SYS_MALFORMED_RESPONSE: Self = Self(LAYER_SYS + 17);
     pub const MU_INSUFFICIENT_BUFFER: Self = Self(LAYER_MU + 6);
     pub const MU_BAD_VALUE: Self = Self(LAYER_MU + 11);
-    pub const MU_BAD_SIZE: Self = Self(LAYER_MU + 16);
     pub const TCTI_NOT_IMPLEMENTED: Self = Self(LAYER_TCTI + 2);
     pub const TCTI_NO_CONNECTION: Self = Self(LAYER_TCTI + 8);
+    pub const TCTI_TRY_AGAIN: Self = Self(LAYER_TCTI + 9);
     pub const TCTI_IO_ERROR: Self = Self(LAYER_TCTI + 10);
     pub const TCTI_MALFORMED_RESPONSE: Self = Self(LAYER_TCTI + 17);
 
