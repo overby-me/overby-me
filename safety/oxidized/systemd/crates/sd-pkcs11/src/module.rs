@@ -70,7 +70,9 @@ pub enum Mechanism<'a> {
     },
 }
 
-pub(crate) trait Calls {
+/// The functions of a module as they are, which nothing outside of this crate calls but the C interfaces in `examples/`.
+#[doc(hidden)]
+pub trait Calls {
     fn initialize(&self, reserved: Option<&CStr>) -> Result;
     fn initialize_unmanaged(&self) -> Result;
     fn finalize(&self) -> Result;
@@ -137,6 +139,16 @@ impl Module {
     /// `p11_kit_module_get_name()`
     pub fn name(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(&self.name)
+    }
+
+    #[doc(hidden)]
+    pub fn calls(&self) -> &dyn Calls {
+        &*self.calls
+    }
+
+    #[doc(hidden)]
+    pub fn setting(&self, name: &[u8]) -> Option<&[u8]> {
+        self.settings.get(name).map(Vec::as_slice)
     }
 
     pub fn info(&self) -> Result<CK_INFO> {

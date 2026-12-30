@@ -15,10 +15,20 @@ use crate::message::{
 use crate::module::{Calls, MAX_SLOTS, checked_sizes};
 use crate::{Error, Result};
 
+/// Objects in one answer
+const MAX_FOUND: usize = 1024;
+
 /// `p11_kit_remote_serve_module()`. Returns when the other side hangs up. Whoever asks for something from a module that could not be loaded is told
 /// why.
 pub fn serve(connection: &Connection, library: &Result<Library>) -> std::io::Result<()> {
     Server(library.as_ref().map(|l| l as &dyn Calls).map_err(|e| *e)).run(connection)
+}
+
+/// The answer to one request, for the C interface in `examples/p11_rpc_server.rs`.
+#[doc(hidden)]
+pub fn answer(library: &Library, request: &[u8]) -> Option<Vec<u8>> {
+    let answer = Server(Ok(library)).answer(&Reader::new(request.to_vec()))?;
+    Some(answer.data().to_vec())
 }
 
 pub(crate) struct Server<'a>(pub(crate) Result<&'a dyn Calls>);
@@ -157,17 +167,7 @@ impl Server<'_> {
                 r.end()?;
                 calls.find_init(session, &attributes)?;
             }
-            Function::FindObjects => {
-                let (session, room) = (r.ulong()?, r.u32()?);
-                r.end()?;
-                // One at a time, however many there is room for.
-                let found = if room == 0 {
-                    None
-                } else {
-                    calls.find_next(session)?
-                };
-                w.ulong_array(found.as_slice());
-            }
+            Function::FindObjects => find_objects(calls, r, &mut w)?,
             Function::FindObjectsFinal => {
                 let session = r.ulong()?;
                 r.end()?;
@@ -223,6 +223,23 @@ fn slots(calls: &dyn Calls, r: &Reader, w: &mut Writer) -> Result {
     // Whatever the module says, there was no more room.
     slots.truncate(usize::try_from(n).unwrap_or(usize::MAX));
     w.ulong_array(&slots);
+    Ok(())
+}
+
+/// As many as there is room for on the other side. An error after the first one comes with the next call.
+fn find_objects(calls: &dyn Calls, r: &Reader, w: &mut Writer) -> Result {
+    let (session, room) = (r.ulong()?, r.u32()? as usize);
+    r.end()?;
+    let mut found = Vec::new();
+    while found.len() < room.min(MAX_FOUND) {
+        match calls.find_next(session) {
+            Ok(Some(object)) => found.push(object),
+            Ok(None) => break,
+            Err(e) if found.is_empty() => return Err(e),
+            Err(_) => break,
+        }
+    }
+    w.ulong_array(&found);
     Ok(())
 }
 

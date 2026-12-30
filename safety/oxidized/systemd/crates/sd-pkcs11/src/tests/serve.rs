@@ -301,6 +301,29 @@ fn sizes_of_attributes() {
     }
 }
 
+/// `test_find_objects()` of p11-kit asks for all objects at once.
+#[test]
+fn several_objects() {
+    let calls = Fake::default();
+    let find = |session, room| {
+        let r = request(Function::FindObjects, |w| {
+            w.ulong(session);
+            w.u32(room);
+        });
+        let answer = server(&calls).answer(&Reader::new(r)).unwrap();
+        let answer = Reader::new(answer.data().to_vec());
+        assert_eq!(answer.function(Function::answer), Ok(Function::FindObjects));
+        let mut objects = vec![0; 2000];
+        let n = answer.ulong_array(Some(&mut objects)).unwrap();
+        objects.truncate(n as usize);
+        objects
+    };
+    assert_eq!(find(1, 5), [77; 5]);
+    assert_eq!(find(0, 5), []);
+    assert_eq!(find(1, 0), []);
+    assert_eq!(find(1, u32::MAX), [77; 1024]);
+}
+
 fn request(f: Function, arguments: impl FnOnce(&mut Writer)) -> Vec<u8> {
     let mut w = Writer::request(f);
     arguments(&mut w);

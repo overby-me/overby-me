@@ -30,8 +30,12 @@ pub use capi::*;
 pub use config::Directories;
 pub use error::Error;
 pub use library::Library;
+#[doc(hidden)]
+pub use module::Calls;
 pub use module::{FindError, Mechanism, Module, Session, Wanted};
 pub use modules::Modules;
+#[doc(hidden)]
+pub use serve::answer;
 pub use serve::serve;
 pub use uri::{Attribute, For, Uri, UriError};
 

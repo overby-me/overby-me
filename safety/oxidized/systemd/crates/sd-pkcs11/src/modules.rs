@@ -197,7 +197,8 @@ impl Modules {
         Self::load_for(d, may_use_user_config(), &program_name())
     }
 
-    pub(crate) fn load_for(d: &Directories, user: bool, program: &[u8]) -> Result<Self> {
+    #[doc(hidden)]
+    pub fn load_for(d: &Directories, user: bool, program: &[u8]) -> Result<Self> {
         let (globals, loaded) = load(d, user, program)?;
         let mut modules: Vec<_> = loaded
             .into_iter()

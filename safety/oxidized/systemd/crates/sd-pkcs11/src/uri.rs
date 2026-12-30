@@ -87,26 +87,44 @@ const ANY_VERSION: CK_VERSION = CK_VERSION {
     minor: u8::MAX,
 };
 
+/// The fields are only visible for the C interface in `examples/p11_kit_interface.rs`.
 #[derive(Clone, Debug)]
 pub struct Uri {
-    unrecognized: bool,
-    library_description: Text<32>,
-    library_manufacturer: Text<32>,
-    library_version: CK_VERSION,
-    slot_description: Text<64>,
-    slot_manufacturer: Text<32>,
-    slot_id: Option<CK_SLOT_ID>,
-    label: Text<32>,
-    manufacturer: Text<32>,
-    model: Text<16>,
-    serial: Text<16>,
-    attributes: Vec<Attribute>,
-    pin_source: Option<Vec<u8>>,
-    pin_value: Option<Erased>,
-    module_name: Option<Vec<u8>>,
-    module_path: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub unrecognized: bool,
+    #[doc(hidden)]
+    pub library_description: Text<32>,
+    #[doc(hidden)]
+    pub library_manufacturer: Text<32>,
+    #[doc(hidden)]
+    pub library_version: CK_VERSION,
+    #[doc(hidden)]
+    pub slot_description: Text<64>,
+    #[doc(hidden)]
+    pub slot_manufacturer: Text<32>,
+    #[doc(hidden)]
+    pub slot_id: Option<CK_SLOT_ID>,
+    #[doc(hidden)]
+    pub label: Text<32>,
+    #[doc(hidden)]
+    pub manufacturer: Text<32>,
+    #[doc(hidden)]
+    pub model: Text<16>,
+    #[doc(hidden)]
+    pub serial: Text<16>,
+    #[doc(hidden)]
+    pub attributes: Vec<Attribute>,
+    #[doc(hidden)]
+    pub pin_source: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub pin_value: Option<Erased>,
+    #[doc(hidden)]
+    pub module_name: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub module_path: Option<Vec<u8>>,
     /// Sorted by name
-    vendor: Vec<(String, Vec<u8>)>,
+    #[doc(hidden)]
+    pub vendor: Vec<(String, Vec<u8>)>,
 }
 
 impl Default for Uri {
