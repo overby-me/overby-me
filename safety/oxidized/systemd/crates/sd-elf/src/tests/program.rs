@@ -205,8 +205,8 @@ fn in_memory(spec: &ElfSpec) -> Vec<u8> {
     data
 }
 
-#[test]
-fn tables() {
+/// handler, which returns to the trampoline, where the loop was interrupted at its first instruction.
+fn with_tables() -> Vec<u8> {
     const PUSHED: &[u8] = &[0x0e, 24];
     const UNDEFINED: &[u8] = &[7, 16];
     let names = ["start", "main", "handler", "restore", "loop"];
@@ -220,7 +220,6 @@ fn tables() {
         (at(4), 16, "zR", &[]),
     ];
     let memory = in_memory(&library(&names, frames, b"\x01"));
-    // handler, which returns to the trampoline, where the loop was interrupted at its first instruction.
     let stack = [
         BASE + at(3),
         BASE + at(4),
@@ -229,13 +228,18 @@ fn tables() {
         0,
         BASE + at(0) + 3,
     ];
-    let file = core(
+    core(
         LARGE,
         EM_X86_64,
         &[(1, x86_64(BASE + at(2) + 1, STACK, 0))],
         &[],
         &[(BASE, memory), (STACK, LARGE.words(&stack))],
-    );
+    )
+}
+
+#[test]
+fn tables() {
+    let file = with_tables();
     let program = program(&file);
     let module = program.module(BASE + 5).unwrap();
     assert_eq!((module.start, module.end), (BASE, BASE + 0x3000));
@@ -331,8 +335,7 @@ fn choice_of_symbols() {
 }
 
 /// DWARF 4: a unit with a function, in which another one is inlined twice, once without a name for the linker.
-#[test]
-fn debug_information() {
+fn with_debug_information() -> ElfSpec {
     let abbreviations = [
         // Compilation unit: low_pc addr, high_pc data4
         &[1, 0x11, 1, 0x11, 1, 0x12, 6, 0, 0][..],
@@ -376,6 +379,12 @@ fn debug_information() {
     spec.sections
         .push(section(".debug_abbrev", 1, 0, abbreviations));
     spec.sections.push(section(".debug_info", 1, 0, info));
+    spec
+}
+
+#[test]
+fn debug_information() {
+    let spec = with_debug_information();
     let file = core(
         LARGE,
         EM_X86_64,
@@ -712,4 +721,35 @@ fn static_program_with_another_path() {
         assert_eq!(program.function(module, BASE + TEXT).as_deref(), name);
         assert_eq!(program.build_id(module), None);
     }
+}
+
+/// For `fuzz.rs`.
+pub fn seeds() -> Vec<Vec<u8>> {
+    let stack = LARGE.words(&[STACK + 32, 2, 0, 0, 0, 3]);
+    let memory = [
+        (BASE, in_memory(&with_debug_information())),
+        (STACK, stack.clone()),
+    ];
+    let small = SMALL.words(&[STACK + 8, 2, STACK + 16, 3, 5, 4]);
+    let mask = LARGE.note("LINUX", 0x406, &LARGE.words(&[0, 0xff7f_0000_0000_0000]));
+    let registers = x86_64(BASE + TEXT + 9, STACK, STACK);
+    vec![
+        with_tables(),
+        core(LARGE, EM_X86_64, &[(1, registers)], &[], &memory),
+        core(
+            SMALL,
+            EM_386,
+            &[(1, i386(1, STACK, STACK))],
+            &[],
+            &[(STACK, small)],
+        ),
+        core(
+            LARGE,
+            EM_AARCH64,
+            &[(1, aarch64(1, STACK, STACK, 2))],
+            &[mask],
+            &[(STACK, stack)],
+        ),
+        Linked::new().core(),
+    ]
 }

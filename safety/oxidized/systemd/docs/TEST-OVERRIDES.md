@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 280 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 287 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -153,7 +153,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
 | Number | Where | Needs |
 |-|-|-|
-| 75 | 31 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
+| 82 | 36 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
 | 11 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR` |
 | 4 | sd-http, compared with libcurl | `$LIBCURL`, and some minutes for one |

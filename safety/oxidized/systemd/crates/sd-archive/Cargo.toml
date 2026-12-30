@@ -5,7 +5,13 @@ authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 license = "LGPL-2.1-or-later AND BSD-2-Clause"
 
+[package.metadata.fuzz]
+targets = ["lib"]
+
 [dependencies]
 libc = "0.2"
 sd-basic = { path = "../sd-basic" }
 sd-compress = { path = "../sd-compress" }
+
+[dev-dependencies]
+fuzz-harness = { path = "../fuzz-harness" }

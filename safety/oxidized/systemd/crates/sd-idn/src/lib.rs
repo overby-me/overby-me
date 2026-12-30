@@ -389,3 +389,7 @@ mod library_tests;
 #[cfg(test)]
 #[path = "tests/unicode.rs"]
 mod unicode_tests;
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;

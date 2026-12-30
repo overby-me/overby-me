@@ -389,7 +389,7 @@ impl<'a> Matcher<'a> {
         };
         let is_good = if path.starts_with(b"/") {
             let path = OsStr::from_bytes(path);
-            std::fs::File::open(path).is_ok() && read(path)
+            crate::open_file(path).is_ok() && read(path)
         } else {
             expanded.is_none()
                 && ctx

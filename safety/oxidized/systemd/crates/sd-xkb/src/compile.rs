@@ -132,7 +132,7 @@ impl Compiler<'_> {
         let mut candidate = None;
         if path.starts_with(b"/") {
             let path: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(path);
-            if std::fs::File::open(path).is_ok() {
+            if crate::open_file(path).is_ok() {
                 candidate = read(path);
             }
         } else if expanded.is_none() {

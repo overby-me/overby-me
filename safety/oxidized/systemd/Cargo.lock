@@ -1565,6 +1565,7 @@ dependencies = [
 name = "sd-archive"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "libc",
  "sd-basic",
  "sd-compress",
@@ -1812,6 +1813,7 @@ dependencies = [
 name = "sd-elf"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "gimli",
  "libc",
  "nix",
@@ -1904,6 +1906,7 @@ dependencies = [
 name = "sd-idn"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "libc",
  "sd-basic",
 ]
@@ -2009,6 +2012,7 @@ dependencies = [
 name = "sd-pwquality"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "nix",
  "sd-basic",
  "sd-compress",
@@ -2094,6 +2098,7 @@ dependencies = [
 name = "sd-xkb"
 version = "0.1.0"
 dependencies = [
+ "fuzz-harness",
  "libc",
  "nix",
  "sd-basic",

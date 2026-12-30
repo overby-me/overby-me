@@ -270,7 +270,7 @@ impl<'a> Context<'a> {
                     continue;
                 }
                 let path = OsString::from_vec(path);
-                if std::fs::File::open(&path).is_ok() {
+                if crate::open_file(&path).is_ok() {
                     is_known = true;
                     return Some(path);
                 }

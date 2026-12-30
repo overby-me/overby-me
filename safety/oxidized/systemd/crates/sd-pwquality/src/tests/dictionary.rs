@@ -1,4 +1,5 @@
 use super::*;
+use fuzz_harness::Target;
 
 /// What `cracklib-packer` makes of sorted words, for a computer that starts with the lowest byte or with the highest.
 pub fn pack(words: &[&str], big_endian: bool) -> (Vec<u8>, Vec<u8>) {
@@ -101,4 +102,30 @@ fn damaged_data() {
             dictionary.contains(word.as_bytes());
         }
     }
+}
+
+/// Damaged dictionaries, see `fuzz-harness`: the length of the index, the index, and the words.
+#[test]
+#[ignore = "takes long"]
+fn fuzz_dictionary() {
+    let words = words();
+    let words: Vec<_> = words.iter().map(String::as_str).collect();
+    Target::without_corpus("fuzz-dictionary")
+        .seeds([false, true].map(|big_endian| {
+            let (data, index) = pack(&words, big_endian);
+            [&(index.len() as u16).to_le_bytes()[..], &index, &data].concat()
+        }))
+        .run(|data| {
+            let Some((size, data)) = data.split_first_chunk() else {
+                return;
+            };
+            let size = usize::from(u16::from_le_bytes(*size));
+            let (index, data) = data.split_at(size.min(data.len()));
+            let Ok(dictionary) = Dictionary::new(data.to_vec(), index) else {
+                return;
+            };
+            for word in ["", "a", "word", "word1234", "zebra", "\u{ff}"] {
+                let _ = dictionary.contains(word.as_bytes());
+            }
+        });
 }

@@ -1,4 +1,5 @@
 use super::*;
+use fuzz_harness::Target;
 
 fn parse(text: &str) -> (Settings, Result) {
     let mut settings = Settings::default();
@@ -104,4 +105,26 @@ fn files() {
     std::fs::write(format!("{path}.d/15.conf"), "x=1").unwrap();
     assert_eq!(read(), (10, 1, Err(Error::UnknownSetting("x".into()))));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Damaged configurations, see `fuzz-harness`.
+#[test]
+#[ignore = "takes long"]
+fn fuzz_pwquality_conf() {
+    Target::without_corpus("fuzz-pwquality-conf")
+        .seeds([
+            "# comment\ndifok = 5\nminlen = 9\nminclass = 2\n",
+            "dcredit = -1\nucredit = 1\nlcredit=2\nocredit = -2147483647\n",
+            "maxrepeat = 3\nmaxclassrepeat = 2\nmaxsequence = 4\ngecoscheck = 1\n",
+            "usercheck = 1\nusersubstr = 3\nenforcing = 1\nbadwords = tea coffee\ndictpath = /nowhere\n",
+        ])
+        .run(|data| {
+            let mut settings = Settings::default();
+            let _ = settings.parse(data);
+            // The dictionary may be any file.
+            settings.disable_dict_check();
+            for password in ["", "coffee", "Tr0ub4dor&3 is well known"] {
+                let _ = settings.check(password.as_bytes(), Some(b"Tr0ub4dor&2"), None);
+            }
+        });
 }

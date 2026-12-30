@@ -92,8 +92,9 @@ sd-home-shared, homework, repart, import and pull need libraries as well. resolv
 
 Upstream has a `fuzz-*.c` for most parsers of data from outside, and for 43 of them a corpus in `test/fuzz`. Here each is a unit test with the
 same function under test, named `fuzz_*`. There are more for what this port has in place of a library: journal files, file systems and
-partition tables, certificates, HTTP, structures of a TPM and its event log. A target gets the files of the corpus, and then input
-that `crates/fuzz-harness` makes from them. What counts as a failure: a panic, which includes arithmetic that overflows, a signal, an exit, a
+partition tables, certificates, HTTP, structures of a TPM and its event log, archives, core files, keyboard layouts, international
+names, and the dictionary and the configuration for passwords. A target gets the files of the corpus, and then input that
+`crates/fuzz-harness` makes from them. What counts as a failure: a panic, which includes arithmetic that overflows, a signal, an exit, a
 round that does not end, one that takes too much memory, and rounds that together keep more than a megabyte. The input that did it is written
 to a file. So is the slowest one, if it took longer than 0.2 seconds, but whether that is too long is for you to say.
 

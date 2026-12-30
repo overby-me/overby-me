@@ -113,3 +113,7 @@ mod build;
 #[cfg(test)]
 #[path = "tests/program.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;

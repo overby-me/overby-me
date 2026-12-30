@@ -18,8 +18,10 @@ mod rules;
 mod scanner;
 
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 use sd_basic::Errno;
 use sd_basic::errno::errno_of;
@@ -40,13 +42,17 @@ pub struct Names<'a> {
 /// More than a hundred times the largest file there is.
 const FILE_SIZE_MAX: u64 = 32 * 1024 * 1024;
 
-/// `map_file()` with the errors of its mmap(): an empty file is one as well. A name may lead to a device or a pipe.
-fn read_file(path: &OsStr) -> Result<Vec<u8>, Errno> {
-    let file = std::fs::File::options()
+/// A name may lead to a device or a pipe, which nobody should wait for.
+fn open_file(path: impl AsRef<Path>) -> std::io::Result<File> {
+    File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
-        .map_err(|e| errno_of(&e))?;
+}
+
+/// `map_file()` with the errors of its mmap(): an empty file is one as well.
+fn read_file(path: &OsStr) -> Result<Vec<u8>, Errno> {
+    let file = open_file(path).map_err(|e| errno_of(&e))?;
     let metadata = file.metadata().map_err(|e| errno_of(&e))?;
     match metadata.len() {
         0 => Err(Errno::EINVAL),
@@ -110,3 +116,7 @@ mod cases;
 #[cfg(test)]
 #[path = "tests/keymaps.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;

@@ -70,3 +70,7 @@ pub type Result<T = ()> = std::result::Result<T, Error>;
 fn until_nul(s: &[u8]) -> &[u8] {
     s.split(|b| *b == 0).next().unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;
