@@ -21,19 +21,18 @@ No program is missing. The boot loader and the stubs were only built for x86-64.
 
 ### 100 % Rust
 
-All programs are, but they load C libraries. `tools/check-pure.nu PACKAGE` lists what is left. On 2026-12-30 that were 18 things in the package for
-NixOS: 11 libraries, four parts of the C library, `ring`, which contains C and assembly, and the interfaces to modules that others write in C, for
-PAM and for PKCS#11. With the two options for cryptography below there were 14: OpenSSL, libfido2 and `ring` are gone then, and libcryptsetup is
+All programs are, but they load C libraries. `tools/check-pure.nu PACKAGE` lists what is left. On 2026-12-30 that were 11 things in the package for
+NixOS: four libraries, four parts of the C library, `ring`, which contains C and assembly, and the interfaces to modules that others write in C, for
+PAM and for PKCS#11. With the two options for cryptography below there were 7: OpenSSL, libfido2 and `ring` are gone then, and libcryptsetup is
 only loaded by the token plugins, which are its own. No script is left. The way from there:
 
-1. Being written: libarchive, libcrypt, libpwquality, libxkbcommon, libidn2, libdw with libelf.
-2. Cryptography: libcryptsetup, OpenSSL and `ring`, libfido2. The options `$SYSTEMD_OPTION_CRYPTSETUP=rust` and `$SYSTEMD_OPTION_CRYPTO=rust` choose
+1. Cryptography: libcryptsetup, OpenSSL and `ring`, libfido2. The options `$SYSTEMD_OPTION_CRYPTSETUP=rust` and `$SYSTEMD_OPTION_CRYPTO=rust` choose
    ours, and are off until somebody with experience has reviewed the crates that do it. `sd-crypt`, in place of libcryptsetup, has no LUKS yet either.
-3. What connects to the rest of the system: PAM and PKCS#11. Modules of PAM and those for tokens that others write in C need a C library in the
+2. What connects to the rest of the system: PAM and PKCS#11. Modules of PAM and those for tokens that others write in C need a C library in the
    process that loads them, so that has to be a program of its own, for [PAM](ARCHITECTURE.md#pam) and for [PKCS#11](ARCHITECTURE.md#pkcs11).
    Neither is there yet. libpam and libp11-kit are not needed any more, and the modules of PAM that most services have are there in Rust.
    They wait for a review as well (`$SYSTEMD_OPTION_PAM_MODULES=rust`).
-4. The C library itself, which Rust's standard library stands on. That takes one in Rust, `safety/oxidized/libc`, of which there is only a plan, and
+3. The C library itself, which Rust's standard library stands on. That takes one in Rust, `safety/oxidized/libc`, of which there is only a plan, and
    programs that load nothing at run time.
 
 `libsystemd.so.0`, `libudev.so.1`, and the modules for PAM and NSS are Rust, but the programs that load them bring their own C library.
