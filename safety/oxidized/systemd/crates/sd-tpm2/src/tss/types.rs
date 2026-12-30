@@ -3,6 +3,8 @@
 //! A TPM2B that holds plain bytes is a `Vec<u8>`; its limit is checked when it is read, see `mu`. A TPM2B around a
 //! structure does not exist as a type: `mu::marshal_2b()` and `mu::unmarshal_2b()` add and remove the size.
 
+use sd_basic::memory_util::Erased;
+
 use super::constants::*;
 
 pub type Tpm2bDigest = Vec<u8>;
@@ -190,17 +192,17 @@ impl TpmtPublic {
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct TpmsSensitiveCreate {
-    pub user_auth: Vec<u8>,
-    pub data: Vec<u8>,
+    pub user_auth: Erased,
+    pub data: Erased,
 }
 
 /// `sensitive` is a TPM2B in all variants of the union, `sensitive_type` tells which.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TpmtSensitive {
     pub sensitive_type: TPM2_ALG_ID,
-    pub auth_value: Vec<u8>,
-    pub seed_value: Vec<u8>,
-    pub sensitive: Vec<u8>,
+    pub auth_value: Erased,
+    pub seed_value: Erased,
+    pub sensitive: Erased,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

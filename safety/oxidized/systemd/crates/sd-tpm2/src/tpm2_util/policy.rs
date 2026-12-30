@@ -787,9 +787,9 @@ pub fn tpm2_hmac_key_from_pin(
     };
     let private = TpmtSensitive {
         sensitive_type: TPM2_ALG_KEYEDHASH,
-        auth_value: Vec::new(),
-        seed_value,
-        sensitive: pin.to_vec(),
+        auth_value: Erased::default(),
+        seed_value: seed_value.into(),
+        sensitive: pin.to_vec().into(),
     };
     tpm2_load_external(c, session, &public, Some(&private))
         .map_err(|e| sd_basic::log_error_errno!(e, "Failed to load PIN into TPM2"))

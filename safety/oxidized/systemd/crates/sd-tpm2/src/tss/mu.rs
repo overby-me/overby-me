@@ -126,10 +126,29 @@ pub fn put_2b(out: &mut Vec<u8>, v: &[u8]) {
     out.extend_from_slice(v);
 }
 
-/// A TPM2B around a structure, such as TPM2B_PUBLIC.
+/// A TPM2B around a structure, such as TPM2B_PUBLIC. Not in a buffer of its own, where secrets would stay behind.
+///
+/// # Panics
+/// As `put_2b()`.
+#[expect(clippy::expect_used, reason = "as in put_2b()")]
+pub fn put_marshalled(out: &mut Vec<u8>, v: &impl Marshal) {
+    let start = out.len();
+    put_u16(out, 0);
+    v.marshal(out);
+    let size = u16::try_from(out.len() - start - 2).expect("TPM2B longer than 65535 bytes");
+    out[start..start + 2].copy_from_slice(&size.to_be_bytes());
+}
+
 pub fn marshal_2b(v: &impl Marshal) -> Vec<u8> {
     let mut out = Vec::new();
-    put_2b(&mut out, &v.to_bytes());
+    put_marshalled(&mut out, v);
+    out
+}
+
+/// `marshal_2b()` for a structure with secrets, with so much room that the buffer does not have to grow: that would leave a copy.
+pub fn marshal_secret_2b(v: &impl Marshal) -> Vec<u8> {
+    let mut out = Vec::with_capacity(TPM2_MAX_COMMAND_SIZE);
+    put_marshalled(&mut out, v);
     out
 }
 

@@ -272,19 +272,17 @@ pub fn tpm2_seal_data(
         },
         unique: TpmuPublicId::KeyedHash(vec![0; data.len()]),
     };
-    let mut hmac_sensitive = TpmsSensitiveCreate {
-        user_auth: Vec::new(),
-        data: data.to_vec(),
+    let hmac_sensitive = TpmsSensitiveCreate {
+        user_auth: Erased::default(),
+        data: data.to_vec().into(),
     };
-    let r = tpm2_create(
+    let (public, private) = tpm2_create(
         c,
         primary,
         encryption_session,
         &hmac_template,
         Some(&hmac_sensitive),
-    );
-    drop(Erased::from(std::mem::take(&mut hmac_sensitive.data)));
-    let (public, private) = r?;
+    )?;
     Ok((tpm2_marshal_public(&public), tpm2_marshal_private(&private)))
 }
 

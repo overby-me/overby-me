@@ -29,3 +29,7 @@ pub use policy::*;
 pub use prediction::*;
 pub use seal::*;
 pub use templates::*;
+
+#[cfg(test)]
+#[path = "../tests/secrets.rs"]
+mod secrets;

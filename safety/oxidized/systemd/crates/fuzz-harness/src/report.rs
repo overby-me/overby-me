@@ -14,6 +14,8 @@ use std::sync::atomic::{
 use std::sync::{Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::secrets;
+
 /// What runs right now, for those who cannot be given it.
 static DATA: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 static LEN: AtomicUsize = AtomicUsize::new(0);
@@ -62,6 +64,20 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if secrets::is_watched() {
+            // Without the help of the system, which would not say whether it has moved it.
+            // SAFETY: the alignment was right before.
+            let new = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+            // SAFETY: as promised by the caller.
+            let p = unsafe { self.alloc(new) };
+            if !p.is_null() {
+                // SAFETY: both have as many bytes.
+                unsafe { p.copy_from_nonoverlapping(ptr, layout.size().min(new_size)) };
+                // SAFETY: nobody uses the old one any more.
+                unsafe { self.dealloc(ptr, layout) };
+            }
+            return p;
+        }
         count(new_size);
         LIVE.fetch_sub(
             layout.size() as i64 * i64::from(ACTIVE.load(Relaxed)),
@@ -72,6 +88,10 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if secrets::is_watched() {
+            // SAFETY: as promised by the caller.
+            unsafe { secrets::look_at(ptr, layout.size()) };
+        }
         LIVE.fetch_sub(
             layout.size() as i64 * i64::from(ACTIVE.load(Relaxed)),
             Relaxed,

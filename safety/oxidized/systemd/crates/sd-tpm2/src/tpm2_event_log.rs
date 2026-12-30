@@ -1,4 +1,5 @@
-//! stand-in of tpm-d until tpm-a's is there
+//! `src/shared/tpm2-event-log.c`: the types of the events that firmware and boot loaders log, and their names.
+
 pub const EV_PREBOOT_CERT: u32 = 0x00000000;
 pub const EV_POST_CODE: u32 = 0x00000001;
 pub const EV_NO_ACTION: u32 = 0x00000003;

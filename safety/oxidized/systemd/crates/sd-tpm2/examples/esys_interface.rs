@@ -426,8 +426,8 @@ unsafe fn sensitive_create(structure: Void) -> Result<TpmsSensitiveCreate> {
     let mut r = Reader::new(&data);
     r.u16()?;
     Ok(TpmsSensitiveCreate {
-        user_auth: r.tpm2b(TPM2B_AUTH_MAX)?,
-        data: r.tpm2b(TPM2B_SENSITIVE_DATA_MAX)?,
+        user_auth: r.tpm2b(TPM2B_AUTH_MAX)?.into(),
+        data: r.tpm2b(TPM2B_SENSITIVE_DATA_MAX)?.into(),
     })
 }
 
@@ -585,9 +585,9 @@ export! {
         } else {
             Some(TpmtSensitive {
                 sensitive_type: r.u16()?,
-                auth_value: r.tpm2b(TPM2B_AUTH_MAX)?,
-                seed_value: r.tpm2b(TPM2B_DIGEST_MAX)?,
-                sensitive: r.tpm2b(TPM2B_PRIVATE_KEY_RSA_MAX)?,
+                auth_value: r.tpm2b(TPM2B_AUTH_MAX)?.into(),
+                seed_value: r.tpm2b(TPM2B_DIGEST_MAX)?.into(),
+                sensitive: r.tpm2b(TPM2B_PRIVATE_KEY_RSA_MAX)?.into(),
             })
         };
         // Older programs pass the handle of the TPM.

@@ -61,8 +61,8 @@ fn long_auth_value() {
     assert_eq!(**owner.auth.borrow(), long);
 
     let sensitive = TpmsSensitiveCreate {
-        user_auth: long,
-        data: vec![7],
+        user_auth: long.into(),
+        data: vec![7].into(),
     };
     let p = Esys::create_parameters(&sensitive, &srk_template(false));
     let expected = [&[0, 37, 0, 32][..], &digest, &[0, 1, 7]].concat();
@@ -213,8 +213,8 @@ fn seal_with(rsa: bool) {
         unique: TpmuPublicId::KeyedHash(Vec::new()),
     };
     let sensitive = TpmsSensitiveCreate {
-        user_auth: b"pin".to_vec(),
-        data: b"the secret".to_vec(),
+        user_auth: b"pin".to_vec().into(),
+        data: b"the secret".to_vec().into(),
     };
     let (private, public) = e
         .create(&primary, [Some(&crypt), None, None], &sensitive, &template)

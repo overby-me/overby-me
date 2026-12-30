@@ -72,11 +72,14 @@ pub fn hash(alg: TPM2_ALG_ID, parts: &[&[u8]]) -> Option<Vec<u8>> {
 
 pub fn hmac(alg: TPM2_ALG_ID, key: &[u8], parts: &[&[u8]]) -> Option<Vec<u8>> {
     let size = block_size(alg);
-    let mut block = if key.len() > size {
-        hash(alg, &[key])?
+    let mut block = Vec::with_capacity(size);
+    if key.len() > size {
+        let digest = hash(alg, &[key])?;
+        block.extend_from_slice(&digest);
+        erase(digest);
     } else {
-        key.to_vec()
-    };
+        block.extend_from_slice(key);
+    }
     block.resize(size, 0);
     let pass = |padding: u8, parts: &[&[u8]]| {
         let padded: Vec<u8> = block.iter().map(|b| b ^ padding).collect();
@@ -88,6 +91,7 @@ pub fn hmac(alg: TPM2_ALG_ID, key: &[u8], parts: &[&[u8]]) -> Option<Vec<u8>> {
     };
     let inner = pass(0x36, parts)?;
     let outer = pass(0x5c, &[&inner]);
+    erase(inner);
     erase(block);
     outer
 }
@@ -98,7 +102,9 @@ fn erase(mut v: Vec<u8>) {
 
 /// Cuts off what is too much, and clears the unused bits of the first octet.
 fn trim(mut key: Vec<u8>, bits: usize) -> Vec<u8> {
-    key.truncate(bits.div_ceil(8));
+    let size = bits.div_ceil(8);
+    sd_basic::memory_util::explicit_bzero_safe(&mut key[size..]);
+    key.truncate(size);
     if bits % 8 != 0 {
         key[0] &= (1 << (bits % 8)) - 1;
     }
@@ -114,7 +120,7 @@ pub fn kdfa(
     context_v: &[u8],
     bits: usize,
 ) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(bits.div_ceil(8) + digest_size(alg)?);
     let mut counter = 1u32;
     while out.len() < bits.div_ceil(8) {
         let bits = (bits as u32).to_be_bytes();
@@ -126,7 +132,9 @@ pub fn kdfa(
             context_v,
             &bits,
         ];
-        out.extend(hmac(alg, key, &parts)?);
+        let digest = hmac(alg, key, &parts)?;
+        out.extend_from_slice(&digest);
+        erase(digest);
         counter += 1;
     }
     Some(trim(out, bits))
@@ -141,20 +149,14 @@ pub fn kdfe(
     party_v: &[u8],
     bits: usize,
 ) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(bits.div_ceil(8) + digest_size(alg)?);
     let mut counter = 1u32;
     while out.len() < bits.div_ceil(8) {
-        out.extend(hash(
-            alg,
-            &[
-                &counter.to_be_bytes(),
-                z,
-                label.as_bytes(),
-                &[0],
-                party_u,
-                party_v,
-            ],
-        )?);
+        let counter_bytes = counter.to_be_bytes();
+        let parts = [&counter_bytes, z, label.as_bytes(), &[0], party_u, party_v];
+        let digest = hash(alg, &parts)?;
+        out.extend_from_slice(&digest);
+        erase(digest);
         counter += 1;
     }
     Some(trim(out, bits))

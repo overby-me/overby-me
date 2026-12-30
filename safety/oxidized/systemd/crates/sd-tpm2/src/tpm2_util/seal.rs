@@ -14,7 +14,9 @@ use super::*;
 use crate::log_debug_synthetic;
 use crate::tss::esys::Tr;
 use crate::tss::hash::{hash, hmac, kdfa, kdfe};
-use crate::tss::mu::{Marshal, Reader, marshal_2b, put_2b, put_u32, unmarshal_2b};
+use crate::tss::mu::{
+    Marshal, Reader, marshal_2b, marshal_secret_2b, put_2b, put_u32, unmarshal_2b,
+};
 use crate::tss::*;
 
 /// Our own format for a sealed object: the private part, the public part, and the seed if the TPM did not create the
@@ -140,24 +142,14 @@ fn tpm2_calculate_seal_private(
         kdfa(alg, seed, "INTEGRITY", &[], &[], bits_integrity).ok_or(Errno::EOPNOTSUPP)?,
     );
 
+    let auth_value = pin.map(|pin| tpm2_auth_value_from_pin(alg, pin));
     let sensitive = TpmtSensitive {
         sensitive_type: TPM2_ALG_KEYEDHASH,
-        auth_value: pin
-            .map(|pin| tpm2_auth_value_from_pin(alg, pin))
-            .transpose()?
-            .unwrap_or_default(),
-        seed_value: seed.to_vec(),
-        sensitive: secret.to_vec(),
+        auth_value: auth_value.transpose()?.unwrap_or_default().into(),
+        seed_value: seed.to_vec().into(),
+        sensitive: secret.to_vec().into(),
     };
-    let marshalled_sensitive = Erased::from(marshal_2b(&sensitive));
-    drop(
-        [
-            sensitive.auth_value,
-            sensitive.seed_value,
-            sensitive.sensitive,
-        ]
-        .map(Erased::from),
-    );
+    let marshalled_sensitive = Erased::from(marshal_secret_2b(&sensitive));
 
     let sym_alg = tpm2_sym_alg_to_string(symmetric.algorithm).ok_or(Errno::EOPNOTSUPP)?;
     let sym_mode = tpm2_sym_mode_to_string(symmetric.mode).ok_or(Errno::EOPNOTSUPP)?;
@@ -414,20 +406,18 @@ fn seal(
             unique: TpmuPublicId::KeyedHash(vec![0; TPM2_SHA256_DIGEST_SIZE]),
         };
         let sensitive = TpmsSensitiveCreate {
-            user_auth: user_auth.to_vec(),
-            data: data.to_vec(),
+            user_auth: user_auth.clone(),
+            data: data.to_vec().into(),
         };
 
         log_debug!("Creating HMAC key on TPM for shard {shard}.");
-        let created = tpm2_create(
+        let (public, private) = tpm2_create(
             c,
             &primary_handle,
             Some(&encryption_session),
             &template,
             Some(&sensitive),
-        );
-        drop([sensitive.user_auth, sensitive.data].map(Erased::from));
-        let (public, private) = created?;
+        )?;
 
         log_debug!("Marshalling private and public part of HMAC key for shard {shard}.");
         blobs.push(tpm2_marshal_blob(&public, &private, &[]));

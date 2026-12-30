@@ -10,7 +10,8 @@ use sd_basic::random_util::random_bytes;
 use super::constants::*;
 use super::hash::{aes_cfb, digest_size, hash, hmac, kdfa, kdfe};
 use super::mu::{
-    Marshal, Reader, marshal_2b, put_2b, put_digest_list, put_u16, put_u32, unmarshal_2b,
+    Marshal, Reader, marshal_2b, marshal_secret_2b, put_2b, put_digest_list, put_u16, put_u32,
+    unmarshal_2b,
 };
 use super::rc::Tss2Rc;
 use super::tcti::Tcti;
@@ -341,6 +342,8 @@ impl Esys {
     }
 
     fn execute(&self, mut c: Command<'_>) -> Result<Response> {
+        // There may be secrets in it, and not every session encrypts.
+        let mut parameters = Erased::from(std::mem::take(&mut c.parameters));
         let sessions: Vec<&Tr> = c.sessions.iter().flatten().copied().collect();
         if c.sessions[..c.n_auth].iter().any(Option::is_none) {
             return Err(Tss2Rc::ESYS_BAD_VALUE);
@@ -401,7 +404,7 @@ impl Esys {
                 &state.session_value,
                 &s.nonce_caller,
                 &s.nonce_tpm,
-                &mut c.parameters,
+                &mut parameters,
                 true,
             )?;
         }
@@ -420,7 +423,7 @@ impl Esys {
             v
         };
 
-        let mut auths = Vec::new();
+        let mut auths = Vec::with_capacity(TPM2_MAX_COMMAND_SIZE);
         for (i, tr) in sessions.iter().enumerate() {
             put_u32(&mut auths, tr.handle);
             let (Some(s), Some(state)) = (tr.session(), &states[i]) else {
@@ -443,7 +446,7 @@ impl Esys {
             let code = c.code.to_be_bytes();
             let mut parts: Vec<&[u8]> = vec![&code];
             parts.extend(names.iter().map(Vec::as_slice));
-            parts.push(&c.parameters);
+            parts.push(&parameters);
             let cp_hash = hash(s.auth_hash, &parts).ok_or(Tss2Rc::ESYS_NOT_IMPLEMENTED)?;
             let h = hmac(
                 s.auth_hash,
@@ -460,14 +463,12 @@ impl Esys {
             put_2b(&mut auths, &h);
         }
 
-        let mut body = Vec::new();
-        c.handles.iter().for_each(|h| put_u32(&mut body, h.handle));
+        let auths = Erased::from(auths);
+        let mut size = 10 + 4 * c.handles.len() + parameters.len();
         if !sessions.is_empty() {
-            put_u32(&mut body, auths.len() as u32);
-            body.extend(&auths);
+            size += 4 + auths.len();
         }
-        body.extend(&c.parameters);
-        let mut command = Vec::with_capacity(10 + body.len());
+        let mut command = Vec::with_capacity(size);
         put_u16(
             &mut command,
             if sessions.is_empty() {
@@ -476,14 +477,19 @@ impl Esys {
                 TPM2_ST_SESSIONS
             },
         );
-        put_u32(&mut command, 10 + body.len() as u32);
+        put_u32(&mut command, size as u32);
         put_u32(&mut command, c.code);
-        command.extend(&body);
-        sd_basic::memory_util::explicit_bzero_safe(&mut body);
+        for h in c.handles {
+            put_u32(&mut command, h.handle);
+        }
+        if !sessions.is_empty() {
+            put_u32(&mut command, auths.len() as u32);
+            command.extend_from_slice(&auths);
+        }
+        command.extend_from_slice(&parameters);
+        let command = Erased::from(command);
 
-        let response = self.transceive(&command);
-        sd_basic::memory_util::explicit_bzero_safe(&mut command);
-        let response = Erased::from(response?);
+        let response = Erased::from(self.transceive(&command)?);
         self.parse_response(&c, &sessions, &states, &response)
     }
 
@@ -762,14 +768,11 @@ impl Esys {
     }
 
     fn create_parameters(sensitive: &TpmsSensitiveCreate, public: &TpmtPublic) -> Vec<u8> {
-        let mut sensitive = TpmsSensitiveCreate {
-            user_auth: adapt_auth(&sensitive.user_auth, public.name_alg).to_vec(),
+        let sensitive = TpmsSensitiveCreate {
+            user_auth: adapt_auth(&sensitive.user_auth, public.name_alg),
             data: sensitive.data.clone(),
         };
-        let mut p = marshal_2b(&sensitive);
-        for secret in [&mut sensitive.user_auth, &mut sensitive.data] {
-            sd_basic::memory_util::explicit_bzero_safe(secret);
-        }
+        let mut p = marshal_secret_2b(&sensitive);
         p.extend(marshal_2b(public));
         put_2b(&mut p, &[]);
         put_u32(&mut p, 0);
@@ -829,7 +832,7 @@ impl Esys {
         public: &TpmtPublic,
         hierarchy: TPM2_HANDLE,
     ) -> Result<Tr> {
-        let mut p = private.map_or_else(|| vec![0, 0], marshal_2b);
+        let mut p = private.map_or_else(|| vec![0, 0], marshal_secret_2b);
         p.extend(marshal_2b(public));
         put_u32(&mut p, hierarchy);
         let response = self.execute(Command {

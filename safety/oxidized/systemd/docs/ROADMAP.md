@@ -117,13 +117,15 @@ What is missing in a program is an entry in [DEVIATIONS.md](DEVIATIONS.md) with 
 
 - **Security.** Memory safety covers what is Rust. What was written anew instead of using a library that many eyes have seen deserves
   a review by a person who knows the subject: the seccomp compiler, the HTTP servers and clients, the PAM stacks and
-  modules, the TPM command layer, the PKCS#7 writer, the boot loader, and the 2,400 `unsafe` blocks. An automated review on 2026-12-29 went
+  modules, the TPM command layer, the PKCS#7 writer, the boot loader, and the 2,900 `unsafe` blocks. An automated review on 2026-12-29 went
   through the boot loader and the stub, certificates, seccomp filters, the two C libraries and 100 of the `unsafe` blocks. It found six
-  mistakes, all fixed: a changed copy of a trusted certificate was accepted, for example, and conditions on socket calls were missing in filters for 32-bit programs. Left
-  from it:
+  mistakes, all fixed: a changed copy of a trusted certificate was accepted, for example, and conditions on socket calls were missing in filters
+  for 32-bit programs. A second one on 2026-12-30 went through `sd-compress`, the patterns of `--grep=`, and `sd-tpm2` above the command
+  layer. What it found is fixed as well: patterns and log messages that kept the matcher busy without an end, memory for each block of an .xz
+  file, secrets that stayed behind in memory that was given back, and loops that ended only if the TPM wanted it. Left from the two:
   - `pidref_safe_fork()` with `CLOSE_ALL_FDS` or `PACK_FDS` relies on its caller and is not `unsafe`: the child closes descriptors that its copies of
     values of the parent still own, so it has to execute something or to exit. About 50 places use it.
-  - Not looked at: `sd-compress`, the patterns of `--grep=`, and most of `sd-tpm2` above the command layer.
+  - Secrets on the stack are not erased, only those on the heap. C erases some of its variables there, too.
 - **Cryptography without OpenSSL** is there but off (`CRYPTO=rust`). Before anybody turns it on a person who knows the subject has to review the
   crates and what is ours, such as the X.509 code of `sd-tls`, in the order that [ARCHITECTURE.md](ARCHITECTURE.md#cryptography) has for that.
 - **Fuzzing.** Each of upstream's targets is there and runs for a moment in the check of the unit tests. Somebody has to let `just fuzz` run for

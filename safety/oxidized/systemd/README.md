@@ -58,7 +58,7 @@ On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daem
 In numbers:
 
 - 183 crates with about 850,000 lines, unit tests and generated tables included
-- About 3,590 unit tests, and 169 more that need privileges, a TPM, upstream's programs or time and are ignored by `cargo test`. A Nix check
+- About 3,960 unit tests, and 335 more that need privileges, a TPM, upstream's programs or time and are ignored by `cargo test`. A Nix check
   runs all of them in a virtual machine
 - All 43 of upstream's fuzz corpora are among them, each with input that is made from it
 - The programs were compared with C directly as well, over tens of thousands of command lines and calls. A Nix check does that with the
@@ -86,7 +86,7 @@ All code in this repository is. There are four things to know:
 - Libraries that are not reimplemented are loaded when they are needed, as upstream does it: OpenSSL, libcryptsetup,
   PAM and others. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#libraries-loaded-at-run-time) has the list.
   What they do with data from outside is as safe as they are.
-- System calls and these libraries take `unsafe` blocks, about 2,300 of them. Each has a comment that says why it is sound.
+- System calls and these libraries take `unsafe` blocks, about 2,900 of them. Each has a comment that says why it is sound.
 
 ## Build
 

@@ -459,7 +459,14 @@ pub fn tpm2_pcr_read(c: &Tpm2Context, selection: &TpmlPcrSelection) -> Result<Ve
             tpm2_log_debug_pcr_value(&v, "");
             values.push(v);
         }
+        let weight = tpm2_tpml_pcr_selection_weight(&remaining);
         tpm2_tpml_pcr_selection_sub(&mut remaining, &current_read);
+        if tpm2_tpml_pcr_selection_weight(&remaining) == weight {
+            return Err(log_debug_synthetic!(
+                Errno::ENOTRECOVERABLE,
+                "TPM returned none of the PCRs it was asked for."
+            ));
+        }
     }
 
     tpm2_sort_pcr_values(&mut values);

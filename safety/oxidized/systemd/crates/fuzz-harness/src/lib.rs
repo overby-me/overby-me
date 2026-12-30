@@ -15,10 +15,15 @@
 //! After a panic the run goes on, and names each place where one happened once.
 //!
 //! With the compiler flags of `just fuzz` the run remembers input that reaches new code and makes more from it.
+//!
+//! Because it has the allocator [`leaks`] is here, too: it finds secrets that were not erased.
 
 mod coverage;
 mod mutate;
 mod report;
+mod secrets;
+
+pub use secrets::leaks;
 
 use coverage::Coverage;
 use mutate::{Mutator, Random};

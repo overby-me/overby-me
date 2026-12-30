@@ -46,17 +46,14 @@ fn specification_date(info: &Tpm2VendorInfo) -> Option<u64> {
     tm.tm_mday = i32::try_from(info.day_of_year).ok()?;
     // SAFETY: the pointer is valid.
     let t = unsafe { libc::timegm(&raw mut tm) };
-    let t = match u64::try_from(t) {
-        Ok(v) => v,
-        Err(_) => {
-            log_debug_errno_field!(
-                Errno::ERANGE,
-                "Failed to convert the specification date, ignoring."
-            );
-            return None;
-        }
-    };
-    Some(t * USEC_PER_SEC)
+    let usec = (u64::try_from(t).ok()).and_then(|t| t.checked_mul(USEC_PER_SEC));
+    if usec.is_none() {
+        log_debug_errno_field!(
+            Errno::ERANGE,
+            "Failed to convert the specification date, ignoring."
+        );
+    }
+    usec
 }
 
 pub fn verb_identify_tpm2(o: OutputOptions) -> Result<i32> {
@@ -258,4 +255,26 @@ pub fn verb_srk() -> Result<i32> {
         .and_then(|()| out.flush())
         .map_err(|e| log_error_errno!(e, "Failed to write SRK to stdout"))?;
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_of_specifications() {
+        let date = |year, day_of_year| {
+            specification_date(&Tpm2VendorInfo {
+                year,
+                day_of_year,
+                ..Default::default()
+            })
+        };
+        assert_eq!(date(2019, 32), Some(1_548_979_200 * USEC_PER_SEC));
+        assert_eq!(date(1899, 1), None);
+        assert_eq!(date(1960, 1), None);
+        // More microseconds than there are numbers
+        assert_eq!(date(2_000_000, 1), None);
+        assert_eq!(date(u32::MAX, 1), None);
+    }
 }

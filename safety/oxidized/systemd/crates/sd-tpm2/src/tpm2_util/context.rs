@@ -263,6 +263,17 @@ fn command_code(cca: TPMA_CC) -> TPM2_CC {
     cca & TPMA_CC_COMMANDINDEX_MASK
 }
 
+/// What to ask for next if there is `more` than what ended with `last`. `None` for a TPM that does not get any further, which would
+/// keep us forever.
+fn next_property(more: bool, current: u32, last: u32) -> Option<u32> {
+    let next = last.checked_add(1).filter(|_| more)?;
+    if next <= current {
+        log_debug!("TPM bug: says that there is more, but does not tell it.");
+        return None;
+    }
+    Some(next)
+}
+
 fn cache_capabilities(esys: Esys, tcti: (String, String)) -> Result<Inner> {
     let mut capability_algorithms = Vec::new();
     let mut current = u32::from(TPM2_ALG_RSA);
@@ -272,11 +283,10 @@ fn cache_capabilities(esys: Esys, tcti: (String, String)) -> Result<Inner> {
             break;
         };
         let Some(last) = a.last() else { break };
-        current = u32::from(last.alg) + 1;
+        let next = next_property(more, current, u32::from(last.alg));
         capability_algorithms.extend(a);
-        if !more {
-            break;
-        }
+        let Some(next) = next else { break };
+        current = next;
     }
 
     let mut capability_commands = Vec::new();
@@ -287,11 +297,10 @@ fn cache_capabilities(esys: Esys, tcti: (String, String)) -> Result<Inner> {
             break;
         };
         let Some(last) = a.last() else { break };
-        current = command_code(*last) + 1;
+        let next = next_property(more, current, command_code(*last));
         capability_commands.extend(a);
-        if !more {
-            break;
-        }
+        let Some(next) = next else { break };
+        current = next;
     }
 
     let mut capability_ecc_curves = Vec::new();
@@ -307,11 +316,10 @@ fn cache_capabilities(esys: Esys, tcti: (String, String)) -> Result<Inner> {
             break;
         };
         let Some(last) = a.last() else { break };
-        current = u32::from(*last) + 1;
+        let next = next_property(more, current, u32::from(*last));
         capability_ecc_curves.extend(a);
-        if !more {
-            break;
-        }
+        let Some(next) = next else { break };
+        current = next;
     }
 
     let (more, c) = get_capability(&esys, TPM2_CAP_PCRS, 0, 1)?;
@@ -404,12 +412,11 @@ pub fn tpm2_get_capability_handles(
             break;
         };
         let Some(last) = list.last() else { break };
-        current = last + 1;
+        let next = next_property(more, current, *last);
         max = max.saturating_sub(list.len() as u32);
         handles.extend(list);
-        if !more {
-            break;
-        }
+        let Some(next) = next else { break };
+        current = next;
     }
     Ok(handles)
 }
@@ -544,3 +551,7 @@ pub fn tpm2_context_new_or_warn(device: Option<&str>) -> Result<Tpm2Context> {
         _ => log_error_errno!(e, "Failed to create TPM2 context"),
     })
 }
+
+#[cfg(test)]
+#[path = "../tests/context.rs"]
+pub(crate) mod tests;
