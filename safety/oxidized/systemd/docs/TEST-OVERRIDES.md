@@ -318,6 +318,7 @@ themselves. TEST names are subtests that passed in a VM with our program in upst
 | shutdown | 10 | 7 | 48 of 49, 72 messages with devices left over | 21 units, TEST-09, TEST-64, TEST-82 among them |
 | sleep | 11 | 4 | 8, 24 lines of a probe that suspends | none sleeps |
 | sysctl | 19 | 3 | 49 | TEST-87 sysctl |
+| systemd-boot, systemd-stub | | 96 | [in QEMU](TESTING.md#the-boot-loader): 212 of 213 setups, where C crashes in the other one, and 252 of 254 random disks, where the other two were the same when repeated; the stub 198 of 201 images, and 390 of 400 random ones | nixpkgs' 21 of `systemd-boot-*`; TEST-09, 18, 50, 54, 70, 86, 87, 90, 91 and 92, which boot through UEFI |
 | sysext | 81 | 5 | 124, 36 Varlink calls, 94 in a VM | TEST-50 sysext |
 | systemctl | 6 | 10 | read-only verbs, and what enable and its siblings write; not counted | TEST-26 and most others |
 | timedated, timedatectl, timesyncd | 205 | 10 | 11, 33, 9; 71 lines with a time server | TEST-45, TEST-30 |

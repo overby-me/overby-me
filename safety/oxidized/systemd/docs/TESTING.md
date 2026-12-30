@@ -334,7 +334,7 @@ see `comparisons/default.nix`:
 nu comparisons/compare.nu --reference PRISTINE --ours OURS --corpus SYSTEMD/test --random 5000 --seed 7 calendar load tmpfiles
 ```
 
-The scripts for daemons, for what talks to them and for images are not in the repository, see [ROADMAP.md](ROADMAP.md#5-keeping-it-right).
+The scripts for daemons, for what talks to them, for images and for the [boot loader](#the-boot-loader) are not in the repository, see [ROADMAP.md](ROADMAP.md#5-keeping-it-right).
 
 What makes such a comparison worth something:
 
@@ -383,6 +383,21 @@ let u = import ./upstream {inherit pkgs;}; in {
 A program that is linked against `/nix/store` has to find its interpreter and libraries in the image: set the interpreter to
 `/lib64/ld-linux-x86-64.so.2` and the RUNPATH to `/usr/lib`. For a script of your own, give it the path of an upstream script in the
 tree, such as `TREE/usr/lib/systemd/tests/testdata/units/TEST-74-AUX-UTILS.zz-mine.sh`, and name it with `--match-subtest`.
+
+### The boot loader
+
+What can be asked without a firmware is in the unit tests, with `$BOOT_LOADER`. The rest was compared in QEMU: the same disk, variables and
+keys for both programs, then what they drew on the serial console, the variables, the TPM's event log, and the files on the ESP. Instead of
+a kernel the boot loader starts a small EFI program that prints its options, its initrd and all of that to `-debugcon`.
+
+- nixpkgs' OVMF with Secure Boot wants `-machine q35,smm=on,hpet=off,kernel-irqchip=split -smp 2 -global ICH9-LPC.disable_s3=1
+  -global driver=cfi.pflash01,property=secure,value=on`. Without these it stops now and then, with a TPM most of the time, and with
+  upstream's program as well.
+- QEMU looks like a virtual machine in two places. For keys that are enrolled after a warning only, and for the `LoaderTime*USec` variables, take
+  `-cpu host,-hypervisor` and a table of your own for SMBIOS type 0.
+- PCR 4 has the hash of the boot loader itself. Mask that one event, not the PCR.
+- Random seeds are the same with `-cpu qemu64`, which has no random numbers, `-rtc base=...,clock=vm`, and a `LoaderSystemToken`.
+- For HTTP the firmware needs the driver, which Fedora's has. `-netdev user,restrict=on,guestfwd=...` keeps all of it in the machine.
 
 ## Debugging
 
