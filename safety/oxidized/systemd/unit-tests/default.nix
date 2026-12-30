@@ -119,6 +119,14 @@
     tar -xOf ${pkgs.icu.src} --wildcards '*/IdnaTestV2.txt' >$out
   '';
 
+  # Broken file systems, from the tests of the programs that check them.
+  damagedImages = with pkgs; [
+    (srcOnly e2fsprogs)
+    (srcOnly btrfs-progs)
+    (srcOnly exfatprogs)
+    "${testsOfLibraries.util-linux}/src/tests/ts/fuzzers/test_blkid_fuzz_files"
+  ];
+
   testsOfLibraries = import ./tests-of-libraries.nix {inherit pkgs;};
 
   # These are the outputs for compiling.
@@ -214,6 +222,7 @@ in
         keyutils
         lvm2
         lz4
+        mdadm
         mtdutils
         nilfs-utils
         nghttp2
@@ -267,6 +276,8 @@ in
         LIMBO = "${testsOfLibraries.limbo}/limbo.json";
         LIBCRACK = "${lib.getLib pkgs.cracklib}/lib/libcrack.so.2";
         CRACKLIB_DICT = "${lib.getLib pkgs.cracklib}/share/cracklib/pw_dict";
+        UTIL_LINUX_TESTS = testsOfLibraries.util-linux;
+        DAMAGED_IMAGES = lib.concatStringsSep ":" damagedImages;
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
         ELFUTILS = "${lib.getLib pkgs.elfutils}/lib";
         CORE_DUMPS = coreDumps;

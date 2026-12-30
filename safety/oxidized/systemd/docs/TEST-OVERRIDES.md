@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 312 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 333 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -179,6 +179,12 @@ three more.
 | tpm2-tss 4.2.2, transports to a device and to swtpm | written anew | 43 | 21 | 21 | its own replace `read()`, `write()` and `poll()` while they are linked, and set private variables. 22 are for `NULL`, the size of C's structures, `/dev/tpm0` of the machine, and functions that systemd does not call |
 | tpm2-tss 4.2.2, other transports, and what loads them | not run | 158 | 0 | 0 | they stay drivers in C, and `tpm2_util` loads them in another way. FAPI and SAPI, which systemd does not use, are not counted |
 | libbpf 1.8.0, `ringbuf`, `ringbuf_multi` and `cgroup_link` of the selftests in Linux 7.4 | run | 7 | 6 | 6 | `ringbuf_overwrite_mode` does not read from the ring buffer. The other selftests are not counted: they are for the kernel, or for loading programs that clang has compiled, relocations, and skeletons. `crates/sd-bpf` puts the instructions together, and has no such file |
+| util-linux 2.42.4, `blkid`, `partx` and `wipefs` | run | 187 | 169 | 169 | 11 for a cache of all devices, which systemd does not use, 4 for ioctls about partitions that never look at a disk, 2 for RAID that fail with its own library as well, which the tests know, 1 for a list of all names |
+| util-linux 2.42.4, `fdisk`, `sfdisk` and `libfdisk` | run | 158 | 58 | 58 | [below](#tests-of-util-linux). There are no tests of `cfdisk` |
+| util-linux 2.42.4, `libmount` | data | 117 | 12 | 12 | 42 for changing strings with options, 25 for mounting, 15 for finding and copying entries of a table, 4 for the difference of two tables, 1 for changing fstab, 18 for its private functions. Of `optstr-flags` only the line about the flags of the kernel. The same with Python is not counted |
+| util-linux 2.42.4, findings of its fuzzers for libblkid and libmount | data | 9 | 9 | 9 | |
+| util-linux 2.42.4, `libsmartcols` | not run | 90 | 0 | 0 | nothing of ours stands in for it: systemd has its own tables, `format-table.c` |
+| broken file systems from the tests of e2fsprogs 1.47.4, btrfs-progs 7.3 and exfatprogs 1.4.4 | data | 425 | 425 | 425 | they are for programs that repair them. Here libblkid and ours have to say the same about each, to up to 23 questions, and something is found on 337. What crashes or never ends fails |
 
 ### Tests of p11-kit
 
@@ -208,6 +214,22 @@ The handles of ESYS are numbers in C, and values in ours, so the library in betw
 that is saved to a context and loaded again: systemd only does that with keys. libtss2-mu converts between C's structures and ours for the tests of
 ESYS, and reads and writes the structures of C once more in those of the structures. With the library of the TSS, 97 of the 103 programs for a TPM pass,
 and 6 skip themselves, as libtpms and swtpm do not have what they are about.
+
+### Tests of util-linux
+
+Its scripts and programs run unchanged, but with other libraries beside the programs. `libblkid.so.1` is an example of sd-blkid. `libfdisk.so.1` is that
+of util-linux with another driver for GUID partition tables, `unit-tests/libfdisk.c`: programs like `sfdisk` need a hundred functions for questions,
+scripts and output that have no counterpart here. What `gpt.c` does is done in memory first, for its messages, and to choose what the user leaves
+open, which systemd-repart never does. But what the programs see, whether something is an error, and what is written comes from sd-fdisk. Some of the
+tests compare the bytes on the disk.
+
+Each script runs a third time without ours: then a program ends as soon as it needs it. Only cases that fail this way count. Of the 158 about
+partition tables 93 are about those of DOS, BSD and Sun, of which systemd-repart only knows that they are there, 5 are scripts that `sfdisk` refuses
+before there is a table, 1 sorts partitions, and 1 compares nothing. The five that are named after alignment are about DOS, so ours has no part in them.
+Those of `sfdisk` for GPT use a disk with physical sectors of 4096 bytes.
+
+What they found: attributes were refused if they had `RequiredPartition` without its second `i`, as `sfdisk` wrote it until 2.28 and still reads it, or numbers
+in hexadecimal. A number with a zero in front was taken for a decimal one. systemd-repart writes neither.
 
 ### Ignored unit tests
 
@@ -248,7 +270,8 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 1 | sd-basic, btrfs | root and a loop device |
 | 1 | sd-machine-shared | root in a VM |
 | 1 | nss-resolve | a sandbox with a fake resolved |
-| 8 | sd-blkid, compared with libblkid | `$LIBBLKID`, `$BLKID_IMAGES`, and one `$STEP` |
+| 9 | sd-blkid, compared with libblkid | `$LIBBLKID`, `$BLKID_IMAGES`, one `$STEP`, and one `$DAMAGED_IMAGES` |
+| 9 | sd-blkid, sd-fdisk, sd-basic and systemd-shutdown: [the tests of util-linux](#tests-of-util-linux) | `$UTIL_LINUX_TESTS`, and root in a VM for 2 of them |
 | 4 | sd-fdisk, compared with libfdisk | `$LIBFDISK`, and one `$FDISK_DEVICES` |
 | 6 | sd-crypt, compared with libcryptsetup | root in a VM, `$CRYPTSETUP_IMAGES` for 3 of them, and one is started by the others |
 | 3 | sd-crypt: NIST's vectors, and the comparison with OpenSSL | `$CAVP_CCM`, `$LIBCRYPTO` |

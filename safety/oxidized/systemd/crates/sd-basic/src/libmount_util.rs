@@ -479,3 +479,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/libmount_oracle.rs"]
 mod oracle;
+
+#[cfg(test)]
+#[path = "tests/libmount_upstream.rs"]
+mod upstream;

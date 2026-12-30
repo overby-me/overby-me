@@ -105,6 +105,20 @@ mod tests {
         assert!(swap_list_get(Some("/does/not/exist")).unwrap().is_empty());
     }
 
+    /// `tabfiles-parse-swaps` of util-linux' tests, as far as it is about names
+    #[test]
+    #[ignore = "needs $UTIL_LINUX_TESTS"]
+    fn swap_list_of_util_linux() {
+        let tests = std::env::var("UTIL_LINUX_TESTS").unwrap() + "/src/tests";
+        let l = swap_list_get(Some(&format!("{tests}/ts/libmount/files/swaps"))).unwrap();
+        let expected = format!("{tests}/expected/libmount/tabfiles-parse-swaps");
+        let expected = std::fs::read_to_string(expected).unwrap();
+        let sources = expected.lines().filter_map(|l| l.strip_prefix("source: "));
+        let sources: Vec<_> = sources.map(|s| CString::new(s).unwrap()).collect();
+        assert_eq!(sources.len(), 3);
+        assert!(l.iter().rev().eq(&sources), "{l:?}");
+    }
+
     #[test]
     fn deleted_and_escaped_names() {
         let source = |l| parse_swaps_line(l).map(|s| String::from_utf8(s).unwrap());

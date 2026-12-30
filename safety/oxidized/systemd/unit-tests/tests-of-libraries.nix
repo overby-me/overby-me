@@ -7,6 +7,8 @@
   # Those in the sources of Linux
   libbpf = import ./libbpf.nix {inherit pkgs;};
 
+  util-linux = import ./util-linux.nix {inherit pkgs;};
+
   # Programs, the files that say what each has to do, and the library.
   libseccomp = pkgs.libseccomp.overrideAttrs {
     pname = "libseccomp-tests";

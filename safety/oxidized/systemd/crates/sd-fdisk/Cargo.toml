@@ -8,6 +8,11 @@ license = "LGPL-2.1-or-later"
 [package.metadata.fuzz]
 targets = ["lib"]
 
+# What unit-tests/libfdisk.c puts into the libfdisk of util-linux, see tests/upstream.rs. Never installed.
+[[example]]
+crate-type = ["cdylib"]
+name = "fdisk_interface"
+
 [dependencies]
 libc = "0.2"
 nix = { version = "0.31", features = ["fs", "ioctl", "uio"] }
@@ -16,4 +21,4 @@ sd-blkid = { path = "../sd-blkid" }
 
 [dev-dependencies]
 fuzz-harness = { path = "../fuzz-harness" }
-nix = { version = "0.31", features = ["signal"] }
+nix = { version = "0.31", features = ["signal", "user"] }

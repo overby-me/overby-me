@@ -9,9 +9,10 @@ mod library;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::FileExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use library::LibBlkid;
@@ -201,7 +202,7 @@ struct Image {
     sectors: Vec<(u64, [u8; 512])>,
 }
 
-fn copy(path: &std::path::Path) -> Image {
+fn copy(path: &Path) -> Image {
     let source = File::open(path).unwrap();
     let size = source.metadata().unwrap().len();
     let file = File::from(memfd_new(Some("image")).unwrap());
@@ -210,6 +211,13 @@ fn copy(path: &std::path::Path) -> Image {
     let mut chunk = vec![0; 1 << 20];
     let mut at = 0;
     while at < size {
+        // Some have terabytes of nothing.
+        // SAFETY: always sound.
+        let data = unsafe { libc::lseek(source.as_raw_fd(), at as i64, libc::SEEK_DATA) };
+        if data < 0 {
+            break;
+        }
+        at = data as u64 & !511;
         let n = source.read_at(&mut chunk, at).unwrap();
         for (i, sector) in chunk[..n].chunks(512).enumerate() {
             if sector.iter().any(|b| *b != 0) {
@@ -582,6 +590,64 @@ fn finish(counts: &Counts) {
     assert!(counts.found > 0, "nothing was found at all: {counts:?}");
 }
 
+/// All kinds of questions about an image as it is
+fn ask_everything(lib: &LibBlkid, image: &Image, counts: &mut Counts) {
+    let d = Question::DEFAULT;
+    let bad = SuperblockFlags::all();
+    let mut questions = vec![
+        d,
+        Question {
+            mode: Mode::Full,
+            ..d
+        },
+        Question {
+            mode: Mode::EachOne,
+            ..d
+        },
+        Question {
+            superblock_flags: bad,
+            ..d
+        },
+        Question {
+            superblock_flags: bad,
+            mode: Mode::EachOne,
+            ..d
+        },
+        Question {
+            superblock_flags: SuperblockFlags::default(),
+            partition_flags: PartitionFlags::empty(),
+            ..d
+        },
+        Question {
+            superblock_flags: SuperblockFlags::empty(),
+            ..d
+        },
+        Question {
+            partition_flags: PartitionFlags::all(),
+            ..d
+        },
+        Question { no_raid: true, ..d },
+        Question {
+            session_offset: Some(2048 * 16),
+            ..d
+        },
+    ];
+    for sector_size in [1024, 2048, 4096] {
+        questions.push(Question { sector_size, ..d });
+    }
+    for size in [1024, 4096, 1440 * 1024, 1440 * 1024 + 512, image.size - 1] {
+        questions.push(Question { size, ..d });
+    }
+    // Behind the end libblkid still finds what is before it, see docs/DEVIATIONS.md.
+    let offsets = [512, 1024, 4096, 1 << 20, image.size];
+    for offset in offsets.into_iter().filter(|at| *at <= image.size) {
+        questions.push(Question { offset, ..d });
+    }
+    for q in questions {
+        compare(lib, image, &q, counts, "as it is");
+    }
+}
+
 /// The images as they are, with all kinds of questions.
 #[test]
 #[ignore = "needs $LIBBLKID, and images in $BLKID_IMAGES"]
@@ -589,64 +655,104 @@ fn same_answers_for_images() {
     let lib = LibBlkid::load();
     let mut counts = Counts::default();
     for image in images() {
-        let d = Question::DEFAULT;
-        let bad = SuperblockFlags::all();
-        let mut questions = vec![
-            d,
-            Question {
-                mode: Mode::Full,
-                ..d
-            },
-            Question {
-                mode: Mode::EachOne,
-                ..d
-            },
-            Question {
-                superblock_flags: bad,
-                ..d
-            },
-            Question {
-                superblock_flags: bad,
-                mode: Mode::EachOne,
-                ..d
-            },
-            Question {
-                superblock_flags: SuperblockFlags::default(),
-                partition_flags: PartitionFlags::empty(),
-                ..d
-            },
-            Question {
-                superblock_flags: SuperblockFlags::empty(),
-                ..d
-            },
-            Question {
-                partition_flags: PartitionFlags::all(),
-                ..d
-            },
-            Question { no_raid: true, ..d },
-            Question {
-                session_offset: Some(2048 * 16),
-                ..d
-            },
-        ];
-        for sector_size in [1024, 2048, 4096] {
-            questions.push(Question { sector_size, ..d });
-        }
-        for size in [1024, 4096, 1440 * 1024, 1440 * 1024 + 512, image.size - 1] {
-            questions.push(Question { size, ..d });
-        }
-        for offset in [512, 1024, 4096, 1 << 20, image.size] {
-            questions.push(Question { offset, ..d });
-        }
-        for q in questions {
-            compare(&lib, &image, &q, &mut counts, "as it is");
-        }
-        // Behind the end libblkid still finds what is at the end, before the area that it was given.
-        let offset = image.size + 512;
-        let nothing = ours(image.file.as_fd(), &Question { offset, ..d });
+        ask_everything(&lib, &image, &mut counts);
+        let q = Question {
+            offset: image.size + 512,
+            ..Question::DEFAULT
+        };
+        let nothing = ours(image.file.as_fd(), &q);
         assert_eq!(nothing, "result 1\nno partitions\n");
     }
     finish(&counts);
+}
+
+/// All images below a directory, of which many are compressed.
+fn find_images(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() && !path.is_symlink() {
+            find_images(&path, found);
+            continue;
+        }
+        let name = path.file_name().unwrap().to_string_lossy();
+        let plain = [".gz", ".bz2", ".xz"]
+            .iter()
+            .find_map(|end| name.strip_suffix(end));
+        let plain = plain.unwrap_or(&name);
+        if ["image", ".img", ".raw", ".orig", "image.tar", ".img.tar"]
+            .iter()
+            .any(|end| plain.ends_with(end))
+            // Of util-linux' fuzzer for libblkid
+            || name.starts_with("oss-fuzz-")
+        {
+            found.push(path);
+        }
+    }
+}
+
+fn unpack(path: &Path, dir: &Path) -> Vec<Image> {
+    let name = path.to_str().unwrap();
+    let program = match path.extension().and_then(|e| e.to_str()) {
+        Some("gz") => "gzip",
+        Some("bz2") => "bzip2",
+        Some("xz") => "xz",
+        _ => "cat",
+    };
+    let command = if name.contains(".tar.") {
+        "tar --extract --sparse --file \"$1\" --directory \"$2\" --use-compress-program=\"$0\""
+    } else if program == "cat" {
+        "cp \"$1\" \"$2/image\""
+    } else {
+        "\"$0\" -dc \"$1\" | cp --sparse=always /dev/stdin \"$2/image\""
+    };
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir(dir).unwrap();
+    let status = Command::new("sh")
+        .args(["-c", command, program])
+        .args([path, dir])
+        .status()
+        .unwrap();
+    assert!(status.success(), "{name}");
+    let files = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+    let mut files: Vec<_> = files.filter(|p| p.is_file()).collect();
+    files.sort();
+    let short: PathBuf = path.components().rev().take(2).collect();
+    let short: PathBuf = short.components().rev().collect();
+    let mut images: Vec<_> = files.iter().map(|p| copy(p)).collect();
+    for image in &mut images {
+        image.name = short.to_string_lossy().replace('/', "-");
+    }
+    images
+}
+
+/// Broken file systems from the tests of the programs that check them: `$DAMAGED_IMAGES` is a list of directories with their sources. What matters is that
+/// ours refuses the same ones, and never crashes.
+#[test]
+#[ignore = "needs $LIBBLKID, and the sources of others in $DAMAGED_IMAGES"]
+fn same_answers_for_the_images_of_others() {
+    let lib = LibBlkid::load();
+    let dir = std::env::temp_dir().join(format!("damaged-images-{}", std::process::id()));
+    let mut all = Counts::default();
+    let sources = std::env::var("DAMAGED_IMAGES").expect("$DAMAGED_IMAGES is not set");
+    for source in sources.split(':') {
+        let mut paths = Vec::new();
+        find_images(Path::new(source), &mut paths);
+        paths.sort();
+        let (mut n, mut accepted) = (0, 0);
+        for image in paths.iter().flat_map(|p| unpack(p, &dir)) {
+            n += 1;
+            if image.size < 1024 {
+                continue;
+            }
+            ask_everything(&lib, &image, &mut all);
+            let own = ours(image.file.as_fd(), &Question::DEFAULT);
+            accepted += usize::from(own.starts_with("result 0"));
+        }
+        println!("{source}: {n} images, something is found on {accepted}");
+        assert!(n > 0);
+    }
+    fs::remove_dir_all(&dir).unwrap();
+    finish(&all);
 }
 
 /// Wipes one signature after the other until nothing is left, and compares the images as well.
