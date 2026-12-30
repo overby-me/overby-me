@@ -778,6 +778,9 @@ pub fn log_set_target_from_string(e: &str) -> Result {
 
 /// Returns the previous level.
 pub fn log_set_max_level(level: i32) -> i32 {
+    // For what logs with syslog() in this process, such as modules of PAM and NSS. Without any level nothing changes there.
+    // SAFETY: always succeeds.
+    unsafe { libc::setlogmask((1 << (level + 1)) - 1) };
     std::mem::replace(&mut state().max_level, level)
 }
 
@@ -1441,6 +1444,26 @@ mod tests {
         }
         STOP.store(true, Ordering::Relaxed);
         busy.join().unwrap();
+    }
+
+    /// Modules that others write use syslog(), which has a limit of its own. In a child, since other tests log.
+    #[test]
+    fn syslog_has_the_same_limit() {
+        // SAFETY: the child only changes its own limits, and 0 for a mask asks for the one there is.
+        unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                let limits = [(LOG_DEBUG, 0xff), (LOG_ERR, 0xf), (LOG_NULL, 0xf)];
+                let good = limits.iter().all(|(level, mask)| {
+                    log_set_max_level(*level);
+                    libc::setlogmask(0) == *mask
+                });
+                libc::_exit(i32::from(!good));
+            }
+            let mut status = 0;
+            assert_eq!(libc::waitpid(pid, &raw mut status, 0), pid);
+            assert_eq!(status, 0);
+        }
     }
 
     #[test]
