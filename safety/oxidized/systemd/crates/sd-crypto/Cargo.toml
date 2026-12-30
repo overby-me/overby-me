@@ -36,7 +36,8 @@ p384 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
 p521 = { version = "=0.14.1", default-features = false, features = ["ecdsa"] }
 pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
 pkcs1 = { version = "=0.8.0", default-features = false, features = ["alloc", "zeroize"] }
-pkcs8 = { version = "=0.11.0", default-features = false, features = ["alloc", "encryption", "std"] }
+# HMAC with SHA-1 is what OpenSSL encrypted keys with until 2016. Nothing is wrong with it here.
+pkcs8 = { version = "=0.11.0", default-features = false, features = ["alloc", "encryption", "sha1-insecure", "std"] }
 rsa = { version = "=0.10.0", default-features = false, features = ["encoding", "getrandom", "pkcs1v15"] }
 sd-basic = { path = "../sd-basic" }
 sec1 = { version = "=0.8.1", default-features = false, features = ["alloc", "der"] }

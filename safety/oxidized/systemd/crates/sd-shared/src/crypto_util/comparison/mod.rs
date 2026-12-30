@@ -9,6 +9,7 @@ use super::{library, rust};
 
 mod certificates;
 mod ciphers;
+mod evp;
 mod hashes;
 mod keys;
 mod signatures;

@@ -1,5 +1,6 @@
 use sd_crypto::ec::Curve;
 
+use super::certificates::openssl;
 use super::*;
 use crate::crypto_util::{NID_SECP384R1, NID_SECP521R1, NID_SM2, NID_X9_62_PRIME256V1};
 
@@ -228,6 +229,84 @@ fn files() {
     }
     public.print("public keys");
     private.print("private keys");
+}
+
+/// Encrypted keys, as OpenSSL's recipe `25-test_pkcs8.t` has its program make them, and with the other ciphers and digests that it knows
+#[test]
+#[ignore = "needs libcrypto and openssl"]
+fn encrypted_keys() {
+    use sd_crypto::key::PrivateKey;
+
+    let original = openssl(
+        &[
+            "genpkey",
+            "-algorithm",
+            "RSA",
+            "-pkeyopt",
+            "rsa_keygen_bits:2048",
+        ],
+        b"",
+    );
+    let read = |pem: &[u8], password: &str| {
+        PrivateKey::from_pem(pem, || Ok(password.as_bytes().to_vec().into()))
+    };
+    let der =
+        |pem: &[u8], password| read(pem, password).map(|k| k.unwrap().to_pem().unwrap().to_vec());
+    let plain = der(&original, "").unwrap();
+    let make = |options: &[&str]| {
+        let args = ["pkcs8", "-topk8", "-passout", "pass:password"];
+        openssl(&[&args, options].concat(), &original)
+    };
+    // Those of the recipe first
+    let known: [&[&str]; 14] = [
+        &[],
+        &["-saltlen", "8"],
+        &["-scrypt"],
+        &["-scrypt", "-saltlen", "8"],
+        &["-iter", "1"],
+        &[
+            "-scrypt",
+            "-scrypt_N",
+            "1024",
+            "-scrypt_r",
+            "1",
+            "-scrypt_p",
+            "2",
+        ],
+        &["-v2", "aes-128-cbc"],
+        &["-v2", "aes-192-cbc"],
+        &["-v2", "aes-256-cbc", "-v2prf", "hmacWithSHA1"],
+        &["-v2", "aes-256-cbc", "-v2prf", "hmacWithSHA224"],
+        &["-v2", "aes-256-cbc", "-v2prf", "hmacWithSHA256"],
+        &["-v2", "aes-256-cbc", "-v2prf", "hmacWithSHA384"],
+        &["-v2", "aes-256-cbc", "-v2prf", "hmacWithSHA512"],
+        &["-v2", "aes-128-cbc", "-saltlen", "32"],
+    ];
+    let mut random = Random::new();
+    let mut opened = 0;
+    for options in known {
+        let pem = make(options);
+        assert_eq!(der(&pem, "password").as_ref(), Ok(&plain), "{options:?}");
+        assert!(der(&pem, "passwort").is_err(), "{options:?}");
+        assert!(der(&pem, "").is_err(), "{options:?}");
+        let whole = sd_crypto::pem::blocks(&pem).next().unwrap().data.unwrap();
+        for _ in 0..rounds(30) {
+            // Not where a damaged number of rounds would take hours.
+            let mut damaged = whole.to_vec();
+            let n = damaged.len();
+            damaged[n - 1 - random.below(1200)] ^= 1 << random.below(8);
+            let damaged = sd_crypto::pem::encode("ENCRYPTED PRIVATE KEY", &damaged);
+            opened += usize::from(der(&damaged, "password").is_ok());
+        }
+    }
+    // CBC does not notice what is wrong. Mostly the key makes no sense then.
+    println!("{opened} damaged ones make sense");
+    for options in [
+        &["-v2", "sm4", "-v2prf", "hmacWithSM3"][..],
+        &["-v2", "aria-256-cbc"],
+    ] {
+        assert!(der(&make(options), "password").is_err(), "{options:?}");
+    }
 }
 
 /// Counts the cases, and collects where only one of them accepts something.

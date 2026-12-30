@@ -425,9 +425,12 @@ pub fn openssl_extract_public_key(private_key: &Pkey) -> Result<Pkey> {
     Ok(private_key.public.clone().into())
 }
 
-/// Whether two keys have the same public part
+/// Whether two keys have the same public part. What the owner of a key for PSS has limited it to does not count.
 pub fn evp_pkey_eq(a: &Pkey, b: &Pkey) -> bool {
-    a.public == b.public
+    match (&a.public, &b.public) {
+        (Public::RsaPss(a, _), Public::RsaPss(b, _)) => a == b,
+        (a, b) => a == b,
+    }
 }
 
 /// Encrypts with RSA-OAEP and this digest algorithm, for the mask as well, `EOPNOTSUPP` if it is not known.
@@ -787,6 +790,46 @@ mod tests {
     use crate::crypto_util::{
         parse_openssl_certificate_source_argument, parse_openssl_key_source_argument,
     };
+
+    /// OpenSSL's `test_evp`: "PrivPubKeyPair = RSA-PSS:RSA-PSS-DEFAULT"
+    #[test]
+    fn limits_of_a_key_do_not_change_it() {
+        let key = |n: u8, limits| {
+            let Public::Rsa(k) = rsa_pkey_from_n_e(&[n; 256], &[1, 0, 1]).unwrap().public else {
+                panic!("a RSA key");
+            };
+            Pkey::from(Public::RsaPss(k, limits))
+        };
+        let limits = |salt| {
+            Some(Pss {
+                digest: Digest::Sha256,
+                salt,
+            })
+        };
+        assert!(evp_pkey_eq(&key(0xc5, None), &key(0xc5, limits(32))));
+        assert!(evp_pkey_eq(&key(0xc5, limits(20)), &key(0xc5, limits(32))));
+        assert!(!evp_pkey_eq(&key(0xc5, None), &key(0xc7, None)));
+        let plain = rsa_pkey_from_n_e(&[0xc5; 256], &[1, 0, 1]).unwrap();
+        assert!(!evp_pkey_eq(&plain, &key(0xc5, None)));
+    }
+
+    /// `openssl pkcs8 -topk8 -v2 aes-128-cbc -v2prf hmacWithSHA1 -iter 1` with the password "password"
+    #[test]
+    fn key_encrypted_with_sha1() {
+        const KEY: &str = "\
+            MIGUMFAGCSqGSIb3DQEFDTBDMCIGCSqGSIb3DQEFDDAVBBD0cs4seyeRDJgQn6o+\
+            xX5fAgEBMB0GCWCGSAFlAwQBAgQQPyPgkb8G5URdiEKXRSzDIgRAGW4axOCp49iP\
+            Rl2EYjucBt8yVO/eaT9WY30TQ5+XO6eTLIfn6kIEcoz3lYpB0bFQx5QckZ0CUrpQ\
+            INnzySPaDg==";
+        let der = sd_basic::hexdecoct::unbase64mem(KEY).unwrap();
+        let pem = sd_crypto::pem::encode("ENCRYPTED PRIVATE KEY", &der);
+        let read = |password: &str| {
+            let password = Erased::from(password.as_bytes().to_vec());
+            Private::from_pem(&pem, || Ok(password))
+        };
+        assert!(matches!(read("password"), Ok(Some(Private::Ed(_)))));
+        assert!(read("passwort").is_err());
+    }
 
     #[test]
     fn neither_engines_nor_providers() {

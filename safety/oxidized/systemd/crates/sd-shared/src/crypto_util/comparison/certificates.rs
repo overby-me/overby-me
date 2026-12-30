@@ -1,4 +1,4 @@
-use sd_basic::hexdecoct::hexmem;
+use sd_basic::hexdecoct::{hexmem, unbase64mem, unhexmem};
 
 use super::keys::Compared;
 use super::*;
@@ -272,6 +272,39 @@ fn who_has_signed_it() {
         println!("  {n:6} only the library: {name}");
     }
     assert!(only_rust.is_empty(), "only we accept {only_rust:#?}");
+}
+
+/// `pkcs7_verify_test()` of OpenSSL's `test/pkcs7_test.c`, which has the certificate as an array, and the message in pieces
+#[test]
+#[ignore = "needs $OPENSSL_TESTS and libcrypto"]
+fn pkcs7_verify_test() {
+    need_library();
+    let directory = std::env::var("OPENSSL_TESTS").expect("$OPENSSL_TESTS is not set");
+    let text = std::fs::read_to_string(format!("{directory}/pkcs7_test.c")).unwrap();
+    let after = |what: &str| text.split_once(what).unwrap().1;
+    let array = after("cert_der[] = {").split_once('}').unwrap().0;
+    let hex: String = array
+        .split(',')
+        .map(|b| b.trim().trim_start_matches("0x"))
+        .collect();
+    let certificate = unhexmem(&hex).unwrap();
+    let pem = sd_crypto::pem::encode("CERTIFICATE", &certificate).to_vec();
+    let certificate = [("one".to_owned(), pem)];
+    // It begins after the headers of the last part.
+    let signature = after(r#"filename=\"smime.p7s\"\n\n","#);
+    let signature = signature.split_once("};").unwrap().0;
+    let signature: String = signature.split('"').skip(1).step_by(2).collect();
+    let signature = signature.split("------").next().unwrap();
+    let signature = signature.replace(r"\n", "");
+    let signature = unbase64mem(&signature).unwrap();
+    for (data, good) in [
+        ("Content-Type: text/plain\r\n\r\nhello world", true),
+        ("Content-Type: text/plain\r\n\r\nhello World", false),
+    ] {
+        let l = library::pkcs7_verify_detached(&signature, data.as_bytes(), &certificate);
+        let r = rust::pkcs7_verify_detached(&signature, data.as_bytes(), &certificate);
+        assert_eq!((l, r), (Ok(good), Ok(good)));
+    }
 }
 
 /// Keys with certificates in a directory: `NAME.key` and `NAME.crt`

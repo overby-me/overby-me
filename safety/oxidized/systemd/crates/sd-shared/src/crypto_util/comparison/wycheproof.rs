@@ -7,10 +7,15 @@ use sd_crypto::digest::Digest;
 use sd_crypto::ec::{Curve, EcPrivateKey};
 
 use super::*;
+use crate::crypto_util::RsaPadding;
 
-/// The cases of the files, each with its group. The names have `{}` for the digests, in lowercase.
+fn directory() -> String {
+    std::env::var("WYCHEPROOF").expect("$WYCHEPROOF is not set")
+}
+
+/// The cases of the files, each with its group.
 fn cases(names: &[String]) -> Vec<(Value, Value)> {
-    let directory = std::env::var("WYCHEPROOF").expect("$WYCHEPROOF is not set");
+    let directory = directory();
     let mut cases = Vec::new();
     for name in names {
         let text = std::fs::read_to_string(format!("{directory}/{name}_test.json")).unwrap();
@@ -186,6 +191,28 @@ fn macs_and_key_derivation() {
         }
     }
     v.check("PBKDF2");
+
+    let mut v = Verdicts::default();
+    for (file, digest, bits) in pbes2_files() {
+        let name = format!("aes-{bits}-cbc");
+        for (_, case) in cases(&[file.clone()]) {
+            let of = |name: &str| hex(&case[name]);
+            let (password, salt, iv, msg, ct) =
+                (of("password"), of("salt"), of("iv"), of("msg"), of("ct"));
+            let iterations = number(&case["iterationCount"]) as u32;
+            let l = library::openssl_pbkdf2_hmac(digest, &password, &salt, iterations, bits / 8)
+                .and_then(|k| library::openssl_decrypt(&name, &k, &iv, &ct));
+            let r = rust::openssl_pbkdf2_hmac(digest, &password, &salt, iterations, bits / 8)
+                .and_then(|k| rust::openssl_decrypt(&name, &k, &iv, &ct));
+            v.add(
+                &file,
+                &case,
+                l.is_ok_and(|p| p[..] == msg),
+                r.is_ok_and(|p| p[..] == msg),
+            );
+        }
+    }
+    v.check("PBES2");
 }
 
 #[test]
@@ -275,8 +302,199 @@ const CURVES: [(&str, Curve); 6] = [
 ];
 
 fn exists(name: &str) -> bool {
-    let directory = std::env::var("WYCHEPROOF").expect("$WYCHEPROOF is not set");
-    std::path::Path::new(&format!("{directory}/{name}_test.json")).exists()
+    std::path::Path::new(&format!("{}/{name}_test.json", directory())).exists()
+}
+
+/// The names of all signatures of a kind, with the names of their digests
+fn signature_files(kinds: &[String]) -> Vec<(String, &'static str)> {
+    let files = kinds.iter().flat_map(|k| digests(&format!("{k}_"), ""));
+    files.filter(|(file, _)| exists(file)).collect()
+}
+
+fn ecdsa_files() -> Vec<(String, &'static str)> {
+    let curves = CURVES.iter().map(|(c, _)| *c).chain(["secp192r1"]);
+    signature_files(&curves.map(|c| format!("ecdsa_{c}")).collect::<Vec<_>>())
+}
+
+fn rsa_files() -> Vec<(String, &'static str)> {
+    signature_files(&[2048, 3072, 4096, 8192].map(|bits| format!("rsa_signature_{bits}")))
+}
+
+/// Signatures with a salt that is as long as the digest. With `_params` the key says so as well.
+const PSS_FILES: [&str; 13] = [
+    "rsa_pss_2048_sha1_mgf1_20",
+    "rsa_pss_2048_sha1_mgf1_20_params",
+    "rsa_pss_2048_sha256_mgf1_32",
+    "rsa_pss_2048_sha256_mgf1_32_params",
+    "rsa_pss_2048_sha384_mgf1_48",
+    "rsa_pss_2048_sha512_224_mgf1_28",
+    "rsa_pss_2048_sha512_256_mgf1_32",
+    "rsa_pss_3072_sha256_mgf1_32",
+    "rsa_pss_3072_sha256_mgf1_32_params",
+    "rsa_pss_4096_sha256_mgf1_32",
+    "rsa_pss_4096_sha384_mgf1_48",
+    "rsa_pss_4096_sha512_mgf1_64",
+    "rsa_pss_4096_sha512_mgf1_64_params",
+];
+
+fn pbes2_files() -> Vec<(String, &'static str, usize)> {
+    let digests = digests("pbes2_hmac", "").into_iter().take(5);
+    let files = digests.flat_map(|(file, digest)| {
+        [128, 192, 256].map(|bits| (format!("{file}_aes_{bits}"), digest, bits))
+    });
+    files.collect()
+}
+
+/// What the other files are about, by how they begin or end. None of it is a function of ours.
+const OTHERS: [(&str, &[&str]); 9] = [
+    (
+        "other ciphers, and modes of ciphers",
+        &[
+            "a128cbc_",
+            "a192cbc_",
+            "a256cbc_",
+            "aead_",
+            "aegis",
+            "aes_ccm",
+            "aes_eax",
+            "aes_ff1",
+            "aes_gcm_siv",
+            "aes_kwp",
+            "aes_siv",
+            "aes_wrap",
+            "aria_ccm",
+            "aria_gcm",
+            "aria_kwp",
+            "aria_wrap",
+            "ascon",
+            "camellia_ccm",
+            "camellia_wrap",
+            "chacha20",
+            "morus",
+            "seed_",
+            "sm4_",
+            "xchacha20",
+        ],
+    ),
+    (
+        "other MACs",
+        &[
+            "aes_cmac",
+            "aes_gmac",
+            "aria_cmac",
+            "camellia_cmac",
+            "kmac",
+            "siphash",
+            "vmac",
+        ],
+    ),
+    (
+        "other curves",
+        &[
+            "ec_prime_order_curves",
+            "ecdh_brainpoolP224r1",
+            "ecdh_brainpoolP320r1",
+            "ecdh_brainpoolP512r1",
+            "ecdh_secp256k1",
+            "ecdh_sect",
+            "ecdsa_brainpoolP224r1",
+            "ecdsa_brainpoolP320r1",
+            "ecdsa_brainpoolP512r1",
+            "ecdsa_secp160",
+            "ecdsa_secp192k1",
+            "ecdsa_secp224k1",
+            "ecdsa_secp256k1",
+            "x25519",
+            "x448",
+        ],
+    ),
+    ("DSA, ML-DSA and ML-KEM", &["dsa_", "mldsa", "mlkem"]),
+    (
+        "decryption with a RSA key",
+        &[
+            "rsa_oaep",
+            "rsa_three_primes_oaep",
+            "rsa_pkcs1_2048",
+            "rsa_pkcs1_3072",
+            "rsa_pkcs1_4096",
+        ],
+    ),
+    ("PSS with another salt or mask", &["rsa_pss"]),
+    ("SHAKE", &["*_shake128", "*_shake256"]),
+    (
+        "keys and signatures in other formats, among them JSON",
+        &["*_p1363", "*_webcrypto", "*_ecpoint", "json_web"],
+    ),
+    ("prime numbers", &["primality"]),
+];
+
+/// Whether every file that could be about us is used
+#[test]
+#[ignore = "needs $WYCHEPROOF"]
+fn all_files() {
+    let mut used = Vec::new();
+    let names = |files: Vec<(String, _)>| files.into_iter().map(|(name, _)| name);
+    used.extend(names(digests("hmac_", "")));
+    used.extend(names(digests("hkdf_", "")).filter(|f| exists(f)));
+    used.extend(names(digests("pbkdf2_hmac", "")).filter(|f| exists(f)));
+    used.extend(names(ecdsa_files()));
+    used.extend(names(rsa_files()));
+    used.extend(pbes2_files().into_iter().map(|(name, ..)| name));
+    used.extend(PSS_FILES.map(str::to_owned));
+    used.extend(
+        [
+            "aes_cbc_pkcs5",
+            "aria_cbc_pkcs5",
+            "camellia_cbc_pkcs5",
+            "aes_xts",
+            "aes_gcm",
+            "ed25519",
+            "ed448",
+        ]
+        .map(str::to_owned),
+    );
+    used.extend([1024, 1536, 2048, 3072, 4096].map(|bits| format!("rsa_pkcs1_{bits}_sig_gen")));
+    for (curve, _) in CURVES {
+        used.extend(
+            ["", "_pem"]
+                .map(|e| format!("ecdh_{curve}{e}"))
+                .into_iter()
+                .filter(|f| exists(f)),
+        );
+    }
+
+    let (mut files, mut all) = (0, 0);
+    let mut others = std::collections::BTreeMap::<&str, (usize, usize)>::new();
+    for e in std::fs::read_dir(directory()).unwrap() {
+        let name = e.unwrap().file_name().into_string().unwrap();
+        let Some(name) = name.strip_suffix("_test.json") else {
+            continue;
+        };
+        let n = cases(&[name.to_owned()]).len();
+        (files, all) = (files + 1, all + n);
+        if let Some(i) = used.iter().position(|u| u == name) {
+            used.swap_remove(i);
+            let entry = others.entry("used").or_default();
+            *entry = (entry.0 + 1, entry.1 + n);
+            continue;
+        }
+        let is = |p: &str| {
+            p.strip_prefix('*')
+                .map_or(name.starts_with(p), |end| name.ends_with(end))
+        };
+        let why = OTHERS
+            .iter()
+            .find(|(_, patterns)| patterns.iter().any(|p| is(p)));
+        let (why, _) = why.unwrap_or_else(|| panic!("nobody uses {name}"));
+        let entry = others.entry(why).or_default();
+        *entry = (entry.0 + 1, entry.1 + n);
+    }
+    println!("{files} files with {all} cases");
+    for (why, (files, cases)) in &others {
+        println!("{files:6} {cases:6} {why}");
+    }
+    assert!(used.is_empty(), "not there: {used:?}");
+    assert_eq!((files, all, others["used"]), (336, 144_395, (117, 32_681)));
 }
 
 #[test]
@@ -294,30 +512,36 @@ fn signatures() {
             v.add(file, &case, l == Ok(true), r == Ok(true));
         }
     };
-    let mut files = 0;
-    let mut v = Verdicts::default();
-    for (curve, _) in CURVES {
-        for (file, digest) in digests(&format!("ecdsa_{curve}_"), "") {
-            if exists(&file) {
-                files += 1;
-                verify(&mut v, &file, Some(digest));
-            }
+    for (what, files) in [("ECDSA", ecdsa_files()), ("RSA", rsa_files())] {
+        let mut v = Verdicts::default();
+        println!("{} files", files.len());
+        for (file, digest) in files {
+            verify(&mut v, &file, Some(digest));
         }
+        v.check(what);
     }
-    println!("{files} files");
-    v.check("ECDSA");
 
-    let (mut files, mut v) = (0, Verdicts::default());
-    for bits in [2048, 3072, 4096, 8192] {
-        for (file, digest) in digests(&format!("rsa_signature_{bits}_"), "") {
-            if exists(&file) {
-                files += 1;
-                verify(&mut v, &file, Some(digest));
-            }
+    let mut v = Verdicts::default();
+    for file in PSS_FILES {
+        for (group, case) in cases(&[file.to_owned()]) {
+            let digest = group["sha"].as_str().unwrap();
+            assert_eq!(group["sha"], group["mgfSha"]);
+            assert_eq!(
+                library::openssl_digest_size(digest),
+                Ok(number(&group["sLen"]))
+            );
+            let der = hex(&group["publicKeyDer"]);
+            let (msg, sig) = (hex(&case["msg"]), hex(&case["sig"]));
+            let l = library::openssl_pubkey_from_der(&der).and_then(|k| {
+                library::digest_verify_full(Some(digest), &k, &sig, &msg, RsaPadding::Pss)
+            });
+            let r = rust::openssl_pubkey_from_der(&der).and_then(|k| {
+                rust::digest_verify_full(Some(digest), &k, &sig, &msg, RsaPadding::Pss)
+            });
+            v.add(file, &case, l == Ok(true), r == Ok(true));
         }
     }
-    println!("{files} files");
-    v.check("RSA");
+    v.check("RSA-PSS");
 
     let mut v = Verdicts::default();
     verify(&mut v, "ed25519", None);
@@ -373,4 +597,27 @@ fn ecdh() {
         }
     }
     v.check("ECDH");
+
+    let mut v = Verdicts::default();
+    for (name, _) in CURVES {
+        let file = format!("ecdh_{name}_pem");
+        if !exists(&file) {
+            continue;
+        }
+        for (_, case) in cases(&[file.clone()]) {
+            let of = |name: &str| case[name].as_str().unwrap().as_bytes();
+            let (public, private, shared) = (of("public"), of("private"), hex(&case["shared"]));
+            let l = library::openssl_pubkey_from_pem(public)
+                .and_then(|p| library::ecc_ecdh(&library::Pkey::from_pem(private)?.unwrap(), &p));
+            let r = rust::openssl_pubkey_from_pem(public)
+                .and_then(|p| rust::ecc_ecdh(&rust::Pkey::from_pem(private)?.unwrap(), &p));
+            v.add(
+                &file,
+                &case,
+                l.is_ok_and(|s| s[..] == shared),
+                r.is_ok_and(|s| s[..] == shared),
+            );
+        }
+    }
+    v.check("ECDH, in PEM");
 }
