@@ -268,6 +268,12 @@ in
         LIBARCHIVE_TESTS = "${pkgs.libarchive.src}/libarchive/test";
         LIBCRYPT = "${pkgs.libxcrypt-legacy}/lib/libcrypt.so.1";
         LIBXCRYPT_TESTS = libxcryptTests;
+        LIBARCHIVE_PROGRAMS = testsOfLibraries.libarchive;
+        LIBXCRYPT_PROGRAMS = testsOfLibraries.libxcrypt;
+        LIBXKBCOMMON_TESTS = testsOfLibraries.libxkbcommon;
+        LIBIDN2_TESTS = testsOfLibraries.libidn2;
+        CRACKLIB_TESTS = testsOfLibraries.cracklib;
+        ELFUTILS_TESTS = testsOfLibraries.elfutils;
         LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";
         LIBFIDO2_TESTS = pkgs.srcOnly pkgs.libfido2;
         LIBGNUTLS = "${lib.getLib pkgs.gnutls}/lib/libgnutls.so.30";

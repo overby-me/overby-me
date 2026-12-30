@@ -17,6 +17,12 @@ pub use error::{Error, Result};
 pub use password_quality_util::{check_password_quality, suggest_passwords};
 pub use settings::Settings;
 
+/// What cracklib's own tests ask for, see `examples/crack_in_place.rs`. Nothing else calls these.
+#[doc(hidden)]
+pub mod for_tests {
+    pub use crate::dictionary::Dictionary;
+}
+
 #[cfg(test)]
 #[path = "tests/library.rs"]
 mod library_tests;

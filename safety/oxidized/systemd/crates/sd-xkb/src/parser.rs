@@ -887,10 +887,10 @@ impl<'a, 'b> Parser<'a, 'b> {
             None
         };
         self.expect(b'{')?;
-        let mut statements = Vec::new();
+        let (mut statements, mut sections) = (Vec::new(), Vec::new());
         while !self.is(b'}') {
             if kind == FileType::Keymap {
-                self.section(true)?;
+                sections.push(self.section(true)?);
                 self.next();
             } else {
                 self.declaration(&mut statements)?;
@@ -905,6 +905,7 @@ impl<'a, 'b> Parser<'a, 'b> {
             name,
             is_default,
             statements,
+            sections,
         })
     }
 }

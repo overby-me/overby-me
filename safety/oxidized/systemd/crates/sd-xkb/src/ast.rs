@@ -202,6 +202,8 @@ pub struct Section {
     pub name: Option<Name>,
     pub is_default: bool,
     pub statements: Vec<Statement>,
+    /// Those of a whole keymap.
+    pub sections: Vec<Section>,
 }
 
 impl Section {

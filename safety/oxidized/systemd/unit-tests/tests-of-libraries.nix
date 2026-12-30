@@ -9,6 +9,8 @@
 
   util-linux = import ./util-linux.nix {inherit pkgs;};
 
+  inherit (import ./small-libraries.nix {inherit pkgs;}) libarchive libxkbcommon cracklib libxcrypt libidn2 elfutils;
+
   # Programs, the files that say what each has to do, and the library.
   libseccomp = pkgs.libseccomp.overrideAttrs {
     pname = "libseccomp-tests";

@@ -8,6 +8,11 @@ license = "LGPL-2.1-or-later AND MIT AND HPND"
 [package.metadata.fuzz]
 targets = ["lib"]
 
+# What ours says takes the place of what libxkbcommon says in its own tests, see tests/upstream.rs. It is never installed.
+[[example]]
+crate-type = ["cdylib"]
+name = "xkb_verdict"
+
 [dependencies]
 libc = "0.2"
 nix = { version = "0.31", features = ["fs"] }

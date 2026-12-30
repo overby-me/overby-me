@@ -88,7 +88,15 @@ pub fn check_names<'a>(names: &Names<'a>, paths: Paths, log: &dyn Fn(String)) ->
     if !ctx.has_includes() {
         return Err(Errno::EOPNOTSUPP);
     }
-    let Some(components) = rules::components(&ctx, &names) else {
+    compile_names(&ctx, &names)
+        .then_some(())
+        .ok_or(Errno::EINVAL)
+}
+
+/// `text_v1_keymap_new_from_names()`: false after messages.
+fn compile_names(ctx: &Context<'_>, names: &Names<'_>) -> bool {
+    let components = rules::components(ctx, names);
+    if components.is_none() {
         ctx.error(
             id::KEYMAP_COMPILATION_FAILED,
             format_args!(
@@ -96,12 +104,58 @@ pub fn check_names<'a>(names: &Names<'a>, paths: Paths, log: &dyn Fn(String)) ->
                 names.rules, names.model, names.layout, names.variant, names.options
             ),
         );
-        return Err(Errno::EINVAL);
-    };
-    if compile::compile(&ctx, &components) {
-        Ok(())
-    } else {
-        Err(Errno::EINVAL)
+    }
+    components.is_some_and(|components| compile::compile(ctx, &components))
+}
+
+/// What libxkbcommon's own tests ask for, see `examples/xkb_verdict.rs`. Nothing else calls these. All have a list of directories, where the
+/// files of xkeyboard-config are.
+#[doc(hidden)]
+pub mod for_tests {
+    use std::ffi::OsString;
+
+    use super::{Context, Names, Paths, compile, compile_names, id, parser, rules, scanner};
+    use crate::context::FileType;
+
+    /// `xkb_context_include_path_append_default()`: those that are there
+    pub fn includes(paths: Paths) -> Vec<OsString> {
+        Context::new(paths, &|_message| {}).includes().0.clone()
+    }
+
+    /// `xkb_components_from_rules_names()`: keycodes, types, compat, symbols, and the number of layouts
+    pub fn components(
+        names: &Names<'_>,
+        includes: Vec<OsString>,
+        log: &dyn Fn(String),
+    ) -> Option<([Vec<u8>; 4], usize)> {
+        let c = rules::components(&Context::with_includes(includes, log), names)?;
+        Some(([c.keycodes, c.types, c.compat, c.symbols], c.layouts))
+    }
+
+    /// `xkb_keymap_new_from_names()` with names that have no defaults any more
+    pub fn check_names(names: &Names<'_>, includes: Vec<OsString>, log: &dyn Fn(String)) -> bool {
+        compile_names(&Context::with_includes(includes, log), names)
+    }
+
+    /// `xkb_keymap_new_from_buffer()`
+    pub fn check_keymap(text: &[u8], includes: Vec<OsString>, log: &dyn Fn(String)) -> bool {
+        let ctx = Context::with_includes(includes, log);
+        let mut scanner = scanner::Scanner::new(&ctx, text, "(input string)");
+        match parser::parse_file(&mut scanner, None) {
+            None => {
+                let text = "Failed to parse input xkb string";
+                ctx.error(id::KEYMAP_COMPILATION_FAILED, text);
+                false
+            }
+            Some(file) if file.kind == FileType::Keymap => {
+                compile::compile_sections(&ctx, &file.sections)
+            }
+            Some(file) => {
+                let text = format!("Cannot compile a {} file alone into a keymap", file.kind);
+                ctx.error(id::KEYMAP_COMPILATION_FAILED, text);
+                false
+            }
+        }
     }
 }
 

@@ -885,6 +885,12 @@ fn in_child(f: impl FnOnce() -> Result<ElfObject>) -> String {
         unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
         // SAFETY: as above.
         unsafe { libc::alarm(60) };
+        let memory = libc::rlimit {
+            rlim_cur: 6_000_000_000,
+            rlim_max: 6_000_000_000,
+        };
+        // SAFETY: as above.
+        unsafe { libc::setrlimit(libc::RLIMIT_AS, &raw const memory) };
         let text = match f() {
             Ok(o) => format!(
                 "{}\n{:?}\n{:?}",
@@ -1010,6 +1016,99 @@ fn core_dumps_like_elfutils() {
     std::fs::remove_file(&copy).unwrap();
     println!("{n} compared, {different} differ");
     assert_eq!(different, 0);
+}
+
+/// The machine of a core file with the size of its words, `None` if it is something else.
+fn machine_of_core(path: &Path) -> Option<(u8, u16)> {
+    let data = std::fs::read(path).unwrap();
+    let header = data.get(..20).filter(|h| h.starts_with(b"\x7fELF"))?;
+    let number = |i: usize| match header[5] {
+        2 => u16::from_be_bytes([header[i], header[i + 1]]),
+        _ => u16::from_le_bytes([header[i], header[i + 1]]),
+    };
+    (number(16) == ET_CORE).then(|| (header[4], number(18)))
+}
+
+/// Intel386, x86-64 and AArch64, those that sd-elf knows. The kernel only writes others if it runs on such a machine.
+const MACHINES: [(u8, u16); 3] = [(1, 3), (2, 62), (2, 183)];
+
+/// Where ours says something else about a file of elfutils' tests, and why.
+const DIFFERENT: &[(&str, bool, &str)] = &[
+    (
+        "testfile62",
+        false,
+        "the memory of a kernel, which elfutils refuses",
+    ),
+    (
+        "testfile70.core",
+        true,
+        "without a list of files elfutils does not use the program that it is told, and ours does",
+    ),
+    (
+        "testfile70.core",
+        false,
+        "elfutils leaves out a frame with the address 0",
+    ),
+];
+
+/// The files that elfutils' own tests read. `$ELFUTILS_TESTS` is what `unit-tests/small-libraries.nix` makes of them.
+#[test]
+#[ignore = "needs $ELFUTILS and $ELFUTILS_TESTS"]
+fn files_of_elfutils() {
+    LibDw::get();
+    LibElf::get();
+    let directory = std::env::var("ELFUTILS_TESTS").expect("$ELFUTILS_TESTS is not set");
+    let directory = Path::new(&directory);
+    let entries = std::fs::read_dir(directory).unwrap().map(|e| e.unwrap());
+    let mut files: Vec<_> = entries
+        .filter(|e| e.metadata().unwrap().is_file())
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    let mut counts = std::collections::BTreeMap::<_, usize>::new();
+    let mut wrong = Vec::new();
+    for name in &files {
+        let path = directory.join(name);
+        // The program that a core file is of, if it is there.
+        let program = [".core", "_core", "-core"].iter().find_map(|end| {
+            let name = name.strip_suffix(end)?;
+            let names = [".exec", ""].iter().map(|end| format!("{name}{end}"));
+            let found = names.into_iter().find(|n| files.contains(n))?;
+            Some(directory.join(found).to_str().unwrap().to_owned())
+        });
+        let itself = path.to_str().unwrap();
+        let machine = machine_of_core(&path);
+        for with_program in [true, false] {
+            if with_program && program.is_none() && machine.is_some() {
+                continue;
+            }
+            let executable = with_program.then(|| program.as_deref().unwrap_or(itself));
+            let [ours, theirs] = both(&path, executable);
+            let expected = DIFFERENT
+                .iter()
+                .any(|d| (d.0, d.1) == (name.as_str(), with_program));
+            let is_right = (ours == theirs) != expected;
+            let (kind, is_right) = if machine.is_some_and(|m| !MACHINES.contains(&m)) {
+                ("core file of another processor", ours.starts_with("EINVAL"))
+            } else if expected {
+                ("known difference", is_right)
+            } else if theirs.contains("\"coredump\"") {
+                ("core file", is_right)
+            } else if theirs.contains('\n') {
+                ("other file", is_right)
+            } else {
+                ("refused", is_right)
+            };
+            *counts.entry(kind).or_default() += 1;
+            if !is_right {
+                wrong.push(format!(
+                    "{name} {executable:?} ({kind})\n--- ours\n{ours}\n--- elfutils\n{theirs}"
+                ));
+            }
+        }
+    }
+    println!("{} files, {counts:?}, {} wrong", files.len(), wrong.len());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Nobody has to agree on what a damaged file says. But we neither crash nor take long.

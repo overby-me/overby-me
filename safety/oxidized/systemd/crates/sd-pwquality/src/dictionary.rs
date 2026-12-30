@@ -99,6 +99,13 @@ impl Dictionary {
         .take(left.min(BLOCK_WORDS.into()))
     }
 
+    /// `GetPW()`, which only cracklib's tests call. They count from 0.
+    #[doc(hidden)]
+    pub fn word(&self, number: usize) -> Option<Vec<u8>> {
+        let size = usize::from(BLOCK_WORDS);
+        self.block(number / size).nth(number % size)
+    }
+
     pub fn contains(&self, word: &[u8]) -> bool {
         let (mut from, mut to) = (0, self.blocks.len());
         // The last block that does not start behind the word.

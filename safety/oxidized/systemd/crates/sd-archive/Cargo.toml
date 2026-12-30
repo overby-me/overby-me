@@ -8,6 +8,11 @@ license = "LGPL-2.1-or-later AND BSD-2-Clause"
 [package.metadata.fuzz]
 targets = ["lib"]
 
+# Runs beside libarchive in its own tests, see tests/upstream.rs. It is never installed.
+[[example]]
+crate-type = ["cdylib"]
+name = "archive_beside"
+
 [dependencies]
 libc = "0.2"
 sd-basic = { path = "../sd-basic" }

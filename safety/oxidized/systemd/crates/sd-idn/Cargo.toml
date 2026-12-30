@@ -8,6 +8,11 @@ license = "LGPL-2.1-or-later AND Unicode-3.0"
 [package.metadata.fuzz]
 targets = ["lib"]
 
+# Answers for libidn2 in its own tests, see tests/upstream.rs. It is never installed.
+[[example]]
+crate-type = ["cdylib"]
+name = "idn_in_place"
+
 [dev-dependencies]
 fuzz-harness = { path = "../fuzz-harness" }
 libc = "0.2"

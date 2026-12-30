@@ -140,6 +140,7 @@ impl LibArchive {
             }
             (self.archive_read_free)(a);
             out.truncate(usize::try_from(n).ok().filter(|n| *n < out.len())?);
+            out.shrink_to_fit();
         }
         Some(out)
     }

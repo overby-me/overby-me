@@ -146,6 +146,13 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// Only looks into these directories.
+    pub fn with_includes(includes: Vec<OsString>, log: &'a dyn Fn(String)) -> Self {
+        let context = Self::new(Paths::default(), log);
+        context.includes.get_or_init(|| (includes, Vec::new()));
+        context
+    }
+
     /// A message with one of the numbers of [`id`].
     pub fn error(&self, id: u16, text: impl fmt::Display) {
         (self.log)(format!("[XKB-{id:03}] {text}"));
@@ -202,7 +209,7 @@ impl<'a> Context<'a> {
         paths.into_iter().partition(|path| is_usable(path))
     }
 
-    fn includes(&self) -> &(Vec<OsString>, Vec<OsString>) {
+    pub fn includes(&self) -> &(Vec<OsString>, Vec<OsString>) {
         self.includes.get_or_init(|| {
             let includes = self.find_includes();
             if includes.0.is_empty() {

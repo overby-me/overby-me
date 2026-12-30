@@ -5,6 +5,11 @@ authors = ["Niclas Overby <niclas@overby.me>"]
 edition = "2024"
 license = "LGPL-2.1-or-later AND BSD-2-Clause AND 0BSD"
 
+# The functions of libcrypt that libxcrypt's own tests call, see tests/upstream.rs. Never installed.
+[[example]]
+crate-type = ["cdylib"]
+name = "crypt_interface"
+
 [dependencies]
 libc = "0.2"
 sd-basic = { path = "../sd-basic" }

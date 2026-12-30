@@ -8,7 +8,13 @@ license = "LGPL-2.1-or-later AND BSD-3-Clause"
 [package.metadata.fuzz]
 targets = ["lib"]
 
+# Answers for cracklib in its own tests, see tests/upstream.rs. It is never installed.
+[[example]]
+crate-type = ["cdylib"]
+name = "crack_in_place"
+
 [dependencies]
+libc = "0.2"
 nix = { version = "0.31", features = ["fs", "user"] }
 sd-basic = { path = "../sd-basic" }
 sd-compress = { path = "../sd-compress" }

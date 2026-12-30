@@ -183,6 +183,13 @@ three more.
 | util-linux 2.42.4, `fdisk`, `sfdisk` and `libfdisk` | run | 158 | 58 | 58 | [below](#tests-of-util-linux). There are no tests of `cfdisk` |
 | util-linux 2.42.4, `libmount` | data | 117 | 12 | 12 | 42 for changing strings with options, 25 for mounting, 15 for finding and copying entries of a table, 4 for the difference of two tables, 1 for changing fstab, 18 for its private functions. Of `optstr-flags` only the line about the flags of the kernel. The same with Python is not counted |
 | util-linux 2.42.4, findings of its fuzzers for libblkid and libmount | data | 9 | 9 | 9 | |
+| libarchive 3.8.10, `libarchive/test` | run, with ours beside the library | 936 | 174 | 174 | ours does the same as the library in the same process, and every result, text, entry and byte is compared: about 20,000 archives are read, 14,000 are refused by both, 1,800 are written. 483 are for other formats, 77 for options, passwords and character sets that one can choose, 64 for compression, 51 call in other ways, for example with callbacks, 47 are for functions that systemd does not use, 40 for files on a disk. Of all 936 the library passes 828, the others say that something is missing, such as Windows. Archives whose entries have names of owners or the like are not compared, since ours does not write these |
+| libxkbcommon 1.13.2 | run, with answers of ours | 26 | 14 | 14 | 8 for keysyms, Compose and parts that ours does not have, 4 for X11, the registry and symbols of the library, which were not built. Its scripts for `xkbcli` are not counted. Ours says whether a keymap comes out of 282 texts and names, which components belong to 217, and lists directories 9 times. 1,350 more are in a format that systemd does not use: there both are asked what the second format makes of them. The keymap itself always is the library's, since ours has none |
+| libpwquality 1.4.5 | not run | 0 | 0 | 0 | its release has no tests |
+| cracklib 2.10.4, `make check` | run, with answers of ours | 2 | 2 | 2 | both scripts, the first one with all 54,763 words instead of one. Ours also says the same as the library about its 10 bad passwords, and finds all words in its dictionaries. Nobody reads the sources |
+| libxcrypt 4.5.2 | run | 57 | 33 | 33 | 13 for methods that ours does not have, 5 for `crypt_checksalt()`, random bytes, and with a method of the library in them, 3 that call nothing of it, 3 for its symbols. Of the 33 three apply in part: digests of 512 bits, more than one round of PBKDF2, and a ROM for yescrypt are missing. yescrypt is compared for 29 results and 20 hashes |
+| libidn2 2.3.8 | run, with answers of ours | 11 | 8 | 7 | 2 for Punycode with functions that its manual does not have, 1 for its version. Ours gives 4,461,179 answers, among them those for the 12,132 tests in its `IdnaTest.txt` of 2017. `test-lookup` says that one of its 754 names is wrong: UTS #46 of Unicode 17 ignores U+206A, and the tables of libidn2 are older. Nobody reads the sources |
+| elfutils 0.195 | data | 360 files | 345 | 343 | 15 are core files of other processors. `parse_elf()` says the same about all others with libdw and with ours, but for 2: the memory of a kernel, and a core file without a list of files, as Linux made them before 3.7. How many tests there are nobody knows, since nobody reads the sources. Two files of 4 GB are left out |
 | util-linux 2.42.4, `libsmartcols` | not run | 90 | 0 | 0 | nothing of ours stands in for it: systemd has its own tables, `format-table.c` |
 | broken file systems from the tests of e2fsprogs 1.47.4, btrfs-progs 7.3 and exfatprogs 1.4.4 | data | 425 | 425 | 425 | they are for programs that repair them. Here libblkid and ours have to say the same about each, to up to 23 questions, and something is found on 337. What crashes or never ends fails |
 
@@ -258,12 +265,12 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 4 | networkd | `$NETDEV_DIR`, `$NETWORK_GPERF_DIR` |
 | 7 | sd-varlink | upstream's `test-varlink-idl` and `varlinkctl` |
 | 2 | core, D-Bus | `$DUMP_BUS_INTERFACES`, dbus-daemon |
-| 10 | sd-idn | `$LIBIDN2`, or the data of Unicode in `$UNICODE_DATA`, `$UNICODE_IDNA` and `$IDNA_TEST` |
-| 4 | sd-archive | `$LIBARCHIVE` |
-| 4 | sd-crypt-hash | `$LIBCRYPT`, `$LIBXCRYPT_TESTS` |
-| 4 | sd-pwquality | `$LIBPWQUALITY`, `$LIBCRACK`, `$CRACKLIB_DICT` |
-| 4 | sd-xkb | `$LIBXKBCOMMON`, `$XKB_CONFIG_ROOT` |
-| 2 | sd-shared, core files | `$ELFUTILS`, `$CORE_DUMPS` |
+| 11 | sd-idn, one of them [libidn2's own tests](#tests-of-the-c-libraries) | `$LIBIDN2`, `$LIBIDN2_TESTS`, or the data of Unicode in `$UNICODE_DATA`, `$UNICODE_IDNA` and `$IDNA_TEST` |
+| 5 | sd-archive, one of them [libarchive's own tests](#tests-of-the-c-libraries) | `$LIBARCHIVE`, `$LIBARCHIVE_PROGRAMS` |
+| 6 | sd-crypt-hash, two of them [libxcrypt's own tests](#tests-of-the-c-libraries) | `$LIBCRYPT`, `$LIBXCRYPT_TESTS`, `$LIBXCRYPT_PROGRAMS` |
+| 6 | sd-pwquality, two of them [cracklib's own tests](#tests-of-the-c-libraries) | `$LIBPWQUALITY`, `$LIBCRACK`, `$CRACKLIB_DICT`, `$CRACKLIB_TESTS` |
+| 5 | sd-xkb, one of them [libxkbcommon's own tests](#tests-of-the-c-libraries) | `$LIBXKBCOMMON`, `$XKB_CONFIG_ROOT`, `$LIBXKBCOMMON_TESTS` |
+| 3 | sd-shared, core files, one of them with [those of elfutils](#tests-of-the-c-libraries) | `$ELFUTILS`, `$CORE_DUMPS`, `$ELFUTILS_TESTS` |
 | 4 | sd-device, those that go over all devices | a VM: they read files of every device, which wakes hardware such as graphics cards |
 | 3 | nss-systemd, compared with upstream's module | a sandbox with services to ask, and `$NSS_NAMES` |
 | 1 | sd-dns | upstream's unit tests |

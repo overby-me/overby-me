@@ -1153,12 +1153,8 @@ fn lhs<'a>(ctx: &Context<'_>, var: &'a Var) -> Option<expr::Lhs<'a>> {
     expr::lhs(ctx, var.name.as_ref()?)
 }
 
-/// `XkbFileFromComponents()` and `CompileKeymap()`: false after a message.
+/// `XkbFileFromComponents()`, and what comes of it: false after a message.
 pub fn compile(ctx: &Context<'_>, components: &Components) -> bool {
-    let failed = |text: Arguments<'_>| {
-        ctx.error(id::KEYMAP_COMPILATION_FAILED, text);
-        false
-    };
     let mut sections = Vec::new();
     for (kind, text) in [
         (FileType::Keycodes, &components.keycodes),
@@ -1167,29 +1163,46 @@ pub fn compile(ctx: &Context<'_>, components: &Components) -> bool {
         (FileType::Symbols, &components.symbols),
     ] {
         let Some(include) = parse_includes(ctx, text, Merge::Default) else {
-            return failed(format_args!(
-                "Failed to generate parsed XKB file from components"
-            ));
+            ctx.error(
+                id::KEYMAP_COMPILATION_FAILED,
+                "Failed to generate parsed XKB file from components",
+            );
+            return false;
         };
         sections.push(Section {
             kind,
             name: None,
             is_default: false,
             statements: vec![include],
+            sections: Vec::new(),
         });
     }
+    compile_sections(ctx, &sections)
+}
 
+/// `CompileKeymap()`: false after a message.
+pub fn compile_sections(ctx: &Context<'_>, sections: &[Section]) -> bool {
     let compiler = Compiler { ctx };
     let mut modifiers = Modifiers::default();
-    for section in &sections {
+    for kind in [
+        FileType::Keycodes,
+        FileType::Types,
+        FileType::Compat,
+        FileType::Symbols,
+    ] {
+        // Any of them may be missing, and only the first one counts.
+        let Some(section) = sections.iter().find(|section| section.kind == kind) else {
+            continue;
+        };
         let mut scope = Scope {
             modifiers,
             ..Scope::default()
         };
         compiler.file(section, &mut scope);
         if scope.errors > 0 {
-            ctx.plain_error(format_args!("Failed to compile {}", section.kind));
-            return failed(format_args!("Failed to compile keymap"));
+            ctx.plain_error(format_args!("Failed to compile {kind}"));
+            ctx.error(id::KEYMAP_COMPILATION_FAILED, "Failed to compile keymap");
+            return false;
         }
         modifiers = scope.modifiers;
     }
