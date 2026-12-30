@@ -222,11 +222,11 @@ fn times() {
 fn garbage_does_not_panic() {
     let der = certificates(pem!("server-san")).remove(0).der;
     for i in 0..der.len() {
-        assert!(Certificate::from_der(&der[..i], Library::GnuTls).is_none());
+        assert!(Certificate::from_der(&der[..i]).is_none());
         for flip in [1, 0x20, 0x80, 0xff] {
             let mut d = der.clone();
             d[i] ^= flip;
-            if let Some(c) = Certificate::from_der(&d, Library::GnuTls) {
+            if let Some(c) = Certificate::from_der(&d) {
                 let _ = c.distinguished_name();
                 let _ = c.verify_host("localhost");
             }
@@ -262,10 +262,8 @@ fn duplicate_extensions() {
     }
 
     let der = &certificates(include_bytes!("pki/ca.crt"))[0].der;
-    assert!(Certificate::from_der(&rebuild(der, 1), Library::GnuTls).is_some());
-    let lenient = Certificate::from_der(&rebuild(der, 2), Library::OpenSsl).unwrap();
-    assert!(lenient.ambiguous);
-    assert!(Certificate::from_der(&rebuild(der, 2), Library::GnuTls).is_none());
+    assert!(Certificate::from_der(&rebuild(der, 1)).is_some());
+    assert!(Certificate::from_der(&rebuild(der, 2)).is_none());
 }
 
 /// The verdicts are those of `openssl verify -partial_chain -purpose sslserver`, and without a purpose those of
@@ -345,17 +343,16 @@ fn fuzz_x509() {
         .seeds(seeds)
         .run(|data| {
             let _ = TrustStore::from_pem(data);
-            for library in [Library::GnuTls, Library::OpenSsl] {
-                let Some(certificate) = Certificate::from_der(data, library) else {
-                    continue;
-                };
-                let _ = certificate.distinguished_name();
-                let _ = certificate.common_name();
-                let _ = certificate.verify_host("example.com");
-                let _ = certificate.verify_host("192.0.2.1");
-                let _ = certificate.allows_digital_signature();
-                let _ = with_all(&trust, &[certificate], None);
-            }
+            let Some(certificate) = Certificate::from_der(data) else {
+                return;
+            };
+            let _ = certificate.distinguished_name();
+            let _ = certificate.common_name();
+            let _ = certificate.verify_host("example.com");
+            let _ = certificate.verify_host("192.0.2.1");
+            let _ = certificate.allows_digital_signature();
+            let _ = with_all(&trust, &[certificate.clone()], None);
+            let _ = with_all(&trust, &[certificate], Some(OID_SERVER_AUTH));
         });
 }
 
@@ -425,6 +422,289 @@ fn constraints_of_addresses() {
             });
             assert_eq!(verdicts, expected, "{permitted:?} {excluded:?} {purpose:?}");
         }
+    }
+}
+
+/// A chain of three whose names a test can choose: nothing here looks at the signed part again.
+fn chain_with(
+    change: impl FnOnce(&mut TrustStore, &mut Certificate, &mut Certificate),
+) -> [bool; 2] {
+    let mut store = TrustStore::from_pem(pem!("root")).unwrap();
+    let mut end = certificates(pem!("eku-leaf")).remove(0);
+    let mut ca = certificates(pem!("eku-ca")).remove(0);
+    (end.purposes, ca.purposes) = (None, None);
+    change(&mut store, &mut end, &mut ca);
+    // With OpenSSL, and with GnuTLS
+    [Some(OID_SERVER_AUTH), None]
+        .map(|purpose| with_all(&store, &[end.clone(), ca.clone()], purpose).is_ok())
+}
+
+fn dns(name: &str) -> GeneralName {
+    GeneralName::Dns(name.into())
+}
+
+fn constraints(permitted: &[GeneralName], excluded: &[GeneralName]) -> Option<NameConstraints> {
+    Some(NameConstraints {
+        permitted: permitted.to_vec(),
+        excluded: excluded.to_vec(),
+    })
+}
+
+/// x509-limbo, `cve-2025-61727`, `nc-forbids-dnsname-wildcard-san`, `invalid-dnsname-leading-period` and `nc-permits-invalid-dns-san`
+#[test]
+fn constraints_of_hosts() {
+    let (both, none) = ([true; 2], [false; 2]);
+    for (name, permitted, excluded, expected) in [
+        ("*.example.com", None, Some("www.example.com"), none),
+        ("*.example.com", None, Some("example.com"), none),
+        ("*.example.com", None, Some("a.www.example.com"), both),
+        ("*.example.com", None, Some("www.example.org"), both),
+        ("*.example.com", Some("example.com"), None, both),
+        ("*.example.com", Some("www.example.com"), None, none),
+        ("example.com", Some(".example.com"), None, none),
+        ("www.example.com", Some(".example.com"), None, both),
+        ("example.com", None, Some(".example.com"), none),
+        ("wwwexample.com", Some("example.com"), None, none),
+        ("WWW.example.com", Some("Example.com"), None, both),
+        (".example.com", Some("example.com"), None, none),
+        ("", Some("example.com"), None, none),
+        (".example.com", None, None, both),
+    ] {
+        let list = |n: Option<&str>| n.map(dns).into_iter().collect::<Vec<_>>();
+        let verdicts = chain_with(|_, end, ca| {
+            end.alternative_names = vec![dns(name)];
+            ca.name_constraints = constraints(&list(permitted), &list(excluded));
+        });
+        assert_eq!(verdicts, expected, "{name} {permitted:?} {excluded:?}");
+    }
+}
+
+/// What a client would take for the name of a host is constrained like one: BetterTLS, `nameconstraints`
+#[test]
+fn constraints_of_common_names() {
+    let address = |a: [u8; 4]| GeneralName::Ip([&a[..], &[255; 4]].concat());
+    let (here, there) = (address([192, 0, 2, 1]), address([192, 0, 2, 2]));
+    let other = GeneralName::Ip(vec![10, 0, 0, 1]);
+    for (cn, names, constraints, expected) in [
+        (
+            "192.0.2.1",
+            vec![],
+            constraints(&[], &[here.clone()]),
+            [false, true],
+        ),
+        (
+            "192.0.2.1",
+            vec![],
+            constraints(&[there], &[]),
+            [false, true],
+        ),
+        ("192.0.2.1", vec![], constraints(&[here], &[]), [true, true]),
+        (
+            "journal",
+            vec![],
+            constraints(&[dns("example.com")], &[]),
+            [false, true],
+        ),
+        (
+            "a.example.org",
+            vec![],
+            constraints(&[dns("example.com")], &[]),
+            [false, false],
+        ),
+        // Nobody looks at it if there is another one. GnuTLS does if that is an address.
+        (
+            "a.example.org",
+            vec![other],
+            constraints(&[dns("example.com")], &[]),
+            [true, false],
+        ),
+        (
+            "a.example.org",
+            vec![dns("b.example.com")],
+            constraints(&[dns("example.com")], &[]),
+            [true, true],
+        ),
+        (
+            "Somebody or other",
+            vec![],
+            constraints(&[dns("example.com")], &[]),
+            [true, true],
+        ),
+    ] {
+        let verdicts = chain_with(|_, end, ca| {
+            let name = end.subject_name.iter_mut().flatten();
+            for a in name.filter(|a| a.oid == OID_COMMON_NAME) {
+                (a.tag, a.value) = (UTF8_STRING, cn.into());
+            }
+            end.alternative_names = names.clone();
+            ca.name_constraints = constraints.clone();
+        });
+        assert_eq!(verdicts, expected, "{cn} {names:?} {constraints:?}");
+    }
+}
+
+/// x509-limbo, `nc-permits-email-*` and `nc-permits-invalid-email-san`
+#[test]
+fn constraints_of_mailboxes() {
+    for (name, constraint, expected) in [
+        ("a@example.com", "example.com", Some(true)),
+        ("a@EXAMPLE.com", "example.com", Some(true)),
+        ("a@www.example.com", "example.com", Some(false)),
+        ("a@www.example.com", ".example.com", Some(true)),
+        ("a@example.com", ".example.com", Some(false)),
+        ("a@.example.com", ".example.com", Some(false)),
+        ("a@example.com", "a@example.com", Some(true)),
+        ("A@example.com", "a@example.com", Some(false)),
+        ("b@example.com", "*@example.com", Some(false)),
+        ("a@b@example.com", "example.com", None),
+        ("@example.com", "example.com", None),
+        ("example.com", "example.com", None),
+        ("a@", "example.com", None),
+    ] {
+        let mail = |m: &str| GeneralName::Email(m.into());
+        for excluded in [false, true] {
+            let r = within(&mail(name), &mail(constraint), excluded);
+            assert_eq!(r, expected, "{name} {constraint}");
+        }
+    }
+    // Also those that are only in the subject
+    let verdicts = chain_with(|_, end, ca| {
+        end.subject_name.push(vec![Attribute {
+            oid: OID_EMAIL_ADDRESS.into(),
+            tag: IA5_STRING,
+            value: b"a@example.org".into(),
+            whole: Vec::new(),
+        }]);
+        ca.name_constraints = constraints(&[GeneralName::Email(b"example.com".into())], &[]);
+    });
+    assert_eq!(verdicts, [false; 2]);
+}
+
+/// x509-limbo, `permitted-self-issued`, `excluded-self-issued-leaf`, `ca-empty-subject`, `unknown-critical-extension-root`,
+/// `root-with-aki-*`, `ca-as-leaf` and `explicit-curve`
+#[test]
+fn what_else_makes_a_chain_good() {
+    // The names of a CA that renews its own certificate do not count.
+    for (renewed, expected) in [(false, false), (true, true)] {
+        let verdicts = chain_with(|store, end, ca| {
+            store.0[0].name_constraints = constraints(&[dns("example.com")], &[]);
+            ca.alternative_names = vec![dns("example.org")];
+            end.alternative_names = vec![dns("example.com")];
+            if renewed {
+                ca.subject.clone_from(&ca.issuer);
+                end.issuer.clone_from(&ca.issuer);
+            }
+        });
+        assert_eq!(verdicts, [expected; 2]);
+    }
+
+    let all = [true; 2];
+    assert_eq!(chain_with(|_, _, _| {}), all);
+    assert_eq!(
+        chain_with(|store, _, _| store.0[0].unknown_critical_extension = true),
+        [false; 2]
+    );
+    assert_eq!(
+        chain_with(|_, end, ca| {
+            ca.subject.clear();
+            end.issuer.clear();
+        }),
+        [false; 2]
+    );
+    // GnuTLS does not mind a CA with a new number.
+    assert_eq!(
+        chain_with(|_, end, _| end.authority_serial = Some(vec![7])),
+        [false, true]
+    );
+    assert_eq!(
+        chain_with(|_, end, ca| end.authority_serial = Some(ca.serial.clone())),
+        all
+    );
+    assert_eq!(
+        chain_with(|_, end, _| end.authority_issuer = Some(vec![7])),
+        [false, true]
+    );
+    assert_eq!(
+        chain_with(|_, end, ca| end.authority_issuer = Some(ca.issuer.clone())),
+        all
+    );
+    // Keys that may only sign certificates, or only agree on others
+    assert_eq!(
+        chain_with(|_, end, _| end.key_usage = Some(KEY_USAGE_CERT_SIGN)),
+        [false, true]
+    );
+    assert_eq!(chain_with(|_, end, _| end.key_usage = Some(0x08)), all);
+    let nameless = [EC_PUBLIC_KEY, &[SEQUENCE, 0]].concat();
+    assert_eq!(
+        chain_with(|_, end, _| end.key_algorithm = nameless.clone()),
+        [false; 2]
+    );
+    assert_eq!(
+        chain_with(|_, _, ca| ca.key_algorithm = nameless.clone()),
+        [false; 2]
+    );
+}
+
+/// Extensions that nobody can make sense of. x509-limbo, `critical-aki`, `critical-ski`, `not-allowed-in-ee-*`,
+/// `permitted-empty-sequence-excluded-nonempty`, `intermediate-permitted-excluded-subtrees-both-*`, and the malformed names of BetterTLS
+#[test]
+fn extensions() {
+    let parse = |critical: bool, oid: u8, value: &[u8]| {
+        let mut c = certificates(pem!("ca")).remove(0);
+        let flag: &[u8] = if critical { &[BOOLEAN, 1, 0xff] } else { &[] };
+        let e = [
+            &[OID, 3, 0x55, 0x1d, oid],
+            flag,
+            &[OCTET_STRING, value.len() as u8],
+            value,
+        ]
+        .concat();
+        c.parse_extension(Der(&e))
+            .map(|()| c.unknown_critical_extension)
+    };
+    for oid in [0x0e, 0x23] {
+        let value: &[u8] = if oid == 0x0e {
+            &[OCTET_STRING, 1, 7]
+        } else {
+            &[SEQUENCE, 3, 0x80, 1, 7]
+        };
+        assert_eq!(parse(false, oid, value), Some(false));
+        assert_eq!(parse(true, oid, value), Some(true));
+    }
+    let subtree = [SEQUENCE, 3, 0x82, 1, b'a'];
+    let list = |tag: u8, subtrees: &[u8]| [&[tag, subtrees.len() as u8], subtrees].concat();
+    let sequence = |lists: &[Vec<u8>]| list(SEQUENCE, &lists.concat());
+    let (some, none) = (Some(false), None);
+    for (value, expected) in [
+        (sequence(&[list(0xa0, &subtree)]), some),
+        (sequence(&[list(0xa1, &subtree)]), some),
+        (sequence(&[]), none),
+        (sequence(&[list(0xa0, &[]), list(0xa1, &subtree)]), none),
+        (sequence(&[list(0xa0, &subtree), list(0xa1, &[])]), none),
+    ] {
+        assert_eq!(parse(true, 0x1e, &value), expected, "{value:02x?}");
+    }
+    // Only a CA has constraints.
+    let mut der = certificates(pem!("names-root")).remove(0).der;
+    assert!(Certificate::from_der(&der).is_some());
+    let ca = [SEQUENCE, 3, BOOLEAN, 1, 0xff];
+    let at = der.windows(ca.len()).position(|w| w == ca).unwrap();
+    der[at + 4] = 0;
+    assert!(Certificate::from_der(&der).is_none());
+    // A name in a directory that is a text, and tags that no name has
+    for (tag, expected) in [
+        (0x82, some),
+        (0x86, some),
+        (0xa0, some),
+        (0x84, none),
+        (0x80, none),
+        (0x0c, none),
+    ] {
+        assert_eq!(
+            parse(false, 0x11, &list(SEQUENCE, &[tag, 1, b'a'])),
+            expected,
+            "{tag:#x}"
+        );
     }
 }
 

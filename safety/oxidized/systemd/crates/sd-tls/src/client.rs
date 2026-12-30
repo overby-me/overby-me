@@ -8,12 +8,12 @@ use std::sync::Arc;
 use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, Error, OtherError, SignatureScheme};
+use rustls::{ClientConfig, DigitallySignedStruct, Error, SignatureScheme};
 use sd_basic::log_debug;
 
 use crate::provider::{algorithms, provider};
-use crate::tls::{now_seconds, supported_schemes, verify_handshake_signature};
-use crate::x509::{Certificate, Library, OID_SERVER_AUTH, TrustStore};
+use crate::tls::{now_seconds, refuse_certificate, supported_schemes, verify_handshake_signature};
+use crate::x509::{Certificate, OID_SERVER_AUTH, TrustStore};
 
 /// Where the certificates are that the system trusts. The first one that is there counts: NixOS and Debian, Fedora, others.
 const FILES: [&str; 4] = [
@@ -81,10 +81,10 @@ pub enum Peer {
 }
 
 #[derive(Debug)]
-struct Verify {
-    trust: Arc<TrustStore>,
+pub(crate) struct Verify {
+    pub trust: Arc<TrustStore>,
     /// `None` for a client that talks to anybody
-    peer: Option<Peer>,
+    pub peer: Option<Peer>,
 }
 
 /// Why a certificate was refused, in the words of OpenSSL
@@ -99,27 +99,24 @@ impl fmt::Display for CertificateRefused {
 
 impl std::error::Error for CertificateRefused {}
 
-impl ServerCertVerifier for Verify {
-    fn verify_server_cert(
+impl Verify {
+    pub fn verify_at(
         &self,
+        now: i64,
         end: &CertificateDer<'_>,
         intermediates: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
-        _: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
         let Some(peer) = &self.peer else {
             return Ok(ServerCertVerified::assertion());
         };
-        let refused =
-            |why: &str| Error::Other(OtherError(Arc::new(CertificateRefused(why.into()))));
+        let refused = |why: &str| refuse_certificate(CertificateRefused(why.into()));
         let chain: Option<Vec<_>> = std::iter::once(end)
             .chain(intermediates)
-            .map(|c| Certificate::from_der(c, Library::OpenSsl))
+            .map(|c| Certificate::from_der(c))
             .collect();
         let chain = chain.ok_or_else(|| refused("unspecified certificate verification error"))?;
         self.trust
-            .verify_to_root(&chain, OID_SERVER_AUTH, now_seconds(), &algorithms())
+            .verify_to_root(&chain, OID_SERVER_AUTH, now, &algorithms())
             .map_err(|e| refused(e.openssl_status().0))?;
         let (matches, why) = match peer {
             Peer::Host(name) => (chain[0].check_host(name), "hostname mismatch"),
@@ -131,6 +128,19 @@ impl ServerCertVerifier for Verify {
             Err(refused(why))
         }
     }
+}
+
+impl ServerCertVerifier for Verify {
+    fn verify_server_cert(
+        &self,
+        end: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        self.verify_at(now_seconds(), end, intermediates)
+    }
 
     fn verify_tls12_signature(
         &self,
@@ -138,14 +148,7 @@ impl ServerCertVerifier for Verify {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_handshake_signature(
-            message,
-            certificate,
-            signature,
-            false,
-            &algorithms(),
-            Library::OpenSsl,
-        )
+        verify_handshake_signature(message, certificate, signature, false, &algorithms())
     }
 
     fn verify_tls13_signature(
@@ -154,14 +157,7 @@ impl ServerCertVerifier for Verify {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_handshake_signature(
-            message,
-            certificate,
-            signature,
-            true,
-            &algorithms(),
-            Library::OpenSsl,
-        )
+        verify_handshake_signature(message, certificate, signature, true, &algorithms())
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -188,3 +184,7 @@ pub fn config(trust: &Arc<TrustStore>, peer: Option<Peer>, send_name: bool) -> A
     config.resumption = Resumption::in_memory_sessions(1);
     Arc::new(config)
 }
+
+#[cfg(test)]
+#[path = "tests/client.rs"]
+mod tests;

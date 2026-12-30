@@ -84,4 +84,36 @@
     tests=${pkgs.srcOnly pkgs.libsepol}/tests/policies
     checkpolicy -M $tests/test-cond/refpolicy-base.conf -o $out/policy.hi
   '';
+
+  # Chains of certificates in one file, `limbo.json`, each with what has to become of it. Those of BetterTLS are among them.
+  limbo = pkgs.fetchFromGitHub {
+    owner = "C2SP";
+    repo = "x509-limbo";
+    rev = "2f39cd2649935536ee189d3bdac9fa3e46288543";
+    hash = "sha256-KASh0pAFONwGUvWbWqtdQK6psy58xg2CwCA2tOWPxhs=";
+  };
+
+  # `runner.test` talks TLS with a program, `bssl_shim` is that program for BoringSSL itself. `handshaker` helps it.
+  boringssl = pkgs.buildGoModule {
+    pname = "boringssl-tests";
+    inherit (pkgs.boringssl) version src;
+    vendorHash = "sha256-tf1NJ1Xc8dIMq/lFnpmc+jEBK91+HTWn5QMFjkvkw+c=";
+    # The tools of the others in there want more modules.
+    postPatch = "find . -name '*.go' -not -path './ssl/test/runner/*' -not -path './util/testresult/*' -not -path './util/testconfig/*' -delete";
+    buildPhase = "go test -c -o runner.test ./ssl/test/runner";
+    doCheck = false;
+    installPhase = ''
+      mkdir -p $out/bin
+      cp runner.test $out/bin/
+      cp ${(pkgs.boringssl.override {withShared = false;}).overrideAttrs {
+        pname = "boringssl-shim";
+        outputs = ["out"];
+        ninjaFlags = ["bssl_shim" "handshaker"];
+        # nixpkgs says OFF otherwise, since there is no check.
+        cmakeFlags = ["-DBUILD_TESTING=ON"];
+        doCheck = false;
+        installPhase = "install -D -t $out/bin $(find . -type f -name bssl_shim -o -type f -name handshaker)";
+      }}/bin/* $out/bin/
+    '';
+  };
 }

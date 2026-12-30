@@ -12,6 +12,7 @@ use sd_basic::{Errno, Result, log_debug};
 use sd_tls::client::{Peer, config, system_trust};
 use sd_tls::rustls::pki_types::ServerName;
 use sd_tls::rustls::{ClientConfig, ClientConnection};
+use sd_tls::tls::certificate_error;
 use sd_tls::x509::TrustStore;
 
 use super::*;
@@ -184,7 +185,8 @@ impl Ssl {
                 Received::Something
             }
             Err(e) => {
-                self.fail(SSL_ERROR_SSL, &e);
+                let why = certificate_error(&e).unwrap_or_else(|| e.to_string());
+                self.fail(SSL_ERROR_SSL, &why);
                 Received::Error
             }
         }

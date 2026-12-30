@@ -35,6 +35,8 @@ const UNIVERSAL_STRING: u8 = 0x1c;
 const BMP_STRING: u8 = 0x1e;
 
 const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
+const OID_EMAIL_ADDRESS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 1];
+const EC_PUBLIC_KEY: &[u8] = &[6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1];
 pub const OID_SERVER_AUTH: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 3, 1];
 /// What it was called when servers needed a permission for strong ciphers, by Microsoft and Netscape.
 const OIDS_SERVER_GATED: [&[u8]; 2] = [
@@ -43,6 +45,8 @@ const OIDS_SERVER_GATED: [&[u8]; 2] = [
 ];
 
 const KEY_USAGE_DIGITAL_SIGNATURE: u8 = 0x80;
+/// Any of them is good for one of the ways to begin a connection: that one, key encipherment and key agreement.
+const KEY_USAGE_TLS: u8 = 0x80 | 0x20 | 0x08;
 const KEY_USAGE_CERT_SIGN: u8 = 0x04;
 
 /// Whose idea of a good certificate counts: the one that the program uses in C.
@@ -249,6 +253,7 @@ fn parse_name(name: &[u8]) -> Option<Name> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum GeneralName {
+    Email(Vec<u8>),
     Dns(Vec<u8>),
     Ip(Vec<u8>),
     Directory(Name),
@@ -258,10 +263,12 @@ enum GeneralName {
 
 fn parse_general_name(v: &Value<'_>) -> Option<GeneralName> {
     Some(match v.tag {
+        0x81 => GeneralName::Email(v.content.to_vec()),
         0x82 => GeneralName::Dns(v.content.to_vec()),
         0x87 => GeneralName::Ip(v.content.to_vec()),
         0xa4 => GeneralName::Directory(parse_name(Der(v.content).expect(SEQUENCE)?.content)?),
-        tag => GeneralName::Other(tag),
+        0xa0 | 0xa3 | 0xa5 | 0x86 | 0x88 => GeneralName::Other(v.tag),
+        _ => return None,
     })
 }
 
@@ -279,6 +286,7 @@ pub struct Certificate {
     /// The contents of the algorithm identifiers, as `pki_types::AlgorithmIdentifier` has them.
     signature_algorithm: Vec<u8>,
     signature: Vec<u8>,
+    serial: Vec<u8>,
     key_algorithm: Vec<u8>,
     key: Vec<u8>,
     key_info: Vec<u8>,
@@ -295,11 +303,10 @@ pub struct Certificate {
     /// Tell apart CAs of the same name.
     subject_key_id: Option<Vec<u8>>,
     authority_key_id: Option<Vec<u8>>,
+    /// Name and serial number that the certificate of the issuer has itself
+    authority_issuer: Option<Vec<u8>>,
+    authority_serial: Option<Vec<u8>>,
     unknown_critical_extension: bool,
-    /// GnuTLS does not read those at all.
-    has_repeated_extensions: bool,
-    /// Has an extension twice, so that nobody knows which one counts.
-    ambiguous: bool,
 }
 
 /// Seconds since the epoch
@@ -363,7 +370,7 @@ fn has_weak_digest(algorithm: &[u8]) -> bool {
 }
 
 impl Certificate {
-    pub fn from_der(der: &[u8], library: Library) -> Option<Self> {
+    pub fn from_der(der: &[u8]) -> Option<Self> {
         let mut certificate = Der(Der(der).expect(SEQUENCE)?.content);
         let tbs = certificate.expect(SEQUENCE)?;
         let signature_algorithm = certificate.expect(SEQUENCE)?.content.to_vec();
@@ -374,7 +381,7 @@ impl Certificate {
             Some(v) => *Der(v.content).expect(INTEGER)?.content.first()?,
             None => 0,
         };
-        t.expect(INTEGER)?;
+        let serial = t.expect(INTEGER)?.content.to_vec();
         if t.expect(SEQUENCE)?.content != signature_algorithm {
             return None;
         }
@@ -397,6 +404,7 @@ impl Certificate {
             version,
             signature_algorithm,
             signature,
+            serial,
             key_algorithm,
             key,
             key_info: key_info.whole.to_vec(),
@@ -412,35 +420,24 @@ impl Certificate {
             name_constraints: None,
             subject_key_id: None,
             authority_key_id: None,
+            authority_issuer: None,
+            authority_serial: None,
             unknown_critical_extension: false,
-            has_repeated_extensions: false,
-            ambiguous: false,
         };
         if let Some(extensions) = t.optional(0xa3) {
             let mut seen = BTreeSet::new();
             for e in Der(Der(extensions.content).expect(SEQUENCE)?.content) {
                 let e = Der(e.filter(|v| v.tag == SEQUENCE)?.content);
-                let oid = Der(e.0).expect(OID)?.content;
-                if seen.insert(oid) {
-                    c.parse_extension(e)?;
-                } else if library == Library::GnuTls {
+                // OpenSSL reads one that has an extension twice, but then nobody knows which one counts.
+                if !seen.insert(Der(e.0).expect(OID)?.content) {
                     return None;
-                } else {
-                    c.repeated_extension(oid);
                 }
+                c.parse_extension(e)?;
             }
         }
-        Some(c)
-    }
-
-    /// What OpenSSL makes of an extension that comes again: it matters if it knows it, but two lists of names only count as none.
-    fn repeated_extension(&mut self, oid: &[u8]) {
-        self.has_repeated_extensions = true;
-        match oid {
-            [0x55, 0x1d, 0x11] => self.alternative_names.clear(),
-            [0x55, 0x1d, 0x0e | 0x0f | 0x13 | 0x1e | 0x23 | 0x25] => self.ambiguous = true,
-            _ => {}
-        }
+        // Only a CA has somebody to constrain.
+        let is_ca = matches!(c.basic_constraints, Some((true, _)));
+        (is_ca || c.name_constraints.is_none()).then_some(c)
     }
 
     pub fn der(&self) -> &[u8] {
@@ -480,11 +477,20 @@ impl Certificate {
         self.key_kind() == KeyKind::Rsa && self.rsa_bits() < 2048
     }
 
+    /// Whether the curve is given by its numbers, and not by its name.
+    fn has_nameless_curve(&self) -> bool {
+        self.key_algorithm
+            .strip_prefix(EC_PUBLIC_KEY)
+            .is_some_and(|curve| curve.first() != Some(&OID))
+    }
+
     /// Whether the key is long enough.
     pub fn is_strong(&self, library: Library) -> bool {
         match (self.key_kind(), library) {
             (KeyKind::Rsa | KeyKind::RsaPss, Library::GnuTls) => self.rsa_bits() >= 1024,
             (KeyKind::Rsa | KeyKind::RsaPss, Library::OpenSsl) => self.rsa_bits() >= 2048,
+            // Whoever describes the curve himself could have chosen one on which he knows more than others.
+            (KeyKind::Other, _) if self.has_nameless_curve() => false,
             // GnuTLS does not know any other curve. OpenSSL does, and an elliptic curve has to have as many bits as P-224.
             (KeyKind::Other, Library::GnuTls) => false,
             (KeyKind::Other, Library::OpenSsl) => tls_libcrypto::key_bits(self) >= 224,
@@ -556,41 +562,60 @@ impl Certificate {
             }
             [0x55, 0x1d, 0x1e] => {
                 let mut v = Der(value.expect(SEQUENCE)?.content);
+                // One of the lists has to be there, and an empty one would leave open what it means.
                 let mut subtrees = |tag| match v.optional(tag) {
                     Some(v) => Der(v.content)
                         .map(|s| parse_general_name(&Der(s?.content).value()?))
-                        .collect::<Option<Vec<_>>>(),
+                        .collect::<Option<Vec<_>>>()
+                        .filter(|l| !l.is_empty()),
                     None => Some(Vec::new()),
                 };
+                let (permitted, excluded) = (subtrees(0xa0)?, subtrees(0xa1)?);
+                if permitted.is_empty() && excluded.is_empty() {
+                    return None;
+                }
                 self.name_constraints = Some(NameConstraints {
-                    permitted: subtrees(0xa0)?,
-                    excluded: subtrees(0xa1)?,
+                    permitted,
+                    excluded,
                 });
             }
-            [0x55, 0x1d, 0x0e] => {
+            // Neither of these may be critical. OpenSSL does not know them then.
+            [0x55, 0x1d, 0x0e] if !critical => {
                 self.subject_key_id = Some(value.expect(OCTET_STRING)?.content.to_vec())
             }
-            [0x55, 0x1d, 0x23] => {
+            [0x55, 0x1d, 0x23] if !critical => {
                 let mut v = Der(value.expect(SEQUENCE)?.content);
                 self.authority_key_id = v.optional(0x80).map(|v| v.content.to_vec());
+                let names = v.optional(0xa1);
+                let name = names.and_then(|names| {
+                    let mut names = Der(names.content).flatten();
+                    names.find_map(|n| match n.tag {
+                        0xa4 => Some(Der(n.content).expect(SEQUENCE)?.content.to_vec()),
+                        _ => None,
+                    })
+                });
+                self.authority_issuer = name;
+                self.authority_serial = v.optional(0x82).map(|v| v.content.to_vec());
             }
-            // Certificate policies and the alternative names of the issuer do not change what we do, thus we may
-            // say that we know them.
-            [0x55, 0x1d, 0x12 | 0x20] => {}
+            // Certificate policies do not change what we do, thus we may say that we know them.
+            [0x55, 0x1d, 0x20] => {}
             _ => self.unknown_critical_extension |= critical,
         }
         Some(())
     }
 
     /// Whether this can be the issuer of `c`.
-    fn matches_issuer_of(&self, c: &Self) -> bool {
-        !self.ambiguous
-            && !c.ambiguous
-            && self.subject == c.issuer
-            && match (&self.subject_key_id, &c.authority_key_id) {
-                (Some(a), Some(b)) => a == b,
-                _ => true,
-            }
+    fn matches_issuer_of(&self, c: &Self, library: Library) -> bool {
+        let same = |a: &Option<Vec<u8>>, b: &Option<Vec<u8>>| match (a, b) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        self.subject == c.issuer
+            && same(&self.subject_key_id, &c.authority_key_id)
+            // GnuTLS does not mind a CA that has got a new number.
+            && (library == Library::GnuTls
+                || same(&Some(self.issuer.clone()), &c.authority_issuer)
+                    && same(&Some(self.serial.clone()), &c.authority_serial))
     }
 
     fn self_issued(&self) -> bool {
@@ -708,14 +733,21 @@ impl Certificate {
         &self.key_info
     }
 
-    fn verify_time(&self, now: i64) -> Result<(), VerifyError> {
-        if now < self.not_before {
+    fn verify_alone(&self, now: i64) -> Result<(), VerifyError> {
+        if self.unknown_critical_extension {
+            Err(VerifyError::UnknownCriticalExtension)
+        } else if now < self.not_before {
             Err(VerifyError::NotYetValid)
         } else if now > self.not_after {
             Err(VerifyError::Expired)
         } else {
             Ok(())
         }
+    }
+
+    /// Whether the key of a server is for connections. Nobody asks this of clients.
+    fn allows_tls(&self, purpose: Option<&[u8]>) -> bool {
+        purpose.is_none() || self.key_usage.is_none_or(|u| u & KEY_USAGE_TLS != 0)
     }
 
     /// Whether it says nothing about purposes, or allows for this one.
@@ -732,6 +764,10 @@ impl Certificate {
     /// As the issuer of a certificate with `below` CAs between the two and the end. In GnuTLS' view a
     /// trusted certificate that signs itself is a CA unless it says that it is none.
     fn verify_ca(&self, trusted: bool, library: Library, below: usize) -> Result<(), VerifyError> {
+        // Whoever has no name either would be the issuer of all that do not say who theirs is.
+        if self.subject.is_empty() {
+            return Err(VerifyError::NotACa);
+        }
         match self.basic_constraints {
             Some((true, None)) => {}
             Some((true, Some(n))) if below as u64 <= n => {}
@@ -753,10 +789,12 @@ impl Certificate {
         Ok(())
     }
 
+    /// `is_end` is for the certificate that a server or client has itself.
     fn satisfies(
         &self,
         constraints: &NameConstraints,
         library: Library,
+        is_end: bool,
     ) -> Result<(), VerifyError> {
         // GnuTLS does not even read them.
         let all = constraints.permitted.iter().chain(&constraints.excluded);
@@ -764,21 +802,48 @@ impl Certificate {
             return Err(VerifyError::MalformedConstraint);
         }
         let mut names = self.alternative_names.clone();
-        if !names.iter().any(|n| matches!(n, GeneralName::Dns(_)))
-            && let Some(cn) = self
-                .common_name()
-                .filter(|cn| cn.contains('.') && !cn.contains(' '))
+        // What `verify_host()` would make do with. OpenSSL forgets that this can also be an address. GnuTLS looks at it if there is
+        // no other name of a host.
+        let is_address = |n: &GeneralName| matches!(n, GeneralName::Ip(_));
+        let has_host = |n: &GeneralName| {
+            matches!(n, GeneralName::Dns(_)) || library == Library::OpenSsl && is_address(n)
+        };
+        if (is_end || library == Library::GnuTls)
+            && !names.iter().any(has_host)
+            && let Some(cn) = self.common_name()
         {
-            names.push(GeneralName::Dns(cn.into_bytes()));
+            let is_name = |c: char| c.is_ascii_alphanumeric() || "-_.*".contains(c);
+            match (cn.parse(), library) {
+                (Ok(IpAddr::V4(a)), Library::OpenSsl) => {
+                    names.push(GeneralName::Ip(a.octets().to_vec()));
+                }
+                (Ok(IpAddr::V6(a)), Library::OpenSsl) => {
+                    names.push(GeneralName::Ip(a.octets().to_vec()));
+                }
+                (_, Library::OpenSsl) if cn.chars().all(is_name) => {
+                    names.push(GeneralName::Dns(cn.into_bytes()));
+                }
+                (_, Library::GnuTls) if cn.contains('.') && !cn.contains(' ') => {
+                    names.push(GeneralName::Dns(cn.into_bytes()));
+                }
+                _ => {}
+            }
         }
+        let addresses = self.subject_name.iter().flatten();
+        names.extend(
+            addresses
+                .filter(|a| a.oid == OID_EMAIL_ADDRESS)
+                .map(|a| GeneralName::Email(a.value.clone())),
+        );
         if !self.subject_name.is_empty() {
             names.push(GeneralName::Directory(self.subject_name.clone()));
         }
         for n in &names {
-            let within = |c| within(n, c).ok_or(VerifyError::MalformedConstraint);
+            let within =
+                |c, excluded| within(n, c, excluded).ok_or(VerifyError::MalformedConstraint);
             let mut permitted = true;
             for c in constraints.permitted.iter().filter(|c| same_kind(c, n)) {
-                permitted = within(c)?;
+                permitted = within(c, false)?;
                 if permitted {
                     break;
                 }
@@ -787,7 +852,7 @@ impl Certificate {
                 return Err(VerifyError::NameConstraints);
             }
             for c in constraints.excluded.iter().filter(|c| same_kind(c, n)) {
-                if within(c)? {
+                if within(c, true)? {
                     return Err(VerifyError::ExcludedName);
                 }
             }
@@ -808,17 +873,47 @@ fn same_kind(a: &GeneralName, b: &GeneralName) -> bool {
     }
 }
 
-/// Whether a name is in the subtree, `None` if we do not know. Then the constraint counts as not kept.
-fn within(name: &GeneralName, subtree: &GeneralName) -> Option<bool> {
+/// Whether a name is in the subtree, `None` if we do not know. Then the constraint counts as not kept. If the subtree is
+/// `excluded`, it is enough that the name could stand for one that is in there.
+fn within(name: &GeneralName, subtree: &GeneralName, excluded: bool) -> Option<bool> {
     match (name, subtree) {
         (GeneralName::Dns(n), GeneralName::Dns(s)) => {
             let (n, s) = (n.to_ascii_lowercase(), s.to_ascii_lowercase());
-            let s = s.strip_prefix(b".").unwrap_or(&s);
+            if n.first().is_none_or(|c| *c == b'.') {
+                return None;
+            }
+            // RFC 5280 does not have constraints with a dot in front. For OpenSSL that is the domain without its own name.
+            let (s, with_itself) = match s.strip_prefix(b".") {
+                Some(s) => (s, excluded),
+                None => (&s[..], true),
+            };
+            if excluded && let Some(domain) = n.strip_prefix(b"*.") {
+                let parent = s.iter().position(|c| *c == b'.').map(|i| &s[i + 1..]);
+                if parent == Some(domain) {
+                    return Some(true);
+                }
+            }
             Some(
                 s.is_empty()
                     || n.strip_suffix(s)
-                        .is_some_and(|rest| rest.is_empty() || rest.ends_with(b".")),
+                        .is_some_and(|rest| rest.ends_with(b".") || with_itself && rest.is_empty()),
             )
+        }
+        (GeneralName::Email(n), GeneralName::Email(s)) => {
+            let mut parts = n.split(|c| *c == b'@');
+            let (user, host) = (parts.next()?, parts.next()?);
+            if user.is_empty() || host.is_empty() || parts.next().is_some() {
+                return None;
+            }
+            Some(match s.iter().rposition(|c| *c == b'@') {
+                // One mailbox
+                Some(i) => user == &s[..i] && host.eq_ignore_ascii_case(&s[i + 1..]),
+                // The hosts of a domain
+                None if s.starts_with(b".") => {
+                    host.len() > s.len() && host[host.len() - s.len()..].eq_ignore_ascii_case(s)
+                }
+                None => host.eq_ignore_ascii_case(s),
+            })
         }
         (GeneralName::Ip(n), GeneralName::Ip(s))
             if matches!(n.len(), 4 | 16) && is_subtree(subtree) =>
@@ -1010,7 +1105,7 @@ impl TrustStore {
     pub fn from_pem(pem: &[u8]) -> Option<Self> {
         let certificates: Vec<_> = CertificateDer::pem_slice_iter(pem)
             .map_while(Result::ok)
-            .filter_map(|c| Certificate::from_der(&c, Library::OpenSsl))
+            .filter_map(|c| Certificate::from_der(&c))
             .collect();
         (!certificates.is_empty()).then_some(Self(certificates))
     }
@@ -1022,12 +1117,6 @@ impl TrustStore {
                 self.0.push(c);
             }
         }
-    }
-
-    /// Those that GnuTLS can read as well. `None` if there is none.
-    pub fn for_gnutls(mut self) -> Option<Self> {
-        self.0.retain(|c| !c.has_repeated_extensions);
-        (!self.0.is_empty()).then_some(self)
     }
 
     /// Trusts nobody.
@@ -1074,7 +1163,7 @@ impl TrustStore {
         partial_chain: bool,
     ) -> Result<(), VerifyError> {
         let end = chain.first().ok_or(VerifyError::Malformed)?;
-        if !end.allows_purpose(purpose) {
+        if !end.allows_purpose(purpose) || !end.allows_tls(purpose) {
             return Err(VerifyError::Purpose);
         }
         let library = if purpose.is_some() {
@@ -1124,16 +1213,13 @@ struct Search<'a> {
 
 impl<'a> Search<'a> {
     fn is_end(&self, c: &Certificate) -> bool {
-        self.partial_chain || c.self_issued()
+        self.partial_chain || c.matches_issuer_of(c, self.library)
     }
 
     /// `path` leads from the end to where we are.
     fn build(&mut self, path: &mut Vec<&'a Certificate>) -> Result<(), VerifyError> {
         let c = path[path.len() - 1];
-        if c.unknown_critical_extension {
-            return Err(VerifyError::UnknownCriticalExtension);
-        }
-        c.verify_time(self.now)?;
+        c.verify_alone(self.now)?;
         if self.is_end(c) && self.store.contains(c) {
             return Ok(());
         }
@@ -1151,12 +1237,14 @@ impl<'a> Search<'a> {
         let trusted = store.0.iter().map(|i| (i, true));
         let sent = self.chain.iter().skip(1).map(|i| (i, false));
         for (issuer, trusted) in trusted.chain(sent) {
-            if !issuer.matches_issuer_of(c) || path.iter().any(|p| p.der == issuer.der) {
+            if !issuer.matches_issuer_of(c, self.library)
+                || path.iter().any(|p| p.der == issuer.der)
+            {
                 continue;
             }
             let r = self.verify_issuer(path, c, issuer, trusted).and_then(|()| {
                 if trusted && self.is_end(issuer) {
-                    return issuer.verify_time(self.now);
+                    return issuer.verify_alone(self.now);
                 }
                 path.push(issuer);
                 let r = self.build(path);
@@ -1194,8 +1282,11 @@ impl<'a> Search<'a> {
                 .name_checks
                 .checked_sub(n)
                 .ok_or(VerifyError::UnknownIssuer)?;
-            for p in path {
-                p.satisfies(constraints, self.library)?;
+            for (i, p) in path.iter().enumerate() {
+                // Whoever renews his own certificate does not need a new name for that.
+                if i == 0 || !p.self_issued() {
+                    p.satisfies(constraints, self.library, i == 0)?;
+                }
             }
         }
         self.budget = self

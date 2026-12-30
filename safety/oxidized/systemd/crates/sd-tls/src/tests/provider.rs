@@ -12,15 +12,18 @@ use rustls::{
 
 use super::*;
 use crate::tls::verify_handshake_signature;
-use crate::x509::Library;
 
 /// All that this build has
 pub fn providers() -> Vec<(&'static str, CryptoProvider)> {
-    vec![
-        #[cfg(not(crypto_in_rust))]
-        ("ring", ring::provider()),
-        ("crates", crates::provider()),
-    ]
+    // That of the crates is meant to be made once: it keeps memory for good.
+    static ALL: LazyLock<Vec<(&'static str, CryptoProvider)>> = LazyLock::new(|| {
+        vec![
+            #[cfg(not(crypto_in_rust))]
+            ("ring", ring::provider()),
+            ("crates", crates::provider()),
+        ]
+    });
+    ALL.clone()
 }
 
 /// Takes any certificate, but looks at the signature of the handshake.
@@ -45,14 +48,7 @@ impl ServerCertVerifier for OnlyTheSignature {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_handshake_signature(
-            message,
-            certificate,
-            signature,
-            false,
-            &self.0,
-            Library::OpenSsl,
-        )
+        verify_handshake_signature(message, certificate, signature, false, &self.0)
     }
 
     fn verify_tls13_signature(
@@ -61,14 +57,7 @@ impl ServerCertVerifier for OnlyTheSignature {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        verify_handshake_signature(
-            message,
-            certificate,
-            signature,
-            true,
-            &self.0,
-            Library::OpenSsl,
-        )
+        verify_handshake_signature(message, certificate, signature, true, &self.0)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -311,6 +300,29 @@ fn x25519_that_yields_zero() {
             b.complete(&public_a).unwrap(),
         );
         assert_eq!(s.secret_bytes(), t.secret_bytes());
+    }
+}
+
+/// From the runner of BoringSSL: CurveTest-Invalid-Compressed-*
+#[test]
+fn points_have_one_form() {
+    for (name, p) in providers() {
+        for group in &p.kx_groups {
+            if group.name() == NamedGroup::X25519 {
+                continue;
+            }
+            let start = || group.start().unwrap();
+            let point = start().pub_key().to_vec();
+            assert!(start().complete(&point).is_ok(), "{name} {group:?}");
+            let half = 1 + (point.len() - 1) / 2;
+            let odd = point.last().unwrap() & 1;
+            let compressed = [&[2 + odd], &point[1..half]].concat();
+            let hybrid = [&[6 + odd], &point[1..]].concat();
+            let compact = [&[5], &point[1..half]].concat();
+            for point in [compressed, hybrid, compact, vec![0], vec![]] {
+                assert!(start().complete(&point).is_err(), "{name} {group:?}");
+            }
+        }
     }
 }
 

@@ -23,7 +23,7 @@ use crate::http_proxy::{Proxy, ProxyKind, detect_proxy};
 use crate::http_socks;
 use crate::http_transport::{Progress, Transport, TransportError};
 use crate::http2;
-use crate::tls::{KeyPairError, ServerCertificateError, client_config};
+use crate::tls::{KeyPairError, certificate_error, client_config};
 use crate::url_host;
 use crate::wait::{Wait, block_on, hand_over, poll_fds, wait_for};
 use crate::x509::TrustStore;
@@ -1405,13 +1405,9 @@ fn tls_error(e: &TransportError, url: &Url) -> String {
                 url.port
             )
         }
-        TransportError::Tls(rustls::Error::Other(e)) => {
-            match e.0.downcast_ref::<ServerCertificateError>() {
-                Some(e) => e.to_string(),
-                None => format!("TLS connect error: {}", e.0),
-            }
+        TransportError::Tls(e) => {
+            certificate_error(e).unwrap_or_else(|| format!("TLS connect error: {e}"))
         }
-        TransportError::Tls(e) => format!("TLS connect error: {e}"),
     }
 }
 

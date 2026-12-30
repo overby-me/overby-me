@@ -7,6 +7,15 @@ pub use rustls;
 
 pub mod client;
 pub mod provider;
+#[doc(hidden)]
+pub mod testing;
 pub mod tls;
 mod tls_libcrypto;
 pub mod x509;
+
+#[cfg(test)]
+#[path = "tests/limbo.rs"]
+mod limbo;
+#[cfg(test)]
+#[path = "tests/references.rs"]
+mod references;

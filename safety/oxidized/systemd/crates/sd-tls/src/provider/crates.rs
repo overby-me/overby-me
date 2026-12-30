@@ -56,15 +56,11 @@ fn with_limit(suite: SupportedCipherSuite) -> SupportedCipherSuite {
 }
 
 fn with_check(group: &'static dyn SupportedKxGroup) -> &'static dyn SupportedKxGroup {
-    match group.name() {
-        NamedGroup::X25519 => Box::leak(Box::new(Checked(group))),
-        // Points on the other curves are checked, and none of them leads to zero.
-        _ => group,
-    }
+    Box::leak(Box::new(Checked(group)))
 }
 
-/// With X25519 the peer can send a point of small order, and then the secret is zero whatever our key is. RFC 8446, 7.4.2, wants the
-/// handshake to end there.
+/// What the crates let pass, and the handshake has to end with. With X25519 the peer can send a point of small order, and then the
+/// secret is zero whatever our key is (RFC 8446, 7.4.2). Points of the other curves must not be compressed (4.2.8.2, and RFC 8422, 5.4.1).
 #[derive(Debug)]
 struct Checked(&'static dyn SupportedKxGroup);
 
@@ -82,6 +78,10 @@ impl SupportedKxGroup for Checked {
 
 impl ActiveKeyExchange for CheckedExchange {
     fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
+        const UNCOMPRESSED: u8 = 4;
+        if self.group() != NamedGroup::X25519 && peer.first() != Some(&UNCOMPRESSED) {
+            return Err(PeerMisbehaved::InvalidKeyShare.into());
+        }
         let secret = self.0.complete(peer)?;
         // All of it, so that the time says nothing about where the first other byte is.
         if secret.secret_bytes().iter().fold(0, |a, b| a | b) == 0 {

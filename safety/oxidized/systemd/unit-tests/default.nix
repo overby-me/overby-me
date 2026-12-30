@@ -251,6 +251,7 @@ in
         KERNEL_INSTALL_TEST = "${upstreamSource}/src/kernel-install/test-kernel-install.sh";
         LIBAPPARMOR = "${lib.getLib pkgs.libapparmor}/lib/libapparmor.so.1";
         LIBBLKID = "${lib.getLib pkgs.util-linux}/lib/libblkid.so.1";
+        BORINGSSL_TESTS = testsOfLibraries.boringssl;
         CURL_TESTS = testsOfLibraries.curl;
         LIBCURL = "${lib.getLib pkgs.curl}/lib/libcurl.so.4";
         LIBFDISK = "${lib.getLib pkgs.util-linux}/lib/libfdisk.so.1";
@@ -259,6 +260,8 @@ in
         LIBCRYPT = "${pkgs.libxcrypt-legacy}/lib/libcrypt.so.1";
         LIBXCRYPT_TESTS = libxcryptTests;
         LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";
+        LIBGNUTLS = "${lib.getLib pkgs.gnutls}/lib/libgnutls.so.30";
+        LIMBO = "${testsOfLibraries.limbo}/limbo.json";
         LIBCRACK = "${lib.getLib pkgs.cracklib}/lib/libcrack.so.2";
         CRACKLIB_DICT = "${lib.getLib pkgs.cracklib}/share/cracklib/pw_dict";
         LIBMOUNT = "${lib.getLib pkgs.util-linux}/lib/libmount.so.1";
