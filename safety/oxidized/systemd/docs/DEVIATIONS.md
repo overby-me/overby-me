@@ -288,6 +288,7 @@ resolved, resolvectl, nss-resolve, nss-myhostname:
   its primary header is not in sector 1, that header still gets there and says so. libfdisk writes one that nobody accepts.
 - **Fixed**: a table is not written if nobody could read it again: if the two copies overlap, or nothing is left between them, since the
   disk got smaller. libfdisk writes it.
+- **Fixed**: numbers of partition attributes that need more than 32 bits are refused. libfdisk cuts them off, so that 4294967344 is 48 for it.
 - **Accepted**: of the partition tables of DOS, BSD, SGI and Sun `systemd-repart` only knows that they are there. libfdisk corrects wrong
   checksums in those of SGI and Sun if repart makes the disk image larger, before it refuses them.
 - **Accepted**: of an MBR no more than 4096 partitions are read. libblkid has no limit, and takes hours for a disk that is made for that.

@@ -319,13 +319,18 @@ impl Random {
     }
 
     fn attrs(&mut self) -> String {
-        const WORDS: [&str; 10] = [
+        const WORDS: [&str; 15] = [
             "48",
             "60",
             "63",
             "GUID:59",
             "59",
             "RequiredPartition",
+            concat!("RequiredParti", "ton"),
+            "0x3c",
+            "077",
+            "08",
+            "GUID:0x",
             "NoBlockIOProtocol",
             "LegacyBIOSBootable",
             "0",

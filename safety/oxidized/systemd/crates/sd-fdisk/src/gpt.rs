@@ -20,6 +20,8 @@ const NAMED_ATTRS: [(u32, &str); 3] = [
     (1, "NoBlockIOProtocol"),
     (2, "LegacyBIOSBootable"),
 ];
+/// What util-linux before 2.29 wrote for the first one, so that it is in people's files. In two pieces, or the checks correct it.
+const MISSPELLED: (u32, &str) = (0, concat!("RequiredParti", "ton"));
 /// Those that the type of the partition gives a meaning to
 const TYPE_ATTRS: std::ops::Range<u32> = 48..64;
 
@@ -326,6 +328,20 @@ fn attrs_to_string(attrs: u64) -> Option<String> {
     (attrs != 0).then(|| words.join(" "))
 }
 
+/// `strtol()` with any base: the number at the start, and what comes behind it.
+fn leading_number(s: &str) -> Option<(u32, &str)> {
+    let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"));
+    let (digits, radix) = match hex {
+        Some(hex) => (hex, 16),
+        None if s.starts_with('0') => (s, 8),
+        None => (s, 10),
+    };
+    let is_digit = |c: char| c.is_digit(radix);
+    let end = digits.find(|c| !is_digit(c)).unwrap_or(digits.len());
+    let number = u32::from_str_radix(&digits[..end], radix).ok()?;
+    Some((number, &digits[end..]))
+}
+
 /// `gpt_entry_attrs_from_string()`, which refuses a number below 48, also of those that have a name.
 fn attrs_from_string(attrs: &str) -> Result<u64> {
     let mut bits = 0;
@@ -337,19 +353,15 @@ fn attrs_from_string(attrs: &str) -> Result<u64> {
         }
         let named = NAMED_ATTRS
             .iter()
+            .chain([&MISSPELLED])
             .find_map(|(bit, name)| Some((*bit, rest.strip_prefix(name)?)));
         let (bit, after) = match named {
             Some(named) => named,
             None => {
                 let number = rest.strip_prefix("GUID:").unwrap_or(rest);
-                let end = number
-                    .find(|c: char| !c.is_ascii_digit())
-                    .unwrap_or(number.len());
-                let bit = number[..end].parse().ok().ok_or(Errno::EINVAL)?;
-                if !TYPE_ATTRS.contains(&bit) {
-                    return Err(Errno::EINVAL);
-                }
-                (bit, &number[end..])
+                leading_number(number)
+                    .filter(|(bit, _)| TYPE_ATTRS.contains(bit))
+                    .ok_or(Errno::EINVAL)?
             }
         };
         if !after.is_empty() && !after.starts_with([',', ' ', '\t']) {
@@ -1082,7 +1094,11 @@ mod tests {
         assert_eq!(attrs_to_string(attrs).as_deref(), Some(text));
         assert_eq!(attrs_from_string(text), Ok(attrs));
         assert_eq!(attrs_from_string("60, 63"), Ok(1 << 60 | 1 << 63));
-        for refused in ["0", "47", "64", "GUID:", "60x", "60,,63", "nonsense"] {
+        assert_eq!(attrs_from_string(MISSPELLED.1), Ok(1));
+        assert_eq!(attrs_from_string("0x3c,077"), Ok(1 << 60 | 1 << 63));
+        for refused in [
+            "0", "47", "64", "057", "080", "0x", "0x2f", "GUID:", "60x", "60,,63", "nonsense",
+        ] {
             assert_eq!(attrs_from_string(refused), Err(Errno::EINVAL), "{refused}");
         }
     }
