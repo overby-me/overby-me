@@ -162,8 +162,9 @@ fn stream_index(blocks: &[(u64, u64)]) -> Vec<u8> {
     v
 }
 
-fn stream_footer(index_size: usize, check: u8) -> Vec<u8> {
-    let mut fields = (index_size as u32 / 4 - 1).to_le_bytes().to_vec();
+/// `backward_size` is that of the index, in units of four bytes and less one.
+fn stream_footer(backward_size: u32, check: u8) -> Vec<u8> {
+    let mut fields = backward_size.to_le_bytes().to_vec();
     fields.extend_from_slice(&[0, check]);
     let mut v = crc32(0, &fields).to_le_bytes().to_vec();
     v.extend_from_slice(&fields);
@@ -196,14 +197,100 @@ struct Block {
     uncompressed: u64,
 }
 
+/// The sizes of the blocks so far, or those in the index, which have to be the same. As with liblzma it takes no more memory if there are
+/// more of them, so what is compared is their hash.
+struct Sizes {
+    n_blocks: u64,
+    hash: Sha256,
+}
+
+impl Sizes {
+    fn new() -> Self {
+        Self {
+            n_blocks: 0,
+            hash: Sha256::new(),
+        }
+    }
+
+    fn add(&mut self, unpadded: u64, uncompressed: u64) {
+        self.n_blocks += 1;
+        for n in [unpadded, uncompressed] {
+            self.hash.process_bytes(n.to_le_bytes());
+        }
+    }
+}
+
+/// How far the index was read
+struct Index {
+    /// So many numbers are still to come, two for each block. `None` if that is not known yet.
+    left: Option<u64>,
+    /// Of those that were read
+    hash: Sha256,
+    crc: u32,
+    size: u64,
+}
+
+impl Index {
+    fn new() -> Self {
+        let mut this = Self {
+            left: None,
+            hash: Sha256::new(),
+            crc: 0,
+            size: 0,
+        };
+        this.passed(&[0]);
+        this
+    }
+
+    fn passed(&mut self, data: &[u8]) {
+        self.crc = crc32(self.crc, data);
+        self.size += data.len() as u64;
+    }
+
+    /// Reads more of the index. `false` if there is not enough input, and `None` if it is not the one of these blocks.
+    fn read(&mut self, sizes: &Sizes, buffer: &mut Vec<u8>, input: &mut &[u8]) -> Option<bool> {
+        while self.left != Some(0) {
+            while buffer.last().is_none_or(|b| b & 0x80 != 0) && buffer.len() < 9 {
+                if !fill(buffer, buffer.len() + 1, input) {
+                    return Some(false);
+                }
+            }
+            let n = read_vli(&mut buffer.as_slice())?;
+            self.passed(buffer);
+            buffer.clear();
+            self.left = Some(match self.left {
+                None if n == sizes.n_blocks => 2 * n,
+                None => return None,
+                Some(left) => {
+                    self.hash.process_bytes(n.to_le_bytes());
+                    left - 1
+                }
+            });
+        }
+        let padding = (self.size.next_multiple_of(4) - self.size) as usize;
+        if !fill(buffer, padding + 4, input) {
+            return Some(false);
+        }
+        let (zeros, crc) = buffer.split_last_chunk()?;
+        self.passed(zeros);
+        let is_right = zeros.iter().all(|b| *b == 0)
+            && u32::from_le_bytes(*crc) == self.crc
+            && self.hash.clone().finish() == sizes.hash.clone().finish();
+        self.size += 4;
+        buffer.clear();
+        is_right.then_some(true)
+    }
+}
+
 enum State {
     Header,
     BlockHeader,
     Block(Box<Block>),
     /// The padding and the check.
     BlockEnd(Box<Block>),
-    Index,
-    Footer(usize),
+    Index(Box<Index>),
+    /// What it says about the size of the index
+    Footer(u32),
     /// Between streams, with the number of bytes of padding seen.
     Padding(u64),
 }
@@ -230,7 +317,7 @@ pub struct Xz {
     concatenated: bool,
     state: State,
     check: u8,
-    blocks: Vec<(u64, u64)>,
+    blocks: Sizes,
     buffer: Vec<u8>,
     out: Vec<u8>,
 }
@@ -241,7 +328,7 @@ impl Xz {
             concatenated,
             state: State::Header,
             check: 0,
-            blocks: Vec::new(),
+            blocks: Sizes::new(),
             buffer: Vec::new(),
             out: Vec::new(),
         }
@@ -340,7 +427,7 @@ impl Xz {
                         return None;
                     }
                     self.check = check;
-                    self.blocks.clear();
+                    self.blocks = Sizes::new();
                     self.buffer.clear();
                     self.state = State::BlockHeader;
                 }
@@ -349,7 +436,8 @@ impl Xz {
                         return Some(Step::NeedInput);
                     }
                     if self.buffer[0] == 0 {
-                        self.state = State::Index;
+                        self.buffer.clear();
+                        self.state = State::Index(Box::new(Index::new()));
                         continue;
                     }
                     let size = (usize::from(self.buffer[0]) + 1) * 4;
@@ -427,29 +515,23 @@ impl Xz {
                     {
                         return None;
                     }
-                    self.blocks.push((
+                    self.blocks.add(
                         block.header_size + block.compressed + check_size as u64,
                         block.uncompressed,
-                    ));
+                    );
                     self.buffer.clear();
                 }
-                State::Index => {
-                    let index = stream_index(&self.blocks);
-                    let complete = fill(&mut self.buffer, index.len(), input);
-                    if !index.starts_with(&self.buffer) {
-                        return None;
-                    }
-                    if !complete {
+                State::Index(index) => {
+                    if !index.read(&self.blocks, &mut self.buffer, input)? {
                         return Some(Step::NeedInput);
                     }
-                    self.buffer.clear();
-                    self.state = State::Footer(index.len());
+                    self.state = State::Footer(u32::try_from(index.size / 4 - 1).ok()?);
                 }
-                State::Footer(index_size) => {
+                State::Footer(backward_size) => {
                     if !fill(&mut self.buffer, 12, input) {
                         return Some(Step::NeedInput);
                     }
-                    if self.buffer != stream_footer(*index_size, self.check) {
+                    if self.buffer != stream_footer(*backward_size, self.check) {
                         return None;
                     }
                     self.buffer.clear();
@@ -534,7 +616,7 @@ pub fn compress_blob(src: &[u8], max_size: usize, level: i32) -> Result<Vec<u8>>
     out.resize(out.len().next_multiple_of(4), 0);
     let index = stream_index(&[(unpadded, src.len() as u64)]);
     out.extend_from_slice(&index);
-    out.extend(stream_footer(index.len(), 0));
+    out.extend(stream_footer(index.len() as u32 / 4 - 1, 0));
     Ok(out)
 }
 
@@ -601,7 +683,7 @@ impl Encoder for XzEncoder {
         }
         let index = stream_index(&blocks);
         out.extend_from_slice(&index);
-        out.extend(stream_footer(index.len(), CHECK_CRC64));
+        out.extend(stream_footer(index.len() as u32 / 4 - 1, CHECK_CRC64));
         Ok(())
     }
 }

@@ -50,6 +50,7 @@ struct LzmaFilter {
 
 dlsym_table! {
     struct Lzma("liblzma.so.5", without note) {
+        lzma_alone_decoder: fn(*mut LzmaStream, u64) -> c_int,
         lzma_code: fn(*mut LzmaStream, c_int) -> c_int,
         lzma_easy_encoder: fn(*mut LzmaStream, u32, c_int) -> c_int,
         lzma_end: fn(*mut LzmaStream),
@@ -1003,6 +1004,31 @@ pub fn decompress_zlib_raw(src: &[u8], dst: &mut [u8], wbits: i32) -> Result {
         return Err(Errno::EBADMSG);
     }
     Ok(())
+}
+
+/// `.lzma` as a whole. What follows the end is ignored.
+pub fn decompress_lzma_alone(src: &[u8], max: usize) -> Result<Vec<u8>> {
+    let lib = Lzma::get(LOG_ERR)?;
+    let mut dst = vec![0; max];
+    // SAFETY: that is how the library wants it.
+    let mut s = unsafe { zeroed::<LzmaStream>() };
+    let z = stream(&mut s);
+    // SAFETY: the structure is initialized.
+    assert_eq!(unsafe { (lib.lzma_alone_decoder)(z, u64::MAX) }, LZMA_OK);
+    z.next_in = src.as_ptr();
+    z.avail_in = src.len();
+    z.next_out = dst.as_mut_ptr();
+    z.avail_out = dst.len();
+    // SAFETY: both buffers have the given sizes.
+    let r = unsafe { (lib.lzma_code)(z, LZMA_FINISH) };
+    let n = z.total_out as usize;
+    // SAFETY: the stream is initialized, and not used again.
+    unsafe { (lib.lzma_end)(z) };
+    if r != LZMA_STREAM_END {
+        return Err(Errno::EBADMSG);
+    }
+    dst.truncate(n);
+    Ok(dst)
 }
 
 /// What upstream does for blobs with a level

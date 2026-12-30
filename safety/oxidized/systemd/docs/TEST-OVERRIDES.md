@@ -12,7 +12,7 @@ Upstream is systemd 262.2. Numbers without another source were counted in the tr
 | of these, skip themselves | 1 | as with C, [below](#tests-that-skip) |
 | of these, leave parts out | 8 | as with C, [below](#parts-that-skip-inside-passing-tests) |
 | Unit test programs in upstream's sources (`test-*.c`) | 414 | 62 have no counterpart here, [below](#upstreams-unit-tests) |
-| Our unit tests that are ignored by default | 361 | [below](#ignored-unit-tests) |
+| Our unit tests that are ignored by default | 366 | [below](#ignored-unit-tests) |
 | Unit tests of the old programs that are gone | 9,712 | [below](#unit-tests-of-the-old-programs) |
 
 ## Upstream's integration tests
@@ -196,6 +196,11 @@ three more.
 | pcre2 10.49, the same for its other matcher, `pcre2_dfa_match()`: 6 and 7 | data | 3,500 | 3,079 | 3,076 | the same reasons, and 10 patterns that this matcher refuses. It tells all matches at a place, so ours has to be one of them. The three that fail do so with `pcre2_match()` as well |
 | pcre2 10.49, the others: 3, 8, 11 to 14, 16 to 20, 23 to 25, 28 and 29 | not run | | 0 | 0 | about a locale, the size of compiled patterns, 16 and 32 bits, JIT, the POSIX functions, compiled patterns in files, a build without `\C`, conversion of globs, EBCDIC |
 | libarchive 3.8.10, `test_write_format_{7zip,iso9660}*.c`, 35 of the 936 | run, with ours in place of the library | 35 | 16 | 16 | they want another compression than LZMA (12), options for ISO 9660 such as a boot image (5), a birth time and the number of links, neither of which systemd says (1), or a private function (1) |
+| xz 5.8.4, `tests/files` | data | 97 | 79 | 79 | 18 files of lzip, which systemd does not read. The programs in `tests` are about functions that it does not call, or compress with other settings |
+| zstd 1.6.0, `tests/golden-*` | data | 12 | 11 | 11 | 1 for a dictionary |
+| lz4 1.10.0, `tests/goldenSamples` | data | 1 | 1 | 1 | |
+| bzip2 1.0.8, `make test` | data | 6 | 6 | 6 | |
+| zlib 1.4, streams in `test/infcover.c` | data | 47 | 43 | 43 | 4 for sizes of the window that systemd does not ask for. The rest of the program needs the inner state of the library. gzip and bzip2 are crates of others with us, the other three are our own |
 
 libarchive's programs get the functions that write from `examples/libarchive_interface.rs`, a small library over ours that is never installed,
 and those that read from libarchive.
@@ -254,7 +259,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 |-|-|-|
 | 89 | 37 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
-| 24 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$PCRE2_TESTS`, `$UNICODE_DATA`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE` |
+| 29 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$COMPRESSION_TESTS`, `$LIBMOUNT`, `$LIBPCRE2`, `$PCRE2_TESTS`, `$UNICODE_DATA`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE` |
 | 14 | sd-http, sd-tls and journal-remote: compared with libcurl, [curl's own tests, x509-limbo, those of BoringSSL and OpenSSL, and tlsfuzzer](#tests-of-the-c-libraries) | `$LIBCURL`, and some minutes for one, `$CURL_TESTS`, and perl, stunnel, nghttpx and openssl for one, `$LIMBO`, `$LIBCRYPTO` and `$LIBGNUTLS`, `$BORINGSSL_TESTS`, `$OPENSSL_TESTS`, `$TLSFUZZER` |
 | 4 | sd-pam: compared with libpam, with upstream's pam_systemd.so, and [Linux-PAM's own tests](#tests-of-the-c-libraries) | `$LIBPAM`, `$PAM_SYSTEMD`, `$LINUX_PAM_TESTS` |
 | 25 | sd-shared and resolved: OpenSSL and the crates of `CRYPTO=rust` compared, with random input, [the vectors of OpenSSL and Wycheproof](#tests-of-the-c-libraries) and certificates of others | libcrypto, libssl, `openssl`, `$OPENSSL_TESTS`, `$WYCHEPROOF`, `$CERTIFICATES` |

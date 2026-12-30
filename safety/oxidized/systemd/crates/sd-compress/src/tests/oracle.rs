@@ -7,6 +7,8 @@ use crate::tests::lines;
 
 #[path = "libraries.rs"]
 mod libraries;
+#[path = "upstream.rs"]
+mod upstream;
 
 struct Random(u64);
 

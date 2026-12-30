@@ -260,6 +260,9 @@ in
         CRYPTSETUP_IMAGES = cryptsetupImages;
         SYSTEMD_CRYPTSETUP_TEST_VM = "1";
         COMPRESSION_LIBRARIES = lib.makeLibraryPath (with pkgs; [bzip2 lz4 xz zlib zstd]);
+        COMPRESSION_TESTS = pkgs.linkFarm "compression-tests" (
+          lib.genAttrs ["bzip2" "lz4" "xz" "zlib" "zstd"] (name: pkgs.srcOnly pkgs.${name})
+        );
         FUZZ_CORPUS = "${upstreamSource}/test/fuzz";
         KERNEL_INSTALL_PLUGINS_REFERENCE = "${pristine}/usr/lib/kernel/install.d";
         KERNEL_INSTALL_TEST = "${upstreamSource}/src/kernel-install/test-kernel-install.sh";

@@ -115,7 +115,7 @@ impl Decoder for GzipBzip2 {
     }
 }
 
-/// `wbits` as in zlib's inflateInit2(): negative for a raw stream, 8..15 for one with a zlib header, 16
+/// `wbits` as in zlib's inflateInit2(): negative for a raw stream, 9..15 for one with a zlib header, 16
 /// more for one with a gzip header. `EBADMSG` unless the result fills `dst`.
 pub fn decompress_zlib_raw(src: &[u8], dst: &mut [u8], wbits: i32) -> Result {
     let mut stream = match wbits {

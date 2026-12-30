@@ -595,6 +595,65 @@ fn xz_files() {
     }
 }
 
+/// A stream with `n` empty blocks: header, block, and index with footer. The index says that each has so many bytes.
+fn xz_of_blocks(n: usize, uncompressed: u8) -> [Vec<u8>; 3] {
+    let mut c = Compressor::new(Compression::Xz).unwrap();
+    let mut file = Vec::new();
+    c.write(b"x", &mut file).unwrap();
+    c.finish(&mut file).unwrap();
+    // The header, the end mark, padding, and the check
+    let block = [&file[12..24], &[0; 4], &[0; 8]].concat();
+    let mut index = vec![0];
+    let mut n_left = n;
+    while n_left >= 0x80 {
+        index.push(n_left as u8 | 0x80);
+        n_left >>= 7;
+    }
+    index.push(n_left as u8);
+    index.extend([21, uncompressed].repeat(n));
+    index.resize(index.len().next_multiple_of(4), 0);
+    let crc = crc32(0, &index);
+    index.extend(crc.to_le_bytes());
+    let mut fields = (index.len() as u32 / 4 - 1).to_le_bytes().to_vec();
+    fields.extend([0, 4]);
+    index.extend(crc32(0, &fields).to_le_bytes());
+    index.extend(&fields);
+    index.extend(b"YZ");
+    [file[..12].to_vec(), block, index]
+}
+
+#[test]
+fn xz_with_an_index_of_other_blocks() {
+    let read = |n: usize, [header, block, end]: [Vec<u8>; 3]| {
+        let file = [&header[..], &block.repeat(n), &end].concat();
+        push_all(&mut Decompressor::new(Compression::Xz), &[&file, b""])
+    };
+    for n in [0, 1, 2, 3, 200] {
+        assert_eq!(read(n, xz_of_blocks(n, 0)), Ok(Vec::new()));
+        assert_eq!(read(n, xz_of_blocks(n + 1, 0)), Err(Errno::EBADMSG));
+    }
+    assert_eq!(read(3, xz_of_blocks(2, 0)), Err(Errno::EBADMSG));
+    assert_eq!(read(2, xz_of_blocks(2, 1)), Err(Errno::EBADMSG));
+}
+
+/// The time that the index takes must not depend on the pieces in which it comes, nor may anything be kept for each block.
+#[test]
+fn xz_with_many_blocks() {
+    const N: usize = 100_000;
+    let [header, block, end] = xz_of_blocks(N, 0);
+    let mut d = Decompressor::new(Compression::Xz);
+    let nothing = &mut |_: &[u8]| panic!("there is nothing in it");
+    d.push(&header, nothing).unwrap();
+    d.push(&block.repeat(N), nothing).unwrap();
+    let started = std::time::Instant::now();
+    for (i, b) in end.iter().enumerate() {
+        d.push(&[*b], nothing).unwrap();
+        let time = started.elapsed();
+        assert!(time.as_secs() < 5, "{i} of {} bytes in {time:?}", end.len());
+    }
+    d.push(&[], nothing).unwrap();
+}
+
 /// The output is the same as that of liblzma: `xz -T1 --check=none --lzma2=preset=LEVEL,dict=256KiB`, and `xz -T1` for
 /// the stream. The first one has `mode=fast,mf=hc4,nice=128,depth=4` instead of a preset.
 #[test]

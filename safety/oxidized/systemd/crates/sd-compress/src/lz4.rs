@@ -65,11 +65,11 @@ fn decompress_block<'a, const PARTIAL: bool>(src: &[u8], out: Block<'a>) -> Opti
         ip += 2;
         let mut n = usize::from(token & 15) + MIN_MATCH;
         if n == 15 + MIN_MATCH {
-            n = long_length(src, &mut ip)? + MIN_MATCH;
+            n = long_length(src, &mut ip)?.checked_add(MIN_MATCH)?;
         }
         if PARTIAL {
             n = n.min(out.room());
-        } else if n + LAST_LITERALS > out.room() {
+        } else if n > out.room() - LAST_LITERALS {
             return None;
         }
         out.copy(offset, n)?;
@@ -82,7 +82,7 @@ fn long_length(src: &[u8], ip: &mut usize) -> Option<usize> {
     loop {
         let b = *src.get(*ip)?;
         *ip += 1;
-        n += usize::from(b);
+        n = usize::checked_add(n, b.into())?;
         if b != 255 {
             return Some(n);
         }
