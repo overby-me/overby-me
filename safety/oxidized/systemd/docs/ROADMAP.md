@@ -75,9 +75,9 @@ What is missing in a program is an entry in [DEVIATIONS.md](DEVIATIONS.md) with 
 
 - **Security.** Memory safety covers what is Rust. What was written anew instead of using a library that many eyes have seen deserves
   a review by a person who knows the subject: the seccomp compiler, the X.509 code of `sd-tls`, the HTTP servers and clients, the PAM stacks and
-  modules, the TPM command layer, the PKCS#7 writer, the boot loader, and the 2,400 `unsafe` blocks. An automated review on 2026-12-29 went through the boot loader and
-  the stub, certificates, seccomp filters, the two C libraries and 100 of the `unsafe` blocks. It found six mistakes, all fixed: a changed
-  copy of a trusted certificate was accepted, for example, and conditions on socket calls were missing in filters for 32-bit programs. Left
+  modules, the TPM command layer, the PKCS#7 writer, the boot loader, and the 2,400 `unsafe` blocks. An automated review on 2026-12-29 went
+  through the boot loader and the stub, certificates, seccomp filters, the two C libraries and 100 of the `unsafe` blocks. It found six
+  mistakes, all fixed: a changed copy of a trusted certificate was accepted, for example, and conditions on socket calls were missing in filters for 32-bit programs. Left
   from it:
   - The order of overlapping seccomp rules with different actions is not libseccomp's. Only OCI bundles can have such rules.
   - Some functions should be `unsafe` as they rely on their caller: `bpf()` in `sd-bpf`, `own_fd()` in journald, `borrow()` in `sd-varlink`.

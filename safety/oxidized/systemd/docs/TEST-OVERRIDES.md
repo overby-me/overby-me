@@ -136,9 +136,11 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
 | Number | Where | Needs |
 |-|-|-|
-| 70 | 28 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
+| 70 | 29 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
-| 8 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2` |
+| 11 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR` |
+| 4 | sd-http, compared with libcurl | `$LIBCURL`, and some minutes for one |
+| 3 | sd-pam, compared with libpam, and with upstream's pam_systemd.so | `$LIBPAM`, `$PAM_SYSTEMD` |
 | 21 | sd-shared and resolved: OpenSSL and the crates of `CRYPTO=rust` compared, with random input, Wycheproof's vectors and certificates of others | libcrypto, libssl, `openssl`, `$WYCHEPROOF`, `$CERTIFICATES` |
 | 3 | sd-fido2: comparisons with libfido2 | libfido2, and one of them root in a VM and `/dev/virtual_nci` |
 | 24 | sd-tpm2 | a software TPM |

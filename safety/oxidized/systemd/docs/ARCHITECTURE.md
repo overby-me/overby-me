@@ -137,7 +137,7 @@ not there.
 
 | Library | Used by |
 |-|-|
-| `libcrypto.so.4` or `.3`, unless `CRYPTO=rust` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup, and the journal's network programs for keys that ring does not know |
+| `libcrypto.so.4` or `.3`, unless `CRYPTO=rust` | signatures, certificates and keys: bootctl, creds with a certificate, cryptenroll, dissection of signed images, homed, journalctl `--image=`, keyutil, measure, pcrlock, pull, repart, report, resolved, resolvectl, sbsign, tpm2-setup, and imdsd and the journal's network programs for keys that ring does not know |
 | `libssl.so.4` or `.3`, unless `CRYPTO=rust` | resolved (DNS over TLS) |
 | `libcryptsetup.so.12` | cryptsetup, veritysetup, integritysetup, cryptenroll, growfs, homework, repart, and whatever opens an encrypted image |
 | `libarchive.so.13` | import, export, pull, `systemd-dissect --make-archive` |
@@ -161,6 +161,20 @@ in for zlib and libbz2), libblkid (`sd-blkid`), libfdisk (`sd-fdisk`). rustls st
 The encoder for zstd is a translation of libzstd's, and parts of the decoder are, so the license, BSD-3-Clause, has to stay with the
 source and to go along with the programs: `crates/sd-compress/src/zstd/LICENSE`. The same goes for the
 translation of libfido2, whose license is BSD-2-Clause: `crates/sd-fido2/LICENSE`.
+
+### In use by default
+
+Most counterparts are the only way. These have to do with who may do what, so here is which of them a package uses, and why:
+
+| Instead of | Used | Reason |
+|-|-|-|
+| libcurl: `sd-http`, `sd-tls` | always | Compared with libcurl in transfers, dates, damaged answers and timeouts, and what stayed different is in [DEVIATIONS.md](DEVIATIONS.md). systemd-pull checks signatures and checksums besides, unless it is told not to |
+| libselinux: `sd_basic::selinux` | if SELinux is compiled in, `$SYSTEMD_OPTION_SELINUX=true` | It is in Fedora, and not in nixpkgs or upstream's reference build. The kernel enforces the policy, ours loads it and looks up labels |
+| libapparmor: `sd_basic::apparmor_util` | if AppArmor is compiled in, `$SYSTEMD_OPTION_APPARMOR=true` | It is in nixpkgs, and not in upstream's reference build. The kernel enforces the profiles |
+| libpam: `sd-pam` | always, with the modules in C that the system has | Modules get its handle, so there cannot be a second libpam in the process. 1,000,000 random stacks had the same result as with libpam |
+| modules of PAM: `sd_pam::modules`, `sd-pam-modules` | **no**, only with `$SYSTEMD_OPTION_PAM_MODULES=rust` | They decide, and a mistake lets somebody in. Nobody with experience has reviewed them yet, and pam_loginuid and pam_keyinit are missing |
+
+For disk encryption the default is libcryptsetup, and for [cryptography](#cryptography) OpenSSL: see [Build options](#build-options).
 
 ## Cryptography
 
@@ -258,8 +272,8 @@ program, and in their `(sd-pam)`, but nowhere else. Where `systemd-executor-c` i
 - A service without `PAMName=` never gets there.
 
 **Modules in Rust** are linked into systemd-executor and take the place of files if it is built with `$SYSTEMD_OPTION_PAM_MODULES=rust`: pam_deny, pam_env,
-pam_limits, pam_mkhomedir, pam_nologin, pam_permit, pam_umask, pam_unix and our own three. They are off until somebody with experience has reviewed
-them, since a mistake lets somebody in. pam_loginuid and pam_keyinit are not among them. Their sources are under the GPL, so they have to be
+pam_limits, pam_mkhomedir, pam_nologin, pam_permit, pam_umask, pam_unix and our own three. That is [not the
+default](#in-use-by-default). pam_loginuid and pam_keyinit are not among them. Their sources are under the GPL, so they have to be
 written by somebody who does not know these sources.
 
 A module in Rust stands for the one of the system: for a name without a path, or with the directory from which libpam takes these. Another path is
