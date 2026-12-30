@@ -18,9 +18,7 @@ use crate::errno::{Errno, Result, errno_of};
 use crate::fileio::{read_full_file, read_one_line_file};
 use crate::glob_util::fnmatch;
 use crate::log::{LOG_DEBUG, LOG_ERR, LOG_INFO, LOG_NOTICE, LOG_WARNING};
-use crate::proc_cmdline::{
-    ProcCmdlineFlags, proc_cmdline_key_streq, proc_cmdline_parse, proc_cmdline_strv,
-};
+use crate::proc_cmdline::{ProcCmdlineFlags, proc_cmdline_key_streq, proc_cmdline_parse};
 
 const CONFIG_DIRS: [&str; 5] = [
     "/etc/modprobe.d",
@@ -256,51 +254,81 @@ struct Config {
     softdeps: Vec<(String, Vec<String>, Vec<String>)>,
 }
 
-/// Dashes are the same as underscores, except in a character class.
-fn alias_normalize(alias: &str) -> String {
+/// Dashes are the same as underscores, except in a character class. `None` if there is a bracket without the other one.
+fn alias_normalize(alias: &str) -> Option<String> {
     let mut in_class = false;
-    alias
-        .chars()
-        .map(|c| {
-            match c {
-                '[' => in_class = true,
-                ']' => in_class = false,
-                '-' if !in_class => return '_',
-                _ => {}
+    let normalized = alias.chars().map(|c| {
+        match c {
+            '[' => in_class = true,
+            ']' if !in_class => return None,
+            ']' => in_class = false,
+            '-' if !in_class => return Some('_'),
+            _ => {}
+        }
+        Some(c)
+    });
+    let normalized = normalized.collect::<Option<String>>()?;
+    (!in_class).then_some(normalized)
+}
+
+/// The name of a module, or of a file with one.
+fn modname_normalize(name: &str) -> String {
+    let name = name.split('.').next().unwrap_or_default();
+    name.replace('-', "_")
+}
+
+/// The lines of a file, where one that ends with a backslash goes on in the next. Another character after a backslash is itself.
+fn wrapped_lines(contents: &str) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let mut chars = contents.chars();
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '\n' => {
+                lines.push(String::new());
+                continue;
             }
-            c
-        })
-        .collect()
+            '\\' => match chars.next() {
+                Some('\n') | None => continue,
+                Some(c) => c,
+            },
+            c => c,
+        };
+        if let Some(line) = lines.last_mut() {
+            line.push(c);
+        }
+    }
+    lines.pop_if(|l| l.is_empty());
+    lines
 }
 
 impl Config {
     fn parse_file(&mut self, contents: &str) {
-        for line in contents.replace("\\\n", "").lines() {
-            let mut words = line.split_ascii_whitespace();
-            let Some(command) = words.next().filter(|w| !w.starts_with('#')) else {
+        for line in wrapped_lines(contents) {
+            let blank = |c| matches!(c, ' ' | '\t');
+            let line = line.trim_start_matches(blank);
+            let (command, line) = line.split_once(blank).unwrap_or((line, ""));
+            let line = line.trim_start_matches(blank);
+            let (name, rest) = line.split_once(blank).unwrap_or((line, ""));
+            if command.starts_with('#') || name.is_empty() {
+                continue;
+            }
+            let Some(name) = alias_normalize(name) else {
                 continue;
             };
-            let Some(name) = words.next().map(alias_normalize) else {
-                continue;
-            };
-            let rest = || {
-                let after_command = line.trim_ascii_start()[command.len()..].trim_ascii_start();
-                after_command
-                    .split_once([' ', '\t'])
-                    .map_or("", |(_, rest)| rest.trim_ascii())
-                    .to_owned()
-            };
+            let mut words = rest.split_ascii_whitespace();
             match command {
                 "alias" => {
-                    if let Some(module) = words.next() {
-                        self.aliases.push((name, alias_normalize(module)));
+                    if let Some(module) = words.next().and_then(alias_normalize) {
+                        self.aliases.push((name, module));
                     }
                 }
                 "blacklist" => {
                     self.blacklist.insert(name);
                 }
-                "options" => self.options.push((name, rest())),
-                "install" => self.install.push((name, rest())),
+                // The others are nothing without something behind the name.
+                _ if rest.is_empty() => {}
+                "options" => self.options.push((name, rest.trim_ascii().to_owned())),
+                "install" => self.install.push((name, rest.trim_ascii().to_owned())),
                 "remove" => self.remove.push(name),
                 "softdep" => {
                     let (mut lists, mut current) = ([Vec::new(), Vec::new()], None);
@@ -320,27 +348,91 @@ impl Config {
         }
     }
 
-    /// `module.option=value` and `modprobe.blacklist=module,...`
-    fn parse_kcmdline(&mut self, args: &[String]) {
-        for arg in args {
-            let name = arg.split('=').next().unwrap_or_default();
-            let Some((module, param)) = name.split_once('.') else {
-                continue;
-            };
-            let value = arg.get(name.len() + 1..);
-            if (module, param) == ("modprobe", "blacklist") {
-                self.blacklist.extend(
-                    value
-                        .unwrap_or_default()
-                        .split(',')
-                        .filter(|m| !m.is_empty())
-                        .map(alias_normalize),
-                );
-            } else if !module.contains('/') {
-                self.options
-                    .push((alias_normalize(module), arg[module.len() + 1..].to_owned()));
+    /// `module.option=value` and `modprobe.blacklist=module,...`. Spaces are only allowed in a value between quotes, which stay: the kernel
+    /// wants them.
+    fn parse_kcmdline(&mut self, line: &str) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum State {
+            Ignore,
+            Module,
+            Param,
+            Value,
+        }
+        let (mut state, mut quoted) = (State::Module, false);
+        // Where the word begins, whether it had a quote there, and where its parts begin.
+        let (mut start, mut whole_quoted, mut param, mut value) = (0, false, 0, 0);
+        for (i, c) in line.bytes().chain(*b" ").enumerate() {
+            match c {
+                b'"' => {
+                    quoted = !quoted;
+                    if quoted && state == State::Module && i == start {
+                        whole_quoted = true;
+                        start = i + 1;
+                    } else if state != State::Value {
+                        state = State::Ignore;
+                    }
+                }
+                b' ' | b'\n' | b'\t' | 0x0b | 0x0c | b'\r' => {
+                    let end = i == line.len();
+                    if quoted && !end {
+                        if state != State::Value {
+                            state = State::Ignore;
+                        }
+                        continue;
+                    }
+                    if !quoted && matches!(state, State::Param | State::Value) {
+                        let module = &line[start..param - 1];
+                        // Boot loaders move the quote to the front.
+                        let param = if whole_quoted && state == State::Value {
+                            format!("{}\"{}", &line[param..value], &line[value..i])
+                        } else {
+                            line[param..i].to_owned()
+                        };
+                        self.add_from_kcmdline(module, param);
+                    }
+                    (state, start, whole_quoted) = (State::Module, i + 1, false);
+                }
+                b'.' if state == State::Module => (state, param) = (State::Param, i + 1),
+                b'.' if state == State::Param => state = State::Ignore,
+                b'=' if state == State::Param => (state, value) = (State::Value, i + 1),
+                b'=' if state == State::Module => state = State::Ignore,
+                _ => {}
             }
         }
+    }
+
+    fn add_from_kcmdline(&mut self, module: &str, param: String) {
+        if module == "modprobe"
+            && let Some(modules) = param.strip_prefix("blacklist=")
+        {
+            // As they are: with dashes they are nobody's name.
+            self.blacklist.extend(modules.split(',').map(str::to_owned));
+        } else if let Some(module) = alias_normalize(module) {
+            self.options.push((module, param));
+        }
+    }
+
+    /// modprobe.d, what depmod wrote about soft dependencies, and the kernel command line. Everything is below `root`.
+    fn read(root: &str, dirname: &str) -> Result<Self> {
+        let mut config = Self::default();
+        let dirs = CONFIG_DIRS.map(|d| format!("{root}{d}"));
+        let mut files = conf_files_list_strv(Some(".conf"), None, ConfFilesFlags::empty(), &dirs)?;
+        files.push(format!("{dirname}/modules.softdep"));
+        for path in files {
+            match read_full_file(&path) {
+                Ok(contents) => config.parse_file(&String::from_utf8_lossy(&contents)),
+                Err(e) => {
+                    crate::log_debug_errno!(e, "Failed to read {path}, ignoring");
+                }
+            }
+        }
+        match read_full_file(&format!("{root}/proc/cmdline")) {
+            Ok(line) => config.parse_kcmdline(&String::from_utf8_lossy(&line)),
+            Err(e) => {
+                crate::log_debug_errno!(e, "Failed to read kernel command line, ignoring");
+            }
+        }
+        Ok(config)
     }
 }
 
@@ -417,10 +509,7 @@ impl KmodCtx {
         } else {
             format!("{}/{path}", self.dirname)
         };
-        let name = |path: &str| {
-            let file = path.rsplit('/').next().unwrap_or(path);
-            alias_normalize(file.split('.').next().unwrap_or(file))
-        };
+        let name = |path: &str| modname_normalize(path.rsplit('/').next().unwrap_or(path));
         Some((
             path,
             deps.split_ascii_whitespace().rev().map(name).collect(),
@@ -432,9 +521,9 @@ impl KmodCtx {
             .is_some_and(|index| index.search(name).is_some())
     }
 
-    /// Everything a name or modalias stands for, from the first source that knows it.
-    fn lookup(&self, alias: &str) -> Vec<String> {
-        let alias = alias_normalize(alias);
+    /// Everything a name or modalias stands for, from the first source that knows it. `EINVAL` if nothing can have such a name.
+    fn lookup(&self, alias: &str) -> Result<Vec<String>> {
+        let alias = alias_normalize(alias).ok_or(Errno::EINVAL)?;
         let known = |known: bool| {
             if known {
                 vec![alias.clone()]
@@ -442,7 +531,12 @@ impl KmodCtx {
                 Vec::new()
             }
         };
-        let owned = |values: Vec<&str>| values.into_iter().map(alias_normalize).collect::<Vec<_>>();
+        let owned = |values: Vec<&str>| {
+            values
+                .into_iter()
+                .map(modname_normalize)
+                .collect::<Vec<_>>()
+        };
         let index = |name| self.index(name);
 
         let from_config = || {
@@ -485,7 +579,7 @@ impl KmodCtx {
             .unwrap_or_default();
         let mut seen = HashSet::new();
         modules.retain(|m| seen.insert(m.clone()));
-        modules
+        Ok(modules)
     }
 
     fn get_initstate(&self, name: &str) -> Result<InitState> {
@@ -520,7 +614,7 @@ impl KmodCtx {
         let lookup = |names: &[String]| {
             names
                 .iter()
-                .flat_map(|n| self.lookup(n))
+                .flat_map(|n| self.lookup(n).unwrap_or_default())
                 .collect::<Vec<_>>()
         };
         let (pre, post) = (lookup(pre), lookup(post));
@@ -670,7 +764,13 @@ pub fn module_load_and_warn(ctx: &KmodCtx, module: &str, verbose: bool) -> Resul
     let level = |level| if verbose { level } else { LOG_DEBUG };
     crate::log_debug!("Loading module: {module}");
 
-    let modlist = ctx.lookup(module);
+    let modlist = ctx.lookup(module).map_err(|e| {
+        crate::log_full_errno!(
+            level(LOG_ERR),
+            e,
+            "Failed to look up module alias '{module}'"
+        )
+    })?;
     if modlist.is_empty() {
         crate::log_full!(level(LOG_ERR), "Failed to find module '{module}'");
         return Err(Errno::ENOENT);
@@ -738,23 +838,7 @@ pub fn module_setup_context() -> Result<KmodCtx> {
     let uts = nix::sys::utsname::uname()?;
     let dirname = modules_dirname(uts.release().to_str().ok_or(Errno::EINVAL)?);
 
-    let mut config = Config::default();
-    let files = conf_files_list_strv(Some(".conf"), None, ConfFilesFlags::empty(), &CONFIG_DIRS)?;
-    let softdep = format!("{dirname}/modules.softdep");
-    for path in files.iter().chain([&softdep]) {
-        match read_full_file(path) {
-            Ok(contents) => config.parse_file(&String::from_utf8_lossy(&contents)),
-            Err(e) => {
-                crate::log_debug_errno!(e, "Failed to read {path}, ignoring");
-            }
-        }
-    }
-    match proc_cmdline_strv() {
-        Ok(args) => config.parse_kcmdline(&args),
-        Err(e) => {
-            crate::log_debug_errno!(e, "Failed to read kernel command line, ignoring");
-        }
-    }
+    let config = Config::read("", &dirname)?;
     let ctx = KmodCtx::new(dirname, config);
     ctx.load_resources();
     Ok(ctx)
@@ -763,3 +847,7 @@ pub fn module_setup_context() -> Result<KmodCtx> {
 #[cfg(test)]
 #[path = "tests/module_util.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/kmod_testsuite.rs"]
+mod kmod_testsuite;
