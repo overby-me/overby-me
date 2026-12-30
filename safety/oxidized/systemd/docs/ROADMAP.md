@@ -46,6 +46,25 @@ does not take systemd-cryptsetup along at boot, and its mistakes do not reach th
 - Nobody has tried it with a real token, only with SoftHSM, and with TPMs in software. A PIN pad and a driver with a dialog of its own should be among the first.
 - Each module that is configured costs a process, and so 2 ms: `systemd-cryptenroll --pkcs11-token-uri=list` takes 3.4 ms instead of 1.8.
 
+### The C library
+
+**Go on, but do not make it the default yet.** [Without a C library](ARCHITECTURE.md#without-a-c-library) has the design and the measurements. What spoke for it on 2026-12-30: NixOS
+boots with 152 of the programs, all unit tests pass that do not load a library, and the tests [on NixOS](TESTING.md#on-nixos) that ran do. It is not slower. What is left:
+
+| Group | State | Left |
+|-|-|-|
+| system calls, files, terminals, formats, math | done | nothing known |
+| start, processes, threads, signals, memory | done for x86-64 | a review by somebody who has written a C library. For another processor `arch.rs`, the relocations and `Tcb`: some hundred lines |
+| time zones | done | nothing known |
+| users and groups | done, by way of `nss-systemd` | a test with users that only an NSS module in C knows, such as those of LDAP |
+| names of hosts | done, compared with glibc on 14 names | asking for IPv4 and IPv6 at once. `/etc/gai.conf`, if anybody uses it |
+| locales | `C.UTF-8` | dates in other languages: glibc's files would have to be read. Better leave it |
+| loading modules | not possible | the 22 programs of `package/c-library.nuon`: as their libraries get counterparts they leave the list. A helper process for PKCS#11 and one for transports of the TPM. A review of the PAM modules in Rust |
+| one program | done | smaller private memory: 1.5 MB of pointers are relocated in each process, of which it needs a third. SELinux, which cannot tell the programs apart |
+
+**When to make it the default**: when nothing on the list of programs is started in an ordinary boot, and a machine has run with it for a month without a fault that glibc would not have had. **When to
+stop**: if that month shows faults in threads, signals or fork(), which tests are bad at finding. The daemons under glibc lose nothing by it, as the sources are the same.
+
 ## 3. Never seen to work
 
 Ported and compared by reading, but no test or comparison has reached it, because a virtual machine on x86-64 cannot show it. What one

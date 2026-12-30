@@ -452,6 +452,7 @@ example, and takes the systemd as an argument: upstream's of nixpkgs passes all 
 | `machines` | `machinectl login` and `restart`, the names that systemd-ssh-proxy gives containers and virtual machines, one of them with files of the foreign UID range, `--host=`, `libsystemd.so.0` over ssh and into a container, systemd-stdio-bridge, credentials in SMBIOS data, socket-proxyd |
 | `desktop` | two desktops with labwc on one graphics card, the programs that the autostart generator has units for, a virtual machine of vmspawn in a window. All programs take `libsystemd.so.0` and `libudev.so.1` from the package |
 | `homes` | a home directory on a file server (Samba) |
+| `directory` | users that only sssd's NSS module knows, from an LDAP server: services, tmpfiles, userdbctl, a login |
 | `report` | services that systemd-report sends reports to, some of which refuse them or do not answer |
 | `images` | trees that systemd-import and importd unpack and pack again, with owners, ACLs, capabilities, devices and sparse files, as root and for a user into the foreign UID range |
 

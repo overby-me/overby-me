@@ -447,6 +447,7 @@ two rounds, and vary by a tenth from run to run.
 | | upstream | ours, glibc and `libsystemd-shared` | ours, `systemd-programs` | ours, `--separate` |
 |-|-|-|-|-|
 | Size of the 152 programs | 25.6 MB | 57.5 MB, and 4.2 MB of glibc | 54.0 MB | 313 MB |
+| The initrd of that NixOS, compressed | 28.9 MB | 34.3 MB | 47.3 MB | |
 | `systemd-escape`, on the computer that compiles | 1.46 ms | 1.42 ms | 1.40 ms | 0.50 ms |
 | `systemd-escape`, in the virtual machine | 1.4 ms | 1.8 ms | 1.1 ms | |
 | Starting a service that does nothing | 23.3 ms | 22.1 ms | 13.8 ms | |
@@ -456,7 +457,7 @@ two rounds, and vary by a tenth from run to run.
 | Memory of the nine processes, proportional | 29.7 MB | 42.0 MB | 39.8 MB | |
 | of which nobody else can use | 9.5 MB | 12.8 MB | 15.9 MB | |
 
-The last line is the price of one large program that may be loaded anywhere: 1.5 MB of pointers are different in each process. Three tenths of them are the descriptions of
+The initrd has all programs in one file, though few are needed there, and what `systemd-executor-c` needs besides. The last line is the price of one large program that may be loaded anywhere: 1.5 MB of pointers are different in each process. Three tenths of them are the descriptions of
 Varlink interfaces and the tables of PID 1's crate, which systemd-executor and systemd-analyze use. `libsystemd-shared` has 0.7 MB of them. For the same reason a small program is quicker, which is
 why systemd-executor is a file of its own: every service starts with it.
 

@@ -115,7 +115,7 @@ in
         # They cannot load OpenSSL.
         (
           export CARGO_TARGET_DIR=$PWD/target/static SYSTEMD_OPTION_CRYPTO=rust
-          nu --no-config-file tools/build-static.nu --libc ${libc}/lib --release --frozen -j $NIX_BUILD_CORES
+          nu --no-config-file tools/build-static.nu --libc ${libc}/lib --stay ${./c-library.nuon} --release --frozen -j $NIX_BUILD_CORES
         )
       ''}      runHook postBuild
     '';

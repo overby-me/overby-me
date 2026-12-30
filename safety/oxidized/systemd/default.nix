@@ -73,6 +73,7 @@ in {
         "machines"
         "desktop"
         "homes"
+        "directory"
         "report"
         "images"
       ]

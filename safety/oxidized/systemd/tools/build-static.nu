@@ -1,8 +1,8 @@
 #!/usr/bin/env nu
-# build-static.nu --libc DIR [--separate | --test] CARGO-ARGS...: cargo build of programs without a C library, all if no package is named. DIR has the
-# libc.a of ../../libc, which stands in for glibc's. They are in target/static if $CARGO_TARGET_DIR does not say otherwise: PID 1, systemd-executor and
-# `systemd-programs`, which is all the others and does what the one would do whose name it is called by. With --separate each is a file of its own. --test is for
-# `cargo test` on this library.
+# build-static.nu --libc DIR [--stay FILE] [--separate | --test] CARGO-ARGS...: cargo build of programs without a C library, all if no package is named.
+# DIR has the libc.a of ../../libc, which stands in for glibc. They are in target/static if $CARGO_TARGET_DIR does not say otherwise: PID 1,
+# systemd-executor, and `systemd-programs`, which is all the others and does what the one would do whose name it is called by. Those in FILE
+# (../package/c-library.nuon) are not in there. With --separate each is a file of its own. --test is for `cargo test` on this library.
 #
 # Programs that load modules in C, and shared libraries, cannot be built like this: see docs/ARCHITECTURE.md.
 
@@ -16,7 +16,7 @@ const LEFT_OUT = [
 # PID 1 has no `main()` of Rust. systemd-executor starts every service, and a small program starts in a third of the time.
 export const ALONE = [systemd systemd-executor]
 
-def main --wrapped [--libc: path, --separate, --test, ...args: string] {
+def main --wrapped [--libc: path, --separate, --test, --stay: path, ...args: string] {
     let project = ($HERE | path dirname)
     let target = ($env.CARGO_TARGET_DIR? | default $"($project)/target/static" | path expand)
     let host = (^rustc -vV | parse --regex '(?m)^host: (?<h>.*)$' | get 0.h)
@@ -39,7 +39,8 @@ def main --wrapped [--libc: path, --separate, --test, ...args: string] {
     if $separate or $test { return }
 
     # What was built by this call or by an earlier one, by its name.
-    let found = (glob $"($programs)/*.nuon" | each {|f| open $f } | where name not-in $ALONE | sort-by name)
+    let left_out = $ALONE ++ (if $stay != null { open $stay | get name } else { [] })
+    let found = (glob $"($programs)/*.nuon" | each {|f| open $f } | where name not-in $left_out | sort-by name)
     let deps = ($found | get 0.dir)
     # The library of a crate, which stands for users that services know, is no program.
     let module = $"($programs)/libnss_systemd.rlib"
