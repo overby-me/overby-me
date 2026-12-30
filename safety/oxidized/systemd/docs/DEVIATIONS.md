@@ -348,9 +348,9 @@ libcryptsetup 2.8.8 then.
 ## Images from the network, updates, installation
 
 - **Accepted**: systemd-pull and systemd-imdsd do without libcurl. For TLS the same goes as for the [journal](#journal). Two transfers from the same server at
-  the same time have a connection each, so their messages can come in another order. Names of hosts that are not ASCII are not found, after a
-  redirect that is, since the programs refuse such URLs themselves. What libcurl prints at debug level is missing.
-- **Fixed**: an answer of a server that ends within its header is an error, for libcurl it is a good one without a body. So is a first line that has
+  the same time have a connection each, so their messages can come in another order. What libcurl prints at debug level is missing.
+- **Fixed**: an answer of a server that ends within its header is an error, for libcurl it is a good one without a body, unless the header has a
+  length already. The callbacks get those lines as well. So is a first line that has
   `HTTP` but no version in it.
 - **Fixed**: `updatectl list TARGET` prints an empty table if there are no versions, C does not end.
 - **Fixed**: sysupdate takes both from a tool that sends `ERRNO=` and `X_IMPORT_PROGRESS=` in one message, and replies with an error

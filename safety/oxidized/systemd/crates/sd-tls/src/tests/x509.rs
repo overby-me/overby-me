@@ -4,6 +4,9 @@
 use super::*;
 use crate::provider::tests::providers;
 
+#[path = "c_tables.rs"]
+mod c_tables;
+
 macro_rules! pem {
     ($name:literal) => {
         include_bytes!(concat!("pki/", $name, ".crt"))
@@ -423,4 +426,24 @@ fn constraints_of_addresses() {
             assert_eq!(verdicts, expected, "{permitted:?} {excluded:?} {purpose:?}");
         }
     }
+}
+
+/// Unit test 1397 of curl, for the names in certificates. Two of its cases are no UTF-8, which no host of ours is.
+#[test]
+#[ignore = "needs $CURL_TESTS"]
+fn unit_test_of_curl_cert_hostcheck() {
+    let (mut all, mut wrong) = (0, Vec::new());
+    for line in c_tables::table("unit/unit1397.c", "testcase tests[] = ") {
+        let Some(host) = line[0].text() else { continue };
+        all += 1;
+        let Ok(host) = std::str::from_utf8(host) else {
+            continue;
+        };
+        if hostcheck(line[1].text().unwrap(), host) != line[2].is_true() {
+            wrong.push(line);
+        }
+    }
+    assert!(!hostcheck(b"foo\0bar", "foo") && !hostcheck(b"foo\0bar", "foo.bar"));
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(all, 47);
 }

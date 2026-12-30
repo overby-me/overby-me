@@ -20,4 +20,25 @@
     postInstall = "";
     postFixup = "";
   };
+
+  # curl's build directory, with its test servers. The certificates in there are good for sixteen years.
+  curl = pkgs.curl.overrideAttrs (old: {
+    pname = "curl-tests";
+    outputs = ["out"];
+    nativeBuildInputs = old.nativeBuildInputs ++ [pkgs.openssl];
+    doCheck = false;
+    separateDebugInfo = false;
+    postBuild = "make -C tests -j$NIX_BUILD_CORES";
+    installPhase = ''
+      find . -name '*.o' -delete
+      mkdir $out
+      cp -r tests src lib $out/
+      # Not the scripts of libtool in their place.
+      cp -P lib/.libs/libcurl.so* $out/lib/
+      cp src/.libs/curl $out/src/
+      cp tests/libtest/.libs/libtests $out/tests/libtest/
+    '';
+    postInstall = "";
+    dontFixup = true;
+  });
 }

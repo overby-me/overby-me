@@ -104,7 +104,8 @@ pub fn code_of(message: &str) -> CURLcode {
         ("invalid chunk size", CURLE_RECV_ERROR),
         ("Too long line in chunked", CURLE_RECV_ERROR),
         ("Out of memory in chunked", CURLE_RECV_ERROR),
-        ("Too large response headers", CURLE_TOO_LARGE),
+        ("Too large response headers", CURLE_RECV_ERROR),
+        ("A response header is longer", CURLE_TOO_LARGE),
         ("Too many response headers", CURLE_TOO_LARGE),
         ("end of response with", CURLE_PARTIAL_FILE),
         ("transfer closed with", CURLE_PARTIAL_FILE),
@@ -134,6 +135,7 @@ pub fn code_of(message: &str) -> CURLcode {
         ("[HTTP2]", CURLE_HTTP2_STREAM),
         ("nghttp2", CURLE_HTTP2),
         ("*SOCKS", CURLE_PROXY),
+        ("Excessive ", CURLE_PROXY),
         ("No authentication method", CURLE_PROXY),
     ];
     CODES

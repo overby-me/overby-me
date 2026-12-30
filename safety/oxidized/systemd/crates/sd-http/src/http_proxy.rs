@@ -42,7 +42,7 @@ impl Proxy {
 }
 
 /// Like `10.0.0.0/8`, or a single address.
-fn address_matches(token: &str, address: IpAddr) -> bool {
+pub(crate) fn address_matches(token: &str, address: IpAddr) -> bool {
     let (network, bits) = match token.split_once('/') {
         Some((n, b)) => (n, b.parse::<u32>().ok()),
         None => (token, Some(0)),
@@ -60,11 +60,21 @@ fn address_matches(token: &str, address: IpAddr) -> bool {
 }
 
 /// Whether `$no_proxy` says that there shall not be one for this host.
-fn no_proxy_for(host: &str, no_proxy: &str) -> bool {
+pub(crate) fn no_proxy_for(host: &str, no_proxy: &str) -> bool {
     if no_proxy == "*" {
         return true;
     }
-    let tokens = no_proxy.split([',', ' ', '\t']).filter(|t| !t.is_empty());
+    // Only a comma has something behind it.
+    let blank = |c| matches!(c, ' ' | '\t');
+    let mut end = false;
+    let items = no_proxy.split(',').map(|t| t.trim_matches(blank));
+    let tokens = items
+        .map_while(|t| {
+            let token = t.split(blank).next().unwrap_or_default();
+            let is_last = std::mem::replace(&mut end, token.len() < t.len());
+            (!is_last).then_some(token)
+        })
+        .filter(|t| !t.is_empty());
     if let Ok(address) = host.parse::<IpAddr>() {
         return tokens.into_iter().any(|t| address_matches(t, address));
     }
@@ -150,6 +160,9 @@ mod tests {
             ("nonexample.com", "example.com", false),
             ("example.com", "www.example.com", false),
             ("anything", "*", true),
+            // The list ends there, as curl says.
+            ("example.com", "a , example.com", true),
+            ("example.com", "a example.com", false),
             ("10.1.2.3", "10.0.0.0/8", true),
             ("11.1.2.3", "10.0.0.0/8", false),
             ("10.1.2.3", "10.1.2.3", true),

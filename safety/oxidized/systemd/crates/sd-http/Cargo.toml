@@ -9,12 +9,17 @@ description = "What systemd uses of libcurl: HTTP/1.1 and HTTP/2, TLS, proxies, 
 [package.metadata.fuzz]
 targets = ["lib"]
 
+# In place of the program curl for its own tests.
+[[example]]
+name = "curl_for_tests"
+
 [dependencies]
 libc = "0.2"
 nix = { version = "0.31", features = ["fs", "net", "poll", "socket"] }
 rustls = { version = "=0.23.49", default-features = false, features = ["std", "tls12"] }
 sd-basic = { path = "../sd-basic" }
 sd-event = { path = "../sd-event" }
+sd-idn = { path = "../sd-idn" }
 sd-tls = { path = "../sd-tls" }
 
 [dev-dependencies]

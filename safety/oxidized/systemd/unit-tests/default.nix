@@ -42,7 +42,7 @@
         | [if .profile.test then "test" else "program" end, .manifest_path, .target.name, .executable] | @tsv' messages.json >all.tsv
       mkdir $out
       grep ^test all.tsv | cut -f2- >$out/tests.tsv
-      # A module for PKCS#11 is no program, but the tests of two crates want it.
+      # Modules are no programs, but tests load them.
       jq -r 'select(.reason == "compiler-artifact" and (.target.kind | index("example"))) | .filenames[] | select(endswith(".so"))' messages.json >modules.txt
       cut -f4 all.tsv | cat - modules.txt | while read -r file; do
         install -D "$file" "$out/target/''${file#$CARGO_TARGET_DIR/}"
@@ -138,6 +138,8 @@ in
       boot.kernelModules = ["virtual_ncidev"];
       # A test of sd-dissect gives the kernel a key.
       boot.kernelParams = ["dm_verity.keyring_unsealed=1"];
+      # One of curl's tests wants that name.
+      networking.hosts."::1" = ["ip6-localhost"];
       services.resolved.enable = true;
       services.homed.enable = true;
       services.userdbd.enable = true;
@@ -211,14 +213,17 @@ in
         lz4
         mtdutils
         nilfs-utils
+        nghttp2
         nss.tools
         ntfs3g
         nushell
         openssl
         parted
+        perl
         pesign
         sbsigntool
         squashfsTools
+        stunnel
         swtpm
         udftools
         util-linux
@@ -243,6 +248,7 @@ in
         KERNEL_INSTALL_TEST = "${upstreamSource}/src/kernel-install/test-kernel-install.sh";
         LIBAPPARMOR = "${lib.getLib pkgs.libapparmor}/lib/libapparmor.so.1";
         LIBBLKID = "${lib.getLib pkgs.util-linux}/lib/libblkid.so.1";
+        CURL_TESTS = testsOfLibraries.curl;
         LIBCURL = "${lib.getLib pkgs.curl}/lib/libcurl.so.4";
         LIBFDISK = "${lib.getLib pkgs.util-linux}/lib/libfdisk.so.1";
         LIBARCHIVE = "${lib.getLib pkgs.libarchive}/lib/libarchive.so.13";

@@ -1,6 +1,7 @@
 //! Requests over HTTP/1.1 or HTTP/2, one at a time on a connection. [`Client`] waits until the server has answered, like `curl_easy_perform()`,
 //! which is what systemd-journal-upload and systemd-report want. The messages are curl's.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -23,6 +24,7 @@ use crate::http_socks;
 use crate::http_transport::{Progress, Transport, TransportError};
 use crate::http2;
 use crate::tls::{KeyPairError, ServerCertificateError, client_config};
+use crate::url_host;
 use crate::wait::{Wait, block_on, hand_over, poll_fds, wait_for};
 use crate::x509::TrustStore;
 
@@ -36,6 +38,8 @@ const EXPECT_100_THRESHOLD: usize = 1024 * 1024;
 /// How much the body may write at once, `CURL_CHUNKED_MAXLEN` without the overhead.
 const CHUNK_SIZE: usize = 64 * 1024 - 12;
 const RESPONSE_HEAD_MAX: usize = 300 * 1024;
+/// One line of a head, its end included
+const RESPONSE_LINE_MAX: usize = 100 * 1024 - 1;
 const RESPONSE_HEADERS_MAX: usize = 5000;
 /// One line after a body in chunks, without its last byte. As much as fits into curl's buffer for it.
 const TRAILER_MAX: usize = 4094;
@@ -65,7 +69,14 @@ impl Url {
     /// Of an `http://` or `https://` URL.
     pub fn parse(url: &str) -> Result<Self, String> {
         let error = |what: &str| Err(format!("URL rejected: {what}"));
-        let (scheme, rest) = url.split_once("://").unwrap_or_default();
+        // Some have one slash, or three.
+        let (scheme, rest) = url.split_once(':').unwrap_or_default();
+        let without = rest.trim_start_matches('/');
+        let rest = match rest.len() - without.len() {
+            0 => return error("Unsupported URL scheme"),
+            1..=3 => without,
+            _ => return error("Unsupported number of slashes following scheme"),
+        };
         let tls = if scheme.eq_ignore_ascii_case("https") {
             true
         } else if scheme.eq_ignore_ascii_case("http") {
@@ -85,53 +96,16 @@ impl Url {
             format!("/{target}")
         };
 
-        let (credentials, authority) = match authority.rsplit_once('@') {
+        let (credentials, authority) = match authority.split_once('@') {
+            Some(("", a)) => (None, a),
             Some((c, a)) => (Some(percent_decode(c)), a),
             None => (None, authority),
         };
-        let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
-            let Some((host, port)) = rest.split_once(']') else {
-                return error("Bad IPv6 address");
-            };
-            if host
-                .split('%')
-                .next()
-                .is_none_or(|a| a.parse::<std::net::Ipv6Addr>().is_err())
-            {
-                return error("Bad IPv6 address");
-            }
-            (
-                host,
-                port.strip_prefix(':')
-                    .or(if port.is_empty() { Some("") } else { None }),
-            )
-        } else {
-            match authority.split_once(':') {
-                Some((host, port)) => (host, Some(port)),
-                None => (authority, Some("")),
-            }
-        };
-        let port = match port {
-            Some("") => Some(if tls { 443 } else { 80 }),
-            Some(p) if p.bytes().all(|c| c.is_ascii_digit()) => p.parse().ok(),
-            _ => None,
-        };
-        let Some(port) = port else {
-            return error("Port number was not a decimal number between 0 and 65535");
-        };
-        if host.is_empty() {
-            return error("No host present");
-        }
-        if host.contains([
-            ' ', '\\', '<', '>', '"', '`', '{', '}', '|', '^', '*', '!', '$', '&', '\'', '(', ')',
-            ',', ';', '=', '+',
-        ]) {
-            return error("Bad hostname");
-        }
+        let (host, port) = url_host::split(authority).map_err(|e| format!("URL rejected: {e}"))?;
         Ok(Self {
             tls,
-            host: host.into(),
-            port,
+            host,
+            port: port.unwrap_or(if tls { 443 } else { 80 }),
             target: target.replace(' ', "%20"),
             credentials,
         })
@@ -153,10 +127,9 @@ impl Url {
             return Self::parse(&format!("{scheme}:{encoded}")).map(Self::with_clean_path);
         }
         let encoded = encoded.split('#').next().unwrap_or_default();
-        let (path, query) = self.target.split_once('?').unwrap_or((&self.target, ""));
+        let path = self.target.split('?').next().unwrap_or_default();
         let target = match encoded.chars().next() {
-            None if query.is_empty() => path.to_owned(),
-            None => format!("{path}?{query}"),
+            None => self.target.clone(),
             Some('/') => encoded.to_owned(),
             Some('?') => format!("{path}{encoded}"),
             Some(_) => {
@@ -230,7 +203,7 @@ impl Url {
 }
 
 /// `urlencode_str()`: what must not be in a request. Spaces are `+` in a query, and escapes are in upper case.
-fn encode_location(s: &str) -> String {
+pub(crate) fn encode_location(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_query = false;
     let mut escape = 0;
@@ -330,7 +303,17 @@ impl Response {
         l.filter(|_| (300..400).contains(&self.status))
     }
 
-    fn has_token(&self, name: &str, token: &str) -> bool {
+    /// Whether there is no other request on this connection.
+    fn closes(&self) -> bool {
+        self.has_token("Connection", "close")
+            || self.is_old() && !self.has_token("Connection", "keep-alive")
+    }
+
+    pub(crate) fn is_old(&self) -> bool {
+        self.lines.starts_with(b"HTTP/1.0")
+    }
+
+    pub(crate) fn has_token(&self, name: &str, token: &str) -> bool {
         let mut headers = self
             .headers
             .iter()
@@ -364,18 +347,15 @@ impl Response {
 }
 
 struct Connection {
-    url: Url,
+    route: String,
+    /// It speaks HTTP/1.0.
+    old: bool,
     transport: Transport,
     /// If it speaks HTTP/2
     session: Option<http2::Session>,
 }
 
 impl Connection {
-    /// Whether it leads to `url`.
-    fn leads_to(&self, url: &Url) -> bool {
-        self.url.host == url.host && self.url.port == url.port && self.url.tls == url.tls
-    }
-
     /// Whether it is still open.
     fn is_usable(&mut self) -> bool {
         match &mut self.session {
@@ -403,10 +383,10 @@ pub(crate) struct Pool(RefCell<Vec<Connection>>);
 impl Pool {
     const MAX: usize = 8;
 
-    fn take(&self, url: &Url) -> Option<Connection> {
+    fn take(&self, route: &str) -> Option<Connection> {
         loop {
             let mut idle = self.0.borrow_mut();
-            let n = idle.iter().position(|c| c.leads_to(url))?;
+            let n = idle.iter().position(|c| c.route == route)?;
             let mut c = idle.remove(n);
             if c.is_usable() {
                 return Some(c);
@@ -490,6 +470,10 @@ pub(crate) trait Receiver {
     fn socket(&self, fd: RawFd) -> bool;
     /// Whether somebody has to look at it before there is more.
     fn is_full(&self) -> bool;
+    /// Whether it goes where an answer sends it, and wants nothing else of that.
+    fn follows(&self) -> bool;
+    /// Whether some server on the way has answered with HTTP/1.0. That is how all of them are asked then.
+    fn is_old(&self) -> bool;
 }
 
 const REFUSED: &str = "Failure writing output to destination, passed 0 returned 0";
@@ -759,7 +743,7 @@ impl Request<'_> {
         } else {
             usec_add(start, self.options.timeout)
         };
-        let url = self.url;
+        let route = self.route()?;
         let mut expect = match body {
             Body::Upload(_) => true,
             Body::Data(d, _) => d.len() > EXPECT_100_THRESHOLD,
@@ -768,7 +752,7 @@ impl Request<'_> {
         let mut retries = 0;
         let mut http2 = true;
         loop {
-            let reused = self.pool.take(url);
+            let reused = self.pool.take(&route);
             let is_reused = reused.is_some();
             let mut c = match reused {
                 Some(c) => c,
@@ -781,7 +765,8 @@ impl Request<'_> {
                         receiver.connecting(false);
                     }
                     Connection {
-                        url: url.clone(),
+                        route: route.clone(),
+                        old: false,
                         session: transport.is_http2().then(http2::Session::new),
                         transport,
                     }
@@ -794,9 +779,10 @@ impl Request<'_> {
                         .await
                 }
                 None => {
+                    let old = c.old || matches!(body, Body::Get(receiver) if receiver.is_old());
                     exchange(
                         &mut c.transport,
-                        &self.request(expect)?,
+                        &self.request(expect, old)?,
                         expect,
                         is_reused,
                         body,
@@ -808,6 +794,7 @@ impl Request<'_> {
             };
             match r {
                 Ok((response, keep)) => {
+                    c.old |= response.is_old();
                     if keep {
                         self.pool.put(c);
                     } else {
@@ -846,9 +833,22 @@ impl Request<'_> {
     /// The value that the caller has given a header, or nothing if he does not want it at all.
     fn custom(&self, name: &str) -> Option<&str> {
         self.headers.iter().find_map(|h| {
-            let (n, value) = h.split_once(':')?;
+            let (n, value) = h.split_once([':', ';'])?;
             n.trim().eq_ignore_ascii_case(name).then_some(value.trim())
         })
+    }
+
+    /// The whole line of the caller, whose colon can be a semicolon if there is no value.
+    fn host_line(&self) -> Option<String> {
+        let line = self.headers.iter().find(|h| {
+            h.split_once([':', ';'])
+                .is_some_and(|(n, _)| n.trim().eq_ignore_ascii_case("Host"))
+        });
+        match line.map(|l| l.split_at(4)) {
+            None => Some(format!("Host: {}", self.url.host_header())),
+            Some((_, ":")) => None,
+            Some((_, value)) => Some(format!("Host:{}", &value[1..])),
+        }
     }
 
     /// What every request but a POST says that it accepts, unless there is a header about that.
@@ -869,12 +869,28 @@ impl Request<'_> {
         own.map_or_else(|| self.url.host_header(), str::to_owned)
     }
 
-    /// The other headers of the caller. Those without a value only say that there shall be none.
-    fn others(&self) -> impl Iterator<Item = &String> {
-        self.headers.iter().filter(|h| {
-            h.split_once(':').is_none_or(|(name, value)| {
-                !value.trim().is_empty() && !name.trim().eq_ignore_ascii_case("Host")
-            })
+    /// The other headers of the caller. Those without a value only say that there shall be none, unless they end with a semicolon.
+    fn others(&self) -> impl Iterator<Item = Cow<'_, str>> {
+        let others = self.headers.iter().filter_map(|h| {
+            let blank = h.strip_suffix(';');
+            if let Some(name) = blank.filter(|n| !n.is_empty() && !n.contains([':', ';'])) {
+                return Some((name, format!("{}:", name.trim()).into()));
+            }
+            let (name, value) = h.split_once(':')?;
+            (!value.trim().is_empty()).then_some((name, Cow::from(h.as_str())))
+        });
+        others
+            .filter(|(name, _)| !name.trim().eq_ignore_ascii_case("Host"))
+            .map(|(_, line)| line)
+    }
+
+    /// What a connection has to have in common with this one to be used for it. A proxy that hands on requests does not care whose.
+    fn route(&self) -> Result<String, String> {
+        let proxy = detect_proxy(self.url)?;
+        let to = |u: &Url| format!("{}:{} {}", u.host, u.port, u.tls);
+        Ok(match proxy.filter(|p| p.speaks_http() && !self.url.tls) {
+            Some(p) => format!("{:?} {} {:?}", p.kind, to(&p.url), p.url.credentials),
+            None => to(self.url),
         })
     }
 
@@ -906,12 +922,13 @@ impl Request<'_> {
         request.extend(line(&self.authorization()));
         request.push(("user-agent".into(), self.options.user_agent.clone()));
         request.extend(self.accept().map(|a| ("accept".into(), a.into())));
-        let headers = self.others().filter_map(|h| line(h));
+        let headers = self.others().filter_map(|h| line(&h));
         request.extend(headers.filter(|(n, _)| !DROPPED.contains(&n.as_str())));
         request
     }
 
-    fn request(&self, expect: bool) -> Result<String, String> {
+    /// `old` is for a server that has answered with HTTP/1.0 before.
+    fn request(&self, expect: bool, old: bool) -> Result<String, String> {
         let url = self.url;
         // Through a tunnel the server does not have to know about the proxy.
         let proxy = if url.tls { None } else { detect_proxy(url)? };
@@ -921,21 +938,22 @@ impl Request<'_> {
         } else {
             String::new()
         };
-        let mut r = format!(
-            "{} {origin}{} HTTP/1.1\r\nHost: {}\r\n",
-            self.method,
-            url.target,
-            self.host()
-        );
+        let version = if old { "1.0" } else { "1.1" };
+        let mut r = format!("{} {origin}{} HTTP/{version}\r\n", self.method, url.target);
+        if let Some(host) = self.host_line() {
+            let _ = write!(r, "{host}\r\n");
+        }
         if let Some(p) = &proxy {
             r.push_str(&authorization("Proxy-Authorization", &p.url));
         }
         r.push_str(&self.authorization());
-        let _ = write!(r, "User-Agent: {}\r\n", self.options.user_agent);
+        if self.custom("User-Agent").is_none() {
+            let _ = write!(r, "User-Agent: {}\r\n", self.options.user_agent);
+        }
         if let Some(a) = self.accept() {
             let _ = write!(r, "Accept: {a}\r\n");
         }
-        if proxy.is_some() {
+        if proxy.is_some() && self.custom("Proxy-Connection").is_none() {
             r.push_str("Proxy-Connection: Keep-Alive\r\n");
         }
         for h in self.others() {
@@ -1403,6 +1421,7 @@ pub(crate) struct HeaderSize {
 impl HeaderSize {
     /// `n` bytes more, the end of the line included.
     pub(crate) fn add_line(&mut self, n: usize) -> Result<(), String> {
+        Self::check_line(n)?;
         self.bytes = self.bytes.saturating_add(n);
         if self.bytes <= RESPONSE_HEAD_MAX {
             return Ok(());
@@ -1410,6 +1429,16 @@ impl HeaderSize {
         Err(format!(
             "Too large response headers: {} > {RESPONSE_HEAD_MAX}",
             self.bytes
+        ))
+    }
+
+    /// The same for one that is not complete.
+    fn check_line(n: usize) -> Result<(), String> {
+        if n <= RESPONSE_LINE_MAX {
+            return Ok(());
+        }
+        Err(format!(
+            "A response header is longer than {RESPONSE_LINE_MAX}"
         ))
     }
 
@@ -1422,6 +1451,22 @@ impl HeaderSize {
         }
         self.add_line(n)
     }
+}
+
+/// The length of the lines before the one that is not complete, and before all that it belongs to.
+fn complete_lines(head: &[u8]) -> usize {
+    let line = |end: usize| {
+        let lf = head[..end].iter().rposition(|c| *c == b'\n');
+        lf.map_or(0, |i| i + 1)
+    };
+    let mut n = line(head.len());
+    while n > 0 && matches!(head.get(n), Some(b' ' | b'\t')) {
+        match line(n - 1) {
+            0 => break,
+            before => n = before,
+        }
+    }
+    n
 }
 
 /// Lines that begin with a space belong to the one before them.
@@ -1487,7 +1532,7 @@ fn parse_head(input: &mut Vec<u8>, size: &mut HeaderSize) -> Result<Option<Respo
     let new = &input[size.seen.min(input.len())..];
     size.seen = input.len();
     // Nothing to look at, which matters if it comes byte by byte.
-    if !new.contains(&b'\n') && size.bytes + input.len() <= RESPONSE_HEAD_MAX {
+    if !new.contains(&b'\n') && input.len() <= RESPONSE_LINE_MAX {
         return Ok(None);
     }
     let mut end = 0;
@@ -1495,7 +1540,7 @@ fn parse_head(input: &mut Vec<u8>, size: &mut HeaderSize) -> Result<Option<Respo
     let mut new_size = *size;
     let end = loop {
         let Some(lf) = input[end..].iter().position(|c| *c == b'\n') else {
-            new_size.add_line(input.len() - end)?;
+            HeaderSize::check_line(input.len() - end)?;
             return Ok(None);
         };
         let line = &input[end..end + lf];
@@ -1750,7 +1795,6 @@ async fn exchange(
     // The request will not be complete.
     let mut broken = false;
     let is_taken = !matches!(body, Body::Upload(_));
-    let is_get = matches!(body, Body::Get(_));
 
     loop {
         if let Sending::Waiting(until) = sending
@@ -1818,8 +1862,7 @@ async fn exchange(
             && t.flushed()
         {
             let r = response.map(|(r, _)| r).unwrap_or_default();
-            let keep =
-                send_error.is_none() && input.is_empty() && !r.has_token("Connection", "close");
+            let keep = send_error.is_none() && input.is_empty() && !r.closes();
             return Ok((r, keep));
         }
 
@@ -1874,7 +1917,7 @@ async fn exchange(
             while !input.is_empty() {
                 let head = parse_head(&mut input, &mut headers).map_err(|e| {
                     // It has spoken HTTP before.
-                    if early && e.starts_with("Received HTTP/0.9") {
+                    if (early || reused) && e.starts_with("Received HTTP/0.9") {
                         "Invalid status line".into()
                     } else {
                         e
@@ -1914,7 +1957,12 @@ async fn exchange(
             }
         }
         if let Some((r, answer)) = &mut response {
-            let follow = r.location().is_some();
+            let follow =
+                matches!(body, Body::Get(receiver) if receiver.follows()) && r.location().is_some();
+            if follow && (r.closes() || answer.length == Length::UntilClose) {
+                // The connection is of no use any more. Some servers do not even close it.
+                return Ok((response.map(|(r, _)| r).unwrap_or_default(), false));
+            }
             let mut give = |d: &[u8]| match body {
                 Body::Get(receiver) => follow || receiver.data(d),
                 Body::Data(_, write) => write(d),
@@ -1940,11 +1988,28 @@ async fn exchange(
             if answer.complete && (end || broken) {
                 return Ok((response.map(|(r, _)| r).unwrap_or_default(), false));
             }
-            if is_get && follow && answer.received > REDIRECT_BODY_MAX {
+            if follow && answer.received > REDIRECT_BODY_MAX {
                 return Ok((response.map(|(r, _)| r).unwrap_or_default(), false));
             }
         }
         make_room(body).await?;
+        let complete = complete_lines(&input);
+        if end && response.is_none() && complete > 0 && !t.is_truncated() {
+            // Whoever gets the lines gets those that have come. An answer it is not.
+            input.truncate(complete);
+            input.extend_from_slice(b"\r\n");
+            headers = HeaderSize::default();
+            if let Some(r) = parse_head(&mut input, &mut headers)? {
+                give_head(body, r.status, &r.lines[..r.lines.len() - 2])?;
+                if r.status >= 200
+                    && let Length::Known(n @ 1..) = Answer::new(&r)?.length
+                {
+                    return Err(Failure::Error(format!(
+                        "end of response with {n} bytes missing"
+                    )));
+                }
+            }
+        }
         if end {
             return Err(match &response {
                 None if !anything && reused && !body_used => Failure::Stale,

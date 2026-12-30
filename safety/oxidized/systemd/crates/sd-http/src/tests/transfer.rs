@@ -27,7 +27,9 @@ fn relative_urls() {
         assert_eq!(join(location).as_deref(), Ok(expected), "{location}");
     }
     assert!(join("g:h").is_err());
-    assert!(join("http:///x").is_err());
+    assert_eq!(join("http:///x").as_deref(), Ok("http://x/"));
+    let base = Url::parse("http://a/b?").unwrap();
+    assert_eq!(base.join("#c").unwrap().target, "/b?");
     assert_eq!(base.join("g").unwrap().credentials, None);
 }
 
@@ -68,4 +70,22 @@ fn slow_transfers_end() {
     let gives_up = (67..200).find(|s| after(*s, 1000));
     assert_eq!(gives_up, Some(126));
     assert!(!SpeedCheck::new().is_too_slow(u64::MAX / 2, 0, &Options::default()));
+}
+
+#[test]
+fn files() {
+    for (url, path) in [
+        ("///a%20b?c#d", Some("/a b")),
+        ("//localhost/a", Some("/a")),
+        ("/a", Some("/a")),
+        ("//example.com/a", None),
+        ("a", None),
+        ("///a%00", None),
+    ] {
+        assert_eq!(
+            file_path(url).ok().as_deref(),
+            path.map(str::as_bytes),
+            "{url}"
+        );
+    }
 }

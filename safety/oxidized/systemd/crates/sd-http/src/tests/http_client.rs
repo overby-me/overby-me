@@ -29,9 +29,20 @@ fn urls() {
             concat!("http", "://a:x/"), // in two parts for the link checker
             "Port number was not a decimal number between 0 and 65535",
         ),
-        ("http://:80/", "No host present"),
+        ("http://:80/", "No host part in the URL"),
         ("http://a b/", "Bad hostname"),
+        ("http://a%20b/", "Bad hostname"),
+        ("http://+1/", "Bad hostname"),
+        ("http://a../", "Bad hostname"),
+        ("http://a%00/", "Bad hostname"),
+        ("http://%ff/", "Bad hostname"),
         ("http://[::x]/", "Bad IPv6 address"),
+        ("http://[::1%]/", "Bad IPv6 address"),
+        ("http:a", "Unsupported URL scheme"),
+        (
+            "http:////a",
+            "Unsupported number of slashes following scheme",
+        ),
         ("ftp://a/", "Unsupported URL scheme"),
         ("http://a\n/", "Malformed input to a URL function"),
     ] {
@@ -39,6 +50,31 @@ fn urls() {
             Url::parse(s).unwrap_err(),
             format!("URL rejected: {message}")
         );
+    }
+}
+
+/// The other spellings are found with the tests of curl.
+#[test]
+fn hosts() {
+    for (s, host) in [
+        ("http:/a", "a"),
+        ("http:///a", "a"),
+        ("http://%61%2e", "a."),
+        ("http://@a", "a"),
+        ("http://16843009", "1.1.1.1"),
+        ("http://0x7f.1", "127.0.0.1"),
+        ("http://0177.0.0.1.", "127.0.0.1"),
+        ("http://1.2.3.256", "1.2.3.256"),
+        ("http://4294967296", "4294967296"),
+        ("http://[FE80:0::1%25eth0]", "fe80::1%eth0"),
+        ("http://[::1.2.3.4]", "::1.2.3.4"),
+        ("http://[::1]:", "::1"),
+        ("http://b\u{fc}cher.example", "xn--bcher-kva.example"),
+        ("http://b%C3%BCcher.example", "xn--bcher-kva.example"),
+    ] {
+        let url = Url::parse(s);
+        assert_eq!(url.as_ref().map(|u| u.host.as_str()), Ok(host), "{s}");
+        assert_eq!(url.unwrap().credentials, None);
     }
 }
 
@@ -134,9 +170,18 @@ fn headers_are_not_endless() {
     let r = parse_head(&mut early.to_vec(), &mut size);
     assert_eq!(r.unwrap_err(), "Too many response headers, 5000 is max");
 
-    let long = [b"HTTP/1.1 200 OK\r\na: ", &[b'x'; RESPONSE_HEAD_MAX][..]].concat();
-    let too_large = "Too large response headers: 307220 > 307200";
+    let line = |n: usize| [b"a: ", &vec![b'x'; n - 5][..], b"\r\n"].concat();
+    let long = [
+        &b"HTTP/1.1 200 OK\r\n"[..],
+        &line(RESPONSE_LINE_MAX).repeat(3),
+    ]
+    .concat();
+    let too_large = "Too large response headers: 307214 > 307200";
     let r = parse_head(&mut long.clone(), &mut HeaderSize::default());
+    assert_eq!(r.unwrap_err(), too_large);
+    let mut long = [b"HTTP/1.1 200 OK\r\n", &line(RESPONSE_LINE_MAX + 1)[..]].concat();
+    let too_large = "A response header is longer than 102399";
+    let r = parse_head(&mut long, &mut HeaderSize::default());
     assert_eq!(r.unwrap_err(), too_large);
     // Byte by byte
     let (mut input, mut size) = (Vec::new(), HeaderSize::default());
@@ -147,7 +192,7 @@ fn headers_are_not_endless() {
             break e;
         }
     };
-    assert_eq!(e, "Too large response headers: 307201 > 307200");
+    assert_eq!(e, too_large);
 }
 
 fn chunks(data: &[u8]) -> Result<(bool, Vec<u8>), String> {

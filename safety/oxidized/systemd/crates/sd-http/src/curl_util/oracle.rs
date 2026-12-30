@@ -16,6 +16,7 @@ use sd_basic::log::LOG_ERR;
 use sd_event::EventLoop;
 
 use crate::codes::CURLE_GOT_NOTHING;
+use crate::codes::CURLE_PARTIAL_FILE;
 
 use super::*;
 
@@ -659,7 +660,12 @@ fn requests(replies: Vec<Reply>, headers: &[&str], url: Option<&str>) -> (Outcom
 /// These do not need libcurl.
 #[test]
 fn secrets_are_for_the_first_server_only() {
-    let secrets = ["Authorization: Bearer x", "cookie : a=b", "X-Mine: 1"];
+    let secrets = [
+        "Authorization: Bearer x",
+        "cookie : a=b",
+        "X-Mine: 1",
+        "Host: secret",
+    ];
     let has = |r: &str| secrets.map(|s| r.contains(s));
     let go = |to: &str| {
         keep(format!(
@@ -671,12 +677,12 @@ fn secrets_are_for_the_first_server_only() {
     assert_eq!((o.code, &o.body[..]), (CURLE_OK, &b"ok"[..]));
     assert_eq!(
         o.requests.iter().map(|r| has(r)).collect::<Vec<_>>(),
-        [[true; 3]; 2]
+        [[true; 4]; 2]
     );
 
     let elsewhere = go("http://localhost:{port}/x");
     let (o, _) = requests(vec![elsewhere.clone(), close(OK)], &secrets, None);
-    assert_eq!(has(&o.requests[1]), [false, false, true]);
+    assert_eq!(has(&o.requests[1]), [false, false, true, false]);
     // And nor is what the URL has.
     let url = Some("http://user:password@127.0.0.1:{port}/");
     let back = go("http://127.0.0.1:{port}/y");
@@ -714,6 +720,70 @@ fn connections_are_used_again() {
 }
 
 /// How long both wait for a server that says nothing, or next to nothing, or does not even answer the telephone.
+/// Nobody waits for the body of a redirect if the connection ends with it.
+#[test]
+fn redirects_do_not_wait_for_the_end() {
+    let more = "Connection: close\r\nContent-Length: 4\r\n";
+    for header in [
+        more,
+        "",
+        "Transfer-Encoding: chunked\r\nConnection: close\r\n",
+    ] {
+        let go = keep(format!("HTTP/1.1 302 Go\r\nLocation: /x\r\n{header}\r\n"));
+        let (o, server) = requests(vec![go, close(OK)], &[], None);
+        assert_eq!((o.code, &o.body[..]), (CURLE_OK, &b"ok"[..]));
+        assert_eq!(server.connections.load(Ordering::Relaxed), 2);
+    }
+}
+
+/// Of an answer that ends within its header, all lines that are complete are passed on.
+#[test]
+fn headers_without_an_end() {
+    for (answer, code, n) in [
+        ("HTTP/1.", CURLE_GOT_NOTHING, 0),
+        ("HTTP/1.1 200 OK\r\nX: y", CURLE_GOT_NOTHING, 1),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nX",
+            CURLE_PARTIAL_FILE,
+            2,
+        ),
+        ("HTTP/1.1 200 OK\r\nX: y\r\n more", CURLE_GOT_NOTHING, 1),
+    ] {
+        let (o, _) = requests(vec![close(answer)], &[], None);
+        assert_eq!((o.code, o.headers.len()), (code, n), "{answer}");
+    }
+}
+
+#[test]
+fn old_servers_get_old_requests() {
+    let go =
+        "HTTP/1.0 302 Go\r\nLocation: /x\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n";
+    let (o, _) = requests(vec![keep(go), close(OK)], &[], None);
+    let versions = o.requests.iter().map(|r| r.lines().next().unwrap());
+    let versions: Vec<_> = versions.map(|l| l.rsplit(' ').next().unwrap()).collect();
+    assert_eq!(versions, ["HTTP/1.1", "HTTP/1.0"]);
+}
+
+#[test]
+fn headers_of_ones_own() {
+    let request = |headers: &[&str]| {
+        let (o, _) = requests(vec![close(OK)], headers, Some("http://localhost:{port}/"));
+        let lines = o.requests[0].lines().skip(1).filter(|l| !l.is_empty());
+        lines.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let one = request(&[
+        "Host: a",
+        "Accept:",
+        "user-agent: x",
+        "Empty;",
+        "Nothing:",
+        "No colon",
+    ]);
+    assert_eq!(one, ["Host: a", "user-agent: x", "Empty:"]);
+    assert_eq!(request(&["Host:"]), ["User-Agent: test/1", "Accept: */*"]);
+    assert_eq!(request(&["Host;", "Accept: x"])[0], "Host:");
+}
+
 #[test]
 #[ignore = "needs $LIBCURL, and some minutes"]
 fn same_patience_as_libcurl() {
@@ -908,8 +978,10 @@ fn same_answers_as_libcurl() {
         let ends =
             answer.windows(2).any(|w| w == b"\n\n") || answer.windows(3).any(|w| w == b"\n\r\n");
         let is_cut = !matches!(t.headers.last(), Some((_, l)) if l == "\n" || l == "\r\n");
-        if o.code == CURLE_GOT_NOTHING && (!ends || is_cut) {
-            // See above.
+        // curl reads the last line only after its verdict, as the next could be more of it.
+        let same_headers = t.headers.starts_with(&o.headers);
+        if (!ends || is_cut) && ![CURLE_OK, t.code].contains(&o.code) && same_headers {
+            // For ours that is always an error.
             n_cut += 1;
             continue;
         }

@@ -65,6 +65,9 @@ pub struct State {
     pub received: Cell<u64>,
     pub length: Cell<Option<u64>>,
     pub connecting: Cell<bool>,
+    pub follow: Cell<bool>,
+    /// Some server has answered with HTTP/1.0.
+    pub old: Cell<bool>,
 }
 
 impl Receiver for State {
@@ -120,6 +123,14 @@ impl Receiver for State {
     fn is_full(&self) -> bool {
         !self.events.borrow().is_empty()
     }
+
+    fn follows(&self) -> bool {
+        self.follow.get()
+    }
+
+    fn is_old(&self) -> bool {
+        self.old.get()
+    }
 }
 
 impl State {
@@ -133,13 +144,16 @@ impl State {
 }
 
 /// Whether both lead to the same server.
-fn same_origin(a: &Url, b: &Url) -> bool {
+pub(crate) fn same_origin(a: &Url, b: &Url) -> bool {
     a.tls == b.tls && a.port == b.port && a.host.eq_ignore_ascii_case(&b.host)
 }
 
+/// Whether it is meant for the first server only.
 fn is_private(header: &str) -> bool {
-    let name = header.split(':').next().unwrap_or_default().trim();
-    name.eq_ignore_ascii_case("Authorization") || name.eq_ignore_ascii_case("Cookie")
+    let name = header.split([':', ';']).next().unwrap_or_default().trim();
+    ["Authorization", "Cookie", "Host"]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
 }
 
 /// The whole transfer. Whoever runs it has to empty the events each time that it waits.
@@ -180,6 +194,7 @@ fn check_protocol(options: &Options, scheme: &str, how: &str) -> Result<(), Fail
 }
 
 async fn http(options: &Options, state: &State, pool: &Pool) -> Result<(), Failed> {
+    state.follow.set(options.follow_location);
     let first = Url::parse(&options.url).map_err(failed)?.with_clean_path();
     let mut url = first.clone();
     let mut method = options.custom_request.as_deref().unwrap_or("GET");
@@ -218,6 +233,7 @@ async fn http(options: &Options, state: &State, pool: &Pool) -> Result<(), Faile
             .perform(&mut Body::Get(state))
             .await
             .map_err(failed)?;
+        state.old.set(state.old.get() || answer.is_old());
         let Some(next) = next_url(options, &url, &answer)? else {
             return Ok(());
         };
@@ -254,9 +270,8 @@ fn next_url(options: &Options, url: &Url, answer: &Response) -> Result<Option<Ur
     })
 }
 
-/// `file.c`. `rest` is what is behind the colon.
-async fn file(rest: &str, options: &Options, state: &State) -> Result<(), Failed> {
-    check_protocol(options, "file", "")?;
+/// The path in a URL. `rest` is what is behind the colon.
+pub(crate) fn file_path(rest: &str) -> Result<Vec<u8>, Failed> {
     let malformed = || (CURLE_URL_MALFORMAT, format!("Bad file:// URL: file:{rest}"));
     // Only this computer has files for us.
     let path = match rest.strip_prefix("//") {
@@ -273,7 +288,13 @@ async fn file(rest: &str, options: &Options, state: &State) -> Result<(), Failed
     if path.contains(&0) {
         return Err(malformed());
     }
-    let path = OsString::from_vec(path);
+    Ok(path)
+}
+
+/// `file.c`
+async fn file(rest: &str, options: &Options, state: &State) -> Result<(), Failed> {
+    check_protocol(options, "file", "")?;
+    let path = OsString::from_vec(file_path(rest)?);
     let could_not = |_e| {
         let message = format!("Could not open file {}", path.display());
         (CURLE_FILE_COULDNT_READ_FILE, message)

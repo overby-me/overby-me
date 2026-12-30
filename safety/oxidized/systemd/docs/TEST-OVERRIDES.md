@@ -159,6 +159,8 @@ that we know that we understand its tests. Each of our tests ends with an error 
 | libseccomp 2.6.2, filters in the kernel | run | 11 | 8 | 8 | 2 for filters for all threads, 1 for the notifications of a supervisor |
 | libseccomp 2.6.2, functions | run | 10 | 1 | 1 | versions, levels of the interface, reading attributes, filters as text, all of which systemd does not use |
 | kmod 31 | data | 93 | 26 | 26 | 31 for data structures of C, 18 for `depmod` and `modinfo`, 7 for options of `modprobe` that systemd does not use, such as `--force`, 6 for its other programs and for functions that systemd does not call, 5 for the testsuite itself |
+| curl 8.23.0, `tests/data` | run, with a small program in the place of `curl` | 2,138 | 362 | 360 | 625 for other protocols, 615 for options of the program that ask for what systemd does not do with the library, such as uploads, cookies, ranges and logins other than Basic, 360 for features that ours does not have either, for example NTLM, HSTS and compressed answers, among them 122 for a curl compiled for debugging, 163 programs in C, unit tests and checks of curl's sources, 13 that curl does not run itself here. The 2 that apply and do not pass (728 and 2119) end with the right status, but the text of the error is that of the status |
+| curl 8.23.0, `tests/unit` and `tests/libtest` | data of 9 test programs | 884 | 724 | 724 | flags of `curl_url()` that no transfer has, URLs of other protocols, paths without `/`, a speed that changes. Of the other 74 programs in `tests/unit` most are about data structures of C, cookies, passwords, DoH and HSTS |
 
 ### Ignored unit tests
 
@@ -170,7 +172,7 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 | 82 | 36 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
 | 16 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE` |
-| 4 | sd-http, compared with libcurl | `$LIBCURL`, and some minutes for one |
+| 7 | sd-http and sd-tls: compared with libcurl, and [curl's own tests](#tests-of-the-c-libraries) | `$LIBCURL`, and some minutes for one, `$CURL_TESTS`, and perl, stunnel, nghttpx and openssl for one |
 | 3 | sd-pam, compared with libpam, and with upstream's pam_systemd.so | `$LIBPAM`, `$PAM_SYSTEMD` |
 | 21 | sd-shared and resolved: OpenSSL and the crates of `CRYPTO=rust` compared, with random input, Wycheproof's vectors and certificates of others | libcrypto, libssl, `openssl`, `$WYCHEPROOF`, `$CERTIFICATES` |
 | 3 | sd-fido2: comparisons with libfido2 | libfido2, and one of them root in a VM and `/dev/virtual_nci` |

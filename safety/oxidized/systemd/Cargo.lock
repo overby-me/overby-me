@@ -1887,6 +1887,7 @@ dependencies = [
  "rustls",
  "sd-basic",
  "sd-event",
+ "sd-idn",
  "sd-tls",
 ]
 

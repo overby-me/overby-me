@@ -712,8 +712,8 @@ impl Session {
                 let write: WriteFunction<'_> = &mut give;
                 // Nobody wants what comes with a redirect.
                 match r.location() {
-                    Some(_) => Ok(()),
-                    None => r.keep(&mut Some(write), data),
+                    Some(_) if receiver.follows() => Ok(()),
+                    _ => r.keep(&mut Some(write), data),
                 }
             }
         };

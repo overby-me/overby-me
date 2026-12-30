@@ -394,7 +394,11 @@ fn proceed<M: HasCurl>(m: &mut M, g: &Rc<Glue<M>>, slot: &Rc<Slot<M>>) -> Result
                 wait.until
             };
             drop(options);
-            return wait_in_loop(m, slot, &wait, next.saturating_sub(t));
+            let usec = match next {
+                USEC_INFINITY => USEC_INFINITY,
+                next => next.saturating_sub(t),
+            };
+            return wait_in_loop(m, slot, &wait, usec);
         }
     }
     // Somebody else first.
