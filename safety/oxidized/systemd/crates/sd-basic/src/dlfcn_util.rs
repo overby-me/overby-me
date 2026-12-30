@@ -234,11 +234,13 @@ mod tests {
         }
     }
     dlsym_table! {
+        #[expect(dead_code, reason = "nobody gets one")]
         struct Incomplete("libm.so.6", without note) {
             there_is_no_such_function: fn(),
         }
     }
     dlsym_table! {
+        #[expect(dead_code, reason = "nobody gets one")]
         struct Missing("libthere-is-no-such-library.so.1", without note) {
             f: fn(),
         }

@@ -4,6 +4,10 @@ const MARKER: &str = "SD_BASIC_TEST_CHILD";
 
 /// Runs the test that contains the closure again in a process of its own, and there the closure.
 /// Merely forking would leave the locks of other threads locked forever.
+#[allow(
+    dead_code,
+    reason = "some of the modules with this file only want the other one"
+)]
 pub fn in_child<F: FnOnce()>(f: F) {
     in_child_of(std::any::type_name::<F>(), f);
 }

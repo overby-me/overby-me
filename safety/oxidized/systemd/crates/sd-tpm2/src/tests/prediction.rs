@@ -123,7 +123,9 @@ fn super_pcr() {
             .pcr_extend(pcr, [Some(&Tr::password()), None, None], &[digest])
             .unwrap();
     };
-    [0, 4, 7, 11, 16].map(extend);
+    for pcr in [0, 4, 7, 11, 16] {
+        extend(pcr);
+    }
 
     let read = |pcr: u32| {
         let selection = tpm2_tpml_pcr_selection_from_mask(1 << pcr, SHA256);
