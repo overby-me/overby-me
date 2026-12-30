@@ -10,6 +10,7 @@ use crate::config::Services;
 
 mod config;
 mod linked;
+mod linux_pam;
 mod modules;
 mod oracle;
 mod transaction;
@@ -25,7 +26,7 @@ unsafe extern "C" fn no_conversation(
 }
 
 const CONV: PamConv = PamConv {
-    conv: no_conversation,
+    conv: Some(no_conversation),
     appdata_ptr: std::ptr::null_mut(),
 };
 

@@ -352,7 +352,7 @@ impl PamSetup<'_> {
             params: self.params,
         };
         let conv = PamConv {
-            conv: ask_password_conv,
+            conv: Some(ask_password_conv),
             appdata_ptr: (&raw const data).cast_mut().cast(),
         };
 

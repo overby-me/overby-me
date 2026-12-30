@@ -41,4 +41,42 @@
     postInstall = "";
     dontFixup = true;
   });
+
+  # Linux-PAM's tests, its modules, and its library where the build has put them. ASSERT_EQ() and the like do not call the functions in
+  # $TESTS_LEAVE_OUT, so that a test of six functions says something about four.
+  linux-pam = pkgs.linux-pam.overrideAttrs (old: {
+    pname = "linux-pam-tests";
+    outputs = ["out"];
+    postPatch =
+      old.postPatch
+      + ''
+        substituteInPlace libpam/include/test_assert.h \
+          --replace-fail '__typeof__(expected_) e_' 'if (left_out(seen_str_)) break; __typeof__(expected_) e_' \
+          --replace-fail '# include <stdlib.h>' '# include <stdlib.h>
+        # include <string.h>
+        static inline int left_out(const char *seen) {
+          size_t n = strcspn(seen, " (");
+          for (const char *p = getenv("TESTS_LEAVE_OUT"); p && *p; p += strcspn(p, " "), p += strspn(p, " "))
+            if (strcspn(p, " ") == n && strncmp(p, seen, n) == 0)
+              return 1;
+          return 0;
+        }'
+      '';
+    installPhase = ''
+      find . -name '*.so*' -o -name 'tst-*' | grep -v -e '\.p$' -e '\.p/' | while read -r file; do
+        install -D "$file" "$out/$file"
+      done
+      cp ../tests/confdir $out/tests/
+    '';
+    postInstall = "";
+    dontFixup = true;
+    outputChecks = {};
+  });
+
+  # The policy that libsepol's test-downgrade.c writes for each version.
+  libsepol = pkgs.runCommand "libsepol-tests" {nativeBuildInputs = with pkgs; [checkpolicy];} ''
+    mkdir $out
+    tests=${pkgs.srcOnly pkgs.libsepol}/tests/policies
+    checkpolicy -M $tests/test-cond/refpolicy-base.conf -o $out/policy.hi
+  '';
 }

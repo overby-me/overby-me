@@ -161,6 +161,11 @@ that we know that we understand its tests. Each of our tests ends with an error 
 | kmod 31 | data | 93 | 26 | 26 | 31 for data structures of C, 18 for `depmod` and `modinfo`, 7 for options of `modprobe` that systemd does not use, such as `--force`, 6 for its other programs and for functions that systemd does not call, 5 for the testsuite itself |
 | curl 8.23.0, `tests/data` | run, with a small program in the place of `curl` | 2,138 | 362 | 360 | 625 for other protocols, 615 for options of the program that ask for what systemd does not do with the library, such as uploads, cookies, ranges and logins other than Basic, 360 for features that ours does not have either, for example NTLM, HSTS and compressed answers, among them 122 for a curl compiled for debugging, 163 programs in C, unit tests and checks of curl's sources, 13 that curl does not run itself here. The 2 that apply and do not pass (728 and 2119) end with the right status, but the text of the error is that of the status |
 | curl 8.23.0, `tests/unit` and `tests/libtest` | data of 9 test programs | 884 | 724 | 724 | flags of `curl_url()` that no transfer has, URLs of other protocols, paths without `/`, a speed that changes. Of the other 74 programs in `tests/unit` most are about data structures of C, cookies, passwords, DoH and HSTS |
+| Linux-PAM 1.7.3, with its own modules | run | 82 | 67 | 67 | 4 that depend on `pam_authenticate()` throughout and 2 for it and `pam_chauthtok()`, which no program of systemd calls and ours does not have, 3 that look into libpam, 2 for pam_loginuid and pam_keyinit, whose sources are under the GPL and that we leave alone, 3 for modules that want libselinux, 1 without a module. 13 of those that pass compare what the six functions of a stack return: the calls of the two are left out there, with C's library too |
+| Linux-PAM 1.7.3, our modules, and the two tests that write into its handle | written anew | 7 | 7 | 7 | of our modules, pam_limits, pam_umask and pam_unix have no test |
+| libselinux 3.11 | written anew | 2 | 2 | 2 | its release has no tests, only two fuzzers, which are `fuzz_selabel_file_text` and `fuzz_selabel_file_compiled` with us |
+| libsepol 3.11 | data | 19 | 1 | 1 | 18 for the compiler of policies. `test-downgrade.c` writes a policy for versions 15 to 34 of the format. Ours only knows 33 and 34, since all kernels that systemd supports know 33. The result is compared with that of libsepol |
+| libapparmor 5.0.2 | not run | 6 | 0 | 0 | its programs are linked with the static library, so ours cannot take its place, and 4 of them are for messages in the log. Its license does not let us read them. The tests of the whole system in AppArmor's `tests/regression` were not run either |
 
 ### Ignored unit tests
 
@@ -169,11 +174,11 @@ has all of it and runs them, see [TESTING.md](TESTING.md#unit-tests).
 
 | Number | Where | Needs |
 |-|-|-|
-| 82 | 36 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
+| 84 | 36 crates, all named `fuzz_*`: [random input](TESTING.md#random-input) | time, and `$FUZZ_CORPUS` for 50 of them |
 | 8 | boot: random input against upstream's boot loader | `$BOOT_LOADER` |
 | 16 | sd-compress, sd-basic and core: comparisons with the C libraries that they replace, and [their own tests](#tests-of-the-c-libraries) | `$COMPRESSION_LIBRARIES`, `$LIBMOUNT`, `$LIBPCRE2`, `$LIBSELINUX`, `$LIBSEPOL`, `$LIBAPPARMOR`, `$LIBSECCOMP_TESTS`, `$KMOD_TESTSUITE` |
 | 7 | sd-http and sd-tls: compared with libcurl, and [curl's own tests](#tests-of-the-c-libraries) | `$LIBCURL`, and some minutes for one, `$CURL_TESTS`, and perl, stunnel, nghttpx and openssl for one |
-| 3 | sd-pam, compared with libpam, and with upstream's pam_systemd.so | `$LIBPAM`, `$PAM_SYSTEMD` |
+| 4 | sd-pam: compared with libpam, with upstream's pam_systemd.so, and [Linux-PAM's own tests](#tests-of-the-c-libraries) | `$LIBPAM`, `$PAM_SYSTEMD`, `$LINUX_PAM_TESTS` |
 | 21 | sd-shared and resolved: OpenSSL and the crates of `CRYPTO=rust` compared, with random input, Wycheproof's vectors and certificates of others | libcrypto, libssl, `openssl`, `$WYCHEPROOF`, `$CERTIFICATES` |
 | 3 | sd-fido2: comparisons with libfido2 | libfido2, and one of them root in a VM and `/dev/virtual_nci` |
 | 8 | ukify: comparisons with upstream's program, and [upstream's own tests](#upstreams-tests-of-ukify-and-kernel-install) | `$UKIFY_REFERENCE`, `$UKIFY_TESTS` |

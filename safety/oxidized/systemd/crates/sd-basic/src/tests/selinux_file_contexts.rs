@@ -274,6 +274,64 @@ fn damaged_compiled_files() {
     }
 }
 
+/// Files of labels, and in the end a path, with this between them. The first byte says what kind of file there is at the path.
+const SEPARATOR: &[u8] = b"\xde\xad\xbe\xef";
+
+fn fuzz_labels(name: &'static str, suffixes: &[&str], seeds: Vec<Vec<u8>>) {
+    let policy = Policy::new();
+    fuzz_harness::Target::without_corpus(name)
+        .seeds(seeds)
+        .words([SEPARATOR])
+        .run(|data| {
+            let Some((kind, mut data)) = data.split_first() else {
+                return;
+            };
+            for suffix in suffixes {
+                let at = data.windows(4).position(|w| w == SEPARATOR);
+                let (file, rest) = at.map_or((&[][..], data), |i| (&data[..i], &data[i + 4..]));
+                policy.write(suffix, file);
+                data = rest;
+            }
+            let path = String::from_utf8_lossy(data);
+            let mode = [0, libc::S_IFSOCK][usize::from(*kind & 1)];
+            if let Ok(db) = policy.open()
+                && let Ok(label) = db.lookup(&path, mode)
+            {
+                // An empty one is for the validation to find, which systemd does not ask for.
+                assert_ne!(label, "<<none>>");
+            }
+        });
+}
+
+/// `selabel_file_text-fuzzer.c` of libselinux
+#[test]
+#[ignore = "takes long"]
+fn fuzz_selabel_file_text() {
+    let file = "\x01/usr/.* a:b:c\n/usr/x(/.*)? -s d # y\n/y -- <<none>>\n";
+    let seed = [file.as_bytes(), SEPARATOR, b"/usr/x/y"].concat();
+    fuzz_labels("fuzz-selabel-file-text", &[""], vec![seed]);
+}
+
+/// `selabel_file_compiled-fuzzer.c` of libselinux
+#[test]
+#[ignore = "takes long"]
+fn fuzz_selabel_file_compiled() {
+    let suffixes = [".bin", ".homedirs.bin", ".local.bin"];
+    let files = compiled();
+    let seed = [
+        b"\0",
+        &files[..],
+        SEPARATOR,
+        &files,
+        SEPARATOR,
+        &files,
+        SEPARATOR,
+        b"/a.b",
+    ]
+    .concat();
+    fuzz_labels("fuzz-selabel-file-compiled", &suffixes, vec![seed]);
+}
+
 mod oracle {
     //! The same files and paths for libselinux and for ours. `$LIBSELINUX` is the path of libselinux.so.1. `$SELINUX_POLICIES` has directories
     //! such as `/etc/selinux/targeted`, `$SEFCONTEXT_COMPILE` is the program of that name, which makes compiled files.

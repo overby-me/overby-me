@@ -611,10 +611,18 @@ impl Handle {
         self.free_data(status);
     }
 
+    pub(crate) fn can_converse(&self) -> bool {
+        // SAFETY: as below.
+        unsafe { *self.conversation.get() }.conv.is_some()
+    }
+
     /// Asks the program something, or tells it. Returns the answer, which comes from malloc().
     pub(crate) fn converse(&self, style: c_int, text: &CStr) -> (c_int, Option<PamResponse>) {
         // SAFETY: nobody writes to it now.
         let conv = unsafe { *self.conversation.get() };
+        let Some(function) = conv.conv else {
+            return (PAM_SYSTEM_ERR, None);
+        };
         let message = PamMessage {
             msg_style: style,
             msg: text.as_ptr(),
@@ -622,7 +630,7 @@ impl Handle {
         let messages = &raw const message;
         let mut response: *mut PamResponse = ptr::null_mut();
         // SAFETY: one message, and room for the pointer to one response. The data belongs to the function.
-        let r = unsafe { (conv.conv)(1, &raw const messages, &raw mut response, conv.appdata_ptr) };
+        let r = unsafe { function(1, &raw const messages, &raw mut response, conv.appdata_ptr) };
         if response.is_null() {
             return (r, None);
         }

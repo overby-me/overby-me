@@ -95,12 +95,15 @@ pub struct PamResponse {
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct PamConv {
-    pub conv: unsafe extern "C" fn(
-        c_int,
-        *const *const PamMessage,
-        *mut *mut PamResponse,
-        *mut c_void,
-    ) -> c_int,
+    /// Missing in a program that talks to nobody
+    pub conv: Option<
+        unsafe extern "C" fn(
+            c_int,
+            *const *const PamMessage,
+            *mut *mut PamResponse,
+            *mut c_void,
+        ) -> c_int,
+    >,
     pub appdata_ptr: *mut c_void,
 }
 
@@ -381,7 +384,8 @@ impl PamModule {
             return Err(self.syslog_pam_error(LOG_DEBUG, r, message));
         }
         // SAFETY: NULL or valid.
-        let Some(conv) = (unsafe { conv.as_ref() }) else {
+        let conv = unsafe { conv.as_ref() };
+        let Some((conv, function)) = conv.and_then(|c| Some((c, c.conv?))) else {
             self.syslog(LOG_DEBUG, "No conversation function.");
             return Err(PAM_SYSTEM_ERR);
         };
@@ -393,7 +397,7 @@ impl PamModule {
         let messages = &raw const message;
         let mut response: *mut PamResponse = std::ptr::null_mut();
         // SAFETY: one message, and room for the pointer to one response. The data belongs to the function.
-        let r = unsafe { (conv.conv)(1, &raw const messages, &raw mut response, conv.appdata_ptr) };
+        let r = unsafe { function(1, &raw const messages, &raw mut response, conv.appdata_ptr) };
         // SAFETY: still NULL, or a response from malloc().
         let text = unsafe { response.as_ref() }.map(|response| response.resp);
         // SAFETY: the response is ours to free. NULL is fine.

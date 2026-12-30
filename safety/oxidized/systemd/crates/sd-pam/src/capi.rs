@@ -296,7 +296,12 @@ pub unsafe extern "C" fn pam_syslog(
 fn prompt(handle: &Handle, style: c_int, text: &CStr) -> (c_int, Option<Answer>) {
     let (r, answer) = handle.converse(style, text);
     if r != PAM_SUCCESS {
-        handle.log(LOG_ERR, "conversation failed");
+        let message = if handle.can_converse() {
+            "conversation failed"
+        } else {
+            "no conversation function"
+        };
+        handle.log(LOG_ERR, message);
     }
     (r, answer.map(Answer))
 }

@@ -268,6 +268,7 @@ in
         LIBPCRE2 = "${lib.getLib pkgs.pcre2}/lib/libpcre2-8.so.0";
         P11KIT_LIBRARY = "${lib.getLib pkgs.p11-kit}/lib/libp11-kit.so.0";
         P11KIT_PROGRAM = "${lib.getBin pkgs.p11-kit}/bin/p11-kit";
+        LINUX_PAM_TESTS = testsOfLibraries.linux-pam;
         LIBPAM = "${lib.getLib pkgs.linux-pam}/lib/libpam.so.0";
         LIBSECCOMP_TESTS = testsOfLibraries.libseccomp;
         KMOD_TESTSUITE = "${pkgs.kmod.src}/testsuite";
@@ -275,7 +276,7 @@ in
         LIBSEPOL = "${lib.getLib pkgs.libsepol}/lib/libsepol.so.2";
         SEFCONTEXT_COMPILE = "${lib.getBin pkgs.libselinux}/bin/sefcontext_compile";
         SELINUX_POLICIES = "${selinuxPolicy}/targeted:${selinuxPolicy}/compiled";
-        SELINUX_POLICY_FILES = "${selinuxPolicy}/targeted/policy/policy.35";
+        SELINUX_POLICY_FILES = "${selinuxPolicy}/targeted/policy/policy.35:${testsOfLibraries.libsepol}/policy.hi";
         PAM_SYSTEMD = "${package.upstream}/lib/security/pam_systemd.so";
         SOFTHSM_MODULE = "${pkgs.softhsm}/lib/softhsm/libsofthsm2.so";
         SOFTHSM_TOKENS = "${fixtures}/tokens";

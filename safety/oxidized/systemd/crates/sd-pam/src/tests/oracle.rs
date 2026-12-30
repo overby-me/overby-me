@@ -438,7 +438,7 @@ pub(super) fn ours(case: &Case, directories: &Directories) -> Trace {
         depth: Cell::new(0),
     };
     let conv = PamConv {
-        conv: converse,
+        conv: Some(converse),
         appdata_ptr: (&raw const context).cast_mut().cast(),
     };
     // SAFETY: the context outlives the transaction.
@@ -483,7 +483,7 @@ pub(super) fn theirs(lib: &Theirs, case: &Case, log: Option<&Log>) -> Trace {
         depth: Cell::new(0),
     };
     let conv = PamConv {
-        conv: converse,
+        conv: Some(converse),
         appdata_ptr: (&raw const context).cast_mut().cast(),
     };
     let mut handle = ptr::null_mut();
