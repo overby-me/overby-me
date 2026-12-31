@@ -185,6 +185,10 @@ pub(crate) fn grep_reader<R: BufRead>(
     let mut line_buf = Vec::new();
     loop {
         line_buf.clear();
+        // Here and not after the line is read, since that would wait for the one after it.
+        if !is_binary && !opts.null_data && !opts.text_mode {
+            is_binary = reader.fill_buf().is_ok_and(|data| data.contains(&0));
+        }
         let bytes_read = match reader.read_until(line_delim, &mut line_buf) {
             Ok(n) => n,
             Err(_) => break,
@@ -199,15 +203,8 @@ pub(crate) fn grep_reader<R: BufRead>(
         let line_len = line_buf.len() + 1;
         let line = String::from_utf8_lossy(&line_buf);
 
-        // Check for binary content in this line and upcoming data
         if !is_binary && !opts.null_data && !opts.text_mode {
-            if line_buf.contains(&0) {
-                is_binary = true;
-            } else if let Ok(upcoming) = reader.fill_buf() {
-                if upcoming.contains(&0) {
-                    is_binary = true;
-                }
-            }
+            is_binary = line_buf.contains(&0);
         }
 
         let matches = matcher.is_match(&line) != opts.invert_match;

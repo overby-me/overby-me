@@ -5,6 +5,7 @@ use oxidized_pcre2::Regex as Pcre2Regex;
 use regex::Regex;
 
 use crate::args::Options;
+use crate::classes::with_unicode_classes;
 use crate::pattern::{
     convert_bre_to_ere, count_groups, escape_invalid_ere_intervals, has_backreferences,
     max_backref, warn_char_class_misuse,
@@ -384,7 +385,7 @@ pub(crate) fn build_matcher(opts: &Options) -> Matcher {
         }
     } else if has_backrefs {
         // Use fancy-regex for BRE/ERE backreferences
-        match FancyRegexBuilder::new(&pattern)
+        match FancyRegexBuilder::new(&with_unicode_classes(&pattern))
             .backtrack_limit(10_000)
             .build()
         {
@@ -407,7 +408,7 @@ pub(crate) fn build_matcher(opts: &Options) -> Matcher {
     } else {
         // BRE conversion already applied per-pattern above, so use the
         // combined ERE pattern directly.
-        match Regex::new(&pattern) {
+        match Regex::new(&with_unicode_classes(&pattern)) {
             Ok(re) => MatcherInner::Regex(re),
             Err(e) => {
                 let msg = format!("{e}");

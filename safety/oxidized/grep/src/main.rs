@@ -1,8 +1,11 @@
 mod args;
+mod classes;
 mod files;
 mod grep;
+mod long_options;
 mod matcher;
 mod pattern;
+mod sigpipe;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -26,6 +29,7 @@ fn safe_exit(code: i32) -> ! {
 }
 
 fn main() {
+    sigpipe::restore();
     let mut opts = parse_args();
 
     // With -r and no files, default to current directory

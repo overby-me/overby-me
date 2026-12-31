@@ -4,6 +4,13 @@ All notable changes to `oxidized-grep`. Tests refer to the GNU grep 3.12 suite.
 
 ## Unreleased
 
+### In a real system
+
+- A line is printed at once. Before, it waited for the one after it.
+- `egrep` and `fgrep` by their names, `--file`, `--exclude-from`, `-f -`, a pattern after `--`, and `[[:alpha:]]` for all letters.
+- Long options can be shortened, and their value can be the next argument.
+- Ends quietly when nobody reads its output any more, as in `| head -1`.
+
 ### PCRE / regex
 
 - Detect nested unbounded quantifiers in oxidized-pcre2 (e.g. `((a+)*)+$`); return

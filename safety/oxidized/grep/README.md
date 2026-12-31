@@ -58,7 +58,9 @@ All GNU grep 3.12 features exercised by the upstream test suite, including:
 - Binary file detection, device-file skip (`-D skip`), `-a`/`--binary-files=text`
 - `-T`/`--initial-tab`, `--label`, `--line-buffered`
 
-## Known limitation
+## Known limitations
+
+`\K` in `-P` mode is not supported, and with `--color` only what matches has a color.
 
 Patterns with nested unbounded quantifiers (e.g. `((a+)*)+`) trigger a
 `MatchLimit`-style error in `-P` mode on non-trivial inputs, mirroring PCRE2's

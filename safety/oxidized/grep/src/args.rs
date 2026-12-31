@@ -4,6 +4,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process;
 
+use crate::long_options::LongOptions;
+
 /// Parsed command-line options matching GNU grep flags.
 #[derive(Clone)]
 pub(crate) struct Options {
@@ -115,11 +117,86 @@ pub(crate) fn add_patterns(patterns: &mut Vec<String>, pattern: &str) {
     }
 }
 
+const LONG_OPTIONS: LongOptions = LongOptions {
+    program: "grep",
+    short_with_value: "ABCDdefm",
+    in_order: false,
+    failure: 2,
+    names: &[
+        "after-context=",
+        "basic-regexp",
+        "before-context=",
+        "binary",
+        "binary-files=",
+        "byte-offset",
+        "color=?",
+        "colour=?",
+        "context=",
+        "count",
+        "dereference-recursive",
+        "devices=",
+        "directories=",
+        "exclude=",
+        "exclude-dir=",
+        "exclude-from=",
+        "extended-regexp",
+        "file=",
+        "files-with-matches",
+        "files-without-match",
+        "fixed-strings",
+        "help",
+        "ignore-case",
+        "include=",
+        "initial-tab",
+        "invert-match",
+        "label=",
+        "line-buffered",
+        "line-number",
+        "line-regexp",
+        "max-count=",
+        "no-filename",
+        "no-ignore-case",
+        "no-messages",
+        "null",
+        "null-data",
+        "only-matching",
+        "perl-regexp",
+        "quiet",
+        "recursive",
+        "regexp=",
+        "silent",
+        "text",
+        "version",
+        "with-filename",
+        "word-regexp",
+    ],
+};
+
+fn add_patterns_from_file(patterns: &mut Vec<String>, path: &str) {
+    let content = if path == "-" {
+        io::read_to_string(io::stdin())
+    } else {
+        fs::read_to_string(path)
+    };
+    match content {
+        Ok(content) => patterns.extend(content.lines().map(str::to_string)),
+        Err(e) => {
+            eprintln!("grep: {path}: {e}");
+            process::exit(2);
+        }
+    }
+}
+
 pub(crate) fn parse_args() -> Options {
-    let args: Vec<String> = env::args_os()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
+    let args: Vec<String> =
+        LONG_OPTIONS.complete(env::args_os().map(|a| a.to_string_lossy().into_owned()));
     let mut opts = Options::default();
+    // Links to grep, with these names.
+    match args.first().and_then(|name| name.rsplit('/').next()) {
+        Some("egrep") => opts.extended_regexp = true,
+        Some("fgrep") => opts.fixed_strings = true,
+        _ => {}
+    }
     let mut i = 1;
     let mut pattern_set = false;
     let mut explicit_filename = None;
@@ -129,7 +206,12 @@ pub(crate) fn parse_args() -> Options {
 
         if arg == "--" {
             i += 1;
-            // Everything after -- is files
+            // Everything after -- is files, and a pattern before them if there is none yet
+            if !pattern_set && i < args.len() {
+                add_patterns(&mut opts.patterns, &args[i]);
+                pattern_set = true;
+                i += 1;
+            }
             while i < args.len() {
                 opts.files.push(PathBuf::from(&args[i]));
                 i += 1;
@@ -195,6 +277,7 @@ pub(crate) fn parse_args() -> Options {
                         _ => {} // "read" is default
                     }
                 }
+                "binary" => {} // there is nothing to do for it on Linux
                 "null-data" => opts.null_data = true,
                 "recursive" => opts.recursive = true,
                 "dereference-recursive" => {
@@ -204,6 +287,16 @@ pub(crate) fn parse_args() -> Options {
                 _ if long.starts_with("regexp=") => {
                     add_patterns(&mut opts.patterns, long.strip_prefix("regexp=").unwrap());
                     pattern_set = true;
+                }
+                _ if long.starts_with("file=") => {
+                    add_patterns_from_file(&mut opts.patterns, long.strip_prefix("file=").unwrap());
+                    pattern_set = true;
+                }
+                _ if long.starts_with("exclude-from=") => {
+                    add_patterns_from_file(
+                        &mut opts.exclude_glob,
+                        long.strip_prefix("exclude-from=").unwrap(),
+                    );
                 }
                 _ if long.starts_with("max-count=") => {
                     let n = long.strip_prefix("max-count=").unwrap();
@@ -235,7 +328,7 @@ pub(crate) fn parse_args() -> Options {
                         _ => ColorMode::Auto,
                     };
                 }
-                "color" | "colour" => opts.color = ColorMode::Always,
+                "color" | "colour" => opts.color = ColorMode::Auto,
                 _ if long.starts_with("include=") => {
                     // If any --exclude appeared before this --include,
                     // include is non-strict (files not matching include are still considered)
@@ -393,18 +486,8 @@ pub(crate) fn parse_args() -> Options {
                         } else {
                             &rest
                         };
-                        match fs::read_to_string(path) {
-                            Ok(content) => {
-                                for line in content.lines() {
-                                    opts.patterns.push(line.to_string());
-                                }
-                                pattern_set = true;
-                            }
-                            Err(e) => {
-                                eprintln!("grep: {path}: {e}");
-                                process::exit(2);
-                            }
-                        }
+                        add_patterns_from_file(&mut opts.patterns, path);
+                        pattern_set = true;
                         j = chars.len();
                         continue;
                     }
