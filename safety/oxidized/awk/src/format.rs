@@ -682,3 +682,17 @@ pub fn format_g_alt(n: f64, prec: usize, upper: bool) -> String {
         format_scientific(n, p, upper)
     }
 }
+
+/// Whether `OFMT` and `CONVFMT` can be this: one conversion of a floating point number and nothing else.
+pub fn is_number_format(format: &str) -> bool {
+    let digits = |c: char| c.is_ascii_digit();
+    let Some(rest) = format.strip_prefix('%') else {
+        return false;
+    };
+    let rest = rest.trim_start_matches([' ', '+', '-', '#', '\'']);
+    let rest = rest.trim_start_matches(digits);
+    let rest = rest
+        .strip_prefix('.')
+        .map_or(rest, |precision| precision.trim_start_matches(digits));
+    matches!(rest, "e" | "f" | "g" | "E" | "F" | "G")
+}

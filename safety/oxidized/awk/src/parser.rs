@@ -1004,6 +1004,10 @@ impl Parser {
             }
             Token::Regex(r) => {
                 self.advance();
+                if let Err(cause) = crate::pattern::prepare(&r) {
+                    eprintln!("awk: error: {cause}: /{r}/");
+                    std::process::exit(1);
+                }
                 // Bare regex matches against $0
                 Expr::Match(
                     Box::new(Expr::FieldRef(Box::new(Expr::Number(0.0)))),

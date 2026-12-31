@@ -17,10 +17,22 @@ A GNU awk-compatible text-processing tool written in Rust.
 
 ## Status
 
-**242/242 tests passing (100%)** — BASIC_TESTS from the upstream GNU gawk
-5.3.2 test suite. Each test runs both oxidized-awk and the reference gawk
-against the same script/input in a sandbox and diffs the output
-byte-for-byte.
+**268 of the 303 `BASIC_TESTS` of gawk 5.4.1 pass.** Each runs both oxidized-awk and gawk
+with the same script and input in a sandbox, and their output has to be the same byte for byte.
+Of the others
+
+- 26 fail and are not among the checks: `argarray`, `argcasfile`, `arynocls`, `assignnumfield3`,
+  `case-check`, `compare`, `defref`, `elemnew5`, `elemnew6`, `fieldindex`, `fmtmix`, `greek-equiv`,
+  `greek-utf`, `hex3`, `litoct`, `longwrds`, `matchbadarg1`, `matchbadarg2`, `messages`,
+  `paramasfunc1`, `paramasfunc2`, `posix2008sub`, `posix-inf`, `printf0`, `shortest-match`,
+  `splitany`. They are about messages, `IGNORECASE`, `x+?`, and numbers like `+0x1` and `1e` in fields
+- 9 are not run, as they need more than a script and its input
+
+gawk's other tests (extensions of GNU, the network, shared libraries) are not run either.
+
+[`../nixos/compare`](../nixos/compare) compares everyday command lines with gawk as well.
+
+`a|ab` fits the first alternative and not the longest: `sub(/a|ab/, "x")` makes `xb` of `ab`. `[[=a=]]` fits only `a`.
 
 It takes several times as long as gawk for large files. An output format with too few arguments is not an error here.
 
@@ -50,7 +62,7 @@ an alias.
 
 ## Architecture
 
-Seven source modules:
+Source modules:
 
 - `ast` — expression and statement node types.
 - `lexer` — tokenizer with regex-literal bracket-class state and

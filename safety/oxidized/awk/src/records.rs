@@ -46,6 +46,9 @@ impl Records {
             return Ok(Some((decode(&text), end)));
         }
         self.source.read_to_end(&mut text)?;
+        if text.is_empty() {
+            return Ok(None);
+        }
         let (records, ends) = split(&decode(&text), separator);
         self.ready = records.into_iter().zip(ends).collect();
         Ok(self.ready.pop_front())

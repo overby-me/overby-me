@@ -7,7 +7,8 @@ use std::process::{Command, Stdio};
 
 use crate::ast::*;
 use crate::classes::with_unicode_classes;
-use crate::format::{awk_replace, gensub_replace, sprintf_impl_with_convfmt};
+use crate::format::{awk_replace, gensub_replace, is_number_format, sprintf_impl_with_convfmt};
+use crate::pattern;
 use crate::records::Records;
 use crate::text::{encode, raw_char, to_os};
 use crate::value::{ControlFlow, Value, compare_values};
@@ -303,9 +304,9 @@ impl Interpreter {
                 .map(|s| s.to_string())
                 .collect()
         } else {
-            match cached_regex(&fs) {
-                Ok(re) => re.split(line).map(|s| s.to_string()).collect(),
-                Err(_) => vec![line.to_string()],
+            match self.compile_regex(&fs) {
+                Some(re) => re.split(line).map(|s| s.to_string()).collect(),
+                None => vec![line.to_string()],
             }
         };
         // Fields from input splitting are StrNum
@@ -393,6 +394,13 @@ impl Interpreter {
             "$0" => {
                 // handled elsewhere
             }
+            "OFMT" | "CONVFMT" => {
+                let format = val.to_string_val();
+                if !is_number_format(&format) {
+                    eprintln!("awk: warning: bad `{name}' specification `{format}'");
+                }
+                self.globals.insert(name.to_string(), val);
+            }
             _ => {
                 self.globals.insert(name.to_string(), val);
             }
@@ -432,113 +440,6 @@ impl Interpreter {
             .map(|v| v.to_string_with_fmt(&convfmt))
             .collect::<Vec<_>>()
             .join(&subsep)
-    }
-
-    fn check_divzero(expr: &Expr) {
-        match expr {
-            Expr::Binop(left, BinOp::Div, right) | Expr::Binop(left, BinOp::Mod, right) => {
-                if matches!(right.as_ref(), Expr::Number(n) if *n == 0.0) {
-                    eprintln!("awk: error: division by zero attempted");
-                    crate::output::exit(1);
-                }
-                Self::check_divzero(left);
-                Self::check_divzero(right);
-            }
-            Expr::Binop(left, _, right) => {
-                Self::check_divzero(left);
-                Self::check_divzero(right);
-            }
-            Expr::Unop(_, operand) => Self::check_divzero(operand),
-            Expr::Assign(lhs, rhs) | Expr::OpAssign(lhs, _, rhs) => {
-                Self::check_divzero(lhs);
-                Self::check_divzero(rhs);
-            }
-            Expr::FuncCall(_, args) => {
-                for a in args {
-                    Self::check_divzero(a);
-                }
-            }
-            Expr::Ternary(c, t, f) => {
-                Self::check_divzero(c);
-                Self::check_divzero(t);
-                Self::check_divzero(f);
-            }
-            Expr::Match(l, r) | Expr::NotMatch(l, r) => {
-                Self::check_divzero(l);
-                Self::check_divzero(r);
-            }
-            Expr::FieldRef(e)
-            | Expr::PostIncrement(e)
-            | Expr::PostDecrement(e)
-            | Expr::In(e, _) => Self::check_divzero(e),
-            Expr::ArrayRef(_, indices) => {
-                for idx in indices {
-                    Self::check_divzero(idx);
-                }
-            }
-            Expr::Getline(var, file, _) => {
-                if let Some(v) = var {
-                    Self::check_divzero(v);
-                }
-                if let Some(f) = file {
-                    Self::check_divzero(f);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn check_divzero_stmts(stmts: &[Stmt]) {
-        for stmt in stmts {
-            Self::check_divzero_stmt(stmt);
-        }
-    }
-
-    fn check_divzero_stmt(stmt: &Stmt) {
-        match stmt {
-            Stmt::Expr(e) | Stmt::Exit(Some(e)) | Stmt::Return(Some(e)) => {
-                Self::check_divzero(e);
-            }
-            Stmt::Print(args, _) | Stmt::Printf(args, _) => {
-                for a in args {
-                    Self::check_divzero(a);
-                }
-            }
-            Stmt::If(cond, then_body, else_body) => {
-                Self::check_divzero(cond);
-                Self::check_divzero_stmt(then_body.as_ref());
-                if let Some(eb) = else_body {
-                    Self::check_divzero_stmt(eb.as_ref());
-                }
-            }
-            Stmt::While(cond, body) | Stmt::DoWhile(body, cond) => {
-                Self::check_divzero(cond);
-                Self::check_divzero_stmt(body.as_ref());
-            }
-            Stmt::For(init, cond, update, body) => {
-                if let Some(i) = init {
-                    Self::check_divzero_stmt(i);
-                }
-                if let Some(c) = cond {
-                    Self::check_divzero(c);
-                }
-                if let Some(u) = update {
-                    Self::check_divzero_stmt(u);
-                }
-                Self::check_divzero_stmt(body.as_ref());
-            }
-            Stmt::ForIn(_, _, body) => Self::check_divzero_stmt(body.as_ref()),
-            Stmt::Block(stmts) => Self::check_divzero_stmts(stmts),
-            Stmt::Getline(var, file, _) => {
-                if let Some(v) = var {
-                    Self::check_divzero(v);
-                }
-                if let Some(f) = file {
-                    Self::check_divzero(f);
-                }
-            }
-            _ => {}
-        }
     }
 
     fn check_func_as_var(
@@ -642,14 +543,6 @@ impl Interpreter {
     }
 
     pub fn run(&mut self, program: &Program) {
-        // Check for constant division by zero (like gawk does at compile time)
-        for rule in &program.rules {
-            Self::check_divzero_stmts(&rule.action);
-        }
-        for func in &program.functions {
-            Self::check_divzero_stmts(&func.body);
-        }
-
         // Register functions
         for func in &program.functions {
             self.functions.insert(func.name.clone(), func.clone());
@@ -779,7 +672,7 @@ impl Interpreter {
                 }
             }
         } else {
-            match cached_regex(rs) {
+            match Self::translate_regex(rs) {
                 Ok(re) => {
                     let mut last_end = 0usize;
                     let mut any_non_empty = false;
@@ -1359,128 +1252,50 @@ impl Interpreter {
         }))
     }
 
-    /// Compile a regex, handling awk-specific patterns that Rust's regex crate
-    /// might reject (e.g., leading +, *, ? which awk treats as literals).
-    /// True if the pattern ends in an unescaped backslash — the specific
-    /// condition gawk reports as "Trailing backslash" at regex-compile time.
-    fn has_trailing_backslash(s: &str) -> bool {
-        let mut count = 0usize;
-        for c in s.chars().rev() {
-            if c == '\\' {
-                count += 1;
-            } else {
-                break;
-            }
-        }
-        count % 2 == 1
-    }
-
-    /// Emit a gawk-style runtime regex error with the current FILENAME/FNR
-    /// context. Used when the regex source is dynamic (not a compile-time
-    /// literal) so the wording matches gawk's per-record error reporting.
-    fn runtime_regex_error(&self, cause: &str, pattern: &str) -> ! {
-        let fname = self
-            .globals
-            .get("FILENAME")
-            .map(|v| v.to_string_val())
-            .unwrap_or_default();
-        let fname_display = if fname.is_empty() {
-            "-".to_string()
+    /// Ends with an error of the kind that gawk calls fatal.
+    fn fatal(&self, message: &str) -> ! {
+        let place = if self.fnr > 0 {
+            let name = self.get_var("FILENAME").to_string_val();
+            let name = if name.is_empty() { "-" } else { &name };
+            format!("(FILENAME={name} FNR={}) ", self.fnr)
         } else {
-            fname
+            String::new()
         };
-        let msg = format!(
-            "awk: (FILENAME={} FNR={}) fatal: invalid regexp: {}: /{}/\n",
-            fname_display, self.fnr, cause, pattern,
-        );
         let mut err = io::stderr().lock();
-        write_awk(&mut err, &msg).ok();
+        write_awk(&mut err, &format!("awk: {place}fatal: {message}\n")).ok();
         err.flush().ok();
         crate::output::exit(2);
     }
 
-    fn compile_regex(pattern: &str) -> Option<Regex> {
-        // Expand `\xHH` hex escapes to the literal character up front. gawk
-        // substitutes them before bracket-expression parsing, so e.g.
-        // `[^[]\x5b` becomes `[^[][` — an unbalanced class that gawk rejects.
-        // Doing the same here preserves that error path.
-        let expanded = Self::expand_hex_escapes(pattern);
-        let expanded = Self::expand_collating_elements(&expanded);
+    /// The parser has checked the literal ones already, so an error is one of a pattern made at run time.
+    fn compile_regex(&self, pattern: &str) -> Option<Regex> {
+        match Self::translate_regex(pattern) {
+            Ok(regex) => Some(regex),
+            Err(cause) => self.fatal(&format!("invalid regexp: {cause}: /{pattern}/")),
+        }
+    }
+
+    fn translate_regex(pattern: &str) -> Result<Regex, &'static str> {
+        let expanded = pattern::prepare(pattern)?;
         let fixed = Self::fix_awk_regex_warn(&expanded);
-        if let Ok(re) = cached_regex(&fixed) {
-            return Some(re);
-        }
-        // Second attempt: escape problematic chars in character classes
-        let fixed2 = Self::fix_char_classes(&fixed);
-        match cached_regex(&fixed2) {
-            Ok(re) => Some(re),
-            Err(_) => {
-                eprintln!("awk: error: Invalid regular expression: /{pattern}/");
-                crate::output::exit(2);
-            }
-        }
+        cached_regex(&fixed)
+            .or_else(|_| cached_regex(&Self::fix_char_classes(&fixed)))
+            .map_err(|_| "not supported")
     }
 
-    /// Rewrite POSIX single-character collating elements `[.c.]` as the bare
-    /// character `c`. Rust's regex crate rejects the collating syntax, but
-    /// most real-world patterns that reach us only use single-char elements,
-    /// where the substitution is equivalent. Multi-character collations fall
-    /// through unchanged and will surface as a regex error later.
-    fn expand_collating_elements(pattern: &str) -> String {
-        let chars: Vec<char> = pattern.chars().collect();
-        let mut result = String::new();
-        let mut i = 0;
-        while i < chars.len() {
-            if i + 4 < chars.len()
-                && chars[i] == '['
-                && chars[i + 1] == '.'
-                && chars[i + 3] == '.'
-                && chars[i + 4] == ']'
-            {
-                result.push(chars[i + 2]);
-                i += 5;
-            } else {
-                result.push(chars[i]);
-                i += 1;
-            }
+    fn quotient(&self, left: f64, right: f64, operator: &str) -> f64 {
+        if right == 0.0 {
+            let place = match operator {
+                "/" => String::new(),
+                _ => format!(" in `{operator}'"),
+            };
+            self.fatal(&format!("division by zero attempted{place}"));
         }
-        result
-    }
-
-    /// Replace `\xHH` (1-2 hex digits) with the literal character. Matches
-    /// gawk's pre-parsing behavior, where hex escapes are expanded before
-    /// bracket-class parsing so any resulting special characters affect the
-    /// structural interpretation of the pattern.
-    fn expand_hex_escapes(pattern: &str) -> String {
-        let chars: Vec<char> = pattern.chars().collect();
-        let mut result = String::new();
-        let mut i = 0;
-        while i < chars.len() {
-            if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == 'x' {
-                let mut j = i + 2;
-                let mut val = 0u32;
-                let mut count = 0;
-                while j < chars.len() && count < 2 && chars[j].is_ascii_hexdigit() {
-                    val = val * 16 + chars[j].to_digit(16).unwrap();
-                    j += 1;
-                    count += 1;
-                }
-                if count > 0 {
-                    if val >= 0x80 {
-                        result.push(raw_char(val as u8));
-                    } else if let Some(c) = char::from_u32(val) {
-                        result.push(c);
-                    } else {
-                        result.push_str(&format!("\\x{{{val:X}}}"));
-                    }
-                    i = j;
-                    continue;
-                }
-            }
-            result.push(chars[i]);
-            i += 1;
+        if operator.starts_with('/') {
+            left / right
+        } else {
+            left % right
         }
-        result
     }
 
     /// Fix problematic character class patterns (e.g., [---] → [\-])
@@ -1551,7 +1366,7 @@ impl Interpreter {
         while i < chars.len() {
             if chars[i] == '\\' && i + 1 < chars.len() {
                 let next = chars[i + 1];
-                if !"dDwWsSbBtbnrfax01234567.^$*+?()[]{}|\\/\"".contains(next) {
+                if !"dDwWsSbBtbnrfaxy<>`'01234567.^$*+?()[]{}|\\/\"".contains(next) {
                     let key = format!("\\{next}");
                     if warned.insert(key) {
                         if next == '8' || next == '9' {
@@ -1595,6 +1410,7 @@ impl Interpreter {
     fn fix_awk_regex(pattern: &str) -> String {
         let chars: Vec<char> = pattern.chars().collect();
         let mut result = String::new();
+        let mut groups = 0usize;
         let mut i = 0;
         while i < chars.len() {
             if chars[i] == '\\' && i + 1 < chars.len() {
@@ -1615,6 +1431,19 @@ impl Interpreter {
                     }
                     result.push_str(&format!("\\x{{{octal:X}}}"));
                     i = j;
+                    continue;
+                }
+                let anchor = match next {
+                    'y' => "\\b",
+                    '<' => "\\<",
+                    '>' => "\\>",
+                    '`' => "\\A",
+                    '\'' => "\\z",
+                    _ => "",
+                };
+                if !anchor.is_empty() {
+                    result.push_str(anchor);
+                    i += 2;
                     continue;
                 }
                 // Known regex escapes — pass through
@@ -1717,11 +1546,21 @@ impl Interpreter {
                                 }
                                 i += 1;
                             }
+                        } else if let ['[', open @ ('.' | '='), c, close, ']', ..] = &chars[i..]
+                            && open == close
+                        {
+                            result.push_str(&regex::escape(&c.to_string()));
+                            i += 5;
                         } else {
                             result.push('\\');
                             result.push('[');
                             i += 1;
                         }
+                    } else if matches!(chars[i], '&' | '~') {
+                        // `&&` and `~~` are operators in a class of `regex`.
+                        result.push('\\');
+                        result.push(chars[i]);
+                        i += 1;
                     } else {
                         result.push(chars[i]);
                         i += 1;
@@ -1731,14 +1570,25 @@ impl Interpreter {
                     result.push(chars[i]); // ]
                     i += 1;
                 }
-            } else if (chars[i] == '+' || chars[i] == '*' || chars[i] == '?')
-                && (i == 0 || matches!(chars[i - 1], '^' | '|' | '('))
+            } else if chars[i] == '^'
+                && (matches!(chars.get(i + 1), Some('*' | '+' | '?'))
+                    || pattern::is_interval(&chars[i + 1..]))
             {
-                // Quantifier in invalid position — treat as literal
-                result.push('\\');
-                result.push(chars[i]);
+                // What is repeated is the start of the line itself.
+                result.push_str("(?:^)");
+                i += 1;
+            } else if chars[i] == '{' && !pattern::is_interval(&chars[i..]) {
+                result.push_str("\\{");
+                i += 1;
+            } else if chars[i] == ')' && groups == 0 {
+                result.push_str("\\)");
                 i += 1;
             } else {
+                match chars[i] {
+                    '(' => groups += 1,
+                    ')' => groups -= 1,
+                    _ => {}
+                }
                 result.push(chars[i]);
                 i += 1;
             }
@@ -1993,18 +1843,8 @@ impl Interpreter {
                         BinOp::Add => Value::Num(lv.to_num() + rv.to_num()),
                         BinOp::Sub => Value::Num(lv.to_num() - rv.to_num()),
                         BinOp::Mul => Value::Num(lv.to_num() * rv.to_num()),
-                        BinOp::Div => {
-                            // Division by zero returns inf (IEEE behavior)
-                            Value::Num(lv.to_num() / rv.to_num())
-                        }
-                        BinOp::Mod => {
-                            let d = rv.to_num();
-                            if d == 0.0 {
-                                Value::Num(0.0)
-                            } else {
-                                Value::Num(lv.to_num() % d)
-                            }
-                        }
+                        BinOp::Div => Value::Num(self.quotient(lv.to_num(), rv.to_num(), "/")),
+                        BinOp::Mod => Value::Num(self.quotient(lv.to_num(), rv.to_num(), "%")),
                         BinOp::Pow => Value::Num(lv.to_num().powf(rv.to_num())),
                         BinOp::Eq => {
                             let ord = compare_values(&lv, &rv);
@@ -2134,14 +1974,8 @@ impl Interpreter {
                     BinOp::Add => lv + rv,
                     BinOp::Sub => lv - rv,
                     BinOp::Mul => lv * rv,
-                    BinOp::Div => lv / rv,
-                    BinOp::Mod => {
-                        if rv == 0.0 {
-                            0.0
-                        } else {
-                            lv % rv
-                        }
-                    }
+                    BinOp::Div => self.quotient(lv, rv, "/="),
+                    BinOp::Mod => self.quotient(lv, rv, "%="),
                     BinOp::Pow => lv.powf(rv),
                     _ => lv,
                 };
@@ -2155,30 +1989,24 @@ impl Interpreter {
             }
             Expr::Match(left, right) => {
                 let s = self.eval_expr(left).to_string_val();
-                let (pattern, is_literal) = if let Some(r) = self.extract_regex_pattern(right) {
-                    (r, true)
+                let pattern = if let Some(r) = self.extract_regex_pattern(right) {
+                    r
                 } else {
-                    (self.eval_expr(right).to_string_val(), false)
+                    self.eval_expr(right).to_string_val()
                 };
-                if !is_literal && Self::has_trailing_backslash(&pattern) {
-                    self.runtime_regex_error("Trailing backslash", &pattern);
-                }
-                match Self::compile_regex(&pattern) {
+                match self.compile_regex(&pattern) {
                     Some(re) => Value::Num(if re.is_match(&s) { 1.0 } else { 0.0 }),
                     None => Value::Num(0.0),
                 }
             }
             Expr::NotMatch(left, right) => {
                 let s = self.eval_expr(left).to_string_val();
-                let (pattern, is_literal) = if let Some(r) = self.extract_regex_pattern(right) {
-                    (r, true)
+                let pattern = if let Some(r) = self.extract_regex_pattern(right) {
+                    r
                 } else {
-                    (self.eval_expr(right).to_string_val(), false)
+                    self.eval_expr(right).to_string_val()
                 };
-                if !is_literal && Self::has_trailing_backslash(&pattern) {
-                    self.runtime_regex_error("Trailing backslash", &pattern);
-                }
-                match Self::compile_regex(&pattern) {
+                match self.compile_regex(&pattern) {
                     Some(re) => Value::Num(if re.is_match(&s) { 0.0 } else { 1.0 }),
                     None => Value::Num(1.0),
                 }
@@ -2360,9 +2188,8 @@ impl Interpreter {
                         .map(|p| p.to_string())
                         .collect()
                 } else {
-                    let fixed_fs = Self::fix_awk_regex(&fs);
-                    match cached_regex(&fixed_fs) {
-                        Ok(re) => {
+                    match self.compile_regex(&fs) {
+                        Some(re) => {
                             let mut parts: Vec<String> =
                                 re.split(&s).map(|p| p.to_string()).collect();
                             // Remove leading/trailing empty strings from anchor matches
@@ -2374,7 +2201,7 @@ impl Interpreter {
                             }
                             parts
                         }
-                        Err(_) => s.split(&fs).map(|p| p.to_string()).collect(),
+                        None => s.split(&fs).map(|p| p.to_string()).collect(),
                     }
                 };
 
@@ -2417,7 +2244,7 @@ impl Interpreter {
                 let target_val = self.eval_expr(&target_expr).to_string_val();
                 let is_global = name == "gsub";
 
-                match Self::compile_regex(&pattern) {
+                match self.compile_regex(&pattern) {
                     Some(re) => {
                         let mut count = 0;
                         let result = if is_global {
@@ -2463,7 +2290,7 @@ impl Interpreter {
 
                 let is_global = how == "g" || how == "G";
 
-                match Self::compile_regex(&pattern) {
+                match self.compile_regex(&pattern) {
                     Some(re) => {
                         let result = if is_global {
                             re.replace_all(&target, |caps: &regex::Captures| {
@@ -2507,7 +2334,7 @@ impl Interpreter {
                 } else {
                     None
                 };
-                match Self::compile_regex(&pattern) {
+                match self.compile_regex(&pattern) {
                     Some(re) => {
                         if let Some(caps) = re.captures(&s) {
                             let m = caps.get(0).unwrap();

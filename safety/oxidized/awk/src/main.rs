@@ -8,6 +8,7 @@ mod lexer;
 mod long_options;
 mod output;
 mod parser;
+mod pattern;
 mod records;
 mod sigpipe;
 mod text;

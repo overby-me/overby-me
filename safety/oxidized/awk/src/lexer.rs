@@ -376,7 +376,7 @@ impl Lexer {
                         s.push('/');
                     } else {
                         // Warn about unknown regex escapes at parse time (like gawk)
-                        if !"dDwWsSbBtbnrfax0123456789.^$*+?()[]{}|\\/&-".contains(next)
+                        if !"dDwWsSbBtbnrfaxy<>`'0123456789.^$*+?()[]{}|\\/&-".contains(next)
                             && self.warned_escapes.insert(next)
                         {
                             if next == 'u' {

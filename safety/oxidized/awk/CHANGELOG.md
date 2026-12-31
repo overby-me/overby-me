@@ -4,6 +4,14 @@ All notable changes to oxidized-awk.
 
 ## [Unreleased]
 
+### gawk 5.4
+
+- Patterns are checked as gawk 5.4 does it, before anything runs, and with its messages: `+a`, `[a-c-e]`, `[z-a]`, `a{2` and `[[:foo:]]` are
+  errors, `^+` repeats the start of the line, `)` and `{` can stand for themselves.
+- **A division by zero is an error.** Before, `1/x` was `inf` and `1%x` was 0.
+- `\<`, `\>`, `\y`, `` \` `` and `\'` in patterns. `&&` in brackets, and `[.a.]`, stand for their characters.
+- A warning for an `OFMT` or `CONVFMT` that is not a format for numbers.
+
 ### In a real system
 
 - Records are read when they are needed, from files, pipes and `getline`. Before, awk read all of its input first.
@@ -17,7 +25,7 @@ All notable changes to oxidized-awk.
 
 ### Test suite compatibility
 
-Passes 242/242 of the upstream GNU gawk 5.3.2 BASIC_TESTS. Up from
+Passes 268 of the 303 BASIC_TESTS of gawk 5.4.1. Up from
 104/242 at the start of tracked development.
 
 ### Encoding and I/O
