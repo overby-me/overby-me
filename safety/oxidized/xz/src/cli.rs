@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process;
 
 use crate::long_options::LongOptions;
+use crate::names;
 use crate::options::{BcjArch, FilterChain, FilterKind, Format, Mode, Options};
 
 pub const VERSION: &str = concat!("xz (oxidized-xz) ", env!("CARGO_PKG_VERSION"));
@@ -67,7 +68,7 @@ pub fn parse_args() -> Options {
         in_order: false,
         failure: 1,
     }
-    .complete(std::env::args());
+    .complete(names::arguments());
     let prog_name = Path::new(&argv[0])
         .file_name()
         .and_then(|n| n.to_str())
@@ -379,21 +380,9 @@ pub fn parse_from(prog_name: &str, args: &[String]) -> Options {
 /// Read a `--files`/`--files0` list and append each entry to `out`.
 /// `sep` is `b'\n'` for `--files` and `b'\0'` for `--files0`.
 fn read_files_list(path: &str, sep: u8, out: &mut Vec<String>) -> std::io::Result<()> {
-    let bytes = std::fs::read(path)?;
-    for chunk in bytes.split(|&b| b == sep) {
-        if chunk.is_empty() {
-            continue;
-        }
-        match std::str::from_utf8(chunk) {
-            Ok(s) => out.push(s.to_string()),
-            Err(_) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "filename in --files/--files0 list is not valid UTF-8",
-                ));
-            }
-        }
-    }
+    let bytes = std::fs::read(names::to_path(path))?;
+    let list = bytes.split(|&b| b == sep).filter(|name| !name.is_empty());
+    out.extend(list.map(names::decode));
     Ok(())
 }
 

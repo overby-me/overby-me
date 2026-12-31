@@ -166,8 +166,10 @@ safety/oxidized/xz/
     cli.rs            # Argv → Options
     codec.rs          # liblzma streaming encoders / decoders
     list.rs           # `xz -l` summary table
+    names.rs          # Names of files that are not UTF-8
     options.rs        # Mode / Format / FilterChain / FilterKind types
     processor.rs      # Per-file driver (open, route, suffix dance, cleanup)
+    replacement.rs    # The new file: owner, permissions, time, no half of it left behind
     suffix.rs         # Suffix mapping for compress / decompress
     bin/
       oxidized-xz-fuzz.rs # Standalone decoder-stability fuzz harness

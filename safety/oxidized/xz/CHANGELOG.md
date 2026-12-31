@@ -8,6 +8,11 @@ All notable changes to `oxidized-xz`. Trajectory:
 
 - `-l` reads the index of a file instead of unpacking it. The number of blocks is right, there is a line with the totals, and the table is
   the one of xz 5.8.4.
+- The new file has the permissions, owner and time of the old one. Before, a file with mode 600 became one with 644.
+- Exit status 2 for warnings, such as a suffix that is unknown or a file that is no regular one, unless there is `-Q`.
+- Links, files with several names and files with a setuid bit are left alone without `-f`.
+- No half of a file stays behind if the program is interrupted.
+- Names of files can have any bytes, not only UTF-8.
 
 ### Round 5 — full upstream parity (and a Round-2 correction)
 

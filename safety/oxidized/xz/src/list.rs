@@ -5,6 +5,8 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
+use crate::names;
+
 const HEADER_MAGIC: &[u8] = b"\xfd7zXZ\x00";
 const FOOTER_MAGIC: &[u8] = b"YZ";
 /// Of the header of a stream, and of its footer.
@@ -229,10 +231,12 @@ pub fn list_files<W: Write>(paths: &[String], out: &mut W) -> io::Result<bool> {
     let mut listed = 0;
     let mut total = Summary::default();
     for path in paths {
-        let summary = match File::open(path).and_then(|mut file| inspect(&mut file)) {
+        let name = names::printable(path);
+        let summary = match File::open(names::to_path(path)).and_then(|mut file| inspect(&mut file))
+        {
             Ok(summary) => summary,
             Err(e) => {
-                eprintln!("xz: {path}: {e}");
+                eprintln!("xz: {name}: {e}");
                 all_fine = false;
                 continue;
             }
@@ -243,12 +247,12 @@ pub fn list_files<W: Write>(paths: &[String], out: &mut W) -> io::Result<bool> {
                 "Strms  Blocks   Compressed Uncompressed  Ratio  Check   Filename"
             )?;
         }
-        writeln!(out, "{} {path}", summary.row())?;
+        writeln!(out, "{} {name}", summary.row())?;
         listed += 1;
         total = match total.add(&summary) {
             Some(total) => total,
             None => {
-                eprintln!("xz: {path}: {CORRUPT}");
+                eprintln!("xz: The total size of the files is too large");
                 return Ok(false);
             }
         };

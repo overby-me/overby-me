@@ -138,6 +138,23 @@ pub fn decompress_stream_opts<R: Read, W: Write>(
 /// .xz magic header: `0xFD '7' 'z' 'X' 'Z' 0x00`
 const XZ_MAGIC: &[u8; 6] = b"\xfd7zXZ\x00";
 
+/// Whether a file with this start is in one of the formats. The one of LZMA_Alone has no mark, only a header of 13 bytes in which
+/// not every number makes sense. The rules are those of xz.
+pub fn is_known(start: &[u8]) -> bool {
+    if looks_compressed(start) {
+        return true;
+    }
+    let Some(&[properties, d0, d1, d2, d3, ref size @ ..]) = start.first_chunk::<13>() else {
+        return false;
+    };
+    let dictionary = u32::from_le_bytes([d0, d1, d2, d3]);
+    let is_usual = dictionary == u32::MAX
+        || dictionary.is_power_of_two()
+        || dictionary % 3 == 0 && (dictionary / 3).is_power_of_two();
+    let size = u64::from_le_bytes(*size);
+    properties < 9 * 5 * 5 && is_usual && (size == u64::MAX || size <= 1 << 38)
+}
+
 /// Returns true if `buf` looks like the start of a recognised
 /// compressed stream (xz, lzip; lzma-alone has no reliable magic
 /// so we don't try to detect it here).

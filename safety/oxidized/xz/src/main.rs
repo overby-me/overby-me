@@ -10,8 +10,9 @@ use std::process;
 use oxidized_xz::cli::parse_args;
 use oxidized_xz::codec::{compress_stream, decompress_or_passthrough, decompress_stream_opts};
 use oxidized_xz::list::list_files;
+use oxidized_xz::names;
 use oxidized_xz::options::{Mode, Options};
-use oxidized_xz::processor::process_file;
+use oxidized_xz::processor::{Outcome, process_file};
 
 fn run_stdio(opts: &Options) -> io::Result<()> {
     let stdin = io::stdin().lock();
@@ -90,6 +91,7 @@ fn main() {
         }
     } else {
         let mut errors = false;
+        let mut warnings = false;
         for file in &opts.files {
             if file == "-" {
                 if let Err(e) = run_stdio(&opts) {
@@ -98,15 +100,24 @@ fn main() {
                     }
                     errors = true;
                 }
-            } else if let Err(e) = process_file(file, &opts) {
-                if !opts.quiet {
-                    eprintln!("xz: {e}");
+            } else {
+                match process_file(file, &opts) {
+                    Ok(Outcome::Done) => {}
+                    Ok(Outcome::Skipped) => warnings = true,
+                    Err(e) => {
+                        if !opts.quiet {
+                            eprintln!("xz: {}: {e}", names::printable(file));
+                        }
+                        errors = true;
+                    }
                 }
-                errors = true;
             }
         }
         if errors {
             process::exit(1);
+        }
+        if warnings && !opts.no_warn {
+            process::exit(2);
         }
     }
 }

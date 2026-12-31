@@ -10,6 +10,8 @@ pub mod cli;
 pub mod codec;
 pub mod list;
 pub mod long_options;
+pub mod names;
 pub mod options;
 pub mod processor;
+pub mod replacement;
 pub mod suffix;
