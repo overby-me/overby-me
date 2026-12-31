@@ -108,7 +108,7 @@ including:
 
 ### Compression
 
-- Built-in `--gzip` / `--bzip2` / `--xz` plus `-I PROGRAM` /
+- Built-in `--gzip` / `--bzip2` / `--xz` (written in Rust, for files of several parts too) plus `-I PROGRAM` /
   `--use-compress-program` external compressors. Non-zero child status
   surfaces GNU's `Error is not recoverable: exiting now`. Built-in
   compressors tag file-open failures `tar (child):` and bail before
@@ -230,6 +230,8 @@ safety/oxidized/tar/
     member.rs       # What an archive says about a member, with its pax records and holes
     format.rs       # Writes headers in the five formats
     diff.rs, delete.rs, packed.rs    # --diff, --delete, --remove-files
+    snapshot.rs     # The file of --listed-incremental
+    compression.rs  # gzip, bzip2 and xz
     transform.rs, metadata.rs        # --transform; --mode, --mtime, --owner
     glob.rs, ignore.rs, posix.rs     # Patterns
     checkpoint.rs, child.rs, confirm.rs, output.rs, names.rs

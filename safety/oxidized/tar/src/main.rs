@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod output;
 mod checkpoint;
 mod child;
+mod compression;
 mod confirm;
 mod delete;
 mod diff;
@@ -25,57 +26,22 @@ mod names;
 mod packed;
 mod posix;
 mod sigpipe;
+mod snapshot;
 mod transform;
 
 use checkpoint::Checkpoints;
+use compression::{Compression, Compressor, Finish};
 use format::{Format, PaxOptions};
 use glob::Rules;
 use ignore::IgnoreFiles;
 use member::{Member, Stored};
 use metadata::{ModeChange, Owner};
 use packed::Packed;
+use snapshot::Snapshot;
 use transform::{Scope, Transform};
 
-use bzip2::read::BzDecoder;
-use bzip2::write::BzEncoder;
-use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
 use tar::{Archive, Builder, EntryType, Header, PaxExtensions};
 use walkdir::WalkDir;
-use xz2::read::XzDecoder;
-use xz2::write::XzEncoder;
-
-// ---------------------------------------------------------------------------
-// Compression helpers
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Compression {
-    None,
-    Gzip,
-    Bzip2,
-    Xz,
-}
-
-enum Compressor {
-    BuiltIn(Compression),
-    Program(&'static str),
-}
-
-fn compressor_for(file: &str) -> Option<Compressor> {
-    use Compressor::{BuiltIn, Program};
-    Some(match file.rsplit_once('.')?.1 {
-        "gz" | "tgz" | "taz" => BuiltIn(Compression::Gzip),
-        "bz2" | "tbz" | "tbz2" | "tz2" => BuiltIn(Compression::Bzip2),
-        "xz" | "txz" => BuiltIn(Compression::Xz),
-        "Z" | "taZ" => Program("compress"),
-        "lz" => Program("lzip"),
-        "lzma" | "tlz" => Program("lzma"),
-        "lzo" => Program("lzop"),
-        "zst" | "tzst" => Program("zstd"),
-        _ => return None,
-    })
-}
 
 /// What is added behind the end of compressed data would be lost.
 fn refuse_compressed(file: &str) -> io::Result<()> {
@@ -83,32 +49,10 @@ fn refuse_compressed(file: &str) -> io::Result<()> {
     File::open(names::to_path(file))?
         .take(6)
         .read_to_end(&mut start)?;
-    if detect_from_magic(&start) != Compression::None || program_from_magic(&start).is_some() {
+    if Compressor::of_content(&start).is_some() {
         return Err(io::Error::other("Cannot update compressed archives"));
     }
     Ok(())
-}
-
-/// Formats for which there is no library here, as GNU tar has none for any.
-fn program_from_magic(start: &[u8]) -> Option<&'static str> {
-    match start {
-        [0x28, 0xB5, 0x2F, 0xFD, ..] => Some("zstd"),
-        [b'L', b'Z', b'I', b'P', ..] => Some("lzip"),
-        [0x5D, 0, 0, ..] => Some("lzma"),
-        _ => None,
-    }
-}
-
-fn detect_from_magic(buf: &[u8]) -> Compression {
-    if buf.len() >= 2 && buf[0] == 0x1f && buf[1] == 0x8b {
-        Compression::Gzip
-    } else if buf.len() >= 3 && &buf[..3] == b"BZh" {
-        Compression::Bzip2
-    } else if buf.len() >= 6 && buf[..6] == [0xFD, b'7', b'z', b'X', b'Z', 0x00] {
-        Compression::Xz
-    } else {
-        Compression::None
-    }
 }
 
 /// Reader that hands out zero-padding once the inner reader hits EOF
@@ -130,172 +74,6 @@ impl<R: Read> PaddedReader<R> {
     }
 }
 
-/// GNU listed-incremental snapshot (format 2). Stores a reference
-/// timestamp (when the last run started) plus per-directory records
-/// keyed by (dev, inode). A `None` loaded snapshot means the target
-/// file was empty / missing — first-run semantics (level 0).
-#[derive(Debug, Default, Clone)]
-struct IncrementalSnapshot {
-    /// Seconds since Unix epoch at the start of the previous run.
-    time_sec: i64,
-    /// Nanoseconds fraction of the previous run's start time.
-    time_nsec: i64,
-    /// (dev, inode) → directory record. Used to recognise renames
-    /// and unchanged children across runs.
-    dirs: std::collections::HashMap<(u64, u64), IncrementalDirRecord>,
-}
-
-#[derive(Debug, Default, Clone)]
-struct IncrementalDirRecord {
-    /// 1 if the directory is on an NFS mount (not detected yet —
-    /// always serialised as 0).
-    nfs: u8,
-    mtime_sec: i64,
-    mtime_nsec: i64,
-    dev: u64,
-    inode: u64,
-    /// Path recorded on the previous run. Used to detect renames
-    /// when the same (dev, inode) surfaces under a different name.
-    name: PathBuf,
-    /// Dumpdir entries the previous run emitted for this directory.
-    /// Each tuple is `(code, name)` — code is `Y`, `N`, `D`, `R`,
-    /// `T`, … per GNU's listed-incremental encoding. Used this run
-    /// to recognise unchanged (N) vs renamed/new children.
-    children: Vec<(u8, String)>,
-}
-
-impl IncrementalSnapshot {
-    /// Parse a GNU format-2 snapshot. Missing / empty files yield
-    /// default (level-0 semantics). Malformed entries are ignored —
-    /// tar still moves forward with whatever records parsed cleanly.
-    fn load(path: &str) -> IncrementalSnapshot {
-        let data = match fs::read(names::to_path(path)) {
-            Ok(b) => b,
-            Err(_) => return IncrementalSnapshot::default(),
-        };
-        if data.is_empty() {
-            return IncrementalSnapshot::default();
-        }
-        // Format 2:
-        //   Line 1: "GNU tar-<version>-2\n"
-        //   Line 2: "<time_sec> <time_nsec>\n"
-        //   Then zero or more NUL-delimited directory records:
-        //     "<nfs>\0<mtime_sec>\0<mtime_nsec>\0<dev>\0<inode>\0<name>\0<dumpdir>\0"
-        let mut out = IncrementalSnapshot::default();
-        // Split off the two leading newline-terminated header lines.
-        let mut cursor = 0usize;
-        let find_nl = |buf: &[u8], from: usize| -> Option<usize> {
-            buf[from..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .map(|p| from + p)
-        };
-        let magic_end = match find_nl(&data, cursor) {
-            Some(p) => p,
-            None => return out,
-        };
-        cursor = magic_end + 1;
-        let time_end = match find_nl(&data, cursor) {
-            Some(p) => p,
-            None => return out,
-        };
-        let time_line = &data[cursor..time_end];
-        cursor = time_end + 1;
-        let time_str = String::from_utf8_lossy(time_line);
-        let mut parts = time_str.split_whitespace();
-        out.time_sec = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        out.time_nsec = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        // Remainder: NUL-delimited directory records.
-        while cursor < data.len() {
-            let take_field = |buf: &[u8], from: &mut usize| -> Option<Vec<u8>> {
-                let end = buf[*from..].iter().position(|&b| b == 0)?;
-                let slice = buf[*from..*from + end].to_vec();
-                *from += end + 1;
-                Some(slice)
-            };
-            let Some(nfs_b) = take_field(&data, &mut cursor) else {
-                break;
-            };
-            let Some(mtsec_b) = take_field(&data, &mut cursor) else {
-                break;
-            };
-            let Some(mtnsec_b) = take_field(&data, &mut cursor) else {
-                break;
-            };
-            let Some(dev_b) = take_field(&data, &mut cursor) else {
-                break;
-            };
-            let Some(ino_b) = take_field(&data, &mut cursor) else {
-                break;
-            };
-            let Some(name_b) = take_field(&data, &mut cursor) else {
-                break;
-            };
-            // Dumpdir follows: a sequence of <code><name>\0 entries
-            // terminated by an empty field.
-            let mut children: Vec<(u8, String)> = Vec::new();
-            loop {
-                let Some(f) = take_field(&data, &mut cursor) else {
-                    break;
-                };
-                if f.is_empty() {
-                    break;
-                }
-                if f.is_empty() {
-                    continue;
-                }
-                let code = f[0];
-                let name = names::decode(&f[1..]);
-                children.push((code, name));
-            }
-            let rec = IncrementalDirRecord {
-                nfs: parse_u8_lossy(&nfs_b),
-                mtime_sec: parse_i64_lossy(&mtsec_b),
-                mtime_nsec: parse_i64_lossy(&mtnsec_b),
-                dev: parse_u64_lossy(&dev_b),
-                inode: parse_u64_lossy(&ino_b),
-                name: PathBuf::from(OsStr::from_bytes(&name_b)),
-                children,
-            };
-            out.dirs.insert((rec.dev, rec.inode), rec);
-        }
-        out
-    }
-
-    /// Serialise to the path. On write failure we silently keep going
-    /// — GNU tar does the same (warning surfaces on the next run when
-    /// the snapshot doesn't match). Matches the format 2 layout the
-    /// loader accepts.
-    fn save(&self, path: &str) -> io::Result<()> {
-        let mut buf: Vec<u8> = Vec::new();
-        buf.extend_from_slice(b"GNU tar-1.35-2\n");
-        buf.extend_from_slice(format!("{} {}\n", self.time_sec, self.time_nsec).as_bytes());
-        for rec in self.dirs.values() {
-            buf.extend_from_slice(format!("{}", rec.nfs).as_bytes());
-            buf.push(0);
-            buf.extend_from_slice(format!("{}", rec.mtime_sec).as_bytes());
-            buf.push(0);
-            buf.extend_from_slice(format!("{}", rec.mtime_nsec).as_bytes());
-            buf.push(0);
-            buf.extend_from_slice(format!("{}", rec.dev).as_bytes());
-            buf.push(0);
-            buf.extend_from_slice(format!("{}", rec.inode).as_bytes());
-            buf.push(0);
-            buf.extend_from_slice(rec.name.as_os_str().as_bytes());
-            buf.push(0);
-            // Dumpdir: each child as <code><name>\0, then an empty
-            // field (\0) to terminate the list.
-            for (code, name) in &rec.children {
-                buf.push(*code);
-                buf.extend(names::encode(name));
-                buf.push(0);
-            }
-            buf.push(0);
-        }
-        fs::write(names::to_path(path), buf)
-    }
-}
-
 /// Look up `(dev, inode)` of a path's parent, used to gate the
 /// fallback mtime filter below only for files that weren't visited
 /// through a dir dumpdir pass.
@@ -312,25 +90,6 @@ fn dir_of(path: &Path) -> Option<(u64, u64)> {
         let _ = path;
         None
     }
-}
-
-fn parse_u8_lossy(b: &[u8]) -> u8 {
-    std::str::from_utf8(b)
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
-}
-fn parse_i64_lossy(b: &[u8]) -> i64 {
-    std::str::from_utf8(b)
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
-}
-fn parse_u64_lossy(b: &[u8]) -> u64 {
-    std::str::from_utf8(b)
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
 }
 
 impl<R: Read> Read for PaddedReader<R> {
@@ -2265,7 +2024,7 @@ fn set_checksum(header: &mut Header) {
 
 /// Counts what is written, since an archive ends with a whole record.
 struct Records {
-    inner: Box<dyn Write>,
+    inner: Box<dyn Finish>,
     written: std::rc::Rc<std::cell::Cell<u64>>,
 }
 
@@ -2318,8 +2077,8 @@ fn totals(bytes: u64, start: std::time::Instant) -> String {
 }
 
 /// Writes the end of the archive and fills the last record.
-fn finish_archive<W: Write>(
-    builder: Builder<W>,
+fn finish_archive(
+    builder: Builder<Records>,
     written: &std::cell::Cell<u64>,
     args: &Args,
 ) -> io::Result<()> {
@@ -2330,7 +2089,7 @@ fn finish_archive<W: Write>(
     if let Some(start) = args.totals {
         eprintln!("Total bytes written: {}", totals(written.get(), start));
     }
-    writer.flush()
+    writer.inner.finish()
 }
 
 /// Parse a raw tar archive buffer into a list of entries.
@@ -2622,7 +2381,7 @@ fn do_create_multivolume(args: &Args) -> io::Result<()> {
 
     // Build the complete archive into a Vec<u8> buffer
     let mut buf: Vec<u8> = Vec::new();
-    let mut packed = Packed::default();
+    let mut packed = Packed::new();
     {
         let mut builder = Builder::new(&mut buf);
 
@@ -2649,9 +2408,7 @@ fn do_create_multivolume(args: &Args) -> io::Result<()> {
     for i in volumes.len()..args.volume_files.len() {
         fs::write(names::to_path(&args.volume_files[i]), &[])?;
     }
-    if args.remove_files {
-        packed.remove();
-    }
+    packed.finish(args);
     Ok(())
 }
 
@@ -2664,7 +2421,7 @@ fn do_create(args: &Args) -> io::Result<()> {
         .file
         .as_deref()
         .filter(|_| args.auto_compress && args.compression.is_none());
-    let by_name = by_name.and_then(compressor_for);
+    let by_name = by_name.and_then(Compressor::for_file);
     let program = match &by_name {
         Some(Compressor::Program(program)) => Some(*program),
         _ => None,
@@ -2718,13 +2475,7 @@ fn do_create(args: &Args) -> io::Result<()> {
         },
     };
 
-    let compressed_writer: Box<dyn Write> = match compression {
-        Compression::None => writer,
-        Compression::Gzip => Box::new(GzEncoder::new(writer, flate2::Compression::default())),
-        Compression::Bzip2 => Box::new(BzEncoder::new(writer, bzip2::Compression::default())),
-        Compression::Xz => Box::new(XzEncoder::new(writer, 6)),
-    };
-
+    let compressed_writer = compression::writer(compression, writer)?;
     let final_writer = Box::new(args.checkpoints.watch(compressed_writer, true, args));
     let written = std::rc::Rc::default();
     let final_writer = Records {
@@ -2745,12 +2496,10 @@ fn do_create(args: &Args) -> io::Result<()> {
         process::exit(2);
     }
 
-    let mut packed = Packed::default();
+    let mut packed = Packed::new();
     let result = add_paths_to_builder(&mut builder, args, &mut packed);
     finish_archive(builder, &written, args)?;
-    if args.remove_files {
-        packed.remove();
-    }
+    packed.finish(args);
     result
 }
 
@@ -2792,7 +2541,11 @@ fn do_create_with_compressor(args: &Args, cmdline: &str) -> io::Result<()> {
     let stdin = child.stdin.take().expect("stdin was piped");
     let written = std::rc::Rc::default();
     let mut builder = Builder::new(Records {
-        inner: Box::new(args.checkpoints.watch(stdin, true, args)),
+        inner: Box::new(args.checkpoints.watch(
+            compression::writer(Compression::None, stdin)?,
+            true,
+            args,
+        )),
         written: std::rc::Rc::clone(&written),
     });
 
@@ -2811,7 +2564,7 @@ fn do_create_with_compressor(args: &Args, cmdline: &str) -> io::Result<()> {
 
     // Feed the compressor; EPIPE from an early-exiting child is a
     // downstream failure we'll diagnose via child.wait() below.
-    let mut packed = Packed::default();
+    let mut packed = Packed::new();
     let result = add_paths_to_builder(&mut builder, args, &mut packed);
     let is_finished = finish_archive(builder, &written, args).is_ok();
     // Ensure the compressor sees EOF on stdin before we wait.
@@ -2826,9 +2579,7 @@ fn do_create_with_compressor(args: &Args, cmdline: &str) -> io::Result<()> {
         eprintln!("tar: {program}: Cannot write: Broken pipe");
         return Err(io::Error::other("compressor-exit"));
     }
-    if args.remove_files {
-        packed.remove();
-    }
+    packed.finish(args);
     result
 }
 
@@ -2872,25 +2623,17 @@ fn add_paths_to_builder_filter<W: Write>(
     // older than the snapshot time are skipped on level-N+1 runs.
     // Direct directory walks stay full-dump for now — per-dir dumpdir
     // state would live in `prev_snapshot.dirs` in a later phase.
-    let (prev_time, prev_snapshot) = match &args.listed_incremental {
-        Some(path) => {
-            let snap = match args.is_first_level {
-                true => IncrementalSnapshot::default(),
-                false => IncrementalSnapshot::load(path),
-            };
-            let t = if snap.time_sec == 0 && snap.time_nsec == 0 {
-                None
-            } else {
-                // Track both seconds and nanoseconds so same-second
-                // file creations still get classified correctly as
-                // "older" when their nanosecond fraction beats the
-                // snapshot's.
-                Some((snap.time_sec, snap.time_nsec))
-            };
-            (t, Some(snap))
+    let prev_snapshot = args.listed_incremental.as_deref().map(|path| {
+        if args.is_first_level {
+            return Snapshot::default();
         }
-        None => (None, None),
-    };
+        Snapshot::load(path).unwrap_or_else(|e| {
+            eprintln!("tar: {path}: {}", describe_open_error(&e));
+            eprintln!("tar: Error is not recoverable: exiting now");
+            process::exit(2);
+        })
+    });
+    let prev_time = prev_snapshot.as_ref().and_then(|snapshot| snapshot.time);
     // Fast-lookup table of (dev, inode) → previous-run child-name set
     // for rename/delete detection. Entries present in a prev dumpdir
     // but missing this run drop out of the new dumpdir and trigger
@@ -2902,7 +2645,7 @@ fn add_paths_to_builder_filter<W: Write>(
     > = prev_snapshot
         .as_ref()
         .map(|snap| {
-            snap.dirs
+            snap.directories
                 .iter()
                 .map(|(k, v)| {
                     (
@@ -2919,7 +2662,7 @@ fn add_paths_to_builder_filter<W: Write>(
     // Per-(dev, inode) children list we'll serialise as the new
     // snapshot at end of run. Keys in this map come from dirs
     // encountered during this run's walk.
-    let mut new_snapshot_dirs: std::collections::HashMap<(u64, u64), IncrementalDirRecord> =
+    let mut new_snapshot_dirs: std::collections::HashMap<(u64, u64), snapshot::Directory> =
         std::collections::HashMap::new();
     // Whether a -C has taken effect at the current point in the walk.
     // Then --remove-files can remove `.` as well.
@@ -3168,7 +2911,9 @@ fn add_paths_to_builder_filter<W: Write>(
                                 if let Ok(m) = fs::metadata(path) {
                                     let key = (m.dev(), m.ino());
                                     if prev_time.is_some() {
-                                        match prev_snapshot.as_ref().and_then(|s| s.dirs.get(&key))
+                                        match prev_snapshot
+                                            .as_ref()
+                                            .and_then(|s| s.directories.get(&key))
                                         {
                                             None if warn_new => {
                                                 eprintln!("tar: {path_str}: Directory is new");
@@ -3372,7 +3117,7 @@ fn add_paths_to_builder_filter<W: Write>(
                         if let Ok(m) = fs::metadata(path) {
                             let key = (m.dev(), m.ino());
                             if prev_time.is_some() {
-                                match prev_snapshot.as_ref().and_then(|s| s.dirs.get(&key)) {
+                                match prev_snapshot.as_ref().and_then(|s| s.directories.get(&key)) {
                                     None if warn_new => {
                                         eprintln!("tar: {path_str}: Directory is new");
                                     }
@@ -3461,27 +3206,14 @@ fn add_paths_to_builder_filter<W: Write>(
                 if args.incremental && !path.is_dir() && incremental_skip.contains(path) {
                     continue;
                 }
-                if let Some((cut_sec, cut_nsec)) = prev_time
+                // What was named on the command line is in no list of a directory.
+                if let Some(time) = prev_time
                     && !path.is_dir()
-                    && !path.is_symlink()
-                    && !incremental_skip.contains(path)
+                    && !new_snapshot_dirs.contains_key(&dir_of(path).unwrap_or((0, 0)))
+                    && fs::symlink_metadata(path)
+                        .is_ok_and(|metadata| !snapshot::is_changed(&metadata, time))
                 {
-                    // For files that aren't part of any dumpdir pass
-                    // (top-level args), fall back to the simple mtime
-                    // filter.
-                    if !new_snapshot_dirs.contains_key(&dir_of(path).unwrap_or((0, 0))) {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::MetadataExt;
-                            if let Ok(md) = fs::metadata(path) {
-                                let ms = md.mtime();
-                                let mn = md.mtime_nsec();
-                                if (ms, mn) <= (cut_sec, cut_nsec) {
-                                    continue;
-                                }
-                            }
-                        }
-                    }
+                    continue;
                 }
 
                 let archive_name: String = path_str.to_string();
@@ -3620,7 +3352,6 @@ fn add_paths_to_builder_filter<W: Write>(
                             }
                         };
                         let prev_children = prev_dir_children.get(&dev_ino);
-                        let cutoff = prev_time;
 
                         // (Rename / new-dir diagnostics moved to the
                         // pre-cache-tag block above so they stay ahead of
@@ -3656,8 +3387,9 @@ fn add_paths_to_builder_filter<W: Write>(
                                     {
                                         use std::os::unix::fs::MetadataExt;
                                         let ck = (cm.dev(), cm.ino());
-                                        if let Some(prev_rec) =
-                                            prev_snapshot.as_ref().and_then(|s| s.dirs.get(&ck))
+                                        if let Some(prev_rec) = prev_snapshot
+                                            .as_ref()
+                                            .and_then(|s| s.directories.get(&ck))
                                         {
                                             let prev_name_str = names::from_os(&prev_rec.name);
                                             let cur_dir_str = names::from_os(&path);
@@ -3687,26 +3419,10 @@ fn add_paths_to_builder_filter<W: Write>(
                                 }
                                 let in_prev =
                                     prev_children.map(|s| s.contains(&name)).unwrap_or(false);
-                                let changed = if let Some((cut_sec, cut_nsec)) = cutoff {
-                                    #[cfg(unix)]
-                                    {
-                                        use std::os::unix::fs::MetadataExt;
-                                        fs::metadata(&child_path)
-                                            .map(|m| {
-                                                let ms = m.mtime();
-                                                let mn = m.mtime_nsec();
-                                                (ms, mn) > (cut_sec, cut_nsec)
-                                            })
-                                            .unwrap_or(true)
-                                    }
-                                    #[cfg(not(unix))]
-                                    {
-                                        true
-                                    }
-                                } else {
-                                    // Level 0 — everything is "new".
-                                    true
-                                };
+                                let changed = prev_time.is_none_or(|time| {
+                                    fs::symlink_metadata(&child_path)
+                                        .map_or(true, |found| snapshot::is_changed(&found, time))
+                                });
                                 // Codes: directories always D (tar will
                                 // recurse into them and emit their own
                                 // dumpdir); regular files Y if new/changed,
@@ -3737,22 +3453,11 @@ fn add_paths_to_builder_filter<W: Write>(
                         // spot entries that disappear between runs.
                         new_snapshot_dirs.insert(
                             dev_ino,
-                            IncrementalDirRecord {
-                                nfs: 0,
-                                mtime_sec: {
-                                    #[cfg(unix)]
-                                    {
-                                        use std::os::unix::fs::MetadataExt;
-                                        fs::metadata(path).map(|m| m.mtime()).unwrap_or(0)
-                                    }
-                                    #[cfg(not(unix))]
-                                    {
-                                        0
-                                    }
+                            snapshot::Directory {
+                                time: {
+                                    use std::os::unix::fs::MetadataExt;
+                                    (metadata.mtime(), metadata.mtime_nsec())
                                 },
-                                mtime_nsec: 0,
-                                dev: dev_ino.0,
-                                inode: dev_ino.1,
                                 name: path.clone(),
                                 children: combined.clone(),
                             },
@@ -4084,21 +3789,7 @@ fn add_paths_to_builder_filter<W: Write>(
             }
         }
     } // end incr_pass
-    // Update the listed-incremental snapshot for next run: stamp
-    // run time and flush the per-dir dumpdirs we computed during
-    // the walk. A future run keys into this by (dev, inode) to tell
-    // renamed/new/unchanged apart.
-    if let Some(path) = &args.listed_incremental {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let snap = IncrementalSnapshot {
-            time_sec: now.as_secs() as i64,
-            time_nsec: now.subsec_nanos() as i64,
-            dirs: new_snapshot_dirs,
-        };
-        let _ = snap.save(path);
-    }
+    packed.set_directories(new_snapshot_dirs);
     // --check-links: warn once per inode whose archived-peer count
     // fell short of its on-disk nlink count. GNU format: "tar: Missing
     // links to 'PATH'."
@@ -4239,7 +3930,11 @@ fn do_append(args: &Args) -> io::Result<()> {
 
     let written = std::rc::Rc::new(std::cell::Cell::new(end_pos));
     let mut builder = Builder::new(Records {
-        inner: Box::new(args.checkpoints.watch(file, true, args)),
+        inner: Box::new(args.checkpoints.watch(
+            compression::writer(Compression::None, file)?,
+            true,
+            args,
+        )),
         written: std::rc::Rc::clone(&written),
     });
 
@@ -4295,12 +3990,10 @@ fn do_append(args: &Args) -> io::Result<()> {
     } else {
         args
     };
-    let mut packed = Packed::default();
+    let mut packed = Packed::new();
     let result = add_paths_to_builder_filter(&mut builder, effective_args, filter, &mut packed);
     finish_archive(builder, &written, args)?;
-    if args.remove_files {
-        packed.remove();
-    }
+    packed.finish(args);
     result?;
     if not_found_in_archive {
         eprintln!("tar: Exiting with failure status due to previous errors");
@@ -5369,7 +5062,10 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
             return None;
         }
         file.read_exact(&mut start).ok()?;
-        program_from_magic(&start).map(str::to_string)
+        match Compressor::of_content(&start)? {
+            Compressor::Program(program) => Some(program.to_string()),
+            Compressor::BuiltIn(_) => None,
+        }
     });
     let mut child = None;
     let (reader, detected_compression): (Box<dyn Read>, Compression) = if let Some(buf) = mv_buffer
@@ -5400,40 +5096,23 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         child = Some(started);
         (Box::new(output), Compression::None)
     } else {
-        match args.file.as_deref() {
-            Some("-") | None => {
-                // stdin – need to buffer for magic detection
-                let mut buf = [0u8; 6];
-                let mut stdin = io::stdin().lock();
-                let n = stdin.read(&mut buf)?;
-                let magic_comp = detect_from_magic(&buf[..n]);
-                let chain: Box<dyn Read> =
-                    Box::new(io::Cursor::new(buf[..n].to_vec()).chain(stdin));
-                (chain, magic_comp)
-            }
-            Some(path) => {
-                let file = File::open(names::to_path(path))?;
-                let mut buf = [0u8; 6];
-                let mut reader = BufReader::new(file);
-                let n = reader.read(&mut buf)?;
-                let magic_comp = detect_from_magic(&buf[..n]);
-                let chain: Box<dyn Read> =
-                    Box::new(io::Cursor::new(buf[..n].to_vec()).chain(reader));
-                // The name says nothing: a.tar.gz can be an archive that is not compressed.
-                (chain, magic_comp)
-            }
-        }
+        // The name says nothing: a.tar.gz can be an archive that is not compressed.
+        let mut input: Box<dyn Read> = match args.file.as_deref() {
+            Some("-") | None => Box::new(io::stdin().lock()),
+            Some(path) => Box::new(BufReader::new(File::open(names::to_path(path))?)),
+        };
+        let mut start = Vec::new();
+        input.by_ref().take(6).read_to_end(&mut start)?;
+        let compression = match Compressor::of_content(&start) {
+            Some(Compressor::BuiltIn(compression)) => compression,
+            _ => Compression::None,
+        };
+        (Box::new(io::Cursor::new(start).chain(input)), compression)
     };
 
     let compression = explicit_compression.unwrap_or(detected_compression);
 
-    let decompressed: Box<dyn Read> = match compression {
-        Compression::None => reader,
-        Compression::Gzip => Box::new(GzDecoder::new(reader)),
-        Compression::Bzip2 => Box::new(BzDecoder::new(reader)),
-        Compression::Xz => Box::new(XzDecoder::new(reader)),
-    };
-
+    let decompressed = compression::reader(compression, reader);
     let decompressed = args.checkpoints.watch(decompressed, false, args);
 
     let read = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -5443,7 +5122,8 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
     };
     let mut start = Vec::new();
     decompressed.by_ref().take(512).read_to_end(&mut start)?;
-    if start.is_empty() {
+    // `gzip < /dev/null` makes an archive without members.
+    if start.is_empty() && detected_compression == Compression::None && child.is_none() {
         eprintln!("tar: This does not look like a tar archive");
         eprintln!("tar: Exiting with failure status due to previous errors");
         process::exit(2);

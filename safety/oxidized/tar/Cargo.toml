@@ -9,15 +9,15 @@ name = "tar"
 path = "src/main.rs"
 
 [dependencies]
-bzip2 = "0.5"
+bzip2 = "0.6"
 flate2 = "1"
 libc = "0.2"
+lzma-rust2 = "0.15"
 regex = "1.12.3"
 regex-automata = "0.4"
 tar = "0.4"
 uzers = "0.12.2"
 walkdir = "2"
-xz2 = "0.1"
 
 [profile.release]
 strip = true

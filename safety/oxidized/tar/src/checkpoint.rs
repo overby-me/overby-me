@@ -5,6 +5,7 @@ use std::io::{self, Read, Write};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use crate::compression::Finish;
 use crate::{Args, metadata, names, output, totals};
 
 /// In records, if there is only an action.
@@ -218,6 +219,12 @@ impl<W: Write> Write for Stream<W> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
+    }
+}
+
+impl Finish for Stream<Box<dyn Finish>> {
+    fn finish(self: Box<Self>) -> io::Result<()> {
+        self.inner.finish()
     }
 }
 

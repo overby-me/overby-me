@@ -11,9 +11,14 @@ Trajectory: 92 → 172 → 182 → 187 → 191 → 195 → 200 → 206 → 209 �
 
 - **`--remove-files` removed files that are not in the archive**: those of `--exclude`, those that could not be read, and the archive
   itself if it was in the directory. Also when the compressor had failed. Now only what is in the archive goes, after it is complete.
+- **Archives of several compressed parts were cut off after the first one**, such as those of `pbzip2`, or `cat a.tar.gz b.gz`.
+- bzip2 and xz are written in Rust now. No library in C is left.
 - **`--diff -C DIR` compared nothing** and said that all is the same. It knows types, owners, modes, times and links now.
 - **Files with holes from archives in the format `posix`** were unpacked with their map as content.
 - **`--mode=0600` did nothing**, `--owner=nobody` gave the files to root, and `--checkpoint DIR` took the directory for a number.
+- **The file of `--listed-incremental` is one that GNU tar can read**, and the other way round. Before, a backup that went on from one of the
+  other tar was a whole one, or an error. It has the time when the backup started, not when it ended, notices changed modes and files that
+  were moved in, and is written only after the archive. Start with `--level=0` where ours has written the file before.
 - `-w` asks. It did nothing.
 - File names that are not UTF-8.
 - `--newer`, `--newer-mtime`, `--exclude-ignore`, `--exclude-vcs-ignores`, `--ignore-zeros`, `--hard-dereference`, `--occurrence=N`,
