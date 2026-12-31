@@ -14,7 +14,8 @@ This serves as both a proof-of-concept for an oxidized Linux distribution and as
 |-----------|-----------|-----------------|--------|--------|
 | Init / service manager | [systemd](https://github.com/systemd/systemd) | [oxidized-systemd](../systemd) | [`systemd.nix`](systemd.nix) | ✅ Active |
 | Privilege escalation | [sudo](https://www.sudo.ws/) | [sudo-rs](https://github.com/trifectatechfoundation/sudo-rs) | [`sudo.nix`](sudo.nix) | ✅ Active |
-| Shell | [bash](https://www.gnu.org/software/bash/) | [brush](https://github.com/reubeno/brush) | [`bash.nix`](bash.nix) | 🚧 Experimental |
+| Shell of scripts | [bash](https://www.gnu.org/software/bash/) | [oxidized-bash](../bash) | [`bash.nix`](bash.nix) | ✅ Active |
+| grep, sed, awk, tar, gzip, xz | GNU, [XZ Utils](https://tukaani.org/xz/) | [grep](../grep), [sed](../sed), [awk](../awk), [tar](../tar), [gzip](../gzip), [xz](../xz) | [`utilities.nix`](utilities.nix) | ✅ Active |
 | Core utilities | [coreutils](https://www.gnu.org/software/coreutils/) | [uutils](https://github.com/uutils/coreutils) | [`coreutils.nix`](coreutils.nix) | 🚧 Experimental |
 
 Modules marked **Active** are enabled in the default `rust-nixos` configuration. **Experimental** modules are available but commented out in [`default.nix`](default.nix) pending further integration work.
@@ -27,7 +28,12 @@ systemd does not need that: `systemd.nix` sets `systemd.package = pkgs.oxidized-
 
 Two modules are for real machines, where upstream's systemd stays what boots by default. [`rung1.nix`](rung1.nix) swaps the programs of single services. [`rung2.nix`](rung2.nix) puts oxidized-systemd as a whole into an entry of its own in the boot menu, so that every restart leads back. [`faults.nu`](faults.nu) lists what went wrong during a boot.
 
-The `bash.nix` module is more involved — it builds a small C wrapper that translates bash's CLI conventions (single-character flags like `-eu`) into brush's option syntax, handles signal setup for serial consoles, and `execv`s into brush.
+`bash.nix` and `utilities.nix` replace the packages wherever NixOS or a package names them by their path. [`replacement.nix`](replacement.nix) keeps the scripts of the originals that ours do not have, like `zgrep`. What still is in C:
+
+- **The shell of people who log in** is bash. Ours reads neither `/etc/profile` nor `~/.bashrc`, and has no line editing and no history.
+- **The initrd** is packed before anything is replaced, and has the originals.
+- **`xz`** is a program in Rust around liblzma, which is C.
+- **make** is in no NixOS system, so there is nothing to replace.
 
 ## Configurations
 
@@ -67,7 +73,7 @@ just test
 just test-interactive
 ```
 
-[`nixos-test.nix`](nixos-test.nix) has `systemd.nix` and `sudo.nix` in its machine, not the experimental modules. [`rung1-test.nix`](rung1-test.nix) boots upstream's systemd with the services of `rung1.nix`. [`rung2-test.nix`](rung2-test.nix) goes through the boot menu and back, and changes PID 1 in both directions while the system runs.
+[`nixos-test.nix`](nixos-test.nix) has `systemd.nix` and `sudo.nix` in its machine. [`utilities-test.nix`](utilities-test.nix) does the same with `bash.nix` and `utilities.nix` as well, looks for originals that are left, and at archives, users and devices as root. [`compare/`](compare) runs 247 everyday command lines with the originals and with ours. [`rung1-test.nix`](rung1-test.nix) boots upstream's systemd with the services of `rung1.nix`. [`rung2-test.nix`](rung2-test.nix) goes through the boot menu and back, and changes PID 1 in both directions while the system runs.
 
 ### Analysis
 
@@ -90,9 +96,13 @@ rust-nixos/
 ├── base.nix         # Shared NixOS config (QEMU guest, networkd, resolved, users)
 ├── systemd.nix      # systemd → oxidized-systemd replacement
 ├── sudo.nix         # sudo → sudo-rs replacement
-├── bash.nix         # bash → brush replacement (experimental)
+├── bash.nix         # The bash of scripts → oxidized-bash
+├── utilities.nix    # grep, sed, awk, tar, gzip, xz → ours
+├── replacement.nix  # What the two put in the place of a package
 ├── coreutils.nix    # coreutils → uutils replacement (experimental)
 ├── nixos-test.nix   # VM test of systemd.nix and sudo.nix
+├── utilities-test.nix # The same with bash.nix and utilities.nix
+├── compare/         # Command lines with the originals and with ours
 ├── rung1.nix        # Single services of oxidized-systemd under upstream's PID 1
 ├── rung1-test.nix   # VM test of rung1.nix
 └── justfile         # Build, run, and test commands

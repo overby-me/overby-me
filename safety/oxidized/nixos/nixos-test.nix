@@ -3,15 +3,23 @@
 # The tests that nixpkgs has for its systemd run with ours, too: see ../systemd/nixos.
 #
 # Run with: nix build .#checks.x86_64-linux.oxidized-nixos-boot
-{pkgs}:
+{
+  pkgs,
+  name ? "oxidized-nixos-boot",
+  # More for the machine, and what to do with it before it is switched off.
+  modules ? [],
+  script ? "",
+}:
 pkgs.testers.nixosTest {
-  name = "oxidized-nixos-boot";
+  inherit name;
 
   nodes.machine = {
-    imports = [
-      ./systemd.nix
-      ./sudo.nix
-    ];
+    imports =
+      [
+        ./systemd.nix
+        ./sudo.nix
+      ]
+      ++ modules;
 
     networking.useNetworkd = true;
     services.resolved.enable = true;
@@ -134,6 +142,7 @@ pkgs.testers.nixosTest {
         assert before == machine.succeed("systemctl show -P MainPID systemd-logind"), "logind was restarted"
         machine.succeed("loginctl --no-legend list-sessions | grep alice")
 
+    ${script}
     machine.succeed("test -z \"$(systemctl --failed --plain --no-legend)\"")
     machine.shutdown()
   '';

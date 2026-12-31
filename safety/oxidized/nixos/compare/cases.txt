@@ -1,0 +1,248 @@
+# One command line per line, see compare.nu. The files that they use are there as well.
+grep --label x -c a in
+grep --file pats in
+grep --regexp a in
+grep -f pats in
+grep -f - in < pats
+grep --count a in in2
+grep --col=always a in
+grep --color a in
+grep --color=auto a in
+grep --max-count 1 a in
+grep --after-context 1 b in
+grep -A1 -B1 c in
+grep -C 1 c in
+grep --exclude '*2' a in in2
+grep -r a dir
+grep -rn a dir | sort
+grep -rl a dir | sort
+grep -rL a dir | sort
+grep -r --include '*.txt' a dir
+grep -r --exclude-dir sub a dir
+grep -rh a dir | sort
+grep -R a dir | sort
+grep -E 'a|b' in
+grep -E '^(a|b)+$' in
+grep -E 'a{2,}' in
+grep -oE '[0-9]+' in
+grep -P '\d+' in
+grep -F 'a.b' in
+grep -Fx 'abc' in
+grep -w abc in
+grep -i ABC in
+grep -v a in
+grep -c a in
+grep -q a in; echo $?
+grep -q zzz in; echo $?
+grep zzz in; echo $?
+grep a missing; echo $?
+grep -s a missing; echo $?
+grep -H a in
+grep -h a in in2
+grep -l a in in2
+grep -L a in in2
+grep -z a nul | tr '\0' ,
+grep -Z -l a in | od -c
+grep '\bab' in
+grep '\<abc\>' in
+grep 'a\+' in
+grep 'a\?b' in
+grep '\(a\)\1' in
+grep '[[:space:]]' in
+grep '[[:digit:]]\{2\}' in
+grep -e a -e b in
+grep -- -x in; echo $?
+grep a in -n
+grep -nob a in
+grep '' in | wc -l
+grep a bin; echo $?
+grep -a a bin | od -c
+grep -c '' nonl
+grep --no-such in; echo $?
+grep; echo $?
+echo abc | grep -o b
+echo abc | grep a -
+egrep 'a|b' in; echo $?
+fgrep a.b in; echo $?
+sed --expression 's/a/X/' in
+sed --expression='s/a/X/g' in
+sed -e 's/a/X/' -e 's/b/Y/' in
+sed -n 2p in
+sed --quiet 2p in
+sed -n '2,3p' in
+sed -n '/abc/,/n=/p' in
+sed '2d' in
+sed '/abc/d' in
+sed '$d' in
+sed '1i\new' in
+sed '1a new' in
+sed '2c\new' in
+sed 's/\(a\)\(b\)/\2\1/' in
+sed -E 's/(a)(b)/\2\1/' in
+sed -r 's/(a)(b)/\2\1/' in
+sed 's|a|/|g' in
+sed 's/a/&&/g' in
+sed 's/a/x/2' in
+sed 's/A/x/Ig' in
+sed 's/a/\n/' in
+sed 's/.*/\U&/' in
+sed 'y/abc/xyz/' in
+sed -s -n '$p' in in2
+sed -n '$=' in
+sed = in
+sed 'N;s/\n/,/' in
+sed ':a;N;$!ba;s/\n/,/g' in
+sed -n 'l' in
+sed '1~2d' in
+sed '0,/a/s//X/' in
+sed --in-place 's/a/X/' in; cat in
+sed -i.bak 's/a/X/' in; cat in in.bak
+sed -i -e 's/a/X/' in in2; cat in in2
+sed -f script in
+sed --file script in
+sed -z 's/\n/,/g' in
+sed 5q in; sed '2q3' in; echo $?
+sed 's/a/x/w out' in > /dev/null; cat out
+sed 'r in2' in
+sed --posix 's/a/x/' in
+sed --null-data 's/a/x/' nul | tr '\0' ,
+sed -u 1q in
+sed --line-length 5 -n l in
+sed --help > /dev/null; echo $?
+sed 's/a/x/' missing; echo $?
+sed 's/a'; echo $?
+sed -e; echo $?
+sed -n '/a/{p;q}' in
+sed '/^$/d;s/^/  /' in
+sed "s/n=\([0-9]*\)/m=\1/;t;d" in
+awk '{print $1}' in
+awk -F: '{print $2}' col
+awk -F ':' -v OFS=- '{$1=$1; print}' col
+awk 'BEGIN{x=1; print x+1}'
+awk 'NR==2' in
+awk 'END{print NR}' in
+awk '/abc/{c++} END{print c+0}' in
+awk '{a[$1]++} END{for(k in a) print k, a[k]}' in | sort
+awk '{printf "%-5s|%5d\n", $1, NR}' in
+awk 'BEGIN{printf "%x %o %e %c\n", 255, 8, 3.5, 65}'
+awk 'BEGIN{print substr("hello",2,3), index("abc","c"), length("abcd")}'
+awk 'BEGIN{print toupper("a") tolower("B")}'
+awk '{gsub(/a/,"X"); print}' in
+awk '{print gensub(/(a)(b)/,"\\2\\1","g")}' in
+awk 'BEGIN{n=split("a,b,c",x,","); print n, x[2]}'
+awk 'BEGIN{while(("echo a; echo b" | getline l)>0) print "got " l}'
+awk 'BEGIN{print ENVIRON["FOO"]}'
+awk 'BEGIN{print ARGC, ARGV[1]}' x
+awk -f prog.awk in
+awk --field-separator : '{print $1}' col
+awk --assign v=3 'BEGIN{print v}'
+awk 'BEGIN{exit 3}'; echo $?
+awk 'BEGIN { print strftime("%Y", 0, 1) }'
+awk 'BEGIN{print 1e6, 0.1+0.2, 100000000000}'
+awk 'BEGIN{print "b" > "out"; close("out"); while((getline l < "out")>0) print l}'
+awk '{print $NF}' in
+awk 'BEGIN{RS=""}{print NR": "$1}' para
+awk 'length > 3' in
+awk 'match($0,/[0-9]+/){print RSTART, RLENGTH}' in
+awk 'BEGIN{print and(12,10), or(12,10), xor(12,10)}'
+awk 'BEGIN{print systime() > 1000}' ; cat 1000
+awk '{' in; echo $?
+gzip -c in | gzip -dc
+gzip in; ls in*; gunzip in.gz; ls in*
+gzip -k in; ls in*
+gzip --keep --best in; ls in*
+gzip --suffix .z in; ls in*
+gzip -S .z in; ls in*
+gzip -9n in; ls in*
+gzip -l in.absent; echo $?
+gzip -t in; echo $?
+gzip -k in; gzip -t in.gz; echo $?
+gzip -k in; gzip -k in < /dev/null; echo $?
+gzip -k in; gzip -f in; ls in*
+gzip -r dir; find dir -type f | sort
+gzip -cr dir | wc -c | grep -c .
+zcat in; echo $?
+gzip -k in; zcat in.gz
+gzip -k in; zcat in
+gzip -k in; chmod 600 in.gz; rm in; gzip -d in.gz; stat -c %a in
+gzip -k in; stat -c %Y in in.gz | uniq | wc -l
+gzip --no-such; echo $?
+cat in | gzip | gzip -d
+gzip -q -k in; gzip -lq in.gz | wc -l
+xz -k in; ls in*; xz -dc in.xz
+xz in; ls in*; unxz in.xz; ls in*
+xz --format xz -k in; ls in*
+xz --format lzma -k in; ls in*; lzcat in.lzma
+xz -T 1 -k in; ls in*
+xz --threads 1 -k in; ls in*
+xz --threads=0 -9e -c in | xz -d
+xz -c in | xzcat
+xz --suffix .x -k in; ls in*
+xz -k in; xz -t in.xz; echo $?
+xz -t in; echo $?
+xz -k in; xz -l in.xz | wc -l
+xz --check crc32 -c in | xz -d
+xz --memlimit-decompress 64MiB -c in | xz -d
+xz --no-such; echo $?
+tar --file a.tar -c in in2; tar --list --file a.tar
+tar --create --file=a.tar --directory dir .; tar tf a.tar | sort
+tar cf a.tar dir; mkdir o; tar xf a.tar --directory o; find o | sort
+tar czf a.tgz dir; tar tzf a.tgz | sort; tar tf a.tgz | sort
+tar cJf a.txz dir; tar tf a.txz | sort
+tar cf a.tar --exclude '*.txt' dir; tar tf a.tar | sort
+tar cf a.tar --exclude=sub dir; tar tf a.tar | sort
+tar cf a.tar --transform 's,^dir,new,' dir; tar tf a.tar | sort
+tar cf a.tar --owner root --group root in; tar tvf a.tar | awk '{print $2}'
+tar cf a.tar --owner=0 --group=0 --numeric-owner --mtime @1 --sort name dir; sha256sum < a.tar
+tar cf a.tar --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner --format=gnu dir in; sha256sum < a.tar
+tar cf a.tar --mode u=rwX,go=rX dir; tar tvf a.tar | awk '{print $1,$6}' | sort
+tar cf a.tar -T list; tar tf a.tar
+tar cf a.tar --files-from list; tar tf a.tar
+tar cf - in | tar xOf -
+tar cf a.tar dir; tar xf a.tar --strip-components 1 --one-top-level=q; find q | sort
+tar cf a.tar in; tar rf a.tar in2; tar tf a.tar
+tar cf a.tar missing; echo $?
+tar xf missing.tar; echo $?
+tar tf in; echo $?
+tar --no-such; echo $?
+tar -cf a.tar -C dir a.txt -C .. in; tar tf a.tar
+tar --zstd -cf a.zst in; tar tf a.zst
+tar --use-compress-program gzip -cf a.gz in; tar tzf a.gz
+tar cf a.tar in; tar df a.tar; echo $?; echo y >> in; tar df a.tar; echo $?
+tar cvf a.tar in dir | sort
+tar cf a.tar in dir; tar xvf a.tar dir | sort
+tar cf a.tar dir; tar tf a.tar dir/sub
+tar cf a.tar dir; tar xf a.tar nothing; echo $?
+tar cf a.tar dir; tar tf a.tar --wildcards '*.txt' | sort
+tar czf - dir | tar tzf - | sort
+tar caf a.tar.xz in; xz -t a.tar.xz; echo $?
+tar --posix -cf a.tar in; tar tf a.tar
+tar --format=pax -cf a.tar in; tar tf a.tar
+tar --format=ustar -cf a.tar in; tar tf a.tar
+tar cf a.tar --remove-files in2; ls in2; tar tf a.tar
+tar --xattrs --acls -cf a.tar in; tar tf a.tar
+sed N in; sed n in; sed -n n in; sed '$!N;P;D' in
+sed --posix N in; sed --posix n in
+sed 'N;s/\n/+/' nonl in2; sed -s 'N;s/\n/+/;$s/$/END/' nonl in2
+sed -n '$=' nonl in2; sed -s -n '$=' nonl in2; sed F nonl in2
+sed 's/b/c/' nonl | od -c; sed '$a end' nonl; sed '$i end' nonl; sed '$r in2' nonl; sed p nonl
+sed 1q in; sed '3q7' in; sed 'a x' nonl; sed '2,3c new' in; sed '$!d' in in2
+echo 'aé ø 日' | sed 's/a/b/;s/ø/o/;s/日/&&/;y/é/e/'
+echo 'aéb' | sed 's/./-/g'; echo 'éa' | sed 's/.*/\U&/'; echo 'aéb' | sed 'y/éb/xy/'; echo 'aé' | sed -n l
+echo abc | sed 's/a/\xe9/;s/b/\d233/;s/c/\o351/' | od -An -tx1
+printf 'a\351b\n' | sed 's/a/c/' | od -An -tx1; printf 'a\351b\303\251\n' | sed 's/b/x/' | od -An -tx1
+echo a | sed 's/a/é/;a ø'; echo a | sed 'i\é'; echo aé | sed -n '/é/p'; echo aé | sed -n '/[éø]$/p'
+printf 'a\r\nb\r\n' | sed -u 's/a/c/' | od -c
+sed -n '/a/,/b/p;$!{/x/d}' in in2; sed '0~2d' in; sed '2,+1d' in; sed '2,~2d' in; sed '/abc/I,+1d' in
+sed -n '/b/{=;p}' in; sed 'x;G' in; sed -n 'H;${x;s/\n/,/g;p}' in; sed '$!{h;d};x;G' in
+sed w\ copy in > /dev/null; cat copy; sed -n '/a/w copy' in; cat copy
+awk '/é/' in; echo aé | awk '/é/'; echo 'aé ø' | awk '{print length, length($1), toupper($0), substr($0,2,1), index($0,"ø")}'
+echo 'aéb' | awk '{gsub(/é/,"e"); print}'; echo 'aé' | awk '{gsub(/./,"-"); print}'; echo é | awk '{printf "%c|%5s|%-3s|\n", $0, $0, $0}'
+printf 'a\351b\n' | awk '{print; sub(/a/,"c"); print}' | od -An -tx1; echo 'x:é:y' | awk -F: '{print $2}'; echo 'xéy' | awk -Fé '{print $2}'
+echo é | grep -o .; echo aéb | grep -c 'a.b'; echo É | grep -i é; echo é | grep -E '^[[:alpha:]]$'; echo é | grep -w é
+awk 'BEGIN{print "a"; fflush(); system("echo b"); print "c"}'; awk 'BEGIN{print "x" | "cat"; close("cat"); print "y"}'
+awk 'BEGIN{while(i++<3) print i > "/dev/stderr"}' 2>&1; awk '{print > "copy"} END{close("copy"); while((getline x < "copy")>0) n++; print n}' in
+seq 3 | awk 'NR==1{getline; print "g", $0} {print}'; seq 5 | awk 'NR==2{next} NR==4{exit 5} {print} END{print "end"}'; echo $?
+echo 'É ø 1' | grep -oE '[[:upper:]]'; echo 'É ø 1' | grep -oE '[[:alnum:]]+'; echo 'Éa' | sed 's/[[:upper:]]/x/;s/[[:lower:]]/y/'; echo 'éa1' | awk '{gsub(/[[:alpha:]]/,"x"); print}'
+echo 'a.b,c' | sed 's/[[:punct:]]/ /g'; echo 'a b' | sed 's/[^[:space:]]/x/g'; echo 'aB' | sed 's/[^[:upper:][:digit:]]/x/g'
+printf 'a\nABC\nb\nc\n' | sed '/abc/I,+1d'; printf 'a\nABC\nb\n' | sed -n '/abc/Ip'; printf 'a\nABC\nb\n' | sed -nE '/ABC|b/Ip'

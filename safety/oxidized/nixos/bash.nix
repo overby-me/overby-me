@@ -1,29 +1,14 @@
-# bash → oxidized-bash replacement
+# The bash that runs scripts → oxidized-bash, also where NixOS and its packages name it by its path. The initrd is packed before
+# that and keeps bash.
 #
-# oxidized-bash is a Bash-compatible shell written in Rust that directly handles
-# standard bash flags (-e, -u, -c, -o pipefail, etc.), [[ ]], arrays, (( )),
-# nameref, process substitution, and can source nixpkgs setup.sh.
-# No C wrapper needed — it's a drop-in replacement.
+# `bashInteractive`, the shell of people who log in, stays: ours reads neither /etc/profile nor ~/.bashrc, and has no line editing.
 {pkgs, ...}: let
-  # oxidized-bash already provides /bin/bash and /bin/sh
-  rustBash = pkgs.oxidized-bash;
-
-  # Create replacement packages with matching names for closure rewriting
-  mkRustBash = name:
-    pkgs.runCommand name {} ''
-      mkdir -p $out/bin
-      ln -s ${rustBash}/bin/bash $out/bin/bash
-      ln -s ${rustBash}/bin/sh $out/bin/sh
-    '';
+  replacement = import ./replacement.nix {inherit pkgs;};
 in {
   system.replaceDependencies.replacements = [
     {
-      original = pkgs.bashNonInteractive;
-      replacement = mkRustBash "bash-${rustBash.version}";
-    }
-    {
-      original = pkgs.bashInteractive;
-      replacement = mkRustBash "bash-interactive-${rustBash.version}";
+      oldDependency = pkgs.bashNonInteractive;
+      newDependency = replacement pkgs.bashNonInteractive pkgs.oxidized-bash;
     }
   ];
 }
