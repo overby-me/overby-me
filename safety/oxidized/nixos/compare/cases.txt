@@ -351,3 +351,11 @@ awk 'BEGIN{x=0; print 1/x; print "no"}'; echo $?; awk 'BEGIN{x=0; print 1%x}'; e
 for p in '^+a' '^*a' '(^+a)' '()+a' ')' 'a)' ')+' 'a{' '{' 'a{}' 'a{,2}' 'a{2,}' '^{2}a' '$*a' '[a-c-]' '[--a]' '[+--]' '[[.a.]b]' '[a&&b]' '[a~~b]' '\<a' 'a\>' '\ya' '\\x41' '\x41'; do printf '+a a{ a{} b{2}a aa) ab ] - & A \x41' | P="$p" awk '{r=ENVIRON["P"]; print match($0, r), RSTART, RLENGTH; print gsub(r, "<&>"), $0}'; echo "$p $?"; done
 for p in '+a' '(*a)' 'b|?a' '{2}a' '(' 'a{2' 'a{2,1}' 'a{32768}' '[qrs---tuv]' '[a-c-e]' '[z-a]' '[[:foo:]]' '[[.ab.]b]' '[a' '[]' '[\' 'a\' '[^[]\x5b' '[a-[:digit:]]'; do echo a | P="$p" awk '{print match($0, ENVIRON["P"])}'; echo "$p $?"; done
 awk 'BEGIN{print "early"} /a{2/{print}' in; echo $?; awk 'BEGIN{print "early"} /[z-a]/{print}' in; echo $?
+tar -cf a.tar in --directory dir a.txt; echo $?; tar -tf a.tar
+tar -cf a.tar in --directory=dir a.txt --directory=sub c.txt; echo $?; tar -tf a.tar
+tar -cf a.tar --directory=dir a.txt -C .. in; echo $?; tar -tf a.tar
+tar --directory dir -cf a.tar a.txt; echo $?; tar -tf dir/a.tar 2>/dev/null; ls
+tar -cf a.tar dir --exclude '*.txt'; echo $?; tar -tf a.tar | sort
+tar -cf a.tar dir --exclude='*.txt'; echo $?; tar -tf a.tar | sort
+tar -Hgnu -cf a.tar --pax-option user:=root in; echo $?; ls
+tar -cf a.tar --exclude '*.txt' dir in; tar -tf a.tar | sort; mkdir o; tar -xf a.tar --directory=o in; ls o; tar -xf a.tar -C o; ls o
