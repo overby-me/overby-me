@@ -4,6 +4,7 @@ mod expand;
 mod interpreter;
 mod lexer;
 mod parser;
+mod posix;
 
 use interpreter::Shell;
 use std::io::{self, BufRead, Write};

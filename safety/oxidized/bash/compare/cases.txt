@@ -615,3 +615,40 @@ echo "$(echo just in case)" $(echo in case) "$(echo --case a)" "$(echo x.case)";
 echo "$(case a in a) echo 1;; esac)" $(if true; then case b in (b) echo 2;; esac; fi) "$(echo x | case y in y) echo 3; esac)" "$( ;; case a in ;; b) echo no;; ;; a) case c in c) echo "4)";; esac;; ;; esac)"
 echo "$(for i in 1 2; do case $i in 1) echo a;; *) echo b; esac; done)" "$(! case a in a) false;; esac; echo $?)" "$({ case a in a) echo case; esac; })" "$(echo case; case a in a) echo b;; esac)"
 f() { case $1 in a) echo "$(case $2 in b) echo ab;; *) echo "a)"; esac)";; esac; }; f a b; f a c; x=$(case a in a|b) echo c;; esac); echo $x
+[[ a =~ \w ]]; echo $?; [[ w =~ \w ]]; echo $?; [[ a =~ "\w" ]]; echo $?; [[ '\w' =~ "\w" ]]; echo $?; p='\w'; [[ a =~ $p ]]; echo $?; [[ a =~ "$p" ]]; echo $?; [[ a =~ \\w ]]; echo $?; [[ '\w' =~ \\w ]]; echo $?
+x='a.b'; [[ $x =~ a.b ]]; echo $?; [[ axb =~ a\.b ]]; echo $?; [[ axb =~ 'a.b' ]]; echo $?; [[ a.b =~ a"."b ]]; echo $?; [[ axb =~ a[.]b ]]; echo $?; [[ 'a\b' =~ a[\\]b ]]; echo $?; [[ 'a b' =~ a\ b ]]; echo $?; [[ 'a]b' =~ a[]]b ]]; echo $?
+[[ foobar =~ (foo)(bar)? ]]; echo "${BASH_REMATCH[@]}|${#BASH_REMATCH[@]}"; [[ foo =~ (foo)(bar)? ]]; echo "${BASH_REMATCH[@]}|${#BASH_REMATCH[@]}"; [[ ab =~ a|ab ]]; echo "${BASH_REMATCH[0]}"; [[ abcd =~ (a|ab)(c|bcd) ]]; echo "${BASH_REMATCH[*]}"; [[ abab =~ (ab)\1 ]]; echo $? "${BASH_REMATCH[0]}"; r='(ab)\1'; [[ abab =~ $r ]]; echo $? "${BASH_REMATCH[0]}"; [[ zzz =~ a ]]; echo "${#BASH_REMATCH[@]}"
+v=1.2.3; [[ $v =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] && echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"; [[ user@host.com =~ ^[[:alnum:]._-]+@[[:alnum:].-]+$ ]]; echo $?; [[ "  x  " =~ ^[[:space:]]*([^[:space:]].*[^[:space:]]|[^[:space:]])[[:space:]]*$ ]]; echo "<${BASH_REMATCH[1]}>"; [[ é =~ ^[[:alpha:]]$ ]]; echo $?; [[ É =~ ^é$ ]]; echo $?; shopt -s nocasematch; [[ É =~ ^é$ ]]; echo $?; [[ FOO =~ foo ]]; echo $?
+p='('; [[ a =~ $p ]] 2>/dev/null; echo $?; p='[z-a]'; [[ a =~ $p ]] 2>/dev/null; echo $?; p='a{2,1}'; [[ a =~ $p ]] 2>/dev/null; echo $?; p='*'; [[ a =~ $p ]] 2>/dev/null; echo $?; [[ a =~ "" ]]; echo $?; [[ "" =~ ^$ ]]; echo $?; p='a{,2}'; [[ aaa =~ $p ]]; echo "${BASH_REMATCH[0]}"; p='\<foo\>'; [[ 'a foo b' =~ $p ]]; echo $?; p='\bfoo\b'; [[ 'a foo b' =~ $p ]]; echo $?; [[ $'a\nb' =~ a.b ]]; echo $?; [[ $'a\nb' =~ ^b ]]; echo $?
+s='key=value # c'; re='^([a-z]+)=([^#]*[^# ])[[:space:]]*(#.*)?$'; [[ $s =~ $re ]] && printf '%s\n' "${BASH_REMATCH[@]:1}"; re='[^/]+$'; [[ /a/b/c =~ $re ]]; echo "$BASH_REMATCH"; [[ 'x${y}z' =~ \$\{([a-z]+)\} ]]; echo "${BASH_REMATCH[1]}"; [[ 'a+b' =~ a\+b ]]; echo $?; [[ '(x)' =~ \((.)\) ]]; echo "${BASH_REMATCH[1]}"; [[ a-b =~ [a-z]-[a-z] ]]; echo $?; [[ 'a"b' =~ \" ]]; echo $?; [[ 0x1F =~ ^0[xX][[:xdigit:]]+$ ]]; echo $?
+q='a.b'; [[ 'xa.b' =~ x"$q" ]]; echo $?; [[ xacb =~ x"$q" ]]; echo $?; [[ xacb =~ x$q ]]; echo $?; [[ 'a<b' =~ a\<b ]]; echo $?; [[ 'a<b' =~ 'a<b' ]]; echo $?; [[ 'a>b' =~ a">"b ]]; echo $?; [[ 'x.y' =~ [\.] ]]; echo $?; [[ 'x\y' =~ [\.] ]]; echo $?; [[ 'x\y' =~ ["\."] ]]; echo $?; [[ 'a^b' =~ [\^] ]]; echo $?; [[ 'a]' =~ [\]] ]]; echo $?; [[ 'a-b' =~ ['a-z'] ]]; echo "$BASH_REMATCH"
+for e in '^[a-z]+$' '^\s*#' '\.(tar|tgz)(\.gz)?$' '^(--?[a-z-]+)(=(.*))?$' '^([^:]+):([^:]*)(:(.*))?$' '[0-9]{1,3}(\.[0-9]{1,3}){3}' '^$' '.*' '(a*)(b*)' '((a)(b))?c'; do for t in abc '  # c' x.tar.gz --foo=bar=1 -x a:b:c:d 10.20.30.40 '' c abcabc; do [[ $t =~ $e ]]; echo "$? ${#BASH_REMATCH[@]} $(printf '<%s>' "${BASH_REMATCH[@]}")"; done; done
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; echo a > ok > /nonexistent/x; echo after; cat ok; ls
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; echo a > ok 2> e < /nonexistent/x; echo after $?; cat ok e
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; set -C; echo a > f; echo b > f; echo after $?; cat f; echo c >| f; cat f; { echo d; echo e; } > g > f; echo $?; echo h; cat g
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; exec 2>&1; echo a > /; echo a > d/x/y; cat < d; : < /nonexistent; echo a > ''; echo a >> /; : <> /; ln -s l1 l2; ln -s l2 l1; cat < l1; echo x > /dev/full; echo $?
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; exec 2>&1; { echo in; } > ok > /nonexistent/x; echo after; f() { echo f; }; f > ok2 > /nonexistent/x; echo after; (echo s) > ok3 > /nonexistent/x; echo after; while read l; do echo $l; done < /nonexistent/x > ok4; echo after $?; ls
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; exec 2>&1; exec > /nonexistent/x; echo after; exec 5< /nonexistent/y; echo after
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; exec 2>&1; echo a &> /nonexistent/x; echo b; echo a &>> /; echo c
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; exec 2>&1; echo a > /dev/tcp/127.0.0.1/1; echo $?; echo a > /dev/tcp/127.0.0.1; echo $?; exec 3<>/dev/tcp/127.0.0.1/1; echo $?; cat < /dev/tcp/nosuchhost.invalid/80; echo $?; echo a > /dev/udp/127.0.0.1/9; echo $?; echo a > /dev/tcp/127.0.0.1/nosuchport; echo $?; echo a > /dev/tcp//80; echo $?
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; exec 2>&1; echo a > /dev/tcp/127.0.0.1/99999; echo $?; echo a > /dev/tcp/127.0.0.1/80/x; echo $?; (echo > /dev/tcp/localhost/1) 2>/dev/null || echo closed
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; echo a > /dev/stdout; echo b > /dev/stderr; cat < /dev/stdin <<< x; echo c > /dev/fd/1; echo d > /dev/fd/9; echo $?
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; exec 3>&1; echo a >&3 > ok; cat ok; echo b 3>&- >&3; echo $?; echo c >&3
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; echo a > ok; for i in 1 2 3; do echo $i > n$i > /nonexistent/x; done 2>/dev/null; echo end; ls; ls -l /proc/self/fd | wc -l
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; echo a 3> f; echo b >&3; echo $?; cat f; { echo c; } 4> g; echo d >&4; echo $?; exec 5> h; echo e >&5; exec 5>&-; echo f >&5; echo $?; cat h
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; exec {v}> f; echo a >&$v; exec {v}>&-; cat f; echo b >&$v; echo $?
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; f() { echo x; } > /nonexistent/x; f; echo $?; g() { echo y; } > ok; g; cat ok; for i in 1; do echo $i; done > /nonexistent/x; echo $?; if true; then echo t; fi > /nonexistent/x || echo failed
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; echo a > f; cat < f > g 2>&1; cat g; echo b >& h; cat h; ls nonesuch >& i; cat i | wc -l; echo c 2>&1 > j; cat j; echo d &>> j; cat j
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; set -C; ln -s f l; echo a > f; echo b > l; echo $?; cat f; echo c > /dev/null; echo $?; echo d &> f; echo $?; echo e >> f; cat f; echo g >& f; echo $?
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; cat < f 2>/dev/null; echo $?; cat 0< nonesuch; echo $?; : > a b; ls; >c; ls; > d/x < nonesuch; ls d | wc -l
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; exec 3< /etc/passwd; read -u 3 l; echo ${l%%:*}; { read a; read b; } <&3; echo ${a%%:*}; exec 3<&-; read -u 3 l; echo $?
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; echo hi | { cat; cat < /dev/null; }; (exec 1>&-; echo x) 2>/dev/null; echo $?; echo a >&2 2>/dev/null; echo b 2>&1 >/dev/null | wc -l
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; echo a > >(cat); wait; echo b 2> >(cat >&2); cat <(echo c) <(echo d); echo x | tee >(cat > t1) > t2; sleep 0.1; cat t1 t2
+cd "$(mktemp -d)"; mkdir d; echo a > d/f; echo 1 > "a b"; x="a b"; cat < $x; cat < "$x"; echo 2 > $x; echo $?; echo 3 > a*; cat a*; echo 4 > *; echo $?; ls
+cd "$(mktemp -d)"; exec 3>&1; { echo a; echo b >&3; } 3>&2 2>/dev/null; echo c; echo d >&3
+cd "$(mktemp -d)"; { exec 5>&1; } 6>&1; echo e >&5; echo $?; { exec 5>&-; echo f; } 5> x; echo g
+cd "$(mktemp -d)"; exec 7>&1 1>&2; echo x 2>/dev/null; exec 1>&7 7>&-; echo y; { exec 1> z; echo in; } ; echo out; cat z >&2
+cd "$(mktemp -d)"; exec < /dev/null; exec 4<&0; read a <<< q; exec 0<&4 4<&-; echo $a; { exec 0< /dev/null; cat; } < /etc/passwd; read b; echo $?
+cd "$(mktemp -d)"; { exec 10>&1; } > f; echo after; echo x >&10; cat f
+cd "$(mktemp -d)"; { exec 10>&1; echo in; } > f 2> g; echo after; echo y >&2 2>/dev/null; cat f
+cd "$(mktemp -d)"; { exec 10> h 11> i; echo in; } > f 2> g < /dev/null; echo after; echo a >&10; echo b >&11; cat h i

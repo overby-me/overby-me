@@ -19,7 +19,7 @@ A Bash-compatible shell written in Rust, targeting full compatibility with GNU B
 
 **77 of the 86 tests of bash 5.3 are run, and all 77 pass**, against the bash of the nixpkgs that this repository uses. The other nine are not run: `complete`, `dbg-support`, `dbg-support2`, `histexpand`, `history`, `intl`, `invocation`, `jobs` and `rsh`.
 
-[`compare/`](compare) runs 615 small scripts with bash and with this one, and output and exit status are the same. Of 4,311 shell scripts of a NixOS system, none is refused here that bash accepts. Scripts of NixOS run with it, see [`../nixos`](../nixos).
+[`compare/`](compare) runs 652 small scripts with bash and with this one, and output and exit status are the same. Of 4,311 shell scripts of a NixOS system, none is refused here that bash accepts. Scripts of NixOS run with it, see [`../nixos`](../nixos).
 
 It is a shell for scripts. For people it lacks line editing, history, `/etc/profile`, `~/.bashrc` and job control.
 
@@ -28,7 +28,6 @@ What is known to differ:
 - Extended patterns such as `@(a|b)` are always understood. bash refuses them without `shopt -s extglob`.
 - After a `$(` that is not closed, or has an error in it, the exit status can be another one.
 - `x=08; echo $((x + 1))` is 9, not an error.
-- `a|ab` in `[[ =~ ]]` fits the first alternative, not the longest.
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full fix history (300+ fixes across 117 phases).
 
@@ -120,7 +119,7 @@ done
 - [`nix`](https://crates.io/crates/nix) — Unix syscalls (process, signal, fd, poll)
 - [`glob`](https://crates.io/crates/glob) — Filename globbing
 - [`libc`](https://crates.io/crates/libc) — Low-level C bindings
-- [`regex-lite`](https://crates.io/crates/regex-lite) — Lightweight regex (for `=~` operator)
+- [`regex-automata`](https://crates.io/crates/regex-automata), [`fancy-regex`](https://crates.io/crates/fancy-regex): patterns, for `=~`
 
 ## License
 

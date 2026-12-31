@@ -4,8 +4,15 @@ All notable fixes to the bash test suite are documented here, grouped by phase.
 
 ## In a real system
 
-Scripts of NixOS run with this shell since then. `compare/` runs 615 small scripts with bash and with this one, and random ones that are only parsed.
+Scripts of NixOS run with this shell since then. `compare/` runs 652 small scripts with bash and with this one, and random ones that are only parsed.
 
+- **`echo a > file > /missing/file` swallowed the output of all that came after it**, as the first redirection stayed in force when the second one
+  failed. A number that was closed before, as in `echo a 3> file`, stayed open.
+- **`/dev/tcp/HOST/PORT` and `/dev/udp/HOST/PORT`** in redirections.
+- **`=~` has the patterns of POSIX**: the longest match, `[[:alpha:][:digit:]]`, `\<`, `\w`, references such as `(a)\1`, and an error for what is
+  no pattern. What is quoted stands for itself, also in brackets.
+- A function does not run if its own redirection fails. `set -C` protects what a link leads to.
+- Reasons other than a missing file are named: "Too many levels of symbolic links", "No space left on device".
 - **After a syntax error nothing more is executed**, not even what is before it on the same line. Before, the rest of the script ran after some errors.
 - **`"$(echo {a,b})"`, `"$( { a; } )"` and `"$(echo in case)"`** ended the script, as a `}` or the word `case` in a substitution was taken for something else.
 - **`$(< file)`** was empty if there was no space before the name, and ended the script if the file was not there. A command, a pipe or a redirection can follow.

@@ -532,14 +532,12 @@ fn quote_assoc_key(key: &str) -> String {
     }
 }
 
-fn io_error_message(e: &std::io::Error) -> &'static str {
-    match e.kind() {
-        std::io::ErrorKind::NotFound => "No such file or directory",
-        std::io::ErrorKind::PermissionDenied => "Permission denied",
-        std::io::ErrorKind::AlreadyExists => "File exists",
-        std::io::ErrorKind::BrokenPipe => "Broken pipe",
-        std::io::ErrorKind::InvalidInput => "Invalid argument",
-        _ => "Input/output error",
+/// Without the number that Rust adds.
+pub(crate) fn io_error_message(e: &std::io::Error) -> String {
+    let message = e.to_string();
+    match message.split_once(" (os error") {
+        Some((message, _)) => message.to_string(),
+        None => message,
     }
 }
 

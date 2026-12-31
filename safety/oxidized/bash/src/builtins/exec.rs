@@ -376,7 +376,7 @@ pub(super) fn builtin_source(shell: &mut Shell, args: &[String]) -> i32 {
                 // POSIX mode with bare name (PATH search): include command name
                 // and use "file not found".  Paths with '/' use the regular format.
                 let msg = if e.kind() == std::io::ErrorKind::NotFound {
-                    "file not found"
+                    "file not found".to_string()
                 } else {
                     io_error_message(&e)
                 };

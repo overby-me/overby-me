@@ -553,10 +553,7 @@ impl Shell {
     /// Runs `$(< file)`, and returns its status.
     fn print_file(&mut self, redirection: Redirection, line: usize) -> i32 {
         self.vars.insert("LINENO".to_string(), line.to_string());
-        if let Err(message) = self.setup_redirections(&[redirection]) {
-            if !message.is_empty() {
-                eprintln!("{}: {message}", self.error_prefix());
-            }
+        if self.setup_redirections(&[redirection]).is_none() {
             return 1;
         }
         // Like bash, no word about a file that can be opened but not read, such as a directory.

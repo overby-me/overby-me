@@ -1,5 +1,6 @@
 mod arithmetic;
 pub(crate) mod commands;
+mod network;
 mod pipeline;
 mod redirects;
 mod signals;
@@ -533,6 +534,7 @@ pub struct Shell {
     /// Set to true when {var} fd allocation failed (e.g. ulimit too low).
     /// The redirect handler checks this to emit a secondary target-file error.
     pub redir_alloc_failed: bool,
+    fd_copies: Vec<redirects::FdCopy>,
     pub in_pipeline_child: bool,
     pub in_foreground_wait: bool, // suppress SIGCHLD trap during foreground waits
     pub dash_c_mode: bool,
@@ -774,6 +776,7 @@ impl Shell {
             shopt_options: HashMap::new(),
             varredir_close_fds: Vec::new(),
             redir_alloc_failed: false,
+            fd_copies: Vec::new(),
             in_pipeline_child: false,
             in_foreground_wait: false,
             dash_c_mode: false,

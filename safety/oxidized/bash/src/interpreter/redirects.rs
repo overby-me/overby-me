@@ -1,4 +1,28 @@
+use std::cell::RefCell;
+use std::os::fd::{AsRawFd, IntoRawFd, RawFd};
+use std::rc::Rc;
+
 use super::*;
+
+/// The numbers that were replaced, each with a copy of what it was.
+pub(super) type SavedFds = Vec<(i32, FdCopy)>;
+
+/// The number that the copy has now, and before it those that the script has taken for itself since. Without any if there was
+/// nothing to copy.
+#[derive(Clone, Default)]
+pub(super) struct FdCopy(Rc<RefCell<Vec<RawFd>>>);
+
+impl FdCopy {
+    pub(super) fn close(self) {
+        for number in self.0.take() {
+            nix::unistd::close(number).ok();
+        }
+    }
+}
+
+fn copy_fd(fd: i32) -> nix::Result<RawFd> {
+    nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(10))
+}
 
 impl Shell {
     fn dup_error_message(raw_target: &str, e: &nix::Error) -> String {
@@ -21,13 +45,83 @@ impl Shell {
         names.pop().filter(|_| names.is_empty())
     }
 
-    pub(super) fn setup_redirections(
+    /// What was there before, for `restore_redirections`. None after a message, and then everything is as it was.
+    pub(super) fn setup_redirections(&mut self, redirections: &[Redirection]) -> Option<SavedFds> {
+        let mut saved = Vec::new();
+        match self.apply_redirections(redirections, &mut saved) {
+            Ok(()) => Some(saved),
+            Err(message) => {
+                // It goes to where standard error leads by now.
+                if !message.is_empty() {
+                    eprintln!("{}: {message}", self.error_prefix());
+                }
+                self.restore_redirections(saved);
+                None
+            }
+        }
+    }
+
+    /// Opens a file for one of the kinds with a name.
+    fn open_target(&mut self, target: &str, kind: &RedirectKind) -> Result<RawFd, String> {
+        let describe = |e: &std::io::Error| crate::builtins::io_error_message(e);
+        if let Some(socket) = network::connect(target) {
+            return socket.map_err(|problem| match problem {
+                network::Problem::Name(name, reason) => {
+                    eprintln!("{}: {name}: {reason}", self.error_prefix());
+                    format!("{target}: Invalid argument")
+                }
+                network::Problem::Connection(e) => {
+                    let script = self.positional.first().map_or("bash", String::as_str);
+                    eprintln!("{script}: connect: {}", describe(&e));
+                    format!("{target}: {}", describe(&e))
+                }
+            });
+        }
+        let path = crate::builtins::to_os_string(target);
+        let is_kept = self.opt_noclobber
+            && matches!(kind, RedirectKind::Output | RedirectKind::OutputAll)
+            && std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file());
+        if is_kept {
+            return Err(format!("{target}: cannot overwrite existing file"));
+        }
+        let mut options = std::fs::OpenOptions::new();
+        match kind {
+            RedirectKind::Input => options.read(true),
+            RedirectKind::ReadWrite => options.read(true).write(true).create(true),
+            RedirectKind::Append | RedirectKind::AppendAll => options.create(true).append(true),
+            _ => options.write(true).create(true).truncate(true),
+        };
+        let file = options.open(path);
+        file.map(IntoRawFd::into_raw_fd)
+            .map_err(|e| format!("{target}: {}", describe(&e)))
+    }
+
+    /// Keeps what `fd` is, or that it is closed.
+    fn save_fd(&mut self, fd: i32, saved: &mut SavedFds) {
+        self.fd_copies.retain(|copy| Rc::strong_count(&copy.0) > 1);
+        let has_number = |copy: &&FdCopy| copy.0.borrow().last() == Some(&fd);
+        if let Some(copy) = self.fd_copies.iter().find(has_number) {
+            // The script wants the number that a copy has.
+            if let Ok(number) = copy_fd(fd) {
+                copy.0.borrow_mut().push(number);
+                saved.push((fd, FdCopy::default()));
+            }
+            return;
+        }
+        let copy = match copy_fd(fd) {
+            Ok(number) => FdCopy(Rc::new(RefCell::new(vec![number]))),
+            Err(nix::Error::EBADF) => FdCopy::default(),
+            Err(_) => return,
+        };
+        self.fd_copies.push(copy.clone());
+        saved.push((fd, copy));
+    }
+
+    fn apply_redirections(
         &mut self,
         redirections: &[Redirection],
-    ) -> Result<Vec<(i32, std::os::unix::io::RawFd)>, String> {
-        use std::os::unix::io::{AsRawFd, IntoRawFd};
-
-        let mut saved = Vec::new();
+        saved: &mut SavedFds,
+    ) -> Result<(), String> {
         let is_var_fd = |redir: &Redirection| matches!(&redir.fd, Some(RedirFd::Var(_)));
 
         for redir in redirections {
@@ -47,7 +141,6 @@ impl Shell {
                 match self.redirection_target(&redir.target) {
                     Some(name) => name,
                     None => {
-                        self.restore_redirections(saved);
                         return Err(format!("{raw_target}: ambiguous redirect"));
                     }
                 }
@@ -62,186 +155,57 @@ impl Shell {
             ) && crate::expand::take_arith_error()
             {
                 self.last_status = 1;
-                self.restore_redirections(saved);
                 return Err(String::new());
             }
 
             match &redir.kind {
-                RedirectKind::Output | RedirectKind::Clobber => {
-                    let (fd, var_fail) = match self.resolve_redir_fd(&redir.fd, 1) {
-                        Ok(fd) => (fd, false),
-                        Err(fd) => (fd, true),
-                    };
-                    let alloc_failed = self.redir_alloc_failed;
-                    self.redir_alloc_failed = false;
-                    if !is_var_fd(redir)
-                        && let Ok(saved_fd) =
-                            nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(10))
-                    {
-                        saved.push((fd, saved_fd));
+                RedirectKind::Output
+                | RedirectKind::Clobber
+                | RedirectKind::Append
+                | RedirectKind::Input
+                | RedirectKind::ReadWrite => {
+                    let is_input =
+                        matches!(redir.kind, RedirectKind::Input | RedirectKind::ReadWrite);
+                    let (fd, var_fail) =
+                        match self.resolve_redir_fd(&redir.fd, if is_input { 0 } else { 1 }) {
+                            Ok(fd) => (fd, false),
+                            Err(fd) => (fd, true),
+                        };
+                    let alloc_failed = std::mem::take(&mut self.redir_alloc_failed);
+                    if !is_var_fd(redir) {
+                        self.save_fd(fd, saved);
                     }
-
-                    // For /dev/fd/N targets (from process substitution), dup directly
-                    let raw_fd = if let Some(src_fd) = target_str
+                    // A process substitution is open already, and this is its only use.
+                    let from_process = target_str
                         .strip_prefix("/dev/fd/")
-                        .and_then(|s| s.parse::<i32>().ok())
-                    {
-                        src_fd
-                    } else {
-                        // Check noclobber: > cannot overwrite existing file (>| can)
-                        if self.opt_noclobber
-                            && matches!(redir.kind, RedirectKind::Output)
-                            && std::path::Path::new(&target_str).exists()
-                            && !{
-                                use std::os::unix::fs::FileTypeExt;
-                                std::fs::symlink_metadata(&target_str)
-                                    .map(|m| {
-                                        m.file_type().is_char_device() || m.file_type().is_symlink()
-                                    })
-                                    .unwrap_or(false)
-                            }
-                        {
-                            return Err(format!("{}: cannot overwrite existing file", target_str));
-                        }
-                        std::fs::File::create(crate::builtins::to_os_string(&target_str))
-                            .map_err(|e| format!("{}: {}", target_str, Self::io_error_message(&e)))?
-                            .into_raw_fd()
+                        .filter(|_| !is_file && !is_input)
+                        .and_then(|number| number.parse().ok());
+                    let raw_fd = match from_process {
+                        Some(fd) => fd,
+                        None => self.open_target(&target_str, &redir.kind)?,
                     };
                     if raw_fd != fd {
-                        if let Err(e) = nix::unistd::dup2(raw_fd, fd) {
-                            nix::unistd::close(raw_fd).ok();
-                            if alloc_failed {
-                                let io_msg = "Invalid argument";
-                                self.restore_redirections(saved);
-                                return Err(format!("{}: {}", target_str, io_msg));
-                            }
-                            return Err(e.to_string());
-                        }
+                        let result = nix::unistd::dup2(raw_fd, fd);
                         nix::unistd::close(raw_fd).ok();
+                        if let Err(e) = result {
+                            // The cause is a limit that left no number for `{name}>`.
+                            return Err(match alloc_failed {
+                                true => format!("{target_str}: Invalid argument"),
+                                false => e.to_string(),
+                            });
+                        }
                     }
-                    // Clear CLOEXEC flag so child processes inherit this fd
-                    nix::fcntl::fcntl(
-                        fd,
-                        nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
-                    )
-                    .ok();
+                    // Commands inherit it.
+                    let flags = nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty());
+                    nix::fcntl::fcntl(fd, flags).ok();
                     if var_fail {
                         self.last_status = 1;
-                        self.restore_redirections(saved);
-                        return Err(String::new());
-                    }
-                }
-                RedirectKind::Append => {
-                    let (fd, var_fail) = match self.resolve_redir_fd(&redir.fd, 1) {
-                        Ok(fd) => (fd, false),
-                        Err(fd) => (fd, true),
-                    };
-                    let alloc_failed = self.redir_alloc_failed;
-                    self.redir_alloc_failed = false;
-                    if !is_var_fd(redir)
-                        && let Ok(saved_fd) =
-                            nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(10))
-                    {
-                        saved.push((fd, saved_fd));
-                    }
-
-                    let file = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(crate::builtins::to_os_string(&target_str))
-                        .map_err(|e| format!("{}: {}", target_str, Self::io_error_message(&e)))?;
-                    let raw_fd = file.into_raw_fd();
-                    if raw_fd != fd {
-                        if let Err(e) = nix::unistd::dup2(raw_fd, fd) {
-                            nix::unistd::close(raw_fd).ok();
-                            if alloc_failed {
-                                let io_msg = "Invalid argument";
-                                self.restore_redirections(saved);
-                                return Err(format!("{}: {}", target_str, io_msg));
-                            }
-                            return Err(e.to_string());
-                        }
-                        nix::unistd::close(raw_fd).ok();
-                    }
-                    nix::fcntl::fcntl(
-                        fd,
-                        nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
-                    )
-                    .ok();
-                    if var_fail {
-                        self.last_status = 1;
-                        self.restore_redirections(saved);
                         return Err(String::new());
                     }
                 }
                 RedirectKind::OutputAll | RedirectKind::AppendAll => {
-                    // &> or &>> — redirect both stdout and stderr to file
-                    // Save both fd 1 and fd 2
-                    if let Ok(saved_fd1) = nix::unistd::dup(1) {
-                        saved.push((1, saved_fd1));
-                    }
-                    if let Ok(saved_fd2) = nix::unistd::dup(2) {
-                        saved.push((2, saved_fd2));
-                    }
-
-                    let raw_fd = if matches!(redir.kind, RedirectKind::AppendAll) {
-                        std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(crate::builtins::to_os_string(&target_str))
-                            .map_err(|e| format!("{}: {}", target_str, Self::io_error_message(&e)))?
-                            .into_raw_fd()
-                    } else {
-                        std::fs::File::create(crate::builtins::to_os_string(&target_str))
-                            .map_err(|e| format!("{}: {}", target_str, Self::io_error_message(&e)))?
-                            .into_raw_fd()
-                    };
-                    nix::unistd::dup2(raw_fd, 1).map_err(|e| e.to_string())?;
-                    nix::unistd::dup2(raw_fd, 2).map_err(|e| e.to_string())?;
-                    nix::unistd::close(raw_fd).ok();
-                }
-                RedirectKind::Input => {
-                    let (fd, var_fail) = match self.resolve_redir_fd(&redir.fd, 0) {
-                        Ok(fd) => (fd, false),
-                        Err(fd) => (fd, true),
-                    };
-                    let alloc_failed = self.redir_alloc_failed;
-                    self.redir_alloc_failed = false;
-                    if !is_var_fd(redir)
-                        && let Ok(saved_fd) =
-                            nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(10))
-                    {
-                        saved.push((fd, saved_fd));
-                    }
-
-                    let file = std::fs::File::open(crate::builtins::to_os_string(&target_str))
-                        .map_err(|e| format!("{}: {}", target_str, Self::io_error_message(&e)))?;
-                    let raw_fd = file.into_raw_fd();
-                    if raw_fd != fd {
-                        if let Err(e) = nix::unistd::dup2(raw_fd, fd) {
-                            nix::unistd::close(raw_fd).ok();
-                            if alloc_failed {
-                                // The root cause is EINVAL from ulimit-limited
-                                // F_DUPFD, so always report "Invalid argument".
-                                let io_msg = "Invalid argument";
-                                self.restore_redirections(saved);
-                                return Err(format!("{}: {}", target_str, io_msg));
-                            }
-                            return Err(e.to_string());
-                        }
-                        nix::unistd::close(raw_fd).ok();
-                    }
-                    // Clear close-on-exec flag so child processes inherit this fd
-                    nix::fcntl::fcntl(
-                        fd,
-                        nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
-                    )
-                    .ok();
-                    if var_fail {
-                        self.last_status = 1;
-                        self.restore_redirections(saved);
-                        return Err(String::new());
-                    }
+                    let raw_fd = self.open_target(&target_str, &redir.kind)?;
+                    self.replace_both(raw_fd, saved)?;
                 }
                 RedirectKind::DupOutput => {
                     // For close operations ({v}>&-), read the variable's current
@@ -250,7 +214,6 @@ impl Shell {
                         match self.resolve_var_fd_for_close(&redir.fd) {
                             Ok(fd) => fd,
                             Err(name) => {
-                                self.restore_redirections(saved);
                                 return Err(format!("{}: ambiguous redirect", name));
                             }
                         }
@@ -259,26 +222,20 @@ impl Shell {
                     };
                     // Empty target from expansion is ambiguous redirect
                     if target_str.is_empty() {
-                        self.restore_redirections(saved);
                         return Err(format!("{}: ambiguous redirect", raw_target));
                     }
                     if target_str == "-" {
                         // Save fd before closing so it can be restored
-                        if !is_var_fd(redir)
-                            && let Ok(saved_fd) =
-                                nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(10))
-                        {
-                            saved.push((fd, saved_fd));
+                        if !is_var_fd(redir) {
+                            self.save_fd(fd, saved);
                         }
                         self.coproc_checkfd(fd);
                         nix::unistd::close(fd).ok();
                     } else if let Some(src_str) = target_str.strip_suffix('-') {
                         // Move fd: dup src to fd, then close src
                         if let Ok(src_fd) = src_str.parse::<i32>() {
-                            if let Ok(saved_fd) =
-                                nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(10))
-                            {
-                                saved.push((fd, saved_fd));
+                            if !is_var_fd(redir) {
+                                self.save_fd(fd, saved);
                             }
                             nix::unistd::dup2(src_fd, fd)
                                 .map_err(|e| Self::dup_error_message(&raw_target, &e))?;
@@ -287,48 +244,24 @@ impl Shell {
                         }
                     } else if let Ok(src_fd) = target_str.parse::<i32>() {
                         if src_fd < 0 {
-                            self.restore_redirections(saved);
                             return Err(format!("{}: ambiguous redirect", target_str));
                         }
                         // Validate the source fd exists BEFORE saving, so that
                         // the save (F_DUPFD_CLOEXEC) doesn't allocate the same
                         // fd number as src_fd, which would mask the error.
                         if nix::fcntl::fcntl(src_fd, nix::fcntl::FcntlArg::F_GETFD).is_err() {
-                            // Print the error BEFORE restoring redirections so
-                            // that it goes through any already-setup redirect
-                            // chain (e.g. 2>&1 piped to grep).
-                            let msg = Self::dup_error_message(&raw_target, &nix::Error::EBADF);
-                            eprintln!("{}: {}", self.error_prefix(), msg);
-                            self.restore_redirections(saved);
-                            return Err(String::new());
+                            return Err(Self::dup_error_message(&raw_target, &nix::Error::EBADF));
                         }
-                        if let Ok(saved_fd) =
-                            nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(10))
-                        {
-                            saved.push((fd, saved_fd));
+                        if !is_var_fd(redir) {
+                            self.save_fd(fd, saved);
                         }
                         nix::unistd::dup2(src_fd, fd)
                             .map_err(|e| Self::dup_error_message(&raw_target, &e))?;
                     } else if redir.fd.is_none() {
                         // >&word where word is not a number and no explicit fd —
                         // redirect both stdout and stderr to the file
-                        if let Ok(saved_fd1) = nix::unistd::dup(1) {
-                            saved.push((1, saved_fd1));
-                        }
-                        if let Ok(saved_fd2) = nix::unistd::dup(2) {
-                            saved.push((2, saved_fd2));
-                        }
-                        let file =
-                            std::fs::File::create(crate::builtins::to_os_string(&target_str))
-                                .map_err(|e| {
-                                    format!("{}: {}", target_str, Self::io_error_message(&e))
-                                })?;
-                        let raw = file.into_raw_fd();
-                        nix::unistd::dup2(raw, 1).ok();
-                        nix::unistd::dup2(raw, 2).ok();
-                        if raw != 1 && raw != 2 {
-                            nix::unistd::close(raw).ok();
-                        }
+                        let raw_fd = self.open_target(&target_str, &RedirectKind::OutputAll)?;
+                        self.replace_both(raw_fd, saved)?;
                     }
                 }
                 RedirectKind::DupInput => {
@@ -338,7 +271,6 @@ impl Shell {
                         match self.resolve_var_fd_for_close(&redir.fd) {
                             Ok(fd) => fd,
                             Err(name) => {
-                                self.restore_redirections(saved);
                                 return Err(format!("{}: ambiguous redirect", name));
                             }
                         }
@@ -346,29 +278,22 @@ impl Shell {
                         self.resolve_redir_fd(&redir.fd, 0).unwrap_or_else(|fd| fd)
                     };
                     if target_str.is_empty() {
-                        self.restore_redirections(saved);
                         return Err(format!("{}: ambiguous redirect", raw_target));
                     }
                     if target_str == "-" {
                         // Save fd before closing so it can be restored
-                        if !is_var_fd(redir)
-                            && let Ok(saved_fd) =
-                                nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(10))
-                        {
-                            saved.push((fd, saved_fd));
+                        if !is_var_fd(redir) {
+                            self.save_fd(fd, saved);
                         }
                         self.coproc_checkfd(fd);
                         nix::unistd::close(fd).ok();
                     } else if let Some(src_str) = target_str.strip_suffix('-') {
                         if let Ok(src_fd) = src_str.parse::<i32>() {
                             if src_fd < 0 {
-                                self.restore_redirections(saved);
                                 return Err(format!("{}: ambiguous redirect", target_str));
                             }
-                            if let Ok(saved_fd) =
-                                nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(10))
-                            {
-                                saved.push((fd, saved_fd));
+                            if !is_var_fd(redir) {
+                                self.save_fd(fd, saved);
                             }
                             nix::unistd::dup2(src_fd, fd)
                                 .map_err(|e| Self::dup_error_message(&raw_target, &e))?;
@@ -377,21 +302,15 @@ impl Shell {
                         }
                     } else if let Ok(src_fd) = target_str.parse::<i32>() {
                         if src_fd < 0 {
-                            self.restore_redirections(saved);
                             return Err(format!("{}: ambiguous redirect", target_str));
                         }
                         // Validate the source fd exists BEFORE saving (same
                         // reasoning as the DupOutput case above).
                         if nix::fcntl::fcntl(src_fd, nix::fcntl::FcntlArg::F_GETFD).is_err() {
-                            let msg = Self::dup_error_message(&raw_target, &nix::Error::EBADF);
-                            eprintln!("{}: {}", self.error_prefix(), msg);
-                            self.restore_redirections(saved);
-                            return Err(String::new());
+                            return Err(Self::dup_error_message(&raw_target, &nix::Error::EBADF));
                         }
-                        if let Ok(saved_fd) =
-                            nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(10))
-                        {
-                            saved.push((fd, saved_fd));
+                        if !is_var_fd(redir) {
+                            self.save_fd(fd, saved);
                         }
                         nix::unistd::dup2(src_fd, fd)
                             .map_err(|e| Self::dup_error_message(&raw_target, &e))?;
@@ -402,10 +321,8 @@ impl Shell {
                         Ok(fd) => (fd, false),
                         Err(fd) => (fd, true),
                     };
-                    if let Ok(saved_fd) =
-                        nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(10))
-                    {
-                        saved.push((fd, saved_fd));
+                    if !is_var_fd(redir) {
+                        self.save_fd(fd, saved);
                     }
 
                     // Check for incomplete comsub in heredoc body
@@ -478,52 +395,6 @@ impl Shell {
                     }
                     if var_readonly {
                         self.last_status = 1;
-                        self.restore_redirections(saved);
-                        return Err(String::new());
-                    }
-                }
-                RedirectKind::ReadWrite => {
-                    let (fd, var_fail) = match self.resolve_redir_fd(&redir.fd, 0) {
-                        Ok(fd) => (fd, false),
-                        Err(fd) => (fd, true),
-                    };
-                    let alloc_failed = self.redir_alloc_failed;
-                    self.redir_alloc_failed = false;
-                    if let Ok(saved_fd) =
-                        nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(10))
-                    {
-                        saved.push((fd, saved_fd));
-                    }
-
-                    let file = std::fs::OpenOptions::new()
-                        .read(true)
-                        .write(true)
-                        .create(true)
-                        .truncate(false)
-                        .open(crate::builtins::to_os_string(&target_str))
-                        .map_err(|e| format!("{}: {}", target_str, Self::io_error_message(&e)))?;
-                    let raw_fd = file.into_raw_fd();
-                    if raw_fd != fd {
-                        if let Err(e) = nix::unistd::dup2(raw_fd, fd) {
-                            nix::unistd::close(raw_fd).ok();
-                            if alloc_failed {
-                                let io_msg = "Invalid argument";
-                                self.restore_redirections(saved);
-                                return Err(format!("{}: {}", target_str, io_msg));
-                            }
-                            return Err(e.to_string());
-                        }
-                        nix::unistd::close(raw_fd).ok();
-                    }
-                    // Clear CLOEXEC so child processes inherit this fd
-                    nix::fcntl::fcntl(
-                        fd,
-                        nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
-                    )
-                    .ok();
-                    if var_fail {
-                        self.last_status = 1;
-                        self.restore_redirections(saved);
                         return Err(String::new());
                     }
                 }
@@ -533,7 +404,19 @@ impl Shell {
             }
         }
 
-        Ok(saved)
+        Ok(())
+    }
+
+    /// Standard output and standard error, for `&>` and the like.
+    fn replace_both(&mut self, raw_fd: RawFd, saved: &mut SavedFds) -> Result<(), String> {
+        for fd in [1, 2] {
+            self.save_fd(fd, saved);
+            nix::unistd::dup2(raw_fd, fd).map_err(|e| e.to_string())?;
+        }
+        if raw_fd > 2 {
+            nix::unistd::close(raw_fd).ok();
+        }
+        Ok(())
     }
 
     /// Resolve the fd for a close operation (`{v}>&-` or `{v}<&-`).
@@ -716,28 +599,22 @@ impl Shell {
         }
     }
 
-    #[cfg(not(unix))]
-    pub(super) fn setup_redirections(
-        &self,
-        _redirections: &[Redirection],
-    ) -> Result<Vec<(i32, i32)>, String> {
-        Ok(vec![])
-    }
-
     #[cfg(unix)]
-    pub(super) fn restore_redirections(&mut self, saved: Vec<(i32, std::os::unix::io::RawFd)>) {
+    pub(super) fn restore_redirections(&mut self, saved: SavedFds) {
         // When varredir_close is enabled, close any fds that were allocated
         // by {var} redirections during this command's setup.
         let varredir_fds = std::mem::take(&mut self.varredir_close_fds);
         for fd in varredir_fds {
             nix::unistd::close(fd).ok();
         }
-        for (fd, saved_fd) in saved.into_iter().rev() {
-            nix::unistd::dup2(saved_fd, fd).ok();
-            nix::unistd::close(saved_fd).ok();
+        for (fd, copy) in saved.into_iter().rev() {
+            let number = copy.0.borrow().last().copied();
+            match number {
+                Some(number) => nix::unistd::dup2(number, fd).map(drop),
+                None => nix::unistd::close(fd),
+            }
+            .ok();
+            copy.close();
         }
     }
-
-    #[cfg(not(unix))]
-    pub(super) fn restore_redirections(&self, _saved: Vec<(i32, i32)>) {}
 }

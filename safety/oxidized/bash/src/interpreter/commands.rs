@@ -1,4 +1,5 @@
 use super::*;
+use crate::posix;
 
 impl Shell {
     pub(super) fn run_command(&mut self, cmd: &Command) -> i32 {
@@ -1773,15 +1774,8 @@ impl Shell {
             // No command words — apply redirections for null commands (e.g., `> file`)
             if !cmd.redirections.is_empty() {
                 match self.setup_redirections(&cmd.redirections) {
-                    Ok(saved_fds) => {
-                        self.restore_redirections(saved_fds);
-                    }
-                    Err(e) => {
-                        if !e.is_empty() {
-                            eprintln!("{}: {}", self.error_prefix(), e);
-                        }
-                        return 1;
-                    }
+                    Some(saved_fds) => self.restore_redirections(saved_fds),
+                    None => return 1,
                 }
             }
             // For assignment-only commands, return the status of the last
@@ -1831,14 +1825,8 @@ impl Shell {
         let args = &expanded_words[1..];
 
         // Set up redirections
-        let saved_fds = match self.setup_redirections(&cmd.redirections) {
-            Ok(fds) => fds,
-            Err(e) => {
-                if !e.is_empty() {
-                    eprintln!("{}: {}", self.error_prefix(), e);
-                }
-                return 1;
-            }
+        let Some(saved_fds) = self.setup_redirections(&cmd.redirections) else {
+            return 1;
         };
 
         // Close procsub fds created during redirect expansion (e.g., heredoc
@@ -3291,9 +3279,7 @@ impl Shell {
         if is_exec_no_cmd {
             // The old files would stay open under other numbers.
             #[cfg(unix)]
-            for (_, saved) in saved_fds {
-                nix::unistd::close(saved).ok();
-            }
+            saved_fds.into_iter().for_each(|(_, copy)| copy.close());
         } else {
             self.restore_redirections(saved_fds);
         }
@@ -4780,13 +4766,12 @@ impl Shell {
 
         // Apply function-level redirections (from f() { ... } >>file)
         let func_redirs = self.func_redirections.get(name).cloned();
-        let func_saved_fds = if let Some(ref redirs) = func_redirs {
-            self.setup_redirections(redirs).ok()
-        } else {
-            None
-        };
+        let func_saved_fds = self.setup_redirections(&func_redirs.unwrap_or_default());
 
-        let mut status = self.run_compound_command(body);
+        let mut status = match func_saved_fds {
+            Some(_) => self.run_compound_command(body),
+            None => 1,
+        };
         // If returning was set (by builtin_return or a trap handler), use last_status
         if self.returning {
             status = self.last_status;
@@ -5254,11 +5239,8 @@ impl Shell {
             None
         };
         let saved_fds = match self.setup_redirections(redirections) {
-            Ok(fds) => fds,
-            Err(e) => {
-                if !e.is_empty() {
-                    eprintln!("{}: {}", self.error_prefix(), e);
-                }
+            Some(fds) => fds,
+            None => {
                 // Restore LINENO
                 if let Some(ln) = saved_lineno {
                     self.vars.insert("LINENO".to_string(), ln);
@@ -5932,103 +5914,54 @@ impl Shell {
         }
     }
 
-    /// Expand a word for use as a regex pattern in [[ =~ ]].
-    /// Unlike expand_word_single, this preserves backslashes from
-    /// SingleQuoted parts (which come from \x in the source).
+    /// The pattern of `=~`. What is quoted stands for itself in it.
     fn expand_regex_pattern(&mut self, word: &Word) -> String {
         let mut result = String::new();
         for part in word {
-            match part {
-                WordPart::Literal(s) => result.push_str(s),
-                WordPart::SingleQuoted(s) => {
-                    if s.len() == 1 {
-                        // Single char from backslash escaping — preserve: \. -> \.
-                        result.push('\\');
-                    }
-                    result.push_str(s);
+            let is_quoted = matches!(part, WordPart::SingleQuoted(_) | WordPart::DoubleQuoted(_));
+            let text = match part {
+                WordPart::Literal(text) | WordPart::SingleQuoted(text) => text.clone(),
+                _ => self.expand_word_single(&vec![part.clone()]),
+            };
+            for c in text.chars() {
+                // A bracket has no use for a backslash.
+                if is_quoted && r"\(){}[.*+?|^$".contains(c) && !Self::is_in_bracket(&result) {
+                    result.push('\\');
                 }
-                WordPart::Variable(name) => {
-                    let val = self.vars.get(name.as_str()).cloned().unwrap_or_default();
-                    result.push_str(&val);
-                }
-                WordPart::DoubleQuoted(parts) => {
-                    for p in parts {
-                        match p {
-                            WordPart::Literal(s) => result.push_str(s),
-                            WordPart::Variable(name) => {
-                                let val = self.vars.get(name.as_str()).cloned().unwrap_or_default();
-                                result.push_str(&val);
-                            }
-                            _ => {
-                                result.push_str(&self.expand_word_single(&vec![p.clone()]));
-                            }
-                        }
-                    }
-                }
-                _ => {
-                    result.push_str(&self.expand_word_single(&vec![part.clone()]));
-                }
+                result.push(c);
             }
         }
         result
     }
 
-    /// Expand a regex pattern with mixed quoted/unquoted parts.
-    /// Unquoted parts are treated as regex. Quoted parts have regex metacharacters escaped.
-    fn expand_regex_pattern_mixed(&mut self, word: &Word) -> String {
-        let mut result = String::new();
-        for part in word {
-            match part {
-                WordPart::Literal(s) => result.push_str(s),
-                WordPart::SingleQuoted(s) => {
-                    if s.len() == 1 {
-                        // Backslash escape from \x — preserve as regex escape
-                        result.push('\\');
-                        result.push_str(s);
-                    } else {
-                        // Quoted string — escape regex metacharacters except [ and ]
-                        // because escaping ] changes bracket expression semantics
-                        // in regex_lite (where \] inside [...] is literal ], extending the bracket)
-                        for ch in s.chars() {
-                            if "\\(){}.*+?|^$".contains(ch) {
-                                result.push('\\');
-                            }
-                            result.push(ch);
-                        }
+    /// Whether a bracket of a pattern such as `[a-z` is still open at its end.
+    fn is_in_bracket(pattern: &str) -> bool {
+        let chars: Vec<char> = pattern.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            i += match chars[i] {
+                '\\' => 2,
+                '[' => {
+                    // A `]` at the start does not close it, and names such as `[:alpha:]` have their own.
+                    let mut end = i + 1 + usize::from(chars.get(i + 1) == Some(&'^'));
+                    end += 1;
+                    while chars.get(end).is_some_and(|c| *c != ']') {
+                        let name = chars[end..].starts_with(&['[', ':']).then(|| {
+                            chars[end + 2..]
+                                .windows(2)
+                                .position(|end| end == [':', ']'])
+                        });
+                        end += name.flatten().map_or(1, |length| length + 4);
                     }
-                }
-                WordPart::Variable(name) => {
-                    let val = self.vars.get(name.as_str()).cloned().unwrap_or_default();
-                    result.push_str(&val);
-                }
-                WordPart::DoubleQuoted(parts) => {
-                    // Quoted — escape regex metacharacters (except [ and ])
-                    let mut expanded = String::new();
-                    for p in parts {
-                        match p {
-                            WordPart::Literal(s) => expanded.push_str(s),
-                            WordPart::Variable(name) => {
-                                let val = self.vars.get(name.as_str()).cloned().unwrap_or_default();
-                                expanded.push_str(&val);
-                            }
-                            _ => {
-                                expanded.push_str(&self.expand_word_single(&vec![p.clone()]));
-                            }
-                        }
+                    if end >= chars.len() {
+                        return true;
                     }
-                    for ch in expanded.chars() {
-                        if "\\(){}.*+?|^$".contains(ch) {
-                            result.push('\\');
-                        }
-                        result.push(ch);
-                    }
+                    end + 1 - i
                 }
-                _ => {
-                    result.push_str(&self.expand_word_single(&vec![part.clone()]));
-                }
-            }
+                _ => 1,
+            };
         }
-        result
+        false
     }
 
     /// Check if any coproc process has exited and clean up its fds/variables
@@ -6214,40 +6147,6 @@ impl Shell {
                 };
                 // For = and != operators, the right side is a pattern
                 if op == "=~" {
-                    // Check if the ENTIRE pattern is quoted (all parts are quoted/backslash-escaped).
-                    // If entirely quoted, do literal string match.
-                    // If mixed (some quoted, some not), build regex with quoted parts escaped.
-                    let has_unquoted = right
-                        .iter()
-                        .any(|p| matches!(p, WordPart::Literal(_) | WordPart::Variable(_)));
-                    let has_quoted = right.iter().any(|p| match p {
-                        WordPart::DoubleQuoted(_) => true,
-                        WordPart::SingleQuoted(s) => s.len() > 1,
-                        _ => false,
-                    });
-                    let is_fully_quoted = has_quoted && !has_unquoted;
-                    if is_fully_quoted {
-                        // Fully quoted: literal string match (not regex)
-                        let rval = self.expand_regex_pattern(right);
-                        let matched = if self.shopt_nocasematch {
-                            lval.to_lowercase().contains(&rval.to_lowercase())
-                        } else {
-                            lval.contains(&rval)
-                        };
-                        if matched {
-                            self.arrays
-                                .insert("BASH_REMATCH".to_string(), vec![Some(rval.clone())]);
-                        } else {
-                            self.arrays.insert("BASH_REMATCH".to_string(), Vec::new());
-                        }
-                        return Ok(matched);
-                    }
-                    if has_quoted && has_unquoted {
-                        // Mixed: build regex with quoted parts having metacharacters escaped
-                        let rval = self.expand_regex_pattern_mixed(right);
-                        return self.eval_cond_binary(&lval, op, &rval);
-                    }
-                    // Fully unquoted: treat as regex
                     let rval = self.expand_regex_pattern(right);
                     return self.eval_cond_binary(&lval, op, &rval);
                 }
@@ -6500,130 +6399,26 @@ impl Shell {
             }
             "-nt" | "-ot" | "-ef" => Ok(builtins::compare_files(left, op, right)),
             "=~" => {
-                // Regex matching with BASH_REMATCH capture groups
-                // Preprocess: convert \X (non-special escapes) to X for regex_lite
-                let fixed_pattern = Self::fix_regex_escapes(right);
-                let right_pat = &fixed_pattern;
-                // When nocasematch is enabled, wrap pattern in case-insensitive flag
-                let ci_pattern;
-                let right = if self.shopt_nocasematch {
-                    ci_pattern = format!("(?i){}", right_pat);
-                    &ci_pattern
-                } else {
-                    right_pat
+                let options = posix::Options {
+                    ignores_case: self.shopt_nocasematch,
+                    dot_is_newline: true,
+                    ..posix::Options::default()
                 };
-                match regex_lite::Regex::new(right) {
-                    Ok(re) => {
-                        if let Some(caps) = re.captures(left) {
-                            let mut rematch = Vec::new();
-                            for i in 0..caps.len() {
-                                rematch.push(
-                                    caps.get(i)
-                                        .map(|m| Some(m.as_str().to_string()))
-                                        .unwrap_or(Some(String::new())),
-                                );
-                            }
-                            self.arrays.insert("BASH_REMATCH".to_string(), rematch);
-                            Ok(true)
-                        } else {
-                            self.arrays.insert("BASH_REMATCH".to_string(), Vec::new());
-                            Ok(false)
-                        }
-                    }
-                    Err(e) => {
+                let (is_match, groups) = match regex_groups(left, right, options) {
+                    Ok(groups) => (groups.is_some(), groups.unwrap_or_default()),
+                    Err(problem) => {
                         eprintln!(
-                            "{}: conditional binary operator: {}: {}",
-                            self.error_prefix(),
-                            right,
-                            e
+                            "{}: [[: invalid regular expression `{right}': {problem}",
+                            self.error_prefix()
                         );
-                        self.arrays.insert("BASH_REMATCH".to_string(), Vec::new());
-                        Err(())
+                        return Err(());
                     }
-                }
+                };
+                self.arrays.insert("BASH_REMATCH".to_string(), groups);
+                Ok(is_match)
             }
             _ => Ok(false),
         }
-    }
-
-    /// Convert POSIX bracket expression classes for regex_lite.
-    /// In C locale: [[=X=]] → X, [[.X.]] → X (inside bracket expressions)
-    fn fix_posix_bracket_classes(pattern: &str) -> String {
-        let mut result = String::with_capacity(pattern.len());
-        let chars: Vec<char> = pattern.chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            // Look for [= or [. (POSIX class inside bracket expression)
-            if i + 3 < chars.len()
-                && chars[i] == '['
-                && (chars[i + 1] == '=' || chars[i + 1] == '.')
-            {
-                let delim = chars[i + 1];
-                // Find closing =] or .]
-                let mut found = None;
-                for j in (i + 2)..chars.len().saturating_sub(1) {
-                    if chars[j] == delim && chars[j + 1] == ']' {
-                        found = Some(j);
-                        break;
-                    }
-                }
-                if let Some(close) = found {
-                    // Extract the element name between [= and =]
-                    let elem: String = chars[i + 2..close].iter().collect();
-                    result.push_str(&elem);
-                    i = close + 2; // skip past =] or .]
-                    continue;
-                }
-            }
-            result.push(chars[i]);
-            i += 1;
-        }
-        result
-    }
-
-    /// Fix regex escape sequences for regex_lite compatibility.
-    /// POSIX/bash regex treats `\X` where X is non-special as literal X.
-    /// regex_lite rejects unknown escapes, so convert them to literal chars.
-    fn fix_regex_escapes(pattern: &str) -> String {
-        // First pass: convert POSIX collating elements and equivalence classes
-        // In C locale: [[=X=]] → X, [[.X.]] → X
-        let pattern = Self::fix_posix_bracket_classes(pattern);
-        let mut result = String::with_capacity(pattern.len());
-        let chars: Vec<char> = pattern.chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            if chars[i] == '\\' && i + 1 < chars.len() {
-                let next = chars[i + 1];
-                let keep = match next {
-                    // Regex metacharacters — keep escaped
-                    '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$'
-                    | '\\' | '/' => true,
-                    // Note: \d, \w, \s etc. are NOT POSIX regex — they're Perl extensions.
-                    // In bash's POSIX regex, \d means literal 'd'. Don't keep these.
-                    // Whitespace escapes
-                    'n' | 'r' | 't' | 'a' | 'f' | 'v' => true,
-                    // Backreferences
-                    '0'..='9' => true,
-                    // \x only valid with following hex digits
-                    'x' => i + 2 < chars.len() && chars[i + 2].is_ascii_hexdigit(),
-                    // \p only valid with following { for unicode properties
-                    'p' | 'P' => i + 2 < chars.len() && chars[i + 2] == '{',
-                    _ => false,
-                };
-                if keep {
-                    result.push('\\');
-                    result.push(next);
-                } else {
-                    // Convert to literal char (escape it if it's a regex metachar)
-                    result.push(next);
-                }
-                i += 2;
-            } else {
-                result.push(chars[i]);
-                i += 1;
-            }
-        }
-        result
     }
 
     /// Execute `(( arithmetic expression ))` — exit status 0 if result != 0.
@@ -6660,32 +6455,41 @@ impl Shell {
             1
         }
     }
+}
 
-    pub(crate) fn io_error_message(e: &std::io::Error) -> &'static str {
-        match e.kind() {
-            std::io::ErrorKind::NotFound => "No such file or directory",
-            std::io::ErrorKind::PermissionDenied => "Permission denied",
-            std::io::ErrorKind::AlreadyExists => "File exists",
-            std::io::ErrorKind::BrokenPipe => "Broken pipe",
-            _ => {
-                // Check raw OS error for more specific messages
-                #[cfg(unix)]
-                if let Some(errno) = e.raw_os_error() {
-                    match errno {
-                        libc::EBADF => return "Bad file descriptor",
-                        libc::ENOENT => return "No such file or directory",
-                        libc::EACCES => return "Permission denied",
-                        libc::EISDIR => return "Is a directory",
-                        libc::ENOTDIR => return "Not a directory",
-                        libc::ENODEV => return "No such device or address",
-                        libc::ENXIO => return "No such device or address",
-                        _ => {}
-                    }
-                }
-                "No such file or directory"
-            }
-        }
-    }
+/// What the pattern fits, and each of its groups. None if it does not fit at all.
+fn regex_groups(
+    text: &str,
+    pattern: &str,
+    options: posix::Options,
+) -> Result<Option<Vec<Option<String>>>, String> {
+    const BACKTRACK_LIMIT: usize = 100_000_000;
+    let syntax = posix::Syntax {
+        is_extended: true,
+        ..posix::Syntax::default()
+    };
+    let translated = posix::translate(pattern, syntax)?;
+    let ranges = if translated.has_references {
+        let pattern = fancy_regex::RegexBuilder::new(&format!("(?s){}", translated.pattern))
+            .case_insensitive(options.ignores_case)
+            .backtrack_limit(BACKTRACK_LIMIT)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let captures = pattern.captures(text).map_err(|e| e.to_string())?;
+        captures.map(|captures| {
+            let range = |group: Option<fancy_regex::Match>| group.map(|g| (g.start(), g.end()));
+            captures.iter().map(range).collect::<Vec<_>>()
+        })
+    } else {
+        let pattern = posix::Pattern::new(&translated.pattern, options)?;
+        pattern
+            .find_at(text, 0)
+            .map(|found| pattern.groups(text, found))
+    };
+    let text_of = |range: Option<(usize, usize)>| {
+        Some(range.map_or(String::new(), |(start, end)| text[start..end].to_string()))
+    };
+    Ok(ranges.map(|ranges| ranges.into_iter().map(text_of).collect()))
 }
 
 pub fn case_pattern_match(text: &str, pattern: &str) -> bool {

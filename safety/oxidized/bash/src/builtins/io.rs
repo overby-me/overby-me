@@ -133,7 +133,7 @@ pub(super) fn builtin_echo(shell: &mut Shell, args: &[String]) -> i32 {
                 1
             }
             Err(e) => {
-                let msg = Shell::io_error_message(&std::io::Error::from_raw_os_error(e as i32));
+                let msg = super::io_error_message(&std::io::Error::from_raw_os_error(e as i32));
                 eprintln!("{}: echo: write error: {}", shell.error_prefix(), msg);
                 1
             }
@@ -147,7 +147,7 @@ pub(super) fn builtin_echo(shell: &mut Shell, args: &[String]) -> i32 {
         match out.write_all(&bytes).and_then(|_| out.flush()) {
             Ok(()) => 0,
             Err(e) => {
-                let msg = Shell::io_error_message(&e);
+                let msg = super::io_error_message(&e);
                 eprintln!("{}: echo: write error: {}", shell.error_prefix(), msg);
                 1
             }
