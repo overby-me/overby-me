@@ -541,6 +541,7 @@ impl Shell {
                 .unwrap_or(true),
         );
         crate::expand::set_globstar(self.shopt_globstar);
+        crate::expand::set_noglob(self.opt_noglob);
         crate::expand::set_nullglob(self.shopt_nullglob);
         crate::expand::set_nocasematch(self.shopt_nocasematch);
         crate::expand::set_posix_mode(self.opt_posix);
@@ -816,6 +817,7 @@ impl Shell {
                 .unwrap_or(true),
         );
         crate::expand::set_globstar(self.shopt_globstar);
+        crate::expand::set_noglob(self.opt_noglob);
         crate::expand::set_nullglob(self.shopt_nullglob);
         crate::expand::set_nocasematch(self.shopt_nocasematch);
         crate::expand::set_posix_mode(self.opt_posix);
@@ -1289,35 +1291,28 @@ impl Shell {
     }
 
     pub(super) fn get_opt_flags(&self) -> String {
-        let mut flags = String::new();
-        if self.opt_allexport {
-            flags.push('a');
-        }
-        if self.opt_errexit {
-            flags.push('e');
-        }
-        if self.opt_nounset {
-            flags.push('u');
-        }
-        if self.opt_xtrace {
-            flags.push('x');
-        }
-        if self.opt_noglob {
-            flags.push('f');
-        }
-        if self.opt_noclobber {
-            flags.push('C');
-        }
-        if self.opt_noexec {
-            flags.push('n');
-        }
-        // Always-on flags
-        flags.push('h'); // hashall
-        flags.push('B'); // braceexpand
-        if self.opt_physical {
-            flags.push('P');
-        }
-        flags
+        let option = |name: &str| self.shopt_options.get(name).copied().unwrap_or(false);
+        [
+            ('a', self.opt_allexport),
+            ('e', self.opt_errexit),
+            ('f', self.opt_noglob),
+            ('h', self.opt_hashall),
+            ('k', self.opt_keyword),
+            ('m', self.opt_monitor),
+            ('n', self.opt_noexec),
+            ('u', self.opt_nounset),
+            ('x', self.opt_xtrace),
+            ('B', true),
+            ('C', self.opt_noclobber),
+            ('E', option("errtrace")),
+            ('P', self.opt_physical),
+            ('T', option("functrace")),
+            ('c', self.dash_c_mode),
+        ]
+        .iter()
+        .filter(|(_, set)| *set)
+        .map(|(flag, _)| flag)
+        .collect()
     }
 
     /// Update the SHELLOPTS variable to reflect current set -o options
@@ -1601,7 +1596,7 @@ impl Shell {
             self.last_status = 1;
             // Nounset errors are always fatal (exit the shell/subshell)
             if had_nounset {
-                std::process::exit(1);
+                std::process::exit(if self.dash_c_mode { 127 } else { 1 });
             }
             // In POSIX mode, expansion errors are fatal
             if self.opt_posix {
@@ -1819,6 +1814,10 @@ impl Shell {
             }
             let quoted: Vec<String> = expanded_words.iter().map(|w| xtrace_quote(w)).collect();
             self.xtrace_write(&format!("+ {}", quoted.join(" ")));
+        }
+
+        if let Some(last) = expanded_words.last() {
+            self.vars.insert("_".to_string(), last.clone());
         }
 
         // Update $! if a process substitution was created during expansion
@@ -3288,7 +3287,13 @@ impl Shell {
             || ((command_name == "command" || command_name == "builtin")
                 && args.first().map(|s| s.as_str()) == Some("exec")
                 && args.len() <= 1);
-        if !is_exec_no_cmd {
+        if is_exec_no_cmd {
+            // The old files would stay open under other numbers.
+            #[cfg(unix)]
+            for (_, saved) in saved_fds {
+                nix::unistd::close(saved).ok();
+            }
+        } else {
             self.restore_redirections(saved_fds);
         }
 
@@ -4733,6 +4738,18 @@ impl Shell {
         } else {
             None
         };
+        // Not inherited either, but one that the function sets runs when it returns, and stays.
+        let saved_return_trap = if self
+            .shopt_options
+            .get("functrace")
+            .copied()
+            .unwrap_or(false)
+            || self.traced_funcs.contains(name)
+        {
+            None
+        } else {
+            self.traps.remove("RETURN")
+        };
         // DEBUG trap: not inherited unless functrace is set OR function is traced
         let is_traced = self.traced_funcs.contains(name);
         let inherit_debug = self
@@ -4794,10 +4811,11 @@ impl Shell {
         }
 
         // Run RETURN trap before restoring scope
-        // RETURN trap is only inherited by functions when functrace is set
-        // or the function is traced
-        if inherit_debug {
-            self.run_return_trap();
+        self.run_return_trap();
+        if let Some(trap) = saved_return_trap
+            && !self.traps.contains_key("RETURN")
+        {
+            self.traps.insert("RETURN".to_string(), trap);
         }
 
         // Restore procsub fds
@@ -5060,7 +5078,8 @@ impl Shell {
                     {
                         use std::io::Read;
                         let mut header = [0u8; 4];
-                        if f.read(&mut header).unwrap_or(0) >= 2
+                        if nix::unistd::access(name, nix::unistd::AccessFlags::X_OK).is_ok()
+                                && f.read(&mut header).unwrap_or(0) >= 2
                                 && header[0] != 0x7f // not ELF
                                 && !(header[0] == b'#' && header[1] == b'!')
                         // no shebang
@@ -5238,6 +5257,7 @@ impl Shell {
                 if let Some(ln) = saved_lineno {
                     self.vars.insert("LINENO".to_string(), ln);
                 }
+                self.redirection_failed = true;
                 return 1;
             }
         };
@@ -5272,8 +5292,7 @@ impl Shell {
                             self.vars
                                 .insert("BASH_SUBSHELL".to_string(), (subshell + 1).to_string());
                             // Clear inherited traps (subshells don't inherit EXIT/ERR traps)
-                            self.traps.remove("EXIT");
-                            self.traps.remove("0");
+                            self.leave_traps_behind();
                             if !self.shopt_options.get("errtrace").copied().unwrap_or(false) {
                                 self.traps.remove("ERR");
                             }
@@ -5589,11 +5608,7 @@ impl Shell {
                 // (shouldn't happen since we checked namerefs above, but be safe).
                 self.set_var(&clause.var, item);
             }
-            // Loop body commands should not trigger errexit individually
-            let saved_condition = self.in_condition;
-            self.in_condition = true;
             status = self.run_program(&clause.body);
-            self.in_condition = saved_condition;
 
             if self.returning {
                 break;
@@ -5662,14 +5677,9 @@ impl Shell {
                 }
             }
 
-            {
-                let saved_condition = self.in_condition;
-                self.in_condition = true;
-                status = self.run_program(&clause.body);
-                self.in_condition = saved_condition;
-                if self.returning {
-                    break;
-                }
+            status = self.run_program(&clause.body);
+            if self.returning {
+                break;
             }
 
             // Handle continue: decrement counter and skip to step
@@ -5728,10 +5738,7 @@ impl Shell {
                 break;
             }
 
-            let saved_condition = self.in_condition;
-            self.in_condition = true;
             status = self.run_program(&clause.body);
-            self.in_condition = saved_condition;
 
             if self.returning {
                 break;
@@ -5780,10 +5787,7 @@ impl Shell {
                 continue;
             }
 
-            let saved_condition = self.in_condition;
-            self.in_condition = true;
             status = self.run_program(&clause.body);
-            self.in_condition = saved_condition;
 
             if self.returning {
                 break;
@@ -6055,8 +6059,10 @@ impl Shell {
                             self.error_prefix(),
                             name
                         );
-                    } else {
-                        self.arrays.remove(&name);
+                    } else if let Some(files) = self.arrays.remove(&name) {
+                        for file in files.iter().flatten().filter_map(|file| file.parse().ok()) {
+                            nix::unistd::close(file).ok();
+                        }
                     }
                     if !self.readonly_vars.contains(pid_key.as_str()) {
                         self.vars.remove(&pid_key);

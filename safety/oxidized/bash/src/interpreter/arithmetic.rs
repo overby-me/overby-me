@@ -2170,7 +2170,16 @@ impl Shell {
             && expr.len() > 1
             && expr.chars().skip(1).all(|c| c.is_ascii_digit())
         {
-            return i64::from_str_radix(&expr[1..], 8).unwrap_or(0);
+            return i64::from_str_radix(&expr[1..], 8).unwrap_or_else(|_| {
+                eprintln!(
+                    "{}: {}: value too great for base (error token is \"{}\")",
+                    self.arith_error_prefix(),
+                    expr,
+                    expr
+                );
+                crate::expand::set_arith_error();
+                0
+            });
         }
         if let Ok(n) = expr.parse::<i64>() {
             return n;

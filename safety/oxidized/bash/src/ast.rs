@@ -38,6 +38,22 @@ pub struct Pipeline {
     pub pipe_stderr: Vec<bool>,
 }
 
+impl Pipeline {
+    /// A compound command that `set -e` and the ERR trap do not look at as a whole: what failed in it they have
+    /// seen already, or had to ignore.
+    pub fn is_group(&self) -> bool {
+        matches!(
+            self.commands.as_slice(),
+            [Command::Compound(command, _)] if !matches!(
+                command,
+                CompoundCommand::Subshell(_)
+                    | CompoundCommand::Conditional(_)
+                    | CompoundCommand::Arithmetic(_)
+            )
+        )
+    }
+}
+
 /// A single command: simple, compound, or function definition.
 #[derive(Debug, Clone)]
 pub enum Command {

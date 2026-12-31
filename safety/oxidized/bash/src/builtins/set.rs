@@ -76,6 +76,7 @@ pub(super) fn builtin_set(shell: &mut Shell, args: &[String]) -> i32 {
         return 0;
     }
 
+    let args = &separate_option_names(args);
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -224,7 +225,13 @@ pub(super) fn builtin_set(shell: &mut Shell, args: &[String]) -> i32 {
                             shell.shopt_options.insert("physical".to_string(), enable);
                         }
                         'a' => shell.opt_allexport = enable,
-                        'b' | 'p' | 't' | 'v' | 'B' | 'E' | 'H' | 'T' => {
+                        'E' => {
+                            shell.shopt_options.insert("errtrace".to_string(), enable);
+                        }
+                        'T' => {
+                            shell.shopt_options.insert("functrace".to_string(), enable);
+                        }
+                        'b' | 'p' | 't' | 'v' | 'B' | 'H' => {
                             // Known but not fully implemented flags — accept silently
                         }
                         _ => {
@@ -250,6 +257,31 @@ pub(super) fn builtin_set(shell: &mut Shell, args: &[String]) -> i32 {
     }
     shell.update_shellopts();
     0
+}
+
+/// Takes groups with an `o` apart: `-euo pipefail` becomes `-o pipefail -eu`. What is not an option stays as it is.
+pub fn separate_option_names(args: &[String]) -> Vec<String> {
+    let mut separate = Vec::with_capacity(args.len());
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let is_group = arg.starts_with(['-', '+']) && !arg.starts_with("--") && arg.len() > 1;
+        if !is_group {
+            separate.push(arg.clone());
+            break;
+        }
+        let (sign, flags) = arg.split_at(1);
+        let others: String = flags.chars().filter(|&flag| flag != 'o').collect();
+        // First these, since a command follows after a `c`.
+        for _ in 0..flags.len() - others.len() {
+            separate.push(format!("{sign}o"));
+            separate.extend(rest.next().cloned());
+        }
+        if !others.is_empty() {
+            separate.push(format!("{sign}{others}"));
+        }
+    }
+    separate.extend(rest.cloned());
+    separate
 }
 
 pub(super) fn builtin_shopt(shell: &mut Shell, args: &[String]) -> i32 {
@@ -776,11 +808,18 @@ pub(super) fn builtin_shopt(shell: &mut Shell, args: &[String]) -> i32 {
                 } else if unset {
                     shell.shopt_globstar = false;
                 } else if !query {
-                    println!(
-                        "{:<20}\t{}",
-                        "globstar",
-                        if shell.shopt_globstar { "on" } else { "off" }
-                    );
+                    if print_mode {
+                        println!(
+                            "shopt {} globstar",
+                            if shell.shopt_globstar { "-s" } else { "-u" }
+                        );
+                    } else {
+                        println!(
+                            "{:<20}\t{}",
+                            "globstar",
+                            if shell.shopt_globstar { "on" } else { "off" }
+                        );
+                    }
                 } else if !shell.shopt_globstar {
                     status = 1;
                 }
@@ -791,11 +830,18 @@ pub(super) fn builtin_shopt(shell: &mut Shell, args: &[String]) -> i32 {
                 } else if unset {
                     shell.shopt_extglob = false;
                 } else if !query {
-                    println!(
-                        "{:<20}\t{}",
-                        "extglob",
-                        if shell.shopt_extglob { "on" } else { "off" }
-                    );
+                    if print_mode {
+                        println!(
+                            "shopt {} extglob",
+                            if shell.shopt_extglob { "-s" } else { "-u" }
+                        );
+                    } else {
+                        println!(
+                            "{:<20}\t{}",
+                            "extglob",
+                            if shell.shopt_extglob { "on" } else { "off" }
+                        );
+                    }
                 } else if !shell.shopt_extglob {
                     status = 1;
                 }

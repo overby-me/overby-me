@@ -81,6 +81,9 @@ thread_local! {
     static GLOBSKIPDOTS_ENABLED: RefCell<bool> = const { RefCell::new(true) };
     /// Whether globstar shopt is enabled (** matches recursively)
     static GLOBSTAR_ENABLED: RefCell<bool> = const { RefCell::new(false) };
+    static COMMAND_STRING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether pathnames are left alone, `set -f`
+    static NOGLOB_ENABLED: RefCell<bool> = const { RefCell::new(false) };
     /// Whether nullglob shopt is enabled (unmatched globs expand to nothing)
     static NULLGLOB_ENABLED: RefCell<bool> = const { RefCell::new(false) };
     /// Whether nocasematch shopt is enabled (case-insensitive pattern matching)
@@ -199,6 +202,21 @@ pub fn set_globskipdots(enabled: bool) {
 
 pub fn set_globstar(enabled: bool) {
     GLOBSTAR_ENABLED.with(|d| *d.borrow_mut() = enabled);
+}
+
+/// Whether the commands came with `-c`.
+pub fn set_command_string(given: bool) {
+    COMMAND_STRING.set(given);
+}
+
+/// The exit status after an error that ends the shell.
+pub fn fatal_status() -> i32 {
+    if COMMAND_STRING.get() { 127 } else { 1 }
+}
+
+/// For `set -f`.
+pub fn set_noglob(enabled: bool) {
+    NOGLOB_ENABLED.with(|d| *d.borrow_mut() = enabled);
 }
 
 pub fn set_nullglob(enabled: bool) {
@@ -4246,7 +4264,7 @@ fn apply_globignore(results: &mut Vec<String>) {
 
 fn glob_expand(field: &str) -> Vec<String> {
     // Only glob if there are unescaped (unquoted) glob metacharacters
-    if has_glob_chars(field) {
+    if has_glob_chars(field) && !NOGLOB_ENABLED.with(|d| *d.borrow()) {
         // Check if the original field starts with "./" (possibly with \x00 quote
         // markers).  Bash preserves the "./" prefix in glob results when the user
         // wrote it, but the `glob` crate normalises it away.
@@ -4481,6 +4499,14 @@ fn glob_expand(field: &str) -> Vec<String> {
                     let mut results: Vec<String> = paths
                         .filter_map(|p| p.ok())
                         .map(|p| p.to_string_lossy().to_string())
+                        // `*/` finds directories, and says so.
+                        .map(|s| {
+                            if pattern.ends_with('/') && !s.ends_with('/') {
+                                s + "/"
+                            } else {
+                                s
+                            }
+                        })
                         // The glob crate normalises "./" away from results.
                         // When the original pattern started with "./", re-add
                         // the prefix so output matches bash behaviour.

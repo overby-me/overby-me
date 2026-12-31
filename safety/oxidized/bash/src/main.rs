@@ -56,7 +56,10 @@ fn main() {
 }
 
 fn run(sigpipe_was_ignored: bool) -> i32 {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    if args.len() > 1 {
+        args.splice(1.., builtins::separate_option_names(&args[1..].to_vec()));
+    }
     let mut shell = Shell::new();
 
     // Only record SIGPIPE in the trap table when the *parent* process had
@@ -157,32 +160,22 @@ fn run(sigpipe_was_ignored: bool) -> i32 {
                 if flags == "o" {
                     i += 1;
                     if i < args.len() {
-                        match args[i].as_str() {
-                            "pipefail" => shell.opt_pipefail = enable,
-                            "errexit" => shell.opt_errexit = enable,
-                            "nounset" => shell.opt_nounset = enable,
-                            "xtrace" => shell.opt_xtrace = enable,
-                            "posix" => {
-                                shell.opt_posix = enable;
-                                if enable {
-                                    shell.shopt_expand_aliases = true;
-                                }
-                            }
-                            _ => {}
+                        let status = builtins::set_options(&mut shell, &args[i - 1..=i]);
+                        if status != 0 {
+                            return status;
                         }
                     }
                 } else {
-                    let mut has_c = false;
-                    for flag in flags.chars() {
-                        match flag {
-                            'c' => has_c = true,
-                            'e' => shell.opt_errexit = enable,
-                            'u' => shell.opt_nounset = enable,
-                            'x' => shell.opt_xtrace = enable,
-                            'f' => shell.opt_noglob = enable,
-                            'C' => shell.opt_noclobber = enable,
-                            'n' => shell.opt_noexec = enable,
-                            _ => {}
+                    let has_c = flags.contains('c');
+                    force_interactive |= flags.contains('i');
+                    read_stdin |= flags.contains('s');
+                    let others: String = flags.chars().filter(|f| !"cilsrD".contains(*f)).collect();
+                    if !others.is_empty() {
+                        let sign = if enable { '-' } else { '+' };
+                        let status =
+                            builtins::set_options(&mut shell, &[format!("{sign}{others}")]);
+                        if status != 0 {
+                            return status;
                         }
                     }
                     if has_c {
@@ -210,7 +203,13 @@ fn run(sigpipe_was_ignored: bool) -> i32 {
     }
 
     // Set positional parameters
-    if let Some(start) = positional_start {
+    if read_stdin && command_string.is_none() {
+        shell.positional = vec![args[0].clone()];
+        shell.positional.extend(script_file.take());
+        if let Some(start) = positional_start {
+            shell.positional.extend_from_slice(&args[start..]);
+        }
+    } else if let Some(start) = positional_start {
         if command_string.is_some() {
             // For -c: bash -c 'cmd' arg0 arg1 ... → $0=arg0, $1=arg1, ...
             shell.positional = vec![
@@ -292,6 +291,11 @@ fn run(sigpipe_was_ignored: bool) -> i32 {
         shell.exports.insert("_".to_string(), shell_path);
     }
 
+    // What is in the environment may be wrong.
+    let directory = builtins::working_directory(&shell);
+    shell.vars.insert("PWD".to_string(), directory.clone());
+    shell.exports.insert("PWD".to_string(), directory);
+
     // Set BASH_SOURCE array
     if !shell.script_name.is_empty() {
         shell.arrays.insert(
@@ -310,6 +314,7 @@ fn run(sigpipe_was_ignored: bool) -> i32 {
     // Execute based on mode
     if let Some(cmd) = command_string {
         shell.dash_c_mode = true;
+        crate::expand::set_command_string(true);
         shell.vars.insert("_BASH_C_STRING".to_string(), cmd.clone());
         let status = shell.run_string(&cmd);
         shell.run_exit_trap();
@@ -319,6 +324,21 @@ fn run(sigpipe_was_ignored: bool) -> i32 {
     if let Some(file) = script_file
         && !read_stdin
     {
+        #[cfg(unix)]
+        if let Ok(script) = std::fs::File::open(&file)
+            && script.metadata().is_ok_and(|m| !m.is_file() && !m.is_dir())
+        {
+            use std::os::unix::io::AsRawFd;
+            // Out of the way of the numbers that a script uses.
+            let fd = nix::fcntl::fcntl(
+                script.as_raw_fd(),
+                nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(100),
+            )
+            .unwrap_or(script.as_raw_fd());
+            let status = shell.run_lines(fd);
+            shell.run_exit_trap();
+            return status;
+        }
         const MAX_SCRIPT_SIZE: u64 = 1 << 30; // 1 GiB
         match (|| -> Result<String, std::io::Error> {
             use std::io::Read;
@@ -389,6 +409,10 @@ fn run(sigpipe_was_ignored: bool) -> i32 {
     if interactive {
         run_interactive(&mut shell);
         shell.last_status
+    } else if std::fs::metadata("/proc/self/fd/0").is_ok_and(|m| !m.is_file()) {
+        let status = shell.run_lines(0);
+        shell.run_exit_trap();
+        status
     } else {
         // Read all of stdin and execute (bounded to 1 GiB)
         let mut buf = Vec::new();

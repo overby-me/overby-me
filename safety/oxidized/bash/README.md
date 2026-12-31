@@ -17,7 +17,11 @@ A Bash-compatible shell written in Rust, targeting full compatibility with GNU B
 
 ## Status
 
-**77/77 nix integration tests passing.** The shell passes the full Bash 5.3 test suite used in the nix harness, covering aliases, arithmetic, arrays (indexed and associative), brace expansion, builtins, case statements, command substitution, conditionals, coprocesses, extglob, functions, globbing, heredocs, here-strings, IFS handling, mapfile, namerefs, parameter expansion, pattern matching, pipelines, printf, process substitution, quoting, redirections, traps, and more.
+**@BASH@ of upstream's test suite pass**, against the bash of the nixpkgs that this repository uses. [`compare/`](compare) runs 368 small scripts with bash and with this one: all give the same. Scripts of NixOS run with it, see [`../nixos`](../nixos).
+
+It is a shell for scripts. For people it lacks line editing, history, `/etc/profile`, `~/.bashrc` and job control.
+
+What is known to differ: it accepts some scripts with errors that bash refuses, runs the commands before an error on the same line, and takes `08` for a number.
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full fix history (300+ fixes across 117 phases).
 

@@ -16,6 +16,7 @@ pub(crate) mod help_data;
 mod io;
 mod misc;
 mod set;
+pub use set::separate_option_names;
 mod test;
 mod trap;
 mod vars;
@@ -73,6 +74,34 @@ fn fix_scientific_notation(s: &str, uppercase: bool) -> String {
     } else {
         s.to_string()
     }
+}
+
+/// The number of a signal and its name without `SIG`, from its number or its name with or without `SIG`.
+pub fn find_signal(name: &str) -> Option<(i32, &'static str)> {
+    let upper = name.to_uppercase();
+    let upper = upper.strip_prefix("SIG").unwrap_or(&upper);
+    let offset = |prefix, sign| {
+        let rest: &str = upper.strip_prefix(prefix)?;
+        if rest.is_empty() {
+            return Some(0);
+        }
+        rest.strip_prefix(sign)?.parse::<i32>().ok()
+    };
+    let number = match upper {
+        "CLD" => 17,
+        "IOT" => 6,
+        "POLL" => 29,
+        _ => upper
+            .parse()
+            .ok()
+            .or_else(|| offset("RTMIN", '+').map(|n| 34 + n))
+            .or_else(|| offset("RTMAX", '-').map(|n| 64 - n))
+            .unwrap_or(0),
+    };
+    list_all_signals().into_iter().find_map(|(listed, full)| {
+        let short = full.strip_prefix("SIG").unwrap_or(full);
+        (listed == number || short == upper).then_some((listed, short))
+    })
 }
 
 fn list_all_signals() -> Vec<(i32, &'static str)> {
@@ -479,25 +508,23 @@ fn shell_escape(s: &str) -> String {
     if s.is_empty() {
         return "''".to_string();
     }
-    // Check if the string needs quoting
-    let needs_quoting = s
+    let has_control = s
         .chars()
-        .any(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '/' && c != '.' && c != '-');
-    if !needs_quoting {
-        return s.to_string();
-    }
-    // Check if we can use simple backslash quoting (no control/non-ASCII chars)
-    let has_control = s.chars().any(|c| {
-        let cp = c as u32;
-        c.is_ascii_control() || (0x80..=0xFF).contains(&cp) || is_pua_raw_byte(cp)
-    });
+        .any(|c| c.is_control() || is_pua_raw_byte(c as u32));
     if !has_control {
         let mut result = String::new();
+        let mut before = None;
         for ch in s.chars() {
-            if !ch.is_ascii_alphanumeric() && ch != '_' && ch != '/' && ch != '.' && ch != '-' {
+            let special = match ch {
+                '#' => before.is_none(),
+                '~' => matches!(before, None | Some('=' | ':')),
+                _ => " !\"$&'()*,;<>?[\\]^`{|}".contains(ch),
+            };
+            if special {
                 result.push('\\');
             }
             result.push(ch);
+            before = Some(ch);
         }
         return result;
     }
@@ -516,6 +543,7 @@ fn shell_escape(s: &str) -> String {
             '\x0b' => result.push_str("\\v"),
             '\x1b' => result.push_str("\\E"),
             c if c.is_ascii_graphic() || c == ' ' => result.push(c),
+            c if !c.is_control() && !is_pua_raw_byte(c as u32) => result.push(c),
             c => {
                 let cp = c as u32;
                 if is_pua_raw_byte(cp) {
@@ -1755,4 +1783,13 @@ pub fn builtins() -> HashMap<&'static str, BuiltinFn> {
     map.insert("fg", misc::builtin_fg);
     map.insert("bg", misc::builtin_bg);
     map
+}
+
+/// Sets options as the builtin `set` does, for the command line of the shell.
+pub fn set_options(shell: &mut Shell, args: &[String]) -> i32 {
+    set::builtin_set(shell, args)
+}
+
+pub fn working_directory(shell: &Shell) -> String {
+    fs::get_pwd(shell)
 }

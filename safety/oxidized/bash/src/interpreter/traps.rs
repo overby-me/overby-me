@@ -9,24 +9,9 @@ impl Shell {
             for signum in 1..=64 {
                 if take_pending_signal(signum) {
                     // Convert signal number to name
-                    let sig_name = match signum {
-                        libc::SIGHUP => "HUP",
-                        libc::SIGINT => "INT",
-                        libc::SIGQUIT => "QUIT",
-                        libc::SIGILL => "ILL",
-                        libc::SIGTRAP => "TRAP",
-                        libc::SIGABRT => "ABRT",
-                        libc::SIGBUS => "BUS",
-                        libc::SIGFPE => "FPE",
-                        libc::SIGUSR1 => "USR1",
-                        libc::SIGUSR2 => "USR2",
-                        libc::SIGPIPE => "PIPE",
-                        libc::SIGALRM => "ALRM",
-                        libc::SIGTERM => "TERM",
-                        libc::SIGCHLD => "CHLD",
-                        libc::SIGCONT => "CONT",
-                        libc::SIGWINCH => "WINCH",
-                        _ => continue,
+                    let Some((_, sig_name)) = crate::builtins::find_signal(&signum.to_string())
+                    else {
+                        continue;
                     };
                     if let Some(handler) = self.traps.get(sig_name).cloned()
                         && !handler.is_empty()
@@ -71,6 +56,17 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// For a subshell: the EXIT trap is not its own. `trap` still shows it, so that `$(trap -p EXIT)` can save it.
+    pub fn leave_traps_behind(&mut self) {
+        self.traps_left_behind = Some(self.traps.clone());
+        self.traps.remove("EXIT");
+        self.traps.remove("0");
+    }
+
+    pub fn shown_traps(&self) -> &HashMap<String, String> {
+        self.traps_left_behind.as_ref().unwrap_or(&self.traps)
     }
 
     /// Execute the ERR trap if set and the command failed

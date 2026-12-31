@@ -8,7 +8,7 @@ mod traps;
 use crate::ast::*;
 use crate::builtins::{self, BuiltinFn};
 use crate::expand;
-use crate::parser::Parser;
+use crate::parser::{Completeness, Parser};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -470,6 +470,8 @@ pub struct Shell {
     pub in_debug_trap: bool,
     pub in_trap_handler: i32,
     pub errexit_suppressed: bool,
+    /// Of a compound command, which did not run then.
+    pub redirection_failed: bool,
     pub sourcing: bool,
     pub source_set_params: bool,
     pub source_file_error: bool,
@@ -480,6 +482,7 @@ pub struct Shell {
     pub dir_stack: Vec<String>,
     pub func_names: Vec<String>,
     pub traps: HashMap<String, String>,
+    pub traps_left_behind: Option<HashMap<String, String>>,
     /// True when running inside a command substitution (for error messages)
     pub in_comsub: bool,
     /// Signals that were ignored (SIG_IGN) at shell startup — cannot be trapped
@@ -624,7 +627,11 @@ impl Shell {
         }
         vars.entry("IFS".to_string())
             .or_insert_with(|| " \t\n".to_string());
-        vars.insert("BASH".to_string(), "/proc/self/exe".to_string());
+        let this = std::env::current_exe().map_or_else(
+            |_| "/proc/self/exe".to_string(),
+            |path| path.to_string_lossy().into_owned(),
+        );
+        vars.insert("BASH".to_string(), this);
         // Report as bash 5.3 for compatibility with setup.sh version check
         vars.insert("BASH_VERSION".to_string(), "5.3.0(1)-rust".to_string());
         // BASH_VERSINFO is stored as both a var (for $BASH_VERSINFO) and array
@@ -664,6 +671,7 @@ impl Shell {
             vars.entry("HOSTNAME".to_string()).or_insert(hostname);
         }
         vars.insert("OSTYPE".to_string(), "linux-gnu".to_string());
+        vars.insert("HOSTTYPE".to_string(), std::env::consts::ARCH.to_string());
         vars.insert(
             "MACHTYPE".to_string(),
             format!("{}-pc-linux-gnu", std::env::consts::ARCH),
@@ -720,6 +728,7 @@ impl Shell {
             in_debug_trap: false,
             in_trap_handler: 0,
             errexit_suppressed: false,
+            redirection_failed: false,
             sourcing: false,
             source_set_params: false,
             source_file_error: false,
@@ -729,6 +738,7 @@ impl Shell {
             dir_stack: Vec::new(),
             func_names: Vec::new(),
             traps: HashMap::new(),
+            traps_left_behind: None,
             in_comsub: false,
             original_ignored_signals: HashSet::new(),
             namerefs: HashMap::new(),
@@ -1944,22 +1954,7 @@ impl Shell {
                         self.shopt_expand_aliases,
                         self.opt_posix,
                     );
-                    // Run ERR trap on non-zero status
-                    if status != 0 && !self.in_condition {
-                        self.run_err_trap();
-                    }
-                    if self.opt_errexit
-                        && status != 0
-                        && !self.in_condition
-                        && !self.errexit_suppressed
-                    {
-                        std::io::Write::flush(&mut std::io::stdout()).ok();
-                        std::io::Write::flush(&mut std::io::stderr()).ok();
-                        self.last_status = status;
-                        self.run_exit_trap();
-                        std::process::exit(self.last_status);
-                    }
-                    self.errexit_suppressed = false;
+                    self.check_failure(status);
                     // Check if exec redirected fd 0 (stdin) — if so, read new
                     // content from fd 0 and continue execution from there
                     #[cfg(unix)]
@@ -2233,6 +2228,48 @@ impl Shell {
         status
     }
 
+    /// Runs what comes from a terminal or a pipe, command by command, and takes no more from there than it needs: what
+    /// follows may be meant for a command, or may only be written once this has answered.
+    pub fn run_lines(&mut self, fd: i32) -> i32 {
+        let mut line_number = 1;
+        let mut text = Vec::new();
+        loop {
+            let mut byte = [0];
+            let at_end = loop {
+                match nix::unistd::read(fd, &mut byte) {
+                    Ok(0) => break true,
+                    Ok(_) => {
+                        text.push(byte[0]);
+                        if byte[0] == b'\n' {
+                            break false;
+                        }
+                    }
+                    Err(nix::errno::Errno::EINTR) => self.check_pending_signals(),
+                    Err(_) => break true,
+                }
+            };
+            let commands = String::from_utf8_lossy(&text).into_owned();
+            let completeness = Parser::completeness(
+                &commands,
+                self.aliases.clone(),
+                self.shopt_expand_aliases,
+                self.opt_posix,
+            );
+            if !at_end && matches!(completeness, Completeness::Partial) {
+                continue;
+            }
+            if !commands.trim().is_empty() {
+                self.comsub_line_offset = line_number;
+                self.last_status = self.run_string(&commands);
+            }
+            if at_end || matches!(completeness, Completeness::Wrong) {
+                return self.last_status;
+            }
+            line_number += commands.matches('\n').count();
+            text.clear();
+        }
+    }
+
     pub fn run_program(&mut self, program: &Program) -> i32 {
         let saved_preparsed = self.in_preparsed_program;
         self.in_preparsed_program = true;
@@ -2249,21 +2286,28 @@ impl Shell {
                     break;
                 }
             }
-            // Run ERR trap on non-zero status (not in conditions or negated)
-            if status != 0 && !self.in_condition {
-                self.run_err_trap();
-            }
-            if self.opt_errexit && status != 0 && !self.in_condition && !self.errexit_suppressed {
-                std::io::Write::flush(&mut std::io::stdout()).ok();
-                std::io::Write::flush(&mut std::io::stderr()).ok();
-                self.last_status = status;
-                self.run_exit_trap();
-                std::process::exit(self.last_status);
-            }
-            self.errexit_suppressed = false;
+            self.check_failure(status);
         }
         self.in_preparsed_program = saved_preparsed;
         status
+    }
+
+    /// The ERR trap and `set -e`, after each command of a list.
+    fn check_failure(&mut self, status: i32) {
+        let suppressed = std::mem::take(&mut self.errexit_suppressed);
+        // What a function returns is looked at where it was called.
+        if status == 0 || suppressed || self.in_condition || self.returning {
+            return;
+        }
+        self.run_err_trap();
+        if self.opt_errexit {
+            std::io::Write::flush(&mut std::io::stdout()).ok();
+            std::io::Write::flush(&mut std::io::stderr()).ok();
+            self.last_status = status;
+            self.run_exit_trap();
+            // Not `last_status`, which is that of the trap now.
+            std::process::exit(status);
+        }
     }
 
     fn run_complete_command(&mut self, cmd: &CompleteCommand) -> i32 {
@@ -2345,6 +2389,7 @@ impl Shell {
         }
         let mut status = self.run_pipeline(&list.first);
         let mut last_ran_in_condition = has_rest; // first pipeline is in condition if has_rest
+        let mut last_ran = &list.first;
 
         for (i, (op, pipeline)) in list.rest.iter().enumerate() {
             // Check for break/continue/return from previous command
@@ -2360,6 +2405,7 @@ impl Shell {
                     if status == 0 {
                         status = self.run_pipeline(pipeline);
                         last_ran_in_condition = !is_last;
+                        last_ran = pipeline;
                     }
                     // If skipped (status != 0), the status is from a condition command
                 }
@@ -2367,6 +2413,7 @@ impl Shell {
                     if status != 0 {
                         status = self.run_pipeline(pipeline);
                         last_ran_in_condition = !is_last;
+                        last_ran = pipeline;
                     }
                     // If skipped (status == 0), not a failure
                 }
@@ -2375,14 +2422,9 @@ impl Shell {
 
         self.in_condition = saved;
 
-        // Only suppress errexit if the failing status came from a condition-position command
-        if has_rest && status != 0 && last_ran_in_condition {
-            self.errexit_suppressed = true;
-        }
-        // Negated pipelines that return non-zero (from flipping 0→1) suppress errexit
-        if list.first.negated && !has_rest && status != 0 {
-            self.errexit_suppressed = true;
-        }
+        let ran = !std::mem::take(&mut self.redirection_failed);
+        self.errexit_suppressed =
+            last_ran_in_condition || last_ran.negated || (last_ran.is_group() && ran);
 
         status
     }

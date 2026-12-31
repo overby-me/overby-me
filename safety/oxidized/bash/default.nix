@@ -142,5 +142,13 @@
         value = pkgs: import ./testsuite.nix {inherit pkgs name;};
       })
       testNames
-    );
+    )
+    // {
+      # Small scripts, and random ones that are only parsed, with bash and with ours.
+      compare = pkgs:
+        pkgs.runCommand "oxidized-bash-compare" {nativeBuildInputs = with pkgs; [bash nushell procps util-linux];} ''
+          HOME=$TMPDIR nu --no-config-file ${./compare}/compare.nu ${pkgs.bash}/bin/bash ${pkgs.oxidized-bash}/bin/bash
+          touch $out
+        '';
+    };
 }

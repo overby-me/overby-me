@@ -2,6 +2,18 @@
 
 All notable fixes to the bash test suite are documented here, grouped by phase.
 
+## In a real system
+
+Scripts of NixOS run with this shell since then. `compare/` runs 368 small scripts with bash and with this one, and random ones that are only parsed.
+
+- **`kill -0` asked with SIGTERM.** It only asks whether a process is there. All signals by name and number, for `trap` as well.
+- **`set -e`** looked at compound commands, not at the commands in them, and not at all in loops. `EXIT` traps changed the exit status to 0. The `ERR` trap ran twice.
+- **`set -euo pipefail`** was an error, and `set -f` did nothing. `set -E`, `set -T` and the options of the command line as in bash.
+- `cd --`, `cd -P`, `pwd -P`, and directories by the names that were used to get there.
+- `elif` in `$( )`, line breaks in `[[ ]]`, several here-documents on a line. Quotes that are not closed are an error. The parser comes to an end on what is not a script.
+- Files that `exec` closes are closed. A file without `x` is not executed.
+- Scripts from a pipe or a terminal are read line by line.
+
 ## Phase 117 — Array bracket matching for `read`/`printf -v` (77/77 nix tests passing)
 
 - **`W_ARRAYREF`-like unquoted bracket detection** — Fixed `A[]]` bracket matching for `read`/`printf -v` by implementing quoting context detection. Added `UNQUOTED_ARRAYREF` thread-local set during word expansion: when a command word has an unquoted `[` (in a `Literal` AST part), `rfind(']')` is used for bracket matching (accepts `]` as key). When the `[` was inside double quotes, first-`]` forward scan is used (rejects `A[]]` as invalid). This distinguishes `read A[$rkey]` (unquoted, accepts) from `read "A[$k]"` (quoted, rejects). **array test now passes (0 nix diff).**

@@ -1,116 +1,117 @@
 use super::*;
 
 pub(super) fn builtin_cd(shell: &mut Shell, args: &[String]) -> i32 {
-    // Skip -P and -L flags
-    let args: Vec<&String> = args
-        .iter()
-        .filter(|a| !matches!(a.as_str(), "-P" | "-L" | "-e"))
-        .collect();
-    if args.len() > 1 {
+    let mut physical = shell.opt_physical;
+    let mut rest = args;
+    while let Some(arg) = rest.first() {
+        if arg == "--" {
+            rest = &rest[1..];
+            break;
+        }
+        let Some(flags) = arg.strip_prefix('-').filter(|flags| !flags.is_empty()) else {
+            break;
+        };
+        for flag in flags.chars() {
+            match flag {
+                'L' => physical = false,
+                'P' => physical = true,
+                'e' | '@' => {}
+                _ => {
+                    eprintln!("{}: cd: -{}: invalid option", shell.error_prefix(), flag);
+                    eprintln!("cd: usage: cd [-L|[-P [-e]] [-@]] [dir]");
+                    return 2;
+                }
+            }
+        }
+        rest = &rest[1..];
+    }
+    if rest.len() > 1 {
         eprintln!("{}: cd: too many arguments", shell.error_prefix());
         return 1;
     }
-    let target = if args.is_empty() {
-        match shell
-            .vars
-            .get("HOME")
-            .cloned()
-            .or_else(|| std::env::var("HOME").ok())
-        {
-            Some(h) if !h.is_empty() => h,
+
+    let mut print_new = false;
+    let target = match rest.first().map(String::as_str) {
+        None => match shell.vars.get("HOME").cloned() {
+            Some(home) if !home.is_empty() => home,
             _ => {
                 eprintln!("{}: cd: HOME not set", shell.error_prefix());
                 return 1;
             }
+        },
+        Some("") => {
+            eprintln!("{}: cd: null directory", shell.error_prefix());
+            return 1;
         }
-    } else if args[0].as_str() == "-" {
-        shell
-            .vars
-            .get("OLDPWD")
-            .cloned()
-            .or_else(|| std::env::var("OLDPWD").ok())
-            .unwrap_or_else(|| ".".to_string())
-    } else {
-        (*args[0]).clone()
-    };
-
-    let old = std::env::current_dir()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-
-    let print_dir_on_dash = !args.is_empty() && args[0] == "-";
-
-    // Helper closure: finalize cd after a successful set_current_dir.
-    // `print_new_dir` causes the new directory to be printed to stdout
-    // (used for CDPATH hits on non-current-dir entries, and for `cd -`).
-    let finalize_cd = |shell: &mut Shell, old: String, print_new_dir: bool| -> i32 {
-        let saved_status = shell.last_status;
-        shell.set_var("OLDPWD", old);
-        let new = std::env::current_dir()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
-        shell.set_var("PWD", new.clone());
-        unsafe { std::env::set_var("PWD", &new) };
-        unsafe {
-            std::env::set_var(
-                "OLDPWD",
-                shell.vars.get("OLDPWD").cloned().unwrap_or_default(),
-            )
-        };
-        if print_new_dir {
-            println!("{}", new);
-        }
-        if shell.last_status != saved_status {
-            shell.last_status
-        } else {
-            0
-        }
-    };
-
-    // CDPATH lookup: only for relative paths that don't start with ./ or ../
-    let is_cdpath_candidate =
-        !target.starts_with('/') && !target.starts_with("./") && !target.starts_with("../");
-
-    if is_cdpath_candidate {
-        let cdpath = shell
-            .vars
-            .get("CDPATH")
-            .cloned()
-            .or_else(|| std::env::var("CDPATH").ok());
-
-        if let Some(cdpath_val) = cdpath {
-            for entry in cdpath_val.split(':') {
-                let try_path = if entry.is_empty() || entry == "." {
-                    target.clone()
-                } else {
-                    format!("{}/{}", entry, target)
-                };
-                if std::env::set_current_dir(&try_path).is_ok() {
-                    // Print directory when found via a non-current-dir CDPATH entry
-                    let print = (!entry.is_empty() && entry != ".") || print_dir_on_dash;
-                    return finalize_cd(shell, old, print);
-                }
+        Some("-") => match shell.vars.get("OLDPWD").cloned() {
+            Some(old) if !old.is_empty() => {
+                print_new = true;
+                old
             }
-            // CDPATH search exhausted – fall through to try target directly
+            _ => {
+                eprintln!("{}: cd: OLDPWD not set", shell.error_prefix());
+                return 1;
+            }
+        },
+        Some(target) => target.to_string(),
+    };
+
+    let is_cdpath_candidate = !target.starts_with('/')
+        && !matches!(target.as_str(), "." | "..")
+        && !target.starts_with("./")
+        && !target.starts_with("../");
+    if is_cdpath_candidate && let Some(cdpath) = shell.vars.get("CDPATH").cloned() {
+        for entry in cdpath.split(':') {
+            let here = entry.is_empty() || entry == ".";
+            let path = if here {
+                target.clone()
+            } else {
+                format!("{entry}/{target}")
+            };
+            if std::path::Path::new(&path).is_dir()
+                && change_directory(shell, &path, physical).is_ok()
+            {
+                if !here || print_new {
+                    println!("{}", get_pwd(shell));
+                }
+                return shell.last_status;
+            }
         }
     }
 
-    match std::env::set_current_dir(&target) {
-        Ok(()) => finalize_cd(shell, old, print_dir_on_dash),
-        Err(e) => {
-            let msg = match e.kind() {
-                std::io::ErrorKind::NotFound => "No such file or directory",
-                std::io::ErrorKind::PermissionDenied => "Permission denied",
-                std::io::ErrorKind::NotADirectory if cfg!(unix) => "Not a directory",
-                _ => "No such file or directory",
-            };
-            eprintln!("{}: cd: {}: {}", shell.error_prefix(), target, msg);
+    match change_directory(shell, &target, physical) {
+        Ok(status) => {
+            if print_new {
+                println!("{}", get_pwd(shell));
+            }
+            status
+        }
+        Err(message) => {
+            eprintln!("{}: cd: {}: {}", shell.error_prefix(), target, message);
             1
         }
     }
 }
 
-pub(super) fn builtin_pwd(shell: &mut Shell, _args: &[String]) -> i32 {
+pub(super) fn builtin_pwd(shell: &mut Shell, args: &[String]) -> i32 {
+    let mut physical = shell.opt_physical;
+    for arg in args {
+        match arg.as_str() {
+            "--" => break,
+            "-L" => physical = false,
+            "-P" => physical = true,
+            _ if arg.starts_with('-') && arg.len() > 1 => {
+                eprintln!("{}: pwd: {}: invalid option", shell.error_prefix(), arg);
+                eprintln!("pwd: usage: pwd [-LP]");
+                return 2;
+            }
+            _ => break,
+        }
+    }
+    if !physical {
+        println!("{}", get_pwd(shell));
+        return 0;
+    }
     match std::env::current_dir() {
         Ok(dir) => {
             println!("{}", dir.display());
@@ -123,10 +124,76 @@ pub(super) fn builtin_pwd(shell: &mut Shell, _args: &[String]) -> i32 {
     }
 }
 
+/// Changes the directory, and `PWD` and `OLDPWD` with it. Unless `physical`, `..` leads back to where a symlink was, and `PWD`
+/// has the names that were used to get there.
+fn change_directory(shell: &mut Shell, target: &str, physical: bool) -> Result<i32, String> {
+    let old = get_pwd(shell);
+    let mut new = None;
+    if !physical {
+        let logical = normalized(&old, target);
+        if std::env::set_current_dir(&logical).is_ok() {
+            new = Some(logical);
+        }
+    }
+    let new = match new {
+        Some(new) => new,
+        None => {
+            std::env::set_current_dir(target).map_err(|e| match e.raw_os_error() {
+                Some(libc::EACCES) => "Permission denied".to_string(),
+                Some(libc::ENOTDIR) => "Not a directory".to_string(),
+                Some(libc::ENAMETOOLONG) => "File name too long".to_string(),
+                Some(libc::ELOOP) => "Too many levels of symbolic links".to_string(),
+                _ => "No such file or directory".to_string(),
+            })?;
+            std::env::current_dir()
+                .map(|dir| dir.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| target.to_string())
+        }
+    };
+    let status = shell.last_status;
+    let error_line = shell.expansion_error_line.take();
+    shell.last_status = 0;
+    shell.set_var("OLDPWD", old.clone());
+    shell.set_var("PWD", new.clone());
+    unsafe {
+        std::env::set_var("PWD", &new);
+        std::env::set_var("OLDPWD", &old);
+    }
+    // One of them may be readonly. That is an error of `cd`, not one that ends the line.
+    shell.expansion_error_line = error_line;
+    Ok(std::mem::replace(&mut shell.last_status, status))
+}
+
+/// `path` as seen from `base`, without `.`, `..` and repeated slashes.
+fn normalized(base: &str, path: &str) -> String {
+    let base = if path.starts_with('/') { "" } else { base };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in base.split('/').chain(path.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
 // ── directory stack helpers ──────────────────────────────────────────────
 
-/// Get the current working directory as a string.
-fn get_pwd() -> String {
+/// `PWD`, if that is where we are, or else the directory without symlinks.
+pub(crate) fn get_pwd(shell: &Shell) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let id = |path: &str| std::fs::metadata(path).map(|m| (m.dev(), m.ino())).ok();
+    if let Some(pwd) = shell.vars.get("PWD")
+        && pwd.starts_with('/')
+        && !pwd.split('/').any(|part| matches!(part, "." | ".."))
+        && id(pwd).is_some()
+        && id(pwd) == id(".")
+    {
+        return pwd.clone();
+    }
     std::env::current_dir()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default()
@@ -152,7 +219,7 @@ fn tilde_contract(path: &str, home: Option<&str>) -> String {
 /// Build the full logical stack: element 0 = PWD, then dir_stack entries.
 /// This is the view that `dirs` displays and that +N/-N index into.
 fn full_stack(shell: &Shell) -> Vec<String> {
-    let mut v = vec![get_pwd()];
+    let mut v = vec![get_pwd(shell)];
     v.extend(shell.dir_stack.iter().cloned());
     v
 }
@@ -221,42 +288,16 @@ fn print_dirs(shell: &Shell, long: bool, per_line: bool, verbose: bool) {
 pub(crate) fn sync_dirstack(shell: &mut Shell) {
     let mut arr: Vec<Option<String>> = Vec::with_capacity(shell.dir_stack.len() + 1);
     // DIRSTACK[0] = PWD (current directory)
-    arr.push(Some(get_pwd()));
+    arr.push(Some(get_pwd(shell)));
     for d in &shell.dir_stack {
         arr.push(Some(d.clone()));
     }
     shell.arrays.insert("DIRSTACK".to_string(), arr);
 }
 
-/// Change directory (low-level): update the process CWD plus PWD/OLDPWD vars.
-/// Does NOT parse cd flags or print on `-`.
+/// Changes the directory for `pushd` and `popd`.
 fn cd_to(shell: &mut Shell, dir: &str) -> Result<(), String> {
-    match std::env::set_current_dir(dir) {
-        Ok(()) => {
-            let old = shell.vars.get("PWD").cloned().unwrap_or_default();
-            let new = get_pwd();
-            shell.set_var("OLDPWD", old);
-            shell.set_var("PWD", new.clone());
-            unsafe {
-                std::env::set_var("PWD", &new);
-            }
-            unsafe {
-                std::env::set_var(
-                    "OLDPWD",
-                    shell.vars.get("OLDPWD").cloned().unwrap_or_default(),
-                );
-            }
-            Ok(())
-        }
-        Err(e) => {
-            let msg = match e.kind() {
-                std::io::ErrorKind::NotFound => "No such file or directory".to_string(),
-                std::io::ErrorKind::PermissionDenied => "Permission denied".to_string(),
-                _ => e.to_string(),
-            };
-            Err(msg)
-        }
-    }
+    change_directory(shell, dir, shell.opt_physical).map(|_| ())
 }
 
 // ── dirs ─────────────────────────────────────────────────────────────────
@@ -408,7 +449,7 @@ pub(super) fn builtin_pushd(shell: &mut Shell, args: &[String]) -> i32 {
             eprintln!("{}: pushd: no other directory", shell.error_prefix());
             return 1;
         }
-        let old_pwd = get_pwd();
+        let old_pwd = get_pwd(shell);
         let target = shell.dir_stack[0].clone();
         if no_cd {
             // -n: swap without changing directory
@@ -492,7 +533,7 @@ pub(super) fn builtin_pushd(shell: &mut Shell, args: &[String]) -> i32 {
         1
     } else {
         // pushd dir: push current PWD onto stack and cd to dir
-        let old_pwd = get_pwd();
+        let old_pwd = get_pwd(shell);
         if no_cd {
             // -n: add dir to stack at position 1 (after PWD) without cd'ing
             shell.dir_stack.insert(0, arg.to_string());

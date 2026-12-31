@@ -3,32 +3,12 @@ use super::*;
 pub(super) fn builtin_trap(shell: &mut Shell, args: &[String]) -> i32 {
     fn signal_number(s: &str) -> i32 {
         let upper = s.to_uppercase();
-        let name = upper.strip_prefix("SIG").unwrap_or(&upper);
-        match name {
+        match upper.strip_prefix("SIG").unwrap_or(&upper) {
             "EXIT" | "0" => 0,
-            "HUP" | "1" => 1,
-            "INT" | "2" => 2,
-            "QUIT" | "3" => 3,
-            "ILL" | "4" => 4,
-            "TRAP" | "5" => 5,
-            "ABRT" | "6" => 6,
-            "BUS" | "7" => 7,
-            "FPE" | "8" => 8,
-            "KILL" | "9" => 9,
-            "USR1" | "10" => 10,
-            "SEGV" | "11" => 11,
-            "USR2" | "12" => 12,
-            "PIPE" | "13" => 13,
-            "ALRM" | "14" => 14,
-            "TERM" | "15" => 15,
-            "CHLD" | "17" => 17,
-            "CONT" | "18" => 18,
-            "STOP" | "19" => 19,
-            "TSTP" | "20" => 20,
             "DEBUG" => 100,
             "ERR" => 101,
             "RETURN" => 102,
-            _ => 999,
+            name => find_signal(name).map_or(999, |(number, _)| number),
         }
     }
 
@@ -39,17 +19,16 @@ pub(super) fn builtin_trap(shell: &mut Shell, args: &[String]) -> i32 {
             "ERR" | "err" => "ERR".to_string(),
             "DEBUG" | "debug" => "DEBUG".to_string(),
             "RETURN" | "return" => "RETURN".to_string(),
-            _ => {
-                let upper = s.to_uppercase();
-                let name = upper.strip_prefix("SIG").unwrap_or(&upper);
-                format!("SIG{}", name)
-            }
+            _ => match find_signal(s) {
+                Some((_, name)) => format!("SIG{name}"),
+                None => format!("SIG{}", s.to_uppercase()),
+            },
         }
     }
 
     if args.is_empty() {
         // Print current traps in signal number order
-        let mut sorted: Vec<_> = shell.traps.iter().collect();
+        let mut sorted: Vec<_> = shell.shown_traps().iter().collect();
         sorted.sort_by_key(|(sig, _)| signal_number(sig));
         for (signal, handler) in sorted {
             println!("trap -- '{}' {}", handler, normalize_signal_name(signal));
@@ -88,7 +67,7 @@ pub(super) fn builtin_trap(shell: &mut Shell, args: &[String]) -> i32 {
             return 0;
         }
         if args[0] == "-p" {
-            let mut sorted: Vec<_> = shell.traps.iter().collect();
+            let mut sorted: Vec<_> = shell.shown_traps().iter().collect();
             sorted.sort_by_key(|(sig, _)| signal_number(sig));
             for (signal, handler) in sorted {
                 println!("trap -- '{}' {}", handler, normalize_signal_name(signal));
@@ -122,9 +101,15 @@ pub(super) fn builtin_trap(shell: &mut Shell, args: &[String]) -> i32 {
             }
             let lookup = norm.strip_prefix("SIG").unwrap_or(&norm);
             let key = if lookup == "EXIT" {
-                shell.traps.get("EXIT").or_else(|| shell.traps.get("0"))
+                shell
+                    .shown_traps()
+                    .get("EXIT")
+                    .or_else(|| shell.shown_traps().get("0"))
             } else {
-                shell.traps.get(lookup).or_else(|| shell.traps.get(&norm))
+                shell
+                    .shown_traps()
+                    .get(lookup)
+                    .or_else(|| shell.shown_traps().get(&norm))
             };
             if let Some(handler) = key {
                 println!("trap -- '{}' {}", handler, norm);
@@ -159,9 +144,15 @@ pub(super) fn builtin_trap(shell: &mut Shell, args: &[String]) -> i32 {
             let norm = normalize_signal_name(sig_arg);
             let lookup = norm.strip_prefix("SIG").unwrap_or(&norm);
             let key = if lookup == "EXIT" {
-                shell.traps.get("EXIT").or_else(|| shell.traps.get("0"))
+                shell
+                    .shown_traps()
+                    .get("EXIT")
+                    .or_else(|| shell.shown_traps().get("0"))
             } else {
-                shell.traps.get(lookup).or_else(|| shell.traps.get(&norm))
+                shell
+                    .shown_traps()
+                    .get(lookup)
+                    .or_else(|| shell.shown_traps().get(&norm))
             };
             if let Some(handler) = key {
                 println!("{}", handler);
@@ -173,7 +164,7 @@ pub(super) fn builtin_trap(shell: &mut Shell, args: &[String]) -> i32 {
     // Handle -p flag — print traps for specified signals
     if args.first().map(|s| s.as_str()) == Some("-p") {
         if args.len() < 2 {
-            let mut sorted: Vec<_> = shell.traps.iter().collect();
+            let mut sorted: Vec<_> = shell.shown_traps().iter().collect();
             sorted.sort_by_key(|(sig, _)| signal_number(sig));
             for (signal, handler) in sorted {
                 println!("trap -- '{}' {}", handler, normalize_signal_name(signal));
@@ -186,9 +177,15 @@ pub(super) fn builtin_trap(shell: &mut Shell, args: &[String]) -> i32 {
             // Traps are stored without SIG prefix, so strip it for lookup
             let lookup = norm.strip_prefix("SIG").unwrap_or(&norm);
             let key = if lookup == "EXIT" {
-                shell.traps.get("EXIT").or_else(|| shell.traps.get("0"))
+                shell
+                    .shown_traps()
+                    .get("EXIT")
+                    .or_else(|| shell.shown_traps().get("0"))
             } else {
-                shell.traps.get(lookup).or_else(|| shell.traps.get(&norm))
+                shell
+                    .shown_traps()
+                    .get(lookup)
+                    .or_else(|| shell.shown_traps().get(&norm))
             };
             if let Some(handler) = key {
                 println!("trap -- '{}' {}", handler, norm);
@@ -197,6 +194,7 @@ pub(super) fn builtin_trap(shell: &mut Shell, args: &[String]) -> i32 {
         return 0;
     }
 
+    shell.traps_left_behind = None;
     if args.len() < sig_start + 1 {
         // Handler with no signals specified
         if handler_idx == 0 && args.len() == 1 {
@@ -227,51 +225,13 @@ pub(super) fn builtin_trap(shell: &mut Shell, args: &[String]) -> i32 {
 
     let mut status = 0;
     for sig in &args[sig_start..] {
-        let signal = sig.to_uppercase();
-        let signal = signal.strip_prefix("SIG").unwrap_or(&signal).to_string();
-
-        // Validate signal name/number
-        let valid = matches!(
-            signal.as_str(),
-            "EXIT"
-                | "0"
-                | "HUP"
-                | "INT"
-                | "QUIT"
-                | "ILL"
-                | "TRAP"
-                | "ABRT"
-                | "BUS"
-                | "FPE"
-                | "KILL"
-                | "USR1"
-                | "SEGV"
-                | "USR2"
-                | "PIPE"
-                | "ALRM"
-                | "TERM"
-                | "STKFLT"
-                | "CHLD"
-                | "CONT"
-                | "STOP"
-                | "TSTP"
-                | "TTIN"
-                | "TTOU"
-                | "URG"
-                | "XCPU"
-                | "XFSZ"
-                | "VTALRM"
-                | "PROF"
-                | "WINCH"
-                | "IO"
-                | "PWR"
-                | "SYS"
-                | "DEBUG"
-                | "ERR"
-                | "RETURN"
-        ) || signal.parse::<u32>().is_ok_and(|n| n <= 64);
-
-        if !valid {
+        let upper = sig.to_uppercase();
+        let signal = match upper.strip_prefix("SIG").unwrap_or(&upper) {
+            "0" => Some("EXIT"),
+            name @ ("EXIT" | "DEBUG" | "ERR" | "RETURN") => Some(name),
+            name => find_signal(name).map(|(_, name)| name),
+        };
+        let Some(signal) = signal.map(str::to_string) else {
             eprintln!(
                 "{}: trap: {}: invalid signal specification",
                 shell.error_prefix(),
@@ -279,7 +239,7 @@ pub(super) fn builtin_trap(shell: &mut Shell, args: &[String]) -> i32 {
             );
             status = 1;
             continue;
-        }
+        };
 
         // Signals that were ignored at startup cannot be trapped or reset
         if shell.original_ignored_signals.contains(&signal) {
@@ -318,28 +278,7 @@ pub(super) fn builtin_trap(shell: &mut Shell, args: &[String]) -> i32 {
 }
 
 pub(super) fn signal_name_to_number(name: &str) -> Option<i32> {
-    match name {
-        "HUP" => Some(libc::SIGHUP),
-        "INT" => Some(libc::SIGINT),
-        "QUIT" => Some(libc::SIGQUIT),
-        "ILL" => Some(libc::SIGILL),
-        "TRAP" => Some(libc::SIGTRAP),
-        "ABRT" => Some(libc::SIGABRT),
-        "BUS" => Some(libc::SIGBUS),
-        "FPE" => Some(libc::SIGFPE),
-        "KILL" => Some(libc::SIGKILL),
-        "USR1" => Some(libc::SIGUSR1),
-        "SEGV" => Some(libc::SIGSEGV),
-        "USR2" => Some(libc::SIGUSR2),
-        "PIPE" => Some(libc::SIGPIPE),
-        "ALRM" => Some(libc::SIGALRM),
-        "TERM" => Some(libc::SIGTERM),
-        "CHLD" => Some(libc::SIGCHLD),
-        "CONT" => Some(libc::SIGCONT),
-        "STOP" => Some(libc::SIGSTOP),
-        "TSTP" => Some(libc::SIGTSTP),
-        _ => None,
-    }
+    find_signal(name).map(|(number, _)| number)
 }
 
 pub(super) fn builtin_wait(shell: &mut Shell, args: &[String]) -> i32 {
@@ -687,6 +626,14 @@ pub(super) fn builtin_wait(shell: &mut Shell, args: &[String]) -> i32 {
                             }
                         }
                         Err(nix::errno::Errno::ECHILD) => {
+                            if !shell.jobs.iter().any(|job| job.pid == pid) {
+                                eprintln!(
+                                    "{}: wait: pid {} is not a child of this shell",
+                                    shell.error_prefix(),
+                                    pid
+                                );
+                                shell.last_status = 127;
+                            }
                             // Already reaped — check job table
                             for job in shell.jobs.iter() {
                                 if job.pid == pid
@@ -746,8 +693,10 @@ fn cleanup_reaped_coprocs(shell: &mut crate::interpreter::Shell) {
                     shell.error_prefix(),
                     name
                 );
-            } else {
-                shell.arrays.remove(&name);
+            } else if let Some(files) = shell.arrays.remove(&name) {
+                for file in files.iter().flatten().filter_map(|file| file.parse().ok()) {
+                    nix::unistd::close(file).ok();
+                }
             }
             if !shell.readonly_vars.contains(pid_key.as_str()) {
                 shell.vars.remove(&pid_key);
@@ -780,9 +729,6 @@ fn cleanup_reaped_coprocs(shell: &mut crate::interpreter::Shell) {
 pub(super) fn builtin_kill(shell: &mut Shell, args: &[String]) -> i32 {
     #[cfg(unix)]
     {
-        use nix::sys::signal::{self, Signal};
-        use nix::unistd::Pid;
-
         if args.is_empty() {
             eprintln!(
                 "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]"
@@ -795,60 +741,17 @@ pub(super) fn builtin_kill(shell: &mut Shell, args: &[String]) -> i32 {
             || args.first().map(|s| s.as_str()) == Some("-L")
         {
             if args.len() > 1 {
-                let sig_names: &[(&str, i32)] = &[
-                    ("HUP", 1),
-                    ("INT", 2),
-                    ("QUIT", 3),
-                    ("ILL", 4),
-                    ("TRAP", 5),
-                    ("ABRT", 6),
-                    ("BUS", 7),
-                    ("FPE", 8),
-                    ("KILL", 9),
-                    ("USR1", 10),
-                    ("SEGV", 11),
-                    ("USR2", 12),
-                    ("PIPE", 13),
-                    ("ALRM", 14),
-                    ("TERM", 15),
-                    ("STKFLT", 16),
-                    ("CHLD", 17),
-                    ("CONT", 18),
-                    ("STOP", 19),
-                    ("TSTP", 20),
-                    ("TTIN", 21),
-                    ("TTOU", 22),
-                    ("URG", 23),
-                    ("XCPU", 24),
-                    ("XFSZ", 25),
-                    ("VTALRM", 26),
-                    ("PROF", 27),
-                    ("WINCH", 28),
-                    ("IO", 29),
-                    ("PWR", 30),
-                    ("SYS", 31),
-                ];
                 for arg in &args[1..] {
-                    if let Ok(num) = arg.parse::<i32>() {
-                        // kill -l <signum> — print signal name
-                        let num = if num > 128 { num - 128 } else { num };
-                        if let Some((name, _)) = sig_names.iter().find(|(_, n)| *n == num) {
-                            println!("{}", name);
-                        } else {
-                            eprintln!(
-                                "{}: kill: {}: invalid signal specification",
-                                shell.error_prefix(),
-                                arg
-                            );
-                            return 1;
-                        }
-                    } else {
-                        // kill -l <name> — print signal number
-                        let upper = arg.to_uppercase();
-                        let upper = upper.strip_prefix("SIG").unwrap_or(&upper);
-                        if let Some((_, num)) = sig_names.iter().find(|(n, _)| *n == upper) {
-                            println!("{}", num);
-                        } else {
+                    let number = arg.parse::<i32>().ok();
+                    // Also the exit status of a process that a signal has ended.
+                    let found = match number {
+                        Some(number) if number > 128 => find_signal(&(number - 128).to_string()),
+                        _ => find_signal(arg),
+                    };
+                    match (found, number) {
+                        (Some((_, name)), Some(_)) => println!("{name}"),
+                        (Some((number, _)), None) => println!("{number}"),
+                        (None, _) => {
                             eprintln!(
                                 "{}: kill: {}: invalid signal specification",
                                 shell.error_prefix(),
@@ -874,36 +777,14 @@ pub(super) fn builtin_kill(shell: &mut Shell, args: &[String]) -> i32 {
             return 0;
         }
 
-        let mut signal = Signal::SIGTERM;
+        // 0 is not sent, but says whether a signal could be.
+        let mut signal = libc::SIGTERM;
+        let mut signal_given = false;
         let mut pids = Vec::new();
 
-        let parse_signal = |name: &str| -> Option<Signal> {
-            let upper = name.to_uppercase();
-            let upper = upper.strip_prefix("SIG").unwrap_or(&upper);
-            match upper {
-                "HUP" => Some(Signal::SIGHUP),
-                "INT" => Some(Signal::SIGINT),
-                "QUIT" => Some(Signal::SIGQUIT),
-                "ILL" => Some(Signal::SIGILL),
-                "TRAP" => Some(Signal::SIGTRAP),
-                "ABRT" => Some(Signal::SIGABRT),
-                "BUS" => Some(Signal::SIGBUS),
-                "FPE" => Some(Signal::SIGFPE),
-                "KILL" => Some(Signal::SIGKILL),
-                "USR1" => Some(Signal::SIGUSR1),
-                "SEGV" => Some(Signal::SIGSEGV),
-                "USR2" => Some(Signal::SIGUSR2),
-                "PIPE" => Some(Signal::SIGPIPE),
-                "ALRM" => Some(Signal::SIGALRM),
-                "TERM" => Some(Signal::SIGTERM),
-                "CHLD" => Some(Signal::SIGCHLD),
-                "CONT" => Some(Signal::SIGCONT),
-                "STOP" => Some(Signal::SIGSTOP),
-                "TSTP" => Some(Signal::SIGTSTP),
-                "TTIN" => Some(Signal::SIGTTIN),
-                "TTOU" => Some(Signal::SIGTTOU),
-                _ => None,
-            }
+        let parse_signal = |name: &str| match name {
+            "0" | "EXIT" => Some(0),
+            _ => signal_name_to_number(name),
         };
 
         let mut i = 0;
@@ -920,10 +801,9 @@ pub(super) fn builtin_kill(shell: &mut Shell, args: &[String]) -> i32 {
                     return 2;
                 }
                 let sig_arg = &args[i];
-                if let Ok(n) = sig_arg.parse::<i32>() {
-                    signal = Signal::try_from(n).unwrap_or(Signal::SIGTERM);
-                } else if let Some(sig) = parse_signal(sig_arg) {
+                if let Some(sig) = parse_signal(sig_arg) {
                     signal = sig;
+                    signal_given = true;
                 } else {
                     eprintln!(
                         "{}: kill: {}: invalid signal specification",
@@ -932,12 +812,13 @@ pub(super) fn builtin_kill(shell: &mut Shell, args: &[String]) -> i32 {
                     );
                     return 1;
                 }
-            } else if arg.starts_with('-') && arg.len() > 1 {
+            } else if arg == "--" {
+                signal_given = true;
+            } else if arg.starts_with('-') && arg.len() > 1 && !signal_given {
                 let sig_name = &arg[1..];
-                if let Ok(n) = sig_name.parse::<i32>() {
-                    signal = Signal::try_from(n).unwrap_or(Signal::SIGTERM);
-                } else if let Some(sig) = parse_signal(sig_name) {
+                if let Some(sig) = parse_signal(sig_name) {
                     signal = sig;
+                    signal_given = true;
                 } else {
                     eprintln!(
                         "{}: kill: {}: invalid signal specification",
@@ -954,6 +835,12 @@ pub(super) fn builtin_kill(shell: &mut Shell, args: &[String]) -> i32 {
                 return 1;
             } else if let Ok(pid) = arg.parse::<i32>() {
                 pids.push(pid);
+            } else if let Some(job) = arg
+                .strip_prefix('%')
+                .and_then(|number| number.parse::<usize>().ok())
+                .and_then(|number| shell.jobs.iter().find(|job| job.number == number))
+            {
+                pids.push(job.pid);
             } else {
                 eprintln!(
                     "{}: kill: `{}': not a pid or valid job spec",
@@ -973,12 +860,8 @@ pub(super) fn builtin_kill(shell: &mut Shell, args: &[String]) -> i32 {
         }
         let mut status = 0;
         for pid in pids {
-            if signal::kill(Pid::from_raw(pid), signal).is_err() {
-                eprintln!(
-                    "{}: kill: ({}) - No such process",
-                    shell.error_prefix(),
-                    pid
-                );
+            if let Err(e) = nix::errno::Errno::result(unsafe { libc::kill(pid, signal) }) {
+                eprintln!("{}: kill: ({}) - {}", shell.error_prefix(), pid, e.desc());
                 status = 1;
             }
         }

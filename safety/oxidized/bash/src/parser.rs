@@ -283,7 +283,11 @@ fn find_comsub_boundary(
             ')' => {
                 if case_depth > 0 && !in_case_action {
                     in_case_action = true;
-                } else if compound_depth > 0 && depth <= 1 {
+                } else if compound_depth > 0
+                    && depth <= 1
+                    // The count is only a hint: `echo then` and `elif` change it as well.
+                    && validate_comsub_text(&cmd, aliases).is_some()
+                {
                     depth = 0;
                     break;
                 } else {
@@ -740,6 +744,14 @@ fn validate_comsub_text(text: &str, aliases: &HashMap<String, String>) -> Option
             Some(e.replace("`EOF'", "`)'"))
         }
     }
+}
+
+pub enum Completeness {
+    Whole,
+    /// It ends within a command, so another line belongs to it.
+    Partial,
+    /// No further line can make it right.
+    Wrong,
 }
 
 pub struct Parser {
@@ -1871,7 +1883,6 @@ impl Parser {
         let mut left = self.parse_cond_and()?;
         while self.current == Token::OrIf {
             self.advance();
-            self.skip_newlines();
             let right = self.parse_cond_and()?;
             left = CondExpr::Or(Box::new(left), Box::new(right));
         }
@@ -1882,14 +1893,24 @@ impl Parser {
         let mut left = self.parse_cond_primary()?;
         while self.current == Token::AndIf {
             self.advance();
-            self.skip_newlines();
             let right = self.parse_cond_primary()?;
             left = CondExpr::And(Box::new(left), Box::new(right));
         }
         Ok(left)
     }
 
+    /// One term, with line breaks before and after it. Within it there are none, not even before the `]]` that
+    /// follows a single word.
     fn parse_cond_primary(&mut self) -> Result<CondExpr, String> {
+        self.skip_newlines();
+        let expr = self.parse_cond_term()?;
+        if !matches!(expr, CondExpr::Word(_)) {
+            self.skip_newlines();
+        }
+        Ok(expr)
+    }
+
+    fn parse_cond_term(&mut self) -> Result<CondExpr, String> {
         // Handle ! (negation)
         if self.is_keyword("!") {
             self.advance();
@@ -1905,6 +1926,7 @@ impl Parser {
                 let tok = self.current_token_desc();
                 return Err(self.cond_error(&format!("unexpected token `{}', expected `)'", tok)));
             }
+            self.skip_newlines();
             return Ok(expr);
         }
 
@@ -2095,12 +2117,72 @@ impl Parser {
                 break;
             }
 
+            // No command starts with these, so nothing would be consumed here, again and again.
+            if self.is_keyword("}")
+                || matches!(
+                    self.current,
+                    Token::RParen | Token::DSemi | Token::SemiAmp | Token::DSemiAmp
+                )
+            {
+                return Err(format!(
+                    "syntax error near unexpected token `{}'",
+                    self.current_token_str()
+                ));
+            }
+
             let cmd = self.parse_complete_command()?;
             commands.push(cmd);
             self.skip_newlines();
         }
 
+        // Without a condition a loop would never end.
+        if commands.is_empty() && self.current != Token::Eof {
+            return Err(format!(
+                "syntax error near unexpected token `{}'",
+                self.current_token_str()
+            ));
+        }
         Ok(commands)
+    }
+
+    pub fn completeness(
+        text: &str,
+        aliases: HashMap<String, String>,
+        expand_aliases: bool,
+        posix_mode: bool,
+    ) -> Completeness {
+        let backslashes = text
+            .trim_end_matches('\n')
+            .chars()
+            .rev()
+            .take_while(|&c| c == '\\')
+            .count();
+        if backslashes % 2 == 1 {
+            return Completeness::Partial;
+        }
+        crate::lexer::INCOMPLETE_COMSUB.set(false);
+        let mut parser = Self::new_with_aliases(text, aliases, expand_aliases, posix_mode);
+        loop {
+            if crate::lexer::INCOMPLETE_COMSUB.get() {
+                return Completeness::Partial;
+            }
+            parser.skip_newlines_and_semis();
+            if parser.is_at_eof() {
+                return if parser.take_heredoc_eof_warnings().is_empty() {
+                    Completeness::Whole
+                } else {
+                    Completeness::Partial
+                };
+            }
+            let before = parser.current_pos();
+            let result = parser.parse_complete_command_pub();
+            if result.is_err() && parser.is_at_eof() {
+                return Completeness::Partial;
+            }
+            if result.is_err() || parser.current_pos() == before {
+                return Completeness::Wrong;
+            }
+        }
     }
 
     fn parse_simple_command(&mut self) -> Result<SimpleCommand, String> {

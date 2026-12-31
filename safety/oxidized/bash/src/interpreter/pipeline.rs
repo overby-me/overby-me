@@ -172,8 +172,7 @@ impl Shell {
                 match unsafe { nix::unistd::fork() } {
                     Ok(nix::unistd::ForkResult::Child) => {
                         // Clear EXIT trap in subshell (pipeline children are subshells)
-                        self.traps.remove("EXIT");
-                        self.traps.remove("0");
+                        self.leave_traps_behind();
                         self.in_pipeline_child = true;
                         // Reset SIGPIPE to default in pipeline children so that
                         // writes to closed pipes kill the child silently (matching
@@ -577,8 +576,7 @@ impl Shell {
                         self.traps.remove("ERR");
                     }
                     // Clear EXIT trap in command substitution subshell
-                    self.traps.remove("EXIT");
-                    self.traps.remove("0");
+                    self.leave_traps_behind();
                     // Set comsub_line_offset so LINENO inside comsub reflects the script line.
                     // Store actual 1-based LINENO; run_string uses set_line_number() which
                     // sets lexer.line absolutely, so a leading '\n' consumed during parser

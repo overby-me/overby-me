@@ -2,6 +2,11 @@ use super::*;
 
 use crate::parser::parse_comsub;
 
+thread_local! {
+    /// Set when the text ends within a command substitution. Whoever wants to know clears it before.
+    pub static INCOMPLETE_COMSUB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn parse_dollar(chars: &[char], i: &mut usize, in_dquote: bool) -> WordPart {
     parse_dollar_inner(chars, i, in_dquote, &mut Vec::new())
 }
@@ -197,6 +202,7 @@ fn parse_dollar_inner(
             } else if result.incomplete {
                 // No closing ) found — incomplete comsub
                 let eof_line = chars.iter().filter(|&&c| c == '\n').count() + 1;
+                INCOMPLETE_COMSUB.set(true);
                 WordPart::CommandSub(format!("\x00INCOMPLETE_COMSUB:{}", eof_line))
             } else {
                 WordPart::CommandSub(result.text)

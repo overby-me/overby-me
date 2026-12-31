@@ -1,5 +1,11 @@
 use super::*;
 
+fn unterminated(quote: char) -> WordPart {
+    WordPart::SyntaxError(format!(
+        "unexpected EOF while looking for matching `{quote}'"
+    ))
+}
+
 pub(super) fn read_param_word_impl(
     chars: &[char],
     i: &mut usize,
@@ -507,7 +513,11 @@ impl Lexer {
                     let mut s = String::new();
                     loop {
                         match self.advance() {
-                            None | Some('\'') => break,
+                            None => {
+                                parts.push(unterminated('\''));
+                                break;
+                            }
+                            Some('\'') => break,
                             Some(c) => s.push(c),
                         }
                     }
@@ -522,7 +532,16 @@ impl Lexer {
                     let mut dq_lit = String::new();
                     loop {
                         match self.peek() {
-                            None | Some('"') => {
+                            None => {
+                                // What was opened last is what is missing first.
+                                let is_error =
+                                    |part: &WordPart| matches!(part, WordPart::SyntaxError(_));
+                                if !dq_parts.iter().any(is_error) {
+                                    parts.push(unterminated('"'));
+                                }
+                                break;
+                            }
+                            Some('"') => {
                                 self.advance();
                                 break;
                             }
@@ -930,7 +949,11 @@ impl Lexer {
                     let mut cmd = String::new();
                     loop {
                         match self.peek() {
-                            None | Some('`') => {
+                            None => {
+                                parts.push(unterminated('`'));
+                                break;
+                            }
+                            Some('`') => {
                                 self.advance();
                                 break;
                             }

@@ -2,7 +2,9 @@ mod dollar;
 mod heredoc;
 mod word;
 
-pub use dollar::{parse_dollar, parse_dollar_with_warnings, warn_incomplete_comsub_in_pattern};
+pub use dollar::{
+    INCOMPLETE_COMSUB, parse_dollar, parse_dollar_with_warnings, warn_incomplete_comsub_in_pattern,
+};
 pub use heredoc::parse_word_string;
 
 /// Parse compound array content (the text between `(` and `)`) with full
@@ -363,6 +365,11 @@ impl Lexer {
             self.line += 1;
             self.pos += 1;
         }
+        // The bodies for an earlier command on this line come first: `cat <<A; cat <<B`.
+        if let Some((resume_pos, resume_line)) = self.heredoc_resume {
+            self.pos = resume_pos;
+            self.line = resume_line;
+        }
         self.read_heredoc_bodies();
 
         // The heredoc bodies are now stored in self.heredoc_bodies.
@@ -670,7 +677,8 @@ impl Lexer {
                     // force_read_pending_heredocs — jump past them.
                     self.pos = resume_pos;
                     self.line = resume_line;
-                } else if !self.pending_heredocs.is_empty() {
+                }
+                if !self.pending_heredocs.is_empty() {
                     self.read_heredoc_bodies();
                 }
                 Token::Newline

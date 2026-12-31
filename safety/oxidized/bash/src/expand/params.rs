@@ -1783,7 +1783,7 @@ pub(super) fn expand_param(expr: &ParamExpr, ctx: &ExpCtx, cmd_sub: CmdSubFn) ->
                         &msg
                     };
                     eprintln!("{}: {}: {}", prefix, expr.name, error_msg);
-                    std::process::exit(1);
+                    std::process::exit(crate::expand::fatal_status());
                 }
                 return if let ParamOp::Default(_, word) | ParamOp::Assign(_, word) = &expr.op {
                     expand_word_nosplit_ctx(word, ctx, cmd_sub)
@@ -2151,7 +2151,7 @@ pub(super) fn expand_param(expr: &ParamExpr, ctx: &ExpCtx, cmd_sub: CmdSubFn) ->
                             &msg
                         };
                         eprintln!("{}: {}: {}", prefix, expr.name, error_msg);
-                        std::process::exit(1);
+                        std::process::exit(crate::expand::fatal_status());
                     }
                     return if let ParamOp::Default(_, word) | ParamOp::Assign(_, word) = &expr.op {
                         expand_word_nosplit_ctx(word, ctx, cmd_sub)
@@ -2609,7 +2609,7 @@ pub(super) fn expand_param(expr: &ParamExpr, ctx: &ExpCtx, cmd_sub: CmdSubFn) ->
                     &msg
                 };
                 eprintln!("{}: {}: {}", prefix, expr.name, error_msg);
-                std::process::exit(1);
+                std::process::exit(crate::expand::fatal_status());
             }
             val
         }
