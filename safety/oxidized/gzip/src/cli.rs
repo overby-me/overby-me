@@ -1,9 +1,9 @@
-use std::env;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process;
 
 use crate::long_options::LongOptions;
+use crate::names;
 
 // First line ends with the upstream version so gnulib's help-version
 // test (which extracts "$(--version | sed '1s/.* //')" and compares to
@@ -66,7 +66,7 @@ pub fn parse_args() -> Options {
         in_order: false,
         failure: 1,
     }
-    .complete(env::args());
+    .complete(names::arguments());
     let program = Path::new(&args[0])
         .file_name()
         .map(|s| s.to_string_lossy().to_string())

@@ -5,6 +5,10 @@
 - Files keep their time and owner.
 - `-l` as in gzip 1.15: one heading, the sum of several files, `-v`.
 - Exit status 2 if a file is there already.
+- Unpacks while it reads. Before, all of the input was in memory first.
+- Links, files with several names and files with a setuid bit are left alone without `-f`, as by GNU gzip.
+- No half of a file stays behind if the program is interrupted.
+- Names of files can have any bytes, not only UTF-8.
 - Long options can be shortened, and their value can be the next argument.
 - Ends quietly when nobody reads its output any more, as in `| head -1`.
 

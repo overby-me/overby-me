@@ -10,7 +10,7 @@ pub fn compress_stream<R: Read, W: Write>(
     mut reader: R,
     mut writer: W,
     level: u32,
-    file_name: Option<&str>,
+    file_name: Option<&[u8]>,
     mtime: u32,
 ) -> io::Result<()> {
     let mut flags: u8 = 0;
@@ -26,7 +26,7 @@ pub fn compress_stream<R: Read, W: Write>(
     writer.write_all(&mtime.to_le_bytes())?;
     writer.write_all(&[xfl, 0x03])?;
     if let Some(n) = file_name {
-        writer.write_all(n.as_bytes())?;
+        writer.write_all(n)?;
         writer.write_all(&[0])?;
     }
 

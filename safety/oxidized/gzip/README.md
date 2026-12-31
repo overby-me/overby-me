@@ -60,6 +60,9 @@ Multi-module `src/` layout:
 | `compress.rs` | Gzip compression with hand-rolled framing (OS=3, exact mtime) |
 | `decompress.rs` | Multi-format decompression (gzip, pack, LZW) with CRC32 + ISIZE trailer verification |
 | `ops.rs` | File operations — compress / decompress / test / list for files and stdio |
+| `list.rs` | The table of `-l` |
+| `replacement.rs` | The new file beside the old one: its owner, permissions and time, and no half of it if the program is interrupted |
+| `names.rs` | Names of files that are not UTF-8 |
 | `unpack.rs` | Pack format decoder (magic `1f 1e`, static Huffman) |
 | `unlzw.rs` | LZW / compress decoder (magic `1f 9d`, variable-width codes) |
 | `util.rs` | `CountingReader`, suffix handling, output file creation |
@@ -76,11 +79,11 @@ Multi-module `src/` layout:
   `flate2::write::DeflateEncoder`, then appends the CRC32 + ISIZE
   trailer. This byte-exact control is what passes the `reference` and
   `reproducible` tests.
-- **Member-by-member decoding** — `decompress_stream` buffers the full
-  input and walks member boundaries using `flate2::Decompress` with a
-  flag-aware header parser, rather than using `MultiGzDecoder`. This
-  handles multi-member archives, trailing NUL padding, legacy format
-  dispatch, and `-cdf` cat-style pass-through.
+- **Member-by-member decoding** — `flate2::Decompress` with a header
+  parser of its own, rather than `MultiGzDecoder`. This handles
+  multi-member archives, trailing NUL padding, legacy format dispatch,
+  and `-cdf` cat-style pass-through. Only the two legacy formats are
+  read into memory as a whole.
 - **Deflate no-progress → format violated** — when zlib-rs consumes all
   input without reaching `StreamEnd`, the error is reported as
   `invalid compressed data--format violated` to match GNU gzip's own

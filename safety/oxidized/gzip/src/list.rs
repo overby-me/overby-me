@@ -1,8 +1,10 @@
 //! `gzip -l`: a line for each file under one heading, and the sum if there are several.
 
 use std::cell::RefCell;
+use std::io::{self, Write};
 
 use crate::cli::Options;
+use crate::names;
 
 #[derive(Default)]
 struct Sum {
@@ -42,7 +44,7 @@ fn ratio(compressed: u64, uncompressed: u64, header: u64) -> String {
     if uncompressed == 0 {
         return " -Inf%".to_string();
     }
-    format!("{:6.1}%", 100.0 * saved / uncompressed as f64)
+    format!("{:5.1}%", 100.0 * saved / uncompressed as f64)
 }
 
 fn date(time: i64) -> String {
@@ -67,12 +69,14 @@ pub struct Listed<'a> {
     pub crc: u32,
     pub compressed: u64,
     pub uncompressed: u64,
+    pub members: u64,
     /// For files that do not have the time in them.
     pub modified: i64,
 }
 
 pub fn show(file: &Listed, options: &Options) {
     let (header, time) = header(file.start).unwrap_or_default();
+    let header = if file.members > 1 { 0 } else { header };
     let Listed {
         name,
         compressed,
@@ -99,10 +103,9 @@ pub fn show(file: &Listed, options: &Options) {
         };
         print!("defla {:08x} {} ", file.crc, date(time));
     }
-    println!(
-        "{compressed:19} {uncompressed:19} {} {name}",
-        ratio(compressed, uncompressed, header)
-    );
+    let ratio = ratio(compressed, uncompressed, header);
+    let line = format!("{compressed:19} {uncompressed:19} {ratio} {name}\n");
+    let _ = io::stdout().write_all(&names::encode(&line));
 }
 
 pub fn show_sum(options: &Options) {

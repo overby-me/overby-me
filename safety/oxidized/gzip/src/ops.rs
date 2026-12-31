@@ -1,6 +1,7 @@
-use flate2::read::MultiGzDecoder;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -8,7 +9,9 @@ use crate::cli::{Mode, Options};
 use crate::compress::compress_stream;
 use crate::decompress::{canonical_decode_error, decompress_stream};
 use crate::list::{self, Listed};
-use crate::util::{CountingReader, create_output_file, strip_gz_suffix};
+use crate::names;
+use crate::replacement::Replacement;
+use crate::util::{CountingReader, has_suffix, strip_gz_suffix, with_suffix};
 
 pub fn run_stdio(opts: &Options) -> i32 {
     let stdin = io::stdin();
@@ -28,9 +31,16 @@ pub fn run_stdio(opts: &Options) -> i32 {
         Mode::Decompress => {
             let reader = stdin.lock();
             let writer = stdout.lock();
-            if let Err(e) = decompress_stream(reader, writer, opts.force) {
-                eprintln!("\ngzip: stdin: {}", canonical_decode_error(&e));
-                return 1;
+            match decompress_stream(reader, writer, opts.force) {
+                Ok(decompressed) if !decompressed.has_garbage => {}
+                Ok(_) => {
+                    eprintln!("\ngzip: stdin: decompression OK, trailing garbage ignored");
+                    return WARNING;
+                }
+                Err(e) => {
+                    eprintln!("\ngzip: stdin: {}", canonical_decode_error(&e));
+                    return 1;
+                }
             }
         }
         Mode::Test => {
@@ -47,11 +57,11 @@ pub fn run_stdio(opts: &Options) -> i32 {
             let start = reader.fill_buf().map(<[u8]>::to_vec).unwrap_or_default();
             let counted = CountingReader::new(reader);
             let compressed_counter = counted.counter();
-            let mut decoder = MultiGzDecoder::new(counted);
-            let uncompressed_size = match io::copy(&mut decoder, &mut io::sink()) {
-                Ok(n) => n,
+            let mut size = Size(0);
+            let members = match decompress_stream(counted, &mut size, false) {
+                Ok(decompressed) => decompressed.members,
                 Err(e) => {
-                    eprintln!("gzip: stdin: {e}");
+                    eprintln!("gzip: stdin: {}", canonical_decode_error(&e));
                     return 1;
                 }
             };
@@ -61,7 +71,8 @@ pub fn run_stdio(opts: &Options) -> i32 {
                     start: &start,
                     crc: 0,
                     compressed: compressed_counter.get(),
-                    uncompressed: uncompressed_size,
+                    uncompressed: size.0,
+                    members,
                     modified: 0,
                 },
                 opts,
@@ -72,11 +83,8 @@ pub fn run_stdio(opts: &Options) -> i32 {
 }
 
 pub fn run_files(opts: &Options) -> i32 {
-    // Track the worst exit code seen. gzip uses 1 for hard errors and 2
-    // for warnings (e.g. out-of-range timestamps); preserve that spread
-    // rather than collapsing everything to 1.
     let mut exit_code = 0;
-    let bump = |cur: i32, new: i32| if new > cur { new } else { cur };
+    let bump = worse;
 
     for path_str in &opts.files {
         if path_str == "-" {
@@ -84,19 +92,21 @@ pub fn run_files(opts: &Options) -> i32 {
             continue;
         }
 
-        let path = Path::new(path_str);
+        let path = find_original(&names::to_path(path_str), opts);
 
         if path.is_dir() {
             if opts.recursive {
-                exit_code = bump(exit_code, process_dir(path, opts));
+                exit_code = bump(exit_code, process_dir(&path, opts));
             } else {
-                eprintln!("gzip: {path_str}: is a directory -- ignored");
-                exit_code = bump(exit_code, 1);
+                if !opts.quiet {
+                    eprintln!("gzip: {path_str} is a directory -- ignored");
+                }
+                exit_code = bump(exit_code, WARNING);
             }
             continue;
         }
 
-        exit_code = bump(exit_code, process_file(path, opts));
+        exit_code = bump(exit_code, process_file(&path, opts));
     }
     if opts.mode == Mode::List {
         list::show_sum(opts);
@@ -107,7 +117,7 @@ pub fn run_files(opts: &Options) -> i32 {
 
 fn process_dir(dir: &Path, opts: &Options) -> i32 {
     let mut exit_code = 0;
-    let bump = |cur: i32, new: i32| if new > cur { new } else { cur };
+    let bump = worse;
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) => {
@@ -145,132 +155,157 @@ fn process_file(path: &Path, opts: &Options) -> i32 {
     }
 }
 
-/// As far as we are allowed to.
-fn restore_owner_and_time(path: &Path, metadata: &fs::Metadata) {
-    use std::os::unix::fs::MetadataExt;
-    let _ = std::os::unix::fs::chown(path, Some(metadata.uid()), Some(metadata.gid()));
-    if let (Ok(file), Ok(modified)) = (File::options().append(true).open(path), metadata.modified())
-    {
-        let _ = file.set_modified(modified);
+/// Counts what is written to it.
+struct Size(u64);
+
+impl Write for Size {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
-fn compress_file(path: &Path, opts: &Options) -> i32 {
-    let out_path = PathBuf::from(format!("{}{}", path.display(), opts.suffix));
+/// The status after a warning.
+const WARNING: i32 = 2;
 
-    if !opts.to_stdout && !opts.force && out_path.exists() {
+/// Of two states the one that says more: an error, then a warning.
+fn worse(one: i32, other: i32) -> i32 {
+    if one == 1 || other == 0 { one } else { other }
+}
+
+fn fail(path: &Path, problem: impl std::fmt::Display) -> i32 {
+    eprintln!("gzip: {}: {problem}", path.display());
+    1
+}
+
+/// `foo` can stand for `foo.gz` if it is not there itself.
+fn find_original(path: &Path, opts: &Options) -> PathBuf {
+    if opts.mode == Mode::Compress || path.symlink_metadata().is_ok() {
+        return path.to_path_buf();
+    }
+    [&opts.suffix, ".gz", ".z", "-z", ".Z"]
+        .iter()
+        .map(|suffix| with_suffix(path, suffix))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Opens a file, unless it is to be replaced and that would not be the same to all who use it.
+fn open_original(path: &Path, opts: &Options) -> Result<(File, fs::Metadata), i32> {
+    let is_replaced = !opts.to_stdout && matches!(opts.mode, Mode::Compress | Mode::Decompress);
+    let mut flags = 0;
+    if is_replaced {
+        // So that a pipe without a writer does not hold us.
+        flags |= libc::O_NONBLOCK;
+        if !opts.force {
+            flags |= libc::O_NOFOLLOW;
+        }
+    }
+    let opened = File::options().read(true).custom_flags(flags).open(path);
+    let file = opened.map_err(|e| fail(path, e))?;
+    let metadata = file.metadata().map_err(|e| fail(path, e))?;
+    let mode = metadata.mode();
+    let links = metadata.nlink();
+    let reason = match () {
+        () if !is_replaced => None,
+        () if !metadata.is_file() => Some("is not a directory or a regular file - ignored"),
+        () if mode & 0o4000 != 0 => Some("is set-user-ID on execution - ignored"),
+        () if mode & 0o2000 != 0 => Some("is set-group-ID on execution - ignored"),
+        () if opts.force => None,
+        () if mode & 0o1000 != 0 => Some("has the sticky bit set - file ignored"),
+        () if links > 1 => Some("has other links -- file ignored"),
+        () => None,
+    };
+    if let Some(reason) = reason {
+        if !opts.quiet {
+            eprintln!("gzip: {} {reason}", path.display());
+        }
+        return Err(WARNING);
+    }
+    Ok((file, metadata))
+}
+
+/// Writes what `write` makes of the original into a file at `out_path`, which then replaces it.
+fn replace(
+    path: &Path,
+    original: &fs::Metadata,
+    out_path: &Path,
+    opts: &Options,
+    write: impl FnOnce(&mut BufWriter<&File>) -> io::Result<i32>,
+) -> Result<i32, i32> {
+    if !opts.force && out_path.symlink_metadata().is_ok() {
         eprintln!(
             "gzip: {} already exists;\tnot overwritten",
             out_path.display()
         );
-        return 2;
+        return Err(WARNING);
+    }
+    let created = Replacement::create(out_path, opts.force);
+    let replacement = created.map_err(|e| fail(out_path, e))?;
+    let mut writer = BufWriter::new(&replacement.file);
+    let status = write(&mut writer).map_err(|e| {
+        eprintln!("\ngzip: {}: {}", path.display(), canonical_decode_error(&e));
+        1
+    })?;
+    // Before the original is gone it has to be certain that all is written.
+    writer.flush().map_err(|e| fail(out_path, e))?;
+    drop(writer);
+    replacement
+        .finish(original)
+        .map_err(|e| fail(out_path, e))?;
+    if !opts.keep {
+        fs::remove_file(path).map_err(|e| fail(path, e))?;
+    }
+    Ok(status)
+}
+
+fn compress_file(path: &Path, opts: &Options) -> i32 {
+    let (input, metadata) = match open_original(path, opts) {
+        Ok(opened) => opened,
+        Err(status) => return status,
+    };
+    if !opts.to_stdout && has_suffix(path, &opts.suffix) {
+        if opts.verbose || (!opts.recursive && !opts.quiet) {
+            eprintln!("gzip: {} already has a suffix -- unchanged", path.display());
+        }
+        return 0;
     }
 
-    let metadata = match fs::metadata(path) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("gzip: {}: {e}", path.display());
-            return 1;
-        }
-    };
+    let file_name = path.file_name().filter(|_| opts.store_name);
+    let file_name = file_name.map(OsStrExt::as_bytes);
+    // Seconds since 1970 in 32 bits are all that the format has, and 0 stands for no time.
+    let mtime = metadata.modified().ok().filter(|_| opts.store_name);
+    let since_1970 = mtime.map(|time| time.duration_since(UNIX_EPOCH));
+    let seconds = since_1970.map(|time| time.map_or(0, |time| time.as_secs()));
+    let stored = seconds.map(|seconds| u32::try_from(seconds).unwrap_or(0));
+    let is_out_of_range = stored == Some(0);
+    let stored = stored.unwrap_or(0);
 
-    if !metadata.is_file() {
-        eprintln!("gzip: {}: not a regular file -- ignored", path.display());
-        return 1;
-    }
-
-    let input = match File::open(path) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("gzip: {}: {e}", path.display());
-            return 1;
-        }
-    };
-
-    let original_size = metadata.len();
-    let file_name = if opts.store_name {
-        path.file_name().map(|s| s.to_string_lossy().to_string())
-    } else {
-        None
-    };
-    // -n clears the stored mtime; -N (default) records the source mtime.
-    // Upstream gzip (timestamp test) expects exit code 2 when the source
-    // timestamp can't be represented in the 32-bit gzip field: before
-    // 1970-01-01 or at/after 2106-02-07 06:28:16 UTC.
-    let (mtime, mtime_out_of_range): (u32, bool) = if opts.store_name {
-        match metadata.modified() {
-            Ok(t) => match t.duration_since(UNIX_EPOCH) {
-                Ok(d) => {
-                    let secs = d.as_secs();
-                    if secs == 0 || secs > u32::MAX as u64 {
-                        (0, true)
-                    } else {
-                        (secs as u32, false)
-                    }
-                }
-                Err(_) => (0, true),
-            },
-            Err(_) => (0, false),
-        }
-    } else {
-        (0, false)
-    };
-
+    let reader = BufReader::new(input);
     if opts.to_stdout {
-        let stdout = io::stdout();
-        if let Err(e) = compress_stream(
-            BufReader::new(input),
-            stdout.lock(),
-            opts.level,
-            file_name.as_deref(),
-            mtime,
-        ) {
-            eprintln!("gzip: {}: {e}", path.display());
-            return 1;
+        let stdout = io::stdout().lock();
+        if let Err(e) = compress_stream(reader, stdout, opts.level, file_name, stored) {
+            return fail(path, e);
         }
     } else {
-        let output = match create_output_file(&out_path, opts.force) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("gzip: {}: {e}", out_path.display());
-                return 1;
-            }
-        };
-
-        if let Err(e) = compress_stream(
-            BufReader::new(input),
-            BufWriter::new(output),
-            opts.level,
-            file_name.as_deref(),
-            mtime,
-        ) {
-            eprintln!("gzip: {}: {e}", path.display());
-            let _ = fs::remove_file(&out_path);
-            return 1;
+        let out_path = with_suffix(path, &opts.suffix);
+        let result = replace(path, &metadata, &out_path, opts, |writer| {
+            compress_stream(reader, writer, opts.level, file_name, stored).map(|()| 0)
+        });
+        if let Err(status) = result {
+            return status;
         }
-
-        // Copy permissions
-        if let Ok(meta) = fs::metadata(path) {
-            let _ = fs::set_permissions(&out_path, meta.permissions());
-            restore_owner_and_time(&out_path, &meta);
-        }
-
-        if !opts.keep
-            && let Err(e) = fs::remove_file(path)
-        {
-            eprintln!("gzip: {}: {e}", path.display());
-            return 1;
-        }
-
         if opts.verbose {
             let compressed_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
-            let ratio = if original_size == 0 {
+            let ratio = if metadata.len() == 0 {
                 0.0
             } else {
-                (1.0 - compressed_size as f64 / original_size as f64) * 100.0
+                (1.0 - compressed_size as f64 / metadata.len() as f64) * 100.0
             };
-            // With -k the source survives, so the verb is "created"; the
-            // default deletes the source, so it's "replaced with".
             let verb = if opts.keep {
                 "created"
             } else {
@@ -284,121 +319,79 @@ fn compress_file(path: &Path, opts: &Options) -> i32 {
         }
     }
 
-    if mtime_out_of_range {
+    if is_out_of_range {
         if !opts.quiet {
-            eprintln!(
-                "gzip: {}: file timestamp out of range for gzip format",
-                path.display()
-            );
+            fail(path, "file timestamp out of range for gzip format");
         }
-        return 2;
+        return WARNING;
     }
     0
 }
 
-fn decompress_file(path: &Path, opts: &Options) -> i32 {
-    // Resolve the input path. GNU gzip accepts `gzip -d foo` both when
-    // `foo` already ends in a recognized suffix and when the real file
-    // is `foo<suffix>` (e.g. `gzip -dSz F` finds `Fz`). Try the given
-    // path first; if it doesn't end in a recognized suffix, fall back
-    // to `path + suffix` when that file exists.
-    let (input_path, out_path_buf) = if opts.to_stdout {
-        (path.to_path_buf(), PathBuf::new())
-    } else if let Some(stem) = strip_gz_suffix(path, &opts.suffix) {
-        (path.to_path_buf(), PathBuf::from(stem))
-    } else {
-        let with_suffix = PathBuf::from(format!("{}{}", path.display(), opts.suffix));
-        if with_suffix.exists() {
-            (with_suffix, path.to_path_buf())
-        } else {
-            if !opts.quiet {
-                eprintln!("gzip: {}: unknown suffix -- ignored", path.display());
-            }
-            return 1;
-        }
-    };
-    let path = input_path.as_path();
-    let path_str = path.to_string_lossy();
-    let out_path = out_path_buf;
-
-    if !opts.to_stdout && !opts.force && out_path.exists() {
+/// Unpacks into `writer`, and returns the status.
+fn unpack<W: Write>(path: &Path, input: File, writer: W, opts: &Options) -> io::Result<i32> {
+    let pass_through = opts.force && opts.to_stdout;
+    if !decompress_stream(input, writer, pass_through)?.has_garbage {
+        return Ok(0);
+    }
+    if !opts.quiet {
         eprintln!(
-            "gzip: {} already exists;\tnot overwritten",
+            "\ngzip: {}: decompression OK, trailing garbage ignored",
+            path.display()
+        );
+    }
+    Ok(WARNING)
+}
+
+fn decompress_file(path: &Path, opts: &Options) -> i32 {
+    let (input, metadata) = match open_original(path, opts) {
+        Ok(opened) => opened,
+        Err(status) => return status,
+    };
+    if opts.to_stdout {
+        return unpack(path, input, io::stdout().lock(), opts).unwrap_or_else(|e| {
+            eprintln!("\ngzip: {}: {}", path.display(), canonical_decode_error(&e));
+            1
+        });
+    }
+    let Some(stem) = strip_gz_suffix(path, &opts.suffix) else {
+        if opts.verbose || (!opts.recursive && !opts.quiet) {
+            fail(path, "unknown suffix -- ignored");
+            return WARNING;
+        }
+        return 0;
+    };
+    let out_path = names::to_path(&stem);
+    let result = replace(path, &metadata, &out_path, opts, |writer| {
+        unpack(path, input, writer, opts)
+    });
+    if result.is_ok() && opts.verbose {
+        eprintln!(
+            "{}: -- replaced with {}",
+            path.display(),
             out_path.display()
         );
-        return 2;
     }
-
-    let input = match File::open(path) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("gzip: {path_str}: {e}");
-            return 1;
-        }
-    };
-
-    if opts.to_stdout {
-        let stdout = io::stdout();
-        if let Err(e) = decompress_stream(BufReader::new(input), stdout.lock(), opts.force) {
-            eprintln!("\ngzip: {path_str}: {}", canonical_decode_error(&e));
-            return 1;
-        }
-    } else {
-        let output = match create_output_file(&out_path, opts.force) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("gzip: {}: {e}", out_path.display());
-                return 1;
-            }
-        };
-
-        if let Err(e) = decompress_stream(BufReader::new(input), BufWriter::new(output), opts.force)
-        {
-            eprintln!("\ngzip: {path_str}: {}", canonical_decode_error(&e));
-            let _ = fs::remove_file(&out_path);
-            return 1;
-        }
-
-        // Copy permissions
-        if let Ok(meta) = fs::metadata(path) {
-            let _ = fs::set_permissions(&out_path, meta.permissions());
-            restore_owner_and_time(&out_path, &meta);
-        }
-
-        if !opts.keep
-            && let Err(e) = fs::remove_file(path)
-        {
-            eprintln!("gzip: {path_str}: {e}");
-            return 1;
-        }
-
-        if opts.verbose {
-            eprintln!("{path_str}: -- replaced with {}", out_path.display());
-        }
-    }
-
-    0
+    result.unwrap_or_else(|status| status)
 }
 
 fn test_file(path: &Path, opts: &Options) -> i32 {
     let input = match File::open(path) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("gzip: {}: {e}", path.display());
-            return 1;
-        }
+        Ok(file) => file,
+        Err(e) => return fail(path, e),
     };
-
-    if let Err(e) = decompress_stream(BufReader::new(input), io::sink(), false) {
-        eprintln!("\ngzip: {}: {}", path.display(), canonical_decode_error(&e));
-        return 1;
+    match unpack(path, input, io::sink(), opts) {
+        Ok(status) => {
+            if opts.verbose {
+                eprintln!("{}: OK", path.display());
+            }
+            status
+        }
+        Err(e) => {
+            eprintln!("\ngzip: {}: {}", path.display(), canonical_decode_error(&e));
+            1
+        }
     }
-
-    if opts.verbose {
-        eprintln!("{}: OK", path.display());
-    }
-
-    0
 }
 
 fn list_file(path: &Path, opts: &Options) -> i32 {
@@ -418,16 +411,10 @@ fn list_file(path: &Path, opts: &Options) -> i32 {
         }
     };
 
-    // Stream through a sink rather than buffering: `list-big` exercises
-    // a 4 GiB sparse file and we must not blow out memory tallying it.
-    // MultiGzDecoder so concatenated-member archives report the total.
-    let mut decoder = MultiGzDecoder::new(BufReader::new(input));
-    let uncompressed_size = match io::copy(&mut decoder, &mut io::sink()) {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!("gzip: {}: {e}", path.display());
-            return 1;
-        }
+    let mut size = Size(0);
+    let members = match decompress_stream(input, &mut size, false) {
+        Ok(decompressed) => decompressed.members,
+        Err(e) => return fail(path, canonical_decode_error(&e)),
     };
 
     let mut start = vec![0; 1 << 16];
@@ -443,8 +430,7 @@ fn list_file(path: &Path, opts: &Options) -> i32 {
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok());
 
-    let out_name =
-        strip_gz_suffix(path, &opts.suffix).unwrap_or_else(|| path.to_string_lossy().to_string());
+    let out_name = strip_gz_suffix(path, &opts.suffix).unwrap_or_else(|| names::from_os(path));
 
     list::show(
         &Listed {
@@ -452,7 +438,8 @@ fn list_file(path: &Path, opts: &Options) -> i32 {
             start: &start[..read.unwrap_or(0)],
             crc: u32::from_le_bytes(crc),
             compressed: compressed_size,
-            uncompressed: uncompressed_size,
+            uncompressed: size.0,
+            members,
             modified: modified.map_or(0, |time| time.as_secs() as i64),
         },
         opts,
