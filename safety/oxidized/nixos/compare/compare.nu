@@ -38,7 +38,16 @@ def in-new-directory [path: string, command: string] {
     {output: $run.stdout, status: $run.exit_code, left: $left}
 }
 
+# replacement.nix gives ours the names of the originals, also in the Nix store. Compared with itself anything is the same.
+def check-originals [path: string] {
+    for name in [grep sed awk tar gzip xz] {
+        let version = (with-env {PATH: ($path | split row ":")} { ^$name --version | complete }).stdout
+        if ($version =~ "oxidized") or ($version | is-empty) { error make {msg: $"($name) in ($path) is not the original"} }
+    }
+}
+
 def main [originals: string, ours: string, --cases: path, --only: string] {
+    check-originals $originals
     let cases = (open --raw ($cases | default ($env.FILE_PWD | path join "cases.txt")) | lines
         | where {|line| $line != "" and not ($line starts-with "#") and ($only == null or ($line starts-with $only)) })
     let different = ($cases | par-each --keep-order --threads 4 {|case|

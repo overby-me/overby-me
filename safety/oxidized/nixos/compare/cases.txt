@@ -246,3 +246,108 @@ seq 3 | awk 'NR==1{getline; print "g", $0} {print}'; seq 5 | awk 'NR==2{next} NR
 echo 'É ø 1' | grep -oE '[[:upper:]]'; echo 'É ø 1' | grep -oE '[[:alnum:]]+'; echo 'Éa' | sed 's/[[:upper:]]/x/;s/[[:lower:]]/y/'; echo 'éa1' | awk '{gsub(/[[:alpha:]]/,"x"); print}'
 echo 'a.b,c' | sed 's/[[:punct:]]/ /g'; echo 'a b' | sed 's/[^[:space:]]/x/g'; echo 'aB' | sed 's/[^[:upper:][:digit:]]/x/g'
 printf 'a\nABC\nb\nc\n' | sed '/abc/I,+1d'; printf 'a\nABC\nb\n' | sed -n '/abc/Ip'; printf 'a\nABC\nb\n' | sed -nE '/ABC|b/Ip'
+# Line ends of sed, big numbers, -z, w, and -i.
+printf 'a\nb' | sed x
+printf 'a\nb' | sed -n 'x;p'
+printf 'a\nb' | sed 'h;g'
+printf 'a\nb' | sed '1h;2g'
+printf 'a\nb' | sed '1h;2x'
+printf 'a\nb' | sed '1h;2G'
+printf 'a\nb' | sed 'H;x'
+printf 'a\nb' | sed '$!d;p'
+printf 'a\nb' | sed 'N;P;D'
+printf 'a\nb' | sed '1e printf x'
+printf 'a\nb' | sed '2e printf x'
+printf 'a\nb' | sed '2e echo x'
+printf 'a\nb' | sed '$a c'
+printf 'a\nb' | sed '$i c'
+printf 'a\nb' | sed '$c c'
+printf 'a\nb' | sed '$r /dev/null'
+printf 'echo a\nprintf b' | sed e
+printf 'echo a\nprintf b' | sed 's/a/z/e'
+printf 'echo a' | sed -z e
+printf 'printf "b\\0"' | sed -z e
+printf 'printf "b\\0"' | sed -z 's/b/c/e'
+printf 'a\nb' | sed -n '$='
+printf 'a\nb' | sed -n 'l'
+printf 'a\nb' | sed 'w /dev/stdout'
+printf 'a\nb' | sed '99999999999999999999999q'
+printf 'a\nb' | sed -n '1,99999999999999999999999p'
+printf 'a\nb' | sed -n '99999999999999999999999~3p'
+printf 'a\nb' | sed -n '1~99999999999999999999999p'
+printf 'a\nb' | sed -n '1,~99999999999999999999999p'
+printf 'a\nb' | sed -n '2,+99999999999999999999999p'
+printf 'a\nb' | sed 's/a/z/99999999999999999999999'
+printf 'a\nb' | sed 's/a/z/0'
+printf 'a\nb' | sed 'q99999999999999999999999'; echo $?
+printf 'a\nb' | sed 'l 99999999999999999999999'
+printf 'a' | sed -n P
+printf 'a\nb' | sed -n 'N;P'
+printf 'x\ny' > f; printf 'a\nb\n' | sed '1r f'; rm f
+printf 'x\ny' > f; printf 'a\nb' | sed '$r f'; rm f
+printf 'x\ny' > f; printf 'a\nb\nc\n' | sed 'R f'; rm f
+printf 'x\ny' > f; printf 'a\nb\nc' | sed 'R f'; rm f
+printf 'x' > f; printf 'a\nb\n' | sed '0r f'; rm f
+printf 'x' > f; printf 'a\nb\n' | sed -e '1r f' -e '1a z'; rm f
+printf 'a\nb' > f; printf 'c' > g; sed -i 'w out' f g; cat out; rm f g out
+printf 'a\nb' > f; printf 'c' > g; sed 'w out' f g; cat out; rm f g out
+printf 'a\nb' > f; printf 'c' > g; sed -s 'w out' f g; cat out; rm f g out
+printf 'a\nb' > f; sed -i 'w /dev/stdout' f; cat f; rm f
+printf 'a\nb' > f; sed -i 'x' f; cat f; rm f
+printf 'a\nb' | sed -n 's/a/z/w out'; cat out; rm out
+printf 'a\nb' | sed 's/./z/w /dev/stdout'
+printf 'a\nb' | sed -n 'N;W out' ; cat out; rm out
+printf 'a\0b' | sed -z 'w out' | od -c; od -c out; rm out
+printf 'a\0b' | sed -nz 'N;W out'; od -c out; rm out
+printf 'a\nb' | sed -z 'H;x;p' | od -c
+printf 'a\0b' | sed -z 'N;P;D' | od -c
+printf 'a\0b' | sed -z 'G' | od -c
+printf 'a\nb' | sed 'w /dev/full'; echo $?
+printf 'a\nb' | sed '1e true'
+printf 'a\nb' | sed 'y/ab/cd/;1!G;h;$!d'
+printf 'a\nb\nc' | sed -n '2{x;p;x;p}'
+printf 'a\nb\nc' | sed '$!N;s/\n/ /'
+printf 'a\nb\nc' | sed -n '$!{h;d};x;G;p'
+printf 'one\ntwo' | sed '1!{H;g}'
+printf 'a\nb' | sed 'n;d'
+printf 'a\nb' | sed '$!n;s/b/&&/'
+printf 'a\nb' | sed '2q'; printf 'a\nb' | sed '2Q'
+printf 'a\nb' | sed -u 'p'
+printf 'a\nb\n' | sed 's/a/x/;n;tz;s/$/!/;:z'
+printf 'a\nb\n' | sed 's/a/x/;N;tz;s/$/!/;:z'
+printf 'a\nb\n' | sed -n 's/a/x/;N;Tz;p;:z;P'
+printf 'a\nb\nc\n' | sed '$!N;s/a/x/;P;tz;s/$/!/;:z;D'
+printf 'a\0b\0' > f; printf '1\0002\0' | sed -z 'R f' | od -c; rm f
+printf 'a\0b\0' | sed -z 'a x' | od -c
+printf 'a\0b\0' | sed -z 'i x' | od -c
+printf 'a\0b\0' | sed -z 'c x' | od -c
+printf 'a\0b\0' | sed -z '=' | od -c
+printf 'a\0b\0' | sed -z 'l' | od -c
+printf 'a\0b\0' | sed -z 'F' | od -c
+printf 'a\0b\0' | sed -z 'e echo x' | od -c
+printf 'a\nb\n' | sed 'i\' ; echo $?
+printf 'a\nb\n' | sed 'c\' ; echo $?
+printf 'a\nb\n' | sed 'a\' ; echo $?
+printf 'a\nb\nc\n' | sed '1,2c x'
+printf 'a\nb\nc\n' | sed '$!{$!c x' -e '}'
+printf 'a\nb\n' | sed '1i\  x\' -e 'y'
+echo abcdefghijkl | sed -n 'l 5'
+echo abcdefghijkl | sed -n 'l5'
+echo abcdefghijkl | sed -n 'l 1'
+echo abcdefghijkl | sed -n 'l1;l 0'
+echo ab | sed 'l 5;p'
+echo ab | sed -n 'l;l 2;l 3'
+sed -i s/a/x/ nonesuch; echo $?; sed -i s/a/x/ nonesuch in; echo $?; cat in
+sed -i s/a/x/ dir; echo $?; sed -i s/a/x/ dir in; echo $?; cat in
+printf 'a\nb\na' > f; ln -s f l; ln f h; sed -i s/a/x/ l; cat f l; readlink l; sed -i s/a/y/ h; cat h f; stat -c %h f
+printf 'a\nb\na' > f; ln -s f l; sed -i --follow-symlinks s/a/x/ l; cat f l; readlink l
+sed -i.bak s/a/x/ in; cat in in.bak; mkdir b; sed -i'b/*.old' s/x/y/ in; cat in b/in.old; ls
+chmod 640 in; sed -i s/a/x/ in; stat -c %a in; sed -i '1q5' in; echo $?; cat in; sed -i d in; wc -c < in
+printf 'x' > $'n\351'; sed -i s/x/y/ $'n\351'; echo $?; cat $'n\351'; sed F $'n\351' | od -An -c
+# RS as a pattern, divisions, and what gawk 5.4 thinks of patterns.
+for rs in xx 'a|b' '()' '\n+' '[0-9]+' ab; do printf 'one\ntwoxxab\n\nc7\n' | awk -v RS="$rs" '{printf "[%s|%s]", $0, RT} END{print NR}'; done; awk -v RS=nonesuch 'END{print NR}' in in2
+printf 'a1b2' > f; awk -v RS='[0-9]' '{print FILENAME, $0, RT}' f in2; while read -r x; do echo "$x"; done < f; awk 'BEGIN{RS="[0-9]"; while ((getline x < "f") > 0) print x}'
+awk 'BEGIN{x=0; print 1/x; print "no"}'; echo $?; awk 'BEGIN{x=0; print 1%x}'; echo $?; awk 'BEGIN{y=1; y/=0; print y}'; echo $?; awk 'BEGIN{y=1; y%=x}'; echo $?; awk 'BEGIN{print (0 && 1/0)}'; echo $?
+for p in '^+a' '^*a' '(^+a)' '()+a' ')' 'a)' ')+' 'a{' '{' 'a{}' 'a{,2}' 'a{2,}' '^{2}a' '$*a' '[a-c-]' '[--a]' '[+--]' '[[.a.]b]' '[a&&b]' '[a~~b]' '\<a' 'a\>' '\ya' '\\x41' '\x41'; do printf '+a a{ a{} b{2}a aa) ab ] - & A \x41' | P="$p" awk '{r=ENVIRON["P"]; print match($0, r), RSTART, RLENGTH; print gsub(r, "<&>"), $0}'; echo "$p $?"; done
+for p in '+a' '(*a)' 'b|?a' '{2}a' '(' 'a{2' 'a{2,1}' 'a{32768}' '[qrs---tuv]' '[a-c-e]' '[z-a]' '[[:foo:]]' '[[.ab.]b]' '[a' '[]' '[\' 'a\' '[^[]\x5b' '[a-[:digit:]]'; do echo a | P="$p" awk '{print match($0, ENVIRON["P"])}'; echo "$p $?"; done
+awk 'BEGIN{print "early"} /a{2/{print}' in; echo $?; awk 'BEGIN{print "early"} /[z-a]/{print}' in; echo $?
