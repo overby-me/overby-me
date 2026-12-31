@@ -77,6 +77,7 @@ pkgs.runCommand "oxidized-gzip-test-${name}" {
   status=$?
   set -e
   if [ $status -eq 0 ] || [ $status -eq 77 ]; then
+    [ $status -eq 0 ] || echo "SKIP: test ${name} skipped itself"
     touch $out
   else
     exit $status

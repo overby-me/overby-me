@@ -59,8 +59,11 @@ pkgs.runCommand "oxidized-grep-test-${name}" {
 
   cat "$TMPDIR/stdout"
 
-  if [ "$rc" -eq 0 ] || [ "$rc" -eq 77 ]; then
-    echo "PASS (exit code $rc)"
+  if [ "$rc" -eq 77 ]; then
+    echo "SKIP: test ${name} skipped itself"
+    touch $out
+  elif [ "$rc" -eq 0 ]; then
+    echo "PASS"
     touch $out
   else
     echo "FAIL (exit code $rc)"
