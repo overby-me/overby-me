@@ -451,7 +451,7 @@ impl<'a> Parser<'a> {
         let mut n: usize = 0;
         while let Some(ch) = self.peek() {
             if ch.is_ascii_digit() {
-                n = n * 10 + (ch - b'0') as usize;
+                n = n.saturating_mul(10).saturating_add(usize::from(ch - b'0'));
                 self.advance();
             } else {
                 break;
@@ -587,6 +587,7 @@ impl<'a> Parser<'a> {
             b'P' => Ok(Command::PrintFirstLine),
             b'l' => {
                 // l may have optional line width: l80, l1, etc. (GNU extension)
+                self.skip_whitespace();
                 let width = if let Some(ch) = self.peek()
                     && ch.is_ascii_digit()
                 {

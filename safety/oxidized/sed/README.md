@@ -17,9 +17,11 @@ A GNU sed-compatible stream editor written in Rust.
 
 ## Status
 
-**61/61 tests passing (100%)** against the upstream GNU sed 4.9 shell test
-suite. Six additional tests require locale or encoding configuration beyond
-the scope of this project (see [excluded tests](#tests-excluded-from-harness)).
+**Of the 74 shell tests of GNU sed 4.10, 51 pass, 17 skip themselves, as they want a locale or a system
+that the sandbox does not have, and 6 fail** (see [below](#tests-that-fail)).
+[`../nixos/compare`](../nixos/compare) compares everyday command lines with GNU sed as well.
+
+`a|ab` fits the first alternative and not the longest: `sed -E 's/a|ab/x/'` makes `xb` of `ab`.
 
 It works in UTF-8, whatever the locale says, and takes several times as long as GNU sed for large files. After `q` it does not give back
 to the next program what it has read ahead, unless with `-u`.
@@ -43,13 +45,14 @@ The binary is available as `sed` from `pkgs.oxidized-sed` (release build) or
 
 ## Architecture
 
-Five source modules:
+Source modules:
 
 - `types` — core types (`SedRegex`, `Address`, `Command`, …).
 - `parser` — sed-script parser that produces `Command` trees.
 - `regex_util` — BRE-to-ERE translation and POSIX character class fixups.
 - `engine` — execution engine: cycle loop, command dispatch, address
   handling, append/prepend queues.
+- `input`, `written`, `in_place`: lines from files, what `w` writes, and `-i`.
 - `util` — small helpers: escape tokenization, control-character mapping.
 
 ## Features
@@ -147,14 +150,13 @@ Five source modules:
 
 ## Test inventory
 
-### Tests excluded from harness
+### Tests that fail
 
-These require locale or encoding configuration that is not worth wiring
-through the build:
+They are not among the checks.
 
-- `8bit` — non-UTF-8 binary input file.
-- `badenc` — requires a specific locale.
-- `help-version` — requires exact GNU version strings.
-- `invalid-mb-seq-UMR` — requires a specific locale.
-- `newjis` — requires a Japanese shift-JIS locale.
-- `utf8-ru` — requires a Russian UTF-8 locale.
+- `8bit`: a file with bytes that are not UTF-8, in a locale without them.
+- `bre-star-star`: `\(**\)` and the like are accepted.
+- `debug-label`: `--debug` prints nothing.
+- `help-version`: the text of `--version` is another one.
+- `posix-backslash-warn`: no warnings with `--posix`.
+- `read-error-stale-errno`: the message of a read error.

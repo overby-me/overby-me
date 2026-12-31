@@ -6,6 +6,13 @@ All notable changes to oxidized-sed.
 
 ### In a real system
 
+- **`-i` replaces the file by a new one** instead of writing into it: a link is replaced and not what it leads to, and a full disk leaves the old
+  file as it was. A file that is not there gives the status 2, a directory 4. Both were 0.
+- The last line of a file without a line break: whether it gets one goes with the text, through `x`, `g`, `G`, `h`, `H`, `e` and `w`. `r`, `R` and
+  `e` add none to what they read.
+- With `-z`, `G`, `H`, `N`, `P`, `D`, `i`, `c`, `w` and `R` use the NUL as well.
+- `w /dev/stdout` writes in order. Numbers can be of any size. `l 5` with a space.
+- `t` forgets a substitution when `n` or `N` reads a line.
 - Lines are read when they are needed. Before, sed read all of its input first, and wrote nothing until it ended.
 - Letters like `é` and `ø` stay as they are on lines that change. They became invalid bytes. Bytes that are not UTF-8 stay as well.
 - `n` on the last line no longer prints it twice. `N`, `$` and line numbers go on from one file to the next.
@@ -16,7 +23,7 @@ All notable changes to oxidized-sed.
 
 ### Test suite compatibility
 
-Passes 61/61 of the upstream GNU sed 4.9 shell test suite.
+Of the 74 shell tests of GNU sed 4.10, 51 pass, 17 skip themselves, and 6 fail.
 
 ### Regex engine
 

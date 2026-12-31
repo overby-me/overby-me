@@ -9,14 +9,6 @@ pub fn ctrl_char(b: u8) -> u8 {
     }
 }
 
-pub fn escape_string_bytes(data: &[u8]) -> String {
-    let mut result = String::new();
-    for t in escape_string_tokens(data) {
-        result.push_str(&t);
-    }
-    result
-}
-
 /// Escape bytes for `l` command output, producing atomic tokens.
 /// Each token is either a single visible char or a full escape sequence
 /// (e.g. `\035`) that must not be split across line wraps.

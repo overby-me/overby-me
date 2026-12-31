@@ -1,5 +1,6 @@
 mod classes;
 mod engine;
+mod in_place;
 mod input;
 mod long_options;
 mod parser;
@@ -8,11 +9,11 @@ mod sigpipe;
 mod text;
 mod types;
 mod util;
+mod written;
 
 #[allow(unused_imports)]
 use std::io::{self, Read, Write};
 #[cfg(unix)]
-use std::os::unix::fs::FileTypeExt;
 use std::process;
 
 use engine::Engine;
@@ -54,7 +55,7 @@ fn print_usage(out: &mut dyn io::Write, full: bool) {
 }
 
 fn resolve_symlinks(path: &str) -> String {
-    let mut current = std::path::PathBuf::from(path);
+    let mut current = std::path::PathBuf::from(text::to_os(path));
     for _ in 0..40 {
         // limit to prevent infinite loops
         match std::fs::read_link(&current) {
@@ -72,7 +73,7 @@ fn resolve_symlinks(path: &str) -> String {
             Err(_) => break, // not a symlink or error
         }
     }
-    current.to_string_lossy().into_owned()
+    text::decode(current.as_os_str().as_encoded_bytes())
 }
 
 fn collect_labels(commands: &[types::SedCommand], labels: &mut std::collections::HashSet<String>) {
@@ -607,13 +608,34 @@ fn main() {
             eprintln!("sed: no input files");
             process::exit(4);
         }
+        let mut written = written::Written::default();
+        let mut failed = false;
         for file in &opts.files {
-            // Check file type for in-place editing
-            if let Ok(meta) = std::fs::metadata(file)
-                && !meta.is_file()
-                && (meta.file_type().is_fifo() || meta.file_type().is_char_device())
-            {
-                let kind = if meta.file_type().is_char_device() {
+            let actual_read = if opts.follow_symlinks {
+                resolve_symlinks(file)
+            } else {
+                file.clone()
+            };
+            let path = text::to_os(&actual_read);
+            let metadata = match std::fs::metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(e) => {
+                    let message = fmt_io_err(&e);
+                    if opts.follow_symlinks {
+                        eprintln!(
+                            "{}",
+                            format!("sed: couldn't readlink {file}: {message}").trim_end()
+                        );
+                        process::exit(4);
+                    }
+                    eprintln!("sed: can't read {file}: {message}");
+                    failed = true;
+                    continue;
+                }
+            };
+            if !metadata.is_file() {
+                let is_terminal = |file: std::fs::File| io::IsTerminal::is_terminal(&file);
+                let kind = if std::fs::File::open(&path).is_ok_and(is_terminal) {
                     "is a terminal"
                 } else {
                     "not a regular file"
@@ -621,66 +643,14 @@ fn main() {
                 eprintln!("sed: couldn't edit {file}: {kind}");
                 process::exit(4);
             }
-
-            let actual_read = if opts.follow_symlinks {
-                resolve_symlinks(file)
-            } else {
-                file.clone()
-            };
-            let raw_content = match std::fs::read(&actual_read) {
-                Ok(bytes) => bytes,
+            let raw_content = match std::fs::read(&path) {
+                Ok(content) => content,
                 Err(e) => {
-                    if opts.follow_symlinks
-                        && (!std::path::Path::new(file).exists() || e.raw_os_error() == Some(40))
-                    {
-                        let msg = fmt_io_err(&e);
-                        if msg.is_empty() {
-                            eprintln!("sed: couldn't readlink {file}:");
-                        } else {
-                            eprintln!("sed: couldn't readlink {file}: {msg}");
-                        }
-                        process::exit(4);
-                    }
-                    eprintln!("sed: {file}: {}", fmt_io_err(&e));
+                    eprintln!("sed: can't read {file}: {}", fmt_io_err(&e));
+                    failed = true;
                     continue;
                 }
             };
-
-            if !suffix.is_empty() {
-                let backup = if suffix.contains('*') {
-                    suffix.replace('*', file)
-                } else {
-                    format!("{file}{suffix}")
-                };
-                if let Err(e) = std::fs::copy(file, &backup) {
-                    eprintln!("sed: cannot rename {file} to {backup}: {}", fmt_io_err(&e));
-                    process::exit(4);
-                }
-            }
-
-            // Check if we can write to the file's directory (for temp file)
-            if let Some(parent) = std::path::Path::new(file).parent() {
-                let parent = if parent.as_os_str().is_empty() {
-                    std::path::Path::new(".")
-                } else {
-                    parent
-                };
-                // Try to create a temp file in the directory to check writeability
-                let tmp_path = parent.join(format!(".sed-tmp-{}", std::process::id()));
-                match std::fs::File::create(&tmp_path) {
-                    Ok(_) => {
-                        let _ = std::fs::remove_file(&tmp_path);
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "sed: couldn't open temporary file {}: {}",
-                            tmp_path.display(),
-                            fmt_io_err(&e)
-                        );
-                        process::exit(4);
-                    }
-                }
-            }
 
             // Each file gets a fresh engine in in-place mode
             let mut engine = Engine::new(
@@ -693,18 +663,35 @@ fn main() {
                 Input::of(raw_content, &actual_read, separator),
                 true,
             );
+            engine.writes_to_stdout = false;
+            engine.written = std::mem::take(&mut written);
             let mut output = Vec::new();
             let code = engine.run(&mut output).unwrap_or_else(|e| {
                 eprintln!("sed: {file}: {}", fmt_io_err(&e));
                 1
             });
 
-            if let Err(e) = std::fs::write(file, &output) {
-                let msg = fmt_io_err(&e);
-                if e.kind() == io::ErrorKind::PermissionDenied {
-                    eprintln!("sed: couldn't open temporary file {file}: {msg}");
-                } else {
-                    eprintln!("sed: {file}: {msg}");
+            written = engine.written;
+
+            let backup = match suffix {
+                "" => None,
+                pattern if pattern.contains('*') => Some(pattern.replace('*', &actual_read)),
+                suffix => Some(format!("{actual_read}{suffix}")),
+            };
+            let backup = backup.map(|name| std::path::PathBuf::from(text::to_os(&name)));
+            if let Err(e) = in_place::replace(path.as_ref(), &output, backup.as_deref()) {
+                match e {
+                    in_place::Error::Temporary(name, e) => eprintln!(
+                        "sed: couldn't open temporary file {}: {}",
+                        name.display(),
+                        fmt_io_err(&e)
+                    ),
+                    in_place::Error::Rename(from, to, e) => eprintln!(
+                        "sed: cannot rename {} to {}: {}",
+                        from.display(),
+                        to.display(),
+                        fmt_io_err(&e)
+                    ),
                 }
                 process::exit(4);
             }
@@ -712,6 +699,9 @@ fn main() {
             if code != 0 {
                 process::exit(code);
             }
+        }
+        if failed {
+            process::exit(2);
         }
     } else {
         let files = if opts.files.is_empty() {

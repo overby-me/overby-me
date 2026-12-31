@@ -5,7 +5,8 @@ use std::rc::Rc;
 use crate::input::Input;
 use crate::text::{decode, encode, to_os};
 use crate::types::*;
-use crate::util::{escape_string_bytes, escape_string_tokens};
+use crate::util::escape_string_tokens;
+use crate::written::Written;
 
 pub struct Engine {
     commands: Rc<[SedCommand]>,
@@ -24,8 +25,14 @@ pub struct Engine {
     exit_code: i32,
     suppress_default_print: bool,
     input: Input,
-    /// Whether the line had a separator, or gets one because another follows.
+    /// Whether the pattern space is written with a separator. Only a last line without one is not, wherever it is moved to.
     terminated: bool,
+    hold_terminated: bool,
+    /// The rest is done as if nothing had happened, but the status says it.
+    write_failed: bool,
+    pub written: Written,
+    /// Whether what is written to `/dev/stdout` has to stay in order with the rest.
+    pub writes_to_stdout: bool,
     current_filename: Rc<str>,
     /// Each file on its own: line numbers start again, and `$` is in each.
     separate: bool,
@@ -70,6 +77,10 @@ impl Engine {
             suppress_default_print: false,
             input,
             terminated: true,
+            hold_terminated: true,
+            write_failed: false,
+            written: Written::default(),
+            writes_to_stdout: true,
             current_filename: "-".into(),
             separate,
             addr0_active: false,
@@ -95,6 +106,7 @@ impl Engine {
             self.line_number = 0;
         }
         self.line_number += 1;
+        self.sub_happened = false;
         self.terminated = line.terminated;
         self.current_filename = line.file;
         Some(decode(&line.text))
@@ -111,7 +123,6 @@ impl Engine {
     pub fn run<W: Write>(&mut self, writer: &mut W) -> io::Result<i32> {
         while let Some(line) = self.next_line() {
             self.pattern_space = line;
-            self.sub_happened = false;
             self.append_queue.clear();
             self.suppress_default_print = false;
 
@@ -123,13 +134,16 @@ impl Engine {
                     self.write_pattern_space();
                 }
                 self.flush_append_queue();
+                if !self.suppress_default_print {
+                    self.end_line();
+                }
                 self.flush_output(writer)?;
-                return Ok(self.exit_code);
+                return Ok(self.status());
             }
 
             // Flush prepend queue (from address 0 commands) before default print
             for text in std::mem::take(&mut self.prepend_queue) {
-                self.write_text(&text);
+                self.output.extend(encode(&text));
             }
             if !self.quiet && !self.suppress_default_print {
                 self.write_pattern_space();
@@ -137,15 +151,22 @@ impl Engine {
             self.flush_append_queue();
             self.flush_output(writer)?;
         }
-        Ok(self.exit_code)
+        Ok(self.status())
     }
 
-    /// With a line break, unless there is one or nothing at all.
+    const fn status(&self) -> i32 {
+        if self.write_failed { 4 } else { self.exit_code }
+    }
+
+    /// The text of `i` and `c`, whose last line ends as the lines of the input do.
     fn write_text(&mut self, text: &str) {
-        self.output.extend(encode(text));
-        if !text.is_empty() && !text.ends_with('\n') {
-            self.output.push(b'\n');
+        if text.is_empty() {
+            return;
         }
+        self.end_line();
+        self.output
+            .extend(encode(text.strip_suffix('\n').unwrap_or(text)));
+        self.output.push(self.separator());
     }
 
     fn flush_append_queue(&mut self) {
@@ -154,18 +175,26 @@ impl Engine {
         }
         self.end_line();
         for text in std::mem::take(&mut self.append_queue) {
-            self.write_text(&text);
+            self.output.extend(encode(&text));
         }
     }
 
     fn write_pattern_space(&mut self) {
+        self.write_line(self.pattern_space.len(), self.terminated);
+    }
+
+    fn write_line(&mut self, end: usize, terminated: bool) {
         self.end_line();
-        self.output.extend(encode(&self.pattern_space));
-        if self.terminated {
-            self.output.push(if self.null_data { b'\0' } else { b'\n' });
+        self.output.extend(encode(&self.pattern_space[..end]));
+        if terminated {
+            self.output.push(self.separator());
         } else {
             self.owes_separator = true;
         }
+    }
+
+    fn first_line_end(&self) -> Option<usize> {
+        self.pattern_space.find(char::from(self.separator()))
     }
 
     /// The last line of a file can lack its separator. It only gets one if something else is written.
@@ -273,7 +302,7 @@ impl Engine {
                     // end-line cycle) — close the range without matching.
                     let (end_matches, past_end) = match b {
                         Address::Relative(n) => {
-                            let end_line = self.range_start[range_idx] + n;
+                            let end_line = self.range_start[range_idx].saturating_add(*n);
                             (self.line_number == end_line, self.line_number > end_line)
                         }
                         Address::Multiple(n) if *n > 0 => (
@@ -304,7 +333,9 @@ impl Engine {
                         is_addr_0_start || matches!(b, Address::Line(n) if *n <= self.line_number);
                     let end_matches = if check_end_on_start {
                         match b {
-                            Address::Relative(n) => self.line_number >= self.line_number + n,
+                            Address::Relative(n) => {
+                                self.line_number >= self.line_number.saturating_add(*n)
+                            }
                             Address::Multiple(n) if *n > 0 => self.line_number.is_multiple_of(*n),
                             Address::Line(n) => self.line_number >= *n,
                             _ => self.addr_matches_single(b),
@@ -454,17 +485,13 @@ impl Engine {
                             .arg(to_os(&self.pattern_space))
                             .output()
                     {
-                        let mut text = decode(&output.stdout);
-                        if text.ends_with('\n') {
-                            text.pop();
-                        }
-                        self.pattern_space = text;
+                        self.take_output(&output.stdout);
                     }
                     if flags.print && !flags.print_before_exec {
                         self.write_pattern_space();
                     }
                     if let Some(ref file) = flags.write_file {
-                        let _ = self.write_to_file(file);
+                        self.write_to_file(file, self.pattern_space.len(), self.terminated);
                     }
                 }
                 Flow::Continue
@@ -476,7 +503,7 @@ impl Engine {
             }
 
             Command::DeleteFirstLine => {
-                if let Some(pos) = self.pattern_space.find('\n') {
+                if let Some(pos) = self.first_line_end() {
                     self.pattern_space = self.pattern_space[pos + 1..].to_string();
                     // Don't suppress default print on restart — the restarted cycle
                     // may end with b or fall through, which should print
@@ -493,15 +520,10 @@ impl Engine {
             }
 
             Command::PrintFirstLine => {
-                let line = if let Some(pos) = self.pattern_space.find('\n') {
-                    &self.pattern_space[..pos]
-                } else {
-                    &self.pattern_space
-                };
-                let line = encode(line);
-                self.end_line();
-                self.output.extend(line);
-                self.output.push(b'\n');
+                match self.first_line_end() {
+                    Some(end) => self.write_line(end, true),
+                    None => self.write_pattern_space(),
+                }
                 Flow::Continue
             }
 
@@ -509,35 +531,16 @@ impl Engine {
                 self.end_line();
                 let data = encode(&self.pattern_space);
                 let line_width = width.unwrap_or(self.line_wrap_width);
-                if line_width == 0 {
-                    // No wrapping
-                    let escaped = escape_string_bytes(&data);
-                    self.output.extend_from_slice(escaped.as_bytes());
-                    self.output.push(b'$');
-                } else {
-                    // Token-aware wrapping: keep escape sequences atomic.
-                    // Continuation lines: up to line_width - 1 content chars + '\'.
-                    // Last line: content + '$' <= line_width.
-                    let tokens = escape_string_tokens(&data);
-                    let mut line_len = 0usize;
-                    for t in &tokens {
-                        let tl = t.len();
-                        if line_len + tl > line_width - 1 && line_len > 0 {
-                            self.output.push(b'\\');
-                            self.output.push(b'\n');
-                            line_len = 0;
-                        }
-                        self.output.extend_from_slice(t.as_bytes());
-                        line_len += tl;
+                let mut filled = 0;
+                for token in escape_string_tokens(&data) {
+                    if line_width > 0 && filled + token.len() >= line_width {
+                        self.output.extend([b'\\', self.separator()]);
+                        filled = 0;
                     }
-                    // Fit the trailing '$'
-                    if line_len + 1 > line_width {
-                        self.output.push(b'\\');
-                        self.output.push(b'\n');
-                    }
-                    self.output.push(b'$');
+                    self.output.extend_from_slice(token.as_bytes());
+                    filled += token.len();
                 }
-                self.output.push(if self.null_data { b'\0' } else { b'\n' });
+                self.output.extend([b'$', self.separator()]);
                 Flow::Continue
             }
 
@@ -560,12 +563,14 @@ impl Engine {
             }
 
             Command::Append(text) => {
-                self.append_queue.push(text.clone());
+                if !text.is_empty() {
+                    let text = text.strip_suffix('\n').unwrap_or(text);
+                    self.append_queue.push(format!("{text}\n"));
+                }
                 Flow::Continue
             }
 
             Command::Insert(text) => {
-                self.end_line();
                 self.write_text(text);
                 Flow::Continue
             }
@@ -574,7 +579,6 @@ impl Engine {
                 // c command: output text only at end of range (or with single/no address)
                 // In the middle of a range, just suppress the line
                 if !self.in_range_middle {
-                    self.end_line();
                     self.write_text(text);
                 }
                 self.suppress_default_print = true;
@@ -622,28 +626,33 @@ impl Engine {
 
             Command::HoldReplace => {
                 self.hold_space = self.pattern_space.clone();
+                self.hold_terminated = self.terminated;
                 Flow::Continue
             }
 
             Command::HoldAppend => {
-                self.hold_space.push('\n');
+                self.hold_space.push(char::from(self.separator()));
                 self.hold_space.push_str(&self.pattern_space);
+                self.hold_terminated = self.terminated;
                 Flow::Continue
             }
 
             Command::GetReplace => {
                 self.pattern_space = self.hold_space.clone();
+                self.terminated = self.hold_terminated;
                 Flow::Continue
             }
 
             Command::GetAppend => {
-                self.pattern_space.push('\n');
+                self.pattern_space.push(char::from(self.separator()));
                 self.pattern_space.push_str(&self.hold_space);
+                self.terminated = self.hold_terminated;
                 Flow::Continue
             }
 
             Command::Exchange => {
                 std::mem::swap(&mut self.pattern_space, &mut self.hold_space);
+                std::mem::swap(&mut self.terminated, &mut self.hold_terminated);
                 Flow::Continue
             }
 
@@ -692,8 +701,9 @@ impl Engine {
 
             Command::ReadLine(file) => {
                 if let Ok(content) = std::fs::read(to_os(file)).map(|content| decode(&content)) {
+                    let separator = char::from(self.separator());
                     let pos = self.read_line_positions.entry(file.clone()).or_insert(0);
-                    if let Some(line) = content.lines().nth(*pos) {
+                    if let Some(line) = content.split_inclusive(separator).nth(*pos) {
                         self.append_queue.push(line.to_string());
                         *pos += 1;
                     }
@@ -702,21 +712,15 @@ impl Engine {
             }
 
             Command::WriteFile(file) => {
-                let _ = self.write_to_file(file);
+                self.write_to_file(file, self.pattern_space.len(), self.terminated);
                 Flow::Continue
             }
 
             Command::WriteFirstLine(file) => {
-                let line = if let Some(pos) = self.pattern_space.find('\n') {
-                    &self.pattern_space[..pos]
-                } else {
-                    &self.pattern_space
-                };
-                let _ = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(to_os(file))
-                    .and_then(|mut f| f.write_all(&[&encode(line)[..], b"\n"].concat()));
+                match self.first_line_end() {
+                    Some(end) => self.write_to_file(file, end, true),
+                    None => self.write_to_file(file, self.pattern_space.len(), self.terminated),
+                }
                 Flow::Continue
             }
 
@@ -727,11 +731,8 @@ impl Engine {
                         .arg(to_os(cmd_str))
                         .output()
                     {
-                        let text = decode(&output.stdout);
-                        if !text.is_empty() {
-                            self.end_line();
-                            self.write_text(&text);
-                        }
+                        self.end_line();
+                        self.output.extend_from_slice(&output.stdout);
                     }
                     Flow::Continue
                 }
@@ -741,14 +742,8 @@ impl Engine {
                         .arg(to_os(&self.pattern_space))
                         .output()
                     {
-                        let mut text = decode(&output.stdout);
-                        if text.ends_with('\n') {
-                            text.pop();
-                        }
-                        if self.null_data && text.ends_with('\0') {
-                            text.pop();
-                        }
-                        self.pattern_space = text;
+                        self.take_output(&output.stdout);
+                        self.terminated = true;
                     }
                     Flow::Continue
                 }
@@ -758,8 +753,7 @@ impl Engine {
                 self.end_line();
                 let name = Rc::clone(&self.current_filename);
                 let sep = if self.null_data { '\0' } else { '\n' };
-                let s = format!("{name}{sep}");
-                self.output.extend_from_slice(s.as_bytes());
+                self.output.extend(encode(&format!("{name}{sep}")));
                 Flow::Continue
             }
 
@@ -857,12 +851,26 @@ impl Engine {
         false
     }
 
-    fn write_to_file(&self, file: &str) -> io::Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(to_os(file))?;
-        f.write_all(&[&encode(&self.pattern_space)[..], b"\n"].concat())
+    const fn separator(&self) -> u8 {
+        if self.null_data { b'\0' } else { b'\n' }
+    }
+
+    /// What a command printed replaces the pattern space.
+    fn take_output(&mut self, output: &[u8]) {
+        let text = output.strip_suffix(&[self.separator()]).unwrap_or(output);
+        self.pattern_space = decode(text);
+    }
+
+    fn write_to_file(&mut self, file: &str, end: usize, terminated: bool) {
+        let text = encode(&self.pattern_space[..end]);
+        let bytes = self.written.line(file, &text, terminated, self.separator());
+        if self.writes_to_stdout && file == "/dev/stdout" {
+            self.output.extend(bytes);
+        } else if let Err(e) = self.written.write(file, &bytes)
+            && !std::mem::replace(&mut self.write_failed, true)
+        {
+            eprintln!("sed: couldn't write to {file}: {}", crate::fmt_io_err(&e));
+        }
     }
 }
 
