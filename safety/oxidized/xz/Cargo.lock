@@ -329,6 +329,7 @@ name = "oxidized-xz"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "libc",
  "liblzma",
  "proptest",
 ]

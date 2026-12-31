@@ -81,6 +81,8 @@ pub struct Options {
     pub keep: bool,
     pub force: bool,
     pub level: u32,
+    /// `-e`: takes more time to become a little smaller.
+    pub extreme: bool,
     pub verbose: bool,
     pub quiet: bool,
     pub format: Format,
@@ -97,6 +99,12 @@ pub struct Options {
 }
 
 impl Options {
+    /// What liblzma takes.
+    pub fn preset(&self) -> u32 {
+        const LZMA_PRESET_EXTREME: u32 = 1 << 31;
+        self.level | if self.extreme { LZMA_PRESET_EXTREME } else { 0 }
+    }
+
     /// Defaults derived from the program name (argv[0]).
     pub fn defaults_for(prog_name: &str) -> Self {
         let (mode, stdout, format) = match prog_name {
@@ -113,6 +121,7 @@ impl Options {
             keep: false,
             force: false,
             level: 6,
+            extreme: false,
             verbose: false,
             quiet: false,
             format,

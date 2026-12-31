@@ -34,7 +34,7 @@ pub fn process_file(path: &str, opts: &Options) -> io::Result<()> {
                 compress_stream(
                     input,
                     io::stdout().lock(),
-                    opts.level,
+                    opts.preset(),
                     opts.format,
                     opts.filter.as_ref(),
                 )?;
@@ -68,7 +68,13 @@ pub fn process_file(path: &str, opts: &Options) -> io::Result<()> {
             }
             let input = File::open(input_path)?;
             let output = File::create(&output_path)?;
-            compress_stream(input, output, opts.level, opts.format, opts.filter.as_ref())?;
+            compress_stream(
+                input,
+                output,
+                opts.preset(),
+                opts.format,
+                opts.filter.as_ref(),
+            )?;
 
             if opts.verbose {
                 eprintln!("xz: {path} -> {}", output_path.display());

@@ -2,6 +2,8 @@
 //! `oxidized_xz` library crate; this binary just wires the modules
 //! together.
 
+mod sigpipe;
+
 use std::io;
 use std::process;
 
@@ -15,9 +17,13 @@ fn run_stdio(opts: &Options) -> io::Result<()> {
     let stdin = io::stdin().lock();
     let stdout = io::stdout().lock();
     match opts.mode {
-        Mode::Compress => {
-            compress_stream(stdin, stdout, opts.level, opts.format, opts.filter.as_ref())
-        }
+        Mode::Compress => compress_stream(
+            stdin,
+            stdout,
+            opts.preset(),
+            opts.format,
+            opts.filter.as_ref(),
+        ),
         Mode::Decompress => {
             // Passthrough on unrecognised input is only enabled with
             // both -f and -c (matches xz semantics). Without stdout,
@@ -58,6 +64,7 @@ fn run_stdio(opts: &Options) -> io::Result<()> {
 }
 
 fn main() {
+    sigpipe::restore();
     let opts = parse_args();
 
     if opts.mode == Mode::List {

@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::process;
 
+use crate::long_options::LongOptions;
 use crate::options::{BcjArch, FilterChain, FilterKind, Format, Mode, Options};
 
 pub const VERSION: &str = concat!("xz (oxidized-xz) ", env!("CARGO_PKG_VERSION"));
@@ -10,7 +11,63 @@ pub const VERSION: &str = concat!("xz (oxidized-xz) ", env!("CARGO_PKG_VERSION")
 /// Parse the program's argv into `Options`. Calls `process::exit` for
 /// `--help`/`--version` and for unknown short flags.
 pub fn parse_args() -> Options {
-    let argv: Vec<String> = std::env::args().collect();
+    let argv = LongOptions {
+        program: "xz",
+        names: &[
+            "arm=?",
+            "arm64=?",
+            "armthumb=?",
+            "best",
+            "block-list=",
+            "block-size=",
+            "check=",
+            "compress",
+            "decompress",
+            "delta=?",
+            "extreme",
+            "fast",
+            "files=?",
+            "files0=?",
+            "filters=",
+            "flush-timeout=",
+            "force",
+            "format=",
+            "help",
+            "ia64=?",
+            "ignore-check",
+            "keep",
+            "list",
+            "long-help",
+            "lzma1=?",
+            "lzma2=?",
+            "memlimit=",
+            "memlimit-compress=",
+            "memlimit-decompress=",
+            "memlimit-mt-decompress=",
+            "no-adjust",
+            "no-sparse",
+            "no-sync",
+            "no-warn",
+            "powerpc=?",
+            "quiet",
+            "riscv=?",
+            "single-stream",
+            "sparc=?",
+            "stdout",
+            "suffix=",
+            "test",
+            "threads=",
+            "to-stdout",
+            "uncompress",
+            "verbose",
+            "version",
+            "x86=?",
+        ],
+        short_with_value: "CFMST",
+        in_order: false,
+        failure: 1,
+    }
+    .complete(std::env::args());
     let prog_name = Path::new(&argv[0])
         .file_name()
         .and_then(|n| n.to_str())
@@ -126,7 +183,16 @@ pub fn parse_from(prog_name: &str, args: &[String]) -> Options {
             "-Q" | "--no-warn" => opts.no_warn = true,
             "--fast" => opts.level = 0,
             "--best" => opts.level = 9,
-            "--no-adjust" => { /* accept-and-ignore */ }
+            // About how it is done, not about what comes out.
+            "--no-adjust" | "--no-sparse" | "--no-sync" => {}
+            "-e" | "--extreme" => opts.extreme = true,
+            "-C" => i += 1,
+            _ if arg.starts_with("--check=") => {}
+            _ if arg.starts_with("--block-size=") => {}
+            "--long-help" => {
+                print_help();
+                process::exit(0);
+            }
             "-0" => opts.level = 0,
             "-1" => opts.level = 1,
             "-2" => opts.level = 2,
@@ -257,6 +323,14 @@ pub fn parse_from(prog_name: &str, args: &[String]) -> Options {
                         'v' => opts.verbose = true,
                         'q' => opts.quiet = true,
                         'Q' => opts.no_warn = true,
+                        'e' => opts.extreme = true,
+                        // The rest of the argument, or the next one, is the number.
+                        'T' => {
+                            if j + 1 == chars.len() {
+                                i += 1;
+                            }
+                            break;
+                        }
                         '0' => opts.level = 0,
                         '1' => opts.level = 1,
                         '2' => opts.level = 2,
