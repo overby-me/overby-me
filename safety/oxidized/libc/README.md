@@ -10,7 +10,7 @@ Its first user is [`../systemd`](../systemd), as a build option. What that needs
 
 | | |
 |-|-|
-| Functions | 744, in 12,000 lines. 260 of them are a system call and nothing else |
+| Functions | 745, in 12,000 lines. 260 of them are a system call and nothing else |
 | Processors | x86-64. `src/arch.rs`, `Tcb` and the relocations would have to be written again for another one |
 | Compared with glibc 2.44 | `tests/compare.nu` calls both and compares what they do: 6.2 million results, all equal but for the [differences](#differences) |
 | Tests of others | those of Rust for its own library, musl's libc-test, the Open POSIX Test Suite and two more: [below](#tests) |
