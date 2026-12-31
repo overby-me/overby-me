@@ -14,8 +14,10 @@
 <!-- publish:end -->
 
 A pure-Rust reimplementation of GNU `tar(1)` that aims to be output-
-compatible with the upstream tool. Passes **224/224** tests from the
-GNU tar 1.35 test suite.
+compatible with the upstream tool.
+
+**Of the 227 tests of GNU tar 1.35, 196 pass, 28 skip themselves and 3 are not run** (`exclude17`, `exclude18`,
+`sparsemvp`). Those that skip themselves want root, extended attributes, access control lists, or programs that the sandbox lacks.
 
 ## Building
 

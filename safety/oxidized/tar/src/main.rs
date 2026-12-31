@@ -2122,7 +2122,8 @@ fn parse_args() -> Args {
                     args.volume_files.push(val.to_string());
                     args.file = Some(val.to_string());
                 } else if let Some(val) = other.strip_prefix("--directory=") {
-                    args.directory = Some(val.to_string());
+                    queue.push_front(val.to_string());
+                    queue.push_front("--directory".to_string());
                 } else if let Some(val) = other.strip_prefix("--strip-components=") {
                     args.strip_components = val.parse().unwrap_or(0);
                 } else if let Some(val) = other.strip_prefix("--transform=") {
@@ -2142,19 +2143,9 @@ fn parse_args() -> Args {
                         }
                     }
                 } else if let Some(val) = other.strip_prefix("--exclude=") {
-                    if !args.paths.is_empty() {
-                        args.positional_options_seen = true;
-                        args.deferred_fatal = true;
-                        eprintln!("tar: --exclude '{val}' has no effect");
-                    } else {
-                        args.excludes.push(ExcludeEntry {
-                            pattern: val.to_string(),
-                            wildcards: args.wildcards_default,
-                            anchored: args.anchored_default,
-                            match_slash: args.match_slash_default,
-                            ignore_case: args.ignore_case_default,
-                        });
-                    }
+                    // The same as with the value in an argument of its own, which has a branch above.
+                    queue.push_front(val.to_string());
+                    queue.push_front("--exclude".to_string());
                 } else if let Some(val) = other.strip_prefix("--index-file=") {
                     args.index_file = Some(val.to_string());
                 } else if let Some(val) = other.strip_prefix("--one-top-level=") {
@@ -2179,16 +2170,9 @@ fn parse_args() -> Args {
                     args.format = Some(val.to_string());
                 } else if let Some(val) = other.strip_prefix("-H") {
                     args.format = Some(val.to_string());
-                } else if other.strip_prefix("--pax-option=").is_some() {
-                    // GNU tar restricts --pax-option to POSIX archives.
-                    if args
-                        .format
-                        .as_deref()
-                        .is_some_and(|f| f != "posix" && f != "pax")
-                    {
-                        eprintln!("tar: --pax-option can be used only on POSIX archives");
-                        process::exit(2);
-                    }
+                } else if let Some(val) = other.strip_prefix("--pax-option=") {
+                    queue.push_front(val.to_string());
+                    queue.push_front("--pax-option".to_string());
                 } else if let Some(val) = other.strip_prefix("--listed-incremental=") {
                     args.listed_incremental = Some(val.to_string());
                     args.incremental = true;
