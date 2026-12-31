@@ -20,7 +20,9 @@ use std::io::sink;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use oxidized_xz::codec::decompress_stream;
+use oxidized_xz::codec::unpack;
+use oxidized_xz::container::Unpacking;
+use oxidized_xz::options::Format;
 
 fn collect_inputs(dir: &PathBuf) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
@@ -45,7 +47,14 @@ fn collect_inputs(dir: &PathBuf) -> Vec<(String, Vec<u8>)> {
 
 fn decode_no_panic(bytes: &[u8]) -> bool {
     std::panic::catch_unwind(|| {
-        let _ = decompress_stream(bytes, &mut sink());
+        let _ = unpack(
+            bytes,
+            &mut sink(),
+            Format::Auto,
+            &[],
+            false,
+            &Unpacking::default(),
+        );
     })
     .is_ok()
 }

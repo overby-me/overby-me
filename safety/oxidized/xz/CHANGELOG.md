@@ -6,6 +6,15 @@ All notable changes to `oxidized-xz`. Trajectory:
 
 ## Unreleased
 
+- **No C library any more.** liblzma is replaced by the crate `lzma-rust2` for LZMA, and by our own code for the format around it, which
+  notices all that upstream's files with mistakes have.
+- **`--check`, `--block-size`, `--block-list`, `--threads` and the limits for the memory were accepted and ignored.** They work now, and
+  what makes no sense is an error.
+- All options of the filters, such as `--lzma2=preset=6e,dict=1MiB,lc=4`. Before, only `preset=` was understood.
+- `-l` with `-v`, `-vv` and `--robot`, `--info-memory`, `--filters-help`, `--single-stream`, `--ignore-check`, `--files` from standard input,
+  `XZ_DEFAULTS` and `XZ_OPT`.
+- Rows of zeros become holes in a file.
+- Upstream's 12 tests of the C library are no longer among the checks: they said nothing about this program.
 - `-l` reads the index of a file instead of unpacking it. The number of blocks is right, there is a line with the totals, and the table is
   the one of xz 5.8.4.
 - The new file has the permissions, owner and time of the old one. Before, a file with mode 600 became one with 644.

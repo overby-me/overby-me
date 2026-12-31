@@ -3,7 +3,7 @@
 # checks so they can be enumerated by `nix flake check`.
 #
 # Mirrors the structure of `safety/oxidized/awk/testsuite.nix`.
-{pkgs}: rec {
+{pkgs}: {
   # Run one of the upstream `tests/test_*.sh` scripts.
   #
   # Calling conventions vary per script:
@@ -109,7 +109,7 @@
     expect,
   }:
     pkgs.runCommand "oxidized-xz-decode-${name}" {
-      nativeBuildInputs = [pkgs.oxidized-xz-dev pkgs.gnutar];
+      nativeBuildInputs = [pkgs.oxidized-xz-dev pkgs.gnutar pkgs.diffutils];
       xzSrc = pkgs.xz.src;
     } ''
       tar xf "$xzSrc"
@@ -119,9 +119,13 @@
         exit 1
       fi
 
-      if ${pkgs.oxidized-xz-dev}/bin/xz -dc "$F" > /dev/null 2>&1; then
+      if ${pkgs.oxidized-xz-dev}/bin/xz -dc "$F" > ours 2> /dev/null; then
         case "${expect}" in
-          good) touch $out ;;
+          good)
+            ${pkgs.xz}/bin/xz -dc "$F" > original
+            cmp original ours
+            touch $out
+            ;;
           bad)  echo "bad input was accepted: ${name}"; exit 1 ;;
         esac
       else
@@ -215,55 +219,6 @@
       CORPUS=$(echo "$PWD"/xz-*/tests/files)
       echo "fuzz corpus: $CORPUS ($(ls "$CORPUS" | wc -l) files)"
       ${pkgs.oxidized-xz-dev}/bin/oxidized-xz-fuzz "$CORPUS"
-      touch $out
-    '';
-
-  # Run one of the upstream `tests/test_*.c` C unit tests. These
-  # exercise liblzma library internals (VLI codec, block header
-  # parser, index hash, filter-flags codec, lzip decoder, etc.) —
-  # they don't touch the `xz` CLI surface we wrap, but they
-  # validate the C library that `oxidized-xz` links against (via the
-  # `liblzma` crate) so they're useful as upstream-parity coverage.
-  #
-  # We re-use upstream's own `Makefile` target and run a single
-  # binary per Nix derivation so failures are isolated.
-  cTest = name:
-    pkgs.runCommand "oxidized-xz-${name}" {
-      nativeBuildInputs = [
-        pkgs.gcc
-        pkgs.gnumake
-        pkgs.autoconf
-        pkgs.automake
-        pkgs.libtool
-        pkgs.gettext
-        pkgs.pkg-config
-        pkgs.m4
-        pkgs.po4a
-        pkgs.gnutar
-      ];
-      xzSrc = pkgs.xz.src;
-    } ''
-      tar xf "$xzSrc"
-      cd xz-*
-
-      autoreconf -fi >/dev/null 2>&1 || true
-      ./configure --disable-doc --disable-nls --disable-shared \
-                  --enable-static --quiet >/dev/null
-      make -C src/liblzma >/dev/null
-      make -C tests "${name}" >/dev/null
-
-      cd tests
-      export srcdir=.
-      ./${name} || {
-        rc=$?
-        if [ $rc -eq 77 ]; then
-          echo "C test ${name} self-skipped (exit 77)"
-          touch $out
-          exit 0
-        fi
-        echo "C test ${name} failed (exit $rc)"
-        exit $rc
-      }
       touch $out
     '';
 }

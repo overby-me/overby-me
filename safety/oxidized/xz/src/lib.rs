@@ -6,8 +6,12 @@
 //! integration tests, and the fuzz harness link directly against
 //! the codec without re-compiling everything.
 
+pub mod check;
 pub mod cli;
 pub mod codec;
+pub mod container;
+pub mod filter;
+pub mod input;
 pub mod list;
 pub mod long_options;
 pub mod names;

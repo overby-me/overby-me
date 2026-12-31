@@ -1,10 +1,6 @@
 {lib, ...}: {
   packages = {
-    default = {
-      lib,
-      pkg-config,
-      xz,
-    }:
+    default = {lib, ...}:
       lib.buildCargoProject {
         pname = "oxidized-xz";
 
@@ -17,11 +13,6 @@
             ./benches
             ./tests
           ];
-        };
-
-        crateOverrides.liblzma-sys = {
-          nativeBuildInputs = [pkg-config];
-          buildInputs = [xz];
         };
 
         rootAttrs.postInstall = ''
@@ -43,11 +34,7 @@
 
     # Debug build used by the test suite for fast turnaround. Same
     # trick `oxidized-awk-dev` uses.
-    dev = {
-      lib,
-      pkg-config,
-      xz,
-    }:
+    dev = {lib, ...}:
       lib.buildCargoProject {
         pname = "oxidized-xz-dev";
 
@@ -63,11 +50,6 @@
         };
 
         release = false;
-
-        crateOverrides.liblzma-sys = {
-          nativeBuildInputs = [pkg-config];
-          buildInputs = [xz];
-        };
 
         rootAttrs.postInstall = ''
           ln -s $out/bin/xz $out/bin/unxz
@@ -236,30 +218,6 @@
       })
       upstreamScripts);
 
-    # Upstream C unit tests for liblzma. These don't exercise the
-    # oxidized-xz CLI directly, but they validate the C library it links
-    # against — wiring them gives us full upstream-test parity.
-    upstreamCTests = [
-      "test_check"
-      "test_hardware"
-      "test_stream_flags"
-      "test_filter_flags"
-      "test_filter_str"
-      "test_block_header"
-      "test_index"
-      "test_index_hash"
-      "test_bcj_exact_size"
-      "test_memlimit"
-      "test_lzip_decoder"
-      "test_vli"
-    ];
-
-    cTestChecks = lib.listToAttrs (map (n: {
-        name = "${sanitize n}";
-        value = pkgs: (import ./testsuite.nix {inherit pkgs;}).cTest n;
-      })
-      upstreamCTests);
-
     goodChecks = lib.listToAttrs (map (n: {
         name = "${sanitize n}";
         value = pkgs:
@@ -281,7 +239,6 @@
       badFiles);
   in
     scriptChecks
-    // cTestChecks
     // goodChecks
     // badChecks
     // {

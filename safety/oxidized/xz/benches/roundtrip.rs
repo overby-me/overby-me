@@ -13,8 +13,8 @@
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
-use oxidized_xz::codec::{compress_stream, decompress_stream};
-use oxidized_xz::options::Format;
+use oxidized_xz::codec::{pack, unpack_all};
+use oxidized_xz::options::{Format, Options};
 
 const PAYLOAD_BYTES: usize = 256 * 1024;
 
@@ -29,17 +29,21 @@ fn make_payload() -> Vec<u8> {
         .collect()
 }
 
+fn packed(payload: &[u8], level: u32) -> Vec<u8> {
+    let mut options = Options::defaults_for("xz");
+    options.level = level;
+    let mut file = Vec::with_capacity(payload.len());
+    pack(payload, &mut file, Format::Xz, &options.packing().unwrap()).unwrap();
+    file
+}
+
 fn bench_compress(c: &mut Criterion) {
     let payload = make_payload();
     let mut group = c.benchmark_group("compress");
     group.throughput(Throughput::Bytes(payload.len() as u64));
     for level in [0u32, 3, 6, 9] {
         group.bench_function(format!("xz/preset-{level}"), |b| {
-            b.iter(|| {
-                let mut out = Vec::with_capacity(payload.len());
-                compress_stream(&payload[..], &mut out, level, Format::Xz, None).unwrap();
-                out
-            });
+            b.iter(|| packed(&payload, level));
         });
     }
     group.finish();
@@ -50,14 +54,9 @@ fn bench_decompress(c: &mut Criterion) {
     let mut group = c.benchmark_group("decompress");
     group.throughput(Throughput::Bytes(payload.len() as u64));
     for level in [0u32, 3, 6, 9] {
-        let mut compressed = Vec::new();
-        compress_stream(&payload[..], &mut compressed, level, Format::Xz, None).unwrap();
+        let compressed = packed(&payload, level);
         group.bench_function(format!("xz/preset-{level}"), |b| {
-            b.iter(|| {
-                let mut out = Vec::with_capacity(payload.len());
-                decompress_stream(&compressed[..], &mut out).unwrap();
-                out
-            });
+            b.iter(|| unpack_all(&compressed).unwrap());
         });
     }
     group.finish();

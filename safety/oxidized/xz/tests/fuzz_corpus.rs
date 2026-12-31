@@ -17,7 +17,9 @@ use std::fs;
 use std::io::sink;
 use std::path::PathBuf;
 
-use oxidized_xz::codec::decompress_stream;
+use oxidized_xz::codec::unpack;
+use oxidized_xz::container::Unpacking;
+use oxidized_xz::options::Format;
 
 fn corpus_dir() -> Option<PathBuf> {
     std::env::var_os("RUST_XZ_FUZZ_CORPUS").map(PathBuf::from)
@@ -56,7 +58,14 @@ fn decode_no_panic(bytes: &[u8]) {
     // in `catch_unwind` so a panic still fails the test cleanly
     // (rather than terminating the whole test runner).
     let result = std::panic::catch_unwind(|| {
-        let _ = decompress_stream(bytes, &mut sink());
+        let _ = unpack(
+            bytes,
+            &mut sink(),
+            Format::Auto,
+            &[],
+            false,
+            &Unpacking::default(),
+        );
     });
     assert!(
         result.is_ok(),

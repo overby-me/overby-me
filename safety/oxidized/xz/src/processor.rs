@@ -1,11 +1,13 @@
 //! What happens to each file: whether it is taken at all, where the result goes, and what replaces what.
 
 use std::fs::{self, File, Metadata};
-use std::io::{self, Read, Seek};
+use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-use crate::codec::{compress_stream, decompress_or_passthrough, decompress_stream_opts, is_known};
+use crate::cli::describe;
+use crate::codec::{self, is_known};
+use crate::filter::Filter;
 use crate::names;
 use crate::options::{Format, Mode, Options};
 use crate::replacement::Replacement;
@@ -14,15 +16,70 @@ use crate::suffix::{output_path_compress, output_path_decompress, suffix_of_comp
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Done,
-    /// With a warning that says why.
-    Skipped,
+    /// There was a message. The file may have been left alone.
+    Warned,
+}
+
+fn warn(name: &str, message: &str, opts: &Options) -> Outcome {
+    if opts.quiet == 0 {
+        eprintln!("xz: {name}: {message}");
+    }
+    Outcome::Warned
 }
 
 fn skip(path: &str, reason: &str, opts: &Options) -> io::Result<Outcome> {
-    if !opts.quiet {
-        eprintln!("xz: {}: {reason}, skipping", names::printable(path));
+    Ok(warn(
+        &names::printable(path),
+        &format!("{reason}, skipping"),
+        opts,
+    ))
+}
+
+/// From standard input to standard output.
+pub fn process_standard_input(opts: &Options) -> io::Result<Outcome> {
+    let stdin = io::stdin().lock();
+    let mut stdout = io::stdout().lock();
+    match opts.mode {
+        Mode::Compress if stdout.is_terminal() => Err(io::Error::other(
+            "Compressed data cannot be written to a terminal",
+        )),
+        Mode::Decompress if stdin.is_terminal() => Err(io::Error::other(
+            "Compressed data cannot be read from a terminal",
+        )),
+        Mode::Compress => pack(stdin, &mut stdout, opts),
+        Mode::Decompress => unpack("(stdin)", stdin, &mut stdout, opts),
+        Mode::Test => unpack("(stdin)", stdin, &mut io::sink(), opts),
+        Mode::List => Err(io::Error::other(
+            "--list does not support reading from standard input",
+        )),
     }
-    Ok(Outcome::Skipped)
+}
+
+fn pack(input: impl Read, output: &mut dyn Write, opts: &Options) -> io::Result<Outcome> {
+    let packing = opts.packing().map_err(io::Error::other)?;
+    codec::pack(input, output, opts.format, &packing)?;
+    output.flush()?;
+    Ok(Outcome::Done)
+}
+
+fn unpack(
+    name: &str,
+    input: impl Read,
+    output: &mut dyn Write,
+    opts: &Options,
+) -> io::Result<Outcome> {
+    let chain: Vec<Filter> = match opts.format {
+        Format::Raw => opts.default_chain(),
+        _ => Vec::new(),
+    };
+    let copies_unknown = opts.force && opts.stdout && opts.mode == Mode::Decompress;
+    let options = opts.unpacking();
+    let warning = codec::unpack(input, output, opts.format, &chain, copies_unknown, &options)?;
+    output.flush()?;
+    Ok(match warning {
+        Some(warning) => warn(name, warning, opts),
+        None => Outcome::Done,
+    })
 }
 
 /// Why the file is left alone, since replacing it would change more than its content.
@@ -75,11 +132,11 @@ pub fn process_file(name: &str, opts: &Options) -> io::Result<Outcome> {
         Mode::Compress => compress(name, path, input, &metadata, opts),
         Mode::Decompress => decompress(name, path, input, &metadata, opts),
         Mode::Test => {
-            unpack(input, io::sink(), opts)?;
-            if opts.verbose {
+            let outcome = unpack(&names::printable(name), input, &mut io::sink(), opts)?;
+            if opts.verbose > 0 {
                 eprintln!("xz: {}: OK", names::printable(name));
             }
-            Ok(Outcome::Done)
+            Ok(outcome)
         }
         Mode::List => unreachable!("main() has done it"),
     }
@@ -92,13 +149,8 @@ fn compress(
     metadata: &Metadata,
     opts: &Options,
 ) -> io::Result<Outcome> {
-    let filter = opts.filter.as_ref();
-    let write = |output: &mut dyn io::Write| {
-        compress_stream(input, output, opts.preset(), opts.format, filter)
-    };
     if opts.stdout {
-        write(&mut io::stdout().lock())?;
-        return Ok(Outcome::Done);
+        return pack(input, &mut io::stdout().lock(), opts);
     }
     let suffix = opts.suffix.as_deref();
     if let Some(suffix) = suffix_of_compressed(path, opts.format, suffix) {
@@ -108,7 +160,9 @@ fn compress(
         let message = "no suffix to use for output (use --suffix= with raw format)";
         io::Error::new(io::ErrorKind::InvalidInput, message)
     })?;
-    replace(path, metadata, &output_path, opts, write)
+    replace(path, metadata, &output_path, opts, |output| {
+        pack(input, output, opts)
+    })
 }
 
 fn decompress(
@@ -122,15 +176,9 @@ fn decompress(
         let message = "raw format requires --suffix=";
         return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
     }
+    let printable = names::printable(name);
     if opts.stdout {
-        let stdout = io::stdout().lock();
-        if opts.force {
-            let filter = opts.filter.as_ref();
-            decompress_or_passthrough(input, stdout, opts.no_warn, opts.format, filter)?;
-        } else {
-            unpack(input, stdout, opts)?;
-        }
-        return Ok(Outcome::Done);
+        return unpack(&printable, input, &mut io::stdout().lock(), opts);
     }
     let Some(output_path) = output_path_decompress(path, opts.format, opts.suffix.as_deref())
     else {
@@ -145,13 +193,61 @@ fn decompress(
         return skip(name, "Filename has an unknown suffix", opts);
     };
     replace(path, metadata, &output_path, opts, |output| {
-        unpack(input, output, opts)
+        if !opts.is_sparse {
+            return unpack(&printable, input, output, opts);
+        }
+        let mut sparse = Sparse {
+            file: output,
+            hole: 0,
+        };
+        let outcome = unpack(&printable, input, &mut sparse, opts)?;
+        sparse.finish()?;
+        Ok(outcome)
     })
 }
 
-fn unpack(input: File, output: impl io::Write, opts: &Options) -> io::Result<()> {
-    let filter = opts.filter.as_ref();
-    decompress_stream_opts(input, output, opts.no_warn, opts.format, filter)
+/// A file in which long rows of zeros take no place.
+struct Sparse<'a> {
+    file: &'a File,
+    /// The zeros that were not written yet.
+    hole: u64,
+}
+
+impl Sparse<'_> {
+    const BLOCK: usize = 4096;
+
+    fn skip_hole(&mut self, all_but: u64) -> io::Result<()> {
+        if self.hole > all_but {
+            self.file
+                .seek(SeekFrom::Current((self.hole - all_but) as i64))?;
+            self.hole = all_but;
+        }
+        Ok(())
+    }
+
+    /// The last byte has to be there, since the file would be too short otherwise.
+    fn finish(mut self) -> io::Result<()> {
+        self.skip_hole(1)?;
+        self.file.write_all(&[0][..self.hole as usize])
+    }
+}
+
+impl Write for Sparse<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        for block in bytes.chunks(Self::BLOCK) {
+            if block.len() == Self::BLOCK && block.iter().all(|byte| *byte == 0) {
+                self.hole += block.len() as u64;
+            } else {
+                self.skip_hole(0)?;
+                self.file.write_all(block)?;
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Writes a new file with `write`, which then takes the place of the one at `path`.
@@ -160,21 +256,24 @@ fn replace(
     original: &Metadata,
     output_path: &Path,
     opts: &Options,
-    write: impl FnOnce(&mut dyn io::Write) -> io::Result<()>,
+    write: impl FnOnce(&mut &File) -> io::Result<Outcome>,
 ) -> io::Result<Outcome> {
     let in_output = |e: io::Error| {
         let name = names::from_os(output_path);
-        io::Error::new(e.kind(), format!("{}: {e}", names::printable(&name)))
+        io::Error::new(
+            e.kind(),
+            format!("{}: {}", names::printable(&name), describe(&e)),
+        )
     };
     let replacement = Replacement::create(output_path, opts.force).map_err(in_output)?;
-    write(&mut &replacement.file)?;
+    let outcome = write(&mut &replacement.file)?;
     replacement.finish(original).map_err(in_output)?;
-    if opts.verbose {
+    if opts.verbose > 0 {
         let names = [path, output_path].map(|path| names::printable(&names::from_os(path)));
         eprintln!("xz: {} -> {}", names[0], names[1]);
     }
     if !opts.keep {
         fs::remove_file(path)?;
     }
-    Ok(Outcome::Done)
+    Ok(outcome)
 }
