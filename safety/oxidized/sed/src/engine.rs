@@ -1,52 +1,36 @@
 use std::collections::HashMap;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
+use std::rc::Rc;
 
+use crate::input::Input;
+use crate::text::{decode, encode, to_os};
 use crate::types::*;
 use crate::util::{escape_string_bytes, escape_string_tokens};
 
-/// Convert string to bytes using Latin-1 encoding (chars 0-255 → single bytes).
-/// This preserves byte values from \d/\o/\x replacement escapes.
-fn str_to_latin1(s: &str) -> Vec<u8> {
-    s.chars()
-        .flat_map(|c| {
-            let cp = c as u32;
-            if cp <= 0xFF {
-                vec![cp as u8]
-            } else {
-                let mut buf = [0u8; 4];
-                c.encode_utf8(&mut buf);
-                buf[..c.len_utf8()].to_vec()
-            }
-        })
-        .collect()
-}
-
 pub struct Engine {
-    commands: Vec<SedCommand>,
+    commands: Rc<[SedCommand]>,
     quiet: bool,
     posix: bool,
     pattern_space: String,
-    raw_pattern: Option<Vec<u8>>, // raw bytes for unmodified lines
     hold_space: String,
     line_number: usize,
-    last_line: bool,
     last_regex: Option<SedRegex>,
     sub_happened: bool,
     output: Vec<u8>,
+    owes_separator: bool,
     append_queue: Vec<String>,
     prepend_queue: Vec<String>, // for address 0 commands — output before first line
     quit: bool,
     exit_code: i32,
     suppress_default_print: bool,
-    input_lines: Vec<String>,
-    raw_lines: Vec<Vec<u8>>, // original bytes (before lossy conversion)
-    input_index: usize,
-    input_had_trailing_newline: bool,
-    pub current_filename: Option<String>,
-    pub is_last_file: bool,
-    cumulative_lines: usize, // line offset from previous files
-    addr0_active: bool,      // true when current command matched via address 0
-    in_range_middle: bool,   // true when matched inside range but not at the closing line
+    input: Input,
+    /// Whether the line had a separator, or gets one because another follows.
+    terminated: bool,
+    current_filename: Rc<str>,
+    /// Each file on its own: line numbers start again, and `$` is in each.
+    separate: bool,
+    addr0_active: bool,    // true when current command matched via address 0
+    in_range_middle: bool, // true when matched inside range but not at the closing line
     pub line_wrap_width: usize,
     #[allow(dead_code)]
     sandbox: bool,
@@ -64,32 +48,30 @@ impl Engine {
         sandbox: bool,
         line_length: usize,
         null_data: bool,
+        input: Input,
+        separate: bool,
     ) -> Self {
         let num_cmds = count_commands(&commands);
         Engine {
-            commands,
+            commands: commands.into(),
             quiet,
             posix,
             pattern_space: String::new(),
-            raw_pattern: None,
             hold_space: String::new(),
             line_number: 0,
-            last_line: false,
             last_regex: None,
             sub_happened: false,
             output: Vec::new(),
+            owes_separator: false,
             append_queue: Vec::new(),
             prepend_queue: Vec::new(),
             quit: false,
             exit_code: 0,
             suppress_default_print: false,
-            input_lines: Vec::new(),
-            raw_lines: Vec::new(),
-            input_index: 0,
-            input_had_trailing_newline: true,
-            current_filename: None,
-            is_last_file: true,
-            cumulative_lines: 0,
+            input,
+            terminated: true,
+            current_filename: "-".into(),
+            separate,
             addr0_active: false,
             in_range_middle: false,
             line_wrap_width: line_length,
@@ -101,224 +83,95 @@ impl Engine {
         }
     }
 
-    pub fn run<R: BufRead, W: Write>(&mut self, mut reader: R, writer: &mut W) -> io::Result<i32> {
-        let mut data = Vec::new();
-        reader.read_to_end(&mut data)?;
-
-        if self.null_data {
-            self.input_lines = data
-                .split(|&b| b == 0)
-                .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
-                .collect();
-            if self.input_lines.last().is_some_and(|s| s.is_empty()) {
-                self.input_lines.pop();
-            }
-        } else {
-            self.input_had_trailing_newline = data.last() == Some(&b'\n');
-            if data.is_empty() {
-                self.input_lines = Vec::new();
-                self.raw_lines = Vec::new();
-            } else {
-                // Split raw bytes on newlines
-                let mut raw: Vec<Vec<u8>> =
-                    data.split(|&b| b == b'\n').map(|l| l.to_vec()).collect();
-                if self.input_had_trailing_newline && raw.last().is_some_and(|s| s.is_empty()) {
-                    raw.pop();
-                }
-                // Create lossy string versions for regex matching
-                self.input_lines = raw
-                    .iter()
-                    .map(|r| String::from_utf8_lossy(r).into_owned())
-                    .collect();
-                self.raw_lines = raw;
-            }
-        }
-        self.run_lines(writer)
+    /// Whether a file could not be read.
+    pub fn input_failed(&self) -> bool {
+        self.input.failed
     }
 
-    /// Run in unbuffered mode — read one line at a time from reader
-    pub fn run_unbuffered<R: BufRead, W: Write>(
-        &mut self,
-        mut reader: R,
-        writer: &mut W,
-    ) -> io::Result<i32> {
-        // Read lines one at a time and process immediately
-        loop {
-            let mut line_buf = String::new();
-            let bytes_read = reader.read_line(&mut line_buf)?;
-            if bytes_read == 0 {
-                break; // EOF
-            }
-            let had_newline = line_buf.ends_with('\n');
-            if had_newline {
-                line_buf.pop();
-                if line_buf.ends_with('\r') {
-                    line_buf.pop();
-                }
-            }
-            self.input_had_trailing_newline = had_newline;
-
-            self.input_lines.push(line_buf.clone());
-            self.input_index = self.input_lines.len();
-            self.line_number = self.input_index;
-            self.last_line = false;
-
-            self.pattern_space = line_buf;
-            self.sub_happened = false;
-            self.append_queue.clear();
-            self.suppress_default_print = false;
-
-            let cmds = self.commands.clone();
-            self.execute_commands_with_offset(&cmds, 0);
-
-            if self.quit {
-                if !self.quiet && !self.suppress_default_print {
-                    self.write_pattern_space();
-                }
-                self.flush_output(writer)?;
-                return Ok(self.exit_code);
-            }
-
-            for text in self.prepend_queue.clone() {
-                if text.is_empty() {
-                    continue;
-                }
-                self.output.extend_from_slice(text.as_bytes());
-                if !text.ends_with('\n') {
-                    self.output.push(b'\n');
-                }
-            }
-            self.prepend_queue.clear();
-
-            if !self.quiet && !self.suppress_default_print {
-                self.write_pattern_space();
-            }
-
-            for text in self.append_queue.clone() {
-                if text.is_empty() {
-                    continue;
-                }
-                self.output.extend_from_slice(text.as_bytes());
-                if !text.ends_with('\n') {
-                    self.output.push(b'\n');
-                }
-            }
-
-            self.flush_output(writer)?;
+    /// The next line, which is the current one then.
+    fn next_line(&mut self) -> Option<String> {
+        let line = self.input.next()?;
+        if self.separate && line.is_first {
+            self.line_number = 0;
         }
-
-        Ok(self.exit_code)
+        self.line_number += 1;
+        self.terminated = line.terminated;
+        self.current_filename = line.file;
+        Some(decode(&line.text))
     }
 
-    fn run_lines<W: Write>(&mut self, writer: &mut W) -> io::Result<i32> {
-        self.input_index = 0;
-        let total = self.input_lines.len();
+    /// Looks one line ahead, which may take a while, so only for who needs to know.
+    fn is_last_line(&mut self) -> bool {
+        let separate = self.separate;
+        self.input
+            .peek()
+            .is_none_or(|next| separate && next.is_first)
+    }
 
-        while self.input_index < total {
-            let line = self.input_lines[self.input_index].clone();
-            self.input_index += 1;
-            self.line_number = self.cumulative_lines + self.input_index;
-            self.last_line = self.input_index == total && self.is_last_file;
+    pub fn run<W: Write>(&mut self, writer: &mut W) -> io::Result<i32> {
+        while let Some(line) = self.next_line() {
             self.pattern_space = line;
-            self.raw_pattern = self.raw_lines.get(self.input_index - 1).cloned();
             self.sub_happened = false;
             self.append_queue.clear();
             self.suppress_default_print = false;
 
-            let cmds = self.commands.clone();
-            self.execute_commands_with_offset(&cmds, 0);
+            let commands = Rc::clone(&self.commands);
+            self.execute_commands_with_offset(&commands, 0);
 
             if self.quit {
                 if !self.quiet && !self.suppress_default_print {
                     self.write_pattern_space();
                 }
+                self.flush_append_queue();
                 self.flush_output(writer)?;
                 return Ok(self.exit_code);
             }
 
             // Flush prepend queue (from address 0 commands) before default print
-            for text in self.prepend_queue.clone() {
-                if text.is_empty() {
-                    continue;
-                }
-                self.output.extend_from_slice(text.as_bytes());
-                if !text.ends_with('\n') {
-                    self.output.push(b'\n');
-                }
+            for text in std::mem::take(&mut self.prepend_queue) {
+                self.write_text(&text);
             }
-            self.prepend_queue.clear();
-
             if !self.quiet && !self.suppress_default_print {
                 self.write_pattern_space();
             }
-
-            for text in self.append_queue.clone() {
-                if text.is_empty() {
-                    continue;
-                }
-                self.output.extend_from_slice(text.as_bytes());
-                if !text.ends_with('\n') {
-                    self.output.push(b'\n');
-                }
-            }
-
+            self.flush_append_queue();
             self.flush_output(writer)?;
         }
-
-        self.cumulative_lines += total;
         Ok(self.exit_code)
+    }
+
+    /// With a line break, unless there is one or nothing at all.
+    fn write_text(&mut self, text: &str) {
+        self.output.extend(encode(text));
+        if !text.is_empty() && !text.ends_with('\n') {
+            self.output.push(b'\n');
+        }
     }
 
     fn flush_append_queue(&mut self) {
         if self.append_queue.is_empty() {
             return;
         }
-        let queue = std::mem::take(&mut self.append_queue);
-        for text in queue {
-            if text.is_empty() {
-                continue;
-            }
-            self.output.extend_from_slice(text.as_bytes());
-            if !text.ends_with('\n') {
-                self.output.push(b'\n');
-            }
+        self.end_line();
+        for text in std::mem::take(&mut self.append_queue) {
+            self.write_text(&text);
         }
     }
 
     fn write_pattern_space(&mut self) {
-        // Use raw bytes if available AND pattern space hasn't been modified
-        if let Some(ref raw) = self.raw_pattern {
-            let lossy = String::from_utf8_lossy(raw);
-            if *lossy == self.pattern_space {
-                self.output.extend_from_slice(raw);
-            } else {
-                self.write_pattern_as_bytes();
-            }
+        self.end_line();
+        self.output.extend(encode(&self.pattern_space));
+        if self.terminated {
+            self.output.push(if self.null_data { b'\0' } else { b'\n' });
         } else {
-            self.write_pattern_as_bytes();
-        }
-        let sep = if self.null_data { b'\0' } else { b'\n' };
-        // Don't add separator after last line if input didn't end with one
-        if self.last_line && !self.input_had_trailing_newline {
-            // Skip the trailing separator
-        } else {
-            self.output.push(sep);
+            self.owes_separator = true;
         }
     }
 
-    /// Write pattern space encoding chars 0-255 as single bytes (Latin-1 style).
-    /// This preserves byte values from \d/\o/\x replacement escapes.
-    fn write_pattern_as_bytes(&mut self) {
-        for ch in self.pattern_space.chars() {
-            let cp = ch as u32;
-            if cp <= 0xFF {
-                self.output.push(cp as u8);
-            } else {
-                // Non-Latin-1 character — write as UTF-8
-                let mut buf = [0u8; 4];
-                let s = ch.encode_utf8(&mut buf);
-                self.output.extend_from_slice(s.as_bytes());
-            }
+    /// The last line of a file can lack its separator. It only gets one if something else is written.
+    fn end_line(&mut self) {
+        if std::mem::take(&mut self.owes_separator) {
+            self.output.push(if self.null_data { b'\0' } else { b'\n' });
         }
     }
 
@@ -484,7 +337,7 @@ impl Engine {
                 }
             }
             Address::Line(n) => self.line_number == *n,
-            Address::Last => self.last_line,
+            Address::Last => self.is_last_line(),
             Address::Regex(re) => {
                 let matched = re.is_match(&self.pattern_space);
                 if matched {
@@ -598,10 +451,10 @@ impl Engine {
                     if flags.execute
                         && let Ok(output) = std::process::Command::new("sh")
                             .arg("-c")
-                            .arg(&self.pattern_space)
+                            .arg(to_os(&self.pattern_space))
                             .output()
                     {
-                        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+                        let mut text = decode(&output.stdout);
                         if text.ends_with('\n') {
                             text.pop();
                         }
@@ -645,30 +498,16 @@ impl Engine {
                 } else {
                     &self.pattern_space
                 };
-                self.output.extend_from_slice(&str_to_latin1(line));
+                let line = encode(line);
+                self.end_line();
+                self.output.extend(line);
                 self.output.push(b'\n');
                 Flow::Continue
             }
 
             Command::PrintEscaped(width) => {
-                // Use raw bytes for l command to preserve non-UTF-8 byte values
-                let data: Vec<u8> = if let Some(ref raw) = self.raw_pattern {
-                    let lossy = String::from_utf8_lossy(raw);
-                    if *lossy == self.pattern_space {
-                        raw.clone()
-                    } else {
-                        // Latin-1 encode for modified pattern space
-                        self.pattern_space
-                            .chars()
-                            .map(|c| {
-                                let cp = c as u32;
-                                if cp <= 0xFF { cp as u8 } else { b'?' }
-                            })
-                            .collect()
-                    }
-                } else {
-                    self.pattern_space.as_bytes().to_vec()
-                };
+                self.end_line();
+                let data = encode(&self.pattern_space);
                 let line_width = width.unwrap_or(self.line_wrap_width);
                 if line_width == 0 {
                     // No wrapping
@@ -704,6 +543,7 @@ impl Engine {
 
             Command::PrintLineNum => {
                 let sep = if self.null_data { '\0' } else { '\n' };
+                self.end_line();
                 let s = format!("{}{sep}", self.line_number);
                 self.output.extend_from_slice(s.as_bytes());
                 Flow::Continue
@@ -725,10 +565,8 @@ impl Engine {
             }
 
             Command::Insert(text) => {
-                self.output.extend_from_slice(text.as_bytes());
-                if !text.ends_with('\n') {
-                    self.output.push(b'\n');
-                }
+                self.end_line();
+                self.write_text(text);
                 Flow::Continue
             }
 
@@ -736,10 +574,8 @@ impl Engine {
                 // c command: output text only at end of range (or with single/no address)
                 // In the middle of a range, just suppress the line
                 if !self.in_range_middle {
-                    self.output.extend_from_slice(text.as_bytes());
-                    if !text.ends_with('\n') {
-                        self.output.push(b'\n');
-                    }
+                    self.end_line();
+                    self.write_text(text);
                 }
                 self.suppress_default_print = true;
                 Flow::EndOfCycle
@@ -759,40 +595,29 @@ impl Engine {
             }
 
             Command::Next => {
+                if self.is_last_line() {
+                    // What is left of the script is not executed.
+                    return Flow::EndOfCycle;
+                }
                 if !self.quiet {
                     self.write_pattern_space();
                 }
                 self.flush_append_queue();
-                if self.input_index < self.input_lines.len() {
-                    self.pattern_space = self.input_lines[self.input_index].clone();
-                    self.input_index += 1;
-                    self.line_number = self.input_index;
-                    self.last_line = self.input_index == self.input_lines.len();
-                    Flow::Continue
-                } else {
-                    Flow::Quit
-                }
+                self.pattern_space = self.next_line().unwrap_or_default();
+                Flow::Continue
             }
 
             Command::NextAppend => {
-                if self.input_index < self.input_lines.len() {
-                    let next_line = self.input_lines[self.input_index].clone();
-                    self.input_index += 1;
-                    self.line_number = self.input_index;
-                    self.last_line = self.input_index == self.input_lines.len();
-                    self.flush_append_queue();
-                    self.pattern_space.push('\n');
-                    self.pattern_space.push_str(&next_line);
-                    Flow::Continue
-                } else {
-                    // No more input
-                    if self.posix || self.quiet {
-                        // POSIX/quiet mode: exit without printing
-                        self.suppress_default_print = true;
-                    }
-                    // GNU extension: default print happens via normal cycle end
-                    Flow::Quit
+                if self.is_last_line() {
+                    self.suppress_default_print |= self.posix;
+                    return Flow::EndOfCycle;
                 }
+                self.flush_append_queue();
+                let next = self.next_line().unwrap_or_default();
+                self.pattern_space
+                    .push(if self.null_data { '\0' } else { '\n' });
+                self.pattern_space.push_str(&next);
+                Flow::Continue
             }
 
             Command::HoldReplace => {
@@ -854,7 +679,7 @@ impl Engine {
             }
 
             Command::ReadFile(file) => {
-                if let Ok(content) = std::fs::read_to_string(file) {
+                if let Ok(content) = std::fs::read(to_os(file)).map(|content| decode(&content)) {
                     if self.addr0_active {
                         self.prepend_queue.push(content);
                     } else {
@@ -866,7 +691,7 @@ impl Engine {
             }
 
             Command::ReadLine(file) => {
-                if let Ok(content) = std::fs::read_to_string(file) {
+                if let Ok(content) = std::fs::read(to_os(file)).map(|content| decode(&content)) {
                     let pos = self.read_line_positions.entry(file.clone()).or_insert(0);
                     if let Some(line) = content.lines().nth(*pos) {
                         self.append_queue.push(line.to_string());
@@ -890,8 +715,8 @@ impl Engine {
                 let _ = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
-                    .open(file)
-                    .and_then(|mut f| writeln!(f, "{line}"));
+                    .open(to_os(file))
+                    .and_then(|mut f| f.write_all(&[&encode(line)[..], b"\n"].concat()));
                 Flow::Continue
             }
 
@@ -899,15 +724,13 @@ impl Engine {
                 Some(cmd_str) => {
                     if let Ok(output) = std::process::Command::new("sh")
                         .arg("-c")
-                        .arg(cmd_str)
+                        .arg(to_os(cmd_str))
                         .output()
                     {
-                        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+                        let text = decode(&output.stdout);
                         if !text.is_empty() {
-                            self.output.extend_from_slice(text.as_bytes());
-                            if !text.ends_with('\n') {
-                                self.output.push(b'\n');
-                            }
+                            self.end_line();
+                            self.write_text(&text);
                         }
                     }
                     Flow::Continue
@@ -915,10 +738,10 @@ impl Engine {
                 None => {
                     if let Ok(output) = std::process::Command::new("sh")
                         .arg("-c")
-                        .arg(&self.pattern_space)
+                        .arg(to_os(&self.pattern_space))
                         .output()
                     {
-                        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+                        let mut text = decode(&output.stdout);
                         if text.ends_with('\n') {
                             text.pop();
                         }
@@ -932,7 +755,8 @@ impl Engine {
             },
 
             Command::Filename => {
-                let name = self.current_filename.as_deref().unwrap_or("-");
+                self.end_line();
+                let name = Rc::clone(&self.current_filename);
                 let sep = if self.null_data { '\0' } else { '\n' };
                 let s = format!("{name}{sep}");
                 self.output.extend_from_slice(s.as_bytes());
@@ -1037,8 +861,8 @@ impl Engine {
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(file)?;
-        writeln!(f, "{}", self.pattern_space)
+            .open(to_os(file))?;
+        f.write_all(&[&encode(&self.pattern_space)[..], b"\n"].concat())
     }
 }
 

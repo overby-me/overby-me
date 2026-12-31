@@ -1,4 +1,5 @@
 use crate::regex_util::{bre_to_ere, fix_posix_char_class, fix_posix_char_class_posix};
+use crate::text::raw_char;
 use crate::types::*;
 use crate::util::ctrl_char;
 
@@ -217,7 +218,7 @@ impl<'a> Parser<'a> {
             self.skip_whitespace();
             if self.peek() == Some(b'!') {
                 self.advance();
-                return Err(self.err("multiple `!'s"));
+                return Err(self.err("multiple '!'s"));
             }
             true
         } else {
@@ -242,7 +243,7 @@ impl<'a> Parser<'a> {
                 return Err(self.err("comments don't accept any addresses"));
             }
             if self.peek() == Some(b'}') && self.block_depth > 0 {
-                return Err(self.err_at(self.pos + 1, "`}' doesn't want any addresses"));
+                return Err(self.err_at(self.pos + 1, "'}' doesn't want any addresses"));
             }
         }
 
@@ -347,7 +348,7 @@ impl<'a> Parser<'a> {
         match self.peek() {
             Some(b'+') => {
                 if self.posix {
-                    return Err(self.err_at(self.pos - self.cmd_start + 1, "unexpected `,'"));
+                    return Err(self.err_at(self.pos - self.cmd_start + 1, "unexpected ','"));
                 }
                 self.advance();
                 let n = self.parse_number()?;
@@ -355,7 +356,7 @@ impl<'a> Parser<'a> {
             }
             Some(b'~') => {
                 if self.posix {
-                    return Err(self.err_at(self.pos - self.cmd_start + 1, "unexpected `,'"));
+                    return Err(self.err_at(self.pos - self.cmd_start + 1, "unexpected ','"));
                 }
                 self.advance();
                 let n = self.parse_number()?;
@@ -389,9 +390,8 @@ impl<'a> Parser<'a> {
                     }
                     Ok(Some(Address::LastRegex))
                 } else {
-                    let mut pat = pattern.clone();
-                    self.parse_addr_regex_modifiers(&mut pat);
-                    let re = self.compile_regex(&pat)?;
+                    let flags = self.parse_addr_regex_modifiers();
+                    let re = self.compile_regex(&pattern, &flags)?;
                     Ok(Some(Address::Regex(re)))
                 }
             }
@@ -411,9 +411,8 @@ impl<'a> Parser<'a> {
                     }
                     Ok(Some(Address::LastRegex))
                 } else {
-                    let mut pat = pattern.clone();
-                    self.parse_addr_regex_modifiers(&mut pat);
-                    let re = self.compile_regex(&pat)?;
+                    let flags = self.parse_addr_regex_modifiers();
+                    let re = self.compile_regex(&pattern, &flags)?;
                     Ok(Some(Address::Regex(re)))
                 }
             }
@@ -421,7 +420,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_addr_regex_modifiers(&mut self, pattern: &mut String) {
+    /// As the crate `regex` writes them.
+    fn parse_addr_regex_modifiers(&mut self) -> String {
         let mut flags = String::new();
         loop {
             match self.peek() {
@@ -440,8 +440,10 @@ impl<'a> Parser<'a> {
                 _ => break,
             }
         }
-        if !flags.is_empty() {
-            *pattern = format!("(?{flags}){pattern}");
+        if flags.is_empty() {
+            flags
+        } else {
+            format!("(?{flags})")
         }
     }
 
@@ -529,7 +531,7 @@ impl<'a> Parser<'a> {
         Ok(pattern)
     }
 
-    fn compile_regex(&self, pattern: &str) -> Result<SedRegex, String> {
+    fn compile_regex(&self, pattern: &str, flags: &str) -> Result<SedRegex, String> {
         if pattern.is_empty() {
             return Err(self.err("empty regex"));
         }
@@ -545,7 +547,8 @@ impl<'a> Parser<'a> {
         } else {
             fix_posix_char_class(&pat)
         };
-        SedRegex::new(&pat).map_err(|e| self.err(&e.to_string()))
+        // After the conversion, which would take them for a part of the pattern.
+        SedRegex::new(&format!("{flags}{pat}")).map_err(|e| self.err(&e.to_string()))
     }
 
     fn parse_command_char(&mut self) -> Result<Command, String> {
@@ -553,7 +556,7 @@ impl<'a> Parser<'a> {
 
         // POSIX mode: reject GNU extension commands
         if self.posix && matches!(ch, b'e' | b'F' | b'v' | b'Q' | b'T' | b'R' | b'W') {
-            return Err(self.err(&format!("unknown command: `{}'", ch as char)));
+            return Err(self.err(&format!("unknown command: '{}'", ch as char)));
         }
 
         match ch {
@@ -567,7 +570,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                     if self.at_end() {
-                        return Err(self.err_at(0, "unmatched `{'"));
+                        return Err(self.err_at(0, "unmatched '{'"));
                     }
                     if let Some(cmd) = self.parse_command()? {
                         cmds.push(cmd);
@@ -614,7 +617,7 @@ impl<'a> Parser<'a> {
                 let next = self.peek();
                 if next.is_none() {
                     if self.is_last_script {
-                        return Err(self.err("expected \\ after `a', `c' or `i'"));
+                        return Err(self.err("expected \\ after 'a', 'c' or 'i'"));
                     } else {
                         return Err(self.err("incomplete command"));
                     }
@@ -622,7 +625,7 @@ impl<'a> Parser<'a> {
                 if self.posix && next != Some(b'\\') {
                     return Err(self.err_at(
                         self.pos - self.cmd_start + 1,
-                        "expected \\ after `a', `c' or `i'",
+                        "expected \\ after 'a', 'c' or 'i'",
                     ));
                 }
                 self.skip_optional_backslash_newline();
@@ -743,7 +746,7 @@ impl<'a> Parser<'a> {
             }
             b'}' => {
                 if self.block_depth == 0 {
-                    Err(self.err("unexpected `}'"))
+                    Err(self.err("unexpected '}'"))
                 } else {
                     // Inside a block, } after an address means "close block"
                     // Put the } back so the block parser can see it
@@ -752,19 +755,19 @@ impl<'a> Parser<'a> {
                 }
             }
             b'\n' | b';' => Ok(Command::Noop),
-            _ => Err(self.err(&format!("unknown command: `{}'", char::from(ch)))),
+            _ => Err(self.err(&format!("unknown command: '{}'", char::from(ch)))),
         }
     }
 
     fn parse_substitute(&mut self) -> Result<Command, String> {
         let delim = self
             .advance()
-            .ok_or_else(|| self.err("unterminated `s' command"))?;
+            .ok_or_else(|| self.err("unterminated 's' command"))?;
         if delim == b'\\' || delim == b'\n' {
             return Err(self.err("delimiter character is not a single-byte character"));
         }
 
-        let pattern_str = self.parse_regex_delimited_ctx(delim, "unterminated `s' command")?;
+        let pattern_str = self.parse_regex_delimited_ctx(delim, "unterminated 's' command")?;
         let replacement = self.parse_replacement(delim)?;
         let flags = self.parse_sub_flags()?;
 
@@ -808,7 +811,7 @@ impl<'a> Parser<'a> {
                         let n = (rchars[ri + 1] as u32 - '0' as u32) as usize;
                         if n > num_groups {
                             return Err(
-                                self.err(&format!("invalid reference \\{n} on `s' command's RHS"))
+                                self.err(&format!("invalid reference \\{n} on 's' command's RHS"))
                             );
                         }
                     }
@@ -832,7 +835,7 @@ impl<'a> Parser<'a> {
         loop {
             match self.peek() {
                 None => {
-                    return Err(self.err("unterminated `s' command"));
+                    return Err(self.err("unterminated 's' command"));
                 }
                 Some(b'\n') => {
                     if escaped {
@@ -911,7 +914,7 @@ impl<'a> Parser<'a> {
                                 }
                                 if count > 0 {
                                     // Truncate to byte range
-                                    result.push(char::from_u32(n & 0xFF).unwrap_or('\0'));
+                                    result.push(raw_char(n as u8));
                                 } else {
                                     result.push('d');
                                 }
@@ -931,7 +934,7 @@ impl<'a> Parser<'a> {
                                     }
                                 }
                                 if count > 0 {
-                                    result.push(char::from_u32(n & 0xFF).unwrap_or('\0'));
+                                    result.push(raw_char(n as u8));
                                 } else {
                                     result.push('o');
                                 }
@@ -956,7 +959,7 @@ impl<'a> Parser<'a> {
                                     }
                                 }
                                 if count > 0 {
-                                    result.push(char::from_u32(n).unwrap_or('\0'));
+                                    result.push(raw_char(n as u8));
                                 } else {
                                     result.push('x');
                                 }
@@ -993,7 +996,7 @@ impl<'a> Parser<'a> {
                 Some(b'g') => {
                     self.advance();
                     if seen_g {
-                        return Err(self.err("multiple `g' options to `s' command"));
+                        return Err(self.err("multiple 'g' options to 's' command"));
                     }
                     seen_g = true;
                     flags.global = true;
@@ -1001,7 +1004,7 @@ impl<'a> Parser<'a> {
                 Some(b'p') => {
                     self.advance();
                     if seen_p {
-                        return Err(self.err("multiple `p' options to `s' command"));
+                        return Err(self.err("multiple 'p' options to 's' command"));
                     }
                     seen_p = true;
                     flags.print = true;
@@ -1009,14 +1012,14 @@ impl<'a> Parser<'a> {
                 Some(b'i') | Some(b'I') => {
                     self.advance();
                     if self.posix {
-                        return Err(self.err("unknown option to `s'"));
+                        return Err(self.err("unknown option to 's'"));
                     }
                     flags.case_insensitive = true;
                 }
                 Some(b'e') => {
                     self.advance();
                     if self.posix {
-                        return Err(self.err("unknown option to `s'"));
+                        return Err(self.err("unknown option to 's'"));
                     }
                     if self.sandbox {
                         return Err(self.err("e/r/w commands disabled in sandbox mode"));
@@ -1029,7 +1032,7 @@ impl<'a> Parser<'a> {
                 Some(b'm') | Some(b'M') => {
                     self.advance();
                     if self.posix {
-                        return Err(self.err("unknown option to `s'"));
+                        return Err(self.err("unknown option to 's'"));
                     }
                     flags.multiline = true;
                 }
@@ -1051,23 +1054,23 @@ impl<'a> Parser<'a> {
                     // \r\n (Windows line ending) is OK — skip both
                     // \r alone is treated as unknown option
                     if self.peek() != Some(b'\n') {
-                        return Err(self.err("unknown option to `s'"));
+                        return Err(self.err("unknown option to 's'"));
                     }
                 }
                 Some(ch) if ch.is_ascii_digit() => {
                     if flags.nth.is_some() {
                         self.advance();
-                        return Err(self.err("multiple number options to `s' command"));
+                        return Err(self.err("multiple number options to 's' command"));
                     }
                     let n = self.parse_number()?;
                     if n == 0 {
-                        return Err(self.err("number option to `s' command may not be zero"));
+                        return Err(self.err("number option to 's' command may not be zero"));
                     }
                     flags.nth = Some(n);
                 }
                 Some(ch) if ch.is_ascii_alphabetic() => {
                     self.advance();
-                    return Err(self.err("unknown option to `s'"));
+                    return Err(self.err("unknown option to 's'"));
                 }
                 _ => break,
             }
@@ -1078,11 +1081,11 @@ impl<'a> Parser<'a> {
     fn parse_transliterate(&mut self) -> Result<Command, String> {
         let delim = self
             .advance()
-            .ok_or_else(|| self.err("unterminated `y' command"))?;
+            .ok_or_else(|| self.err("unterminated 'y' command"))?;
         let src = self.parse_translit_chars(delim)?;
         let dst = self.parse_translit_chars(delim)?;
         if src.len() != dst.len() {
-            return Err(self.err("strings for `y' command are different lengths"));
+            return Err(self.err("'y' command strings have different lengths"));
         }
         Ok(Command::Transliterate(src, dst))
     }
@@ -1093,7 +1096,7 @@ impl<'a> Parser<'a> {
         loop {
             let ch = self
                 .advance()
-                .ok_or_else(|| self.err("unterminated `y' command"))?;
+                .ok_or_else(|| self.err("unterminated 'y' command"))?;
             if escaped {
                 match ch {
                     b'n' | b'\n' => chars.push('\n'),
@@ -1133,7 +1136,7 @@ impl<'a> Parser<'a> {
                                 break;
                             }
                         }
-                        chars.push(char::from_u32(n & 0xFF).unwrap_or('\0'));
+                        chars.push(raw_char(n as u8));
                     }
                     b'o' => {
                         let mut n: u32 = 0;
@@ -1147,7 +1150,7 @@ impl<'a> Parser<'a> {
                                 break;
                             }
                         }
-                        chars.push(char::from_u32(n & 0xFF).unwrap_or('\0'));
+                        chars.push(raw_char(n as u8));
                     }
                     b'x' => {
                         let mut n: u32 = 0;
@@ -1166,15 +1169,15 @@ impl<'a> Parser<'a> {
                                 break;
                             }
                         }
-                        chars.push(char::from_u32(n).unwrap_or('\0'));
+                        chars.push(raw_char(n as u8));
                     }
                     _ => {
-                        if ch == delim {
-                            chars.push(ch as char);
-                        } else {
+                        if ch != delim {
                             chars.push('\\');
-                            chars.push(ch as char);
                         }
+                        let mut literal = String::new();
+                        self.push_literal(ch, &mut literal);
+                        chars.extend(literal.chars());
                     }
                 }
                 escaped = false;
@@ -1183,7 +1186,9 @@ impl<'a> Parser<'a> {
             } else if ch == delim {
                 break;
             } else {
-                chars.push(ch as char);
+                let mut literal = String::new();
+                self.push_literal(ch, &mut literal);
+                chars.extend(literal.chars());
             }
         }
         Ok(chars)
@@ -1243,14 +1248,14 @@ impl<'a> Parser<'a> {
                             }
                             Some(ch) => {
                                 line.push('\\');
-                                line.push(ch as char);
                                 self.advance();
+                                self.push_literal(ch, &mut line);
                             }
                         }
                     }
                     Some(ch) => {
                         self.advance();
-                        line.push(ch as char);
+                        self.push_literal(ch, &mut line);
                     }
                 }
             }
@@ -1274,7 +1279,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.advance();
-            label.push(ch as char);
+            self.push_literal(ch, &mut label);
         }
         label
     }
@@ -1291,7 +1296,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.advance();
-            name.push(ch as char);
+            self.push_literal(ch, &mut name);
         }
         name.trim().to_string()
     }

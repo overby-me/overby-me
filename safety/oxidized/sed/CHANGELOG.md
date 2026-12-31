@@ -4,6 +4,16 @@ All notable changes to oxidized-sed.
 
 ## [Unreleased]
 
+### In a real system
+
+- Lines are read when they are needed. Before, sed read all of its input first, and wrote nothing until it ended.
+- Letters like `é` and `ø` stay as they are on lines that change. They became invalid bytes. Bytes that are not UTF-8 stay as well.
+- `n` on the last line no longer prints it twice. `N`, `$` and line numbers go on from one file to the next.
+- `/x/I` without `-E`, `[[:alpha:]]` for all letters, `w` empties the file first, `-s`, `-u` leaves `\r` alone.
+- Messages as in sed 4.10.
+- Long options can be shortened, and their value can be the next argument.
+- Ends quietly when nobody reads its output any more, as in `| head -1`.
+
 ### Test suite compatibility
 
 Passes 61/61 of the upstream GNU sed 4.9 shell test suite.

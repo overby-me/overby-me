@@ -21,6 +21,9 @@ A GNU sed-compatible stream editor written in Rust.
 suite. Six additional tests require locale or encoding configuration beyond
 the scope of this project (see [excluded tests](#tests-excluded-from-harness)).
 
+It works in UTF-8, whatever the locale says, and takes several times as long as GNU sed for large files. After `q` it does not give back
+to the next program what it has read ahead, unless with `-u`.
+
 ## Usage
 
 Run a single upstream test:

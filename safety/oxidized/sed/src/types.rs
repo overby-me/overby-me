@@ -8,6 +8,7 @@ pub enum SedRegex {
 
 impl SedRegex {
     pub fn new(pattern: &str) -> Result<Self, String> {
+        let pattern = &crate::classes::with_unicode_classes(pattern);
         // GNU sed: `.` matches any char including newline in pattern space.
         // `^`/`$` still anchor only at start/end of the whole pattern space.
         match regex::RegexBuilder::new(pattern)

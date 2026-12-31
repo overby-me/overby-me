@@ -1,6 +1,11 @@
+mod classes;
 mod engine;
+mod input;
+mod long_options;
 mod parser;
 mod regex_util;
+mod sigpipe;
+mod text;
 mod types;
 mod util;
 
@@ -11,11 +16,12 @@ use std::os::unix::fs::FileTypeExt;
 use std::process;
 
 use engine::Engine;
+use input::Input;
 use parser::Parser;
 use types::{Options, ScriptEntry, ScriptSource};
 
 /// Format an IO error like GNU sed (strip Rust's "(os error N)" suffix)
-fn fmt_io_err(e: &io::Error) -> String {
+pub fn fmt_io_err(e: &io::Error) -> String {
     let msg = e.to_string();
     if let Some(code) = e.raw_os_error() {
         msg.strip_suffix(&format!(" (os error {code})"))
@@ -96,6 +102,31 @@ fn collect_branches(commands: &[types::SedCommand], branches: &mut Vec<String>) 
     }
 }
 
+/// The files that `w` and `W` write to are there and empty from the start.
+fn empty_written_files(commands: &[types::SedCommand]) {
+    for command in commands {
+        let file = match &command.command {
+            types::Command::WriteFile(file) | types::Command::WriteFirstLine(file) => file,
+            types::Command::Substitute { flags, .. } => match &flags.write_file {
+                Some(file) => file,
+                None => continue,
+            },
+            types::Command::Block(inner) => {
+                empty_written_files(inner);
+                continue;
+            }
+            _ => continue,
+        };
+        if matches!(file.as_str(), "/dev/stdout" | "/dev/stderr") {
+            continue;
+        }
+        if let Err(e) = std::fs::File::create(text::to_os(file)) {
+            eprintln!("sed: couldn't open file {file}: {}", fmt_io_err(&e));
+            process::exit(4);
+        }
+    }
+}
+
 fn validate_labels(commands: &[types::SedCommand]) {
     let mut labels = std::collections::HashSet::new();
     let mut branches = Vec::new();
@@ -103,7 +134,7 @@ fn validate_labels(commands: &[types::SedCommand]) {
     collect_branches(commands, &mut branches);
     for label in &branches {
         if !labels.contains(label) {
-            eprintln!("sed: can't find label for jump to `{label}'");
+            eprintln!("sed: can't find label for jump to '{label}'");
             process::exit(1);
         }
     }
@@ -149,23 +180,43 @@ fn read_script_file(path: &str) -> Result<String, String> {
             .map_err(|e| format!("sed: -: {}", fmt_io_err(&e)))?;
         buf
     } else {
-        std::fs::read(path).map_err(|e| format!("sed: {path}: {}", fmt_io_err(&e)))?
+        std::fs::read(text::to_os(path)).map_err(|e| format!("sed: {path}: {}", fmt_io_err(&e)))?
     };
-    Ok(bytes_to_string_latin1(&bytes))
-}
-
-/// Decode bytes as UTF-8 if valid, else as Latin-1 (byte-preserving 1:1).
-/// This keeps non-UTF-8 bytes in sed scripts addressable as single chars,
-/// so replacements can reproduce the original byte via the Latin-1 output path.
-fn bytes_to_string_latin1(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(s) => s.to_string(),
-        Err(_) => bytes.iter().map(|&b| b as char).collect(),
-    }
+    Ok(text::decode(&bytes))
 }
 
 fn parse_options() -> Options {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = long_options::LongOptions {
+        program: "sed",
+        names: &[
+            "binary",
+            "debug",
+            "expression=",
+            "file=",
+            "follow-symlinks",
+            "help",
+            "in-place=?",
+            "line-length=",
+            "null-data",
+            "posix",
+            "quiet",
+            "regexp-extended",
+            "sandbox",
+            "separate",
+            "silent",
+            "unbuffered",
+            "version",
+            "zero-terminated",
+        ],
+        short_with_value: "efl",
+        in_order: false,
+        failure: 1,
+    }
+    .complete(
+        std::env::args_os()
+            .skip(1)
+            .map(|arg| text::decode(std::os::unix::ffi::OsStrExt::as_bytes(arg.as_os_str()))),
+    );
     let mut expr_count = 0usize; // tracks -e expression numbering
     let mut opts = Options {
         in_place: None,
@@ -255,6 +306,41 @@ fn parse_options() -> Options {
                 opts.in_place = Some(String::new());
                 i += 1;
             }
+            "--debug" | "--binary" => i += 1,
+            "--in-place" => {
+                opts.in_place = Some(String::new());
+                i += 1;
+            }
+            arg if arg.starts_with("--in-place=") => {
+                opts.in_place = Some(arg["--in-place=".len()..].to_string());
+                i += 1;
+            }
+            arg if arg.starts_with("--expression=") => {
+                expr_count += 1;
+                opts.scripts.push(ScriptEntry {
+                    source: ScriptSource::Expression(expr_count),
+                    content: arg["--expression=".len()..].to_string(),
+                });
+                i += 1;
+            }
+            arg if arg.starts_with("--file=") => {
+                let file = &arg["--file=".len()..];
+                match read_script_file(file) {
+                    Ok(content) => opts.scripts.push(ScriptEntry {
+                        source: ScriptSource::File(file.to_string()),
+                        content,
+                    }),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        process::exit(2);
+                    }
+                }
+                i += 1;
+            }
+            arg if arg.starts_with("--line-length=") => {
+                opts.line_length = arg["--line-length=".len()..].parse().unwrap_or(70);
+                i += 1;
+            }
             "-s" | "--separate" => {
                 opts.separate = true;
                 i += 1;
@@ -263,7 +349,7 @@ fn parse_options() -> Options {
                 opts.unbuffered = true;
                 i += 1;
             }
-            "-z" | "--null-data" => {
+            "-z" | "--null-data" | "--zero-terminated" => {
                 opts.null_data = true;
                 i += 1;
             }
@@ -442,6 +528,7 @@ fn parse_options() -> Options {
 }
 
 fn main() {
+    sigpipe::restore();
     let opts = parse_options();
 
     let mut commands = Vec::new();
@@ -500,12 +587,19 @@ fn main() {
 
     // Validate branch targets
     validate_labels(&commands);
+    empty_written_files(&commands);
 
     let quiet = opts.quiet || hash_n_quiet;
     let posix = opts.posix || std::env::var("POSIXLY_CORRECT").is_ok();
 
     let stdout = io::stdout();
-    let mut out = stdout.lock();
+    // Somebody who looks at it wants each line at once.
+    let mut out: Box<dyn Write> = if opts.unbuffered || io::IsTerminal::is_terminal(&stdout) {
+        Box::new(stdout.lock())
+    } else {
+        Box::new(io::BufWriter::new(stdout.lock()))
+    };
+    let separator = if opts.null_data { b'\0' } else { b'\n' };
 
     if opts.in_place.is_some() {
         let suffix = opts.in_place.as_deref().unwrap_or("");
@@ -559,7 +653,7 @@ fn main() {
                     format!("{file}{suffix}")
                 };
                 if let Err(e) = std::fs::copy(file, &backup) {
-                    eprintln!("sed: cannot rename {file}: {}", fmt_io_err(&e));
+                    eprintln!("sed: cannot rename {file} to {backup}: {}", fmt_io_err(&e));
                     process::exit(4);
                 }
             }
@@ -596,15 +690,11 @@ fn main() {
                 opts.sandbox,
                 opts.line_length,
                 opts.null_data,
+                Input::of(raw_content, &actual_read, separator),
+                true,
             );
-            engine.current_filename = Some(if opts.follow_symlinks {
-                resolve_symlinks(file)
-            } else {
-                file.clone()
-            });
-            let reader = io::BufReader::new(raw_content.as_slice());
             let mut output = Vec::new();
-            let code = engine.run(reader, &mut output).unwrap_or_else(|e| {
+            let code = engine.run(&mut output).unwrap_or_else(|e| {
                 eprintln!("sed: {file}: {}", fmt_io_err(&e));
                 1
             });
@@ -623,35 +713,13 @@ fn main() {
                 process::exit(code);
             }
         }
-    } else if opts.files.is_empty() || (opts.files.len() == 1 && opts.files[0] == "-") {
-        let stdin = io::stdin();
-        let mut engine = Engine::new(
-            commands,
-            quiet,
-            posix,
-            opts.sandbox,
-            opts.line_length,
-            opts.null_data,
-        );
-        let code = if opts.unbuffered {
-            // Read byte-by-byte from raw fd 0 to avoid read-ahead buffering.
-            // This ensures that after sed exits (e.g., via `q`), unconsumed
-            // input remains available for the next process in the pipeline.
-            use std::os::unix::io::FromRawFd;
-            let raw = unsafe { std::fs::File::from_raw_fd(0) };
-            let reader = io::BufReader::with_capacity(1, raw);
-            engine.run_unbuffered(reader, &mut out)
-            // File closes fd 0 on drop, but we're about to exit anyway
-        } else {
-            let reader = stdin.lock();
-            engine.run(reader, &mut out)
-        }
-        .unwrap_or_else(|e| {
-            eprintln!("sed: {e}");
-            1
-        });
-        process::exit(code);
     } else {
+        let files = if opts.files.is_empty() {
+            vec!["-".to_string()]
+        } else {
+            opts.files
+        };
+        let input = Input::new(files, separator, opts.follow_symlinks, opts.unbuffered);
         let mut engine = Engine::new(
             commands,
             quiet,
@@ -659,73 +727,24 @@ fn main() {
             opts.sandbox,
             opts.line_length,
             opts.null_data,
+            input,
+            opts.separate,
         );
-        let mut exit_code = 0i32;
-        // Determine the last file with actual content for $ detection
-        let last_content_idx = {
-            let mut last = opts.files.len().saturating_sub(1);
-            for i in (0..opts.files.len()).rev() {
-                let f = &opts.files[i];
-                if f == "-" || std::fs::metadata(f).map(|m| m.len() > 0).unwrap_or(false) {
-                    last = i;
-                    break;
-                }
+        let result = engine
+            .run(&mut out)
+            .and_then(|code| out.flush().map(|()| code));
+        let code = result.unwrap_or_else(|e| {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                // Others die of a signal here.
+                process::exit(128 + 13);
             }
-            last
-        };
-        for (file_idx, file) in opts.files.iter().enumerate() {
-            engine.is_last_file = file_idx >= last_content_idx;
-            let raw_content = if file == "-" {
-                let mut buf = Vec::new();
-                io::stdin().read_to_end(&mut buf).unwrap_or_default();
-                buf
-            } else {
-                let actual_file = if opts.follow_symlinks {
-                    resolve_symlinks(file)
-                } else {
-                    file.clone()
-                };
-                match std::fs::read(&actual_file) {
-                    Ok(bytes) => bytes,
-                    Err(e) => {
-                        if opts.follow_symlinks {
-                            let msg = fmt_io_err(&e);
-                            // Non-existent file or symlink loop
-                            if !std::path::Path::new(file).exists() || e.raw_os_error() == Some(40)
-                            {
-                                // 40 = ELOOP on Linux
-                                if msg.is_empty() {
-                                    eprintln!("sed: couldn't readlink {file}:");
-                                } else {
-                                    eprintln!("sed: couldn't readlink {file}: {msg}");
-                                }
-                                process::exit(4);
-                            }
-                        }
-                        eprintln!("sed: {file}: {}", fmt_io_err(&e));
-                        exit_code = 2;
-                        continue;
-                    }
-                }
-            };
-
-            engine.current_filename = Some(if opts.follow_symlinks {
-                resolve_symlinks(file)
-            } else {
-                file.clone()
-            });
-            let reader = io::BufReader::new(raw_content.as_slice());
-            match engine.run(reader, &mut out) {
-                Ok(code) if code != 0 => process::exit(code),
-                Err(e) => {
-                    eprintln!("sed: {file}: {}", fmt_io_err(&e));
-                    exit_code = 2;
-                }
-                _ => {}
-            }
-        }
-        if exit_code != 0 {
-            process::exit(exit_code);
-        }
+            eprintln!("sed: couldn't write to stdout: {}", fmt_io_err(&e));
+            4
+        });
+        process::exit(if code == 0 && engine.input_failed() {
+            2
+        } else {
+            code
+        });
     }
 }

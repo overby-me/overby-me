@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 fancy-regex = "0.14"
+libc = "0.2"
 regex = "1"
 
 [profile.release]
