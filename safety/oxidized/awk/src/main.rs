@@ -1,10 +1,17 @@
 #![allow(dead_code)]
 
 mod ast;
+mod classes;
 mod format;
 mod interpreter;
 mod lexer;
+mod long_options;
+mod output;
 mod parser;
+mod records;
+mod sigpipe;
+mod text;
+mod time;
 mod value;
 
 use std::env;
@@ -16,7 +23,56 @@ use parser::Parser;
 use value::Value;
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
+    sigpipe::restore();
+    let args: Vec<String> = long_options::LongOptions {
+        program: "awk",
+        names: &[
+            "assign=",
+            "bignum",
+            "characters-as-bytes",
+            "csv",
+            "field-separator=",
+            "file=",
+            "help",
+            "lint=?",
+            "lint-old",
+            "no-optimize",
+            "non-decimal-data",
+            "optimize",
+            "posix",
+            "re-interval",
+            "sandbox",
+            "source=",
+            "traditional",
+            "use-lc-numeric",
+            "version",
+        ],
+        short_with_value: "Fvfeil",
+        in_order: true,
+        failure: 1,
+    }
+    .complete(
+        env::args_os()
+            .skip(1)
+            .map(|arg| text::decode(std::os::unix::ffi::OsStrExt::as_bytes(arg.as_os_str()))),
+    )
+    .into_iter()
+    .map(|arg| {
+        // The short forms say the same.
+        for (long, short) in [
+            ("--assign=", "-v"),
+            ("--field-separator=", "-F"),
+            ("--file=", "-f"),
+            ("--source=", "-e"),
+        ] {
+            if let Some(value) = arg.strip_prefix(long) {
+                return format!("{short}{value}");
+            }
+        }
+        arg
+    })
+    .collect();
+    let args: Vec<String> = env::args().take(1).chain(args).collect();
     let mut program_text = String::new();
     let mut input_files: Vec<String> = Vec::new();
     let mut var_assignments: Vec<(String, String)> = Vec::new();
@@ -56,15 +112,36 @@ fn main() {
                     var_assignments.push((name, val));
                 }
             }
-            "-f" => {
-                i += 1;
+            "--help" => {
+                println!("usage: awk [-F fs] [-v var=value] [-f progfile] 'program' [file ...]");
+                std::process::exit(0);
+            }
+            s if s.starts_with("-e") => {
+                let source = if s.len() > 2 {
+                    s[2..].to_string()
+                } else {
+                    i += 1;
+                    args.get(i).cloned().unwrap_or_default()
+                };
+                if !program_text.is_empty() {
+                    program_text.push('\n');
+                }
+                program_text.push_str(&source);
+            }
+            s if s.starts_with("-f") => {
+                let mut args = args.clone();
+                if s.len() > 2 {
+                    args[i] = s[2..].to_string();
+                } else {
+                    i += 1;
+                }
                 if i < args.len() {
                     // Read as bytes and map to a Latin-1-style Rust string so
                     // non-UTF-8 source files round-trip byte-for-byte through
                     // the lexer/parser and back out via `write_awk`.
                     match fs::read(&args[i]) {
                         Ok(bytes) => {
-                            let content = interpreter::bytes_to_string(&bytes);
+                            let content = text::decode(&bytes);
                             if !program_text.is_empty() {
                                 program_text.push('\n');
                             }
@@ -79,6 +156,10 @@ fn main() {
             }
             "--" => {
                 i += 1;
+                if program_text.is_empty() && i < args.len() {
+                    program_text = args[i].clone();
+                    i += 1;
+                }
                 while i < args.len() {
                     input_files.push(args[i].clone());
                     i += 1;
@@ -139,9 +220,19 @@ fn main() {
         interp.set_var("FS", Value::Str(fs));
     }
 
+    for (name, value) in env::vars_os() {
+        interp.set_array(
+            "ENVIRON",
+            &text::decode(std::os::unix::ffi::OsStrExt::as_bytes(name.as_os_str())),
+            Value::StrNum(text::decode(std::os::unix::ffi::OsStrExt::as_bytes(
+                value.as_os_str(),
+            ))),
+        );
+    }
+
     // Apply variable assignments
     for (name, val) in &var_assignments {
-        interp.set_var(name, Value::Str(val.clone()));
+        interp.set_var(name, Value::StrNum(interpreter::unescape(val)));
     }
 
     // Set up ARGV and ARGC
@@ -163,7 +254,7 @@ fn main() {
         .unwrap_or(12345);
 
     // Run
-    interp.run(&program, &input_files);
+    interp.run(&program);
 
-    std::process::exit(interp.exit_code);
+    output::exit(interp.exit_code);
 }

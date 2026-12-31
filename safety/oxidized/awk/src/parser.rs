@@ -14,7 +14,8 @@ pub struct Parser {
 const BUILTIN_FUNCTIONS: &[&str] = &[
     "length", "substr", "index", "split", "sub", "gsub", "gensub", "match", "sprintf", "tolower",
     "toupper", "sin", "cos", "atan2", "exp", "log", "sqrt", "int", "rand", "srand", "system",
-    "close", "mktime", "systime", "strftime", "typeof", "asort", "asorti", "patsplit",
+    "close", "mktime", "systime", "strftime", "typeof", "asort", "asorti", "patsplit", "and", "or",
+    "xor", "lshift", "rshift", "compl", "strtonum", "fflush",
 ];
 
 impl Parser {
@@ -323,6 +324,10 @@ impl Parser {
             Token::Next => {
                 self.advance();
                 Stmt::Next
+            }
+            Token::NextFile => {
+                self.advance();
+                Stmt::NextFile
             }
             Token::Exit => {
                 self.advance();
@@ -1096,6 +1101,9 @@ impl Parser {
                     }
                     self.expect(&Token::RBracket);
                     Expr::ArrayRef(name, indices)
+                } else if name == "length" {
+                    // The only one that can do without: `length > 80`.
+                    Expr::FuncCall(name, Vec::new())
                 } else if BUILTIN_FUNCTIONS.contains(&name.as_str()) {
                     // Builtin function used without () is a syntax error
                     self.syntax_error_at_current();

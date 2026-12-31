@@ -4,6 +4,17 @@ All notable changes to oxidized-awk.
 
 ## [Unreleased]
 
+### In a real system
+
+- Records are read when they are needed, from files, pipes and `getline`. Before, awk read all of its input first.
+- Characters are those of UTF-8 if the locale has it: in `length`, `substr`, patterns and `-F`.
+- `name=value` among the files, files from `ARGV` as the program leaves it, `nextfile`, `ENVIRON`, `fflush`, `strftime`, `mktime`, `strtonum`,
+  `and`, `or`, `xor`, `lshift`, `rshift`, `compl`, and `length` without parentheses.
+- `-v n=5` is a number if it looks like one. `\r` at the end of a line stays.
+- `--assign`, `--field-separator`, `--file`, `--source`, `-e`.
+- Long options can be shortened, and their value can be the next argument.
+- Ends quietly when nobody reads its output any more, as in `| head -1`.
+
 ### Test suite compatibility
 
 Passes 242/242 of the upstream GNU gawk 5.3.2 BASIC_TESTS. Up from

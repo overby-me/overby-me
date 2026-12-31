@@ -1,11 +1,15 @@
 use regex::Regex;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
 use crate::ast::*;
+use crate::classes::with_unicode_classes;
 use crate::format::{awk_replace, gensub_replace, sprintf_impl_with_convfmt};
+use crate::records::Records;
+use crate::text::{encode, raw_char, to_os};
 use crate::value::{ControlFlow, Value, compare_values};
 
 /// Port of gawk's bundled BSD random() (support/random.c). Produces the same
@@ -118,35 +122,72 @@ impl GawkRng {
     }
 }
 
-/// Write an awk string to a byte sink. Each Unicode scalar U+0000..=U+00FF is
-/// emitted as a single byte so data that entered the interpreter as raw bytes
-/// (via [`bytes_to_string`]) round-trips byte-for-byte. Higher code points are
-/// emitted as UTF-8 so intentionally-Unicode strings still render correctly.
 fn write_awk<W: Write>(w: &mut W, s: &str) -> io::Result<()> {
-    for c in s.chars() {
-        let code = c as u32;
-        if code < 0x100 {
-            w.write_all(&[code as u8])?;
-        } else {
-            let mut buf = [0u8; 4];
-            let encoded = c.encode_utf8(&mut buf);
-            w.write_all(encoded.as_bytes())?;
+    w.write_all(&encode(s))
+}
+
+/// Compiled once: most patterns are used for each record.
+fn cached_regex(pattern: &str) -> Result<Regex, regex::Error> {
+    thread_local! {
+        static COMPILED: RefCell<HashMap<String, Regex>> = RefCell::default();
+    }
+    COMPILED.with_borrow_mut(|compiled| {
+        if let Some(regex) = compiled.get(pattern) {
+            return Ok(regex.clone());
+        }
+        let regex = Regex::new(&with_unicode_classes(pattern))?;
+        compiled.insert(pattern.to_string(), regex.clone());
+        Ok(regex)
+    })
+}
+
+/// `name=value`, as an operand.
+fn as_assignment(operand: &str) -> Option<(&str, &str)> {
+    let (name, value) = operand.split_once('=')?;
+    let mut chars = name.chars();
+    let starts = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    (starts && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some((name, value))
+}
+
+/// The value of an assignment on the command line, in which `\t` and the like mean the same as in a string.
+pub fn unescape(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    let mut rest = value.chars().peekable();
+    while let Some(c) = rest.next() {
+        if c != '\\' {
+            result.push(c);
+            continue;
+        }
+        match rest.next() {
+            Some('n') => result.push('\n'),
+            Some('t') => result.push('\t'),
+            Some('r') => result.push('\r'),
+            Some('a') => result.push('\x07'),
+            Some('b') => result.push('\x08'),
+            Some('f') => result.push('\x0c'),
+            Some('v') => result.push('\x0b'),
+            Some(c @ ('\\' | '"' | '/')) => result.push(c),
+            Some(c) if c.is_digit(8) => {
+                let mut code = c.to_digit(8).unwrap_or(0);
+                for _ in 0..2 {
+                    let Some(digit) = rest.peek().and_then(|c| c.to_digit(8)) else {
+                        break;
+                    };
+                    code = code * 8 + digit;
+                    rest.next();
+                }
+                result.push(raw_char(code as u8));
+            }
+            Some(c) => {
+                result.push('\\');
+                result.push(c);
+            }
+            None => result.push('\\'),
         }
     }
-    Ok(())
-}
-
-/// Decode raw input bytes to a Rust string using Latin-1 mapping (byte `b` →
-/// char `U+00xx`). This is the inverse of [`write_awk`] and ensures that
-/// non-UTF-8 sources and input can flow through the interpreter without loss.
-pub fn bytes_to_string(bytes: &[u8]) -> String {
-    bytes.iter().map(|&b| b as char).collect()
-}
-
-struct PipeRecordState {
-    records: Vec<String>,
-    terminators: Vec<String>,
-    pos: usize,
+    result
 }
 
 pub struct Interpreter {
@@ -155,13 +196,9 @@ pub struct Interpreter {
     pub fields: Vec<Value>,
     pub functions: HashMap<String, FuncDef>,
     open_files: HashMap<String, Box<dyn Write>>,
-    open_read_files: HashMap<String, Box<dyn BufRead>>,
+    open_read_files: HashMap<String, Records>,
     open_pipes: HashMap<String, Box<dyn Write>>,
-    open_read_pipes: HashMap<String, Box<dyn BufRead>>,
-    /// Pipe output that's been fully read and split by RS. Keyed by the
-    /// command string. Used for `cmd | getline` when RS isn't "\n", since
-    /// line-at-a-time reading can't honor arbitrary record separators.
-    pipe_records: HashMap<String, PipeRecordState>,
+    open_read_pipes: HashMap<String, Records>,
     /// Child processes for pipes, keyed by command string
     pipe_children: HashMap<String, std::process::Child>,
     pub rng_state: u64,
@@ -173,14 +210,12 @@ pub struct Interpreter {
     pub nr: i64,
     pub fnr: i64,
     pub exit_code: i32,
-    /// Lines from current input stream for bare getline
-    input_lines: Vec<String>,
-    /// Record terminators matched while splitting input. One entry per record
-    /// in `input_lines` (may be empty if no RS match followed the last
-    /// record). Used to populate the `RT` variable.
-    input_terminators: Vec<String>,
-    /// Current position in input_lines (next line to process)
-    input_line_idx: usize,
+    /// The operand that is being read.
+    input: Option<Records>,
+    /// The next element of `ARGV` to look at. The program can change what is in it until then.
+    next_operand: usize,
+    /// Whether there was a file among the operands, or standard input took their place.
+    has_opened_input: bool,
     /// Currently active function parameter names (for error messages)
     current_params: Vec<String>,
     /// Parameters that have been used as scalars in current function call
@@ -226,7 +261,6 @@ impl Interpreter {
             open_read_files: HashMap::new(),
             open_pipes: HashMap::new(),
             open_read_pipes: HashMap::new(),
-            pipe_records: HashMap::new(),
             rng_state: 0,
             rng: GawkRng::new(),
             range_active: HashMap::new(),
@@ -234,9 +268,9 @@ impl Interpreter {
             fnr: 0,
             exit_code: 0,
             pipe_children: HashMap::new(),
-            input_lines: Vec::new(),
-            input_terminators: Vec::new(),
-            input_line_idx: 0,
+            input: None,
+            next_operand: 1,
+            has_opened_input: false,
             current_params: Vec::new(),
             scalar_params: std::collections::HashSet::new(),
             array_params: std::collections::HashSet::new(),
@@ -269,7 +303,7 @@ impl Interpreter {
                 .map(|s| s.to_string())
                 .collect()
         } else {
-            match Regex::new(&fs) {
+            match cached_regex(&fs) {
                 Ok(re) => re.split(line).map(|s| s.to_string()).collect(),
                 Err(_) => vec![line.to_string()],
             }
@@ -346,7 +380,7 @@ impl Interpreter {
                 let nf_val = val.to_num();
                 if nf_val < 0.0 {
                     eprintln!("awk: fatal: NF set to negative value");
-                    std::process::exit(2);
+                    crate::output::exit(2);
                 }
                 let nf = nf_val as usize;
                 while self.fields.len() <= nf {
@@ -405,7 +439,7 @@ impl Interpreter {
             Expr::Binop(left, BinOp::Div, right) | Expr::Binop(left, BinOp::Mod, right) => {
                 if matches!(right.as_ref(), Expr::Number(n) if *n == 0.0) {
                     eprintln!("awk: error: division by zero attempted");
-                    std::process::exit(1);
+                    crate::output::exit(1);
                 }
                 Self::check_divzero(left);
                 Self::check_divzero(right);
@@ -607,7 +641,7 @@ impl Interpreter {
         }
     }
 
-    pub fn run(&mut self, program: &Program, files: &[String]) {
+    pub fn run(&mut self, program: &Program) {
         // Check for constant division by zero (like gawk does at compile time)
         for rule in &program.rules {
             Self::check_divzero_stmts(&rule.action);
@@ -629,7 +663,7 @@ impl Interpreter {
             Self::check_func_as_var(&func.body, &func_names, &mut had_func_var_error);
         }
         if had_func_var_error {
-            std::process::exit(1);
+            crate::output::exit(1);
         }
 
         // Run BEGIN blocks
@@ -654,24 +688,13 @@ impl Interpreter {
             .any(|r| matches!(r.pattern, Some(Pattern::End)));
 
         // Process input — also needed for END rules (to set NR, $0, etc.)
-        if files.is_empty() && (has_input_rules || has_end_rules) {
-            self.process_stream(program, &mut io::stdin().lock(), "-");
-        } else {
-            for file in files {
-                if file == "-" {
-                    self.process_stream(program, &mut io::stdin().lock(), "-");
-                } else {
-                    match fs::File::open(file) {
-                        Ok(f) => {
-                            let mut reader = BufReader::new(f);
-                            self.process_stream(program, &mut reader, file);
-                        }
-                        Err(e) => {
-                            eprintln!("awk: can't open file {file}: {e}");
-                        }
-                    }
+        if has_input_rules || has_end_rules {
+            while let Some(record) = self.next_input_record() {
+                self.set_record(&record);
+                if let ControlFlow::Exit(code) = self.process_rules(program) {
+                    self.exit_code = code;
+                    break;
                 }
-                self.fnr = 0;
             }
         }
 
@@ -701,7 +724,7 @@ impl Interpreter {
 
     /// Split an input buffer into records and matching terminators according
     /// to the current value of the awk RS variable. Mirrors gawk semantics:
-    /// `"\n"` splits on LF (stripping CR), single-char RS splits on that
+    /// `"\n"` splits on LF, single-char RS splits on that
     /// character, empty RS is paragraph mode (splits on blank lines, strips
     /// leading newlines), longer RS is treated as a regex.
     fn split_by_rs(all: &str, rs: &str) -> (Vec<String>, Vec<String>) {
@@ -712,11 +735,7 @@ impl Interpreter {
             let bytes = all_buf.as_bytes();
             for (i, &b) in bytes.iter().enumerate() {
                 if b == b'\n' {
-                    let mut rec_end = i;
-                    if rec_end > start && bytes[rec_end - 1] == b'\r' {
-                        rec_end -= 1;
-                    }
-                    pairs.push((all_buf[start..rec_end].to_string(), "\n".to_string()));
+                    pairs.push((all_buf[start..i].to_string(), "\n".to_string()));
                     start = i + 1;
                 }
             }
@@ -760,7 +779,7 @@ impl Interpreter {
                 }
             }
         } else {
-            match Regex::new(rs) {
+            match cached_regex(rs) {
                 Ok(re) => {
                     let mut last_end = 0usize;
                     let mut any_non_empty = false;
@@ -797,55 +816,102 @@ impl Interpreter {
         pairs.into_iter().unzip()
     }
 
-    fn process_stream(&mut self, program: &Program, reader: &mut dyn BufRead, filename: &str) {
+    fn record_separator(&self) -> String {
         self.globals
-            .insert("FILENAME".to_string(), Value::Str(filename.to_string()));
-
-        let rs = self
-            .globals
             .get("RS")
-            .map(|v| v.to_string_val())
-            .unwrap_or("\n".to_string());
+            .map_or_else(|| "\n".to_string(), |v| v.to_string_val())
+    }
 
-        // Read all input as bytes and map to a Latin-1-style Rust string so
-        // every byte round-trips exactly (paired with `write_awk` on output).
-        // This matches gawk's byte-level handling in the C locale, which the
-        // test sandbox uses.
-        let mut raw: Vec<u8> = Vec::new();
-        use std::io::Read;
-        reader.read_to_end(&mut raw).ok();
-        let all = bytes_to_string(&raw);
-
-        let (records, terminators) = Self::split_by_rs(&all, &rs);
-
-        // Store for bare getline access
-        self.input_lines = records;
-        self.input_terminators = terminators;
-        self.input_line_idx = 0;
-
-        while self.input_line_idx < self.input_lines.len() {
-            let rec = self.input_lines[self.input_line_idx].clone();
-            let rt = self
-                .input_terminators
-                .get(self.input_line_idx)
-                .cloned()
-                .unwrap_or_default();
-            self.input_line_idx += 1;
-
+    /// The next record of the files among the operands, of standard input if there are none. Counts it.
+    fn next_input_record(&mut self) -> Option<String> {
+        loop {
+            if self.input.is_none() && !self.open_next_operand() {
+                return None;
+            }
+            let separator = self.record_separator();
+            let next = self
+                .input
+                .as_mut()
+                .and_then(|input| input.next(&separator, Self::split_by_rs).ok().flatten());
+            let Some((record, end)) = next else {
+                self.input = None;
+                continue;
+            };
             self.nr += 1;
             self.fnr += 1;
             self.globals
                 .insert("NR".to_string(), Value::Num(self.nr as f64));
             self.globals
                 .insert("FNR".to_string(), Value::Num(self.fnr as f64));
-            self.globals.insert("RT".to_string(), Value::Str(rt));
-            self.set_record(&rec);
+            self.globals.insert("RT".to_string(), Value::Str(end));
+            return Some(record);
+        }
+    }
 
-            if let ControlFlow::Exit(code) = self.process_rules(program) {
-                self.exit_code = code;
-                return;
+    fn open_next_operand(&mut self) -> bool {
+        loop {
+            let count = self.get_var("ARGC").to_num() as usize;
+            if self.next_operand >= count {
+                if self.has_opened_input {
+                    return false;
+                }
+                self.start_input(Records::of_stdin(), "");
+                return true;
+            }
+            let operand = self
+                .arrays
+                .get("ARGV")
+                .and_then(|operands| operands.get(&self.next_operand.to_string()))
+                .map(|operand| operand.to_string_val())
+                .unwrap_or_default();
+            self.next_operand += 1;
+            if operand.is_empty() {
+                continue;
+            }
+            if let Some((name, value)) = as_assignment(&operand) {
+                self.set_var(name, Value::StrNum(unescape(value)));
+                continue;
+            }
+            if operand == "-" {
+                self.start_input(Records::of_stdin(), &operand);
+                return true;
+            }
+            let file = fs::File::open(to_os(&operand)).and_then(|file| {
+                if file.metadata()?.is_dir() {
+                    return Err(io::Error::other("is a directory"));
+                }
+                Ok(file)
+            });
+            match file {
+                Ok(file) => {
+                    self.start_input(Records::new(file), &operand);
+                    return true;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Other => {
+                    eprintln!(
+                        "awk: warning: command line argument `{operand}' is a directory: skipped"
+                    );
+                    self.has_opened_input = true;
+                }
+                Err(e) => {
+                    let reason = e.to_string();
+                    let reason = reason.split(" (os error").next().unwrap_or_default();
+                    eprintln!(
+                        "awk: warning: command line argument `{operand}' cannot be read: {reason}"
+                    );
+                    self.has_opened_input = true;
+                    self.exit_code = 2;
+                }
             }
         }
+    }
+
+    fn start_input(&mut self, input: Records, name: &str) {
+        self.input = Some(input);
+        self.has_opened_input = true;
+        self.fnr = 0;
+        self.globals
+            .insert("FILENAME".to_string(), Value::Str(name.to_string()));
     }
 
     fn process_rules(&mut self, program: &Program) -> ControlFlow {
@@ -1023,7 +1089,7 @@ impl Interpreter {
                             format!("`{var}'")
                         };
                         eprintln!("awk: fatal: attempt to use array {prov} in a scalar context");
-                        std::process::exit(2);
+                        crate::output::exit(2);
                     }
                     self.scalar_params.insert(var.to_string());
                 }
@@ -1034,7 +1100,7 @@ impl Interpreter {
                     && !matches!(self.globals.get(array), Some(Value::Uninitialized))
                 {
                     eprintln!("awk: fatal: attempt to use scalar `{array}' as an array");
-                    std::process::exit(2);
+                    crate::output::exit(2);
                 }
                 let mut keys: Vec<String> = self
                     .arrays
@@ -1057,6 +1123,10 @@ impl Interpreter {
                 return self.exec_stmts(stmts);
             }
             Stmt::Next => return ControlFlow::Next,
+            Stmt::NextFile => {
+                self.input = None;
+                return ControlFlow::Next;
+            }
             Stmt::Exit(expr) => {
                 let code = expr
                     .as_ref()
@@ -1074,7 +1144,7 @@ impl Interpreter {
                         "awk: error: function `{name}' called with space between name and `(',"
                     );
                     eprintln!("or used as a variable or an array");
-                    std::process::exit(1);
+                    crate::output::exit(1);
                 }
                 let resolved = self.resolve_array_name(name);
                 if indices.is_empty() {
@@ -1110,14 +1180,12 @@ impl Interpreter {
     fn write_output(&mut self, output: &str, dest: &Option<OutputDest>) {
         match dest {
             None => {
-                let mut out = io::stdout().lock();
-                write_awk(&mut out, output).ok();
-                out.flush().ok();
+                crate::output::write(&encode(output));
             }
             Some(OutputDest::File(expr)) => {
                 let filename = self.eval_expr(expr).to_string_val();
                 if !self.open_files.contains_key(&filename) {
-                    match fs::File::create(&filename) {
+                    match fs::File::create(to_os(&filename)) {
                         Ok(f) => {
                             self.open_files.insert(filename.clone(), Box::new(f));
                         }
@@ -1138,7 +1206,7 @@ impl Interpreter {
                     match fs::OpenOptions::new()
                         .create(true)
                         .append(true)
-                        .open(&filename)
+                        .open(to_os(&filename))
                     {
                         Ok(f) => {
                             self.open_files.insert(filename.clone(), Box::new(f));
@@ -1156,10 +1224,11 @@ impl Interpreter {
             }
             Some(OutputDest::Pipe(expr)) => {
                 let cmd = self.eval_expr(expr).to_string_val();
+                crate::output::flush();
                 if !self.open_pipes.contains_key(&cmd) {
                     match Command::new("sh")
                         .arg("-c")
-                        .arg(&cmd)
+                        .arg(to_os(&cmd))
                         .stdin(Stdio::piped())
                         .spawn()
                     {
@@ -1204,231 +1273,90 @@ impl Interpreter {
         file: Option<&Expr>,
         source: &GetlineSource,
     ) -> Value {
-        match source {
-            GetlineSource::Stdin => {
-                // Bare getline reads from current input stream
-                if self.input_line_idx < self.input_lines.len() {
-                    let line = self.input_lines[self.input_line_idx].clone();
-                    self.input_line_idx += 1;
-                    self.nr += 1;
-                    self.fnr += 1;
-                    self.globals
-                        .insert("NR".to_string(), Value::Num(self.nr as f64));
-                    self.globals
-                        .insert("FNR".to_string(), Value::Num(self.fnr as f64));
-                    if let Some(var_expr) = var {
-                        self.assign_to(var_expr, Value::StrNum(line));
-                    } else {
-                        self.set_record(&line);
-                    }
-                    Value::Num(1.0)
-                } else if !self.input_lines.is_empty() {
-                    // Had pre-read input that's now exhausted — return EOF
-                    if let Some(v) = var {
-                        self.eval_side_effects(v);
-                    }
-                    Value::Num(0.0)
-                } else {
-                    // No pre-read input — try stdin directly (for interactive/pipe)
-                    let mut line = String::new();
-                    match io::stdin().lock().read_line(&mut line) {
-                        Ok(0) => {
-                            // Evaluate target side effects even on EOF
-                            if let Some(v) = var {
-                                self.eval_side_effects(v);
-                            }
-                            Value::Num(0.0)
-                        }
-                        Ok(_) => {
-                            if line.ends_with('\n') {
-                                line.pop();
-                            }
-                            if line.ends_with('\r') {
-                                line.pop();
-                            }
-                            self.nr += 1;
-                            self.globals
-                                .insert("NR".to_string(), Value::Num(self.nr as f64));
-                            if let Some(var_expr) = var {
-                                self.assign_to(var_expr, Value::StrNum(line));
-                            } else {
-                                self.set_record(&line);
-                            }
-                            Value::Num(1.0)
-                        }
-                        Err(_) => Value::Num(-1.0),
-                    }
-                }
-            }
+        let (record, counts) = match source {
+            // From the input. It sets `NR` and the like itself.
+            GetlineSource::Stdin => (Ok(self.next_input_record()), false),
             GetlineSource::File => {
-                if let Some(file_expr) = file {
-                    let filename = self.eval_expr(file_expr).to_string_val();
-                    if !self.open_read_files.contains_key(&filename) {
-                        match fs::File::open(&filename) {
-                            Ok(f) => {
-                                self.open_read_files
-                                    .insert(filename.clone(), Box::new(BufReader::new(f)));
-                            }
+                let Some(name) = file.map(|file| self.eval_expr(file).to_string_val()) else {
+                    return Value::Num(-1.0);
+                };
+                if !self.open_read_files.contains_key(&name) {
+                    let records = if name == "-" || name == "/dev/stdin" {
+                        Records::of_stdin()
+                    } else {
+                        match fs::File::open(to_os(&name)) {
+                            Ok(file) => Records::new(file),
                             Err(_) => return Value::Num(-1.0),
                         }
-                    }
-                    let mut line = String::new();
-                    let result = if let Some(reader) = self.open_read_files.get_mut(&filename) {
-                        reader.read_line(&mut line)
-                    } else {
-                        return Value::Num(-1.0);
                     };
-                    match result {
-                        Ok(0) => {
-                            // Evaluate target side effects even on EOF
-                            if let Some(v) = var {
-                                self.eval_side_effects(v);
-                            }
-                            Value::Num(0.0)
-                        }
-                        Ok(_) => {
-                            if line.ends_with('\n') {
-                                line.pop();
-                            }
-                            if line.ends_with('\r') {
-                                line.pop();
-                            }
-                            if let Some(var_expr) = var {
-                                self.assign_to(var_expr, Value::StrNum(line.clone()));
-                            } else {
-                                self.set_record(&line);
-                            }
-                            Value::Num(1.0)
-                        }
-                        Err(_) => Value::Num(-1.0),
-                    }
-                } else {
-                    Value::Num(-1.0)
+                    self.open_read_files.insert(name.clone(), records);
                 }
+                let separator = self.record_separator();
+                let records = self.open_read_files.get_mut(&name);
+                (Self::next_of(records, &separator, &mut self.globals), false)
             }
             GetlineSource::Pipe => {
-                if let Some(cmd_expr) = file {
-                    let cmd = self.eval_expr(cmd_expr).to_string_val();
-                    let rs = self
-                        .globals
-                        .get("RS")
-                        .map(|v| v.to_string_val())
-                        .unwrap_or_else(|| "\n".to_string());
-
-                    // For non-default RS (multi-char regex, paragraph mode, or
-                    // any separator other than "\n"), line-at-a-time reading
-                    // can't honor the separator. Read the full pipe output on
-                    // first access, split by current RS, and serve subsequent
-                    // getlines from the cached records.
-                    if rs != "\n" {
-                        if !self.pipe_records.contains_key(&cmd) {
-                            let mut output = String::new();
-                            match Command::new("sh")
-                                .arg("-c")
-                                .arg(&cmd)
-                                .stdout(Stdio::piped())
-                                .spawn()
-                            {
-                                Ok(mut child) => {
-                                    if let Some(mut stdout) = child.stdout.take() {
-                                        use std::io::Read;
-                                        stdout.read_to_string(&mut output).ok();
-                                    }
-                                    self.pipe_children.insert(cmd.clone(), child);
-                                }
-                                Err(_) => return Value::Num(-1.0),
-                            }
-                            let (records, terminators) = Self::split_by_rs(&output, &rs);
-                            self.pipe_records.insert(
-                                cmd.clone(),
-                                PipeRecordState {
-                                    records,
-                                    terminators,
-                                    pos: 0,
-                                },
-                            );
-                        }
-                        let state = self.pipe_records.get_mut(&cmd).unwrap();
-                        if state.pos >= state.records.len() {
-                            if let Some(v) = var {
-                                self.eval_side_effects(v);
-                            }
-                            return Value::Num(0.0);
-                        }
-                        let rec = state.records[state.pos].clone();
-                        let rt = state
-                            .terminators
-                            .get(state.pos)
-                            .cloned()
-                            .unwrap_or_default();
-                        state.pos += 1;
-                        self.globals.insert("RT".to_string(), Value::Str(rt));
-                        if let Some(var_expr) = var {
-                            self.assign_to(var_expr, Value::StrNum(rec));
-                        } else {
-                            self.set_record(&rec);
-                            self.nr += 1;
-                            self.globals
-                                .insert("NR".to_string(), Value::Num(self.nr as f64));
-                        }
-                        return Value::Num(1.0);
-                    }
-
-                    if !self.open_read_pipes.contains_key(&cmd) {
-                        match Command::new("sh")
-                            .arg("-c")
-                            .arg(&cmd)
-                            .stdout(Stdio::piped())
-                            .spawn()
-                        {
-                            Ok(mut child) => {
-                                if let Some(stdout) = child.stdout.take() {
-                                    self.open_read_pipes
-                                        .insert(cmd.clone(), Box::new(BufReader::new(stdout)));
-                                    self.pipe_children.insert(cmd.clone(), child);
-                                }
-                            }
-                            Err(_) => return Value::Num(-1.0),
-                        }
-                    }
-                    let mut line = String::new();
-                    let result = if let Some(reader) = self.open_read_pipes.get_mut(&cmd) {
-                        reader.read_line(&mut line)
-                    } else {
+                let Some(command) = file.map(|file| self.eval_expr(file).to_string_val()) else {
+                    return Value::Num(-1.0);
+                };
+                if !self.open_read_pipes.contains_key(&command) {
+                    crate::output::flush();
+                    let Ok(mut child) = Command::new("sh")
+                        .arg("-c")
+                        .arg(to_os(&command))
+                        .stdout(Stdio::piped())
+                        .spawn()
+                    else {
                         return Value::Num(-1.0);
                     };
-                    match result {
-                        Ok(0) => {
-                            // Evaluate target side effects even on EOF
-                            if let Some(v) = var {
-                                self.eval_side_effects(v);
-                            }
-                            Value::Num(0.0)
-                        }
-                        Ok(_) => {
-                            if line.ends_with('\n') {
-                                line.pop();
-                            }
-                            if line.ends_with('\r') {
-                                line.pop();
-                            }
-                            if let Some(var_expr) = var {
-                                self.assign_to(var_expr, Value::StrNum(line.clone()));
-                            } else {
-                                self.set_record(&line);
-                                self.nr += 1;
-                                self.globals
-                                    .insert("NR".to_string(), Value::Num(self.nr as f64));
-                            }
-                            Value::Num(1.0)
-                        }
-                        Err(_) => Value::Num(-1.0),
+                    if let Some(output) = child.stdout.take() {
+                        self.open_read_pipes
+                            .insert(command.clone(), Records::new(output));
                     }
-                } else {
-                    Value::Num(-1.0)
+                    self.pipe_children.insert(command.clone(), child);
                 }
+                let separator = self.record_separator();
+                let records = self.open_read_pipes.get_mut(&command);
+                (Self::next_of(records, &separator, &mut self.globals), true)
             }
+        };
+        match record {
+            Ok(Some(record)) => {
+                if counts {
+                    self.nr += 1;
+                    self.globals
+                        .insert("NR".to_string(), Value::Num(self.nr as f64));
+                }
+                match var {
+                    Some(var) => self.assign_to(var, Value::StrNum(record)),
+                    None => self.set_record(&record),
+                }
+                Value::Num(1.0)
+            }
+            Ok(None) => {
+                // The target is evaluated even at the end.
+                if let Some(var) = var {
+                    self.eval_side_effects(var);
+                }
+                Value::Num(0.0)
+            }
+            Err(_) => Value::Num(-1.0),
         }
+    }
+
+    fn next_of(
+        records: Option<&mut Records>,
+        separator: &str,
+        globals: &mut HashMap<String, Value>,
+    ) -> io::Result<Option<String>> {
+        let Some(records) = records else {
+            return Ok(None);
+        };
+        let next = records.next(separator, Self::split_by_rs)?;
+        Ok(next.map(|(record, end)| {
+            globals.insert("RT".to_string(), Value::Str(end));
+            record
+        }))
     }
 
     /// Compile a regex, handling awk-specific patterns that Rust's regex crate
@@ -1468,7 +1396,7 @@ impl Interpreter {
         let mut err = io::stderr().lock();
         write_awk(&mut err, &msg).ok();
         err.flush().ok();
-        std::process::exit(2);
+        crate::output::exit(2);
     }
 
     fn compile_regex(pattern: &str) -> Option<Regex> {
@@ -1479,16 +1407,16 @@ impl Interpreter {
         let expanded = Self::expand_hex_escapes(pattern);
         let expanded = Self::expand_collating_elements(&expanded);
         let fixed = Self::fix_awk_regex_warn(&expanded);
-        if let Ok(re) = Regex::new(&fixed) {
+        if let Ok(re) = cached_regex(&fixed) {
             return Some(re);
         }
         // Second attempt: escape problematic chars in character classes
         let fixed2 = Self::fix_char_classes(&fixed);
-        match Regex::new(&fixed2) {
+        match cached_regex(&fixed2) {
             Ok(re) => Some(re),
             Err(_) => {
                 eprintln!("awk: error: Invalid regular expression: /{pattern}/");
-                std::process::exit(2);
+                crate::output::exit(2);
             }
         }
     }
@@ -1538,7 +1466,9 @@ impl Interpreter {
                     count += 1;
                 }
                 if count > 0 {
-                    if let Some(c) = char::from_u32(val) {
+                    if val >= 0x80 {
+                        result.push(raw_char(val as u8));
+                    } else if let Some(c) = char::from_u32(val) {
                         result.push(c);
                     } else {
                         result.push_str(&format!("\\x{{{val:X}}}"));
@@ -1843,7 +1773,7 @@ impl Interpreter {
                         "awk: error: function `{name}' called with space between name and `(',"
                     );
                     eprintln!("or used as a variable or an array");
-                    std::process::exit(1);
+                    crate::output::exit(1);
                 }
                 // Track parameter used as scalar (via assignment)
                 if self.current_params.contains(&name.to_string()) {
@@ -1859,7 +1789,7 @@ impl Interpreter {
                         format!("`{name}'")
                     };
                     eprintln!("awk: fatal: attempt to use array {prov} in a scalar context");
-                    std::process::exit(2);
+                    crate::output::exit(2);
                 }
                 // Check if a parameter with this global as origin was used as array
                 if !self.current_params.contains(&name.to_string()) {
@@ -1870,7 +1800,7 @@ impl Interpreter {
                                 eprintln!(
                                     "awk: fatal: attempt to use array `{name}' in a scalar context"
                                 );
-                                std::process::exit(2);
+                                crate::output::exit(2);
                             }
                         }
                     }
@@ -1894,7 +1824,7 @@ impl Interpreter {
                                 eprintln!(
                                     "awk: fatal: attempt to use scalar parameter `{name}' as an array"
                                 );
-                                std::process::exit(2);
+                                crate::output::exit(2);
                             }
                         }
                         // Also check if the origin variable is now a scalar global
@@ -1909,7 +1839,7 @@ impl Interpreter {
                             eprintln!(
                                 "awk: fatal: attempt to use scalar parameter `{name}' as an array"
                             );
-                            std::process::exit(2);
+                            crate::output::exit(2);
                         }
                     }
                     self.array_params.insert(name.to_string());
@@ -1923,7 +1853,7 @@ impl Interpreter {
                         "scalar"
                     };
                     eprintln!("awk: fatal: attempt to use {kind} `{name}' as an array");
-                    std::process::exit(2);
+                    crate::output::exit(2);
                 }
                 let vals: Vec<Value> = indices.iter().map(|i| self.eval_expr(i)).collect();
                 let key = self.array_key(&vals);
@@ -1951,7 +1881,7 @@ impl Interpreter {
                         "awk: error: function `{name}' called with space between name and `(',"
                     );
                     eprintln!("or used as a variable or an array");
-                    std::process::exit(1);
+                    crate::output::exit(1);
                 }
                 // Track parameter used as scalar and check for array→scalar conflict
                 if self.current_params.contains(&name.to_string()) {
@@ -1962,7 +1892,7 @@ impl Interpreter {
                             format!("`{name}'")
                         };
                         eprintln!("awk: fatal: attempt to use array {prov} in a scalar context");
-                        std::process::exit(2);
+                        crate::output::exit(2);
                     }
                     self.scalar_params.insert(name.to_string());
                 } else {
@@ -1988,7 +1918,7 @@ impl Interpreter {
                         "awk: error: function `{name}' called with space between name and `(',"
                     );
                     eprintln!("or used as a variable or an array");
-                    std::process::exit(1);
+                    crate::output::exit(1);
                 }
                 // Check scalar-as-array (including params tracked as scalar)
                 if !self.arrays.contains_key(&name_resolved) {
@@ -2003,7 +1933,7 @@ impl Interpreter {
                             "scalar"
                         };
                         eprintln!("awk: fatal: attempt to use {kind} `{name}' as an array");
-                        std::process::exit(2);
+                        crate::output::exit(2);
                     }
                 }
                 // Track parameter used as array and check origin conflicts
@@ -2021,7 +1951,7 @@ impl Interpreter {
                             eprintln!(
                                 "awk: fatal: attempt to use scalar parameter `{name}' as an array"
                             );
-                            std::process::exit(2);
+                            crate::output::exit(2);
                         }
                     }
                     self.array_params.insert(name.to_string());
@@ -2280,7 +2210,7 @@ impl Interpreter {
                         eprintln!(
                             "awk: fatal: attempt to use scalar parameter `{array}' as an array"
                         );
-                        std::process::exit(2);
+                        crate::output::exit(2);
                     }
                     self.array_params.insert(array.to_string());
                 }
@@ -2291,7 +2221,7 @@ impl Interpreter {
                     && !matches!(self.globals.get(array), Some(Value::Uninitialized))
                 {
                     eprintln!("awk: fatal: attempt to use scalar `{array}' as an array");
-                    std::process::exit(2);
+                    crate::output::exit(2);
                 }
                 let key = self.eval_expr(expr).to_string_val();
                 let exists = self
@@ -2345,7 +2275,7 @@ impl Interpreter {
         match name {
             "length" => {
                 if args.is_empty() {
-                    return Value::Num(self.get_field(0).to_string_val().len() as f64);
+                    return Value::Num(self.get_field(0).to_string_val().chars().count() as f64);
                 }
                 // Check if argument is an array name
                 if let Some(Expr::Var(arr_name)) = args.first() {
@@ -2355,7 +2285,7 @@ impl Interpreter {
                     }
                 }
                 let v = self.eval_expr(&args[0]);
-                Value::Num(v.to_string_val().len() as f64)
+                Value::Num(v.to_string_val().chars().count() as f64)
             }
             "substr" => {
                 if args.len() < 2 {
@@ -2431,7 +2361,7 @@ impl Interpreter {
                         .collect()
                 } else {
                     let fixed_fs = Self::fix_awk_regex(&fs);
-                    match Regex::new(&fixed_fs) {
+                    match cached_regex(&fixed_fs) {
                         Ok(re) => {
                             let mut parts: Vec<String> =
                                 re.split(&s).map(|p| p.to_string()).collect();
@@ -2477,7 +2407,7 @@ impl Interpreter {
                             "awk: error: function `{tname}' called with space between name and `(',"
                         );
                         eprintln!("or used as a variable or an array");
-                        std::process::exit(1);
+                        crate::output::exit(1);
                     }
                     args[2].clone()
                 } else {
@@ -2723,11 +2653,16 @@ impl Interpreter {
                 }
                 let cmd = self.eval_expr(&args[0]).to_string_val();
                 // Flush stdout before running system command
-                io::stdout().flush().ok();
-                match Command::new("sh").arg("-c").arg(&cmd).status() {
+                crate::output::flush();
+                match Command::new("sh").arg("-c").arg(to_os(&cmd)).status() {
                     Ok(status) => Value::Num(status.code().unwrap_or(-1) as f64),
                     Err(_) => Value::Num(-1.0),
                 }
+            }
+            "fflush" => {
+                // All of them are written at once here. Only the C library of a command has buffers.
+                crate::output::flush();
+                Value::Num(0.0)
             }
             "close" => {
                 if args.is_empty() {
@@ -2763,20 +2698,82 @@ impl Interpreter {
                 }
                 Value::Num(if found { 0.0 } else { -1.0 })
             }
-            "mktime" | "systime" => {
-                // systime returns current epoch
-                if name == "systime" {
-                    let epoch = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    return Value::Num(epoch as f64);
-                }
-                Value::Num(0.0)
+            "systime" => {
+                let epoch = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                Value::Num(epoch as f64)
+            }
+            "mktime" => {
+                let spec = args.first().map(|arg| self.eval_expr(arg).to_string_val());
+                let utc = args.get(1).is_some_and(|arg| self.eval_expr(arg).to_bool());
+                Value::Num(crate::time::mktime(&spec.unwrap_or_default(), utc))
             }
             "strftime" => {
-                // Minimal strftime
-                Value::Str(String::new())
+                let format = args.first().map_or_else(
+                    || "%a %b %e %H:%M:%S %Z %Y".to_string(),
+                    |arg| self.eval_expr(arg).to_string_val(),
+                );
+                let time = match args.get(1) {
+                    Some(arg) => self.eval_expr(arg).to_num() as i64,
+                    None => std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64),
+                };
+                let utc = args.get(2).is_some_and(|arg| self.eval_expr(arg).to_bool());
+                Value::Str(crate::time::strftime(&format, time, utc))
+            }
+            "and" | "or" | "xor" => {
+                let mut numbers = args.iter().map(|arg| self.eval_expr(arg).to_num() as u64);
+                let first = numbers.next().unwrap_or(0);
+                let result = numbers.fold(first, |a, b| match name {
+                    "and" => a & b,
+                    "or" => a | b,
+                    _ => a ^ b,
+                });
+                Value::Num(result as f64)
+            }
+            "lshift" | "rshift" => {
+                let mut number =
+                    |at: usize| args.get(at).map_or(0.0, |a| self.eval_expr(a).to_num());
+                let (value, by) = (number(0) as u64, number(1) as u32);
+                let result = if name == "lshift" {
+                    value.checked_shl(by)
+                } else {
+                    value.checked_shr(by)
+                };
+                Value::Num(result.unwrap_or(0) as f64)
+            }
+            "compl" => {
+                // Only the bits that a number here can hold exactly.
+                let value = args.first().map_or(0.0, |arg| self.eval_expr(arg).to_num());
+                Value::Num((!(value as u64) & ((1 << 53) - 1)) as f64)
+            }
+            "strtonum" => {
+                let value = args.first().map(|arg| self.eval_expr(arg));
+                let text = value
+                    .as_ref()
+                    .map(|v| v.to_string_val())
+                    .unwrap_or_default();
+                let digits = text.trim();
+                let parsed = if let Some(hex) = digits
+                    .strip_prefix("0x")
+                    .or_else(|| digits.strip_prefix("0X"))
+                {
+                    let end = hex
+                        .find(|c: char| !c.is_ascii_hexdigit())
+                        .unwrap_or(hex.len());
+                    u64::from_str_radix(&hex[..end], 16).ok()
+                } else if digits.len() > 1
+                    && digits.starts_with('0')
+                    && digits.chars().all(|c| ('0'..='7').contains(&c))
+                {
+                    u64::from_str_radix(digits, 8).ok()
+                } else {
+                    None
+                };
+                Value::Num(parsed.map_or_else(|| value.map_or(0.0, |v| v.to_num()), |n| n as f64))
             }
             "typeof" => {
                 if args.is_empty() {
@@ -3009,7 +3006,7 @@ impl Interpreter {
                     result
                 } else {
                     eprintln!("awk: error: attempt to use non-function `{name}' in function call");
-                    std::process::exit(1);
+                    crate::output::exit(1);
                 }
             }
         }

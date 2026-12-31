@@ -22,6 +22,7 @@ pub enum Token {
     Printf,
     Getline,
     Next,
+    NextFile,
     Exit,
     Function,
     Return,
@@ -191,7 +192,7 @@ impl Lexer {
                                 }
                             }
                             if count > 0 {
-                                if let Some(ch) = char::from_u32(hex) {
+                                if let Some(ch) = Some(crate::text::raw_char(hex as u8)) {
                                     s.push(ch);
                                 }
                             } else {
@@ -213,7 +214,7 @@ impl Lexer {
                                     }
                                 }
                             }
-                            if let Some(ch) = char::from_u32(oct) {
+                            if let Some(ch) = Some(crate::text::raw_char(oct as u8)) {
                                 s.push(ch);
                             }
                         }
@@ -567,6 +568,7 @@ impl Lexer {
                         "printf" => Token::Printf,
                         "getline" => Token::Getline,
                         "next" => Token::Next,
+                        "nextfile" => Token::NextFile,
                         "exit" => Token::Exit,
                         "function" => Token::Function,
                         "return" => Token::Return,

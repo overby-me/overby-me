@@ -9,6 +9,7 @@ name = "awk"
 path = "src/main.rs"
 
 [dependencies]
+libc = "0.2"
 regex = "1"
 
 [profile.release]

@@ -74,6 +74,7 @@ pub enum Stmt {
     ForIn(String, String, Box<Stmt>),
     Block(Vec<Stmt>),
     Next,
+    NextFile,
     Exit(Option<Expr>),
     Delete(String, Vec<Expr>),
     Break,

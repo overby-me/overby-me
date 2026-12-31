@@ -300,11 +300,16 @@ pub fn sprintf_impl_with_convfmt(vals: &[Value], convfmt: &str) -> String {
                 'c' => {
                     // If the value is a string, use first character
                     match val {
-                        Value::Str(s) if !s.is_empty() => s.chars().next().unwrap().to_string(),
+                        Value::Str(s) => s.chars().take(1).collect(),
+                        Value::StrNum(s) if s.trim().parse::<f64>().is_err() => {
+                            s.chars().take(1).collect()
+                        }
                         _ => {
                             let n = val.to_num() as u32;
                             if n == 0 {
                                 "\0".to_string()
+                            } else if !crate::text::is_utf8_locale() {
+                                crate::text::raw_char(n as u8).to_string()
                             } else if let Some(c) = char::from_u32(n) {
                                 c.to_string()
                             } else {

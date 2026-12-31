@@ -22,6 +22,8 @@ A GNU awk-compatible text-processing tool written in Rust.
 against the same script/input in a sandbox and diffs the output
 byte-for-byte.
 
+It takes several times as long as gawk for large files. An output format with too few arguments is not an error here.
+
 ## Usage
 
 Run a single upstream test:
