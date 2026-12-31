@@ -1,435 +1,449 @@
+//! The patterns of the command line, ready to be looked for in a line.
+
+use std::cell::LazyCell;
+use std::collections::HashSet;
 use std::process;
 
+use aho_corasick::{AhoCorasick, Input, MatchKind};
 use fancy_regex::{Regex as FancyRegex, RegexBuilder as FancyRegexBuilder};
 use oxidized_pcre2::Regex as Pcre2Regex;
-use regex::Regex;
 
-use crate::args::Options;
-use crate::classes::with_unicode_classes;
-use crate::pattern::{
-    convert_bre_to_ere, count_groups, escape_invalid_ere_intervals, has_backreferences,
-    max_backref, warn_char_class_misuse,
-};
+use crate::args::{Options, Syntax};
+use crate::names;
+use crate::posix::{self, Pattern, translate};
 
-enum MatcherInner {
-    Regex(Regex),
-    Fancy(FancyRegex),
-    Pcre2(Pcre2Regex),
-    Fixed(Vec<String>, bool), // patterns, ignore_case
+/// Steps back that a pattern may take. The limit for those of Perl is a part of what they do, for others it only is an end.
+const PERL_LIMIT: u32 = 10_000;
+const REFERENCE_LIMIT: usize = 100_000_000;
+
+enum Kind {
+    Posix(Pattern),
+    /// With references to groups, such as `\1`.
+    WithReferences(Box<FancyRegex>),
+    Perl(Box<Pcre2Regex>),
+    Fixed(Box<Texts>),
+    /// Without regard to case. In lines with other letters than those of ASCII only a pattern knows which ones are the same.
+    AnyCase(Box<Matcher>, LazyMatcher),
+    Several(Vec<Matcher>),
 }
+
+type LazyMatcher = LazyCell<Box<Matcher>, Box<dyn FnOnce() -> Box<Matcher>>>;
+type Range = (usize, usize);
 
 pub(crate) struct Matcher {
-    inner: MatcherInner,
-    word_regexp: bool,
-    line_regexp: bool,
+    kind: Kind,
+    /// Of a pattern that can be empty, or of fixed text. Otherwise that is a part of the pattern.
+    checks_words: bool,
+    checks_lines: bool,
 }
 
-fn is_word_char(c: char) -> bool {
+fn fail(message: &str) -> ! {
+    eprintln!("grep: {message}");
+    process::exit(2);
+}
+
+fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn is_word_boundary(text: &str, start: usize, end: usize) -> bool {
-    let before = if start == 0 {
-        false
-    } else {
-        text[..start].chars().last().is_some_and(is_word_char)
-    };
-    let after = text[end..].chars().next().is_some_and(is_word_char);
-    let match_start_word = if start == 0 { true } else { !before };
-    let match_end_word = !after;
-
-    // Also check that the match itself starts/ends with a word char
-    // (or is empty, which matches at word boundaries on empty lines)
-    let match_text = &text[start..end];
-    if match_text.is_empty() {
-        return !before && !after;
-    }
-    let first_is_word = match_text.chars().next().is_some_and(is_word_char);
-    let last_is_word = match_text.chars().last().is_some_and(is_word_char);
-
-    match_start_word && first_is_word && match_end_word && last_is_word
+fn is_word_match(text: &str, start: usize, end: usize) -> bool {
+    start < end
+        && !text[..start].chars().next_back().is_some_and(is_word)
+        && !text[end..].chars().next().is_some_and(is_word)
 }
 
 impl Matcher {
+    fn of(kind: Kind) -> Self {
+        Self {
+            kind,
+            checks_words: false,
+            checks_lines: false,
+        }
+    }
+
     pub(crate) fn is_match(&self, text: &str) -> bool {
-        if self.line_regexp {
-            // For line regexp, the entire line must match
-            return self.find_line_match(text);
-        }
-        if self.word_regexp {
-            // Empty pattern with -w: match only empty lines
-            if self.has_empty_pattern() && text.is_empty() {
-                return true;
+        match &self.kind {
+            Kind::AnyCase(ascii, other) => return any_case(ascii, other, text).is_match(text),
+            Kind::Several(matchers) => {
+                return matchers.iter().any(|matcher| matcher.is_match(text));
             }
-            // For word regexp, find matches at word boundaries
-            return !self.find_matches(text).is_empty();
+            _ => {}
         }
-        self.raw_is_match(text)
+        if self.checks_lines {
+            return match &self.kind {
+                Kind::Fixed(texts) => texts.is_one(text),
+                _ => self.all_matches(text).contains(&(0, text.len())),
+            };
+        }
+        if self.checks_words {
+            // An empty pattern fits an empty line only.
+            return text.is_empty() && self.is_match_somewhere(text)
+                || !self.find_matches(text).is_empty();
+        }
+        self.is_match_somewhere(text)
     }
 
-    fn has_empty_pattern(&self) -> bool {
-        match &self.inner {
-            MatcherInner::Fixed(patterns, _) => patterns.iter().any(|p| p.is_empty()),
-            MatcherInner::Regex(re) => re.is_match(""),
-            MatcherInner::Fancy(re) => re.is_match("").unwrap_or(false),
-            MatcherInner::Pcre2(re) => re.is_match(b"").unwrap_or(false),
-        }
-    }
-
-    fn raw_is_match(&self, text: &str) -> bool {
-        match &self.inner {
-            MatcherInner::Regex(re) => re.is_match(text),
-            MatcherInner::Fancy(re) => match re.is_match(text) {
-                Ok(b) => b,
-                Err(e) => {
-                    let msg = format!("{e}");
-                    if msg.contains("backtrack") {
-                        eprintln!("grep: exceeded PCRE's backtracking limit");
-                    } else {
-                        eprintln!("grep: PCRE error: {e}");
-                    }
-                    process::exit(2);
-                }
+    fn is_match_somewhere(&self, text: &str) -> bool {
+        match &self.kind {
+            Kind::Posix(pattern) => pattern.is_match(text),
+            Kind::WithReferences(pattern) => match pattern.is_match(text) {
+                Ok(is_match) => is_match,
+                Err(e) => fail(&describe(&e.to_string())),
             },
-            MatcherInner::Pcre2(re) => match re.is_match(text.as_bytes()) {
-                Ok(b) => b,
-                Err(e) => {
-                    let msg = format!("{e}");
-                    if msg.contains("match limit") || msg.contains("depth limit") {
-                        eprintln!("grep: exceeded PCRE's backtracking limit");
-                    } else {
-                        eprintln!("grep: PCRE error: {e}");
-                    }
-                    process::exit(2);
-                }
+            Kind::Perl(pattern) => match pattern.is_match(&names::encode(text)) {
+                Ok(is_match) => is_match,
+                Err(e) => fail(&describe(&e.to_string())),
             },
-            MatcherInner::Fixed(patterns, ic) => {
-                if *ic {
-                    let lower = text.to_lowercase();
-                    patterns.iter().any(|p| lower.contains(&p.to_lowercase()))
-                } else {
-                    patterns.iter().any(|p| text.contains(p.as_str()))
-                }
-            }
+            Kind::Fixed(texts) => texts.longest.is_match(text),
+            Kind::AnyCase(..) | Kind::Several(_) => self.is_match(text),
         }
     }
 
-    fn find_line_match(&self, text: &str) -> bool {
-        match &self.inner {
-            MatcherInner::Fixed(patterns, ic) => {
-                if *ic {
-                    let lower = text.to_lowercase();
-                    patterns.iter().any(|p| lower == p.to_lowercase())
-                } else {
-                    patterns.iter().any(|p| text == p.as_str())
-                }
+    /// From left to right, none of them within another one.
+    pub(crate) fn find_matches(&self, text: &str) -> Vec<Range> {
+        if self.checks_words && !matches!(self.kind, Kind::Fixed(_)) {
+            let mut matches = self.all_matches(text);
+            matches.retain(|&(start, end)| is_word_match(text, start, end));
+            return matches;
+        }
+        self.all_matches(text)
+    }
+
+    fn all_matches(&self, text: &str) -> Vec<Range> {
+        match &self.kind {
+            Kind::Fixed(texts) if self.checks_words => texts.words(text, 0),
+            Kind::Fixed(texts) => {
+                let matches = texts.longest.find_iter(text);
+                matches.map(|found| (found.start(), found.end())).collect()
             }
-            _ => {
-                // For regex, check if there's a match that covers the entire line
-                let matches = self.raw_find_matches(text);
-                matches.iter().any(|(s, e)| *s == 0 && *e == text.len())
-            }
+            Kind::AnyCase(ascii, other) => any_case(ascii, other, text).find_matches(text),
+            _ => collect(text, |start| self.find_at(text, start)),
         }
     }
 
-    pub(crate) fn find_matches(&self, text: &str) -> Vec<(usize, usize)> {
-        let raw = self.raw_find_matches(text);
-        if self.word_regexp {
-            raw.into_iter()
-                .filter(|&(s, e)| is_word_boundary(text, s, e))
-                .collect()
-        } else {
-            raw
-        }
-    }
-
-    fn raw_find_matches(&self, text: &str) -> Vec<(usize, usize)> {
-        match &self.inner {
-            MatcherInner::Regex(re) => re.find_iter(text).map(|m| (m.start(), m.end())).collect(),
-            MatcherInner::Fancy(re) => {
-                let mut matches = Vec::new();
-                let mut start = 0;
-                while start < text.len() {
-                    match re.find_from_pos(text, start) {
-                        Ok(Some(m)) => {
-                            if m.start() == m.end() {
-                                start = m.end() + 1;
-                                continue;
-                            }
-                            matches.push((m.start(), m.end()));
-                            start = m.end();
-                        }
-                        Ok(None) => break,
-                        Err(e) => {
-                            let msg = format!("{e}");
-                            if msg.contains("backtrack") {
-                                eprintln!("grep: exceeded PCRE's backtracking limit");
-                            } else {
-                                eprintln!("grep: PCRE error: {e}");
-                            }
-                            process::exit(2);
-                        }
-                    }
-                }
-                matches
+    /// The first one that does not start before `start`.
+    fn find_at(&self, text: &str, start: usize) -> Option<Range> {
+        match &self.kind {
+            Kind::Posix(pattern) => pattern.find_at(text, start),
+            Kind::WithReferences(pattern) => {
+                let found = pattern.find_from_pos(text, start);
+                let found = found.unwrap_or_else(|e| fail(&describe(&e.to_string())));
+                found.map(|found| (found.start(), found.end()))
             }
-            MatcherInner::Pcre2(re) => {
-                let mut matches = Vec::new();
-                let bytes = text.as_bytes();
-                let mut start = 0;
-                while start < bytes.len() {
-                    match re.find_at(bytes, start) {
-                        Ok(Some(m)) => {
-                            if m.start() == m.end() {
-                                start = m.end() + 1;
-                                continue;
-                            }
-                            matches.push((m.start(), m.end()));
-                            start = m.end();
-                        }
-                        Ok(None) => break,
-                        Err(e) => {
-                            let msg = format!("{e}");
-                            if msg.contains("match limit") || msg.contains("depth limit") {
-                                eprintln!("grep: exceeded PCRE's backtracking limit");
-                            } else {
-                                eprintln!("grep: PCRE error: {e}");
-                            }
-                            process::exit(2);
-                        }
-                    }
-                }
-                matches
+            Kind::Perl(pattern) => {
+                let bytes = &names::encode(text)[..];
+                let has_raw_bytes = bytes.len() != text.len();
+                // A raw byte is longer in the text.
+                let in_bytes = |at: usize| match has_raw_bytes {
+                    true => names::encode(&text[..at]).len(),
+                    false => at,
+                };
+                let in_text = |at: usize| match has_raw_bytes {
+                    true => names::decode_content(&bytes[..at]).len(),
+                    false => at,
+                };
+                let found = pattern.find_at(bytes, in_bytes(start));
+                let found = found.unwrap_or_else(|e| fail(&describe(&e.to_string())));
+                found.map(|found| (in_text(found.start()), in_text(found.end())))
             }
-            MatcherInner::Fixed(patterns, ic) => {
-                let mut all_matches = Vec::new();
-                for p in patterns {
-                    let haystack = if *ic {
-                        text.to_lowercase()
-                    } else {
-                        text.to_string()
-                    };
-                    let needle = if *ic { p.to_lowercase() } else { p.to_string() };
-                    if needle.is_empty() {
-                        continue;
-                    }
-                    let mut start = 0;
-                    while let Some(pos) = haystack[start..].find(&needle) {
-                        let abs_start = start + pos;
-                        all_matches.push((abs_start, abs_start + needle.len()));
-                        start = abs_start + 1; // advance by 1 to find overlapping matches
-                    }
-                }
-                // Sort by position, then prefer longest match at same position
-                all_matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-                // Deduplicate: keep longest non-overlapping matches
-                let mut result = Vec::new();
-                let mut last_end = 0;
-                for (s, e) in all_matches {
-                    if s >= last_end {
-                        result.push((s, e));
-                        last_end = e;
-                    }
-                }
-                result
+            Kind::Fixed(texts) if self.checks_words => texts.words(text, start).first().copied(),
+            Kind::Fixed(texts) => {
+                let found = texts.longest.find(Input::new(text).range(start..));
+                found.map(|found| (found.start(), found.end()))
+            }
+            Kind::AnyCase(ascii, other) => any_case(ascii, other, text).find_at(text, start),
+            Kind::Several(matchers) => {
+                let all = matchers
+                    .iter()
+                    .filter_map(|matcher| matcher.find_at(text, start));
+                all.min_by_key(|&(start, end)| (start, std::cmp::Reverse(end)))
             }
         }
     }
 }
 
-pub(crate) fn build_matcher(opts: &Options) -> Matcher {
-    if opts.fixed_strings {
-        return Matcher {
-            inner: MatcherInner::Fixed(opts.patterns.clone(), opts.ignore_case),
-            word_regexp: opts.word_regexp,
-            line_regexp: opts.line_regexp,
+fn any_case<'m>(ascii: &'m Matcher, other: &'m LazyMatcher, text: &str) -> &'m Matcher {
+    let is_ascii = text.is_ascii() || !names::is_utf8_locale();
+    if is_ascii { ascii } else { other }
+}
+
+fn describe(problem: &str) -> String {
+    let is_limit = ["backtrack", "match limit", "depth limit"];
+    if is_limit.iter().any(|limit| problem.contains(limit)) {
+        return "exceeded PCRE's backtracking limit".to_string();
+    }
+    format!("PCRE error: {problem}")
+}
+
+/// All that `find` says from a place on, one behind the other.
+fn collect(text: &str, find: impl Fn(usize) -> Option<Range>) -> Vec<Range> {
+    let mut matches = Vec::new();
+    let mut start = 0;
+    while start <= text.len() {
+        let Some((from, to)) = find(start) else {
+            break;
+        };
+        matches.push((from, to));
+        start = if from < to {
+            to
+        } else {
+            to + text[to..].chars().next().map_or(1, char::len_utf8)
         };
     }
+    matches
+}
 
-    // Warn about likely misuse of character class syntax like [:space:]
-    // (should be [[:space:]])
-    for p in &opts.patterns {
-        warn_char_class_misuse(p);
+/// Texts that are looked for all at once, however many there are.
+struct Texts {
+    /// In small letters if the case does not matter.
+    texts: HashSet<String>,
+    ignores_case: bool,
+    /// Of those that start first, the longest.
+    longest: AhoCorasick,
+    /// All of them, for `-w`, since one that is no word can have one in it.
+    all: AhoCorasick,
+}
+
+impl Texts {
+    fn new(texts: &[String], ignores_case: bool) -> Self {
+        let build = |kind| {
+            let automaton = AhoCorasick::builder()
+                .match_kind(kind)
+                .ascii_case_insensitive(ignores_case)
+                .build(texts);
+            automaton.unwrap_or_else(|e| fail(&e.to_string()))
+        };
+        Self {
+            texts: match ignores_case {
+                true => texts.iter().map(|text| text.to_ascii_lowercase()).collect(),
+                false => texts.iter().cloned().collect(),
+            },
+            ignores_case,
+            longest: build(MatchKind::LeftmostLongest),
+            all: build(MatchKind::Standard),
+        }
     }
 
-    // For BRE mode, convert each individual pattern before combining.
-    // This is necessary because the combination uses ERE syntax ((?:...) and |)
-    // which would be mangled by the BRE-to-ERE converter.
-    let is_bre = opts.basic_regexp && !opts.extended_regexp && !opts.perl_regexp;
-    let converted_patterns: Vec<String> = opts
-        .patterns
-        .iter()
-        .map(|p| {
-            let pat = if is_bre {
-                convert_bre_to_ere(p)
-            } else {
-                p.clone()
-            };
-            // Escape invalid intervals so the regex crate treats them as literals
-            if !opts.perl_regexp {
-                escape_invalid_ere_intervals(&pat)
-            } else {
-                pat
-            }
-        })
-        .collect();
+    fn is_one(&self, text: &str) -> bool {
+        if self.ignores_case {
+            return self.texts.contains(&text.to_ascii_lowercase());
+        }
+        self.texts.contains(text)
+    }
 
-    // Validate each pattern individually for unclosed bracket expressions
-    for p in &converted_patterns {
-        if !p.is_empty() {
-            if let Err(e) = Regex::new(p) {
-                let msg = format!("{e}");
-                if msg.contains("unclosed") || msg.contains("character class") {
-                    let clean = if msg.contains("invalid character class range") {
-                        "Invalid range end".to_string()
-                    } else if p.len() > 1000 {
-                        "stack overflow".to_string()
-                    } else {
-                        msg
-                    };
-                    eprintln!("grep: {clean}");
-                    process::exit(2);
+    /// Those that do not start before `start`.
+    fn words(&self, text: &str, start: usize) -> Vec<Range> {
+        let all = self
+            .all
+            .find_overlapping_iter(Input::new(text).range(start..))
+            .map(|found| (found.start(), found.end()));
+        let mut words: Vec<_> = all
+            .filter(|&(start, end)| is_word_match(text, start, end))
+            .collect();
+        words.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+        let mut last = 0;
+        words.retain(|&(start, end)| {
+            let is_free = start >= last;
+            last = if is_free { end } else { last };
+            is_free
+        });
+        words
+    }
+}
+
+/// Above this many it is worth it to look for the plain ones apart from the others.
+const MANY: usize = 50;
+
+pub(crate) fn build_matcher(opts: &Options) -> Matcher {
+    if opts.syntax == Syntax::Perl {
+        return pattern_matcher(opts);
+    }
+    let is_plain = |pattern: &String| {
+        opts.syntax == Syntax::Fixed || !pattern.contains(|c| r"\.*[]^$+?(){}|".contains(c))
+    };
+    let (plain, special): (Vec<_>, Vec<_>) = opts.patterns.iter().cloned().partition(is_plain);
+    if special.is_empty() {
+        return text_matcher(opts);
+    }
+    if plain.len() < MANY {
+        return pattern_matcher(opts);
+    }
+    let only = |patterns| Options {
+        patterns,
+        ..opts.clone()
+    };
+    let matchers = vec![text_matcher(&only(plain)), pattern_matcher(&only(special))];
+    Matcher::of(Kind::Several(matchers))
+}
+
+fn text_matcher(opts: &Options) -> Matcher {
+    if opts.ignore_case && !opts.patterns.iter().all(|text| text.is_ascii()) {
+        return pattern_matcher(opts);
+    }
+    let texts = Matcher {
+        kind: Kind::Fixed(Box::new(Texts::new(&opts.patterns, opts.ignore_case))),
+        checks_words: opts.word_regexp,
+        checks_lines: opts.line_regexp,
+    };
+    if !opts.ignore_case {
+        return texts;
+    }
+    let opts = opts.clone();
+    let other = LazyCell::new(Box::new(move || Box::new(pattern_matcher(&opts))) as Box<_>);
+    Matcher::of(Kind::AnyCase(Box::new(texts), other))
+}
+
+fn pattern_matcher(opts: &Options) -> Matcher {
+    // An empty pattern has no edges that a pattern could look for.
+    let checks_edges = opts.patterns.iter().any(String::is_empty);
+    Matcher {
+        kind: match opts.syntax {
+            Syntax::Perl => perl(opts, checks_edges),
+            _ => posix(opts, checks_edges),
+        },
+        checks_words: opts.word_regexp && checks_edges,
+        checks_lines: opts.line_regexp && checks_edges,
+    }
+}
+
+fn with_edges(
+    pattern: String,
+    opts: &Options,
+    checks_edges: bool,
+    start: &str,
+    end: &str,
+) -> String {
+    if checks_edges {
+        pattern
+    } else if opts.line_regexp {
+        format!("^(?:{pattern})$")
+    } else if opts.word_regexp {
+        format!("{start}(?:{pattern}){end}")
+    } else {
+        pattern
+    }
+}
+
+fn posix(opts: &Options, checks_edges: bool) -> Kind {
+    let mut parts = Vec::new();
+    let mut groups = 0;
+    let mut has_references = false;
+    for pattern in &opts.patterns {
+        let syntax = posix::Syntax {
+            is_extended: opts.syntax == Syntax::Extended,
+            is_lenient: true,
+            first_group: groups,
+            ..posix::Syntax::default()
+        };
+        if opts.syntax == Syntax::Fixed {
+            parts.push(regex::escape(pattern));
+            continue;
+        }
+        let translated = translate(pattern, syntax).unwrap_or_else(|problem| {
+            // GNU grep gives up on so many groups before it sees that they are not closed.
+            let is_huge = pattern.len() > 10_000 && problem.contains('(');
+            fail(if is_huge { "stack overflow" } else { problem })
+        });
+        groups += translated.groups;
+        has_references |= translated.has_references;
+        parts.push(format!(
+            "(?:{})",
+            leave_out_raw_bytes(&translated.pattern, opts.null_data)
+        ));
+    }
+    let pattern = parts.join("|");
+    let refuse = |problem: &str| -> ! {
+        if problem.contains("nest") || pattern.len() > 1000 {
+            fail("stack overflow");
+        }
+        fail(problem);
+    };
+    if has_references {
+        let pattern = with_edges(pattern.clone(), opts, checks_edges, r"(?<!\w)", r"(?!\w)");
+        let built = FancyRegexBuilder::new(&pattern)
+            .case_insensitive(opts.ignore_case)
+            .dot_matches_new_line(opts.null_data)
+            .backtrack_limit(REFERENCE_LIMIT)
+            .build();
+        return match built {
+            Ok(pattern) => Kind::WithReferences(Box::new(pattern)),
+            Err(e) => refuse(&e.to_string()),
+        };
+    }
+    let (start, end) = (r"\b{start-half}", r"\b{end-half}");
+    let pattern = with_edges(pattern.clone(), opts, checks_edges, start, end);
+    let options = posix::Options {
+        ignores_case: opts.ignore_case,
+        dot_is_newline: opts.null_data,
+        ..posix::Options::default()
+    };
+    match Pattern::new(&pattern, options) {
+        Ok(pattern) => Kind::Posix(pattern),
+        Err(problem) => refuse(&problem),
+    }
+}
+
+fn perl(opts: &Options, checks_edges: bool) -> Kind {
+    let pattern = match &opts.patterns[..] {
+        [pattern] => pattern.clone(),
+        _ => fail("the -P option only supports a single pattern"),
+    };
+    let pattern = with_edges(pattern, opts, checks_edges, r"(?<!\w)", r"(?!\w)");
+    let mut options = oxidized_pcre2::CompileOptions::default();
+    options.caseless = opts.ignore_case;
+    options.multiline = false;
+    options.dollar_endonly = opts.null_data;
+    match Pcre2Regex::with_options(&pattern, options) {
+        Ok(mut pattern) => {
+            pattern.set_match_limit(PERL_LIMIT);
+            Kind::Perl(Box::new(pattern))
+        }
+        Err(e) => {
+            let problem = e.to_string();
+            if problem.contains("back reference") || problem.contains("subpattern") {
+                fail("reference to non-existent subpattern");
+            }
+            fail(&problem);
+        }
+    }
+}
+
+/// A byte that is not UTF-8 is no character, so `.`, `\S`, `\W` and `[^a]` do not fit the ones that stand for it, see names.rs.
+fn leave_out_raw_bytes(pattern: &str, dot_is_newline: bool) -> String {
+    const RAW: &str = r"\x{10FF80}-\x{10FFFF}";
+    if !names::is_utf8_locale() {
+        return pattern.to_string();
+    }
+    let mut result = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars().peekable();
+    let mut depth = 0;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('S') if depth == 0 => result += &format!(r"[^\s{RAW}]"),
+                Some('W') if depth == 0 => result += &format!(r"[^\w{RAW}]"),
+                escaped => {
+                    result.push(c);
+                    result.extend(escaped);
+                }
+            },
+            '.' if depth == 0 => {
+                let newline = if dot_is_newline { "" } else { r"\n" };
+                result += &format!("[^{newline}{RAW}]");
+            }
+            '[' => {
+                depth += 1;
+                result.push(c);
+                if depth == 1 && chars.next_if_eq(&'^').is_some() {
+                    result += &format!("^{RAW}");
                 }
             }
-        }
-    }
-
-    // Build combined pattern — sort longer patterns first so that alternation
-    // prefers the longest match at each position (regex uses leftmost-first).
-    let combined = if converted_patterns.len() == 1 {
-        converted_patterns[0].clone()
-    } else {
-        let mut sorted = converted_patterns.clone();
-        sorted.sort_by_key(|b| std::cmp::Reverse(b.len()));
-        sorted
-            .iter()
-            .map(|p| format!("(?:{p})"))
-            .collect::<Vec<_>>()
-            .join("|")
-    };
-
-    // Wrap with word/line anchors
-    let mut pattern = combined;
-    let has_empty = converted_patterns.iter().any(|p| p.is_empty());
-    if opts.word_regexp && !has_empty {
-        if opts.perl_regexp {
-            // PCRE uses negative lookahead/lookbehind for -w
-            pattern = format!(r"(?<!\w)(?:{pattern})(?!\w)");
-        } else {
-            pattern = format!(r"\b(?:{pattern})\b");
-        }
-    }
-    if opts.line_regexp && !has_empty {
-        pattern = format!("^(?:{pattern})$");
-    }
-
-    // Track if word/line matching should be done by the Matcher
-    // (needed when empty patterns are present, since \b doesn't match empty/empty)
-    let matcher_word = opts.word_regexp && has_empty;
-    let matcher_line = opts.line_regexp && has_empty;
-
-    // Case insensitive prefix
-    if opts.ignore_case {
-        pattern = format!("(?i){pattern}");
-    }
-
-    // Detect backreferences (\1-\9) — requires fancy-regex
-    let has_backrefs = has_backreferences(&pattern);
-
-    // When multiple patterns have backrefs, validate that backrefs don't
-    // cross pattern boundaries (each -e pattern's backrefs must reference
-    // groups within the same pattern)
-    if has_backrefs && converted_patterns.len() > 1 {
-        for (idx, p) in converted_patterns.iter().enumerate() {
-            let groups = count_groups(p);
-            let max_ref = max_backref(p);
-            if max_ref > groups {
-                eprintln!(
-                    "grep: Invalid back reference in pattern {} (has {} groups, references \\{})",
-                    idx + 1,
-                    groups,
-                    max_ref
-                );
-                process::exit(2);
+            ']' if depth > 0 => {
+                depth -= 1;
+                result.push(c);
             }
+            c => result.push(c),
         }
     }
-
-    let inner = if opts.perl_regexp {
-        // Use oxidized-pcre2 for -P mode (true PCRE2 semantics with backtrack limits)
-        let mut compile_opts = oxidized_pcre2::CompileOptions::default();
-        compile_opts.caseless = opts.ignore_case;
-        compile_opts.multiline = false; // grep handles line-by-line
-        compile_opts.dollar_endonly = opts.null_data; // -z: $ matches only at end of record
-        // Remove (?i) prefix since we set it via compile options
-        let pcre_pattern = if opts.ignore_case {
-            pattern.strip_prefix("(?i)").unwrap_or(&pattern).to_string()
-        } else {
-            pattern.clone()
-        };
-        match Pcre2Regex::with_options(&pcre_pattern, compile_opts) {
-            Ok(mut re) => {
-                re.set_match_limit(10_000);
-                MatcherInner::Pcre2(re)
-            }
-            Err(e) => {
-                let msg = format!("{e}");
-                let clean = if msg.contains("back reference") || msg.contains("subpattern") {
-                    "reference to non-existent subpattern".to_string()
-                } else {
-                    msg
-                };
-                eprintln!("grep: {clean}");
-                process::exit(2);
-            }
-        }
-    } else if has_backrefs {
-        // Use fancy-regex for BRE/ERE backreferences
-        match FancyRegexBuilder::new(&with_unicode_classes(&pattern))
-            .backtrack_limit(10_000)
-            .build()
-        {
-            Ok(re) => MatcherInner::Fancy(re),
-            Err(e) => {
-                let msg = format!("{e}");
-                let clean_msg = if let Some(inner) = msg.strip_prefix("Error compiling regex: ") {
-                    if inner.contains("back reference") {
-                        "reference to non-existent subpattern"
-                    } else {
-                        inner
-                    }
-                } else {
-                    &msg
-                };
-                eprintln!("grep: {clean_msg}");
-                process::exit(2);
-            }
-        }
-    } else {
-        // BRE conversion already applied per-pattern above, so use the
-        // combined ERE pattern directly.
-        match Regex::new(&with_unicode_classes(&pattern)) {
-            Ok(re) => MatcherInner::Regex(re),
-            Err(e) => {
-                let msg = format!("{e}");
-                let clean = if msg.contains("invalid character class range") {
-                    "Invalid range end".to_string()
-                } else if msg.contains("nest") || pattern.len() > 1000 {
-                    "stack overflow".to_string()
-                } else {
-                    msg
-                };
-                eprintln!("grep: {clean}");
-                process::exit(2);
-            }
-        }
-    };
-
-    Matcher {
-        inner,
-        // For regex mode, word/line matching is usually in the pattern,
-        // except when empty patterns need Matcher-level handling
-        word_regexp: matcher_word,
-        line_regexp: matcher_line,
-    }
+    result
 }

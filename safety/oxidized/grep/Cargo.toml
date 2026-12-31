@@ -10,11 +10,13 @@ name = "grep"
 path = "src/main.rs"
 
 [dependencies]
+aho-corasick = "1"
 fancy-regex = "0.17"
 libc = "0.2"
 memmap2 = "0.9"
 oxidized-pcre2 = { package = "oxidized-pcre2", path = "../pcre2" }
 regex = "1"
+regex-automata = "0.4"
 walkdir = "2"
 
 [profile.release]

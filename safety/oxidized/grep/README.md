@@ -16,12 +16,13 @@
 A pure-Rust reimplementation of GNU `grep(1)` that aims to be output-compatible
 with the upstream tool.
 
-**Of the 128 tests of GNU grep 3.12, 94 pass, 5 skip themselves, 22 fail and 8 are not run** (see
+**Of the 128 tests of GNU grep 3.12, 109 pass, 5 skip themselves, 12 fail and 2 are not run** (see
 [below](#tests-that-fail)). Until 2026-12-31 this said that all pass: 53 had skipped themselves, most as the
 sandbox had no locales.
 
-Uses `oxidized-pcre2` (pure Rust) for `-P` (Perl-compatible) mode, `fancy-regex` for
-BRE/ERE backreferences, and the `regex` crate otherwise.
+Uses `oxidized-pcre2` (pure Rust) for `-P` (Perl-compatible) mode, `fancy-regex` for patterns with
+references such as `\1`, `aho-corasick` for text without special characters, and the automata of the `regex` crate
+otherwise. Of those the longest match is taken, as POSIX says.
 
 ## Building
 
@@ -55,16 +56,12 @@ They are not among the checks.
 - `-P` works on bytes, not on UTF-8, so `.` does not fit `é`: `pcre-ascii-digits`, `pcre-infloop`,
   `pcre-invalid-utf8-infloop`, `pcre-invalid-utf8-input`, `pcre-utf8`, `pcre-utf8-bug224`, `pcre-utf8-w`. And its
   limits are lower: `pcre-jitstack`
-- Other locales than UTF-8, and bytes that are not UTF-8: `backslash-s-vs-invalid-multibyte`, `encoding-error`,
-  `euc-mb`, `false-match-mb-non-utf8`, `invalid-multibyte-infloop`
-- Letters: `case-fold-titlecase`, `equiv-classes` (`[[=a=]]` fits only `a`), `hangul-syllable`, `utf8-bracket`
-- Time and memory: `100k-entries`, `backref-multibyte-slow`, `big-hole`, `long-pattern-perf`, `many-regex-performance`
+- Other locales than UTF-8 and C: `euc-mb`, `false-match-mb-non-utf8`
+- `equiv-classes`: `[[=a=]]` fits only `a`. It is one that GNU grep fails too, if it is built without the C library's patterns
+- `hangul-syllable`: the last 128 characters of Unicode, U+10FF80 and up, which nobody uses, do not fit `.`. They stand for bytes
+  that are not UTF-8
 
-Not run: `filename-lineno.pl`, `glibc-infloop`, `help-version`, `long-line-vs-2GiB-read`, `mb-non-UTF8-perf-Fw`,
-`mb-non-UTF8-performance`, `spencer1-locale`, `yesno`.
-
-A file name that is not UTF-8 is not found on the command line, and printed with other characters by `-r`.
-`a|ab` fits the first alternative and not the longest, which shows with `-o`.
+Not run: `filename-lineno.pl`, `help-version`.
 
 ## Supported features
 
@@ -77,12 +74,14 @@ All GNU grep 3.12 features exercised by the upstream test suite, including:
 - `-r`/`-R` recursive search with `--include`, `--exclude`, `--exclude-dir`
 - `-z` NUL-delimited I/O
 - `--color=always/never/auto` with `GREP_COLORS` support
-- Binary file detection, device-file skip (`-D skip`), `-a`/`--binary-files=text`
-- `-T`/`--initial-tab`, `--label`, `--line-buffered`
+- Binary file detection, device-file skip (`-D skip`), `-a`, `-I`, `--binary-files`
+- `-T`/`--initial-tab`, `--label`, `--line-buffered`, `--group-separator`
 
 ## Known limitations
 
-`\K` in `-P` mode is not supported, and with `--color` only what matches has a color.
+`\K` in `-P` mode is not supported.
+
+`[a-z]` is about the numbers of characters. For GNU grep `é` can be in it, which depends on the locale.
 
 Patterns with nested unbounded quantifiers (e.g. `((a+)*)+`) trigger a
 `MatchLimit`-style error in `-P` mode on non-trivial inputs, mirroring PCRE2's
@@ -104,5 +103,8 @@ safety/oxidized/grep/
     files.rs        # File and directory walking
     grep.rs         # Per-file matching, context, output formatting
     matcher.rs      # Pattern compilation and matching dispatch
-    pattern.rs      # BRE-to-ERE conversion and pattern validation
+    posix.rs        # The patterns of POSIX, for the regex crate
+    print.rs        # Lines, their prefixes and colors
+    glob.rs         # --include and --exclude
+    names.rs        # Bytes that are not UTF-8
 ```

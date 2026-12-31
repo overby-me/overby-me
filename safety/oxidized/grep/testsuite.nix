@@ -47,10 +47,11 @@ pkgs.runCommand "oxidized-grep-test-${name}" {
   touch "$TMPDIR/helper/progname.h"
   cc -I "$TMPDIR/helper" -o "$TMPDIR/bin/get-mb-cur-max" get-mb-cur-max.c
   export PERL=${pkgs.perl}/bin/perl
+  export AWK=${pkgs.gawk}/bin/gawk
   export RUN_EXPENSIVE_TESTS=yes
 
   # Put our grep first on PATH, but keep system tools available
-  export PATH="$TMPDIR/bin:${pkgs.coreutils}/bin:${pkgs.diffutils}/bin:${pkgs.gnused}/bin:${pkgs.gawk}/bin:${pkgs.bash}/bin:${pkgs.perl}/bin:${pkgs.gzip}/bin:/usr/bin:/bin"
+  export PATH="$TMPDIR/bin:${pkgs.coreutils}/bin:${pkgs.diffutils}/bin:${pkgs.gnused}/bin:${pkgs.gawk}/bin:${pkgs.bash}/bin:${pkgs.perl}/bin:${pkgs.gzip}/bin:${pkgs.findutils}/bin:/usr/bin:/bin"
 
   echo "Running grep test: ${name}"
 

@@ -62,11 +62,13 @@ dependencies = [
 name = "oxidized-grep"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "fancy-regex",
  "libc",
  "memmap2",
  "oxidized-pcre2",
  "regex",
+ "regex-automata",
  "walkdir",
 ]
 

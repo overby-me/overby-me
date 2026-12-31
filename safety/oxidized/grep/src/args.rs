@@ -1,120 +1,106 @@
-use std::env;
-use std::fs;
-use std::io::{self, Write};
+//! The options of grep.
+
+use std::io::{self, IsTerminal, Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process;
 
 use crate::long_options::LongOptions;
+use crate::names;
+use crate::print::{Colors, describe};
 
-/// Parsed command-line options matching GNU grep flags.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum Syntax {
+    #[default]
+    Basic,
+    Extended,
+    Fixed,
+    Perl,
+}
+
+/// What happens with a file that is not text.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum BinaryFiles {
+    /// Only a message says that something was found.
+    #[default]
+    Binary,
+    Text,
+    WithoutMatch,
+}
+
+/// What happens with a directory.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum Directories {
+    #[default]
+    Read,
+    Recurse,
+    Skip,
+}
+
+/// A pattern of `--include` or `--exclude`.
 #[derive(Clone)]
+pub(crate) struct NamePattern {
+    pub(crate) is_include: bool,
+    pub(crate) pattern: String,
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct Options {
     pub(crate) patterns: Vec<String>,
     pub(crate) files: Vec<PathBuf>,
-    // Matching control
-    pub(crate) extended_regexp: bool, // -E
-    pub(crate) fixed_strings: bool,   // -F
-    pub(crate) basic_regexp: bool,    // -G (default)
-    pub(crate) perl_regexp: bool,     // -P
-    pub(crate) ignore_case: bool,     // -i
-    pub(crate) invert_match: bool,    // -v
-    pub(crate) word_regexp: bool,     // -w
-    pub(crate) line_regexp: bool,     // -x
-    // Output control
-    pub(crate) count: bool,               // -c
-    pub(crate) files_with_matches: bool,  // -l
-    pub(crate) files_without_match: bool, // -L
-    pub(crate) max_count: Option<usize>,  // -m
-    pub(crate) only_matching: bool,       // -o
-    pub(crate) quiet: bool,               // -q
-    pub(crate) no_messages: bool,         // -s
-    pub(crate) line_number: bool,         // -n
-    pub(crate) with_filename: bool,       // -H
-    pub(crate) no_filename: bool,         // -h
-    pub(crate) byte_offset: bool,         // -b
-    pub(crate) null_separator: bool,      // -Z
-    // Context
-    pub(crate) after_context: usize,    // -A
-    pub(crate) before_context: usize,   // -B
-    pub(crate) context: usize,          // -C
-    pub(crate) context_requested: bool, // true if -A, -B, or -C was explicitly used
-    // File/directory
-    pub(crate) recursive: bool,             // -r/-R
-    pub(crate) dereference_recursive: bool, // -R only (follow symlinks during recursion)
-    pub(crate) include_glob: Vec<String>,
-    pub(crate) exclude_glob: Vec<String>,
-    pub(crate) include_is_strict: bool, // true if --include should be a strict whitelist
-    pub(crate) exclude_dir_glob: Vec<String>,
-    pub(crate) skip_devices: bool,     // -D skip
-    pub(crate) skip_directories: bool, // -d skip / --directories=skip
-    // Misc
-    pub(crate) label: String, // --label
-    pub(crate) color: ColorMode,
-    pub(crate) null_data: bool,     // -z
-    pub(crate) initial_tab: bool,   // -T
-    pub(crate) text_mode: bool,     // -a (treat binary as text)
-    pub(crate) match_color: String, // ANSI color code for matches (from GREP_COLORS/GREP_COLOR)
+    pub(crate) syntax: Syntax,
+    pub(crate) ignore_case: bool,
+    pub(crate) invert_match: bool,
+    pub(crate) word_regexp: bool,
+    pub(crate) line_regexp: bool,
+    pub(crate) count: bool,
+    pub(crate) files_with_matches: bool,
+    pub(crate) files_without_match: bool,
+    pub(crate) max_count: Option<usize>,
+    pub(crate) only_matching: bool,
+    pub(crate) quiet: bool,
+    /// Also if the output goes to `/dev/null`: then one match is enough too.
+    pub(crate) shows_nothing: bool,
+    pub(crate) no_messages: bool,
+    pub(crate) line_number: bool,
+    pub(crate) with_filename: bool,
+    pub(crate) byte_offset: bool,
+    pub(crate) null_separator: bool,
+    pub(crate) before_context: Option<usize>,
+    pub(crate) after_context: Option<usize>,
+    pub(crate) group_separator: Option<String>,
+    pub(crate) directories: Directories,
+    /// Symlinks below a directory are followed.
+    pub(crate) dereference: bool,
+    pub(crate) skip_devices: bool,
+    pub(crate) name_patterns: Vec<NamePattern>,
+    pub(crate) excluded_directories: Vec<String>,
+    /// The name of standard input.
+    pub(crate) label: String,
+    pub(crate) colors: Option<Colors>,
+    pub(crate) null_data: bool,
+    pub(crate) initial_tab: bool,
+    pub(crate) binary_files: BinaryFiles,
+    pub(crate) line_buffered: bool,
 }
 
-#[derive(Clone, PartialEq)]
-pub(crate) enum ColorMode {
-    Never,
-    Auto,
-    Always,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            patterns: Vec::new(),
-            files: Vec::new(),
-            extended_regexp: false,
-            fixed_strings: false,
-            basic_regexp: true,
-            perl_regexp: false,
-            ignore_case: false,
-            invert_match: false,
-            word_regexp: false,
-            line_regexp: false,
-            count: false,
-            files_with_matches: false,
-            files_without_match: false,
-            max_count: None,
-            only_matching: false,
-            quiet: false,
-            no_messages: false,
-            line_number: false,
-            with_filename: false,
-            no_filename: false,
-            byte_offset: false,
-            null_separator: false,
-            after_context: 0,
-            before_context: 0,
-            context: 0,
-            context_requested: false,
-            recursive: false,
-            dereference_recursive: false,
-            include_glob: Vec::new(),
-            exclude_glob: Vec::new(),
-            include_is_strict: true,
-            exclude_dir_glob: Vec::new(),
-            skip_devices: false,
-            skip_directories: false,
-            label: "(standard input)".to_string(),
-            color: ColorMode::Auto,
-            null_data: false,
-            initial_tab: false,
-            text_mode: false,
-            match_color: "01;31".to_string(),
-        }
+impl Options {
+    pub(crate) fn lists_files(&self) -> bool {
+        self.files_with_matches || self.files_without_match
     }
 }
 
 /// Split a pattern string on newlines, as GNU grep does for -e patterns.
 pub(crate) fn add_patterns(patterns: &mut Vec<String>, pattern: &str) {
-    for p in pattern.split('\n') {
-        patterns.push(p.to_string());
-    }
+    // The arguments are names of files as well, so they were not read by the locale.
+    let pattern = names::decode_content(&names::encode(pattern));
+    patterns.extend(pattern.split('\n').map(str::to_string));
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("grep: {message}");
+    process::exit(2);
 }
 
 const LONG_OPTIONS: LongOptions = LongOptions {
@@ -144,6 +130,7 @@ const LONG_OPTIONS: LongOptions = LongOptions {
         "files-with-matches",
         "files-without-match",
         "fixed-strings",
+        "group-separator=",
         "help",
         "ignore-case",
         "include=",
@@ -155,6 +142,7 @@ const LONG_OPTIONS: LongOptions = LongOptions {
         "line-regexp",
         "max-count=",
         "no-filename",
+        "no-group-separator",
         "no-ignore-case",
         "no-messages",
         "null",
@@ -172,452 +160,335 @@ const LONG_OPTIONS: LongOptions = LongOptions {
     ],
 };
 
-fn add_patterns_from_file(patterns: &mut Vec<String>, path: &str) {
-    let content = if path == "-" {
-        io::read_to_string(io::stdin())
+/// The option with one letter for a long one, if there is any.
+fn short_for(name: &str) -> Option<char> {
+    Some(match name {
+        "after-context" => 'A',
+        "before-context" => 'B',
+        "context" => 'C',
+        "devices" => 'D',
+        "extended-regexp" => 'E',
+        "fixed-strings" => 'F',
+        "basic-regexp" => 'G',
+        "perl-regexp" => 'P',
+        "with-filename" => 'H',
+        "files-without-match" => 'L',
+        "dereference-recursive" => 'R',
+        "initial-tab" => 'T',
+        "binary" => 'U',
+        "version" => 'V',
+        "null" => 'Z',
+        "text" => 'a',
+        "byte-offset" => 'b',
+        "count" => 'c',
+        "directories" => 'd',
+        "regexp" => 'e',
+        "file" => 'f',
+        "no-filename" => 'h',
+        "ignore-case" => 'i',
+        "files-with-matches" => 'l',
+        "max-count" => 'm',
+        "line-number" => 'n',
+        "only-matching" => 'o',
+        "quiet" | "silent" => 'q',
+        "recursive" => 'r',
+        "no-messages" => 's',
+        "invert-match" => 'v',
+        "word-regexp" => 'w',
+        "line-regexp" => 'x',
+        "null-data" => 'z',
+        _ => return None,
+    })
+}
+
+fn read_file(path: &str) -> String {
+    let mut content = Vec::new();
+    let result = if path == "-" {
+        io::stdin().lock().read_to_end(&mut content).map(drop)
     } else {
-        fs::read_to_string(path)
+        std::fs::read(names::to_path(path)).map(|read| content = read)
     };
-    match content {
-        Ok(content) => patterns.extend(content.lines().map(str::to_string)),
-        Err(e) => {
-            eprintln!("grep: {path}: {e}");
-            process::exit(2);
+    if let Err(e) = result {
+        fail(&format!("{}: {}", names::printable(path), describe(&e)));
+    }
+    names::decode_content(&content)
+}
+
+/// The largest one stands for all that are larger.
+fn number(text: &str) -> Option<i64> {
+    let digits = text.trim_start().trim_start_matches(['+', '-']);
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let is_negative = text.trim_start().starts_with('-');
+    let number: i64 = digits.parse().unwrap_or(i64::MAX);
+    Some(if is_negative { -number } else { number })
+}
+
+fn context_length(text: &str) -> usize {
+    match number(text).map(usize::try_from) {
+        Some(Ok(length)) => length,
+        _ => fail(&format!("{text}: invalid context length argument")),
+    }
+}
+
+/// What a single option says about something that others say as well, until all of them are read.
+#[derive(Default)]
+struct Choices {
+    syntax: Option<Syntax>,
+    context: Option<usize>,
+    with_filename: Option<bool>,
+    has_pattern: bool,
+    color: Color,
+}
+
+#[derive(Default, PartialEq)]
+enum Color {
+    #[default]
+    Never,
+    Always,
+    OnTerminal,
+}
+
+impl Options {
+    fn set_short(&mut self, option: char, value: &str, choices: &mut Choices) {
+        let mut syntax = |new: Syntax| match choices.syntax.replace(new) {
+            Some(old) if old != new => fail("conflicting matchers specified"),
+            _ => {}
+        };
+        match option {
+            'E' => syntax(Syntax::Extended),
+            'F' => syntax(Syntax::Fixed),
+            'G' => syntax(Syntax::Basic),
+            'P' => syntax(Syntax::Perl),
+            'A' => self.after_context = Some(context_length(value)),
+            'B' => self.before_context = Some(context_length(value)),
+            'C' => choices.context = Some(context_length(value)),
+            'D' => match value {
+                "read" => self.skip_devices = false,
+                "skip" => self.skip_devices = true,
+                _ => fail("unknown devices method"),
+            },
+            'H' => choices.with_filename = Some(true),
+            'h' => choices.with_filename = Some(false),
+            'I' => self.binary_files = BinaryFiles::WithoutMatch,
+            'L' => (self.files_with_matches, self.files_without_match) = (false, true),
+            'l' => (self.files_with_matches, self.files_without_match) = (true, false),
+            'T' => self.initial_tab = true,
+            // There is nothing to do for it on Linux.
+            'U' => {}
+            'V' => {
+                println!("grep (oxidized-grep) {}", env!("CARGO_PKG_VERSION"));
+                process::exit(0);
+            }
+            'Z' => self.null_separator = true,
+            'a' => self.binary_files = BinaryFiles::Text,
+            'b' => self.byte_offset = true,
+            'c' => self.count = true,
+            'd' => {
+                self.directories = match value {
+                    "read" => Directories::Read,
+                    "recurse" => Directories::Recurse,
+                    "skip" => Directories::Skip,
+                    _ => fail(&format!("invalid argument '{value}' for '--directories'")),
+                }
+            }
+            'e' => {
+                add_patterns(&mut self.patterns, value);
+                choices.has_pattern = true;
+            }
+            'f' => {
+                self.patterns
+                    .extend(read_file(value).lines().map(str::to_string));
+                choices.has_pattern = true;
+            }
+            'i' | 'y' => self.ignore_case = true,
+            'm' => match number(value) {
+                // One below zero stands for no limit.
+                Some(count) => self.max_count = usize::try_from(count).ok(),
+                None => fail("invalid max count"),
+            },
+            'n' => self.line_number = true,
+            'o' => self.only_matching = true,
+            'q' => self.quiet = true,
+            'R' | 'r' => {
+                self.directories = Directories::Recurse;
+                self.dereference = option == 'R';
+            }
+            's' => self.no_messages = true,
+            'v' => self.invert_match = true,
+            'w' => self.word_regexp = true,
+            'x' => self.line_regexp = true,
+            'z' => self.null_data = true,
+            _ => {
+                eprintln!("grep: invalid option -- '{option}'");
+                eprintln!("Try 'grep --help' for more information.");
+                process::exit(2);
+            }
+        }
+    }
+
+    fn set_long(&mut self, name: &str, value: &str, choices: &mut Choices) {
+        if let Some(option) = short_for(name) {
+            return self.set_short(option, value, choices);
+        }
+        let mut add_name = |is_include, pattern: &str| {
+            let pattern = pattern.to_string();
+            self.name_patterns.push(NamePattern {
+                is_include,
+                pattern,
+            });
+        };
+        match name {
+            "binary-files" => {
+                self.binary_files = match value {
+                    "binary" => BinaryFiles::Binary,
+                    "text" => BinaryFiles::Text,
+                    "without-match" => BinaryFiles::WithoutMatch,
+                    _ => fail("unknown binary-files type"),
+                }
+            }
+            "color" | "colour" => {
+                choices.color = match &value.to_lowercase()[..] {
+                    "always" | "yes" | "force" => Color::Always,
+                    "never" | "no" | "none" => Color::Never,
+                    "" | "auto" | "tty" | "if-tty" => Color::OnTerminal,
+                    _ => {
+                        print_usage();
+                        process::exit(0);
+                    }
+                }
+            }
+            "exclude" => add_name(false, value),
+            "include" => add_name(true, value),
+            "exclude-from" => read_file(value)
+                .lines()
+                .for_each(|line| add_name(false, line)),
+            "exclude-dir" => self
+                .excluded_directories
+                .push(value.trim_end_matches('/').to_string()),
+            "group-separator" => self.group_separator = Some(value.to_string()),
+            "no-group-separator" => self.group_separator = None,
+            "label" => self.label = value.to_string(),
+            "line-buffered" => self.line_buffered = true,
+            "no-ignore-case" => self.ignore_case = false,
+            "help" => {
+                print_usage();
+                process::exit(0);
+            }
+            _ => fail(&format!("unrecognized option '--{name}'")),
         }
     }
 }
 
 pub(crate) fn parse_args() -> Options {
-    let args: Vec<String> =
-        LONG_OPTIONS.complete(env::args_os().map(|a| a.to_string_lossy().into_owned()));
-    let mut opts = Options::default();
-    // Links to grep, with these names.
+    let args: Vec<String> = LONG_OPTIONS.complete(names::arguments());
+    let mut opts = Options {
+        label: "(standard input)".to_string(),
+        group_separator: Some("--".to_string()),
+        ..Options::default()
+    };
+    let mut choices = Choices::default();
     match args.first().and_then(|name| name.rsplit('/').next()) {
-        Some("egrep") => opts.extended_regexp = true,
-        Some("fgrep") => opts.fixed_strings = true,
+        Some("egrep") => choices.syntax = Some(Syntax::Extended),
+        Some("fgrep") => choices.syntax = Some(Syntax::Fixed),
         _ => {}
     }
-    let mut i = 1;
-    let mut pattern_set = false;
-    let mut explicit_filename = None;
-
-    while i < args.len() {
-        let arg = &args[i];
-
+    let mut operands = Vec::new();
+    let mut rest = args.into_iter().skip(1);
+    while let Some(arg) = rest.next() {
         if arg == "--" {
-            i += 1;
-            // Everything after -- is files, and a pattern before them if there is none yet
-            if !pattern_set && i < args.len() {
-                add_patterns(&mut opts.patterns, &args[i]);
-                pattern_set = true;
-                i += 1;
-            }
-            while i < args.len() {
-                opts.files.push(PathBuf::from(&args[i]));
-                i += 1;
-            }
+            operands.extend(rest);
             break;
         }
-
-        if arg == "--version" || arg == "-V" {
-            println!("grep (oxidized-grep) {}", env!("CARGO_PKG_VERSION"));
-            std::process::exit(0);
-        }
-
         if let Some(long) = arg.strip_prefix("--") {
-            match long {
-                "extended-regexp" => opts.extended_regexp = true,
-                "fixed-strings" => opts.fixed_strings = true,
-                "basic-regexp" => opts.basic_regexp = true,
-                "perl-regexp" => opts.perl_regexp = true,
-                "ignore-case" => opts.ignore_case = true,
-                "no-ignore-case" => opts.ignore_case = false,
-                "invert-match" => opts.invert_match = true,
-                "word-regexp" => opts.word_regexp = true,
-                "line-regexp" => opts.line_regexp = true,
-                "count" => opts.count = true,
-                "files-with-matches" => opts.files_with_matches = true,
-                "files-without-match" => opts.files_without_match = true,
-                "only-matching" => opts.only_matching = true,
-                "quiet" | "silent" => opts.quiet = true,
-                "no-messages" => opts.no_messages = true,
-                "line-buffered" => {} // accepted but no-op (stdout is already line-buffered)
-                "line-number" => opts.line_number = true,
-                "with-filename" => {
-                    opts.with_filename = true;
-                    explicit_filename = Some(true);
-                }
-                "no-filename" => {
-                    opts.no_filename = true;
-                    explicit_filename = Some(false);
-                }
-                "byte-offset" => opts.byte_offset = true,
-                "null" => opts.null_separator = true,
-                "text" => opts.text_mode = true,
-                "initial-tab" => opts.initial_tab = true,
-                _ if long.starts_with("binary-files=") => {
-                    let val = long.strip_prefix("binary-files=").unwrap();
-                    match val {
-                        "text" => opts.text_mode = true,
-                        "without-match" => {} // suppress binary matches
-                        _ => {}               // "binary" is the default
-                    }
-                }
-                _ if long.starts_with("devices=") => {
-                    let val = long.strip_prefix("devices=").unwrap();
-                    if val == "skip" {
-                        opts.skip_devices = true;
-                    }
-                }
-                _ if long.starts_with("directories=") => {
-                    let val = long.strip_prefix("directories=").unwrap();
-                    match val {
-                        "recurse" => opts.recursive = true,
-                        "skip" => opts.skip_directories = true,
-                        _ => {} // "read" is default
-                    }
-                }
-                "binary" => {} // there is nothing to do for it on Linux
-                "null-data" => opts.null_data = true,
-                "recursive" => opts.recursive = true,
-                "dereference-recursive" => {
-                    opts.recursive = true;
-                    opts.dereference_recursive = true;
-                }
-                _ if long.starts_with("regexp=") => {
-                    add_patterns(&mut opts.patterns, long.strip_prefix("regexp=").unwrap());
-                    pattern_set = true;
-                }
-                _ if long.starts_with("file=") => {
-                    add_patterns_from_file(&mut opts.patterns, long.strip_prefix("file=").unwrap());
-                    pattern_set = true;
-                }
-                _ if long.starts_with("exclude-from=") => {
-                    add_patterns_from_file(
-                        &mut opts.exclude_glob,
-                        long.strip_prefix("exclude-from=").unwrap(),
-                    );
-                }
-                _ if long.starts_with("max-count=") => {
-                    let n = long.strip_prefix("max-count=").unwrap();
-                    opts.max_count = Some(n.parse().unwrap_or(0));
-                }
-                _ if long.starts_with("after-context=") => {
-                    let n = long.strip_prefix("after-context=").unwrap();
-                    opts.after_context = n.parse().unwrap_or(0);
-                    opts.context_requested = true;
-                }
-                _ if long.starts_with("before-context=") => {
-                    let n = long.strip_prefix("before-context=").unwrap();
-                    opts.before_context = n.parse().unwrap_or(0);
-                    opts.context_requested = true;
-                }
-                _ if long.starts_with("context=") => {
-                    let n = long.strip_prefix("context=").unwrap();
-                    opts.context = n.parse().unwrap_or(0);
-                    opts.context_requested = true;
-                }
-                _ if long.starts_with("label=") => {
-                    opts.label = long.strip_prefix("label=").unwrap().to_string();
-                }
-                _ if long.starts_with("color=") || long.starts_with("colour=") => {
-                    let val = long.split('=').nth(1).unwrap_or("auto");
-                    opts.color = match val {
-                        "always" => ColorMode::Always,
-                        "never" => ColorMode::Never,
-                        _ => ColorMode::Auto,
-                    };
-                }
-                "color" | "colour" => opts.color = ColorMode::Auto,
-                _ if long.starts_with("include=") => {
-                    // If any --exclude appeared before this --include,
-                    // include is non-strict (files not matching include are still considered)
-                    if !opts.exclude_glob.is_empty() && opts.include_glob.is_empty() {
-                        opts.include_is_strict = false;
-                    }
-                    opts.include_glob
-                        .push(long.strip_prefix("include=").unwrap().to_string());
-                }
-                _ if long.starts_with("exclude=") => {
-                    opts.exclude_glob
-                        .push(long.strip_prefix("exclude=").unwrap().to_string());
-                }
-                _ if long.starts_with("exclude-dir=") => {
-                    let dir = long.strip_prefix("exclude-dir=").unwrap();
-                    // Strip trailing / for matching
-                    opts.exclude_dir_glob
-                        .push(dir.trim_end_matches('/').to_string());
-                }
-                "version" => {
-                    println!("grep (oxidized-grep) 0.1.0");
-                    process::exit(0);
-                }
-                "help" => {
-                    print_usage();
-                    process::exit(0);
-                }
-                _ => {
-                    eprintln!("grep: unrecognized option '--{long}'");
-                    process::exit(2);
-                }
-            }
-            i += 1;
+            let (name, value) = long.split_once('=').unwrap_or((long, ""));
+            opts.set_long(name, value, &mut choices);
             continue;
         }
-
-        // Handle -NUM shorthand for -C NUM (e.g., -3 means -C 3)
-        if arg.starts_with('-') && arg.len() > 1 && arg[1..].chars().all(|c| c.is_ascii_digit()) {
-            if let Ok(n) = arg[1..].parse::<usize>() {
-                opts.context = n;
-                opts.after_context = n;
-                opts.before_context = n;
-                opts.context_requested = true;
-            }
-            i += 1;
+        let Some(short) = arg.strip_prefix('-').filter(|short| !short.is_empty()) else {
+            operands.push(arg);
             continue;
-        }
-
-        if arg.starts_with('-') && arg.len() > 1 {
-            let chars: Vec<char> = arg[1..].chars().collect();
-            let mut j = 0;
-            while j < chars.len() {
-                match chars[j] {
-                    'E' => opts.extended_regexp = true,
-                    'F' => opts.fixed_strings = true,
-                    'G' => opts.basic_regexp = true,
-                    'P' => opts.perl_regexp = true,
-                    'i' | 'y' => opts.ignore_case = true,
-                    'v' => opts.invert_match = true,
-                    'w' => opts.word_regexp = true,
-                    'x' => opts.line_regexp = true,
-                    'c' => opts.count = true,
-                    'l' => opts.files_with_matches = true,
-                    'L' => opts.files_without_match = true,
-                    'o' => opts.only_matching = true,
-                    'q' => opts.quiet = true,
-                    's' => opts.no_messages = true,
-                    'n' => opts.line_number = true,
-                    'H' => {
-                        opts.with_filename = true;
-                        opts.no_filename = false;
-                        explicit_filename = Some(true);
-                    }
-                    'h' => {
-                        opts.no_filename = true;
-                        opts.with_filename = false;
-                        explicit_filename = Some(false);
-                    }
-                    'b' => opts.byte_offset = true,
-                    'Z' => opts.null_separator = true,
-                    'a' => opts.text_mode = true,
-                    'D' => {
-                        // -D ACTION: skip or read device files
-                        let rest: String = chars[j + 1..].iter().collect();
-                        let action = if rest.is_empty() {
-                            i += 1;
-                            if i < args.len() {
-                                args[i].as_str()
-                            } else {
-                                "read"
-                            }
-                        } else {
-                            &rest
-                        };
-                        if action == "skip" {
-                            opts.skip_devices = true;
-                        }
-                        j = chars.len();
-                        continue;
-                    }
-                    'T' => opts.initial_tab = true,
-                    'z' => opts.null_data = true,
-                    'd' => {
-                        // -d ACTION: recurse, skip, read
-                        let rest: String = chars[j + 1..].iter().collect();
-                        let action = if rest.is_empty() {
-                            i += 1;
-                            if i < args.len() {
-                                args[i].as_str()
-                            } else {
-                                "read"
-                            }
-                        } else {
-                            &rest
-                        };
-                        match action {
-                            "recurse" => opts.recursive = true,
-                            "skip" => opts.skip_directories = true,
-                            _ => {}
-                        }
-                        j = chars.len();
-                        continue;
-                    }
-                    'r' => opts.recursive = true,
-                    'R' => {
-                        opts.recursive = true;
-                        opts.dereference_recursive = true;
-                    }
-                    'e' => {
-                        // -e PATTERN (rest of chars or next arg)
-                        let rest: String = chars[j + 1..].iter().collect();
-                        if rest.is_empty() {
-                            i += 1;
-                            if i < args.len() {
-                                add_patterns(&mut opts.patterns, &args[i]);
-                            }
-                        } else {
-                            add_patterns(&mut opts.patterns, &rest);
-                        }
-                        pattern_set = true;
-                        j = chars.len(); // consumed rest
-                        continue;
-                    }
-                    'f' => {
-                        // -f FILE
-                        let rest: String = chars[j + 1..].iter().collect();
-                        let path = if rest.is_empty() {
-                            i += 1;
-                            if i < args.len() {
-                                &args[i]
-                            } else {
-                                eprintln!("grep: option requires an argument -- 'f'");
-                                process::exit(2);
-                            }
-                        } else {
-                            &rest
-                        };
-                        add_patterns_from_file(&mut opts.patterns, path);
-                        pattern_set = true;
-                        j = chars.len();
-                        continue;
-                    }
-                    'm' => {
-                        let rest: String = chars[j + 1..].iter().collect();
-                        if rest.is_empty() {
-                            i += 1;
-                            if i < args.len() {
-                                opts.max_count = Some(args[i].parse().unwrap_or(0));
-                            }
-                        } else {
-                            opts.max_count = Some(rest.parse().unwrap_or(0));
-                        }
-                        j = chars.len();
-                        continue;
-                    }
-                    'A' => {
-                        let rest: String = chars[j + 1..].iter().collect();
-                        if rest.is_empty() {
-                            i += 1;
-                            if i < args.len() {
-                                opts.after_context = args[i].parse().unwrap_or(0);
-                            }
-                        } else {
-                            opts.after_context = rest.parse().unwrap_or(0);
-                        }
-                        opts.context_requested = true;
-                        j = chars.len();
-                        continue;
-                    }
-                    'B' => {
-                        let rest: String = chars[j + 1..].iter().collect();
-                        if rest.is_empty() {
-                            i += 1;
-                            if i < args.len() {
-                                opts.before_context = args[i].parse().unwrap_or(0);
-                            }
-                        } else {
-                            opts.before_context = rest.parse().unwrap_or(0);
-                        }
-                        opts.context_requested = true;
-                        j = chars.len();
-                        continue;
-                    }
-                    'C' => {
-                        let rest: String = chars[j + 1..].iter().collect();
-                        if rest.is_empty() {
-                            i += 1;
-                            if i < args.len() {
-                                opts.context = args[i].parse().unwrap_or(0);
-                            }
-                        } else {
-                            opts.context = rest.parse().unwrap_or(0);
-                        }
-                        opts.context_requested = true;
-                        j = chars.len();
-                        continue;
-                    }
-                    _ => {
-                        eprintln!("grep: invalid option -- '{}'", chars[j]);
-                        process::exit(2);
-                    }
-                }
-                j += 1;
+        };
+        let mut digits = String::new();
+        for (at, option) in short.char_indices() {
+            if option.is_ascii_digit() {
+                digits.push(option);
+                choices.context = Some(context_length(&digits));
+                continue;
             }
-            i += 1;
-            continue;
-        }
-
-        // Positional arguments
-        if !pattern_set && opts.patterns.is_empty() {
-            add_patterns(&mut opts.patterns, arg);
-            pattern_set = true;
-        } else {
-            opts.files.push(PathBuf::from(arg));
-        }
-        i += 1;
-    }
-
-    if opts.patterns.is_empty() && !pattern_set {
-        eprintln!("grep: no pattern specified");
-        eprintln!("Try 'grep --help' for more information.");
-        process::exit(2);
-    }
-    // If patterns is empty but pattern_set is true (e.g. -f /dev/null), let main
-    // handle it via the skip-read optimization — this preserves -L output.
-
-    // Context defaults
-    if opts.context > 0 {
-        if opts.after_context == 0 {
-            opts.after_context = opts.context;
-        }
-        if opts.before_context == 0 {
-            opts.before_context = opts.context;
-        }
-    }
-
-    // Filename display: default to showing filenames when multiple files
-    if explicit_filename.is_none() {
-        let multi = opts.files.len() > 1 || opts.recursive;
-        opts.with_filename = multi;
-        opts.no_filename = !multi;
-    }
-
-    // Handle GREP_COLORS and GREP_COLOR environment variables
-    if let Ok(colors) = env::var("GREP_COLORS") {
-        for part in colors.split(':') {
-            if let Some(val) = part.strip_prefix("mt=") {
-                opts.match_color = val.to_string();
-            } else if let Some(val) = part.strip_prefix("ms=") {
-                opts.match_color = val.to_string();
+            digits.clear();
+            if !LONG_OPTIONS.short_with_value.contains(option) {
+                opts.set_short(option, "", &mut choices);
+                continue;
             }
+            let attached = &short[at + option.len_utf8()..];
+            let value = Some(attached.to_string()).filter(|value| !value.is_empty());
+            let Some(value) = value.or_else(|| rest.next()) else {
+                eprintln!("grep: option requires an argument -- '{option}'");
+                eprintln!("Try 'grep --help' for more information.");
+                process::exit(2);
+            };
+            opts.set_short(option, &value, &mut choices);
+            break;
         }
     }
-    if let Ok(color) = env::var("GREP_COLOR") {
-        // GREP_COLOR is deprecated — emit warning and use it if GREP_COLORS
-        // doesn't set mt=
-        eprintln!(
-            "grep: warning: GREP_COLOR='{}' is deprecated; use GREP_COLORS='mt={}'",
-            color, color
-        );
-        // GREP_COLOR sets mt= if not already set by GREP_COLORS
-        if env::var("GREP_COLORS").is_err()
-            || !env::var("GREP_COLORS").unwrap_or_default().contains("mt=")
-        {
-            opts.match_color = color;
-        }
+    let mut operands = operands.into_iter();
+    if !choices.has_pattern {
+        let Some(pattern) = operands.next() else {
+            eprintln!("Usage: grep [OPTION]... PATTERNS [FILE]...");
+            eprintln!("Try 'grep --help' for more information.");
+            process::exit(2);
+        };
+        add_patterns(&mut opts.patterns, &pattern);
     }
-
+    opts.files = operands.map(|name| names::to_path(&name)).collect();
+    finish(&mut opts, &choices);
     opts
+}
+
+/// What follows from several options together.
+fn finish(opts: &mut Options, choices: &Choices) {
+    opts.syntax = choices.syntax.unwrap_or_default();
+    if opts.patterns.is_empty() {
+        // An empty file with patterns fits nothing, and an empty pattern everything.
+        opts.patterns.push(String::new());
+        opts.invert_match = !opts.invert_match;
+        (opts.word_regexp, opts.line_regexp) = (false, false);
+    }
+    opts.after_context = opts.after_context.or(choices.context);
+    opts.before_context = opts.before_context.or(choices.context);
+    let output = io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .map(std::fs::File::from);
+    let output = output.and_then(|file| file.metadata());
+    let null = std::fs::metadata("/dev/null");
+    let is_null = matches!((output, null), (Ok(output), Ok(null)) if output.rdev() == null.rdev() && output.rdev() != 0);
+    opts.shows_nothing = opts.quiet || is_null;
+    // Of these three the first one counts: `-q`, the names of files, `-c`.
+    if opts.shows_nothing {
+        (opts.files_with_matches, opts.files_without_match) = (false, false);
+    }
+    opts.count &= !opts.shows_nothing && !opts.lists_files();
+    let is_recursive = opts.directories == Directories::Recurse;
+    let is_only_file =
+        opts.files.len() < 2 && !opts.files.first().is_some_and(|file| file.is_dir());
+    opts.with_filename = choices.with_filename.unwrap_or(match opts.files.len() {
+        0 => is_recursive,
+        1 => is_recursive && !is_only_file,
+        _ => true,
+    });
+    let has_colors = match choices.color {
+        Color::Never => false,
+        Color::Always => true,
+        Color::OnTerminal => {
+            io::stdout().is_terminal() && std::env::var("TERM").is_ok_and(|term| term != "dumb")
+        }
+    };
+    if has_colors {
+        opts.colors = Some(Colors::from_environment());
+    }
 }
 
 pub(crate) fn print_usage() {
@@ -661,7 +532,10 @@ pub(crate) fn print_usage() {
     outln!("  -C, --context=NUM         print NUM lines of output context");
     if err || out.flush().is_err() {
         drop(out);
-        eprintln!("grep: write error: {}", io::Error::last_os_error());
+        eprintln!(
+            "grep: write error: {}",
+            describe(&io::Error::last_os_error())
+        );
         process::exit(2);
     }
 }
