@@ -355,5 +355,13 @@
         value = pkgs: import ./testsuite.nix {inherit pkgs name;};
       })
       testNames
-    );
+    )
+    // {
+      # The same tree, packed and unpacked by GNU tar and by ours. As root: ../nixos/utilities-test.nix.
+      compare = pkgs:
+        pkgs.runCommand "oxidized-tar-compare" {nativeBuildInputs = [pkgs.nushell];} ''
+          HOME=$TMPDIR nu --no-config-file ${./compare.nu} ${pkgs.gnutar}/bin/tar ${pkgs.oxidized-tar}/bin/tar
+          touch $out
+        '';
+    };
 }

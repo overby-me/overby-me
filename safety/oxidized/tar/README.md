@@ -209,6 +209,9 @@ including:
 
 ## Known limitations
 
+- These options are accepted and do nothing: `--one-file-system`, `--xattrs`, `--acls`, `--selinux`, `--keep-newer-files`,
+  `--unlink-first`, `--recursive-unlink`, `--overwrite`, `--totals`, `--atime-preserve`, `--checkpoint` without an action, and `-w`.
+  Do not use this tar for backups that need extended attributes or access control lists.
 - A handful of tests (`exclude05`, `sptrdiff01`, `sptrcreat`,
   `sparse03/05/06`, sparse-MV cluster) are wall-clock heavy: 200 MB
   sparse round-trips with checkpoint sync, run three times each

@@ -6,6 +6,9 @@ use std::process;
 
 use regex::Regex;
 
+mod long_options;
+mod sigpipe;
+
 use bzip2::read::BzDecoder;
 use bzip2::write::BzEncoder;
 use flate2::read::GzDecoder;
@@ -36,6 +39,16 @@ fn detect_from_extension(path: &str) -> Compression {
         Compression::Xz
     } else {
         Compression::None
+    }
+}
+
+/// Formats for which there is no library here, as GNU tar has none for any.
+fn program_from_magic(start: &[u8]) -> Option<&'static str> {
+    match start {
+        [0x28, 0xB5, 0x2F, 0xFD, ..] => Some("zstd"),
+        [b'L', b'Z', b'I', b'P', ..] => Some("lzip"),
+        [0x5D, 0, 0, ..] => Some("lzma"),
+        _ => None,
     }
 }
 
@@ -794,6 +807,10 @@ impl<'a> ExcludeFilter<'a> {
     }
 
     fn matches(&self, path: &str) -> bool {
+        path_and_parents(path).any(|path| self.matches_itself(path))
+    }
+
+    fn matches_itself(&self, path: &str) -> bool {
         let trimmed = path.trim_end_matches('/');
         if self.exact_paths.contains(trimmed) {
             return true;
@@ -844,7 +861,19 @@ fn exclude_entry_matches(exc: &ExcludeEntry, path: &str) -> bool {
     }
 }
 
+/// A path and the directories above it. What is in an excluded directory is excluded as well.
+fn path_and_parents(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/')
+        .map(|(at, _)| &path[..at])
+        .filter(|parent| !parent.is_empty())
+        .chain([path])
+}
+
 fn is_excluded(path: &str, excludes: &[ExcludeEntry]) -> bool {
+    !excludes.is_empty() && path_and_parents(path).any(|path| is_excluded_itself(path, excludes))
+}
+
+fn is_excluded_itself(path: &str, excludes: &[ExcludeEntry]) -> bool {
     for exc in excludes {
         // Anchored matches require the pattern to cover the whole path;
         // unanchored matches also check the basename and each interior
@@ -950,7 +979,9 @@ fn apply_mode_change(current: u32, changes: &str) -> u32 {
                 'r' => bits |= 4,
                 'w' => bits |= 2,
                 'x' => bits |= 1,
-                's' | 't' | 'X' => {} // Ignore setuid/setgid/sticky/conditional
+                // For directories, and what somebody can execute already.
+                'X' if current & 0o170000 == 0o040000 || current & 0o111 != 0 => bits |= 1,
+                's' | 't' | 'X' => {} // Ignore setuid/setgid/sticky
                 _ => break,
             }
         }
@@ -998,6 +1029,180 @@ fn apply_mode_to_path(path: &std::path::Path, mode_str: &str) -> io::Result<()> 
 // Argument parsing
 // ---------------------------------------------------------------------------
 
+/// All that GNU tar has. Not all of them are supported.
+const LONG_OPTIONS: &[&str] = &[
+    "absolute-names",
+    "acls",
+    "add-file=",
+    "after-date=",
+    "anchored",
+    "append",
+    "atime-preserve=?",
+    "auto-compress",
+    "backup=?",
+    "blocking-factor=",
+    "block-number",
+    "bzip2",
+    "catenate",
+    "check-device",
+    "check-links",
+    "checkpoint=?",
+    "checkpoint-action=",
+    "clamp-mtime",
+    "compare",
+    "compress",
+    "concatenate",
+    "confirmation",
+    "create",
+    "delay-directory-restore",
+    "delete",
+    "dereference",
+    "diff",
+    "directory=",
+    "exclude=",
+    "exclude-backups",
+    "exclude-caches",
+    "exclude-caches-all",
+    "exclude-caches-under",
+    "exclude-from=",
+    "exclude-ignore=",
+    "exclude-ignore-recursive=",
+    "exclude-tag=",
+    "exclude-tag-all=",
+    "exclude-tag-under=",
+    "exclude-vcs",
+    "exclude-vcs-ignores",
+    "extract",
+    "file=",
+    "files-from=",
+    "force-local",
+    "format=",
+    "full-time",
+    "get",
+    "group=",
+    "group-map=",
+    "gunzip",
+    "gzip",
+    "hard-dereference",
+    "help",
+    "hole-detection=",
+    "ignore-case",
+    "ignore-command-error",
+    "ignore-failed-read",
+    "ignore-zeros",
+    "incremental",
+    "index-file=",
+    "info-script=",
+    "interactive",
+    "keep-directory-symlink",
+    "keep-newer-files",
+    "keep-old-files",
+    "label=",
+    "level=",
+    "list",
+    "listed-incremental=",
+    "lzip",
+    "lzma",
+    "lzop",
+    "mode=",
+    "mtime=",
+    "multi-volume",
+    "newer=",
+    "newer-mtime=",
+    "new-volume-script=",
+    "no-acls",
+    "no-anchored",
+    "no-auto-compress",
+    "no-check-device",
+    "no-delay-directory-restore",
+    "no-ignore-case",
+    "no-ignore-command-error",
+    "no-null",
+    "no-overwrite-dir",
+    "no-quote-chars=",
+    "no-recursion",
+    "no-same-owner",
+    "no-same-permissions",
+    "no-seek",
+    "no-selinux",
+    "no-unquote",
+    "no-verbatim-files-from",
+    "no-wildcards",
+    "no-wildcards-match-slash",
+    "no-xattrs",
+    "null",
+    "numeric-owner",
+    "occurrence=?",
+    "old-archive",
+    "one-file-system",
+    "one-top-level=?",
+    "overwrite",
+    "overwrite-dir",
+    "owner=",
+    "owner-map=",
+    "pax-option=",
+    "portability",
+    "posix",
+    "preserve-order",
+    "preserve-permissions",
+    "quote-chars=",
+    "quoting-style=",
+    "read-full-records",
+    "record-size=",
+    "recursion",
+    "recursive-unlink",
+    "remove-files",
+    "restrict",
+    "rmt-command=",
+    "rsh-command=",
+    "same-order",
+    "same-owner",
+    "same-permissions",
+    "seek",
+    "selinux",
+    "show-defaults",
+    "show-omitted-dirs",
+    "show-snapshot-field-ranges",
+    "show-stored-names",
+    "show-transformed-names",
+    "skip-old-files",
+    "sort=",
+    "sparse",
+    "sparse-version=",
+    "starting-file=",
+    "strip-components=",
+    "suffix=",
+    "tape-length=",
+    "test-label",
+    "to-command=",
+    "to-stdout",
+    "totals=?",
+    "touch",
+    "transform=",
+    "uncompress",
+    "ungzip",
+    "unlink-first",
+    "unquote",
+    "update",
+    "usage",
+    "use-compress-program=",
+    "utc",
+    "verbatim-files-from",
+    "verbose",
+    "verify",
+    "version",
+    "volno-file=",
+    "warning=",
+    "wildcards",
+    "wildcards-match-slash",
+    "xattrs",
+    "xattrs-exclude=",
+    "xattrs-include=",
+    "xform=",
+    "xz",
+    "zstd",
+];
+
 #[derive(Debug, Default, Clone)]
 struct Args {
     create: bool,
@@ -1039,6 +1244,14 @@ struct Args {
     group: Option<String>,
     sort_name: bool,
     no_same_owner: bool,
+    /// `--same-owner`: restore owners although we are not root.
+    same_owner: bool,
+    /// `-m` / `--touch`: do not restore modification times.
+    touch: bool,
+    /// `-a` / `--auto-compress`: compress as the name of the archive says.
+    auto_compress: bool,
+    /// `--utc`: list times in UTC, not in local time.
+    utc: bool,
     no_same_permissions: bool,
     preserve_permissions: bool,
     mode_override: Option<String>,
@@ -1201,6 +1414,28 @@ enum CacheExcludeMode {
     All,
 }
 
+/// The mode, time and owner of a file, with what the options change about them.
+#[cfg(unix)]
+fn set_metadata(header: &mut Header, metadata: &fs::Metadata, args: &Args) {
+    use std::os::unix::fs::MetadataExt;
+    let mode = match &args.mode_override {
+        Some(changes) => apply_mode_change(metadata.mode(), changes),
+        None => metadata.mode(),
+    };
+    header.set_mode(mode & 0o7777);
+    let on_disk = metadata.mtime() as u64;
+    header.set_mtime(match args.mtime_override {
+        Some(time) if args.clamp_mtime => on_disk.min(time as u64),
+        Some(time) => time as u64,
+        None => on_disk,
+    });
+    apply_owner_group_map(header, metadata.uid(), metadata.gid(), args);
+    if args.numeric_owner {
+        let _ = header.set_username("");
+        let _ = header.set_groupname("");
+    }
+}
+
 #[cfg(unix)]
 fn apply_owner_group_map(header: &mut Header, uid: u32, gid: u32, args: &Args) {
     // Priority: --owner-map wins; otherwise --owner fallback;
@@ -1220,7 +1455,7 @@ fn apply_owner_group_map(header: &mut Header, uid: u32, gid: u32, args: &Args) {
         } else if let Ok(uid) = name_part.parse::<u64>() {
             header.set_uid(uid);
         }
-        if !name_part.is_empty() {
+        if !name_part.is_empty() && name_part.parse::<u64>().is_err() {
             let _ = header.set_username(&name_part);
         }
     } else if let Some(user) = uzers::get_user_by_uid(uid) {
@@ -1245,7 +1480,7 @@ fn apply_owner_group_map(header: &mut Header, uid: u32, gid: u32, args: &Args) {
         } else if let Ok(gid) = name_part.parse::<u64>() {
             header.set_gid(gid);
         }
-        if !name_part.is_empty() {
+        if !name_part.is_empty() && name_part.parse::<u64>().is_err() {
             let _ = header.set_groupname(&name_part);
         }
     } else if let Some(group) = uzers::get_group_by_gid(gid) {
@@ -1399,7 +1634,7 @@ fn parse_args() -> Args {
             && first
                 .trim_start_matches('-')
                 .chars()
-                .all(|c| "cxtrudvzjJfphoWkSUPTXbLIVHgGlOCMRnw".contains(c))
+                .all(|c| "cxtrudvzjJfphoWkSUPTXbLIVHgGlOCMRnwam".contains(c))
         {
             argv_queue.pop_front();
             let flags: Vec<char> = first.trim_start_matches('-').chars().collect();
@@ -1450,6 +1685,14 @@ fn parse_args() -> Args {
         raw.extend(env_opts.split_whitespace().map(String::from));
     }
     raw.extend(argv_queue.drain(..));
+    let mut raw = long_options::LongOptions {
+        program: "tar",
+        names: LONG_OPTIONS,
+        short_with_value: "bCfFgHIKLNTVX",
+        in_order: false,
+        failure: 64,
+    }
+    .complete(raw);
 
     // GNU tar's --exclude patterns are globbed by default, and `*`
     // crosses `/` boundaries unless --no-wildcards-match-slash is set.
@@ -1669,6 +1912,14 @@ fn parse_args() -> Args {
                 // extract it's `--no-same-owner`.  Upstream tests rely
                 // on the no-same-owner meaning which dominates today.
                 args.no_same_owner = true;
+            }
+            "--same-owner" => args.same_owner = true,
+            "-m" | "--touch" => args.touch = true,
+            "--utc" => args.utc = true,
+            "-a" | "--auto-compress" => args.auto_compress = true,
+            "--no-auto-compress" => args.auto_compress = false,
+            "--zstd" | "--lzma" | "--lzip" | "--lzop" => {
+                args.use_compress_program = Some(arg[2..].to_string());
             }
             "--no-same-permissions" => args.no_same_permissions = true,
             "--no-recursion" | "--no-recurs" | "--no-recur" => {
@@ -2035,7 +2286,6 @@ fn parse_args() -> Args {
                     // behaviour we don't implement but whose presence must
                     // not error out.
                 } else if other == "--totals"
-                    || other == "--no-auto-compress"
                     || other == "--seek"
                     || other == "--no-seek"
                     || other == "--check-device"
@@ -2068,7 +2318,6 @@ fn parse_args() -> Args {
                     || other == "-s"
                     || other == "--same-permissions"
                     || other == "--show-stored-names"
-                    || other == "--utc"
                     || other == "--quiet"
                 {
                     // Silently accept common GNU tar options
@@ -2094,6 +2343,8 @@ fn parse_args() -> Args {
                             'p' => args.preserve_permissions = true,
                             'h' => args.dereference = true,
                             'o' => args.no_same_owner = true,
+                            'm' => args.touch = true,
+                            'a' => args.auto_compress = true,
                             'P' => args.absolute_names = true,
                             'k' => args.keep_old_files = true,
                             'O' => args.to_stdout = true,
@@ -2779,66 +3030,85 @@ fn append_entry_raw<W: Write>(
     linkname: Option<&[u8]>,
 ) -> io::Result<()> {
     let path_bytes = path.as_bytes();
+    if let Some(link) = linkname
+        && link.len() > 100
+    {
+        append_long_name(builder, b'K', link)?;
+    }
     if path_bytes.len() > 100 {
-        // Emit GNU LongLink block for the name.
-        let mut lh = Header::new_gnu();
-        lh.set_size(path_bytes.len() as u64 + 1);
-        lh.set_entry_type(EntryType::new(b'L'));
-        {
-            let old = lh.as_old_mut();
-            old.name.fill(0);
-            let longlink = b"././@LongLink";
-            old.name[..longlink.len()].copy_from_slice(longlink);
-        }
-        lh.set_mode(0);
-        lh.set_uid(0);
-        lh.set_gid(0);
-        lh.set_mtime(0);
-        lh.set_cksum();
-        let mut payload: Vec<u8> = path_bytes.to_vec();
-        payload.push(0);
-        builder.append(&lh, &payload[..])?;
+        append_long_name(builder, b'L', path_bytes)?;
     }
     {
         let old = header.as_old_mut();
         old.name.fill(0);
         let n = path_bytes.len().min(100);
         old.name[..n].copy_from_slice(&path_bytes[..n]);
-    }
-    if let Some(link) = linkname {
-        let old = header.as_old_mut();
-        old.linkname.fill(0);
-        let n = link.len().min(100);
-        old.linkname[..n].copy_from_slice(&link[..n]);
-        if link.len() > 100 {
-            // Also need a GNU LongLink K block for the linkname. Emit
-            // before the main header — but we already emitted the main
-            // header's LongLink. Reorder by emitting K-block now.
-            // (Actually GNU emits K before L, but readers accept either
-            // order since each applies to the next real block only.
-            // Simpler: emit K now, then the actual entry.)
-            let mut lh = Header::new_gnu();
-            lh.set_size(link.len() as u64 + 1);
-            lh.set_entry_type(EntryType::new(b'K'));
-            {
-                let old = lh.as_old_mut();
-                old.name.fill(0);
-                let longlink = b"././@LongLink";
-                old.name[..longlink.len()].copy_from_slice(longlink);
-            }
-            lh.set_mode(0);
-            lh.set_uid(0);
-            lh.set_gid(0);
-            lh.set_mtime(0);
-            lh.set_cksum();
-            let mut payload: Vec<u8> = link.to_vec();
-            payload.push(0);
-            builder.append(&lh, &payload[..])?;
+        if let Some(link) = linkname {
+            old.linkname.fill(0);
+            let n = link.len().min(100);
+            old.linkname[..n].copy_from_slice(&link[..n]);
         }
     }
-    header.set_cksum();
+    set_checksum(header);
     builder.append(header, data)?;
     Ok(())
+}
+
+/// What GNU tar puts before a member whose name, or that of what it links to, is too long for the header.
+fn append_long_name<W: Write>(builder: &mut Builder<W>, kind: u8, name: &[u8]) -> io::Result<()> {
+    let mut header = Header::new_gnu();
+    header.set_entry_type(EntryType::new(kind));
+    header.set_size(name.len() as u64 + 1);
+    header.set_mode(0o644);
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_mtime(0);
+    header.set_username("root")?;
+    header.set_groupname("root")?;
+    let old = header.as_old_mut();
+    old.name.fill(0);
+    old.name[..13].copy_from_slice(b"././@LongLink");
+    set_checksum(&mut header);
+    builder.append(&header, &[name, b"\0"].concat()[..])
+}
+
+/// In the form of GNU tar: six digits, NUL, space. Then archives are the same, byte for byte.
+fn set_checksum(header: &mut Header) {
+    header.set_cksum();
+    if let Ok(sum) = header.cksum() {
+        header.as_mut_bytes()[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    }
+}
+
+/// Counts what is written, since an archive ends with a whole record.
+struct Records {
+    inner: Box<dyn Write>,
+    written: std::rc::Rc<std::cell::Cell<u64>>,
+}
+
+impl Write for Records {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let length = self.inner.write(buf)?;
+        self.written.set(self.written.get() + length as u64);
+        Ok(length)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Writes the end of the archive and fills the last record.
+fn finish_archive<W: Write>(
+    builder: Builder<W>,
+    written: &std::cell::Cell<u64>,
+    args: &Args,
+) -> io::Result<()> {
+    let mut writer = builder.into_inner()?;
+    let record = args.blocking_factor.max(1) * 512;
+    let missing = (record - written.get() % record) % record;
+    writer.write_all(&vec![0; missing as usize])?;
+    writer.flush()
 }
 
 /// Parse a raw tar archive buffer into a list of entries.
@@ -3198,6 +3468,7 @@ fn do_create(args: &Args) -> io::Result<()> {
     let compression = args.compression.unwrap_or_else(|| {
         args.file
             .as_deref()
+            .filter(|_| args.auto_compress)
             .map(detect_from_extension)
             .unwrap_or(Compression::None)
     });
@@ -3255,6 +3526,11 @@ fn do_create(args: &Args) -> io::Result<()> {
     } else {
         compressed_writer
     };
+    let written = std::rc::Rc::default();
+    let final_writer = Records {
+        inner: final_writer,
+        written: std::rc::Rc::clone(&written),
+    };
 
     let mut builder = Builder::new(final_writer);
 
@@ -3290,10 +3566,9 @@ fn do_create(args: &Args) -> io::Result<()> {
         process::exit(2);
     }
 
-    add_paths_to_builder(&mut builder, args)?;
-
-    builder.into_inner()?.flush()?;
-    Ok(())
+    let result = add_paths_to_builder(&mut builder, args);
+    finish_archive(builder, &written, args)?;
+    result
 }
 
 fn do_create_with_compressor(args: &Args, cmdline: &str) -> io::Result<()> {
@@ -3332,7 +3607,11 @@ fn do_create_with_compressor(args: &Args, cmdline: &str) -> io::Result<()> {
     };
 
     let stdin = child.stdin.take().expect("stdin was piped");
-    let mut builder = Builder::new(stdin);
+    let written = std::rc::Rc::default();
+    let mut builder = Builder::new(Records {
+        inner: Box::new(stdin),
+        written: std::rc::Rc::clone(&written),
+    });
 
     if let Some(label) = &args.label {
         let mut header = Header::new_gnu();
@@ -3370,10 +3649,9 @@ fn do_create_with_compressor(args: &Args, cmdline: &str) -> io::Result<()> {
     // Feed the compressor; EPIPE from an early-exiting child is a
     // downstream failure we'll diagnose via child.wait() below.
     let _ = add_paths_to_builder(&mut builder, args);
-    let _ = builder.into_inner().and_then(|mut w| w.flush());
+    let _ = finish_archive(builder, &written, args);
     // Ensure the compressor sees EOF on stdin before we wait.
-    // (Builder::into_inner returns the wrapped writer; dropping it
-    // above closes stdin.)
+    // (`finish_archive` drops it.)
     let status = child.wait()?;
     if !status.success() {
         eprintln!("tar: Error is not recoverable: exiting now");
@@ -3393,6 +3671,7 @@ fn add_paths_to_builder_filter<W: Write>(
     args: &Args,
     filter: Option<&std::collections::HashMap<String, u64>>,
 ) -> io::Result<()> {
+    let mut told = std::collections::HashSet::new();
     // Track (dev, inode) for files with more than one link so that
     // subsequent hard-linked paths are emitted as Link entries. Each
     // value holds (first_archived_path, nlink_on_disk, archived_count)
@@ -4010,7 +4289,7 @@ fn add_paths_to_builder_filter<W: Write>(
                 let archive_name: String = if args.absolute_names || args.incremental {
                     archive_name
                 } else {
-                    archive_name.trim_start_matches('/').to_string()
+                    safer_name(&archive_name, "member names", args, &mut told).to_string()
                 };
                 let archive_name: String = if !args.transforms.is_empty() {
                     apply_transforms(&archive_name, &args.transforms)
@@ -4042,11 +4321,15 @@ fn add_paths_to_builder_filter<W: Write>(
                     // stream.
                     let to_stderr = matches!(args.file.as_deref(), None | Some("-"));
                     let line = if args.verbose_level >= 2 {
-                        let metadata = fs::metadata(path).ok();
+                        let metadata = if args.dereference {
+                            fs::metadata(path)
+                        } else {
+                            fs::symlink_metadata(path)
+                        };
                         let mut hdr = Header::new_gnu();
                         #[cfg(unix)]
-                        if let Some(md) = metadata.as_ref() {
-                            use std::os::unix::fs::MetadataExt;
+                        if let Ok(md) = metadata.as_ref() {
+                            use std::os::unix::fs::{FileTypeExt, MetadataExt};
                             hdr.set_mode(md.mode());
                             hdr.set_mtime(
                                 args.mtime_override
@@ -4062,6 +4345,16 @@ fn add_paths_to_builder_filter<W: Write>(
                             } else if path.is_symlink() && !args.dereference {
                                 hdr.set_entry_type(EntryType::Symlink);
                                 hdr.set_size(0);
+                            } else if md.file_type().is_fifo() {
+                                hdr.set_entry_type(EntryType::Fifo);
+                            } else if !md.is_file() {
+                                hdr.set_entry_type(if md.file_type().is_char_device() {
+                                    EntryType::Char
+                                } else {
+                                    EntryType::Block
+                                });
+                                let _ = hdr.set_device_major(libc::major(md.rdev()));
+                                let _ = hdr.set_device_minor(libc::minor(md.rdev()));
                             } else {
                                 hdr.set_entry_type(EntryType::Regular);
                             }
@@ -4073,7 +4366,12 @@ fn add_paths_to_builder_filter<W: Write>(
                             }
                         }
                         set_owner_group(&mut hdr, args);
-                        format_verbose_entry(&hdr, &display_name, args)
+                        let link = if args.dereference {
+                            None
+                        } else {
+                            fs::read_link(path).ok()
+                        };
+                        format_verbose_entry(&hdr, &display_name, link.as_deref(), args)
                     } else {
                         gnu_escape_path(&display_name)
                     };
@@ -4099,25 +4397,7 @@ fn add_paths_to_builder_filter<W: Write>(
                     header.set_size(0);
                     let metadata = fs::metadata(path)?;
                     #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::MetadataExt;
-                        let mode = if let Some(ref m) = args.mode_override {
-                            apply_mode_change(metadata.mode(), m)
-                        } else {
-                            metadata.mode()
-                        };
-                        header.set_mode(mode);
-                        let disk_mtime = metadata.mtime() as u64;
-                        let mtime = match args.mtime_override {
-                            Some(t) if args.clamp_mtime => disk_mtime.min(t as u64),
-                            Some(t) => t as u64,
-                            None => disk_mtime,
-                        };
-                        header.set_mtime(mtime);
-                        let uid = metadata.uid();
-                        let gid = metadata.gid();
-                        apply_owner_group_map(&mut header, uid, gid, args);
-                    }
+                    set_metadata(&mut header, &metadata, args);
                     #[cfg(not(unix))]
                     {
                         header.set_mode(0o755);
@@ -4327,14 +4607,14 @@ fn add_paths_to_builder_filter<W: Write>(
                             let key = (link_meta.dev(), link_meta.ino());
                             if let Some(entry) = hardlink_map.get_mut(&key) {
                                 let link_target = apply_transforms_scoped(
-                                    &entry.0,
+                                    safer_name(&entry.0, "hard link targets", args, &mut told),
                                     &args.transforms,
                                     TransformScope::HardLink,
                                 );
                                 let mut header = Header::new_gnu();
                                 header.set_entry_type(EntryType::Link);
                                 header.set_size(0);
-                                set_owner_group(&mut header, args);
+                                set_metadata(&mut header, &link_meta, args);
                                 append_entry_raw(
                                     &mut *builder,
                                     &mut header,
@@ -4361,13 +4641,43 @@ fn add_paths_to_builder_filter<W: Write>(
                     let mut header = Header::new_gnu();
                     header.set_entry_type(EntryType::Symlink);
                     header.set_size(0);
-                    set_owner_group(&mut header, args);
+                    set_metadata(&mut header, &fs::symlink_metadata(path)?, args);
                     append_entry_raw(
                         &mut *builder,
                         &mut header,
                         archive_name,
                         &mut io::empty(),
                         Some(&target_bytes),
+                    )?;
+                } else if let Ok(metadata) = fs::metadata(path)
+                    && !metadata.is_file()
+                {
+                    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+                    let kind = metadata.file_type();
+                    if kind.is_socket() {
+                        eprintln!("tar: {archive_name}: socket ignored");
+                        continue;
+                    }
+                    let mut header = Header::new_gnu();
+                    header.set_entry_type(if kind.is_fifo() {
+                        EntryType::Fifo
+                    } else if kind.is_char_device() {
+                        EntryType::Char
+                    } else {
+                        EntryType::Block
+                    });
+                    header.set_size(0);
+                    set_metadata(&mut header, &metadata, args);
+                    if !kind.is_fifo() {
+                        header.set_device_major(libc::major(metadata.rdev()))?;
+                        header.set_device_minor(libc::minor(metadata.rdev()))?;
+                    }
+                    append_entry_raw(
+                        &mut *builder,
+                        &mut header,
+                        archive_name,
+                        &mut io::empty(),
+                        None,
                     )?;
                 } else if path.is_file() {
                     let metadata = match fs::metadata(path) {
@@ -4385,27 +4695,10 @@ fn add_paths_to_builder_filter<W: Write>(
                         }
                     };
                     let mut header = Header::new_gnu();
+                    header.set_entry_type(EntryType::Regular);
                     header.set_size(metadata.len());
                     #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::MetadataExt;
-                        let mode = if let Some(ref m) = args.mode_override {
-                            apply_mode_change(metadata.mode(), m)
-                        } else {
-                            metadata.mode()
-                        };
-                        header.set_mode(mode);
-                        let disk_mtime = metadata.mtime() as u64;
-                        let mtime = match args.mtime_override {
-                            Some(t) if args.clamp_mtime => disk_mtime.min(t as u64),
-                            Some(t) => t as u64,
-                            None => disk_mtime,
-                        };
-                        header.set_mtime(mtime);
-                        let uid = metadata.uid();
-                        let gid = metadata.gid();
-                        apply_owner_group_map(&mut header, uid, gid, args);
-                    }
+                    set_metadata(&mut header, &metadata, args);
                     #[cfg(not(unix))]
                     set_owner_group(&mut header, args);
 
@@ -4418,7 +4711,7 @@ fn add_paths_to_builder_filter<W: Write>(
                             // first archived path for this inode with hard-
                             // link-scoped transforms.
                             let link_target = apply_transforms_scoped(
-                                &entry.0,
+                                safer_name(&entry.0, "hard link targets", args, &mut told),
                                 &args.transforms,
                                 TransformScope::HardLink,
                             );
@@ -4768,7 +5061,11 @@ fn do_append(args: &Args) -> io::Result<()> {
     file.set_len(end_pos)?;
     file.seek(SeekFrom::Start(end_pos))?;
 
-    let mut builder = Builder::new(file);
+    let written = std::rc::Rc::new(std::cell::Cell::new(end_pos));
+    let mut builder = Builder::new(Records {
+        inner: Box::new(file),
+        written: std::rc::Rc::clone(&written),
+    });
 
     if let Some(dir) = &args.directory {
         std::env::set_current_dir(dir)?;
@@ -4824,8 +5121,9 @@ fn do_append(args: &Args) -> io::Result<()> {
     } else {
         args
     };
-    add_paths_to_builder_filter(&mut builder, effective_args, filter)?;
-    builder.into_inner()?.flush()?;
+    let result = add_paths_to_builder_filter(&mut builder, effective_args, filter);
+    finish_archive(builder, &written, args)?;
+    result?;
     if not_found_in_archive {
         eprintln!("tar: Exiting with failure status due to previous errors");
         return Err(io::Error::other("not-found-in-archive"));
@@ -5055,7 +5353,12 @@ fn do_diff(args: &Args) -> io::Result<()> {
         let path_str = path.to_string_lossy().into_owned();
         if args.verbose {
             if args.verbose_level >= 2 {
-                let line = format_verbose_entry(entry.header(), &path_str, args);
+                let line = format_verbose_entry(
+                    entry.header(),
+                    &path_str,
+                    entry.link_name()?.as_deref(),
+                    args,
+                );
                 println!("{line}");
             } else {
                 println!("{path_str}");
@@ -5171,7 +5474,8 @@ fn do_diff(args: &Args) -> io::Result<()> {
 
 /// Format a header for `tar -tv` listing. Mirrors GNU tar's format:
 ///   -rw-r--r-- user/group    size yyyy-mm-dd hh:mm name
-fn format_verbose_entry(header: &Header, name: &str, args: &Args) -> String {
+/// `link` is not taken from the header, which only has the first 100 bytes of it.
+fn format_verbose_entry(header: &Header, name: &str, link: Option<&Path>, args: &Args) -> String {
     use tar::EntryType as ET;
     let entry_type = header.entry_type();
     let type_char = match entry_type {
@@ -5238,27 +5542,25 @@ fn format_verbose_entry(header: &Header, name: &str, args: &Args) -> String {
         format!("{user}/{group}")
     };
 
-    let size = header.size().unwrap_or(0);
+    let size = match entry_type {
+        ET::Char | ET::Block => format!(
+            "{},{}",
+            header.device_major().ok().flatten().unwrap_or(0),
+            header.device_minor().ok().flatten().unwrap_or(0)
+        ),
+        _ => header.size().unwrap_or(0).to_string(),
+    };
     let mtime_secs = header.mtime().unwrap_or(0);
-    let mtime_str = format_mtime(mtime_secs as i64);
+    let mtime_str = format_mtime(mtime_secs as i64, args.utc);
 
     // Follow GNU's column widths: owner/group field is left-padded to
     // a minimum width and size right-padded.
+    let link = link
+        .map(Path::display)
+        .map_or(String::new(), |l| l.to_string());
     let name_display = if let ET::Symlink = entry_type {
-        let link = header
-            .link_name()
-            .ok()
-            .flatten()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
         format!("{name} -> {link}")
     } else if let ET::Link = entry_type {
-        let link = header
-            .link_name()
-            .ok()
-            .flatten()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
         format!("{name} link to {link}")
     } else {
         name.to_string()
@@ -5306,7 +5608,16 @@ fn parse_mtime_arg(val: &str) -> Option<i64> {
 }
 
 /// Render a unix timestamp as `YYYY-MM-DD HH:MM` UTC (matching GNU tar).
-fn format_mtime(secs: i64) -> String {
+fn format_mtime(secs: i64, utc: bool) -> String {
+    let offset = if utc {
+        0
+    } else {
+        let time = secs as libc::time_t;
+        let mut local: libc::tm = unsafe { std::mem::zeroed() };
+        unsafe { libc::localtime_r(&time, &mut local) };
+        local.tm_gmtoff
+    };
+    let secs = secs + offset;
     // Days from civil (Howard Hinnant algorithm, simplified for post-1970).
     let days = secs.div_euclid(86400);
     let secs_of_day = secs.rem_euclid(86400);
@@ -5340,7 +5651,7 @@ fn set_owner_group(header: &mut Header, args: &Args) {
         } else if let Ok(uid) = name_part.parse::<u64>() {
             header.set_uid(uid);
         }
-        if !name_part.is_empty() {
+        if !name_part.is_empty() && name_part.parse::<u64>().is_err() {
             header.set_username(&name_part).ok();
         }
     }
@@ -5356,7 +5667,7 @@ fn set_owner_group(header: &mut Header, args: &Args) {
         } else if let Ok(gid) = name_part.parse::<u64>() {
             header.set_gid(gid);
         }
-        if !name_part.is_empty() {
+        if !name_part.is_empty() && name_part.parse::<u64>().is_err() {
             header.set_groupname(&name_part).ok();
         }
     }
@@ -5365,6 +5676,196 @@ fn set_owner_group(header: &mut Header, args: &Args) {
 // ---------------------------------------------------------------------------
 // Extract / List
 // ---------------------------------------------------------------------------
+
+/// The part of a member's name that cannot lead out of the directory, unless `-P` allows that. Says once what it leaves out.
+fn safer_name<'a>(
+    name: &'a str,
+    what: &str,
+    args: &Args,
+    told: &mut std::collections::HashSet<String>,
+) -> &'a str {
+    if args.absolute_names {
+        return name;
+    }
+    let mut end = 0;
+    let mut start = 0;
+    for part in name.split('/') {
+        end += part.len();
+        if part == ".." {
+            start = end;
+        }
+        end += 1;
+    }
+    let rest = name[start..].trim_start_matches('/');
+    let prefix = &name[..name.len() - rest.len()];
+    if !prefix.is_empty() && told.insert(format!("{what} {prefix}")) {
+        eprintln!("tar: Removing leading `{prefix}' from {what}");
+    }
+    if rest.is_empty() { "." } else { rest }
+}
+
+/// Whether modes are taken as they are in the archive. Otherwise the umask applies, and nobody gets a setuid program.
+fn keeps_modes(args: &Args) -> bool {
+    !args.no_same_permissions && (args.preserve_permissions || unsafe { libc::geteuid() } == 0)
+}
+
+fn mode_to_restore(mode: u32, args: &Args) -> u32 {
+    if keeps_modes(args) {
+        return mode & 0o7777;
+    }
+    let umask = unsafe {
+        let umask = libc::umask(0);
+        libc::umask(umask);
+        umask
+    };
+    mode & 0o777 & !umask
+}
+
+/// Gives a member that was just extracted the owner, mode and time from the archive, in this order: a change of the owner takes
+/// the setuid bit away. False if something of it failed, about which there is a message then.
+fn restore_metadata(path: &Path, header: &Header, args: &Args) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let mut complete = true;
+    let mut check = |what: &str, result: io::Result<()>| {
+        if let Err(e) = result {
+            eprintln!(
+                "tar: {}: Cannot {what}: {}",
+                path.display(),
+                describe_open_error(&e)
+            );
+            complete = false;
+        }
+    };
+    let root = unsafe { libc::geteuid() } == 0;
+    if !args.no_same_owner && (root || args.same_owner) {
+        let name = |name: Result<Option<&str>, ()>| match name {
+            Ok(Some(name)) if !args.numeric_owner && !name.is_empty() => Some(name.to_string()),
+            _ => None,
+        };
+        let ids = || -> io::Result<(u32, u32)> {
+            let user = name(header.username().map_err(drop))
+                .and_then(|name| uzers::get_user_by_name(&name));
+            let group = name(header.groupname().map_err(drop))
+                .and_then(|name| uzers::get_group_by_name(&name));
+            Ok((
+                user.map_or(header.uid()? as u32, |user| user.uid()),
+                group.map_or(header.gid()? as u32, |group| group.gid()),
+            ))
+        };
+        check(
+            "change ownership",
+            ids().and_then(|(uid, gid)| std::os::unix::fs::lchown(path, Some(uid), Some(gid))),
+        );
+    }
+    if header.entry_type() != EntryType::Symlink {
+        check(
+            "change mode",
+            header.mode().and_then(|mode| {
+                fs::set_permissions(
+                    path,
+                    fs::Permissions::from_mode(mode_to_restore(mode, args)),
+                )
+            }),
+        );
+    }
+    if !args.touch {
+        check("utime", header.mtime().map(|time| set_mtime(path, time)));
+    }
+    complete
+}
+
+/// Of the link itself, if it is one.
+fn set_mtime(path: &Path, seconds: u64) {
+    let time = libc::timespec {
+        tv_sec: seconds as libc::time_t,
+        tv_nsec: 0,
+    };
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap_or_default();
+    unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            [time, time].as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        );
+    }
+}
+
+/// Makes room for a member that is neither a file nor a directory. False if it is not to be extracted.
+fn make_room(path: &Path, name: &str, args: &Args, had_error: &mut bool) -> bool {
+    let result = match fs::symlink_metadata(path) {
+        Ok(_) if args.skip_old_files => return false,
+        Ok(_) if args.keep_old_files => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+        Ok(existing) if existing.is_dir() => fs::remove_dir(path),
+        Ok(_) => fs::remove_file(path),
+        Err(_) => path.parent().map_or(Ok(()), fs::create_dir_all),
+    };
+    if let Err(e) = result {
+        eprintln!("tar: {name}: Cannot create: {}", describe_open_error(&e));
+        *had_error = true;
+        return false;
+    }
+    true
+}
+
+/// A link that leads out of the directory is only made after all members are there. Otherwise a later member could be written
+/// through it. Until then an empty file without permissions holds its place.
+struct DelayedLink {
+    /// More than one if there are hard links to it.
+    paths: Vec<PathBuf>,
+    target: PathBuf,
+    header: Header,
+    placeholder: (u64, u64),
+}
+
+impl DelayedLink {
+    fn is_needed(target: &Path, args: &Args) -> bool {
+        !args.absolute_names
+            && (target.is_absolute()
+                || target
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir))
+    }
+
+    fn new(path: PathBuf, target: PathBuf, header: Header) -> io::Result<Self> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0)
+            .open(&path)?;
+        let metadata = file.metadata()?;
+        Ok(Self {
+            paths: vec![path],
+            target,
+            header,
+            placeholder: (metadata.dev(), metadata.ino()),
+        })
+    }
+
+    /// False if there was a message about the owner or the time.
+    fn make(&self, args: &Args) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let mut made: Option<&PathBuf> = None;
+        let mut complete = true;
+        for path in &self.paths {
+            // A later member may have taken its place.
+            match fs::symlink_metadata(path) {
+                Ok(now) if (now.dev(), now.ino()) == self.placeholder => {}
+                _ => continue,
+            }
+            fs::remove_file(path)?;
+            if let Some(first) = made {
+                fs::hard_link(first, path)?;
+            } else {
+                std::os::unix::fs::symlink(&self.target, path)?;
+                complete = restore_metadata(path, &self.header, args);
+                made = Some(path);
+            }
+        }
+        Ok(complete)
+    }
+}
 
 /// Read a tar header's name field (first 100 bytes), NUL-terminated.
 fn read_header_name(header: &[u8; 512]) -> String {
@@ -5779,9 +6280,44 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
             None
         };
 
+    let decompressor = args.use_compress_program.clone().or_else(|| {
+        let mut start = [0u8; 6];
+        let mut file = File::open(args.file.as_deref()?).ok()?;
+        // Of a pipe or a tape the first bytes would be gone.
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return None;
+        }
+        file.read_exact(&mut start).ok()?;
+        program_from_magic(&start).map(str::to_string)
+    });
+    let mut child = None;
     let (reader, detected_compression): (Box<dyn Read>, Compression) = if let Some(buf) = mv_buffer
     {
         (Box::new(io::Cursor::new(buf)), Compression::None)
+    } else if let Some(command) = &decompressor {
+        let input = match args.file.as_deref() {
+            Some("-") | None => process::Stdio::inherit(),
+            Some(path) => process::Stdio::from(File::open(path)?),
+        };
+        let mut words = command.split_whitespace();
+        let program = words.next().unwrap_or_default();
+        let mut started = process::Command::new(program)
+            .args(words)
+            .arg("-d")
+            .stdin(input)
+            .stdout(process::Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                eprintln!(
+                    "tar (child): {program}: Cannot exec: {}",
+                    describe_open_error(&e)
+                );
+                eprintln!("tar (child): Error is not recoverable: exiting now");
+                io::Error::other("compressor-exit")
+            })?;
+        let output = started.stdout.take().expect("stdout was piped");
+        child = Some(started);
+        (Box::new(output), Compression::None)
     } else {
         match args.file.as_deref() {
             Some("-") | None => {
@@ -5800,16 +6336,10 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                 let mut reader = BufReader::new(file);
                 let n = reader.read(&mut buf)?;
                 let magic_comp = detect_from_magic(&buf[..n]);
-                let ext_comp = detect_from_extension(path);
                 let chain: Box<dyn Read> =
                     Box::new(io::Cursor::new(buf[..n].to_vec()).chain(reader));
-                // Prefer magic bytes, fall back to extension
-                let comp = if magic_comp != Compression::None {
-                    magic_comp
-                } else {
-                    ext_comp
-                };
-                (chain, comp)
+                // The name says nothing: a.tar.gz can be an archive that is not compressed.
+                (chain, magic_comp)
             }
         }
     };
@@ -5835,6 +6365,10 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
     // final mode lacks write permission.
     #[cfg(unix)]
     let mut deferred_dir_modes: Vec<(PathBuf, u32, Option<u64>)> = Vec::new();
+    let mut delayed_links: Vec<DelayedLink> = Vec::new();
+    let mut told = std::collections::HashSet::new();
+    // Of `args.paths`.
+    let mut found = std::collections::HashSet::new();
 
     let mut label_checked = args.label.is_none();
     let mut extract_had_error = false;
@@ -5902,9 +6436,9 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         // Use path_bytes() to bypass the `tar` crate's `..` / absolute-
         // path rejection. We re-enforce safety ourselves unless `-P` is
         // set (in which case the user asked for raw paths).
+        // See `safer_name` and `DelayedLink`.
         let path_bytes = entry.path_bytes().into_owned();
         let path_str = String::from_utf8_lossy(&path_bytes).into_owned();
-        let _orig_path = PathBuf::from(&path_str);
 
         // GNU volume label (entry type 'V'): compare against --label.
         if entry.header().entry_type() == EntryType::new(b'V') {
@@ -5938,15 +6472,19 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
             label_checked = true;
         }
 
+        let safe_name = safer_name(&path_str, "member names", args, &mut told);
+        // A list has the names as they are in the archive.
+        let name = if args.list { &path_str } else { safe_name };
+
         // Apply strip-components
         let stripped = if args.strip_components > 0 {
-            let components: Vec<&str> = path_str.split('/').collect();
+            let components: Vec<&str> = name.split('/').collect();
             if components.len() <= args.strip_components {
                 continue;
             }
             components[args.strip_components..].join("/")
         } else {
-            path_str.clone()
+            name.to_string()
         };
 
         if stripped.is_empty() {
@@ -6042,6 +6580,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                     }
                 });
                 if hit {
+                    found.insert(p.clone());
                     if matched_user_path.is_none() {
                         matched_user_path = Some(p.as_str());
                     }
@@ -6063,7 +6602,12 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
             if args.verbose {
                 println!(
                     "{block_prefix}{}",
-                    format_verbose_entry(entry.header(), &final_path, args)
+                    format_verbose_entry(
+                        entry.header(),
+                        &final_path,
+                        entry.link_name()?.as_deref(),
+                        args
+                    )
                 );
             } else {
                 println!("{block_prefix}{}", gnu_escape_path(&final_path));
@@ -6074,6 +6618,11 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         }
 
         // Extract
+        if !args.absolute_names && path_str.split('/').any(|part| part == "..") {
+            eprintln!("tar: {path_str}: Member name contains '..'");
+            extract_had_error = true;
+            continue;
+        }
         if args.verbose {
             // GNU tar prints the ORIGINAL archive path in verbose output
             // by default; --show-transformed flips to the final (post-
@@ -6086,7 +6635,12 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
             if args.verbose_level >= 2 {
                 println!(
                     "{}",
-                    format_verbose_entry(entry.header(), verbose_name, args)
+                    format_verbose_entry(
+                        entry.header(),
+                        verbose_name,
+                        entry.link_name()?.as_deref(),
+                        args
+                    )
                 );
             } else {
                 println!("{verbose_name}");
@@ -6145,6 +6699,8 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                         continue;
                     }
                     let _ = fs::remove_file(&probe_buf);
+                } else if probe_buf.is_file() {
+                    fs::remove_file(&probe_buf)?;
                 }
                 let existed_before = dest.exists();
                 fs::create_dir_all(&dest)?;
@@ -6152,11 +6708,10 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                 {
                     use std::os::unix::fs::PermissionsExt;
                     if let Ok(mode) = entry.header().mode() {
-                        let effective = if args.preserve_permissions && !args.no_same_permissions {
-                            mode
-                        } else {
-                            mode & !0o022
-                        };
+                        if !(existed_before && args.no_overwrite_dir) {
+                            extract_had_error |= !restore_metadata(&dest, entry.header(), args);
+                        }
+                        let effective = mode_to_restore(mode, args);
                         // --no-overwrite-dir keeps an already-existing
                         // directory's mode; otherwise use the archive's.
                         // During the loop we still ensure u+wx so
@@ -6174,7 +6729,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                         // so we restore the archive's value after all
                         // descendants land (common for incremental
                         // archives where dir entries precede files).
-                        let mtime = entry.header().mtime().ok();
+                        let mtime = entry.header().mtime().ok().filter(|_| !args.touch);
                         deferred_dir_modes.push((dest.clone(), final_mode, mtime));
                     }
                     if let Some(ref mode_str) = args.mode_override {
@@ -6341,53 +6896,76 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                         fs::rename(&dest, &backup_path)?;
                     }
                 }
-                // If an existing symlink is in the way and the user has
-                // NOT passed -h (dereference), replace the link itself
-                // rather than writing through to its target.
-                if !args.dereference
-                    && fs::symlink_metadata(&dest)
-                        .map(|m| m.file_type().is_symlink())
-                        .unwrap_or(false)
-                {
+                // A new file, not new contents for the old one: that may be a symlink, have other names, or be a program
+                // that runs. Only with -h a symlink is followed.
+                if !(args.dereference && dest.is_symlink()) {
                     let _ = fs::remove_file(&dest);
                 }
-                let mut file = File::create(&dest)?;
+                let mut file = match File::create(&dest) {
+                    Ok(file) => file,
+                    Err(e) => {
+                        eprintln!(
+                            "tar: {final_path}: Cannot open: {}",
+                            describe_open_error(&e)
+                        );
+                        extract_had_error = true;
+                        continue;
+                    }
+                };
                 io::copy(&mut entry, &mut file)?;
+                drop(file);
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
-                    if let Ok(mode) = entry.header().mode() {
-                        let effective = if args.preserve_permissions && !args.no_same_permissions {
-                            mode
-                        } else {
-                            mode & !0o022
-                        };
-                        fs::set_permissions(&dest, fs::Permissions::from_mode(effective))?;
-                    }
+                    extract_had_error |= !restore_metadata(&dest, entry.header(), args);
                     if let Some(ref mode_str) = args.mode_override {
                         let _ = apply_mode_to_path(&dest, mode_str);
                     }
                 }
             }
             EntryType::Symlink => {
-                if let Some(parent) = dest.parent() {
-                    fs::create_dir_all(parent)?;
+                if args.to_stdout || !make_room(&dest, &final_path, args, &mut extract_had_error) {
+                    continue;
                 }
                 if let Some(link) = entry.link_name()? {
-                    // Remove existing if present
-                    let _ = fs::remove_file(&dest);
-                    #[cfg(unix)]
-                    std::os::unix::fs::symlink(link.as_ref(), &dest)?;
+                    let made = if DelayedLink::is_needed(&link, args) {
+                        DelayedLink::new(dest, link.into_owned(), entry.header().clone())
+                            .map(|link| delayed_links.push(link))
+                    } else {
+                        std::os::unix::fs::symlink(link.as_ref(), &dest).map(|()| {
+                            extract_had_error |= !restore_metadata(&dest, entry.header(), args);
+                        })
+                    };
+                    if let Err(e) = made {
+                        eprintln!(
+                            "tar: {final_path}: Cannot create symlink: {}",
+                            describe_open_error(&e)
+                        );
+                        extract_had_error = true;
+                    }
                 }
             }
             EntryType::Link => {
-                if let Some(parent) = dest.parent() {
-                    fs::create_dir_all(parent)?;
+                if args.to_stdout {
+                    continue;
                 }
                 if let Some(link) = entry.link_name()? {
-                    let link_target = match &args.directory {
-                        Some(dir) => PathBuf::from(dir).join(link.as_ref()),
-                        None => link.into_owned(),
+                    // It is a name in the archive, and that member got another one here.
+                    let link = link.to_string_lossy();
+                    let link = safer_name(&link, "hard link targets", args, &mut told);
+                    let stripped: Vec<&str> = link.split('/').skip(args.strip_components).collect();
+                    let mut link = apply_transforms_scoped(
+                        &stripped.join("/"),
+                        &args.transforms,
+                        TransformScope::HardLink,
+                    );
+                    if let Some(top) = &one_top_level_dir
+                        && !Path::new(&link).starts_with(top)
+                    {
+                        link = format!("{top}/{link}");
+                    }
+                    let link_target = match &dest_prefix {
+                        Some(dir) => dir.join(link),
+                        None => PathBuf::from(link),
                     };
                     if link_target == dest {
                         // Same path archived twice: the target is this
@@ -6395,14 +6973,79 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                         // in place.
                         continue;
                     }
-                    let _ = fs::remove_file(&dest);
-                    fs::hard_link(link_target, &dest)?;
+                    if !make_room(&dest, &final_path, args, &mut extract_had_error) {
+                        continue;
+                    }
+                    if let Err(e) = fs::hard_link(&link_target, &dest) {
+                        eprintln!(
+                            "tar: {final_path}: Cannot hard link to '{}': {}",
+                            link_target.display(),
+                            describe_open_error(&e)
+                        );
+                        extract_had_error = true;
+                        continue;
+                    }
+                    if let Some(delayed) = delayed_links
+                        .iter_mut()
+                        .find(|link| link.paths.contains(&link_target))
+                    {
+                        delayed.paths.push(dest);
+                    }
                 }
             }
+            EntryType::Char | EntryType::Block | EntryType::Fifo => {
+                if args.to_stdout || !make_room(&dest, &final_path, args, &mut extract_had_error) {
+                    continue;
+                }
+                let header = entry.header();
+                let kind = match effective_type {
+                    EntryType::Char => libc::S_IFCHR,
+                    EntryType::Block => libc::S_IFBLK,
+                    _ => libc::S_IFIFO,
+                };
+                // A FIFO has no numbers, and then there may be nothing at all in these fields.
+                let device = if kind == libc::S_IFIFO {
+                    0
+                } else {
+                    libc::makedev(
+                        header.device_major()?.unwrap_or(0),
+                        header.device_minor()?.unwrap_or(0),
+                    )
+                };
+                let path =
+                    std::ffi::CString::new(dest.as_os_str().as_encoded_bytes()).unwrap_or_default();
+                if unsafe { libc::mknod(path.as_ptr(), kind | 0o600, device) } != 0 {
+                    let call = if kind == libc::S_IFIFO {
+                        "mkfifo"
+                    } else {
+                        "mknod"
+                    };
+                    eprintln!(
+                        "tar: {final_path}: Cannot {call}: {}",
+                        describe_open_error(&io::Error::last_os_error())
+                    );
+                    extract_had_error = true;
+                    continue;
+                }
+                extract_had_error |= !restore_metadata(&dest, header, args);
+            }
             _ => {
-                // Skip other entry types (char devices, etc.)
+                eprintln!("tar: {final_path}: Unknown file type, not extracted");
+                extract_had_error = true;
             }
         }
+    }
+
+    for link in delayed_links {
+        let complete = link.make(args).unwrap_or_else(|e| {
+            eprintln!(
+                "tar: {}: Cannot create symlink: {}",
+                link.paths[0].display(),
+                describe_open_error(&e)
+            );
+            false
+        });
+        extract_had_error |= !complete;
     }
 
     if args.list && args.block_number {
@@ -6420,21 +7063,21 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         for (path, mode, mtime) in deferred_dir_modes.into_iter().rev() {
             let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode));
             if let Some(secs) = mtime {
-                // Reuse the archive's mtime for atime too (neither is
-                // recorded separately for dirs in our tracking), which
-                // is what GNU tar does when restoring dir timestamps
-                // from an archive that carries only mtime.
-                let ts = libc::timespec {
-                    tv_sec: secs as libc::time_t,
-                    tv_nsec: 0,
-                };
-                let times = [ts, ts];
-                let cpath =
-                    std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap_or_default();
-                unsafe {
-                    libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0);
-                }
+                set_mtime(&path, secs);
             }
+        }
+    }
+
+    if let Some(mut child) = child
+        && !child.wait()?.success()
+    {
+        extract_had_error = true;
+    }
+
+    for path in &args.paths {
+        if !path.starts_with('\0') && !found.contains(path) {
+            eprintln!("tar: {path}: Not found in archive");
+            extract_had_error = true;
         }
     }
 
@@ -6451,6 +7094,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
 // ---------------------------------------------------------------------------
 
 fn main() {
+    sigpipe::restore();
     let args = parse_args();
 
     let op_count = args.create as u8

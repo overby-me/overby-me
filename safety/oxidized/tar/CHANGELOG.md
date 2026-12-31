@@ -7,6 +7,18 @@ Trajectory: 92 → 172 → 182 → 187 → 191 → 195 → 200 → 206 → 209 �
 
 ## Unreleased
 
+### In a real system
+
+`compare.nu` packs and unpacks a tree with GNU tar and with this one, in 60 ways. It found what the suite does not look at:
+
+- Nothing is written outside of the directory any more: absolute names lose their `/`, members with `..` are refused, and links that lead
+  out of the directory are made last, so that no member is written through them.
+- Times, owners (as root) and permissions are restored as by GNU tar. A setuid bit stays only with `-p` or as root.
+- Devices and named pipes are packed and unpacked. They were left out without a message.
+- Archives are the same as GNU tar's, byte for byte.
+- `-a`, `-m`, `--same-owner`, `--utc`, `--zstd`, `--lzma`, `--lzip`, and any `--use-compress-program` for unpacking.
+- An excluded directory takes with it what is in it.
+
 ### Test harness
 
 - Per-test timeout in `testsuite.nix` raised from 60 s to 600 s. The
