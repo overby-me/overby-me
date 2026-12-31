@@ -17,8 +17,8 @@ A GNU sed-compatible stream editor written in Rust.
 
 ## Status
 
-**Of the 74 shell tests of GNU sed 4.10, 51 pass, 17 skip themselves, as they want a locale or a system
-that the sandbox does not have, and 6 fail** (see [below](#tests-that-fail)).
+**Of the 74 shell tests of GNU sed 4.10, 55 pass, 9 skip themselves, as they want a locale or a system
+that the sandbox does not have, and 10 fail** (see [below](#tests-that-fail)).
 [`../nixos/compare`](../nixos/compare) compares everyday command lines with GNU sed as well.
 
 `a|ab` fits the first alternative and not the longest: `sed -E 's/a|ab/x/'` makes `xb` of `ab`.
@@ -155,6 +155,9 @@ Source modules:
 They are not among the checks.
 
 - `8bit`: a file with bytes that are not UTF-8, in a locale without them.
+- `badenc`, `mb-bad-delim`, `mb-y-translate`: messages about scripts that are not UTF-8, or have a letter of more than one byte as delimiter,
+  and `y` with sides of different length.
+- `title-case`: `ǲ` and the like without regard to case.
 - `bre-star-star`: `\(**\)` and the like are accepted.
 - `debug-label`: `--debug` prints nothing.
 - `help-version`: the text of `--version` is another one.

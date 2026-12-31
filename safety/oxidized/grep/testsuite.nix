@@ -12,7 +12,7 @@
   name,
 }:
 pkgs.runCommand "oxidized-grep-test-${name}" {
-  nativeBuildInputs = [pkgs.oxidized-grep pkgs.coreutils pkgs.diffutils pkgs.gnused pkgs.gnugrep pkgs.gawk pkgs.bash pkgs.perl];
+  nativeBuildInputs = [pkgs.oxidized-grep pkgs.coreutils pkgs.diffutils pkgs.gnused pkgs.gnugrep pkgs.gawk pkgs.bash pkgs.perl pkgs.gzip pkgs.stdenv.cc];
   grepSrc = pkgs.gnugrep.src;
 } ''
   # Extract the test suite
@@ -40,8 +40,17 @@ pkgs.runCommand "oxidized-grep-test-${name}" {
   ln -s ${pkgs.oxidized-grep}/bin/egrep "$TMPDIR/bin/egrep"
   ln -s ${pkgs.oxidized-grep}/bin/fgrep "$TMPDIR/bin/fgrep"
 
+  # Without this helper and the locales many tests skip themselves.
+  export LOCALE_ARCHIVE=${pkgs.glibcLocales}/lib/locale/locale-archive
+  mkdir -p "$TMPDIR/helper"
+  printf '#include <stdlib.h>\n#define set_program_name(name)\n' > "$TMPDIR/helper/config.h"
+  touch "$TMPDIR/helper/progname.h"
+  cc -I "$TMPDIR/helper" -o "$TMPDIR/bin/get-mb-cur-max" get-mb-cur-max.c
+  export PERL=${pkgs.perl}/bin/perl
+  export RUN_EXPENSIVE_TESTS=yes
+
   # Put our grep first on PATH, but keep system tools available
-  export PATH="$TMPDIR/bin:${pkgs.coreutils}/bin:${pkgs.diffutils}/bin:${pkgs.gnused}/bin:${pkgs.gawk}/bin:${pkgs.bash}/bin:${pkgs.perl}/bin:/usr/bin:/bin"
+  export PATH="$TMPDIR/bin:${pkgs.coreutils}/bin:${pkgs.diffutils}/bin:${pkgs.gnused}/bin:${pkgs.gawk}/bin:${pkgs.bash}/bin:${pkgs.perl}/bin:${pkgs.gzip}/bin:/usr/bin:/bin"
 
   echo "Running grep test: ${name}"
 

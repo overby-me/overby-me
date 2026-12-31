@@ -18,7 +18,8 @@ pkgs.runCommand "oxidized-sed-test-${name}" {
     pkgs.gnugrep
     pkgs.bash
     pkgs.gawk # some tests use AWK variable
-    pkgs.perl # for get-mb-cur-max helper
+    pkgs.perl
+    pkgs.stdenv.cc # for get-mb-cur-max
   ];
   gnusedSrc = pkgs.gnused.src;
   rustSed = pkgs.oxidized-sed-dev;
@@ -39,6 +40,12 @@ pkgs.runCommand "oxidized-sed-test-${name}" {
 
   cd "$SED_SRC"
 
+  # Without this helper and the locales many tests skip themselves.
+  export LOCALE_ARCHIVE=${pkgs.glibcLocales}/lib/locale/locale-archive
+  mkdir -p "$TMPDIR/helper"
+  printf '#include <stdlib.h>\n#define set_program_name(name)\n' > "$TMPDIR/helper/config.h"
+  touch "$TMPDIR/helper/progname.h"
+  cc -I "$TMPDIR/helper" -o "$SED_SRC/sed/get-mb-cur-max" testsuite/get-mb-cur-max.c
   # Set up TESTS_ENVIRONMENT variables (from testsuite/local.mk)
   export srcdir="."
   export top_srcdir="."

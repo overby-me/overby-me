@@ -23,7 +23,7 @@ All notable changes to oxidized-sed.
 
 ### Test suite compatibility
 
-Of the 74 shell tests of GNU sed 4.10, 51 pass, 17 skip themselves, and 6 fail.
+Of the 74 shell tests of GNU sed 4.10, 55 pass, 9 skip themselves, and 10 fail.
 
 ### Regex engine
 

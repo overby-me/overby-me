@@ -15,7 +15,7 @@
 
 A GNU gzip-compatible compression tool written in Rust.
 
-Passes **30/30** tests from the upstream GNU gzip 1.14 test suite, run
+Passes **29 of 30** tests from the upstream GNU gzip test suite, the other one (`zgrep-signal`) skips itself. They run
 unmodified against the oxidized-gzip binary in a Nix sandbox.
 
 ## Usage
