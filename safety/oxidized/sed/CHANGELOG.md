@@ -4,6 +4,16 @@ All notable changes to oxidized-sed.
 
 ## [Unreleased]
 
+### Compared with GNU sed, pattern by pattern
+
+- **`s/C++/x/` and `s/what?/x/` took `+` and `?` for operators**, which they are only with `-E`, or as `\+` and `\?`.
+- **`[[:alpha:][:digit:]]` was an error.** `\n` in a bracket is a line break, any other backslash there is one.
+- The longest match: `echo ab | sed -E 's/a|ab/x/'` gives `x`.
+- `s/b*/x/2` and `s/a*/x/g` with empty matches.
+- `q` gives back what it has read ahead, so that the next program can go on: `(sed 1q; cat) < file`.
+- The command `z`.
+- Twice as fast.
+
 ### In a real system
 
 - **`-i` replaces the file by a new one** instead of writing into it: a link is replaced and not what it leads to, and a full disk leaves the old
@@ -23,7 +33,7 @@ All notable changes to oxidized-sed.
 
 ### Test suite compatibility
 
-Of the 74 shell tests of GNU sed 4.10, 55 pass, 9 skip themselves, and 10 fail.
+Of the 74 shell tests of GNU sed 4.10, 56 pass, 9 skip themselves, and 9 fail.
 
 ### Regex engine
 

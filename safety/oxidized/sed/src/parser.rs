@@ -1,32 +1,7 @@
-use crate::regex_util::{bre_to_ere, fix_posix_char_class, fix_posix_char_class_posix};
+use crate::regex_util::{Flags, SedRegex};
 use crate::text::raw_char;
 use crate::types::*;
 use crate::util::ctrl_char;
-
-/// Count unescaped `(` in an ERE pattern to determine number of capture groups
-fn count_groups(pattern: &str) -> usize {
-    let mut count = 0;
-    let chars: Vec<char> = pattern.chars().collect();
-    let mut i = 0;
-    let mut in_bracket = false;
-    while i < chars.len() {
-        if chars[i] == '\\' {
-            i += 2; // skip escaped char
-        } else if chars[i] == '[' && !in_bracket {
-            in_bracket = true;
-            i += 1;
-        } else if chars[i] == ']' && in_bracket {
-            in_bracket = false;
-            i += 1;
-        } else if chars[i] == '(' && !in_bracket {
-            count += 1;
-            i += 1;
-        } else {
-            i += 1;
-        }
-    }
-    count
-}
 
 pub struct Parser<'a> {
     input: &'a [u8],
@@ -275,6 +250,7 @@ impl<'a> Parser<'a> {
                 | Command::GetReplace
                 | Command::GetAppend
                 | Command::Exchange
+                | Command::Zap
                 | Command::Next
                 | Command::NextAppend
                 | Command::Filename
@@ -391,7 +367,7 @@ impl<'a> Parser<'a> {
                     Ok(Some(Address::LastRegex))
                 } else {
                     let flags = self.parse_addr_regex_modifiers();
-                    let re = self.compile_regex(&pattern, &flags)?;
+                    let re = self.compile_regex(&pattern, flags)?;
                     Ok(Some(Address::Regex(re)))
                 }
             }
@@ -412,7 +388,7 @@ impl<'a> Parser<'a> {
                     Ok(Some(Address::LastRegex))
                 } else {
                     let flags = self.parse_addr_regex_modifiers();
-                    let re = self.compile_regex(&pattern, &flags)?;
+                    let re = self.compile_regex(&pattern, flags)?;
                     Ok(Some(Address::Regex(re)))
                 }
             }
@@ -420,30 +396,21 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// As the crate `regex` writes them.
-    fn parse_addr_regex_modifiers(&mut self) -> String {
-        let mut flags = String::new();
-        loop {
-            match self.peek() {
-                Some(b'I') => {
-                    self.advance();
-                    if !flags.contains('i') {
-                        flags.push('i');
-                    }
-                }
-                Some(b'M') => {
-                    self.advance();
-                    if !flags.contains('m') {
-                        flags.push('m');
-                    }
-                }
-                _ => break,
-            }
+    fn parse_addr_regex_modifiers(&mut self) -> Flags {
+        let mut flags = self.flags();
+        while let Some(modifier @ (b'I' | b'M')) = self.peek() {
+            self.advance();
+            flags.ignores_case |= modifier == b'I';
+            flags.has_lines |= modifier == b'M';
         }
-        if flags.is_empty() {
-            flags
-        } else {
-            format!("(?{flags})")
+        flags
+    }
+
+    fn flags(&self) -> Flags {
+        Flags {
+            is_extended: self.extended,
+            is_posix: self.posix,
+            ..Flags::default()
         }
     }
 
@@ -478,7 +445,7 @@ impl<'a> Parser<'a> {
                     self.push_literal(ch, &mut pattern);
                 }
                 escaped = false;
-            } else if ch == b'\\' {
+            } else if ch == b'\\' && !in_bracket {
                 escaped = true;
             } else if ch == b'[' && !in_bracket {
                 in_bracket = true;
@@ -531,31 +498,15 @@ impl<'a> Parser<'a> {
         Ok(pattern)
     }
 
-    fn compile_regex(&self, pattern: &str, flags: &str) -> Result<SedRegex, String> {
-        if pattern.is_empty() {
-            return Err(self.err("empty regex"));
-        }
-
-        let pat = if self.extended {
-            pattern.to_string()
-        } else {
-            bre_to_ere(pattern)
-        };
-
-        let pat = if self.posix {
-            fix_posix_char_class_posix(&pat)
-        } else {
-            fix_posix_char_class(&pat)
-        };
-        // After the conversion, which would take them for a part of the pattern.
-        SedRegex::new(&format!("{flags}{pat}")).map_err(|e| self.err(&e.to_string()))
+    fn compile_regex(&self, pattern: &str, flags: Flags) -> Result<SedRegex, String> {
+        SedRegex::new(pattern, flags).map_err(|e| self.err(&e))
     }
 
     fn parse_command_char(&mut self) -> Result<Command, String> {
         let ch = self.advance().ok_or_else(|| self.err("expected command"))?;
 
         // POSIX mode: reject GNU extension commands
-        if self.posix && matches!(ch, b'e' | b'F' | b'v' | b'Q' | b'T' | b'R' | b'W') {
+        if self.posix && matches!(ch, b'e' | b'F' | b'v' | b'Q' | b'T' | b'R' | b'W' | b'z') {
             return Err(self.err(&format!("unknown command: '{}'", ch as char)));
         }
 
@@ -649,6 +600,7 @@ impl<'a> Parser<'a> {
             b'g' => Ok(Command::GetReplace),
             b'G' => Ok(Command::GetAppend),
             b'x' => Ok(Command::Exchange),
+            b'z' => Ok(Command::Zap),
             b':' => {
                 self.skip_whitespace();
                 let label = self.parse_label();
@@ -772,37 +724,20 @@ impl<'a> Parser<'a> {
         let replacement = self.parse_replacement(delim)?;
         let flags = self.parse_sub_flags()?;
 
-        let mut re_pattern = if self.extended {
-            pattern_str.clone()
-        } else {
-            bre_to_ere(&pattern_str)
-        };
-
-        if flags.case_insensitive && flags.multiline {
-            re_pattern = format!("(?im){re_pattern}");
-        } else if flags.case_insensitive {
-            re_pattern = format!("(?i){re_pattern}");
-        } else if flags.multiline {
-            re_pattern = format!("(?m){re_pattern}");
-        }
-
         let re = if pattern_str.is_empty() {
             None
         } else {
-            Some(
-                SedRegex::new(&if self.posix {
-                    fix_posix_char_class_posix(&re_pattern)
-                } else {
-                    fix_posix_char_class(&re_pattern)
-                })
-                .map_err(|e| self.err(&e))?,
-            )
+            let regex_flags = Flags {
+                ignores_case: flags.case_insensitive,
+                has_lines: flags.multiline,
+                ..self.flags()
+            };
+            Some(self.compile_regex(&pattern_str, regex_flags)?)
         };
 
         // Validate backreferences in replacement (non-POSIX mode)
-        if !self.posix && !pattern_str.is_empty() {
-            // Count capture groups in the ERE pattern
-            let num_groups = count_groups(&re_pattern);
+        if let Some(re) = re.as_ref().filter(|_| !self.posix) {
+            let num_groups = re.count_groups();
             // Check replacement for \1-\9 references
             let rchars: Vec<char> = replacement.chars().collect();
             let mut ri = 0;

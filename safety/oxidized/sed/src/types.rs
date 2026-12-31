@@ -1,119 +1,4 @@
-/// Regex wrapper: uses fast `regex` crate when possible, falls back to
-/// `fancy_regex` for patterns with backreferences.
-#[derive(Debug, Clone)]
-pub enum SedRegex {
-    Fast(regex::Regex),
-    Fancy(fancy_regex::Regex),
-}
-
-impl SedRegex {
-    pub fn new(pattern: &str) -> Result<Self, String> {
-        let pattern = &crate::classes::with_unicode_classes(pattern);
-        // GNU sed: `.` matches any char including newline in pattern space.
-        // `^`/`$` still anchor only at start/end of the whole pattern space.
-        match regex::RegexBuilder::new(pattern)
-            .dot_matches_new_line(true)
-            .build()
-        {
-            Ok(re) => Ok(SedRegex::Fast(re)),
-            Err(_) => {
-                // Fall back to fancy-regex (supports backreferences).
-                // Prepend (?s) to match dot-all semantics since fancy-regex
-                // doesn't expose a builder flag for it.
-                let fancy_pat = format!("(?s){pattern}");
-                fancy_regex::RegexBuilder::new(&fancy_pat)
-                    .backtrack_limit(100_000_000)
-                    .build()
-                    .map(SedRegex::Fancy)
-                    .map_err(|e| {
-                        let msg = format!("{e}");
-                        if let Some(rest) = msg.strip_prefix("Parsing error at position ")
-                            && let Some(colon_pos) = rest.find(": ")
-                        {
-                            return rest[colon_pos + 2..].to_string();
-                        }
-                        if let Some(rest) = msg.strip_prefix("Error compiling regex: ") {
-                            return rest.to_string();
-                        }
-                        msg
-                    })
-            }
-        }
-    }
-
-    pub fn is_match(&self, text: &str) -> bool {
-        match self {
-            SedRegex::Fast(re) => re.is_match(text),
-            SedRegex::Fancy(re) => re.is_match(text).unwrap_or(false),
-        }
-    }
-
-    pub fn captures<'t>(&self, text: &'t str) -> Option<SedCaptures<'t>> {
-        match self {
-            SedRegex::Fast(re) => re.captures(text).map(SedCaptures::Fast),
-            SedRegex::Fancy(re) => re.captures(text).ok().flatten().map(SedCaptures::Fancy),
-        }
-    }
-
-    pub fn find_iter(&self, text: &str) -> Vec<(usize, usize)> {
-        match self {
-            SedRegex::Fast(re) => re.find_iter(text).map(|m| (m.start(), m.end())).collect(),
-            SedRegex::Fancy(re) => re
-                .find_iter(text)
-                .filter_map(|m| m.ok())
-                .map(|m| (m.start(), m.end()))
-                .collect(),
-        }
-    }
-
-    pub fn replace_all<'a, F>(&self, text: &'a str, replacer: F) -> std::borrow::Cow<'a, str>
-    where
-        F: Fn(&SedCaptures) -> String,
-    {
-        let mut result = String::new();
-        let mut last_end = 0;
-        let matches = self.find_iter(text);
-        for (start, end) in matches {
-            result.push_str(&text[last_end..start]);
-            if let Some(caps) = self.captures(&text[start..]) {
-                result.push_str(&replacer(&caps));
-            }
-            last_end = end;
-            if start == end {
-                // Zero-width match — advance by one char to avoid infinite loop
-                if last_end < text.len() {
-                    let next = &text[last_end..];
-                    let ch_len = next.chars().next().map_or(1, |c| c.len_utf8());
-                    result.push_str(&text[last_end..last_end + ch_len]);
-                    last_end += ch_len;
-                } else {
-                    break;
-                }
-            }
-        }
-        result.push_str(&text[last_end..]);
-        if result == text {
-            std::borrow::Cow::Borrowed(text)
-        } else {
-            std::borrow::Cow::Owned(result)
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum SedCaptures<'t> {
-    Fast(regex::Captures<'t>),
-    Fancy(fancy_regex::Captures<'t>),
-}
-
-impl<'t> SedCaptures<'t> {
-    pub fn get(&self, i: usize) -> Option<&str> {
-        match self {
-            SedCaptures::Fast(caps) => caps.get(i).map(|m| m.as_str()),
-            SedCaptures::Fancy(caps) => caps.get(i).map(|m| m.as_str()),
-        }
-    }
-}
+use crate::regex_util::SedRegex;
 
 #[derive(Debug, Clone)]
 pub enum Address {
@@ -171,6 +56,7 @@ pub enum Command {
     GetReplace,                          // g (get from hold)
     GetAppend,                           // G
     Exchange,                            // x
+    Zap,                                 // z
     Branch(Option<String>),              // b [label]
     BranchIfSub(Option<String>),         // t [label]
     BranchIfNoSub(Option<String>),       // T [label]

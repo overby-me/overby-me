@@ -10,9 +10,10 @@ name = "sed"
 path = "src/main.rs"
 
 [dependencies]
-fancy-regex = "0.14"
+fancy-regex = "0.17"
 libc = "0.2"
 regex = "1"
+regex-automata = "0.4"
 
 [profile.release]
 strip = true

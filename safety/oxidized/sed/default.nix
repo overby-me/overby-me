@@ -113,6 +113,7 @@
       "utf8-ru"
       "word-delim"
       "xemacs"
+      "badenc"
     ];
   in
     lib.listToAttrs (

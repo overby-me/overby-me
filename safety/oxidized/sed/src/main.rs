@@ -1,9 +1,9 @@
-mod classes;
 mod engine;
 mod in_place;
 mod input;
 mod long_options;
 mod parser;
+mod posix;
 mod regex_util;
 mod sigpipe;
 mod text;
@@ -723,6 +723,7 @@ fn main() {
         let result = engine
             .run(&mut out)
             .and_then(|code| out.flush().map(|()| code));
+        engine.give_back_input();
         let code = result.unwrap_or_else(|e| {
             if e.kind() == io::ErrorKind::BrokenPipe {
                 // Others die of a signal here.

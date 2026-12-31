@@ -3,6 +3,7 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use crate::input::Input;
+use crate::regex_util::{Groups, SedRegex};
 use crate::text::{decode, encode, to_os};
 use crate::types::*;
 use crate::util::escape_string_tokens;
@@ -95,6 +96,10 @@ impl Engine {
     }
 
     /// Whether a file could not be read.
+    pub fn give_back_input(&self) {
+        self.input.give_back();
+    }
+
     pub fn input_failed(&self) -> bool {
         self.input.failed
     }
@@ -650,6 +655,11 @@ impl Engine {
                 Flow::Continue
             }
 
+            Command::Zap => {
+                self.pattern_space.clear();
+                Flow::Continue
+            }
+
             Command::Exchange => {
                 std::mem::swap(&mut self.pattern_space, &mut self.hold_space);
                 std::mem::swap(&mut self.terminated, &mut self.hold_terminated);
@@ -801,54 +811,40 @@ impl Engine {
         };
         let replacement = &replacement;
 
-        if flags.global {
-            let result = re.replace_all(&input, |caps: &SedCaptures| {
-                build_replacement(caps, replacement)
-            });
-            if result != input {
-                self.pattern_space = result.into_owned();
-                return true;
+        let first = flags.nth.unwrap_or(1);
+        let mut result = String::new();
+        let mut number = 0;
+        let mut is_replaced = false;
+        // How far the input is in the result, where to look next, and the end of the last match.
+        let (mut done, mut start, mut last_end) = (0, 0, None);
+        while start <= input.len() {
+            let Some(((from, to), groups)) = re.find_at(&input, start) else {
+                break;
+            };
+            let after = |at: usize| at + input[at..].chars().next().map_or(1, char::len_utf8);
+            if from == to && last_end == Some(from) {
+                // An empty match does not follow another one.
+                start = after(from);
+                continue;
             }
-        } else if let Some(nth) = flags.nth {
-            let mut count = 0;
-            let mut last_end = 0;
-            let mut result = String::new();
-            let mut replaced = false;
-
-            for (start, end) in re.find_iter(&input) {
-                count += 1;
-                if count == nth {
-                    result.push_str(&input[last_end..start]);
-                    if let Some(caps) = re.captures(&input[start..]) {
-                        result.push_str(&build_replacement(&caps, replacement));
-                    }
-                    last_end = end;
-                    replaced = true;
+            number += 1;
+            if number >= first {
+                result.push_str(&input[done..from]);
+                result.push_str(&build_replacement(&groups, replacement));
+                done = to;
+                is_replaced = true;
+                if !flags.global {
                     break;
                 }
             }
-
-            if replaced {
-                result.push_str(&input[last_end..]);
-                self.pattern_space = result;
-                return true;
-            }
-        } else {
-            // First match — use find_iter for position, captures for groups
-            let matches = re.find_iter(&input);
-            if let Some((start, end)) = matches.into_iter().next()
-                && let Some(caps) = re.captures(&input[start..])
-            {
-                let mut result = String::new();
-                result.push_str(&input[..start]);
-                result.push_str(&build_replacement(&caps, replacement));
-                result.push_str(&input[end..]);
-                self.pattern_space = result;
-                return true;
-            }
+            last_end = Some(to);
+            start = if from == to { after(to) } else { to };
         }
-
-        false
+        if is_replaced {
+            result.push_str(&input[done..]);
+            self.pattern_space = result;
+        }
+        is_replaced
     }
 
     const fn separator(&self) -> u8 {
@@ -884,7 +880,7 @@ fn count_commands(commands: &[SedCommand]) -> usize {
     n
 }
 
-fn build_replacement(caps: &SedCaptures, replacement: &str) -> String {
+fn build_replacement(caps: &Groups, replacement: &str) -> String {
     let mut result = String::new();
     let chars: Vec<char> = replacement.chars().collect();
     let mut i = 0;

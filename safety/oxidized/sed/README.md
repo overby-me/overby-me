@@ -17,14 +17,14 @@ A GNU sed-compatible stream editor written in Rust.
 
 ## Status
 
-**Of the 74 shell tests of GNU sed 4.10, 55 pass, 9 skip themselves, as they want a locale or a system
-that the sandbox does not have, and 10 fail** (see [below](#tests-that-fail)).
+**Of the 74 shell tests of GNU sed 4.10, 56 pass, 9 skip themselves, as they want a locale or a system
+that the sandbox does not have, and 9 fail** (see [below](#tests-that-fail)).
 [`../nixos/compare`](../nixos/compare) compares everyday command lines with GNU sed as well.
 
-`a|ab` fits the first alternative and not the longest: `sed -E 's/a|ab/x/'` makes `xb` of `ab`.
+Patterns are those of POSIX with the additions of GNU sed, and the longest match counts. 4,250 pairs of a pattern and a text give
+the same as with GNU sed, but for six: there sed cuts an `é` in two.
 
-It works in UTF-8, whatever the locale says, and takes several times as long as GNU sed for large files. After `q` it does not give back
-to the next program what it has read ahead, unless with `-u`.
+It works in UTF-8, whatever the locale says. 15 MB take 140 ms, where GNU sed needs 90.
 
 ## Usage
 
@@ -49,7 +49,7 @@ Source modules:
 
 - `types` — core types (`SedRegex`, `Address`, `Command`, …).
 - `parser` — sed-script parser that produces `Command` trees.
-- `regex_util` — BRE-to-ERE translation and POSIX character class fixups.
+- `posix`, `regex_util`: the patterns of POSIX, for the `regex` crate.
 - `engine` — execution engine: cycle loop, command dispatch, address
   handling, append/prepend queues.
 - `input`, `written`, `in_place`: lines from files, what `w` writes, and `-i`.
@@ -62,7 +62,7 @@ Source modules:
 - All standard commands: `s`, `y`, `a`/`i`/`c`, `d`/`D`, `p`/`P`, `n`/`N`,
   `g`/`G`/`h`/`H`/`x`, `b`/`t`/`T`, `r`/`R`, `w`/`W`, `l`, `=`, `q`/`Q`,
   `:label`, `{...}`.
-- GNU extensions: `e` (execute), `F` (filename), `v` (version), `Q` (quiet
+- GNU extensions: `e` (execute), `F` (filename), `v` (version), `z` (empty the pattern space), `Q` (quiet
   quit).
 - `a\`/`i\`/`c\` multi-line text continuation.
 - `#n` quiet mode and inline `#` comments.
@@ -155,10 +155,10 @@ Source modules:
 They are not among the checks.
 
 - `8bit`: a file with bytes that are not UTF-8, in a locale without them.
-- `badenc`, `mb-bad-delim`, `mb-y-translate`: messages about scripts that are not UTF-8, or have a letter of more than one byte as delimiter,
+- `mb-bad-delim`, `mb-y-translate`: messages about scripts that are not UTF-8, or have a letter of more than one byte as delimiter,
   and `y` with sides of different length.
-- `title-case`: `ǲ` and the like without regard to case.
-- `bre-star-star`: `\(**\)` and the like are accepted.
+- `title-case`: a locale with the characters of ISO 8859-7.
+- `bre-star-star`: `a**` is accepted with `--posix` too.
 - `debug-label`: `--debug` prints nothing.
 - `help-version`: the text of `--version` is another one.
 - `posix-backslash-warn`: no warnings with `--posix`.

@@ -1,227 +1,222 @@
-/// Fix POSIX character class patterns that Rust's regex crate can't handle.
-/// In POSIX, `[]...]` means a class containing `]` — the `]` right after `[` or `[^`
-/// is a literal. Rust regex doesn't support this, so we transform it.
-pub fn fix_posix_char_class(pattern: &str) -> String {
-    fix_posix_char_class_opts(pattern, false)
+//! The patterns of a script.
+
+use std::rc::Rc;
+
+use crate::posix::{self, Pattern, Syntax, translate};
+use crate::text::raw_char;
+use crate::util::ctrl_char;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Flags {
+    pub is_extended: bool,
+    /// Without what GNU sed adds to a backslash in a bracket.
+    pub is_posix: bool,
+    pub ignores_case: bool,
+    /// `^` and `$` fit at each line of the pattern space.
+    pub has_lines: bool,
 }
 
-pub fn fix_posix_char_class_posix(pattern: &str) -> String {
-    fix_posix_char_class_opts(pattern, true)
+#[derive(Debug, Clone)]
+pub enum SedRegex {
+    Posix(Rc<Pattern>),
+    /// With references to groups, such as `\1`.
+    WithReferences(Rc<fancy_regex::Regex>),
 }
 
-fn fix_posix_char_class_opts(pattern: &str, posix: bool) -> String {
-    let mut result = String::with_capacity(pattern.len() + 8);
-    let chars: Vec<char> = pattern.chars().collect();
-    let mut i = 0;
+/// The groups of a match, the first of them the match itself.
+pub struct Groups<'t> {
+    text: &'t str,
+    ranges: Vec<Option<(usize, usize)>>,
+}
 
-    while i < chars.len() {
-        if chars[i] == '[' {
-            result.push('[');
-            i += 1;
-            // Check for negation
-            if i < chars.len() && chars[i] == '^' {
-                result.push('^');
-                i += 1;
-            }
-            // If next char is ], it's a literal ] in POSIX.
-            // We collect the rest of the class first, then append \] at the end
-            // so Rust regex doesn't confuse it with the class-closing ].
-            let mut has_leading_close = false;
-            if i < chars.len() && chars[i] == ']' {
-                has_leading_close = true;
-                i += 1;
-            }
-            // Collect rest of character class, escaping bare [ for Rust regex
-            let mut class_content = String::new();
-            while i < chars.len() && chars[i] != ']' {
-                if chars[i] == '\\' && i + 1 < chars.len() {
-                    if posix {
-                        // POSIX: \ is literal inside [] — double it for Rust regex
-                        class_content.push_str("\\\\");
-                        class_content.push(chars[i + 1]);
-                    } else {
-                        class_content.push(chars[i]);
-                        class_content.push(chars[i + 1]);
-                    }
-                    i += 2;
-                } else if chars[i] == '[' && !(i + 1 < chars.len() && chars[i + 1] == ':') {
-                    // Bare [ that's not a POSIX class like [:alpha:]
-                    class_content.push_str("\\[");
-                    i += 1;
-                } else {
-                    class_content.push(chars[i]);
-                    i += 1;
-                }
-            }
-            result.push_str(&class_content);
-            if has_leading_close {
-                result.push_str("\\]");
-            }
-            if i < chars.len() {
-                result.push(']');
-                i += 1;
-            }
-        } else if chars[i] == '\\' && i + 1 < chars.len() {
-            result.push(chars[i]);
-            result.push(chars[i + 1]);
-            i += 2;
-        } else {
-            result.push(chars[i]);
-            i += 1;
+impl<'t> Groups<'t> {
+    pub fn get(&self, number: usize) -> Option<&'t str> {
+        let (start, end) = self.ranges.get(number).copied().flatten()?;
+        Some(&self.text[start..end])
+    }
+}
+
+impl SedRegex {
+    pub fn new(pattern: &str, flags: Flags) -> Result<Self, String> {
+        const BACKTRACK_LIMIT: usize = 100_000_000;
+        let syntax = Syntax {
+            is_extended: flags.is_extended,
+            needs_pairs: true,
+            ..Syntax::default()
+        };
+        let translated = translate(&without_escapes(pattern, flags.is_posix), syntax)?;
+        if translated.has_references {
+            return fancy_regex::RegexBuilder::new(&format!("(?s){}", translated.pattern))
+                .case_insensitive(flags.ignores_case)
+                .multi_line(flags.has_lines)
+                .backtrack_limit(BACKTRACK_LIMIT)
+                .build()
+                .map(|pattern| Self::WithReferences(Rc::new(pattern)))
+                .map_err(|e| e.to_string());
+        }
+        let options = posix::Options {
+            ignores_case: flags.ignores_case,
+            has_lines: flags.has_lines,
+            dot_is_newline: true,
+        };
+        Ok(Self::Posix(Rc::new(Pattern::new(
+            &translated.pattern,
+            options,
+        )?)))
+    }
+
+    pub fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Posix(pattern) => pattern.is_match(text),
+            Self::WithReferences(pattern) => pattern.is_match(text).unwrap_or(false),
         }
     }
-    result
+
+    /// The next match from there on.
+    pub fn find_at<'t>(&self, text: &'t str, start: usize) -> Option<((usize, usize), Groups<'t>)> {
+        let (found, ranges) = match self {
+            Self::Posix(pattern) => {
+                let found = pattern.find_at(text, start)?;
+                (found, pattern.groups(text, found))
+            }
+            Self::WithReferences(pattern) => {
+                let captures = pattern.captures_from_pos(text, start).ok()??;
+                let range = |group: Option<fancy_regex::Match>| group.map(|g| (g.start(), g.end()));
+                let ranges: Vec<_> = captures.iter().map(range).collect();
+                (ranges[0]?, ranges)
+            }
+        };
+        Some((found, Groups { text, ranges }))
+    }
+
+    pub fn count_groups(&self) -> usize {
+        match self {
+            Self::Posix(pattern) => pattern.count_groups(),
+            Self::WithReferences(pattern) => pattern.captures_len() - 1,
+        }
+    }
 }
 
-pub fn bre_to_ere(bre: &str) -> String {
-    let mut result = String::with_capacity(bre.len());
-    let chars: Vec<char> = bre.chars().collect();
+/// With the characters themselves for escapes such as `\n` and `\x41`, which POSIX does not have. If they mean something in a
+/// pattern, such as a `.` from `\x2e`, they keep that meaning.
+fn without_escapes(pattern: &str, is_posix: bool) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut result = String::with_capacity(pattern.len());
     let mut i = 0;
-    while i < chars.len() {
-        // Pass through character classes unchanged — inside [...], all chars are literal
-        if chars[i] == '[' {
-            result.push('[');
-            i += 1;
-            // Handle negation and ] as first char
-            if i < chars.len() && chars[i] == '^' {
-                result.push('^');
-                i += 1;
-            }
-            if i < chars.len() && chars[i] == ']' {
-                result.push(']');
-                i += 1;
-            }
-            // Copy until closing ]
-            // In POSIX BRE, \ inside [] is literal, but Rust regex treats it as escape
-            while i < chars.len() && chars[i] != ']' {
-                // Handle POSIX classes like [:alpha:]
-                if chars[i] == '[' && i + 1 < chars.len() && chars[i + 1] == ':' {
-                    result.push('[');
-                    result.push(':');
-                    i += 2;
-                    while i < chars.len() {
-                        if chars[i] == ':' && i + 1 < chars.len() && chars[i + 1] == ']' {
-                            result.push(':');
-                            result.push(']');
-                            i += 2;
-                            break;
-                        }
-                        result.push(chars[i]);
-                        i += 1;
-                    }
-                } else if chars[i] == '\\' && i + 1 < chars.len() {
-                    // In POSIX BRE, \ inside [] is literal
-                    // But Rust regex uses \ for escapes inside [] too
-                    let next = chars[i + 1];
-                    if "dDsSwWtnrfvp0".contains(next) || next == '\\' || next == ']' {
-                        // Known Rust regex escape — pass through as-is
-                        result.push('\\');
-                        result.push(next);
-                        i += 2;
+    // Where the first character of a bracket is.
+    let mut bracket = None;
+    while let Some(&c) = chars.get(i) {
+        if c == '\\' {
+            let next = chars.get(i + 1).copied();
+            let escape = escape(&chars[i + 1..]).filter(|_| bracket.is_none() || !is_posix);
+            match (escape, next) {
+                (Some((c, length)), _) => {
+                    result += if c == '\\' && bracket.is_none() {
+                        "\\"
                     } else {
-                        // Unknown escape in Rust regex — treat \ as literal
-                        result.push_str("\\\\");
-                        result.push(next);
-                        i += 2;
-                    }
-                } else if chars[i] == '\\' {
-                    // \ at end of char class — literal backslash
-                    result.push_str("\\\\");
-                    i += 1;
-                } else {
-                    result.push(chars[i]);
-                    i += 1;
+                        ""
+                    };
+                    result.push(c);
+                    i += 1 + length;
                 }
-            }
-            if i < chars.len() {
-                result.push(']');
-                i += 1;
-            }
-            continue;
-        }
-
-        if chars[i] == '\\' && i + 1 < chars.len() {
-            match chars[i + 1] {
-                '(' => {
-                    result.push('(');
-                    i += 2;
-                }
-                ')' => {
-                    result.push(')');
-                    i += 2;
-                }
-                '{' => {
-                    result.push('{');
-                    i += 2;
-                }
-                '}' => {
-                    result.push('}');
-                    i += 2;
-                }
-                '|' => {
-                    result.push('|');
-                    i += 2;
-                }
-                '+' => {
-                    result.push('+');
-                    i += 2;
-                }
-                '?' => {
-                    result.push('?');
-                    i += 2;
-                }
-                'n' => {
-                    result.push('\n');
-                    i += 2;
-                }
-                't' => {
-                    result.push('\t');
-                    i += 2;
-                }
-                '1'..='9' => {
-                    result.push('\\');
-                    result.push(chars[i + 1]);
+                // In a bracket a backslash is a character like others, and the next one can end it.
+                (None, Some(next)) if bracket.is_none() => {
+                    result.extend([c, next]);
                     i += 2;
                 }
                 _ => {
-                    result.push('\\');
-                    result.push(chars[i + 1]);
-                    i += 2;
+                    result.push(c);
+                    i += 1;
                 }
             }
-        } else if chars[i] == '(' {
-            result.push_str("\\(");
-            i += 1;
-        } else if chars[i] == ')' {
-            result.push_str("\\)");
-            i += 1;
-        } else if chars[i] == '{' {
-            result.push_str("\\{");
-            i += 1;
-        } else if chars[i] == '}' {
-            result.push_str("\\}");
-            i += 1;
-        } else if chars[i] == '|' {
-            result.push_str("\\|");
-            i += 1;
-        } else if chars[i] == '+' {
-            result.push_str("\\+");
-            i += 1;
-        } else if chars[i] == '?' {
-            result.push_str("\\?");
-            i += 1;
-        } else if chars[i] == '^' && i != 0 {
-            // BRE: `^` is an anchor only at pattern start; elsewhere it's literal.
-            result.push_str("\\^");
-            i += 1;
-        } else if chars[i] == '$' && i != chars.len() - 1 {
-            // BRE: `$` is an anchor only at pattern end; elsewhere it's literal.
-            result.push_str("\\$");
-            i += 1;
-        } else {
-            result.push(chars[i]);
-            i += 1;
+            continue;
+        }
+        result.push(c);
+        i += 1;
+        match (c, bracket) {
+            ('[', None) => {
+                if chars.get(i) == Some(&'^') {
+                    result.push('^');
+                    i += 1;
+                }
+                bracket = Some(i);
+            }
+            ('[', Some(_)) => {
+                // A name such as `[:alpha:]`, whose end is not that of the bracket.
+                let Some(&kind @ (':' | '.' | '=')) = chars.get(i) else {
+                    continue;
+                };
+                let end = chars[i + 1..].windows(2).position(|end| end == [kind, ']']);
+                if let Some(end) = end {
+                    let length = end + 3;
+                    result.extend(&chars[i..i + length]);
+                    i += length;
+                }
+            }
+            (']', Some(first)) if i - 1 > first => bracket = None,
+            _ => {}
         }
     }
     result
+}
+
+/// The character that an escape stands for, and how long it is after the backslash.
+fn escape(rest: &[char]) -> Option<(char, usize)> {
+    let number = |base: u32, digits: usize| {
+        let digits: String = rest[1..]
+            .iter()
+            .take(digits)
+            .take_while(|c| c.is_digit(base))
+            .collect();
+        let value = u32::from_str_radix(&digits, base).ok()?;
+        Some((raw_char((value & 0xff) as u8), 1 + digits.len()))
+    };
+    match rest.first()? {
+        'a' => Some(('\x07', 1)),
+        'f' => Some(('\x0c', 1)),
+        'n' => Some(('\n', 1)),
+        'r' => Some(('\r', 1)),
+        't' => Some(('\t', 1)),
+        'v' => Some(('\x0b', 1)),
+        'd' => number(10, 3),
+        'o' => number(8, 3),
+        'x' => number(16, 2),
+        'c' => {
+            let control = u8::try_from(*rest.get(1)?).ok().filter(u8::is_ascii)?;
+            Some((char::from(ctrl_char(control)), 2))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Flags, SedRegex, without_escapes};
+
+    #[test]
+    fn reads_escapes() {
+        for (pattern, expected) in [
+            (r"a\nb", "a\nb"),
+            (r"\x41\d066\o103", "ABC"),
+            (r"\x2e\x5e\x5c", r".^\\"),
+            (r"\\n", r"\\n"),
+            (r"[\n]\.", "[\n]\\."),
+            (r"[\]]\t", "[\\]]\t"),
+            (r"[]\t[:alpha:]\n]", "[]\t[:alpha:]\n]"),
+            (r"\w\d", r"\w\d"),
+        ] {
+            assert_eq!(without_escapes(pattern, false), expected, "{pattern}");
+        }
+        assert_eq!(without_escapes(r"[\n]\n", true), "[\\n]\n");
+    }
+
+    #[test]
+    fn finds_with_what_is_around() {
+        let word = SedRegex::new(r"\Ba", Flags::default()).unwrap();
+        let (found, groups) = word.find_at("a ba", 0).unwrap();
+        assert_eq!((found, groups.get(0)), ((3, 4), Some("a")));
+        let pair = SedRegex::new(r"\(.\)\1", Flags::default()).unwrap();
+        let (found, groups) = pair.find_at("abb", 0).unwrap();
+        assert_eq!((found, groups.get(1)), ((1, 3), Some("b")));
+    }
 }

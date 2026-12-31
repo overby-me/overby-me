@@ -27,6 +27,8 @@ pub struct Input {
     separator: u8,
     follow_symlinks: bool,
     unbuffered: bool,
+    /// Where standard input would be if nothing was read ahead. None if it has no places, like a pipe.
+    stdin_position: Option<i64>,
     /// Whether a file could not be read. There was a message then.
     pub failed: bool,
 }
@@ -41,6 +43,7 @@ impl Input {
             separator,
             follow_symlinks,
             unbuffered,
+            stdin_position: None,
             failed: false,
         }
     }
@@ -52,7 +55,22 @@ impl Input {
     }
 
     pub fn next(&mut self) -> Option<Line> {
-        self.upcoming.take().or_else(|| self.read())
+        let line = self.upcoming.take().or_else(|| self.read())?;
+        if let Some(position) = self
+            .stdin_position
+            .as_mut()
+            .filter(|_| &line.file[..] == "-")
+        {
+            *position += (line.text.len() + usize::from(line.terminated)) as i64;
+        }
+        Some(line)
+    }
+
+    /// Who reads standard input after this program, as in `(sed 5q; cat) < file`, goes on where it has stopped.
+    pub fn give_back(&self) {
+        if let Some(position) = self.stdin_position {
+            unsafe { libc::lseek(0, position, libc::SEEK_SET) };
+        }
     }
 
     pub fn peek(&mut self) -> Option<&Line> {
@@ -95,6 +113,8 @@ impl Input {
 
     fn open(&mut self, name: String) {
         if name == "-" {
+            let position = unsafe { libc::lseek(0, 0, libc::SEEK_CUR) };
+            self.stdin_position = Some(position).filter(|position| *position >= 0);
             // Unbuffered, it takes no more than it needs: what is left is for the next program.
             let reader: Box<dyn BufRead> = if self.unbuffered {
                 use std::os::unix::io::FromRawFd;
