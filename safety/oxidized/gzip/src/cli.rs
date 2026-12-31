@@ -3,10 +3,12 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process;
 
+use crate::long_options::LongOptions;
+
 // First line ends with the upstream version so gnulib's help-version
 // test (which extracts "$(--version | sed '1s/.* //')" and compares to
 // $VERSION exported from the test harness) matches pkgs.gzip's version.
-pub const VERSION: &str = "gzip (oxidized-gzip) 1.14";
+pub const VERSION: &str = "gzip (oxidized-gzip) 1.15";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
@@ -31,7 +33,40 @@ pub struct Options {
 }
 
 pub fn parse_args() -> Options {
-    let args: Vec<String> = env::args().collect();
+    let args = LongOptions {
+        program: "gzip",
+        names: &[
+            "-presume-input-tty",
+            "ascii",
+            "best",
+            "bits=",
+            "decompress",
+            "fast",
+            "force",
+            "help",
+            "keep",
+            "license",
+            "list",
+            "name",
+            "no-name",
+            "quiet",
+            "recursive",
+            "rsyncable",
+            "silent",
+            "stdout",
+            "suffix=",
+            "synchronous",
+            "test",
+            "to-stdout",
+            "uncompress",
+            "verbose",
+            "version",
+        ],
+        short_with_value: "Sb",
+        in_order: false,
+        failure: 1,
+    }
+    .complete(env::args());
     let program = Path::new(&args[0])
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -90,15 +125,12 @@ pub fn parse_args() -> Options {
                 "--synchronous" => {}
                 "--version" => process::exit(print_version()),
                 "--help" => process::exit(print_usage()),
-                "--suffix" => {
-                    if i + 1 >= args.len() {
-                        eprintln!("gzip: option '--suffix' requires an argument");
-                        process::exit(1);
-                    }
-                    i += 1;
-                    suffix = args[i].clone();
+                "--ascii" | "--rsyncable" => {} // no difference on Linux, and only a hint
+                "--silent" => quiet = true,
+                long if long.starts_with("--suffix=") => {
+                    suffix = long["--suffix=".len()..].to_string();
                     if suffix.is_empty() {
-                        eprintln!("gzip: invalid suffix ''");
+                        eprintln!("gzip: '': invalid suffix");
                         process::exit(1);
                     }
                 }
@@ -139,7 +171,7 @@ pub fn parse_args() -> Options {
                             suffix = rest;
                         }
                         if suffix.is_empty() {
-                            eprintln!("gzip: invalid suffix ''");
+                            eprintln!("gzip: '': invalid suffix");
                             process::exit(1);
                         }
                         break;

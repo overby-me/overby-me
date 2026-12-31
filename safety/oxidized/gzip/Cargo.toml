@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+libc = "0.2"
 
 # zlib-rs is a hot path (compressing/decompressing GiB of data in tests);
 # keep it optimized even in debug builds so list-big doesn't time out.

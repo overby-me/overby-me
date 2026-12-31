@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Files keep their time and owner.
+- `-l` as in gzip 1.15: one heading, the sum of several files, `-v`.
+- Exit status 2 if a file is there already.
+- Long options can be shortened, and their value can be the next argument.
+- Ends quietly when nobody reads its output any more, as in `| head -1`.
+
 ## 0.1.0
 
 **30/30 upstream GNU gzip 1.14 tests passing.**

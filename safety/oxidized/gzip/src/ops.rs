@@ -1,12 +1,13 @@
 use flate2::read::MultiGzDecoder;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::cli::{Mode, Options};
 use crate::compress::compress_stream;
 use crate::decompress::{canonical_decode_error, decompress_stream};
+use crate::list::{self, Listed};
 use crate::util::{CountingReader, create_output_file, strip_gz_suffix};
 
 pub fn run_stdio(opts: &Options) -> i32 {
@@ -42,7 +43,8 @@ pub fn run_stdio(opts: &Options) -> i32 {
         Mode::List => {
             // Stream stdin through a tee-ing reader so we can count both
             // compressed and uncompressed bytes without buffering either.
-            let reader = stdin.lock();
+            let mut reader = BufReader::with_capacity(1 << 16, stdin.lock());
+            let start = reader.fill_buf().map(<[u8]>::to_vec).unwrap_or_default();
             let counted = CountingReader::new(reader);
             let compressed_counter = counted.counter();
             let mut decoder = MultiGzDecoder::new(counted);
@@ -53,16 +55,17 @@ pub fn run_stdio(opts: &Options) -> i32 {
                     return 1;
                 }
             };
-            let compressed_size = compressed_counter.get();
-            let ratio = if uncompressed_size == 0 {
-                0.0
-            } else {
-                (1.0 - compressed_size as f64 / uncompressed_size as f64) * 100.0
-            };
-            if !opts.quiet {
-                println!("  compressed  uncompressed  ratio  uncompressed_name");
-            }
-            println!("  {compressed_size:>10}  {uncompressed_size:>12}  {ratio:>5.1}%  stdout");
+            list::show(
+                &Listed {
+                    name: "stdout",
+                    start: &start,
+                    crc: 0,
+                    compressed: compressed_counter.get(),
+                    uncompressed: uncompressed_size,
+                    modified: 0,
+                },
+                opts,
+            );
         }
     }
     0
@@ -94,6 +97,9 @@ pub fn run_files(opts: &Options) -> i32 {
         }
 
         exit_code = bump(exit_code, process_file(path, opts));
+    }
+    if opts.mode == Mode::List {
+        list::show_sum(opts);
     }
 
     exit_code
@@ -139,15 +145,25 @@ fn process_file(path: &Path, opts: &Options) -> i32 {
     }
 }
 
+/// As far as we are allowed to.
+fn restore_owner_and_time(path: &Path, metadata: &fs::Metadata) {
+    use std::os::unix::fs::MetadataExt;
+    let _ = std::os::unix::fs::chown(path, Some(metadata.uid()), Some(metadata.gid()));
+    if let (Ok(file), Ok(modified)) = (File::options().append(true).open(path), metadata.modified())
+    {
+        let _ = file.set_modified(modified);
+    }
+}
+
 fn compress_file(path: &Path, opts: &Options) -> i32 {
     let out_path = PathBuf::from(format!("{}{}", path.display(), opts.suffix));
 
     if !opts.to_stdout && !opts.force && out_path.exists() {
         eprintln!(
-            "gzip: {} already exists; not overwriting",
+            "gzip: {} already exists;\tnot overwritten",
             out_path.display()
         );
-        return 1;
+        return 2;
     }
 
     let metadata = match fs::metadata(path) {
@@ -236,6 +252,7 @@ fn compress_file(path: &Path, opts: &Options) -> i32 {
         // Copy permissions
         if let Ok(meta) = fs::metadata(path) {
             let _ = fs::set_permissions(&out_path, meta.permissions());
+            restore_owner_and_time(&out_path, &meta);
         }
 
         if !opts.keep
@@ -306,10 +323,10 @@ fn decompress_file(path: &Path, opts: &Options) -> i32 {
 
     if !opts.to_stdout && !opts.force && out_path.exists() {
         eprintln!(
-            "gzip: {} already exists; not overwriting",
+            "gzip: {} already exists;\tnot overwritten",
             out_path.display()
         );
-        return 1;
+        return 2;
     }
 
     let input = match File::open(path) {
@@ -345,6 +362,7 @@ fn decompress_file(path: &Path, opts: &Options) -> i32 {
         // Copy permissions
         if let Ok(meta) = fs::metadata(path) {
             let _ = fs::set_permissions(&out_path, meta.permissions());
+            restore_owner_and_time(&out_path, &meta);
         }
 
         if !opts.keep
@@ -411,19 +429,34 @@ fn list_file(path: &Path, opts: &Options) -> i32 {
             return 1;
         }
     };
-    let ratio = if uncompressed_size == 0 {
-        0.0
-    } else {
-        (1.0 - compressed_size as f64 / uncompressed_size as f64) * 100.0
-    };
+
+    let mut start = vec![0; 1 << 16];
+    let mut crc = [0; 4];
+    let read = File::open(path).and_then(|mut file| {
+        let length = file.read(&mut start)?;
+        file.seek(SeekFrom::End(-8))?;
+        file.read_exact(&mut crc)?;
+        Ok(length)
+    });
+    let modified = fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok());
 
     let out_name =
         strip_gz_suffix(path, &opts.suffix).unwrap_or_else(|| path.to_string_lossy().to_string());
 
-    if !opts.quiet {
-        println!("  compressed  uncompressed  ratio  uncompressed_name");
-    }
-    println!("  {compressed_size:>10}  {uncompressed_size:>12}  {ratio:>5.1}%  {out_name}");
+    list::show(
+        &Listed {
+            name: &out_name,
+            start: &start[..read.unwrap_or(0)],
+            crc: u32::from_le_bytes(crc),
+            compressed: compressed_size,
+            uncompressed: uncompressed_size,
+            modified: modified.map_or(0, |time| time.as_secs() as i64),
+        },
+        opts,
+    );
 
     0
 }
