@@ -80,22 +80,26 @@ including:
 
 - `--exclude`, `--exclude-from`, `--exclude-caches[*]`, `--exclude-tag[*]`,
   `--exclude-backups`, `--exclude-vcs`.
+- `--exclude-ignore`, `--exclude-vcs-ignores`: patterns from a file in each directory, with the meaning that
+  they have for GNU tar.
 - Match modifiers: `--wildcards` / `--no-wildcards`, `--anchored` /
   `--no-anchored`, `--ignore-case`, `--wildcards-match-slash`.
-- Fast-path literal-pattern filter (per-path / per-basename `HashSet`s)
-  keeps `exclude05`'s 1M-line pattern file under the harness budget.
+- `--newer`, `--after-date`, `--newer-mtime`.
 
 ### Owner / group / time / mode
 
 - `--owner-map=FILE`, `--group-map=FILE`, `--owner=NAME[:UID]`,
   `--group=NAME[:GID]`, `--numeric-owner`.
-- `--mtime=@SECONDS|ISO`, `--clamp-mtime`, `--mode=EXPR`,
-  `--preserve-permissions`, `--no-same-permissions`.
+- `--mtime`, `--newer` and `--newer-mtime` take a file, `@SECONDS`, and dates such as `2020-01-02 03:04 UTC`,
+  `Jan 2 2020` or `3 days ago`. `--clamp-mtime`, `--mode` with letters and numbers,
+  `--preserve-permissions`, `--no-same-permissions`, `--atime-preserve`.
 
 ### Transforms and naming
 
-- Scoped `--transform` / `--xform`: `H` excludes hard-link targets, `S`
-  excludes symlink targets; defaults match GNU 1.35.
+- `--transform` / `--xform` with all that GNU tar knows: groups, `&`, `\U` and `\u`, `g`, `i`, `x`, a number, scopes, `flags=`,
+  and several expressions with `;`.
+- The formats `v7`, `oldgnu`, `gnu`, `ustar` and `posix`, with `--pax-option`. Archives are the same as those of GNU tar, byte
+  for byte.
 - Format-aware name-length enforcement: V7 rejects > 99 chars; strict
   ustar rejects unsplittable > 100 chars; posix/pax ride PAX extended
   headers.
@@ -183,26 +187,18 @@ including:
 - `--keep-directory-symlink` keeps a symlink-to-dir at a directory
   entry; default replaces it with a real directory.
 
-### Checkpoint and signals
+### Checkpoints
 
-- `--checkpoint=N` + `--checkpoint-action=echo=FMT` /
-  `--checkpoint-action=wait=SIGNAL`: a `CheckpointStream` wraps the
-  archive read/write, counts `blocking_factor × 512`-byte records, and
-  fires each action every N records. The signal handler is installed
-  at parse time; `Wait` actions block in a `pause()` + atomic-flag
-  loop. Sparse / GNUSparse diff also fires checkpoints per disk-side
-  chunk so `genfile --run --checkpoint N` triggers correctly when the
-  on-tape data is tiny but realsize is large.
-- `--blocking-factor=N` / `-b N` sets the record size used by both the
-  archive and the checkpoint counter.
+`--checkpoint` and all of `--checkpoint-action`: `dot`, `bell`, `echo`, `ttyout`, `exec`, `sleep`, `totals` and `wait`.
 
 ### Misc options
 
-- `--ignore-failed-read`, `--keep-old-files` / `-k`,
-  `--skip-old-files`, `--backup`, `--remove-files`, `--verify` / `-W`,
-  `--to-stdout` / `-O`, `--one-top-level[=DIR]`,
-  `--show-transformed-names`, `--no-overwrite-dir`, `--occurrence`,
-  `--index-file=FILE`.
+- `--ignore-failed-read`, `--keep-old-files` / `-k`, `--skip-old-files`, `--keep-newer-files`, `--overwrite`,
+  `--unlink-first`, `--recursive-unlink`, `--backup[=CONTROL]`, `--suffix`, `--remove-files`, `--verify` / `-W`,
+  `--to-stdout` / `-O`, `--to-command`, `--one-top-level[=DIR]`, `--show-transformed-names`,
+  `--no-overwrite-dir`, `--occurrence[=N]`, `--index-file=FILE`, `--ignore-zeros`, `--hard-dereference`,
+  `--one-file-system`, `--sort=name|inode`, `--totals`, `-w`.
+- `--remove-files` removes what is in the archive, after the archive is complete, and nothing else.
 - `-l` / `--check-links` emits `Missing links to 'PATH'.` when a
   multi-link file is archived without all peer hard links.
 - Non-printable bytes octal-escaped in `-t` and `-vc` listings.
@@ -211,9 +207,14 @@ including:
 
 ## Known limitations
 
-- These options are accepted and do nothing: `--one-file-system`, `--xattrs`, `--acls`, `--selinux`, `--keep-newer-files`,
-  `--unlink-first`, `--recursive-unlink`, `--overwrite`, `--totals`, `--atime-preserve`, `--checkpoint` without an action, and `-w`.
-  Do not use this tar for backups that need extended attributes or access control lists.
+- **Extended attributes, access control lists and SELinux contexts are not kept.** `--xattrs`, `--acls` and `--selinux` say so. Do not
+  use this tar for backups that need them.
+- No archives on other computers: `host:file` is the name of a file here.
+- `--quoting-style` knows `literal`, `escape` and `c`, not those for shells. `--quote-chars`, `--new-volume-script`, `--volno-file`,
+  `--starting-file` and `--show-snapshot-field-ranges` are errors.
+- Volumes that GNU tar has written in the format `posix` are not read.
+- GNU tar makes some mistakes that this one does not: it never ends with `--transform 's/b*/-/g'`, and adds a second to times
+  before 1970 with a fraction in its lists.
 
 ## Layout
 
@@ -225,5 +226,11 @@ safety/oxidized/tar/
   CHANGELOG.md
   README.md
   src/
-    main.rs         # Single-file implementation
+    main.rs         # Options, packing and unpacking
+    member.rs       # What an archive says about a member, with its pax records and holes
+    format.rs       # Writes headers in the five formats
+    diff.rs, delete.rs, packed.rs    # --diff, --delete, --remove-files
+    transform.rs, metadata.rs        # --transform; --mode, --mtime, --owner
+    glob.rs, ignore.rs, posix.rs     # Patterns
+    checkpoint.rs, child.rs, confirm.rs, output.rs, names.rs
 ```

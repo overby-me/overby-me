@@ -1,20 +1,46 @@
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::iter;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use regex::Regex;
-
+#[macro_use]
+mod output;
+mod checkpoint;
+mod child;
+mod confirm;
+mod delete;
+mod diff;
+mod format;
+mod glob;
+mod ignore;
 mod long_options;
+mod member;
+mod metadata;
+mod names;
+mod packed;
+mod posix;
 mod sigpipe;
+mod transform;
+
+use checkpoint::Checkpoints;
+use format::{Format, PaxOptions};
+use glob::Rules;
+use ignore::IgnoreFiles;
+use member::{Member, Stored};
+use metadata::{ModeChange, Owner};
+use packed::Packed;
+use transform::{Scope, Transform};
 
 use bzip2::read::BzDecoder;
 use bzip2::write::BzEncoder;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use tar::{Archive, Builder, EntryType, GnuExtSparseHeader, Header};
+use tar::{Archive, Builder, EntryType, Header, PaxExtensions};
 use walkdir::WalkDir;
 use xz2::read::XzDecoder;
 use xz2::write::XzEncoder;
@@ -31,16 +57,36 @@ enum Compression {
     Xz,
 }
 
-fn detect_from_extension(path: &str) -> Compression {
-    if path.ends_with(".tar.gz") || path.ends_with(".tgz") {
-        Compression::Gzip
-    } else if path.ends_with(".tar.bz2") || path.ends_with(".tbz2") || path.ends_with(".tbz") {
-        Compression::Bzip2
-    } else if path.ends_with(".tar.xz") || path.ends_with(".txz") {
-        Compression::Xz
-    } else {
-        Compression::None
+enum Compressor {
+    BuiltIn(Compression),
+    Program(&'static str),
+}
+
+fn compressor_for(file: &str) -> Option<Compressor> {
+    use Compressor::{BuiltIn, Program};
+    Some(match file.rsplit_once('.')?.1 {
+        "gz" | "tgz" | "taz" => BuiltIn(Compression::Gzip),
+        "bz2" | "tbz" | "tbz2" | "tz2" => BuiltIn(Compression::Bzip2),
+        "xz" | "txz" => BuiltIn(Compression::Xz),
+        "Z" | "taZ" => Program("compress"),
+        "lz" => Program("lzip"),
+        "lzma" | "tlz" => Program("lzma"),
+        "lzo" => Program("lzop"),
+        "zst" | "tzst" => Program("zstd"),
+        _ => return None,
+    })
+}
+
+/// What is added behind the end of compressed data would be lost.
+fn refuse_compressed(file: &str) -> io::Result<()> {
+    let mut start = Vec::new();
+    File::open(names::to_path(file))?
+        .take(6)
+        .read_to_end(&mut start)?;
+    if detect_from_magic(&start) != Compression::None || program_from_magic(&start).is_some() {
+        return Err(io::Error::other("Cannot update compressed archives"));
     }
+    Ok(())
 }
 
 /// Formats for which there is no library here, as GNU tar has none for any.
@@ -62,367 +108,6 @@ fn detect_from_magic(buf: &[u8]) -> Compression {
         Compression::Xz
     } else {
         Compression::None
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Transform (--transform / --xform)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-struct Transform {
-    pattern: String,
-    replacement: String,
-    global: bool,
-    /// Scope flags — which kinds of names the transform applies to.
-    /// `r`: regular path names (always on).
-    /// `h`: hard-link targets (off by default).
-    /// `s`: symlink targets (on by default).
-    /// An explicit scope string like `hrs` replaces the defaults.
-    apply_to_hardlink: bool,
-    apply_to_symlink: bool,
-}
-
-fn parse_transform(expr: &str) -> Result<Transform, String> {
-    // Supports s/PATTERN/REPLACEMENT/[g], where any occurrence of the
-    // delimiter can be escaped with a backslash.
-    if !expr.starts_with("s") || expr.len() < 4 {
-        return Err(format!("unsupported transform expression: {expr}"));
-    }
-    let sep = expr.as_bytes()[1] as char;
-    let rest = &expr[2..];
-    let mut fields: Vec<String> = vec![String::new()];
-    let mut chars = rest.chars().peekable();
-    while let Some(c) = chars.next() {
-        if fields.len() >= 3 {
-            fields.last_mut().unwrap().push(c);
-            continue;
-        }
-        if c == '\\'
-            && let Some(&next) = chars.peek()
-        {
-            if next == sep {
-                fields.last_mut().unwrap().push(next);
-                chars.next();
-                continue;
-            }
-            // Leave other backslash escapes to be handled literally
-            // (GNU tar passes them through).
-            fields.last_mut().unwrap().push(c);
-            continue;
-        }
-        if c == sep {
-            fields.push(String::new());
-            continue;
-        }
-        fields.last_mut().unwrap().push(c);
-    }
-    if fields.len() < 2 {
-        return Err(format!("bad transform expression: {expr}"));
-    }
-    let pattern = fields[0].clone();
-    let replacement = fields[1].clone();
-    let flags = fields.get(2).cloned().unwrap_or_default();
-    let global = flags.contains('g');
-    // Scope flags: defaults transform regular paths, symlink targets
-    // AND hard-link targets. An explicit uppercase flag disables the
-    // corresponding scope.
-    let mut apply_to_hardlink = true;
-    let mut apply_to_symlink = true;
-    if flags.contains('H') {
-        apply_to_hardlink = false;
-    }
-    if flags.contains('S') {
-        apply_to_symlink = false;
-    }
-    // Lowercase letters are ACCEPTED but already the default.
-    let _ = flags.contains('h');
-    let _ = flags.contains('s');
-    Ok(Transform {
-        pattern,
-        replacement,
-        global,
-        apply_to_hardlink,
-        apply_to_symlink,
-    })
-}
-
-#[derive(Copy, Clone)]
-#[allow(dead_code)]
-enum TransformScope {
-    Regular,
-    HardLink,
-    Symlink,
-}
-
-fn apply_transforms(path: &str, transforms: &[Transform]) -> String {
-    apply_transforms_scoped(path, transforms, TransformScope::Regular)
-}
-
-fn apply_transforms_scoped(path: &str, transforms: &[Transform], scope: TransformScope) -> String {
-    let mut result = path.to_string();
-    for t in transforms {
-        let applies = match scope {
-            TransformScope::Regular => true,
-            TransformScope::HardLink => t.apply_to_hardlink,
-            TransformScope::Symlink => t.apply_to_symlink,
-        };
-        if !applies {
-            continue;
-        }
-        // GNU tar transforms are sed-style regular expressions (BRE-ish
-        // but actually POSIX-ERE-like in practice). Use the `regex`
-        // crate; if the pattern is invalid, fall back to literal
-        // substitution to keep simple expressions working.
-        let replacement = convert_sed_replacement(&t.replacement);
-        match regex::Regex::new(&t.pattern) {
-            Ok(re) => {
-                result = if t.global {
-                    re.replace_all(&result, replacement.as_str()).into_owned()
-                } else {
-                    re.replace(&result, replacement.as_str()).into_owned()
-                };
-            }
-            Err(_) => {
-                result = if t.global {
-                    result.replace(&t.pattern, &t.replacement)
-                } else {
-                    result.replacen(&t.pattern, &t.replacement, 1)
-                };
-            }
-        }
-    }
-    result
-}
-
-/// Translate sed-style `\1`..`\9` back-references into the
-/// `regex::Regex::replace` syntax (`${1}`..`${9}`). Literal `&` and
-/// `$` have to be escaped since the `regex` crate uses `$NAME`/`$N`
-/// substitutions.
-fn convert_sed_replacement(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.peek() {
-                Some(&d) if d.is_ascii_digit() => {
-                    out.push_str(&format!("${{{d}}}"));
-                    chars.next();
-                }
-                Some(&'\\') => {
-                    out.push('\\');
-                    chars.next();
-                }
-                Some(&'&') => {
-                    out.push('&');
-                    chars.next();
-                }
-                _ => {}
-            },
-            '$' => out.push_str("$$"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
-// Exclude matching (simple glob: * matches anything, ? matches one char)
-// ---------------------------------------------------------------------------
-
-fn matches_exclude(path: &str, pattern: &str, match_slash: bool, ignore_case: bool) -> bool {
-    glob_match(pattern, path, match_slash, ignore_case)
-}
-
-fn glob_match(pattern: &str, text: &str, match_slash: bool, ignore_case: bool) -> bool {
-    let p: Vec<char> = if ignore_case {
-        pattern.chars().flat_map(char::to_lowercase).collect()
-    } else {
-        pattern.chars().collect()
-    };
-    let t: Vec<char> = if ignore_case {
-        text.chars().flat_map(char::to_lowercase).collect()
-    } else {
-        text.chars().collect()
-    };
-    glob_match_inner(&p, &t, match_slash)
-}
-
-fn glob_match_inner(pattern: &[char], text: &[char], match_slash: bool) -> bool {
-    // When match_slash is false, `*` does NOT cross `/` (fnmatch
-    // FNM_PATHNAME semantics). GNU tar's default is to match slashes.
-    let (mut pi, mut ti) = (0, 0);
-    let (mut star_pi, mut star_ti) = (usize::MAX, 0);
-
-    while ti < text.len() {
-        if pi < pattern.len() && (pattern[pi] == '?' || pattern[pi] == text[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < pattern.len() && pattern[pi] == '*' {
-            star_pi = pi;
-            star_ti = ti;
-            pi += 1;
-        } else if star_pi != usize::MAX && (match_slash || text[ti] != '/') {
-            pi = star_pi + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < pattern.len() && pattern[pi] == '*' {
-        pi += 1;
-    }
-    pi == pattern.len()
-}
-
-fn eq_opt_ci(a: &str, b: &str, ignore_case: bool) -> bool {
-    if ignore_case {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a == b
-    }
-}
-
-fn eq_opt_ci_prefix(a: &str, b: &str, ignore_case: bool) -> bool {
-    if ignore_case {
-        a.len() >= b.len() && a[..b.len()].eq_ignore_ascii_case(b)
-    } else {
-        a.starts_with(b)
-    }
-}
-
-fn has_glob_meta(s: &str) -> bool {
-    s.chars().any(|c| c == '*' || c == '?' || c == '[')
-}
-
-/// Actions wired up via `--checkpoint-action=...`. GNU tar supports a
-/// richer set; we implement only the forms exercised by the upstream
-/// test suite (`genfile --run` injects `echo=…` + `wait=SIGUSR1`).
-#[derive(Debug, Clone)]
-enum CheckpointAction {
-    /// Print `format` to stderr with `%u` replaced by the checkpoint
-    /// number. A trailing newline is always appended.
-    Echo(String),
-    /// Block until `signo` is delivered. The signal handler is installed
-    /// on first wait and leaves an atomic flag that the main thread
-    /// consumes in a pause() loop.
-    Wait(libc::c_int),
-}
-
-fn parse_checkpoint_action(spec: &str) -> Option<CheckpointAction> {
-    if let Some(fmt) = spec.strip_prefix("echo=") {
-        return Some(CheckpointAction::Echo(fmt.to_string()));
-    }
-    if spec == "echo" {
-        // GNU default echo format.
-        return Some(CheckpointAction::Echo("Write checkpoint %u".to_string()));
-    }
-    if let Some(sig) = spec.strip_prefix("wait=") {
-        let signo = match sig {
-            "SIGUSR1" | "USR1" => libc::SIGUSR1,
-            "SIGUSR2" | "USR2" => libc::SIGUSR2,
-            "SIGHUP" | "HUP" => libc::SIGHUP,
-            _ => return None,
-        };
-        // Install the signal handler now, before any checkpoint
-        // message we might emit can race with genfile's reply.
-        hold_back_signal(signo);
-        return Some(CheckpointAction::Wait(signo));
-    }
-    // Unrecognised actions are accepted as no-ops to stay compatible
-    // with scripts that chain multiple actions.
-    None
-}
-
-fn only(signal: libc::c_int) -> libc::sigset_t {
-    unsafe {
-        let mut set = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, signal);
-        set
-    }
-}
-
-/// From now on the signal stays until `wait_for_signal`, so it does not matter which of the two is first.
-fn hold_back_signal(signal: libc::c_int) {
-    unsafe { libc::sigprocmask(libc::SIG_BLOCK, &only(signal), std::ptr::null_mut()) };
-}
-
-fn wait_for_signal(signal: libc::c_int) {
-    let mut received = 0;
-    unsafe { libc::sigwait(&only(signal), &mut received) };
-}
-
-fn fire_checkpoint_actions(actions: &[CheckpointAction], number: u64) {
-    for action in actions {
-        match action {
-            CheckpointAction::Echo(fmt) => {
-                let msg = fmt.replace("%u", &number.to_string());
-                eprintln!("tar: {msg}");
-            }
-            CheckpointAction::Wait(signo) => wait_for_signal(*signo),
-        }
-    }
-}
-
-/// Tar stream wrapper that counts bytes and fires checkpoint actions at
-/// record boundaries. `record_size` is blocking-factor × 512 (default
-/// 10240); we fire every `interval` records.
-struct CheckpointStream<S> {
-    inner: S,
-    bytes: u64,
-    record_size: u64,
-    interval: u64,
-    number: u64,
-    next_boundary: u64,
-    actions: Vec<CheckpointAction>,
-}
-
-impl<S> CheckpointStream<S> {
-    fn new(inner: S, interval: u64, actions: Vec<CheckpointAction>, blocking_factor: u64) -> Self {
-        // record_size = blocking_factor × 512 bytes. GNU default is 20
-        // (→ 10240-byte records). --blocking-factor=1 shrinks the
-        // record so `genfile --run --checkpoint N` triggers at the
-        // offsets the test suite expects.
-        let record_size: u64 = blocking_factor.max(1) * 512;
-        Self {
-            inner,
-            bytes: 0,
-            record_size,
-            interval,
-            number: 0,
-            next_boundary: record_size * interval,
-            actions,
-        }
-    }
-
-    fn accumulate(&mut self, n: usize) {
-        self.bytes += n as u64;
-        while self.bytes >= self.next_boundary {
-            self.number += 1;
-            fire_checkpoint_actions(&self.actions, self.number);
-            self.next_boundary += self.record_size * self.interval;
-        }
-    }
-}
-
-impl<W: Write> Write for CheckpointStream<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        self.accumulate(n);
-        Ok(n)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-impl<R: Read> Read for CheckpointStream<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        self.accumulate(n);
-        Ok(n)
     }
 }
 
@@ -484,7 +169,7 @@ impl IncrementalSnapshot {
     /// default (level-0 semantics). Malformed entries are ignored —
     /// tar still moves forward with whatever records parsed cleanly.
     fn load(path: &str) -> IncrementalSnapshot {
-        let data = match fs::read(path) {
+        let data = match fs::read(names::to_path(path)) {
             Ok(b) => b,
             Err(_) => return IncrementalSnapshot::default(),
         };
@@ -560,7 +245,7 @@ impl IncrementalSnapshot {
                     continue;
                 }
                 let code = f[0];
-                let name = String::from_utf8_lossy(&f[1..]).into_owned();
+                let name = names::decode(&f[1..]);
                 children.push((code, name));
             }
             let rec = IncrementalDirRecord {
@@ -569,7 +254,7 @@ impl IncrementalSnapshot {
                 mtime_nsec: parse_i64_lossy(&mtnsec_b),
                 dev: parse_u64_lossy(&dev_b),
                 inode: parse_u64_lossy(&ino_b),
-                name: PathBuf::from(String::from_utf8_lossy(&name_b).into_owned()),
+                name: PathBuf::from(OsStr::from_bytes(&name_b)),
                 children,
             };
             out.dirs.insert((rec.dev, rec.inode), rec);
@@ -596,18 +281,18 @@ impl IncrementalSnapshot {
             buf.push(0);
             buf.extend_from_slice(format!("{}", rec.inode).as_bytes());
             buf.push(0);
-            buf.extend_from_slice(rec.name.as_os_str().to_string_lossy().as_bytes());
+            buf.extend_from_slice(rec.name.as_os_str().as_bytes());
             buf.push(0);
             // Dumpdir: each child as <code><name>\0, then an empty
             // field (\0) to terminate the list.
             for (code, name) in &rec.children {
                 buf.push(*code);
-                buf.extend_from_slice(name.as_bytes());
+                buf.extend(names::encode(name));
                 buf.push(0);
             }
             buf.push(0);
         }
-        fs::write(path, buf)
+        fs::write(names::to_path(path), buf)
     }
 }
 
@@ -675,48 +360,6 @@ impl<R: Read> Read for PaddedReader<R> {
     }
 }
 
-/// Format-specific name-length check used at create/append time.
-/// Returns Some(message_suffix) when the archive name won't fit the
-/// chosen header format, None otherwise. The caller prints
-/// `tar: NAME: SUFFIX` and skips the entry with exit-2 semantics.
-fn name_too_long_for_format(name: &str, format: Option<&str>) -> Option<String> {
-    let len = name.len();
-    match format {
-        Some("v7") => {
-            if len > 99 {
-                Some("file name is too long (max 99); not dumped".to_string())
-            } else {
-                None
-            }
-        }
-        Some("ustar") => {
-            // posix / pax carry arbitrary names via PAX extended
-            // headers, so only strict ustar enforces the split rule.
-            if len <= 100 {
-                return None;
-            }
-            // ustar splits into prefix[155] + '/' + name[100]. A valid
-            // split needs a '/' position `idx` so the suffix after it
-            // (non-empty, ≤100) and the prefix (≤155) both fit.
-            let bytes = name.as_bytes();
-            let splittable = (0..len).rev().any(|idx| {
-                if bytes[idx] != b'/' {
-                    return false;
-                }
-                let suffix_len = len - idx - 1;
-                let prefix_len = idx;
-                suffix_len > 0 && suffix_len <= 100 && prefix_len > 0 && prefix_len <= 155
-            });
-            if splittable {
-                None
-            } else {
-                Some("file name is too long (cannot be split); not dumped".to_string())
-            }
-        }
-        _ => None,
-    }
-}
-
 /// Expand a single-level filesystem glob like `./file.*` or `dir/*.txt`.
 /// Directory-portion metacharacters aren't supported — GNU tar doesn't
 /// test any either. Returns the matched paths preserving the caller's
@@ -732,19 +375,16 @@ fn fs_glob_expand(pattern: &str) -> Vec<String> {
         dir_prefix.trim_end_matches('/')
     };
     let scan_dir = if scan_dir.is_empty() { "/" } else { scan_dir };
-    let read_dir = match fs::read_dir(scan_dir) {
+    let read_dir = match fs::read_dir(names::to_path(scan_dir)) {
         Ok(r) => r,
         Err(_) => return Vec::new(),
     };
     let mut matches = Vec::new();
     for entry in read_dir {
         let Ok(entry) = entry else { continue };
-        let name = entry.file_name();
-        let Some(name_s) = name.to_str() else {
-            continue;
-        };
+        let name_s = names::from_os(entry.file_name());
         // Glob a basename — '/' can't appear, so match_slash is moot.
-        if glob_match(base_pat, name_s, false, false) {
+        if Rules::WHOLE.matches(base_pat, &name_s) {
             matches.push(format!("{dir_prefix}{name_s}"));
         }
     }
@@ -752,254 +392,70 @@ fn fs_glob_expand(pattern: &str) -> Vec<String> {
     matches
 }
 
+/// The patterns of `--exclude` and the like. Those without wildcards are looked up, since a file can have thousands of them.
 struct ExcludeFilter<'a> {
-    /// Literal patterns that match the full path (anchored or trivially
-    /// so because the pattern has no wildcards).
-    exact_paths: std::collections::HashSet<String>,
-    /// Literal patterns that match any basename (unanchored only).
-    exact_basenames: std::collections::HashSet<String>,
-    /// Remaining entries (wildcards, case-insensitive, …) scanned
-    /// linearly.
+    plain: std::collections::HashSet<&'a str>,
+    plain_anchored: std::collections::HashSet<&'a str>,
     rest: Vec<&'a ExcludeEntry>,
 }
 
 impl<'a> ExcludeFilter<'a> {
+    /// Of a name in the archive, or in the file system with the directories above it.
+    const ALL_PARTS: Rules = Rules {
+        anchored: false,
+        recursive: true,
+        ..Rules::WHOLE
+    };
+
     fn new(excludes: &'a [ExcludeEntry]) -> Self {
-        let mut exact_paths = std::collections::HashSet::new();
-        let mut exact_basenames = std::collections::HashSet::new();
-        let mut rest = Vec::new();
-        for e in excludes {
-            let is_literal = !e.pattern.contains(['*', '?', '[']);
-            if is_literal && !e.ignore_case {
-                exact_paths.insert(e.pattern.trim_end_matches('/').to_string());
-                if !e.anchored {
-                    exact_basenames.insert(e.pattern.trim_end_matches('/').to_string());
-                }
+        let mut filter = Self {
+            plain: Default::default(),
+            plain_anchored: Default::default(),
+            rest: Vec::new(),
+        };
+        for entry in excludes {
+            let rules = entry.rules;
+            let is_plain = !rules.wildcards || !glob::has_wildcards(&entry.pattern);
+            if !is_plain || rules.ignore_case || !rules.recursive {
+                filter.rest.push(entry);
+            } else if rules.anchored {
+                filter.plain_anchored.insert(&entry.pattern);
             } else {
-                rest.push(e);
+                filter.plain.insert(&entry.pattern);
             }
         }
-        ExcludeFilter {
-            exact_paths,
-            exact_basenames,
-            rest,
-        }
+        filter
     }
 
     fn matches(&self, path: &str) -> bool {
-        path_and_parents(path).any(|path| self.matches_itself(path))
-    }
-
-    fn matches_itself(&self, path: &str) -> bool {
-        let trimmed = path.trim_end_matches('/');
-        if self.exact_paths.contains(trimmed) {
-            return true;
-        }
-        if !self.exact_basenames.is_empty()
-            && let Some(base) = Path::new(trimmed).file_name().and_then(|n| n.to_str())
-            && self.exact_basenames.contains(base)
-        {
-            return true;
-        }
-        for exc in &self.rest {
-            if exclude_entry_matches(exc, path) {
-                return true;
-            }
-        }
-        false
-    }
-}
-
-fn exclude_entry_matches(exc: &ExcludeEntry, path: &str) -> bool {
-    if exc.anchored {
-        if exc.wildcards {
-            matches_exclude(path, &exc.pattern, exc.match_slash, exc.ignore_case)
-                || matches_exclude(
-                    path.trim_end_matches('/'),
-                    &exc.pattern,
-                    exc.match_slash,
-                    exc.ignore_case,
-                )
-        } else {
-            eq_opt_ci(path, &exc.pattern, exc.ignore_case)
-                || eq_opt_ci(path.trim_end_matches('/'), &exc.pattern, exc.ignore_case)
-        }
-    } else if exc.wildcards {
-        matches_exclude(path, &exc.pattern, exc.match_slash, exc.ignore_case)
-            || Path::new(path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|name| {
-                    matches_exclude(name, &exc.pattern, exc.match_slash, exc.ignore_case)
-                })
-    } else {
-        eq_opt_ci(path, &exc.pattern, exc.ignore_case)
-            || Path::new(path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| eq_opt_ci(n, &exc.pattern, exc.ignore_case))
-    }
-}
-
-/// A path and the directories above it. What is in an excluded directory is excluded as well.
-fn path_and_parents(path: &str) -> impl Iterator<Item = &str> {
-    path.match_indices('/')
-        .map(|(at, _)| &path[..at])
-        .filter(|parent| !parent.is_empty())
-        .chain([path])
-}
-
-fn is_excluded(path: &str, excludes: &[ExcludeEntry]) -> bool {
-    !excludes.is_empty() && path_and_parents(path).any(|path| is_excluded_itself(path, excludes))
-}
-
-fn is_excluded_itself(path: &str, excludes: &[ExcludeEntry]) -> bool {
-    for exc in excludes {
-        // Anchored matches require the pattern to cover the whole path;
-        // unanchored matches also check the basename and each interior
-        // path component suffix.
-        let matches = if exc.anchored {
-            if exc.wildcards {
-                matches_exclude(path, &exc.pattern, exc.match_slash, exc.ignore_case)
-                    || matches_exclude(
-                        path.trim_end_matches('/'),
-                        &exc.pattern,
-                        exc.match_slash,
-                        exc.ignore_case,
-                    )
-            } else {
-                eq_opt_ci(path, &exc.pattern, exc.ignore_case)
-                    || eq_opt_ci(path.trim_end_matches('/'), &exc.pattern, exc.ignore_case)
-            }
-        } else if exc.wildcards {
-            matches_exclude(path, &exc.pattern, exc.match_slash, exc.ignore_case)
-                || Path::new(path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|name| {
-                        matches_exclude(name, &exc.pattern, exc.match_slash, exc.ignore_case)
-                    })
-        } else {
-            eq_opt_ci(path, &exc.pattern, exc.ignore_case)
-                || Path::new(path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| eq_opt_ci(n, &exc.pattern, exc.ignore_case))
+        let all = Self::ALL_PARTS;
+        let from_start = Rules {
+            anchored: true,
+            ..all
         };
-        if matches {
-            return true;
-        }
+        !self.plain.is_empty() && all.parts(path).any(|part| self.plain.contains(part))
+            || !self.plain_anchored.is_empty()
+                && from_start
+                    .parts(path)
+                    .any(|part| self.plain_anchored.contains(part))
+            || self
+                .rest
+                .iter()
+                .any(|entry| entry.rules.matches(&entry.pattern, path))
     }
-    false
 }
 
 // ---------------------------------------------------------------------------
 // Mode manipulation (for --mode=CHANGES)
 // ---------------------------------------------------------------------------
 
-/// Apply a symbolic mode change (like chmod) to a mode value.
-/// Supports: +rwx, -rwx, =rwx, and combinations like u+w,go-x.
-/// For simplicity, supports the subset used by nixpkgs (primarily +w).
 #[cfg(unix)]
-fn apply_mode_change(current: u32, changes: &str) -> u32 {
-    let mut mode = current;
-    for part in changes.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-
-        // Parse who: u, g, o, a (default = a)
-        let mut who_u = false;
-        let mut who_g = false;
-        let mut who_o = false;
-        let mut chars = part.chars().peekable();
-
-        while let Some(&c) = chars.peek() {
-            match c {
-                'u' => {
-                    who_u = true;
-                    chars.next();
-                }
-                'g' => {
-                    who_g = true;
-                    chars.next();
-                }
-                'o' => {
-                    who_o = true;
-                    chars.next();
-                }
-                'a' => {
-                    who_u = true;
-                    who_g = true;
-                    who_o = true;
-                    chars.next();
-                }
-                _ => break,
-            }
-        }
-
-        // Default to all if no who specified
-        if !who_u && !who_g && !who_o {
-            who_u = true;
-            who_g = true;
-            who_o = true;
-        }
-
-        // Parse operator: +, -, =
-        let op = match chars.next() {
-            Some(c @ ('+' | '-' | '=')) => c,
-            _ => continue,
-        };
-
-        // Parse permissions: r, w, x
-        let mut bits: u32 = 0;
-        for c in chars {
-            match c {
-                'r' => bits |= 4,
-                'w' => bits |= 2,
-                'x' => bits |= 1,
-                // For directories, and what somebody can execute already.
-                'X' if current & 0o170000 == 0o040000 || current & 0o111 != 0 => bits |= 1,
-                's' | 't' | 'X' => {} // Ignore setuid/setgid/sticky
-                _ => break,
-            }
-        }
-
-        // Build the mask
-        let mut mask: u32 = 0;
-        if who_u {
-            mask |= bits << 6;
-        }
-        if who_g {
-            mask |= bits << 3;
-        }
-        if who_o {
-            mask |= bits;
-        }
-
-        match op {
-            '+' => mode |= mask,
-            '-' => mode &= !mask,
-            '=' => {
-                let clear = (if who_u { 0o700 } else { 0 })
-                    | (if who_g { 0o070 } else { 0 })
-                    | (if who_o { 0o007 } else { 0 });
-                mode = (mode & !clear) | mask;
-            }
-            _ => {}
-        }
-    }
-    mode
-}
-
-#[cfg(unix)]
-fn apply_mode_to_path(path: &std::path::Path, mode_str: &str) -> io::Result<()> {
+fn apply_mode_to_path(path: &Path, changes: &[ModeChange]) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let metadata = fs::metadata(path)?;
     let current = metadata.permissions().mode();
-    let new_mode = apply_mode_change(current, mode_str);
-    if new_mode != current {
+    let new_mode = metadata::change_mode(current, metadata.is_dir(), changes);
+    if new_mode != current & 0o7777 {
         fs::set_permissions(path, fs::Permissions::from_mode(new_mode))?;
     }
     Ok(())
@@ -1008,6 +464,36 @@ fn apply_mode_to_path(path: &std::path::Path, mode_str: &str) -> io::Result<()> 
 // ---------------------------------------------------------------------------
 // Argument parsing
 // ---------------------------------------------------------------------------
+
+/// For `--warning`. Not all of them are for something that this port says.
+const WARNINGS: &[&str] = &[
+    "alone-zero-block",
+    "bad-dumpdir",
+    "cachedir",
+    "contiguous-cast",
+    "decompress-program",
+    "existing-file",
+    "failed-read",
+    "file-changed",
+    "file-ignored",
+    "file-removed",
+    "file-shrank",
+    "file-unchanged",
+    "filename-with-nuls",
+    "ignore-archive",
+    "ignore-newer",
+    "missing-zero-blocks",
+    "new-dir",
+    "record-size",
+    "rename-directory",
+    "symlink-cast",
+    "timestamp",
+    "unknown-cast",
+    "unknown-keyword",
+    "verbose",
+    "xattr-write",
+    "xdev",
+];
 
 /// All that GNU tar has. Not all of them are supported.
 const LONG_OPTIONS: &[&str] = &[
@@ -1220,9 +706,9 @@ struct Args {
     /// None, paths are ANCHORED by default.  `--no-anchored` → Some(false)
     /// and matches basename too.
     explicit_anchored: Option<bool>,
-    owner: Option<String>,
-    group: Option<String>,
-    sort_name: bool,
+    owner: Option<Owner>,
+    group: Option<Owner>,
+    sort: Sort,
     no_same_owner: bool,
     /// `--same-owner`: restore owners although we are not root.
     same_owner: bool,
@@ -1235,7 +721,7 @@ struct Args {
     full_time: bool,
     no_same_permissions: bool,
     preserve_permissions: bool,
-    mode_override: Option<String>,
+    mode_override: Option<Vec<ModeChange>>,
     mtime_override: Option<i64>,
     /// When set together with `--mtime`, cap each file's mtime at the
     /// override instead of forcing it outright.
@@ -1246,6 +732,7 @@ struct Args {
     verify: bool,
     /// --keep-old-files / -k: refuse to overwrite existing files.
     keep_old_files: bool,
+    keep_newer_files: bool,
     /// --skip-old-files: silently skip existing files.
     skip_old_files: bool,
     /// --to-stdout / -O: write regular-file contents to stdout instead
@@ -1265,13 +752,30 @@ struct Args {
     /// children through it. Default replaces the symlink with a real
     /// directory.
     keep_directory_symlink: bool,
-    /// `--checkpoint[=N]`: emit a notification every N records. GNU
-    /// default N is 10. `None` means checkpointing is disabled.
-    checkpoint_interval: Option<u64>,
-    /// Ordered list of actions fired at each checkpoint. Multiple
-    /// `--checkpoint-action=...` occurrences stack. `genfile --run`
-    /// appends `echo=genfile checkpoint %u` + `wait=SIGUSR1`.
-    checkpoint_actions: Vec<CheckpointAction>,
+    checkpoints: Checkpoints,
+    lists_read: std::collections::HashSet<String>,
+    /// For each list, the one it is in.
+    requested_by: std::collections::HashMap<String, String>,
+    /// With backslashes that stand for themselves.
+    names_with_nuls: std::collections::HashSet<String>,
+    /// Lines of a list that start with a dash are names too.
+    verbatim_lists: bool,
+    keeps_backslashes: bool,
+    interactive: bool,
+    /// The archive or a list of names comes from there.
+    uses_stdin: bool,
+    /// Neither time may be older, or only that of the content if the second is false.
+    newer: Option<(i64, bool)>,
+    ignore_files: IgnoreFiles,
+    hard_dereference: bool,
+    ignore_zeros: bool,
+    overwrite: bool,
+    unlink_first: bool,
+    recursive_unlink: bool,
+    backup_suffix: Option<String>,
+    /// `--level=0`: the snapshot starts anew.
+    is_first_level: bool,
+    atime_preserve: Option<AtimePreserve>,
     /// `--listed-incremental=FILE` / `-g FILE` / `--listed=FILE`:
     /// snapshot file recording per-directory state across runs. An
     /// empty or missing file is treated as level 0 (first-time dump);
@@ -1297,13 +801,19 @@ struct Args {
     /// don't already share it as a common prefix.  Empty string means
     /// "derive from archive basename".
     one_top_level: Option<String>,
+    one_file_system: bool,
+    /// Since when the time counts.
+    totals: Option<std::time::Instant>,
+    to_command: Option<String>,
+    ignore_command_error: bool,
     /// --show-transformed-names: show listings with post-transform paths.
     show_transformed: bool,
     /// Set when any positional (path-affecting) option was given after
     /// a non-option argument; GNU tar warns and exits 2 at the end.
     positional_options_seen: bool,
     /// --occurrence: only for list/extract/diff operations.
-    occurrence: bool,
+    /// Only this one of the members with the same name.
+    occurrence: Option<usize>,
     /// Per-option positional-warning messages to emit at program end
     /// (in command-line order). Includes --exclude, positional -C, and
     /// friends.
@@ -1312,7 +822,7 @@ struct Args {
     no_overwrite_dir: bool,
     /// --backup: rename existing destination files to NAME~ before
     /// overwriting during extract.
-    backup: bool,
+    backup: Option<Backup>,
     /// --ignore-failed-read: keep going after a file can't be opened
     /// during create/append; emit a warning instead of a fatal error.
     ignore_failed_read: bool,
@@ -1331,7 +841,8 @@ struct Args {
     cache_exclude: Option<(String, CacheExcludeMode)>,
     /// `--exclude-tag=FILE` / `--exclude-tag-under=FILE` / `-all=FILE`.
     tag_excludes: Vec<(String, CacheExcludeMode)>,
-    format: Option<String>,
+    format: Option<Format>,
+    pax_options: PaxOptions,
     paths: Vec<String>,
     /// True if `-T` / `--files-from` was given. When the resulting
     /// path list is still empty GNU tar still creates an empty archive
@@ -1371,17 +882,139 @@ struct Args {
     hole_detection_raw: bool,
 }
 
+/// Other than GNU tar, which goes on with another time, this ends with an error for a date it does not know.
+fn option_value<T>(
+    option: &str,
+    value: Option<String>,
+    mut parse: impl FnMut(&str) -> Option<T>,
+) -> T {
+    let value = value.unwrap_or_default();
+    parse(&value).unwrap_or_else(|| {
+        eprintln!("tar: Invalid value for {option}: '{value}'");
+        process::exit(2);
+    })
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Sort {
+    #[default]
+    None,
+    Name,
+    Inode,
+}
+
+/// The time of the last access to a file, which reading it changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AtimePreserve {
+    /// Set back afterwards.
+    Replace,
+    /// Not changed at all, which only the owner of a file may ask for.
+    System,
+}
+
+/// How often each name on the command line has been found.
+#[derive(Default)]
+struct Found {
+    counts: std::collections::HashMap<String, usize>,
+    occurrence: Option<usize>,
+}
+
+impl Found {
+    fn new(args: &Args) -> Self {
+        Self {
+            occurrence: args.occurrence,
+            ..Self::default()
+        }
+    }
+
+    /// Whether this is the one that is wanted.
+    fn is_wanted(&mut self, name: &str) -> bool {
+        let count = self.counts.entry(name.to_string()).or_default();
+        *count += 1;
+        self.occurrence.is_none_or(|wanted| *count == wanted)
+    }
+
+    fn report_missing(&self, args: &Args) {
+        for name in args.paths.iter().filter(|name| !name.starts_with('\0')) {
+            let count = self.counts.get(name).copied().unwrap_or(0);
+            if count == 0 {
+                output::report(&format!("{name}: Not found in archive"));
+            } else if self.occurrence.is_some_and(|wanted| count < wanted) {
+                output::report(&format!("{name}: Required occurrence not found in archive"));
+            }
+        }
+    }
+}
+
+impl Args {
+    fn record_size(&self) -> u64 {
+        self.blocking_factor.max(1) * 512
+    }
+
+    fn subcommand(&self) -> &'static str {
+        match () {
+            () if self.create => "-c",
+            () if self.extract => "-x",
+            () if self.list => "-t",
+            () if self.append => "-r",
+            () if self.catenate => "-A",
+            () if self.update => "-u",
+            () if self.diff => "-d",
+            () if self.delete => "--delete",
+            () => "--test-label",
+        }
+    }
+
+    fn format(&self) -> Format {
+        self.format.unwrap_or_default()
+    }
+
+    fn new_owner_names(&self, metadata: &fs::Metadata) -> (String, String) {
+        use std::os::unix::fs::MetadataExt;
+        let ((_, user), (_, group)) = new_owners(metadata.uid(), metadata.gid(), self);
+        (user, group)
+    }
+
+    /// By the options so far, which count for what follows them.
+    fn exclude_rules(&self) -> Rules {
+        Rules {
+            wildcards: self.wildcards_default,
+            anchored: self.anchored_default,
+            match_slash: self.match_slash_default,
+            ignore_case: self.ignore_case_default,
+            recursive: !self.no_recursion,
+        }
+    }
+
+    fn exclude(&mut self, pattern: String) {
+        let rules = self.exclude_rules();
+        self.excludes.push(ExcludeEntry { pattern, rules });
+    }
+
+    /// Whether one of the names on the command line stands for this member, and this one is wanted.
+    fn is_named(&self, member: &str, found: &mut Found) -> bool {
+        let names = self.paths.iter().filter(|name| !name.starts_with('\0'));
+        let fitting = names.filter(|name| self.names_member(name, member, !self.no_recursion));
+        fitting.filter(|name| found.is_wanted(name)).count() > 0
+    }
+
+    /// Whether a name on the command line stands for this member. Other than those of `--exclude`, it is no pattern by itself.
+    fn names_member(&self, name: &str, member: &str, recursive: bool) -> bool {
+        let rules = Rules {
+            wildcards: self.explicit_wildcards,
+            anchored: self.explicit_anchored != Some(false),
+            recursive,
+            ..self.exclude_rules()
+        };
+        let trimmed = name.trim_end_matches('/');
+        rules.matches(if trimmed.is_empty() { name } else { trimmed }, member)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ExcludeEntry {
     pattern: String,
-    wildcards: bool,
-    anchored: bool,
-    /// When true, `*` in the glob may cross `/` boundaries (GNU tar's
-    /// default). When false, `*` stops at `/` (fnmatch FNM_PATHNAME).
-    match_slash: bool,
-    /// Case-insensitive matching (from --ignore-case at the time the
-    /// entry was added).
-    ignore_case: bool,
+    rules: Rules,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1395,90 +1028,121 @@ enum CacheExcludeMode {
     All,
 }
 
+/// For `-C`. Somewhere else nothing would be right, so there is no going on without it.
+fn enter(directory: &str) {
+    if let Err(e) = std::env::set_current_dir(names::to_path(directory)) {
+        eprintln!("tar: {directory}: Cannot open: {}", describe_open_error(&e));
+        eprintln!("tar: Error is not recoverable: exiting now");
+        process::exit(2);
+    }
+}
+
 /// The mode, time and owner of a file, with what the options change about them.
 #[cfg(unix)]
 fn set_metadata(header: &mut Header, metadata: &fs::Metadata, args: &Args) {
     use std::os::unix::fs::MetadataExt;
     let mode = match &args.mode_override {
-        Some(changes) => apply_mode_change(metadata.mode(), changes),
+        Some(changes) => metadata::change_mode(metadata.mode(), metadata.is_dir(), changes),
         None => metadata.mode(),
     };
     header.set_mode(mode & 0o7777);
-    let on_disk = metadata.mtime() as u64;
-    header.set_mtime(match args.mtime_override {
-        Some(time) if args.clamp_mtime => on_disk.min(time as u64),
-        Some(time) => time as u64,
+    let on_disk = metadata.mtime();
+    let time = match args.mtime_override {
+        Some(time) if args.clamp_mtime => on_disk.min(time),
+        Some(time) => time,
         None => on_disk,
-    });
+    };
+    header.set_mtime(time as u64);
+    if time < 0 {
+        // The crate does not know that it is a number with a sign.
+        header.as_mut_bytes()[136..140].fill(0xff);
+    }
     apply_owner_group_map(header, metadata.uid(), metadata.gid(), args);
     if args.numeric_owner {
-        let _ = header.set_username("");
-        let _ = header.set_groupname("");
+        set_user(header, "");
+        set_group(header, "");
     }
 }
 
-#[cfg(unix)]
+/// Priority: --owner-map wins; otherwise --owner fallback; otherwise the owner on disk.
 fn apply_owner_group_map(header: &mut Header, uid: u32, gid: u32, args: &Args) {
-    // Priority: --owner-map wins; otherwise --owner fallback;
-    // otherwise default to the disk uid + uzers lookup.
-    if let Some((n, i)) = args.owner_map.get(&uid) {
-        header.set_uid(*i as u64);
-        let _ = header.set_username(n);
-    } else if let Some(owner) = &args.owner {
-        let (name_part, uid_part) = match owner.split_once(':') {
-            Some((n, u)) => (n.to_string(), Some(u.to_string())),
-            None => (owner.clone(), None),
-        };
-        if let Some(u) = uid_part.as_ref() {
-            if let Ok(uid) = u.parse::<u64>() {
-                header.set_uid(uid);
-            }
-        } else if let Ok(uid) = name_part.parse::<u64>() {
-            header.set_uid(uid);
-        }
-        if !name_part.is_empty() && name_part.parse::<u64>().is_err() {
-            let _ = header.set_username(&name_part);
-        }
-    } else if let Some(user) = uzers::get_user_by_uid(uid) {
-        header.set_uid(uid as u64);
-        let _ = header.set_username(&user.name().to_string_lossy());
-    } else {
-        header.set_uid(uid as u64);
-    }
+    let ((uid, user), (gid, group)) = new_owners(uid, gid, args);
+    header.set_uid(uid.into());
+    header.set_gid(gid.into());
+    set_user(header, &user);
+    set_group(header, &group);
+}
 
-    if let Some((n, i)) = args.group_map.get(&gid) {
-        header.set_gid(*i as u64);
-        let _ = header.set_groupname(n);
-    } else if let Some(group) = &args.group {
-        let (name_part, gid_part) = match group.split_once(':') {
-            Some((n, u)) => (n.to_string(), Some(u.to_string())),
-            None => (group.clone(), None),
-        };
-        if let Some(u) = gid_part.as_ref() {
-            if let Ok(gid) = u.parse::<u64>() {
-                header.set_gid(gid);
-            }
-        } else if let Ok(gid) = name_part.parse::<u64>() {
-            header.set_gid(gid);
-        }
-        if !name_part.is_empty() && name_part.parse::<u64>().is_err() {
-            let _ = header.set_groupname(&name_part);
-        }
-    } else if let Some(group) = uzers::get_group_by_gid(gid) {
-        header.set_gid(gid as u64);
-        let _ = header.set_groupname(&group.name().to_string_lossy());
-    } else {
-        header.set_gid(gid as u64);
+fn new_owners(uid: u32, gid: u32, args: &Args) -> ((u32, String), (u32, String)) {
+    let user_name = |id| uzers::get_user_by_uid(id).map(|user| names::from_os(user.name()));
+    let user_id =
+        |name: &str| uzers::get_user_by_name(&names::to_path(name)).map(|user| user.uid());
+    let group_name = |id| uzers::get_group_by_gid(id).map(|group| names::from_os(group.name()));
+    let group_id =
+        |name: &str| uzers::get_group_by_name(&names::to_path(name)).map(|group| group.gid());
+    (
+        new_owner(
+            uid,
+            args.owner_map.get(&uid),
+            &args.owner,
+            user_name,
+            user_id,
+        ),
+        new_owner(
+            gid,
+            args.group_map.get(&gid),
+            &args.group,
+            group_name,
+            group_id,
+        ),
+    )
+}
+
+fn new_owner(
+    on_disk: u32,
+    mapped: Option<&(String, u32)>,
+    option: &Option<Owner>,
+    name_of: impl Fn(u32) -> Option<String>,
+    id_of: impl Fn(&str) -> Option<u32>,
+) -> (u32, String) {
+    if let Some((name, id)) = mapped {
+        return (*id, name.clone());
     }
+    let owner = option.clone().unwrap_or_default();
+    let known = owner.name.as_deref().and_then(id_of);
+    let id = owner.id.or(known).unwrap_or(on_disk);
+    (id, owner.name.or_else(|| name_of(id)).unwrap_or_default())
+}
+
+/// `Header::set_username` takes UTF-8 only.
+fn set_user(header: &mut Header, name: &str) {
+    if let Some(header) = header.as_gnu_mut() {
+        fill(&mut header.uname, name);
+    }
+}
+
+fn set_group(header: &mut Header, name: &str) {
+    if let Some(header) = header.as_gnu_mut() {
+        fill(&mut header.gname, name);
+    }
+}
+
+fn fill(field: &mut [u8], name: &str) {
+    // With a NUL at the end in any case.
+    let field = &mut field[..31];
+    field.fill(0);
+    let name = names::encode(name);
+    iter::zip(field, name).for_each(|(to, from)| *to = from);
 }
 
 fn parse_id_map(path: &str) -> std::collections::HashMap<u32, (String, u32)> {
     // Each line: `+SRC_ID "NAME:TARGET_ID"` or `+SRC_ID NAME:TARGET_ID`.
     // Comments (starting with `#`) and blank lines are ignored.
     let mut map = std::collections::HashMap::new();
-    let Ok(content) = fs::read_to_string(path) else {
+    let Ok(content) = fs::read(names::to_path(path)) else {
         return map;
     };
+    let content = names::decode(&content);
     for raw in content.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -1502,26 +1166,6 @@ fn parse_id_map(path: &str) -> std::collections::HashMap<u32, (String, u32)> {
     map
 }
 
-/// Escape a path for GNU tar listing output: non-printable and
-/// non-ASCII bytes become `\NNN` (3-digit octal), backslashes are
-/// doubled. Operates on bytes so it stays correct for non-UTF-8 names.
-fn gnu_escape_path(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for &b in path.as_bytes() {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            0x20..=0x7e => out.push(b as char),
-            _ => {
-                out.push('\\');
-                out.push(char::from_digit((b as u32 >> 6) & 0o7, 8).unwrap());
-                out.push(char::from_digit((b as u32 >> 3) & 0o7, 8).unwrap());
-                out.push(char::from_digit(b as u32 & 0o7, 8).unwrap());
-            }
-        }
-    }
-    out
-}
-
 fn describe_open_error(e: &io::Error) -> String {
     match e.kind() {
         io::ErrorKind::PermissionDenied => "Permission denied".to_string(),
@@ -1533,101 +1177,208 @@ fn describe_open_error(e: &io::Error) -> String {
     }
 }
 
-/// Returns true on success, false if we detected a fatal condition
-/// (recursive -T reference, …) that should make tar exit 2 after it
-/// finishes the archive.
-fn read_files_from(
-    file: &str,
-    args: &mut Args,
-    seen: &mut std::collections::HashSet<String>,
-) -> bool {
-    let content_res = if file == "-" {
-        let mut buf = String::new();
-        io::stdin().read_to_string(&mut buf).map(|_| buf)
+/// The content of a file with names or patterns, `-` for standard input. Without it there is no point in going on.
+fn read_list(file: &str) -> String {
+    let mut content = Vec::new();
+    let result = if file == "-" {
+        io::stdin().lock().read_to_end(&mut content).map(drop)
     } else {
-        fs::read_to_string(file)
+        File::open(names::to_path(file))
+            .and_then(|mut file| file.read_to_end(&mut content).map(drop))
     };
-    let Ok(content) = content_res else {
-        return true;
-    };
-    let mut ok = true;
-    let mut is_null_sep = args.null_separated;
-    if !is_null_sep && content.contains('\0') {
-        eprintln!("tar: {file}: file name read contains nul character");
-        is_null_sep = true;
+    if let Err(e) = result {
+        eprintln!("tar: {file}: Cannot open: {}", describe_open_error(&e));
+        eprintln!("tar: Error is not recoverable: exiting now");
+        process::exit(2);
     }
-    let entries: Box<dyn Iterator<Item = &str>> = if is_null_sep {
-        Box::new(content.split('\0'))
-    } else {
-        Box::new(content.lines())
-    };
-    for line in entries {
-        let line = line.trim_end_matches('\0');
+    names::decode(&content)
+}
+
+/// What of the command line can also be in a file for `-T`, on a line of its own.
+const OPTIONS_IN_LISTS: &[&str] = &[
+    "-C",
+    "-T",
+    "-X",
+    "--add-file",
+    "--anchored",
+    "--directory",
+    "--files-from",
+    "--ignore-case",
+    "--no-anchored",
+    "--no-ignore-case",
+    "--no-null",
+    "--no-recursion",
+    "--no-unquote",
+    "--no-verbatim-files-from",
+    "--no-wildcards",
+    "--no-wildcards-match-slash",
+    "--null",
+    "--recursion",
+    "--unquote",
+    "--verbatim-files-from",
+    "--wildcards",
+    "--wildcards-match-slash",
+];
+
+/// The content of a file for `-T`, as arguments. None if it wants to be read within itself, which comes with a message.
+fn read_files_from(file: &str, args: &mut Args) -> Option<Vec<String>> {
+    if !args.lists_read.insert(file.to_string()) {
+        let source = args.requested_by.get(file);
+        let source = source.map_or("command line", String::as_str);
+        eprintln!("tar: {file}: file list requested from {source} already read from command line");
+        eprintln!("tar: Exiting with failure status due to previous errors");
+        return None;
+    }
+    let content = read_list(file);
+    let mut has_nuls = args.null_separated;
+    if !has_nuls && content.contains('\0') {
+        eprintln!("tar: {file}: file name read contains nul character");
+        has_nuls = true;
+    }
+    let mut arguments = Vec::new();
+    for line in content.split(if has_nuls { '\0' } else { '\n' }) {
         if line.is_empty() {
             continue;
         }
-        if let Some(path) = line.strip_prefix("--add-file=") {
-            args.paths.push(path.to_string());
-        } else if let Some(dir) = line.strip_prefix("-C ") {
-            args.paths.push(format!("\0-C\0{dir}"));
-        } else if line == "--no-recursion" || line == "--no-recurs" || line == "--no-recur" {
-            if args.paths.is_empty() {
-                args.no_recursion = true;
-            } else {
-                args.paths.push("\0-no-recursion\0".to_string());
+        if !line.starts_with('-') || line == "-" || has_nuls || args.verbatim_lists {
+            if has_nuls {
+                args.names_with_nuls.insert(line.to_string());
             }
-        } else if line == "--recursion" {
-            if !args.paths.is_empty() {
-                args.paths.push("\0-recursion\0".to_string());
-            }
-        } else if let Some(nested) = line.strip_prefix("-T ") {
-            if !seen.insert(nested.to_string()) {
-                eprintln!(
-                    "tar: {nested}: file list requested from {file} already read from command line"
-                );
-                eprintln!("tar: Exiting with failure status due to previous errors");
-                ok = false;
-                break;
-            }
-            if !read_files_from(nested, args, seen) {
-                ok = false;
-                break;
-            }
+            arguments.extend(["--add-file".to_string(), line.to_string()]);
+            continue;
+        }
+        let is_short = !line.starts_with("--");
+        let (name, value) = match is_short {
+            true => line.split_at_checked(2).unwrap_or((line, "")),
+            false => line.split_once(['=', ' ']).unwrap_or((line, "")),
+        };
+        let value = value.trim_start();
+        let name = if is_short {
+            name.to_string()
         } else {
-            args.paths.push(line.to_string());
+            let words = [name, value].map(String::from);
+            let words = words.into_iter().filter(|word| !word.is_empty());
+            let complete = LONG.complete(words).swap_remove(0);
+            complete.split('=').next().unwrap_or_default().to_string()
+        };
+        let has_all = !is_short || !value.is_empty();
+        if !(OPTIONS_IN_LISTS.contains(&&name[..]) || name.starts_with("--exclude")) || !has_all {
+            eprintln!("tar: {file}: {line}: no option for a list, or without a value");
+            process::exit(2);
+        }
+        if matches!(&name[..], "-T" | "--files-from") {
+            args.requested_by
+                .insert(value.to_string(), file.to_string());
+        }
+        arguments.push(name);
+        arguments.extend(Some(value.to_string()).filter(|value| !value.is_empty()));
+    }
+    Some(arguments)
+}
+
+/// The names on the command line and in lists can have `\n`, `\141` and the like.
+fn unquoted(name: &str) -> String {
+    let mut text = String::with_capacity(name.len());
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            text.push(c);
+            continue;
+        }
+        let mut value = 0;
+        let mut length = 0;
+        while length < 3
+            && let Some(digit) = chars.peek().and_then(|c| c.to_digit(8))
+        {
+            value = value * 8 + digit;
+            length += 1;
+            chars.next();
+        }
+        if length > 0 {
+            text += &names::decode(&[value as u8]);
+            continue;
+        }
+        match chars.next() {
+            Some('a') => text.push('\x07'),
+            Some('b') => text.push('\x08'),
+            Some('f') => text.push('\x0c'),
+            Some('n') => text.push('\n'),
+            Some('r') => text.push('\r'),
+            Some('t') => text.push('\t'),
+            Some('v') => text.push('\x0b'),
+            Some('?') => text.push('\x7f'),
+            Some('\\') | None => text.push('\\'),
+            Some(other) => text.extend(['\\', other]),
         }
     }
-    ok
+    text
+}
+
+const LONG: long_options::LongOptions = long_options::LongOptions {
+    program: "tar",
+    names: LONG_OPTIONS,
+    short_with_value: SHORT_WITH_VALUE,
+    in_order: false,
+    failure: 64,
+};
+
+const SHORT_WITH_VALUE: &str = "bCfFgHIKLNTVX";
+
+/// Of a record, in bytes if there is no unit.
+fn parse_size(text: &str) -> Option<u64> {
+    let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let factor = match &text[digits.len()..] {
+        "" | "c" => 1,
+        "b" | "B" => 512,
+        "k" | "K" => 1 << 10,
+        "M" => 1 << 20,
+        "G" => 1 << 30,
+        "w" => 2,
+        _ => return None,
+    };
+    digits.parse::<u64>().ok()?.checked_mul(factor)
+}
+
+/// Of a tape, with a unit such as `10M`. Without one it counts in kilobytes.
+fn parse_tape_length(text: &str) -> Option<u64> {
+    let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = match &text[digits.len()..] {
+        "" | "k" | "K" => 1 << 10,
+        "b" => 512,
+        "c" => 1,
+        "w" => 2,
+        "M" | "m" => 1 << 20,
+        "G" | "g" => 1 << 30,
+        "T" | "t" => 1 << 40,
+        _ => return None,
+    };
+    digits.parse::<u64>().ok()?.checked_mul(unit)
 }
 
 fn parse_args() -> Args {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let argv: Vec<String> = names::arguments().skip(1).collect();
     let mut argv_queue: VecDeque<String> = argv.into_iter().collect();
 
-    // Handle combined short flags in the first argv argument (e.g.
-    // `cf`, `-czf`, `xzf`). GNU tar allows the leading argument without
-    // a dash prefix. This must be evaluated on argv, not on TAR_OPTIONS,
-    // so that `TAR_OPTIONS=-H v7 tar cf …` still expands `cf`.
+    // The first argument can be options without a dash, such as `cf`. Their
+    // values follow, one after the other. This is not for TAR_OPTIONS.
     if let Some(first) = argv_queue.front() {
         let first = first.clone();
-        if !first.starts_with("--")
+        if !first.starts_with('-')
             && !first.is_empty()
             && first
-                .trim_start_matches('-')
                 .chars()
                 .all(|c| "cxtrudvzjJfphoWkSUPTXbLIVHgGlOCMRnwam".contains(c))
         {
             argv_queue.pop_front();
-            let flags: Vec<char> = first.trim_start_matches('-').chars().collect();
+            let flags: Vec<char> = first.chars().collect();
             // Split flags into non-arg-takers and arg-takers (preserving
             // order). Then interleave arg-takers with the remaining argv
             // words so each `-X <value>` pair is adjacent:
             //   `xvfT a b` → `-x -v -f a -T b`.
-            let arg_takers = ['f', 'C', 'T', 'X', 'b', 'L', 'I', 'V', 'H', 'g'];
             let mut plain: Vec<char> = Vec::new();
             let mut takers: Vec<char> = Vec::new();
             for &c in &flags {
-                if arg_takers.contains(&c) {
+                if SHORT_WITH_VALUE.contains(c) {
                     takers.push(c);
                 } else {
                     plain.push(c);
@@ -1662,18 +1413,11 @@ fn parse_args() -> Args {
 
     // Prepend TAR_OPTIONS once the first-arg handling is done.
     let mut raw: Vec<String> = Vec::new();
-    if let Ok(env_opts) = std::env::var("TAR_OPTIONS") {
-        raw.extend(env_opts.split_whitespace().map(String::from));
+    if let Some(options) = std::env::var_os("TAR_OPTIONS") {
+        raw.extend(names::from_os(options).split_whitespace().map(String::from));
     }
     raw.extend(argv_queue.drain(..));
-    let mut raw = long_options::LongOptions {
-        program: "tar",
-        names: LONG_OPTIONS,
-        short_with_value: "bCfFgHIKLNTVX",
-        in_order: false,
-        failure: 64,
-    }
-    .complete(raw);
+    let raw = LONG.complete(raw);
 
     // GNU tar's --exclude patterns are globbed by default, and `*`
     // crosses `/` boundaries unless --no-wildcards-match-slash is set.
@@ -1686,6 +1430,15 @@ fn parse_args() -> Args {
     let mut queue: VecDeque<String> = raw.into_iter().collect();
 
     while let Some(arg) = queue.pop_front() {
+        // A value that has to be there comes as the next argument.
+        if let Some((name, value)) = arg.split_once('=')
+            && let Some(long) = name.strip_prefix("--")
+            && LONG_OPTIONS.contains(&&format!("{long}=")[..])
+        {
+            queue.push_front(value.to_string());
+            queue.push_front(name.to_string());
+            continue;
+        }
         match arg.as_str() {
             "--version" => {
                 // Present as GNU tar 1.35 so upstream tests that grep for
@@ -1752,11 +1505,8 @@ fn parse_args() -> Args {
             "--delete" => args.delete = true,
             "--test-label" => args.test_label = true,
             "-f" | "--file" => {
-                let fv = queue.pop_front();
-                if let Some(ref v) = fv {
-                    args.volume_files.push(v.clone());
-                }
-                args.file = fv;
+                args.file = queue.pop_front();
+                args.volume_files.extend(args.file.clone());
             }
             "-C" | "--directory" => {
                 let dir = queue.pop_front();
@@ -1779,13 +1529,7 @@ fn parse_args() -> Args {
                         args.positional_warnings
                             .push(format!("tar: --exclude '{v}' has no effect"));
                     } else {
-                        args.excludes.push(ExcludeEntry {
-                            pattern: v,
-                            wildcards: args.wildcards_default,
-                            anchored: args.anchored_default,
-                            match_slash: args.match_slash_default,
-                            ignore_case: args.ignore_case_default,
-                        });
+                        args.exclude(v);
                     }
                 }
             }
@@ -1812,6 +1556,68 @@ fn parse_args() -> Args {
             "--clamp-mtime" => args.clamp_mtime = true,
             "--verify" | "-W" => args.verify = true,
             "-k" | "--keep-old-files" => args.keep_old_files = true,
+            // They change nothing here.
+            "-n"
+            | "--seek"
+            | "--no-seek"
+            | "--check-device"
+            | "--no-check-device"
+            | "--show-omitted-dirs"
+            | "--overwrite-dir"
+            | "--delay-directory-restore"
+            | "--no-delay-directory-restore"
+            | "--no-xattrs"
+            | "--no-acls"
+            | "--no-selinux"
+            | "--read-full-records"
+            | "-B"
+            | "--same-order"
+            | "--preserve-order"
+            | "-s"
+            | "--show-stored-names"
+            | "--force-local"
+            | "--restrict" => {}
+            "--xattrs" | "--acls" | "--selinux" => {
+                output::warn(&format!("{arg} is not supported and does nothing"));
+            }
+            "--xattrs-exclude" | "--xattrs-include" => {
+                queue.pop_front();
+                output::warn(&format!("{arg} is not supported and does nothing"));
+            }
+            "-w" | "--interactive" | "--confirmation" => args.interactive = true,
+            "-N" | "--newer" | "--after-date" => {
+                let time = option_value("--newer", queue.pop_front(), metadata::parse_time);
+                args.newer = Some((time, true));
+            }
+            "--newer-mtime" => {
+                let time = option_value("--newer-mtime", queue.pop_front(), metadata::parse_time);
+                args.newer = Some((time, false));
+            }
+            "--exclude-ignore" | "--exclude-ignore-recursive" => {
+                args.ignore_files.add(queue.pop_front().unwrap_or_default());
+            }
+            "--hard-dereference" => args.hard_dereference = true,
+            "-i" | "--ignore-zeros" => args.ignore_zeros = true,
+            "--overwrite" => args.overwrite = true,
+            "-U" | "--unlink-first" => args.unlink_first = true,
+            "--recursive-unlink" => {
+                args.unlink_first = true;
+                args.recursive_unlink = true;
+            }
+            "--atime-preserve" => args.atime_preserve = Some(AtimePreserve::Replace),
+            "--no-ignore-command-error" => args.ignore_command_error = false,
+            "--level" => {
+                args.is_first_level = queue.pop_front().is_some_and(|level| level == "0");
+            }
+            "--keep-newer-files" => args.keep_newer_files = true,
+            "--one-file-system" => args.one_file_system = true,
+            "--posix" => args.format = Some(Format::Posix),
+            "--old-archive" | "--portability" => args.format = Some(Format::V7),
+            "--totals" => args.totals = Some(std::time::Instant::now()),
+            "--ignore-command-error" => args.ignore_command_error = true,
+            "-Z" | "--compress" | "--uncompress" => {
+                args.use_compress_program = Some("compress".to_string());
+            }
             "--skip-old-files" => args.skip_old_files = true,
             "-O" | "--to-stdout" => args.to_stdout = true,
             "--remove-files" => args.remove_files = true,
@@ -1830,12 +1636,9 @@ fn parse_args() -> Args {
                 // default name be derived from the archive filename.
                 args.one_top_level = Some(String::new());
             }
-            "--backup" => args.backup = true,
-            "--occurrence" => {
-                if let Some(_v) = queue.pop_front() {
-                    args.occurrence = true;
-                }
-            }
+            "--backup" => args.backup = Some(option_value("--backup", None, Backup::parse)),
+            "--suffix" => args.backup_suffix = queue.pop_front(),
+            "--occurrence" => args.occurrence = Some(1),
             "--no-overwrite-dir" => args.no_overwrite_dir = true,
             "--ignore-failed-read" => args.ignore_failed_read = true,
             "--owner-map" => {
@@ -1850,13 +1653,11 @@ fn parse_args() -> Args {
             }
             "--transform" | "--xform" => {
                 if let Some(v) = queue.pop_front() {
-                    match parse_transform(&v) {
-                        Ok(t) => args.transforms.push(t),
-                        Err(e) => {
-                            eprintln!("tar: {e}");
-                            process::exit(2);
-                        }
-                    }
+                    args.transforms.extend(option_value(
+                        "--transform",
+                        Some(v.to_string()),
+                        transform::parse,
+                    ));
                 }
             }
             "--strip-components" | "--strip" => {
@@ -1865,17 +1666,22 @@ fn parse_args() -> Args {
                 }
             }
             "--owner" => {
-                args.owner = queue.pop_front();
+                args.owner = Some(option_value("--owner", queue.pop_front(), Owner::parse));
             }
             "--group" => {
-                args.group = queue.pop_front();
+                args.group = Some(option_value("--group", queue.pop_front(), Owner::parse));
             }
             "--mode" => {
-                args.mode_override = queue.pop_front();
+                args.mode_override = Some(option_value(
+                    "--mode",
+                    queue.pop_front(),
+                    metadata::parse_mode,
+                ));
             }
             "--mtime" => {
                 if let Some(v) = queue.pop_front() {
-                    args.mtime_override = parse_mtime_arg(&v);
+                    args.mtime_override =
+                        Some(option_value("--mtime", Some(v), metadata::parse_time));
                 }
             }
             "-v" | "--verbose" => {
@@ -1920,14 +1726,14 @@ fn parse_args() -> Args {
             "-P" | "--absolute-names" => args.absolute_names = true,
             "--numeric-owner" => args.numeric_owner = true,
             "--exclude-backups" => {
-                // Matches *~, .#*, #*#.
-                for (pat, anchored) in [("*~", false), (".#*", false), ("#*#", false)] {
+                for pat in ["*~", ".#*", "#*#"] {
                     args.excludes.push(ExcludeEntry {
                         pattern: pat.to_string(),
-                        wildcards: true,
-                        anchored,
-                        match_slash: args.match_slash_default,
-                        ignore_case: args.ignore_case_default,
+                        rules: Rules {
+                            wildcards: true,
+                            anchored: false,
+                            ..args.exclude_rules()
+                        },
                     });
                 }
             }
@@ -1961,17 +1767,15 @@ fn parse_args() -> Args {
                 ] {
                     args.excludes.push(ExcludeEntry {
                         pattern: pat.to_string(),
-                        wildcards: false,
-                        anchored: false,
-                        match_slash: args.match_slash_default,
-                        ignore_case: args.ignore_case_default,
+                        rules: Rules {
+                            wildcards: false,
+                            anchored: false,
+                            ..args.exclude_rules()
+                        },
                     });
                 }
             }
-            "--exclude-vcs-ignores" => {
-                // Stub: GNU reads .cvsignore / .gitignore etc; treat as
-                // no-op for now.
-            }
+            "--exclude-vcs-ignores" => args.ignore_files.add_vcs(),
             "--exclude-caches" => {
                 args.cache_exclude = Some(("CACHEDIR.TAG".to_string(), CacheExcludeMode::Normal));
             }
@@ -1982,9 +1786,7 @@ fn parse_args() -> Args {
                 args.cache_exclude = Some(("CACHEDIR.TAG".to_string(), CacheExcludeMode::All));
             }
             "-H" | "--format" => {
-                if let Some(v) = queue.pop_front() {
-                    args.format = Some(v);
-                }
+                args.format = Some(option_value("--format", queue.pop_front(), Format::parse));
             }
             "--add-file" => {
                 if let Some(v) = queue.pop_front() {
@@ -1994,32 +1796,28 @@ fn parse_args() -> Args {
             "-T" | "--files-from" => {
                 args.files_from_used = true;
                 if let Some(v) = queue.pop_front() {
-                    let mut seen = std::collections::HashSet::new();
-                    seen.insert(v.clone());
-                    if !read_files_from(&v, &mut args, &mut seen) {
-                        args.deferred_fatal = true;
+                    args.uses_stdin |= v == "-";
+                    match read_files_from(&v, &mut args) {
+                        Some(arguments) => {
+                            for argument in arguments.into_iter().rev() {
+                                queue.push_front(argument);
+                            }
+                        }
+                        None => args.deferred_fatal = true,
                     }
                 }
             }
             "--null" => args.null_separated = true,
+            "--verbatim-files-from" => args.verbatim_lists = true,
+            "--no-verbatim-files-from" => args.verbatim_lists = false,
+            "--no-unquote" => args.keeps_backslashes = true,
+            "--unquote" => args.keeps_backslashes = false,
             "--no-null" => args.null_separated = false,
             "-X" | "--exclude-from" => {
-                if let Some(v) = queue.pop_front()
-                    && let Ok(content) = fs::read_to_string(&v)
-                {
-                    let wildcards = args.wildcards_default;
-                    let anchored = args.anchored_default;
-                    let match_slash = args.match_slash_default;
-                    let ignore_case = args.ignore_case_default;
-                    for line in content.lines() {
+                if let Some(v) = queue.pop_front() {
+                    for line in read_list(&v).lines() {
                         if !line.is_empty() {
-                            args.excludes.push(ExcludeEntry {
-                                pattern: line.to_string(),
-                                wildcards,
-                                anchored,
-                                match_slash,
-                                ignore_case,
-                            });
+                            args.exclude(line.to_string());
                         }
                     }
                 }
@@ -2028,29 +1826,80 @@ fn parse_args() -> Args {
                 args.label = queue.pop_front();
             }
             "--pax-option" => {
-                let _ = queue.pop_front();
-                if args
-                    .format
-                    .as_deref()
-                    .is_some_and(|f| f != "posix" && f != "pax")
-                {
+                let value = queue.pop_front().unwrap_or_default();
+                if args.format.is_some_and(|format| format != Format::Posix) {
                     eprintln!("tar: --pax-option can be used only on POSIX archives");
                     eprintln!("Try 'tar --help' or 'tar --usage' for more information.");
                     process::exit(2);
                 }
+                // The same in GNU tar: these options are for no other format.
+                args.format = Some(Format::Posix);
+                if !args.pax_options.add(&value) {
+                    eprintln!("tar: --pax-option={value} is not supported");
+                    process::exit(2);
+                }
             }
             "--checkpoint" => {
-                if let Some(v) = queue.pop_front() {
-                    args.checkpoint_interval = v.parse().ok();
-                }
+                let _ = args.checkpoints.set_interval(None);
             }
             "--checkpoint-action" => {
-                if let Some(v) = queue.pop_front()
-                    && let Some(act) = parse_checkpoint_action(&v)
-                {
-                    args.checkpoint_actions.push(act);
+                let action = queue.pop_front();
+                option_value("--checkpoint-action", action, |action| {
+                    args.checkpoints.add_action(action)
+                });
+            }
+            "--sort" => {
+                args.sort = option_value("--sort", queue.pop_front(), |order| {
+                    Some(match order {
+                        "none" => Sort::None,
+                        "name" => Sort::Name,
+                        "inode" => Sort::Inode,
+                        _ => return None,
+                    })
+                });
+            }
+            "--to-command" => args.to_command = queue.pop_front(),
+            "--quoting-style" => {
+                let style = queue.pop_front().unwrap_or_default();
+                if !output::set_style(&style) {
+                    eprintln!(
+                        "tar: --quoting-style={style} is not supported, only literal, escape and c"
+                    );
+                    process::exit(2);
                 }
             }
+            "--exclude-tag" | "--exclude-tag-under" | "--exclude-tag-all" => {
+                let mode = match arg.as_str() {
+                    "--exclude-tag" => CacheExcludeMode::Normal,
+                    "--exclude-tag-under" => CacheExcludeMode::Under,
+                    _ => CacheExcludeMode::All,
+                };
+                args.tag_excludes
+                    .push((queue.pop_front().unwrap_or_default(), mode));
+            }
+            "--warning" => {
+                let keyword = queue.pop_front().unwrap_or_default();
+                let (name, is_on) = match keyword.strip_prefix("no-") {
+                    Some(name) => (name, false),
+                    None => (&keyword[..], keyword != "none"),
+                };
+                let name = if name == "none" { "all" } else { name };
+                let is_meant =
+                    |warning: &&str| name == "all" || !name.is_empty() && warning.starts_with(name);
+                if !WARNINGS.iter().any(|warning| is_meant(warning)) {
+                    eprintln!("tar: invalid argument '{keyword}' for '--warning'");
+                    process::exit(2);
+                }
+                if is_on {
+                    args.disabled_warnings
+                        .retain(|warning| !is_meant(&&warning[..]));
+                } else {
+                    let meant = WARNINGS.iter().copied().filter(is_meant);
+                    args.disabled_warnings.extend(meant.map(String::from));
+                }
+            }
+            "-M" | "--multi-volume" => args.multi_volume = true,
+            "-R" | "--block-number" | "--record-number" => args.block_number = true,
             "-g" | "--listed-incremental" => {
                 args.listed_incremental = queue.pop_front();
                 args.incremental = true;
@@ -2067,402 +1916,74 @@ fn parse_args() -> Args {
                 }
             }
             "--tape-length" | "-L" => {
-                if let Some(val) = queue.pop_front() {
-                    let val = val.trim_end_matches(|c: char| "sScCwWbBkKMGTPEZYRQ".contains(c));
-                    if let Ok(n) = val.parse::<u64>() {
-                        args.tape_length = Some(n * 1024);
-                    }
-                }
+                let value = queue.pop_front();
+                args.tape_length = Some(option_value("--tape-length", value, parse_tape_length));
             }
             "--record-size" => {
-                if let Some(val) = queue.pop_front() {
-                    if let Ok(n) = val.parse::<u64>() {
-                        if n > 0 && n % 512 == 0 {
-                            args.blocking_factor = n / 512;
-                        }
-                    }
+                let size = option_value("--record-size", queue.pop_front(), parse_size);
+                if size == 0 || size % 512 != 0 {
+                    eprintln!("tar: Record size must be a multiple of 512.");
+                    eprintln!("Try 'tar --help' or 'tar --usage' for more information.");
+                    process::exit(2);
                 }
-            }
-            "--volno-file"
-            | "--rsh-command"
-            | "--new-volume-script"
-            | "--xattrs-exclude"
-            | "--xattrs-include"
-            | "--suffix"
-            | "--backup-prefix"
-            | "--transform-option" => {
-                let _ = queue.pop_front();
+                args.blocking_factor = size / 512;
             }
             "--use-compress-program" | "-I" => {
                 args.use_compress_program = queue.pop_front();
             }
             other => {
-                if let Some(val) = other.strip_prefix("--file=") {
-                    args.volume_files.push(val.to_string());
-                    args.file = Some(val.to_string());
-                } else if let Some(val) = other.strip_prefix("--directory=") {
-                    queue.push_front(val.to_string());
-                    queue.push_front("--directory".to_string());
-                } else if let Some(val) = other.strip_prefix("--strip-components=") {
-                    args.strip_components = val.parse().unwrap_or(0);
-                } else if let Some(val) = other.strip_prefix("--transform=") {
-                    match parse_transform(val) {
-                        Ok(t) => args.transforms.push(t),
-                        Err(e) => {
-                            eprintln!("tar: {e}");
-                            process::exit(2);
-                        }
-                    }
-                } else if let Some(val) = other.strip_prefix("--xform=") {
-                    match parse_transform(val) {
-                        Ok(t) => args.transforms.push(t),
-                        Err(e) => {
-                            eprintln!("tar: {e}");
-                            process::exit(2);
-                        }
-                    }
-                } else if let Some(val) = other.strip_prefix("--exclude=") {
-                    // The same as with the value in an argument of its own, which has a branch above.
-                    queue.push_front(val.to_string());
-                    queue.push_front("--exclude".to_string());
-                } else if let Some(val) = other.strip_prefix("--index-file=") {
-                    args.index_file = Some(val.to_string());
-                } else if let Some(val) = other.strip_prefix("--one-top-level=") {
+                // These can do without a value.
+                if let Some(val) = other.strip_prefix("--one-top-level=") {
                     args.one_top_level = Some(val.to_string());
-                } else if let Some(val) = other.strip_prefix("--label=") {
-                    args.label = Some(val.to_string());
-                } else if let Some(val) = other.strip_prefix("--owner-map=") {
-                    args.owner_map = parse_id_map(val);
-                } else if let Some(val) = other.strip_prefix("--group-map=") {
-                    args.group_map = parse_id_map(val);
-                } else if let Some(val) = other.strip_prefix("--owner=") {
-                    args.owner = Some(val.to_string());
-                } else if let Some(val) = other.strip_prefix("--group=") {
-                    args.group = Some(val.to_string());
-                } else if let Some(val) = other.strip_prefix("--sort=") {
-                    args.sort_name = val == "name";
-                } else if let Some(val) = other.strip_prefix("--mode=") {
-                    args.mode_override = Some(val.to_string());
-                } else if let Some(val) = other.strip_prefix("--mtime=") {
-                    args.mtime_override = parse_mtime_arg(val);
-                } else if let Some(val) = other.strip_prefix("--format=") {
-                    args.format = Some(val.to_string());
-                } else if let Some(val) = other.strip_prefix("-H") {
-                    args.format = Some(val.to_string());
-                } else if let Some(val) = other.strip_prefix("--pax-option=") {
-                    queue.push_front(val.to_string());
-                    queue.push_front("--pax-option".to_string());
-                } else if let Some(val) = other.strip_prefix("--listed-incremental=") {
-                    args.listed_incremental = Some(val.to_string());
-                    args.incremental = true;
-                } else if let Some(val) = other.strip_prefix("--listed=") {
-                    args.listed_incremental = Some(val.to_string());
-                    args.incremental = true;
-                } else if let Some(val) = other.strip_prefix("--add-file=") {
-                    args.paths.push(val.to_string());
-                } else if let Some(val) = other.strip_prefix("--files-from=") {
-                    args.files_from_used = true;
-                    let mut seen = std::collections::HashSet::new();
-                    seen.insert(val.to_string());
-                    if !read_files_from(val, &mut args, &mut seen) {
-                        args.deferred_fatal = true;
-                    }
-                } else if let Some(val) = other.strip_prefix("--exclude-from=") {
-                    if let Ok(content) = fs::read_to_string(val) {
-                        let wildcards = args.wildcards_default;
-                        let anchored = args.anchored_default;
-                        let match_slash = args.match_slash_default;
-                        let ignore_case = args.ignore_case_default;
-                        for line in content.lines() {
-                            if !line.is_empty() {
-                                args.excludes.push(ExcludeEntry {
-                                    pattern: line.to_string(),
-                                    wildcards,
-                                    anchored,
-                                    match_slash,
-                                    ignore_case,
-                                });
-                            }
-                        }
-                    }
-                } else if let Some(val) = other.strip_prefix("--exclude-tag=") {
-                    args.tag_excludes
-                        .push((val.to_string(), CacheExcludeMode::Normal));
-                } else if let Some(val) = other.strip_prefix("--exclude-tag-under=") {
-                    args.tag_excludes
-                        .push((val.to_string(), CacheExcludeMode::Under));
-                } else if let Some(val) = other.strip_prefix("--exclude-tag-all=") {
-                    args.tag_excludes
-                        .push((val.to_string(), CacheExcludeMode::All));
-                } else if let Some(val) = other.strip_prefix("--use-compress-program=") {
-                    args.use_compress_program = Some(val.to_string());
-                } else if let Some(val) = other.strip_prefix("-I") {
-                    // -Iprog form (argv-concatenated).
-                    args.use_compress_program = Some(val.to_string());
                 } else if let Some(val) = other.strip_prefix("--checkpoint=") {
-                    args.checkpoint_interval = val.parse().ok();
-                } else if let Some(val) = other.strip_prefix("--checkpoint-action=") {
-                    if let Some(act) = parse_checkpoint_action(val) {
-                        args.checkpoint_actions.push(act);
-                    }
-                } else if let Some(val) = other.strip_prefix("--warning=") {
-                    if let Some(name) = val.strip_prefix("no-") {
-                        args.disabled_warnings.insert(name.to_string());
-                    }
-                } else if let Some(val) = other.strip_prefix("--blocking-factor=") {
-                    if let Ok(n) = val.parse::<u64>()
-                        && n > 0
-                    {
-                        args.blocking_factor = n;
-                    }
-                } else if other == "-M" || other == "--multi-volume" {
-                    args.multi_volume = true;
-                } else if other == "-R" || other == "--block-number" || other == "--record-number" {
-                    args.block_number = true;
-                } else if let Some(val) = other.strip_prefix("--tape-length=") {
-                    let val = val.trim_end_matches(|c: char| "sScCwWbBkKMGTPEZYRQ".contains(c));
-                    if let Ok(n) = val.parse::<u64>() {
-                        args.tape_length = Some(n * 1024);
-                    }
-                } else if let Some(val) = other.strip_prefix("--record-size=") {
-                    if let Ok(n) = val.parse::<u64>() {
-                        if n > 0 && n % 512 == 0 {
-                            args.blocking_factor = n / 512;
-                        }
-                    }
-                } else if let Some(v) = other.strip_prefix("--sparse-version=") {
-                    args.sparse_version = parse_sparse_version(v);
-                    args.sparse = true;
-                } else if let Some(v) = other.strip_prefix("--hole-detection=") {
-                    args.hole_detection_raw = v == "raw";
-                } else if other.strip_prefix("--occurrence=").is_some_and(|_| {
-                    args.occurrence = true;
-                    true
-                }) || other.strip_prefix("--xattrs-exclude=").is_some()
-                    || other.strip_prefix("--xattrs-include=").is_some()
-                    || other.strip_prefix("--acls").is_some()
-                    || other.strip_prefix("--new-volume-script=").is_some()
-                    || other.strip_prefix("--volno-file=").is_some()
-                    || other.strip_prefix("--rsh-command=").is_some()
-                    || other.strip_prefix("--backup=").is_some()
-                    || other.strip_prefix("--suffix=").is_some()
-                    || other.strip_prefix("--atime-preserve=").is_some()
-                {
-                    // Silently accept / no-op for GNU tar options whose
-                    // behaviour we don't implement but whose presence must
-                    // not error out.
-                } else if other == "--totals"
-                    || other == "--seek"
-                    || other == "--no-seek"
-                    || other == "--check-device"
-                    || other == "--no-check-device"
-                    || other == "--one-file-system"
-                    || other == "--show-omitted-dirs"
-                    || other == "--keep-newer-files"
-                    || other == "--keep-directory-symlink"
-                    || other == "--overwrite"
-                    || other == "--overwrite-dir"
-                    || other == "--unlink-first"
-                    || other == "-U"
-                    || other == "--recursive-unlink"
-                    || other == "--delay-directory-restore"
-                    || other == "--delay-directory-restore"
-                    || other == "--no-delay-directory-restore"
-                    || other == "--xattrs"
-                    || other == "--no-xattrs"
-                    || other == "--selinux"
-                    || other == "--no-selinux"
-                    || other == "-W"
-                    || other == "--read-full-records"
-                    || other == "-B"
-                    || other == "--posix"
-                    || other == "--old-archive"
-                    || other == "--portability"
-                    || other == "--same-order"
-                    || other == "--preserve-order"
-                    || other == "-s"
-                    || other == "--same-permissions"
-                    || other == "--show-stored-names"
-                    || other == "--quiet"
-                {
-                    // Silently accept common GNU tar options
+                    option_value("--checkpoint", Some(val.to_string()), |interval| {
+                        args.checkpoints.set_interval(Some(interval))
+                    });
+                } else if let Some(val) = other.strip_prefix("--occurrence=") {
+                    let number = |text: &str| text.parse().ok().filter(|number| *number > 0);
+                    args.occurrence =
+                        Some(option_value("--occurrence", Some(val.to_string()), number));
+                } else if let Some(val) = other.strip_prefix("--backup=") {
+                    args.backup = Some(option_value(
+                        "--backup",
+                        Some(val.to_string()),
+                        Backup::parse,
+                    ));
+                } else if let Some(val) = other.strip_prefix("--atime-preserve=") {
+                    let method = |text: &str| match text {
+                        "replace" => Some(AtimePreserve::Replace),
+                        "system" => Some(AtimePreserve::System),
+                        _ => None,
+                    };
+                    let value = Some(val.to_string());
+                    args.atime_preserve = Some(option_value("--atime-preserve", value, method));
                 } else if other.starts_with('-') && !other.starts_with("--") && other.len() > 1 {
-                    // Potentially bundled short options like -xvf
-                    let chars: Vec<char> = other[1..].chars().collect();
-                    let mut i = 0;
-                    while i < chars.len() {
-                        match chars[i] {
-                            'c' => args.create = true,
-                            'x' => args.extract = true,
-                            't' => args.list = true,
-                            'r' => args.append = true,
-                            'u' => args.update = true,
-                            'd' => args.diff = true,
-                            'v' => {
-                                args.verbose = true;
-                                args.verbose_level = args.verbose_level.saturating_add(1);
-                            }
-                            'z' => args.compression = Some(Compression::Gzip),
-                            'j' => args.compression = Some(Compression::Bzip2),
-                            'J' => args.compression = Some(Compression::Xz),
-                            'p' => args.preserve_permissions = true,
-                            'h' => args.dereference = true,
-                            'o' => args.no_same_owner = true,
-                            'm' => args.touch = true,
-                            'a' => args.auto_compress = true,
-                            'P' => args.absolute_names = true,
-                            'k' => args.keep_old_files = true,
-                            'O' => args.to_stdout = true,
-                            'l' => args.check_links = true,
-                            'A' => args.catenate = true,
-                            'M' => args.multi_volume = true,
-                            'R' => args.block_number = true,
-                            'W' | 'S' | 'U' | 'n' | 'w' => {
-                                // accepted, no-op for now
-                            }
-                            'f' => {
-                                // Rest of chars is the filename, or next arg
-                                let rest: String = chars[i + 1..].iter().collect();
-                                if rest.is_empty() {
-                                    let fv = queue.pop_front();
-                                    if let Some(ref v) = fv {
-                                        args.volume_files.push(v.clone());
-                                    }
-                                    args.file = fv;
-                                } else {
-                                    args.volume_files.push(rest.clone());
-                                    args.file = Some(rest);
-                                }
-                                i = chars.len(); // break
-                                continue;
-                            }
-                            'C' => {
-                                let rest: String = chars[i + 1..].iter().collect();
-                                if rest.is_empty() {
-                                    args.directory = queue.pop_front();
-                                } else {
-                                    args.directory = Some(rest);
-                                }
-                                i = chars.len();
-                                continue;
-                            }
-                            'T' => {
-                                args.files_from_used = true;
-                                let rest: String = chars[i + 1..].iter().collect();
-                                let v = if rest.is_empty() {
-                                    queue.pop_front()
-                                } else {
-                                    Some(rest)
-                                };
-                                if let Some(v) = v {
-                                    let mut seen = std::collections::HashSet::new();
-                                    seen.insert(v.clone());
-                                    if !read_files_from(&v, &mut args, &mut seen) {
-                                        args.deferred_fatal = true;
-                                    }
-                                }
-                                i = chars.len();
-                                continue;
-                            }
-                            'X' => {
-                                let rest: String = chars[i + 1..].iter().collect();
-                                let v = if rest.is_empty() {
-                                    queue.pop_front()
-                                } else {
-                                    Some(rest)
-                                };
-                                if let Some(v) = v
-                                    && let Ok(content) = fs::read_to_string(&v)
-                                {
-                                    let wildcards = args.wildcards_default;
-                                    let anchored = args.anchored_default;
-                                    let match_slash = args.match_slash_default;
-                                    let ignore_case = args.ignore_case_default;
-                                    for line in content.lines() {
-                                        if !line.is_empty() {
-                                            args.excludes.push(ExcludeEntry {
-                                                pattern: line.to_string(),
-                                                wildcards,
-                                                anchored,
-                                                match_slash,
-                                                ignore_case,
-                                            });
-                                        }
-                                    }
-                                }
-                                i = chars.len();
-                                continue;
-                            }
-                            'H' => {
-                                let rest: String = chars[i + 1..].iter().collect();
-                                args.format = if rest.is_empty() {
-                                    queue.pop_front()
-                                } else {
-                                    Some(rest)
-                                };
-                                i = chars.len();
-                                continue;
-                            }
-                            'V' => {
-                                // -V LABEL: volume label.
-                                let rest: String = chars[i + 1..].iter().collect();
-                                args.label = if rest.is_empty() {
-                                    queue.pop_front()
-                                } else {
-                                    Some(rest)
-                                };
-                                i = chars.len();
-                                continue;
-                            }
-                            'L' => {
-                                let rest: String = chars[i + 1..].iter().collect();
-                                let val_str = if rest.is_empty() {
-                                    queue.pop_front().unwrap_or_default()
-                                } else {
-                                    rest
-                                };
-                                let val_str = val_str
-                                    .trim_end_matches(|c: char| "sScCwWbBkKMGTPEZYRQ".contains(c))
-                                    .to_string();
-                                if let Ok(n) = val_str.parse::<u64>() {
-                                    args.tape_length = Some(n * 1024);
-                                }
-                                i = chars.len();
-                                continue;
-                            }
-                            'b' | 'g' | 'G' => {
-                                // blocking-factor / listed-incremental /
-                                // incremental snapshot: consume arg and ignore.
-                                let rest: String = chars[i + 1..].iter().collect();
-                                if rest.is_empty() {
-                                    let _ = queue.pop_front();
-                                }
-                                i = chars.len();
-                                continue;
-                            }
-                            'I' => {
-                                // -I PROG: use a compression program;
-                                // treat as an opaque passthrough for now.
-                                let rest: String = chars[i + 1..].iter().collect();
-                                if rest.is_empty() {
-                                    let _ = queue.pop_front();
-                                }
-                                i = chars.len();
-                                continue;
-                            }
-                            _ => {
-                                eprintln!("tar: unknown option: -{}", chars[i]);
-                                process::exit(2);
-                            }
+                    // Several in one, such as `-xvf`: each becomes an argument of its own.
+                    let mut single = Vec::new();
+                    for (at, option) in other.char_indices().skip(1) {
+                        single.push(format!("-{option}"));
+                        if SHORT_WITH_VALUE.contains(option) {
+                            let value = &other[at + option.len_utf8()..];
+                            single
+                                .extend(Some(value.to_string()).filter(|value| !value.is_empty()));
+                            break;
                         }
-                        i += 1;
                     }
+                    if single.len() == 1 {
+                        eprintln!("tar: invalid option -- '{}'", &other[1..]);
+                        eprintln!("Try 'tar --help' or 'tar --usage' for more information.");
+                        process::exit(64);
+                    }
+                    single
+                        .into_iter()
+                        .rev()
+                        .for_each(|arg| queue.push_front(arg));
                 } else if other == "-" {
                     // Bare `-` is the stdin/stdout sentinel, treated as
                     // a path.
                     args.paths.push(other.to_string());
                 } else if other.starts_with('-') {
-                    eprintln!("tar: unrecognized option: {other}");
+                    eprintln!("tar: {other} is not supported");
                     process::exit(2);
                 } else {
                     args.paths.push(other.to_string());
@@ -2493,6 +2014,27 @@ fn parse_args() -> Args {
         args.paths.truncate(tail_start);
     }
 
+    if !args.keeps_backslashes {
+        let kept = &args.names_with_nuls;
+        let names = args.paths.iter_mut();
+        let names = names.filter(|path| !path.starts_with('\0') && !kept.contains(&path[..]));
+        names.for_each(|name| *name = unquoted(name));
+    }
+    if args.volume_files.len() > 1 && !args.multi_volume && args.tape_length.is_none() {
+        eprintln!("tar: Multiple archive files require '-M' option");
+        eprintln!("Try 'tar --help' or 'tar --usage' for more information.");
+        process::exit(2);
+    }
+    args.uses_stdin |= !args.create && matches!(args.file.as_deref(), None | Some("-"));
+
+    let needs_gnu = args.sparse || args.incremental || args.multi_volume;
+    let needs_gnu = needs_gnu || args.create && args.label.is_some();
+    if needs_gnu && matches!(args.format(), Format::Ustar | Format::V7) {
+        eprintln!("tar: GNU features wanted on incompatible archive format");
+        eprintln!("Try 'tar --help' or 'tar --usage' for more information.");
+        process::exit(2);
+    }
+
     args
 }
 
@@ -2500,11 +2042,6 @@ fn parse_args() -> Args {
 // Create
 // ---------------------------------------------------------------------------
 
-/// Write a path into the GNU header's name field without `..`/absolute
-/// validation. For paths longer than 100 bytes, emit a preceding
-/// `././@LongLink` block carrying the full path and truncate the
-/// embedded copy so readers that don't understand LongLink still see
-/// something meaningful.
 /// Parse `--sparse-version=X.Y` (e.g. "0.0", "0.1", "1.0").
 fn parse_sparse_version(s: &str) -> Option<(u32, u32)> {
     let mut it = s.splitn(2, '.');
@@ -2654,387 +2191,68 @@ fn find_sparse_extents_raw(
         }
         pos += want as u64;
     }
-    if let Some(start) = cur_data_start {
-        extents.push(SparseExtent {
-            offset: start,
-            length: realsize - start,
-        });
-    }
+    // The last one is empty if the file ends with a hole.
+    let start = cur_data_start.unwrap_or(realsize);
     extents.push(SparseExtent {
-        offset: realsize,
-        length: 0,
+        offset: start,
+        length: realsize - start,
     });
     file.seek(SeekFrom::Start(0))?;
-    if extents.len() == 2 && extents[0].offset == 0 && extents[0].length == realsize {
+    if extents.len() == 1 && extents[0].offset == 0 && extents[0].length == realsize {
         return Ok(None);
     }
     Ok(Some(extents))
 }
 
-/// Sum of on-tape data bytes for a sparse extent list (excludes zero-len
-/// sentinel). This is the value written to the header `size` field.
-fn sparse_data_size(extents: &[SparseExtent]) -> u64 {
-    extents.iter().map(|e| e.length).sum()
-}
-
-/// Write an oldgnu sparse entry (`S` typeflag) to `out`.
-/// `out` is the underlying writer (not Builder, since Builder doesn't
-/// know about sparse-extension blocks). Header is mutated to reflect
-/// the sparse layout (typeflag, size, real_size, sparse[], isextended).
-/// Then any remaining extents are emitted as `GnuExtSparseHeader` blocks.
-/// Finally each extent's data is read from `file` and written, padded to
-/// a 512-byte boundary.
-fn write_sparse_oldgnu<W: Write>(
-    out: &mut W,
-    header: &mut Header,
-    archive_name: &str,
-    file: &mut File,
-    realsize: u64,
-    extents: &[SparseExtent],
-) -> io::Result<()> {
-    // GNU oldgnu places the long-name in a leading L block if needed.
-    let path_bytes = archive_name.as_bytes();
-    if path_bytes.len() > 100 {
-        let mut lh = Header::new_gnu();
-        lh.set_size(path_bytes.len() as u64 + 1);
-        lh.set_entry_type(EntryType::new(b'L'));
-        {
-            let old = lh.as_old_mut();
-            old.name.fill(0);
-            let longlink = b"././@LongLink";
-            old.name[..longlink.len()].copy_from_slice(longlink);
-        }
-        lh.set_mode(0);
-        lh.set_uid(0);
-        lh.set_gid(0);
-        lh.set_mtime(0);
-        lh.set_cksum();
-        out.write_all(lh.as_bytes())?;
-        let mut payload: Vec<u8> = path_bytes.to_vec();
-        payload.push(0);
-        // pad to 512
-        let pad = (512 - (payload.len() % 512)) % 512;
-        payload.extend(std::iter::repeat(0).take(pad));
-        out.write_all(&payload)?;
-    }
-
-    // Set entry path in header (truncated if needed).
-    {
-        let old = header.as_old_mut();
-        old.name.fill(0);
-        let n = path_bytes.len().min(100);
-        old.name[..n].copy_from_slice(&path_bytes[..n]);
-    }
-
-    let on_tape = sparse_data_size(extents);
-    header.set_entry_type(EntryType::new(b'S'));
-    header.set_size(on_tape);
-    let gnu = header.as_gnu_mut().expect("must be a GNU header");
-    gnu.set_real_size(realsize);
-    // Inline first 4 extents (the GnuHeader::sparse field).
-    let inline_n = std::cmp::min(extents.len(), 4);
-    for i in 0..4 {
-        if i < inline_n {
-            gnu.sparse[i].set_offset(extents[i].offset);
-            gnu.sparse[i].set_length(extents[i].length);
-        } else {
-            // Zero out unused inline slots in-place. (`set_offset(0)` /
-            // `set_length(0)` would write octal "00000000000\0" — those
-            // bytes look non-zero to is_empty() and trigger
-            // "out of order or overlapping sparse blocks" on extract.)
-            gnu.sparse[i].offset.fill(0);
-            gnu.sparse[i].numbytes.fill(0);
-        }
-    }
-    let has_more = extents.len() > 4;
-    gnu.set_is_extended(has_more);
-    header.set_cksum();
-    out.write_all(header.as_bytes())?;
-
-    // Emit remaining extents in chained GnuExtSparseHeader blocks (21 per).
-    if has_more {
-        let mut idx = 4;
-        while idx < extents.len() {
-            let mut ext = GnuExtSparseHeader::new();
-            for slot in 0..21 {
-                if idx + slot < extents.len() {
-                    ext.sparse[slot].set_offset(extents[idx + slot].offset);
-                    ext.sparse[slot].set_length(extents[idx + slot].length);
-                } else {
-                    ext.sparse[slot].offset.fill(0);
-                    ext.sparse[slot].numbytes.fill(0);
-                }
-            }
-            idx += 21;
-            ext.set_is_extended(idx < extents.len());
-            out.write_all(ext.as_bytes())?;
-        }
-    }
-
-    // Write each extent's actual data.
-    let mut written: u64 = 0;
-    for ext in extents.iter() {
-        if ext.length == 0 {
-            continue;
-        }
-        file.seek(SeekFrom::Start(ext.offset))?;
-        let mut remaining = ext.length;
-        let mut buf = [0u8; 8192];
-        while remaining > 0 {
-            let take = std::cmp::min(remaining, buf.len() as u64) as usize;
-            let n = file.read(&mut buf[..take])?;
-            if n == 0 {
-                // Underlying file shrank: pad rest with zeros.
-                let pad = vec![0u8; remaining as usize];
-                out.write_all(&pad)?;
-                written += remaining;
-                break;
-            }
-            out.write_all(&buf[..n])?;
-            written += n as u64;
-            remaining -= n as u64;
-        }
-    }
-    // Pad to 512.
-    let pad = (512 - (written % 512) as usize) % 512;
-    if pad > 0 {
-        let z = vec![0u8; pad];
-        out.write_all(&z)?;
-    }
-    Ok(())
-}
-
-/// Format a PAX `length key=value\n` record. The `length` field includes
-/// itself, the key, the `=`, the value, the newline, and any digits used
-/// to encode `length`. Returns the encoded bytes.
-fn format_pax_record(key: &str, value: &str) -> Vec<u8> {
-    // Length includes the size of the length-field digits themselves.
-    let body_len = key.len() + value.len() + 3; // '=' + ' ' + '\n'
-    // Iterate to find self-consistent length.
-    let mut length = body_len + 1;
-    loop {
-        let s = format!("{length}");
-        let total = body_len + s.len();
-        if total == length {
-            break;
-        }
-        length = total;
-    }
-    format!("{length} {key}={value}\n").into_bytes()
-}
-
-/// Write a PAX sparse entry. `version` is `(0,0)`, `(0,1)` or `(1,0)`.
-/// All three pack the sparse map as PAX extended-header keys.
-fn write_sparse_pax<W: Write>(
-    out: &mut W,
-    header: &mut Header,
-    archive_name: &str,
-    file: &mut File,
-    realsize: u64,
-    extents: &[SparseExtent],
-    version: (u32, u32),
-) -> io::Result<()> {
-    let path_bytes = archive_name.as_bytes();
-    let on_tape = sparse_data_size(extents);
-
-    // Build the PAX extended-header payload.
-    let mut payload: Vec<u8> = Vec::new();
-    payload.extend_from_slice(&format_pax_record(
-        "GNU.sparse.major",
-        &version.0.to_string(),
-    ));
-    payload.extend_from_slice(&format_pax_record(
-        "GNU.sparse.minor",
-        &version.1.to_string(),
-    ));
-    payload.extend_from_slice(&format_pax_record("GNU.sparse.name", archive_name));
-    payload.extend_from_slice(&format_pax_record(
-        "GNU.sparse.realsize",
-        &realsize.to_string(),
-    ));
-    // Number of *real* (non-sentinel) extents.
-    let real_extents: Vec<&SparseExtent> = extents.iter().filter(|e| e.length > 0).collect();
-    let num = real_extents.len();
-
-    let mut tape_size = on_tape;
-    match version {
-        (0, 0) => {
-            payload.extend_from_slice(&format_pax_record("GNU.sparse.numblocks", &num.to_string()));
-            for e in &real_extents {
-                payload.extend_from_slice(&format_pax_record(
-                    "GNU.sparse.offset",
-                    &e.offset.to_string(),
-                ));
-                payload.extend_from_slice(&format_pax_record(
-                    "GNU.sparse.numbytes",
-                    &e.length.to_string(),
-                ));
-            }
-        }
-        (0, 1) => {
-            payload.extend_from_slice(&format_pax_record("GNU.sparse.numblocks", &num.to_string()));
-            let mut map = String::new();
-            for (i, e) in real_extents.iter().enumerate() {
-                if i > 0 {
-                    map.push(',');
-                }
-                map.push_str(&format!("{},{}", e.offset, e.length));
-            }
-            payload.extend_from_slice(&format_pax_record("GNU.sparse.map", &map));
-        }
-        (1, 0) | _ => {
-            // v1.0: the map is embedded at the start of the file data
-            // (not in the PAX header). Format: "<numblocks>\n<off>\n<len>\n..."
-            // padded to a 512-byte boundary, then real data.
-            // Tape size becomes header_pad + on_tape.
-            // We compute it below when writing the data.
-        }
-    }
-
-    // Emit PAX extended header (`x` typeflag).
-    let mut xh = Header::new_gnu();
-    xh.set_entry_type(EntryType::XHeader);
-    xh.set_mode(0o644);
-    xh.set_uid(0);
-    xh.set_gid(0);
-    xh.set_mtime(0);
-    xh.set_size(payload.len() as u64);
-    // Set name to GNU's PaxHeader convention.
-    let pax_name = format!(
-        "PaxHeaders/{}",
-        path_bytes.iter().rev().take_while(|&&b| b != b'/').count()
-    );
-    let _ = pax_name; // unused; just use a generic name
-    {
-        let old = xh.as_old_mut();
-        old.name.fill(0);
-        let nm = b"PaxHeaders/sparse";
-        old.name[..nm.len()].copy_from_slice(nm);
-    }
-    xh.set_cksum();
-    out.write_all(xh.as_bytes())?;
-    out.write_all(&payload)?;
-    let pad = (512 - (payload.len() % 512)) % 512;
-    if pad > 0 {
-        out.write_all(&vec![0u8; pad])?;
-    }
-
-    // Build the v1.0 embedded map if needed.
-    let v1_map: Option<Vec<u8>> = if version == (1, 0) {
-        let mut m = String::new();
-        m.push_str(&num.to_string());
-        m.push('\n');
-        for e in &real_extents {
-            m.push_str(&e.offset.to_string());
-            m.push('\n');
-            m.push_str(&e.length.to_string());
-            m.push('\n');
-        }
-        let mut bytes = m.into_bytes();
-        let pad = (512 - (bytes.len() % 512)) % 512;
-        bytes.extend(std::iter::repeat(0).take(pad));
-        tape_size = bytes.len() as u64 + on_tape;
-        Some(bytes)
-    } else {
-        None
-    };
-
-    // Write the main entry header (regular file typeflag — PAX sparse
-    // is encoded entirely in the extended-header keys, the data block
-    // has typeflag '0').
-    {
-        let old = header.as_old_mut();
-        old.name.fill(0);
-        let n = path_bytes.len().min(100);
-        old.name[..n].copy_from_slice(&path_bytes[..n]);
-    }
-    header.set_entry_type(EntryType::Regular);
-    header.set_size(tape_size);
-    header.set_cksum();
-    out.write_all(header.as_bytes())?;
-
-    if let Some(map) = v1_map {
-        out.write_all(&map)?;
-    }
-
-    // Write data extents.
-    let mut written: u64 = 0;
-    for ext in extents.iter() {
-        if ext.length == 0 {
-            continue;
-        }
-        file.seek(SeekFrom::Start(ext.offset))?;
-        let mut remaining = ext.length;
-        let mut buf = [0u8; 8192];
-        while remaining > 0 {
-            let take = std::cmp::min(remaining, buf.len() as u64) as usize;
-            let n = file.read(&mut buf[..take])?;
-            if n == 0 {
-                let z = vec![0u8; remaining as usize];
-                out.write_all(&z)?;
-                written += remaining;
-                break;
-            }
-            out.write_all(&buf[..n])?;
-            written += n as u64;
-            remaining -= n as u64;
-        }
-    }
-    let pad = (512 - (written % 512) as usize) % 512;
-    if pad > 0 {
-        out.write_all(&vec![0u8; pad])?;
-    }
-    Ok(())
-}
-
+/// `metadata` is what the file system says about the file, for what a header of GNU tar does not have.
 fn append_entry_raw<W: Write>(
     builder: &mut Builder<W>,
     header: &mut Header,
-    path: &str,
+    name: &str,
     data: &mut dyn Read,
-    linkname: Option<&[u8]>,
+    link: Option<&[u8]>,
+    metadata: Option<&fs::Metadata>,
+    args: &Args,
 ) -> io::Result<()> {
-    let path_bytes = path.as_bytes();
-    if let Some(link) = linkname
-        && link.len() > 100
-    {
-        append_long_name(builder, b'K', link)?;
+    let size = header.entry_size()?;
+    let out = builder.get_mut();
+    if !format::write_header(out, header, name, link, metadata, args)? {
+        return Ok(());
     }
-    if path_bytes.len() > 100 {
-        append_long_name(builder, b'L', path_bytes)?;
-    }
-    {
-        let old = header.as_old_mut();
-        old.name.fill(0);
-        let n = path_bytes.len().min(100);
-        old.name[..n].copy_from_slice(&path_bytes[..n]);
-        if let Some(link) = linkname {
-            old.linkname.fill(0);
-            let n = link.len().min(100);
-            old.linkname[..n].copy_from_slice(&link[..n]);
-        }
-    }
-    set_checksum(header);
-    builder.append(header, data)?;
-    Ok(())
+    let copied = io::copy(&mut data.take(size), out)?;
+    let padding = size.next_multiple_of(512) - copied;
+    io::copy(&mut io::repeat(0).take(padding), out).map(drop)
 }
 
-/// What GNU tar puts before a member whose name, or that of what it links to, is too long for the header.
-fn append_long_name<W: Write>(builder: &mut Builder<W>, kind: u8, name: &[u8]) -> io::Result<()> {
+/// The label of the archive, if it has one, is like a member of its own.
+fn append_label<W: Write>(builder: &mut Builder<W>, args: &Args) -> io::Result<()> {
+    if args.format() == Format::Posix {
+        format::write_global(builder.get_mut(), args)?;
+    }
+    let Some(label) = &args.label else {
+        return Ok(());
+    };
     let mut header = Header::new_gnu();
-    header.set_entry_type(EntryType::new(kind));
-    header.set_size(name.len() as u64 + 1);
-    header.set_mode(0o644);
+    header.set_entry_type(EntryType::new(b'V'));
+    header.set_size(0);
+    header.set_mode(0);
+    header.set_mtime(metadata::now() as u64);
     header.set_uid(0);
     header.set_gid(0);
-    header.set_mtime(0);
-    header.set_username("root")?;
-    header.set_groupname("root")?;
-    let old = header.as_old_mut();
-    old.name.fill(0);
-    old.name[..13].copy_from_slice(b"././@LongLink");
-    set_checksum(&mut header);
-    builder.append(&header, &[name, b"\0"].concat()[..])
+    let label = if args.multi_volume {
+        format!("{label} Volume 1")
+    } else {
+        label.clone()
+    };
+    append_entry_raw(
+        builder,
+        &mut header,
+        &label,
+        &mut io::empty(),
+        None,
+        None,
+        args,
+    )
 }
 
 /// In the form of GNU tar: six digits, NUL, space. Then archives are the same, byte for byte.
@@ -3063,6 +2281,42 @@ impl Write for Records {
     }
 }
 
+struct Counted<R> {
+    inner: R,
+    count: std::rc::Rc<std::cell::Cell<u64>>,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let length = self.inner.read(buf)?;
+        self.count.set(self.count.get() + length as u64);
+        Ok(length)
+    }
+}
+
+/// Such as `10240 (10KiB, 24MiB/s)`.
+fn totals(bytes: u64, start: std::time::Instant) -> String {
+    let short = |bytes: f64| {
+        let units = ["B", "KiB", "MiB", "GiB", "TiB"];
+        let size = units
+            .iter()
+            .enumerate()
+            .map(|(n, unit)| (bytes / 1024f64.powi(n as i32), unit));
+        let (size, unit) = size
+            .clone()
+            .find(|(size, _)| *size < 1024.0)
+            .unwrap_or((bytes, &"B"));
+        if size < 10.0 && *unit != "B" {
+            format!("{:.1}{unit}", (size * 10.0).ceil() / 10.0)
+        } else {
+            format!("{:.0}{unit}", size.ceil())
+        }
+    };
+    let rate = bytes as f64 / start.elapsed().as_secs_f64();
+    let size = short(bytes as f64);
+    format!("{bytes} ({size}, {}/s)", short(rate))
+}
+
 /// Writes the end of the archive and fills the last record.
 fn finish_archive<W: Write>(
     builder: Builder<W>,
@@ -3073,6 +2327,9 @@ fn finish_archive<W: Write>(
     let record = args.blocking_factor.max(1) * 512;
     let missing = (record - written.get() % record) % record;
     writer.write_all(&vec![0; missing as usize])?;
+    if let Some(start) = args.totals {
+        eprintln!("Total bytes written: {}", totals(written.get(), start));
+    }
     writer.flush()
 }
 
@@ -3102,7 +2359,7 @@ fn parse_tar_entries(data: &[u8]) -> Vec<(usize, usize, u64)> {
         let size: u64 = u64::from_str_radix(size_str, 8).unwrap_or(0);
         let data_blocks = ((size + 511) / 512) as usize;
 
-        if typeflag == b'L' || typeflag == b'K' {
+        if matches!(typeflag, b'L' | b'K' | b'x' | b'g') {
             // GNU LongName / LongLink extension — group with next header
             if ext_start.is_none() {
                 ext_start = Some(pos);
@@ -3218,7 +2475,7 @@ fn split_archive_into_volumes(archive: &[u8], tape_length: u64, record_size: u64
                 }
                 let blk = &entry_bytes[p..p + 512];
                 let tf = blk[156];
-                if tf == b'L' || tf == b'K' {
+                if matches!(tf, b'L' | b'K' | b'x' | b'g') {
                     let sz_bytes = &blk[124..136];
                     let sz_str = std::str::from_utf8(sz_bytes)
                         .unwrap_or("")
@@ -3251,7 +2508,7 @@ fn split_archive_into_volumes(archive: &[u8], tape_length: u64, record_size: u64
             let end = std::cmp::min(payload_start + lsz, entry_bytes.len());
             let raw = &entry_bytes[payload_start..end];
             let term = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-            Some(String::from_utf8_lossy(&raw[..term]).into_owned())
+            Some(names::decode(&raw[..term]))
         } else {
             None
         };
@@ -3278,7 +2535,7 @@ fn split_archive_into_volumes(archive: &[u8], tape_length: u64, record_size: u64
         // Write data, splitting across volumes as needed
         let mut data_written: usize = 0;
         let mut warned_truncated = false;
-        let mut emit_truncate_warning = |long_name: &Option<String>, warned: &mut bool| {
+        let emit_truncate_warning = |long_name: &Option<String>, warned: &mut bool| {
             if *warned {
                 return;
             }
@@ -3353,7 +2610,7 @@ fn do_create_multivolume(args: &Args) -> io::Result<()> {
             && let Ok(cwd) = std::env::current_dir()
         {
             let mut c = args.clone();
-            c.listed_incremental = Some(cwd.join(p).to_string_lossy().into_owned());
+            c.listed_incremental = Some(names::from_os(cwd.join(names::to_path(p))));
             std::borrow::Cow::Owned(c)
         } else {
             std::borrow::Cow::Borrowed(args)
@@ -3365,37 +2622,17 @@ fn do_create_multivolume(args: &Args) -> io::Result<()> {
 
     // Build the complete archive into a Vec<u8> buffer
     let mut buf: Vec<u8> = Vec::new();
+    let mut packed = Packed::default();
     {
         let mut builder = Builder::new(&mut buf);
 
-        // Write volume label if -V is set
-        if let Some(label) = &args.label {
-            let mut header = Header::new_gnu();
-            header.set_entry_type(EntryType::new(b'V'));
-            header.set_size(0);
-            header.set_mode(0);
-            header.set_mtime(0);
-            header.set_uid(0);
-            header.set_gid(0);
-            let effective_label = if args.multi_volume {
-                format!("{label} Volume 1")
-            } else {
-                label.clone()
-            };
-            append_entry_raw(
-                &mut builder,
-                &mut header,
-                &effective_label,
-                &mut io::empty(),
-                None,
-            )?;
-        }
+        append_label(&mut builder, args)?;
 
         if let Some(dir) = &args.directory {
-            std::env::set_current_dir(dir)?;
+            enter(dir);
         }
 
-        add_paths_to_builder(&mut builder, args)?;
+        add_paths_to_builder(&mut builder, args, &mut packed)?;
         builder.into_inner()?.flush()?;
     }
 
@@ -3405,12 +2642,15 @@ fn do_create_multivolume(args: &Args) -> io::Result<()> {
     let volumes = split_archive_into_volumes(&buf, tape_length, record_size);
     for (i, vol_data) in volumes.iter().enumerate() {
         if i < args.volume_files.len() {
-            fs::write(&args.volume_files[i], vol_data)?;
+            fs::write(names::to_path(&args.volume_files[i]), vol_data)?;
         }
     }
     // Create empty files for unused volume slots
     for i in volumes.len()..args.volume_files.len() {
-        fs::write(&args.volume_files[i], &[])?;
+        fs::write(names::to_path(&args.volume_files[i]), &[])?;
+    }
+    if args.remove_files {
+        packed.remove();
     }
     Ok(())
 }
@@ -3420,7 +2660,16 @@ fn do_create(args: &Args) -> io::Result<()> {
     // requested program with its stdin connected to the tar stream and
     // stdout writing to `-f`. If the child exits non-zero, we emit
     // GNU's "Error is not recoverable" and exit 2.
-    if let Some(cmdline) = &args.use_compress_program {
+    let by_name = args
+        .file
+        .as_deref()
+        .filter(|_| args.auto_compress && args.compression.is_none());
+    let by_name = by_name.and_then(compressor_for);
+    let program = match &by_name {
+        Some(Compressor::Program(program)) => Some(*program),
+        _ => None,
+    };
+    if let Some(cmdline) = args.use_compress_program.as_deref().or(program) {
         return do_create_with_compressor(args, cmdline);
     }
 
@@ -3430,13 +2679,10 @@ fn do_create(args: &Args) -> io::Result<()> {
         return do_create_multivolume(args);
     }
 
-    let compression = args.compression.unwrap_or_else(|| {
-        args.file
-            .as_deref()
-            .filter(|_| args.auto_compress)
-            .map(detect_from_extension)
-            .unwrap_or(Compression::None)
-    });
+    let compression = match by_name {
+        Some(Compressor::BuiltIn(compression)) => compression,
+        _ => args.compression.unwrap_or(Compression::None),
+    };
 
     let has_compression = !matches!(compression, Compression::None);
     // Resolve the listed-incremental snapshot path BEFORE any chdir
@@ -3447,7 +2693,7 @@ fn do_create(args: &Args) -> io::Result<()> {
             && let Ok(cwd) = std::env::current_dir()
         {
             let mut c = args.clone();
-            c.listed_incremental = Some(cwd.join(p).to_string_lossy().into_owned());
+            c.listed_incremental = Some(names::from_os(cwd.join(names::to_path(p))));
             std::borrow::Cow::Owned(c)
         } else {
             std::borrow::Cow::Borrowed(args)
@@ -3458,7 +2704,7 @@ fn do_create(args: &Args) -> io::Result<()> {
     let args: &Args = &args;
     let writer: Box<dyn Write> = match args.file.as_deref() {
         Some("-") | None => Box::new(io::stdout().lock()),
-        Some(path) => match File::create(path) {
+        Some(path) => match File::create(names::to_path(path)) {
             Ok(f) => Box::new(f),
             Err(e) if has_compression => {
                 eprintln!(
@@ -3479,18 +2725,7 @@ fn do_create(args: &Args) -> io::Result<()> {
         Compression::Xz => Box::new(XzEncoder::new(writer, 6)),
     };
 
-    let final_writer: Box<dyn Write> = if let Some(n) = args.checkpoint_interval
-        && !args.checkpoint_actions.is_empty()
-    {
-        Box::new(CheckpointStream::new(
-            compressed_writer,
-            n,
-            args.checkpoint_actions.clone(),
-            args.blocking_factor,
-        ))
-    } else {
-        compressed_writer
-    };
+    let final_writer = Box::new(args.checkpoints.watch(compressed_writer, true, args));
     let written = std::rc::Rc::default();
     let final_writer = Records {
         inner: final_writer,
@@ -3499,31 +2734,10 @@ fn do_create(args: &Args) -> io::Result<()> {
 
     let mut builder = Builder::new(final_writer);
 
-    // Write a GNU volume-label entry as the first block when -V is set.
-    if let Some(label) = &args.label {
-        let mut header = Header::new_gnu();
-        header.set_entry_type(EntryType::new(b'V'));
-        header.set_size(0);
-        header.set_mode(0);
-        header.set_mtime(0);
-        header.set_uid(0);
-        header.set_gid(0);
-        let effective_label = if args.multi_volume {
-            format!("{label} Volume 1")
-        } else {
-            label.clone()
-        };
-        append_entry_raw(
-            &mut builder,
-            &mut header,
-            &effective_label,
-            &mut io::empty(),
-            None,
-        )?;
-    }
+    append_label(&mut builder, args)?;
 
     if let Some(dir) = &args.directory {
-        std::env::set_current_dir(dir)?;
+        enter(dir);
     }
 
     if args.paths.is_empty() && !args.files_from_used && args.label.is_none() {
@@ -3531,8 +2745,12 @@ fn do_create(args: &Args) -> io::Result<()> {
         process::exit(2);
     }
 
-    let result = add_paths_to_builder(&mut builder, args);
+    let mut packed = Packed::default();
+    let result = add_paths_to_builder(&mut builder, args, &mut packed);
     finish_archive(builder, &written, args)?;
+    if args.remove_files {
+        packed.remove();
+    }
     result
 }
 
@@ -3547,7 +2765,7 @@ fn do_create_with_compressor(args: &Args, cmdline: &str) -> io::Result<()> {
 
     let stdout: Stdio = match args.file.as_deref() {
         Some("-") | None => Stdio::inherit(),
-        Some(path) => match File::create(path) {
+        Some(path) => match File::create(names::to_path(path)) {
             Ok(f) => Stdio::from(f),
             Err(e) => {
                 eprintln!("tar: {path}: Cannot open: {}", describe_open_error(&e));
@@ -3557,7 +2775,7 @@ fn do_create_with_compressor(args: &Args, cmdline: &str) -> io::Result<()> {
         },
     };
 
-    let mut child = match Command::new(program)
+    let mut child = match Command::new(names::to_path(program))
         .args(&extra)
         .stdin(Stdio::piped())
         .stdout(stdout)
@@ -3574,34 +2792,14 @@ fn do_create_with_compressor(args: &Args, cmdline: &str) -> io::Result<()> {
     let stdin = child.stdin.take().expect("stdin was piped");
     let written = std::rc::Rc::default();
     let mut builder = Builder::new(Records {
-        inner: Box::new(stdin),
+        inner: Box::new(args.checkpoints.watch(stdin, true, args)),
         written: std::rc::Rc::clone(&written),
     });
 
-    if let Some(label) = &args.label {
-        let mut header = Header::new_gnu();
-        header.set_entry_type(EntryType::new(b'V'));
-        header.set_size(0);
-        header.set_mode(0);
-        header.set_mtime(0);
-        header.set_uid(0);
-        header.set_gid(0);
-        let effective_label = if args.multi_volume {
-            format!("{label} Volume 1")
-        } else {
-            label.clone()
-        };
-        let _ = append_entry_raw(
-            &mut builder,
-            &mut header,
-            &effective_label,
-            &mut io::empty(),
-            None,
-        );
-    }
+    append_label(&mut builder, args)?;
 
     if let Some(dir) = &args.directory {
-        std::env::set_current_dir(dir)?;
+        enter(dir);
     }
 
     if args.paths.is_empty() && !args.files_from_used && args.label.is_none() {
@@ -3613,8 +2811,9 @@ fn do_create_with_compressor(args: &Args, cmdline: &str) -> io::Result<()> {
 
     // Feed the compressor; EPIPE from an early-exiting child is a
     // downstream failure we'll diagnose via child.wait() below.
-    let _ = add_paths_to_builder(&mut builder, args);
-    let _ = finish_archive(builder, &written, args);
+    let mut packed = Packed::default();
+    let result = add_paths_to_builder(&mut builder, args, &mut packed);
+    let is_finished = finish_archive(builder, &written, args).is_ok();
     // Ensure the compressor sees EOF on stdin before we wait.
     // (`finish_archive` drops it.)
     let status = child.wait()?;
@@ -3622,20 +2821,34 @@ fn do_create_with_compressor(args: &Args, cmdline: &str) -> io::Result<()> {
         eprintln!("tar: Error is not recoverable: exiting now");
         return Err(io::Error::other("compressor-exit"));
     }
-    Ok(())
+    // It may have ended without a complaint and without having read everything.
+    if !is_finished {
+        eprintln!("tar: {program}: Cannot write: Broken pipe");
+        return Err(io::Error::other("compressor-exit"));
+    }
+    if args.remove_files {
+        packed.remove();
+    }
+    result
 }
 
 /// Walk each path in `args.paths` and write the corresponding header +
 /// body to `builder`. Shared between `do_create` and `do_append`.
-fn add_paths_to_builder<W: Write>(builder: &mut Builder<W>, args: &Args) -> io::Result<()> {
-    add_paths_to_builder_filter(builder, args, None)
+fn add_paths_to_builder<W: Write>(
+    builder: &mut Builder<W>,
+    args: &Args,
+    packed: &mut Packed,
+) -> io::Result<()> {
+    add_paths_to_builder_filter(builder, args, None, packed)
 }
 
 fn add_paths_to_builder_filter<W: Write>(
     builder: &mut Builder<W>,
     args: &Args,
     filter: Option<&std::collections::HashMap<String, u64>>,
+    packed: &mut Packed,
 ) -> io::Result<()> {
+    let mut ignored = args.ignore_files.start();
     let mut told = std::collections::HashSet::new();
     // Track (dev, inode) for files with more than one link so that
     // subsequent hard-linked paths are emitted as Link entries. Each
@@ -3661,7 +2874,10 @@ fn add_paths_to_builder_filter<W: Write>(
     // state would live in `prev_snapshot.dirs` in a later phase.
     let (prev_time, prev_snapshot) = match &args.listed_incremental {
         Some(path) => {
-            let snap = IncrementalSnapshot::load(path);
+            let snap = match args.is_first_level {
+                true => IncrementalSnapshot::default(),
+                false => IncrementalSnapshot::load(path),
+            };
             let t = if snap.time_sec == 0 && snap.time_nsec == 0 {
                 None
             } else {
@@ -3705,14 +2921,8 @@ fn add_paths_to_builder_filter<W: Write>(
     // encountered during this run's walk.
     let mut new_snapshot_dirs: std::collections::HashMap<(u64, u64), IncrementalDirRecord> =
         std::collections::HashMap::new();
-    // Track chdir targets whose entire contents were archived (via a
-    // subsequent `.` path). --remove-files also rmdirs these after the
-    // walk — matching GNU tar's 'tar -cf a.tar --remove-files -C foo .'
-    // semantics.
-    let mut chdir_roots: Vec<PathBuf> = Vec::new();
     // Whether a -C has taken effect at the current point in the walk.
-    // Used to gate chdir-root tracking so `cd foo && tar cf a.tar .`
-    // doesn't try to rmdir its cwd.
+    // Then --remove-files can remove `.` as well.
     let mut chdir_active = args.directory.is_some();
     let has_positional_c = args.paths.iter().any(|p| p.starts_with("\0-C\0"));
     let two_pass_incr = args.incremental && has_positional_c;
@@ -3730,13 +2940,13 @@ fn add_paths_to_builder_filter<W: Write>(
         let mut idx = 0usize;
         for src in &args.paths {
             if let Some(dir) = src.strip_prefix("\0-C\0") {
-                let _ = std::env::set_current_dir(dir);
+                let _ = std::env::set_current_dir(names::to_path(dir));
                 continue;
             }
             if src.starts_with('\0') {
                 continue;
             }
-            let p = Path::new(src);
+            let p = names::to_path(src);
             if p.is_dir()
                 && !p.is_symlink()
                 && let Ok(m) = fs::metadata(p)
@@ -3784,7 +2994,7 @@ fn add_paths_to_builder_filter<W: Write>(
                 // Positional -C sentinel: change cwd and continue with the
                 // next path. Subsequent relative paths are resolved from the
                 // new cwd.
-                std::env::set_current_dir(dir)?;
+                enter(dir);
                 chdir_active = true;
                 continue;
             }
@@ -3796,25 +3006,27 @@ fn add_paths_to_builder_filter<W: Write>(
                 current_no_recursion = false;
                 continue;
             }
-            // Archiving `.` after a -C under --remove-files means the whole
-            // (positional) chdir target will be removed: remember its
-            // canonical path so rmdir runs after children are unlinked.
-            if args.remove_files
-                && chdir_active
-                && (src == "." || src == "./")
-                && let Ok(abs) = std::env::current_dir()
-            {
-                chdir_roots.push(abs);
-            }
             let this_source_idx = current_source_idx;
             current_source_idx += 1;
 
-            let src_path = Path::new(src);
+            let src_path = names::to_path(src);
 
             // Collect entries (for optional sorting)
             let mut entries: Vec<PathBuf> = Vec::new();
 
-            if src_path.is_dir() {
+            // A link counts as what it is, also when the user has named it, with a `/` behind it or without.
+            let trimmed = names::to_path(src.trim_end_matches('/'));
+            let src_path = if trimmed.is_symlink() && !args.dereference {
+                trimmed
+            } else {
+                src_path
+            };
+            let metadata = if args.dereference {
+                fs::metadata(&src_path)
+            } else {
+                fs::symlink_metadata(&src_path)
+            };
+            if metadata.as_ref().is_ok_and(|metadata| metadata.is_dir()) {
                 if current_no_recursion {
                     // Only add the directory itself, not its contents.
                     entries.push(src_path.to_path_buf());
@@ -3823,13 +3035,17 @@ fn add_paths_to_builder_filter<W: Write>(
                     // environments (see upstream extrac11). walkdir's
                     // default is 10 — with stdin/stdout/stderr + the archive
                     // FD that already eats most of a 10-FD budget.
-                    for entry in WalkDir::new(src).follow_links(args.dereference).max_open(3) {
+                    for entry in WalkDir::new(names::to_path(src))
+                        .follow_links(args.dereference)
+                        .max_open(3)
+                        .same_file_system(args.one_file_system)
+                    {
                         match entry {
                             Ok(e) => entries.push(e.into_path()),
                             Err(e) => {
                                 let path = e
                                     .path()
-                                    .map(|p| p.display().to_string())
+                                    .map(|p| names::from_os(&p).to_string())
                                     .unwrap_or_else(|| src.to_string());
                                 // Paths that vanished mid-walk under
                                 // listed-incremental are GNU's
@@ -3839,7 +3055,7 @@ fn add_paths_to_builder_filter<W: Write>(
                                 let vanished = e
                                     .io_error()
                                     .is_some_and(|ioe| ioe.kind() == io::ErrorKind::NotFound);
-                                if vanished && args.incremental {
+                                if vanished && e.depth() > 0 {
                                     if !args.disabled_warnings.contains("file-removed") {
                                         eprintln!("tar: {path}: File removed before we read it");
                                     }
@@ -3856,22 +3072,21 @@ fn add_paths_to_builder_filter<W: Write>(
                                 }
                                 eprintln!("tar: {path}: Cannot open: {reason}");
                                 had_read_error = true;
+                                // Not without its contents, as if there were none.
+                                entries.pop_if(|last| e.path() == Some(last));
                             }
                         }
                     }
                 }
-            } else if src_path.exists() {
+            } else if metadata.is_ok() {
                 entries.push(src_path.to_path_buf());
             } else {
                 let reason = describe_open_error(&io::Error::from(io::ErrorKind::NotFound));
                 if args.ignore_failed_read {
-                    eprintln!(
-                        "tar: {}: Warning: Cannot open: {reason}",
-                        src_path.display()
-                    );
+                    eprintln!("tar: {src}: Warning: Cannot stat: {reason}");
                     continue;
                 }
-                eprintln!("tar: {}: Cannot open: {reason}", src_path.display());
+                eprintln!("tar: {src}: Cannot stat: {reason}");
                 had_read_error = true;
                 continue;
             }
@@ -3944,7 +3159,7 @@ fn add_paths_to_builder_filter<W: Write>(
                 if args.verbose && incr_pass == 0 {
                     for path in &entries {
                         if path.is_dir() && !path.is_symlink() {
-                            let path_str = path.to_string_lossy();
+                            let path_str = names::from_os(&path);
                             let warn_new = !args.disabled_warnings.contains("new-dir");
                             let warn_rename = !args.disabled_warnings.contains("rename-directory");
                             #[cfg(unix)]
@@ -3959,7 +3174,7 @@ fn add_paths_to_builder_filter<W: Write>(
                                                 eprintln!("tar: {path_str}: Directory is new");
                                             }
                                             Some(prev) if warn_rename => {
-                                                let prev_name = prev.name.to_string_lossy();
+                                                let prev_name = names::from_os(&prev.name);
                                                 if prev_name != *path_str {
                                                     eprintln!(
                                                         "tar: {path_str}: Directory has been renamed from '{prev_name}'"
@@ -4024,7 +3239,7 @@ fn add_paths_to_builder_filter<W: Write>(
             {
                 let (tag_name, mode) = tag_spec;
                 for path in &entries {
-                    if path.is_dir() && path.join(tag_name).is_file() {
+                    if path.is_dir() && path.join(names::to_path(tag_name)).is_file() {
                         tag_filters.push((path.clone(), *mode, tag_name.clone()));
                     }
                 }
@@ -4062,8 +3277,10 @@ fn add_paths_to_builder_filter<W: Write>(
                 (false, None)
             };
 
-            if args.sort_name {
-                entries.sort();
+            match args.sort {
+                Sort::None => {}
+                Sort::Name => entries.sort(),
+                Sort::Inode => sort_by_inode(&mut entries),
             }
 
             let exclude_filter = ExcludeFilter::new(&args.excludes);
@@ -4075,17 +3292,34 @@ fn add_paths_to_builder_filter<W: Write>(
                 .file
                 .as_deref()
                 .filter(|p| *p != "-")
-                .and_then(|p| fs::canonicalize(p).ok());
+                .and_then(|p| fs::canonicalize(names::to_path(p)).ok());
 
+            // Directories that nothing is packed from.
+            let mut left_out: Vec<&Path> = Vec::new();
             for (entry_idx, path) in entries.iter().enumerate() {
                 // Global sort: restore CWD for this entry.
                 if global_sort && entry_idx < global_sorted_cwds.len() {
                     let _ = std::env::set_current_dir(&global_sorted_cwds[entry_idx]);
                 }
 
-                let path_str = path.to_string_lossy();
+                let path_str = names::from_os(&path);
 
-                if exclude_filter.matches(&path_str) {
+                if exclude_filter.matches(&path_str)
+                    || left_out.iter().any(|directory| path.starts_with(directory))
+                {
+                    continue;
+                }
+                if ignored.contains(path, &src_path) || !confirm::is_wanted("add", &path_str, args)
+                {
+                    left_out.push(path);
+                    continue;
+                }
+                if let Some((oldest, checks_status)) = args.newer
+                    && !is_new(path, oldest, checks_status, args)
+                {
+                    if args.verbose && !args.disabled_warnings.contains("file-unchanged") {
+                        eprintln!("tar: {path_str}: file is unchanged; not dumped");
+                    }
                     continue;
                 }
 
@@ -4117,7 +3351,6 @@ fn add_paths_to_builder_filter<W: Write>(
                     && &candidate == arc
                 {
                     eprintln!("tar: {path_str}: archive cannot contain itself; not dumped");
-                    had_read_error = true;
                     continue;
                 }
 
@@ -4144,7 +3377,7 @@ fn add_paths_to_builder_filter<W: Write>(
                                         eprintln!("tar: {path_str}: Directory is new");
                                     }
                                     Some(prev) if warn_rename => {
-                                        let prev_name = prev.name.to_string_lossy();
+                                        let prev_name = names::from_os(&prev.name);
                                         if prev_name != *path_str {
                                             eprintln!(
                                                 "tar: {path_str}: Directory has been renamed from '{prev_name}'"
@@ -4163,7 +3396,7 @@ fn add_paths_to_builder_filter<W: Write>(
                 if let Some((dir, tag)) = diag
                     && reported_tag_dirs.insert(dir.clone())
                 {
-                    let dir_display = dir.to_string_lossy();
+                    let dir_display = names::from_os(&dir);
                     let mode_note = skip_prefixes
                         .iter()
                         .find(|(d, _, _)| d == &dir)
@@ -4196,7 +3429,12 @@ fn add_paths_to_builder_filter<W: Write>(
                 // child is added, which would otherwise cause a spurious
                 // re-add of the directory entry.
                 if let Some(map) = filter {
-                    let disk_mtime = fs::metadata(path)
+                    let metadata = if args.dereference {
+                        fs::metadata(path)
+                    } else {
+                        fs::symlink_metadata(path)
+                    };
+                    let disk_mtime = metadata
                         .ok()
                         .map(|m| {
                             use std::os::unix::fs::MetadataExt;
@@ -4257,7 +3495,7 @@ fn add_paths_to_builder_filter<W: Write>(
                     safer_name(&archive_name, "member names", args, &mut told).to_string()
                 };
                 let archive_name: String = if !args.transforms.is_empty() {
-                    apply_transforms(&archive_name, &args.transforms)
+                    transform::apply(&args.transforms, Scope::Member, &archive_name)
                 } else {
                     archive_name
                 };
@@ -4267,13 +3505,13 @@ fn add_paths_to_builder_filter<W: Write>(
                 // whose archive name doesn't fit (and flag exit 2 via
                 // had_read_error). GNU / oldgnu / pax accept long names via
                 // LongLink records and fall through.
-                if let Some(err_msg) =
-                    name_too_long_for_format(archive_name, args.format.as_deref())
-                {
+                if let Some(err_msg) = args.format().problem_with(archive_name) {
                     eprintln!("tar: {archive_name}: {err_msg}");
                     had_read_error = true;
                     continue;
                 }
+
+                packed.add(path, chdir_active);
 
                 let display_name = if path.is_dir() && !archive_name.ends_with('/') {
                     format!("{archive_name}/")
@@ -4291,60 +3529,47 @@ fn add_paths_to_builder_filter<W: Write>(
                         } else {
                             fs::symlink_metadata(path)
                         };
+                        use std::os::unix::fs::{FileTypeExt, MetadataExt};
                         let mut hdr = Header::new_gnu();
-                        #[cfg(unix)]
-                        if let Ok(md) = metadata.as_ref() {
-                            use std::os::unix::fs::{FileTypeExt, MetadataExt};
-                            hdr.set_mode(md.mode());
-                            hdr.set_mtime(
-                                args.mtime_override
-                                    .map(|t| t as u64)
-                                    .unwrap_or(md.mtime() as u64),
-                            );
-                            hdr.set_uid(md.uid() as u64);
-                            hdr.set_gid(md.gid() as u64);
-                            hdr.set_size(md.len());
-                            if path.is_dir() {
-                                hdr.set_entry_type(EntryType::Directory);
-                                hdr.set_size(0);
-                            } else if path.is_symlink() && !args.dereference {
-                                hdr.set_entry_type(EntryType::Symlink);
-                                hdr.set_size(0);
-                            } else if md.file_type().is_fifo() {
-                                hdr.set_entry_type(EntryType::Fifo);
-                            } else if !md.is_file() {
-                                hdr.set_entry_type(if md.file_type().is_char_device() {
-                                    EntryType::Char
-                                } else {
-                                    EntryType::Block
-                                });
-                                let _ = hdr.set_device_major(libc::major(md.rdev()));
-                                let _ = hdr.set_device_minor(libc::minor(md.rdev()));
+                        if let Ok(md) = &metadata {
+                            set_metadata(&mut hdr, md, args);
+                            let file_type = md.file_type();
+                            hdr.set_size(if file_type.is_file() { md.len() } else { 0 });
+                            hdr.set_entry_type(if file_type.is_dir() {
+                                EntryType::Directory
+                            } else if file_type.is_symlink() {
+                                EntryType::Symlink
+                            } else if file_type.is_fifo() {
+                                EntryType::Fifo
+                            } else if file_type.is_char_device() {
+                                EntryType::Char
+                            } else if file_type.is_block_device() {
+                                EntryType::Block
                             } else {
-                                hdr.set_entry_type(EntryType::Regular);
-                            }
-                            if let Some(u) = uzers::get_user_by_uid(md.uid()) {
-                                let _ = hdr.set_username(&u.name().to_string_lossy());
-                            }
-                            if let Some(g) = uzers::get_group_by_gid(md.gid()) {
-                                let _ = hdr.set_groupname(&g.name().to_string_lossy());
-                            }
+                                EntryType::Regular
+                            });
+                            let _ = hdr.set_device_major(libc::major(md.rdev()));
+                            let _ = hdr.set_device_minor(libc::minor(md.rdev()));
                         }
-                        set_owner_group(&mut hdr, args);
-                        let link = if args.dereference {
-                            None
-                        } else {
-                            fs::read_link(path).ok()
-                        };
-                        format_verbose_entry(&hdr, &display_name, link.as_deref(), args)
+                        let mut link = fs::read_link(path).ok().filter(|_| !args.dereference);
+                        // Its content is in the archive already, under this name.
+                        let ids = metadata
+                            .ok()
+                            .map(|metadata| (metadata.dev(), metadata.ino()));
+                        if let Some((first, ..)) = ids.and_then(|ids| hardlink_map.get(&ids)) {
+                            hdr.set_entry_type(EntryType::Link);
+                            hdr.set_size(0);
+                            link = Some(names::to_path(first));
+                        }
+                        format_verbose_entry(&hdr.into(), &display_name, link.as_deref(), args)
                     } else {
-                        gnu_escape_path(&display_name)
+                        output::listed(&display_name)
                     };
                     if let Some(index_path) = &args.index_file {
                         let _ = fs::OpenOptions::new()
                             .create(true)
                             .append(true)
-                            .open(index_path)
+                            .open(names::to_path(index_path))
                             .and_then(|mut f| writeln!(f, "{line}"));
                     } else if to_stderr {
                         eprintln!("{line}");
@@ -4413,7 +3638,7 @@ fn add_paths_to_builder_filter<W: Write>(
                             std::collections::HashSet::new();
                         if let Ok(rd) = fs::read_dir(path) {
                             for child in rd.flatten() {
-                                let name = child.file_name().to_string_lossy().into_owned();
+                                let name = names::from_os(child.file_name());
                                 let child_path = child.path();
                                 let is_dir = child.file_type().map(|t| t.is_dir()).unwrap_or(false);
                                 // Detect dir renames by matching (dev,
@@ -4434,8 +3659,8 @@ fn add_paths_to_builder_filter<W: Write>(
                                         if let Some(prev_rec) =
                                             prev_snapshot.as_ref().and_then(|s| s.dirs.get(&ck))
                                         {
-                                            let prev_name_str = prev_rec.name.to_string_lossy();
-                                            let cur_dir_str = path.to_string_lossy();
+                                            let prev_name_str = names::from_os(&prev_rec.name);
+                                            let cur_dir_str = names::from_os(&path);
                                             let cur_dir_trimmed = cur_dir_str.trim_end_matches('/');
                                             let prefix = format!("{cur_dir_trimmed}/");
                                             if let Some(relative_prev) =
@@ -4528,7 +3753,7 @@ fn add_paths_to_builder_filter<W: Write>(
                                 mtime_nsec: 0,
                                 dev: dev_ino.0,
                                 inode: dev_ino.1,
-                                name: PathBuf::from(path_str.to_string()),
+                                name: path.clone(),
                                 children: combined.clone(),
                             },
                         );
@@ -4538,7 +3763,7 @@ fn add_paths_to_builder_filter<W: Write>(
                         let mut dumpdir: Vec<u8> = Vec::new();
                         for (code, name) in combined {
                             dumpdir.push(code);
-                            dumpdir.extend_from_slice(name.as_bytes());
+                            dumpdir.extend(names::encode(&name));
                             dumpdir.push(0);
                         }
                         // GNU format terminates the dumpdir with a single
@@ -4554,6 +3779,8 @@ fn add_paths_to_builder_filter<W: Write>(
                             &dir_name,
                             &mut PaddedReader::new(&mut cursor, len),
                             None,
+                            Some(&metadata),
+                            args,
                         )?;
                     } else {
                         append_entry_raw(
@@ -4562,6 +3789,8 @@ fn add_paths_to_builder_filter<W: Write>(
                             &dir_name,
                             &mut io::empty(),
                             None,
+                            Some(&metadata),
+                            args,
                         )?;
                     }
                 } else if is_symlink {
@@ -4570,11 +3799,14 @@ fn add_paths_to_builder_filter<W: Write>(
                         use std::os::unix::fs::MetadataExt;
                         if let Ok(link_meta) = fs::symlink_metadata(path) {
                             let key = (link_meta.dev(), link_meta.ino());
-                            if let Some(entry) = hardlink_map.get_mut(&key) {
-                                let link_target = apply_transforms_scoped(
-                                    safer_name(&entry.0, "hard link targets", args, &mut told),
+                            if let Some(entry) = hardlink_map
+                                .get_mut(&key)
+                                .filter(|_| !args.hard_dereference)
+                            {
+                                let link_target = transform::apply(
                                     &args.transforms,
-                                    TransformScope::HardLink,
+                                    Scope::HardLink,
+                                    safer_name(&entry.0, "hard link targets", args, &mut told),
                                 );
                                 let mut header = Header::new_gnu();
                                 header.set_entry_type(EntryType::Link);
@@ -4585,11 +3817,13 @@ fn add_paths_to_builder_filter<W: Write>(
                                     &mut header,
                                     archive_name,
                                     &mut io::empty(),
-                                    Some(link_target.as_bytes()),
+                                    Some(&names::encode(&link_target)),
+                                    Some(&link_meta),
+                                    args,
                                 )?;
                                 entry.2 += 1;
                                 if args.verify && args.verbose {
-                                    println!("Verify {archive_name}");
+                                    println!("Verify {}", output::listed(archive_name));
                                 }
                                 continue;
                             } else {
@@ -4601,18 +3835,22 @@ fn add_paths_to_builder_filter<W: Write>(
                             }
                         }
                     }
-                    let target = fs::read_link(path)?;
-                    let target_bytes = target.to_string_lossy().into_owned().into_bytes();
+                    let target = names::from_os(fs::read_link(path)?);
+                    let target = transform::apply(&args.transforms, Scope::Symlink, &target);
+
                     let mut header = Header::new_gnu();
                     header.set_entry_type(EntryType::Symlink);
                     header.set_size(0);
-                    set_metadata(&mut header, &fs::symlink_metadata(path)?, args);
+                    let metadata = fs::symlink_metadata(path)?;
+                    set_metadata(&mut header, &metadata, args);
                     append_entry_raw(
                         &mut *builder,
                         &mut header,
                         archive_name,
                         &mut io::empty(),
-                        Some(&target_bytes),
+                        Some(&names::encode(&target)),
+                        Some(&metadata),
+                        args,
                     )?;
                 } else if let Ok(metadata) = fs::metadata(path)
                     && !metadata.is_file()
@@ -4621,6 +3859,7 @@ fn add_paths_to_builder_filter<W: Write>(
                     let kind = metadata.file_type();
                     if kind.is_socket() {
                         eprintln!("tar: {archive_name}: socket ignored");
+                        packed.take_back();
                         continue;
                     }
                     let mut header = Header::new_gnu();
@@ -4643,12 +3882,15 @@ fn add_paths_to_builder_filter<W: Write>(
                         archive_name,
                         &mut io::empty(),
                         None,
+                        Some(&metadata),
+                        args,
                     )?;
                 } else if path.is_file() {
                     let metadata = match fs::metadata(path) {
                         Ok(m) => m,
                         Err(e) => {
-                            let display = path.display();
+                            packed.take_back();
+                            let display = names::from_os(&path);
                             let reason = describe_open_error(&e);
                             if args.ignore_failed_read {
                                 eprintln!("tar: {display}: Warning: Cannot open: {reason}");
@@ -4664,21 +3906,22 @@ fn add_paths_to_builder_filter<W: Write>(
                     header.set_size(metadata.len());
                     #[cfg(unix)]
                     set_metadata(&mut header, &metadata, args);
-                    #[cfg(not(unix))]
-                    set_owner_group(&mut header, args);
 
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::MetadataExt;
                         let key = (metadata.dev(), metadata.ino());
-                        if let Some(entry) = hardlink_map.get_mut(&key) {
+                        if let Some(entry) = hardlink_map
+                            .get_mut(&key)
+                            .filter(|_| !args.hard_dereference)
+                        {
                             // Emit as hard-link entry: no data, linkname =
                             // first archived path for this inode with hard-
                             // link-scoped transforms.
-                            let link_target = apply_transforms_scoped(
-                                safer_name(&entry.0, "hard link targets", args, &mut told),
+                            let link_target = transform::apply(
                                 &args.transforms,
-                                TransformScope::HardLink,
+                                Scope::HardLink,
+                                safer_name(&entry.0, "hard link targets", args, &mut told),
                             );
                             header.set_entry_type(EntryType::Link);
                             header.set_size(0);
@@ -4687,11 +3930,13 @@ fn add_paths_to_builder_filter<W: Write>(
                                 &mut header,
                                 archive_name,
                                 &mut io::empty(),
-                                Some(link_target.as_bytes()),
+                                Some(&names::encode(&link_target)),
+                                Some(&metadata),
+                                args,
                             )?;
                             entry.2 += 1;
                             if args.verify {
-                                println!("Verify {archive_name}");
+                                println!("Verify {}", output::listed(archive_name));
                             }
                             continue;
                         } else {
@@ -4699,10 +3944,11 @@ fn add_paths_to_builder_filter<W: Write>(
                         }
                     }
 
-                    let mut file = match File::open(path) {
+                    let mut file = match open_to_pack(path, args) {
                         Ok(f) => f,
                         Err(e) => {
-                            let display = path.display();
+                            packed.take_back();
+                            let display = names::from_os(&path);
                             let reason = describe_open_error(&e);
                             if args.ignore_failed_read {
                                 eprintln!("tar: {display}: Warning: Cannot open: {reason}");
@@ -4728,26 +3974,16 @@ fn add_paths_to_builder_filter<W: Write>(
                         None
                     };
                     if let Some(extents) = sparse_extents {
-                        let writer = builder.get_mut();
-                        match args.sparse_version {
-                            None => write_sparse_oldgnu(
-                                writer,
-                                &mut header,
-                                archive_name,
-                                &mut file,
-                                orig_size,
-                                &extents,
-                            )?,
-                            Some(v) => write_sparse_pax(
-                                writer,
-                                &mut header,
-                                archive_name,
-                                &mut file,
-                                orig_size,
-                                &extents,
-                                v,
-                            )?,
-                        }
+                        let out = builder.get_mut();
+                        format::write_sparse(
+                            out,
+                            &mut header,
+                            archive_name,
+                            &metadata,
+                            &mut file,
+                            &extents,
+                            args,
+                        )?;
                     } else {
                         // Wrap so that a file shrinking during read still
                         // delivers orig_size bytes (zero-padded past EOF).
@@ -4760,7 +3996,12 @@ fn add_paths_to_builder_filter<W: Write>(
                             archive_name,
                             &mut padded,
                             None,
+                            Some(&metadata),
+                            args,
                         )?;
+                    }
+                    if args.atime_preserve == Some(AtimePreserve::Replace) {
+                        restore_atime(path, &metadata)?;
                     }
                     // Detect a size-change-during-read and warn. GNU tar
                     // exits 1 (not 2) in this situation.
@@ -4777,6 +4018,7 @@ fn add_paths_to_builder_filter<W: Write>(
                         }
                     }
                 } else if !path.exists() {
+                    packed.take_back();
                     // Path vanished between walk collection and archive
                     // write — under listed-incremental GNU emits
                     // `File removed before we read it` and exits 1. If a
@@ -4786,7 +4028,7 @@ fn add_paths_to_builder_filter<W: Write>(
                     // source paths (ones listed on argv) fall through to
                     // the normal Cannot open path — that's what GNU does
                     // when the user asked for a directory that's gone.
-                    let is_direct_source = args.paths.iter().any(|p| Path::new(p) == path);
+                    let is_direct_source = args.paths.iter().any(|p| names::to_path(p) == *path);
                     if args.incremental && !is_direct_source {
                         let mut cur = path.to_path_buf();
                         let mut ancestor_is_source = false;
@@ -4799,7 +4041,7 @@ fn add_paths_to_builder_filter<W: Write>(
                             // named explicitly, let the per-source
                             // `Cannot open` report handle it — otherwise
                             // we'd double-report the same directory.
-                            if args.paths.iter().any(|p| Path::new(p) == cur) {
+                            if args.paths.iter().any(|p| names::to_path(p) == cur) {
                                 ancestor_is_source = true;
                                 break;
                             }
@@ -4812,12 +4054,12 @@ fn add_paths_to_builder_filter<W: Write>(
                             if reported_missing_sources.insert(cur.clone()) {
                                 let reason =
                                     describe_open_error(&io::Error::from(io::ErrorKind::NotFound));
-                                eprintln!("tar: {}: Cannot open: {reason}", cur.display());
+                                eprintln!("tar: {}: Cannot open: {reason}", names::from_os(&cur));
                                 had_read_error = true;
                             }
                             continue;
                         }
-                        let report_name = cur.to_string_lossy().into_owned();
+                        let report_name = names::from_os(cur);
                         if !args.disabled_warnings.contains("file-removed") {
                             eprintln!("tar: {report_name}: File removed before we read it");
                         }
@@ -4837,40 +4079,8 @@ fn add_paths_to_builder_filter<W: Write>(
                 }
 
                 if args.verify && args.verbose {
-                    println!("Verify {archive_name}");
+                    println!("Verify {}", output::listed(archive_name));
                 }
-            }
-
-            // --remove-files: delete each archived entry in reverse so
-            // children get removed before their parents. When the walked
-            // root is "." and we didn't come here via a positional -C, we
-            // still attempt the rmdir so GNU-compatible 'Cannot rmdir .'
-            // errors surface (and the overall exit becomes 2).
-            if args.remove_files {
-                let mut sorted: Vec<&PathBuf> = entries.iter().collect();
-                sorted.sort_by(|a, b| b.as_path().cmp(a.as_path()));
-                let skip_self_dot = !chdir_roots.is_empty() || args.directory.is_some();
-                for p in sorted {
-                    if skip_self_dot && (p.as_os_str() == "." || p.as_os_str() == "./") {
-                        continue;
-                    }
-                    let meta = fs::symlink_metadata(p);
-                    let (res, verb) = match meta {
-                        Ok(m) if m.file_type().is_dir() => (fs::remove_dir(p), "rmdir"),
-                        _ => (fs::remove_file(p), "unlink"),
-                    };
-                    if let Err(e) = res {
-                        eprintln!("tar: {}: Cannot {verb}: {}", p.display(), e);
-                        had_read_error = true;
-                    }
-                }
-            }
-        }
-        // After the full walk, --remove-files also removes the positional
-        // -C chdir roots (deepest first) if they're now empty.
-        if args.remove_files {
-            for root in chdir_roots.iter().rev() {
-                let _ = fs::remove_dir(root);
             }
         }
     } // end incr_pass
@@ -4900,7 +4110,7 @@ fn add_paths_to_builder_filter<W: Write>(
             }
         }
     }
-    if had_read_error {
+    if had_read_error || output::has_reported() {
         // Caller emits "Exiting with failure…" at end; don't duplicate
         // it when positional warnings still need to print first.
         if args.positional_warnings.is_empty() {
@@ -4968,22 +4178,23 @@ fn do_append(args: &Args) -> io::Result<()> {
         return Err(io::Error::other("Cannot update compressed archives"));
     }
 
-    if !Path::new(archive_path).exists() {
+    if !names::to_path(archive_path).exists() {
         // Append to non-existent archive == create.
         return do_create(args);
     }
+    refuse_compressed(archive_path)?;
 
     // When --label is given with append/update, verify the archive's
     // existing volume label matches. GNU tar refuses with a fatal error
     // on mismatch (exit 2).
     if let Some(expected) = &args.label {
-        let file = File::open(archive_path)?;
+        let file = File::open(names::to_path(archive_path))?;
         let mut archive = Archive::new(file);
         let found_label: Option<String> =
             archive.entries()?.next().transpose()?.and_then(|entry| {
                 if entry.header().entry_type() == EntryType::new(b'V') {
                     let raw = entry.path_bytes().into_owned();
-                    let s = String::from_utf8_lossy(&raw).into_owned();
+                    let s = names::decode(&raw);
                     Some(s.trim_end_matches('\0').to_string())
                 } else {
                     None
@@ -4995,7 +4206,7 @@ fn do_append(args: &Args) -> io::Result<()> {
                 eprintln!("tar: Error is not recoverable: exiting now");
                 process::exit(2);
             }
-            Some(actual) if !glob_match(expected, &actual, true, false) => {
+            Some(actual) if !Rules::WHOLE.matches(expected, &actual) => {
                 eprintln!("tar: Volume '{actual}' does not match '{expected}'");
                 eprintln!("tar: Error is not recoverable: exiting now");
                 process::exit(2);
@@ -5008,11 +4219,11 @@ fn do_append(args: &Args) -> io::Result<()> {
     let mut existing_mtimes: std::collections::HashMap<String, u64> =
         std::collections::HashMap::new();
     if args.update {
-        let file = File::open(archive_path)?;
+        let file = File::open(names::to_path(archive_path))?;
         let mut archive = Archive::new(file);
         for entry in archive.entries()? {
             let entry = entry?;
-            let path = entry.path()?.to_string_lossy().into_owned();
+            let path = names::decode(&entry.path_bytes());
             let mtime = entry.header().mtime().unwrap_or(0);
             existing_mtimes.insert(path, mtime);
         }
@@ -5021,19 +4232,19 @@ fn do_append(args: &Args) -> io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(archive_path)?;
+        .open(names::to_path(archive_path))?;
     let end_pos = find_archive_data_end(&mut file)?;
     file.set_len(end_pos)?;
     file.seek(SeekFrom::Start(end_pos))?;
 
     let written = std::rc::Rc::new(std::cell::Cell::new(end_pos));
     let mut builder = Builder::new(Records {
-        inner: Box::new(file),
+        inner: Box::new(args.checkpoints.watch(file, true, args)),
         written: std::rc::Rc::clone(&written),
     });
 
     if let Some(dir) = &args.directory {
-        std::env::set_current_dir(dir)?;
+        enter(dir);
     }
 
     let filter = if args.update {
@@ -5052,11 +4263,11 @@ fn do_append(args: &Args) -> io::Result<()> {
         && args
             .paths
             .iter()
-            .any(|p| !p.starts_with('\0') && has_glob_meta(p))
+            .any(|p| !p.starts_with('\0') && glob::has_wildcards(p))
     {
         let mut new_paths: Vec<String> = Vec::with_capacity(args.paths.len());
         for p in &args.paths {
-            if p.starts_with('\0') || !has_glob_meta(p) {
+            if p.starts_with('\0') || !glob::has_wildcards(p) {
                 new_paths.push(p.clone());
                 continue;
             }
@@ -5066,9 +4277,7 @@ fn do_append(args: &Args) -> io::Result<()> {
                 continue;
             }
             if args.update {
-                let matches_archive = existing_mtimes
-                    .keys()
-                    .any(|k| glob_match(p, k, true, false));
+                let matches_archive = existing_mtimes.keys().any(|k| Rules::WHOLE.matches(p, &k));
                 if !matches_archive {
                     eprintln!("tar: {p}: Not found in archive");
                     not_found_in_archive = true;
@@ -5086,8 +4295,12 @@ fn do_append(args: &Args) -> io::Result<()> {
     } else {
         args
     };
-    let result = add_paths_to_builder_filter(&mut builder, effective_args, filter);
+    let mut packed = Packed::default();
+    let result = add_paths_to_builder_filter(&mut builder, effective_args, filter, &mut packed);
     finish_archive(builder, &written, args)?;
+    if args.remove_files {
+        packed.remove();
+    }
     result?;
     if not_found_in_archive {
         eprintln!("tar: Exiting with failure status due to previous errors");
@@ -5102,21 +4315,22 @@ fn do_catenate(args: &Args) -> io::Result<()> {
         .as_deref()
         .ok_or_else(|| io::Error::other("tar: Cowardly refusing to create a default archive"))?;
 
-    if !Path::new(archive_path).exists() {
-        File::create(archive_path)?;
+    if !names::to_path(archive_path).exists() {
+        File::create(names::to_path(archive_path))?;
     }
+    refuse_compressed(archive_path)?;
 
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(archive_path)?;
+        .open(names::to_path(archive_path))?;
     let mut end_pos = find_archive_data_end(&mut file)?;
 
     for src_path in &args.paths {
         if src_path.starts_with('\0') {
             continue;
         }
-        let mut src_file = match File::open(src_path) {
+        let mut src_file = match File::open(names::to_path(src_path)) {
             Ok(f) => f,
             Err(e) => {
                 eprintln!("tar: {src_path}: Cannot open: {}", describe_open_error(&e));
@@ -5149,88 +4363,34 @@ fn do_delete(args: &Args) -> io::Result<()> {
     if args.compression.is_some() {
         return Err(io::Error::other("Cannot delete from compressed archives"));
     }
-
-    let to_delete: std::collections::HashSet<String> = args.paths.iter().cloned().collect();
-
-    // Pick input/output. `tar -f -` (or no -f) → stdin/stdout.
+    let mut found = Found::new(args);
+    let mut find = |member: &str| args.is_named(member, &mut found);
+    let record_size = args.blocking_factor * 512;
     match args.file.as_deref() {
         Some("-") | None => {
-            let input: Box<dyn Read> = Box::new(io::stdin().lock());
-            let output: Box<dyn Write> = Box::new(io::stdout().lock());
-            filter_delete(input, output, &to_delete, args.verbose)?;
+            let mut output = io::BufWriter::new(io::stdout().lock());
+            delete::copy_without(&mut io::stdin().lock(), &mut output, record_size, find)?;
         }
         Some(path) => {
-            let tmp_path = format!("{path}.tmp-delete");
-            {
-                let input: Box<dyn Read> = Box::new(File::open(path)?);
-                let output: Box<dyn Write> = Box::new(File::create(&tmp_path)?);
-                filter_delete(input, output, &to_delete, args.verbose)?;
+            let path = names::to_path(path);
+            let open = || Ok::<_, io::Error>(BufReader::new(File::open(&path)?));
+            // Once without a result, since an archive that is damaged stays as it is.
+            delete::copy_without(&mut open()?, &mut io::sink(), record_size, &mut find)?;
+            if !found.counts.is_empty() {
+                // In place: what is written never gets ahead of what is read.
+                let file = fs::OpenOptions::new().write(true).open(&path)?;
+                let mut output = io::BufWriter::new(&file);
+                let mut found = Found::new(args);
+                let is_deleted = |member: &str| args.is_named(member, &mut found);
+                let length =
+                    delete::copy_without(&mut open()?, &mut output, record_size, is_deleted)?;
+                drop(output);
+                file.set_len(length)?;
             }
-            fs::rename(&tmp_path, path)?;
         }
     }
-    Ok(())
-}
-
-fn filter_delete(
-    input: Box<dyn Read>,
-    output: Box<dyn Write>,
-    to_delete: &std::collections::HashSet<String>,
-    verbose: bool,
-) -> io::Result<()> {
-    let mut archive = Archive::new(input);
-    let mut builder = Builder::new(output);
-    let mut matched: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let entries = archive.entries()?;
-    for entry in entries {
-        let mut entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                // Truncated archives stop delete early — match any
-                // patterns that would have been hit against what we
-                // already saw, but don't propagate EOF as a fatal.
-                let msg = e.to_string();
-                if msg == "failed to read entire block" || msg == "unexpected EOF" {
-                    break;
-                }
-                return Err(e);
-            }
-        };
-        let path = entry.path()?.to_string_lossy().into_owned();
-        let deleted = to_delete.iter().any(|pat| {
-            path == *pat
-                || path.trim_end_matches('/') == pat.trim_end_matches('/')
-                || (pat.ends_with('/') && path.starts_with(pat.as_str()))
-        });
-        if deleted {
-            for pat in to_delete {
-                if path == *pat
-                    || path.trim_end_matches('/') == pat.trim_end_matches('/')
-                    || (pat.ends_with('/') && path.starts_with(pat.as_str()))
-                {
-                    matched.insert(pat.clone());
-                }
-            }
-            if verbose {
-                eprintln!("tar: deleting member {path}");
-            }
-            continue;
-        }
-        let mut header = entry.header().clone();
-        let mut buf = Vec::new();
-        entry.read_to_end(&mut buf)?;
-        builder.append_data(&mut header, &path, buf.as_slice())?;
-    }
-    builder.into_inner()?.flush()?;
-    // Warn about any requested deletions that didn't match.
-    let mut missing = false;
-    for name in to_delete {
-        if !matched.contains(name) {
-            eprintln!("tar: {name}: Not found in archive");
-            missing = true;
-        }
-    }
-    if missing {
+    found.report_missing(args);
+    if output::has_reported() {
         eprintln!("tar: Exiting with failure status due to previous errors");
         return Err(io::Error::other("not-found-in-archive"));
     }
@@ -5241,7 +4401,7 @@ fn do_test_label(args: &Args) -> io::Result<()> {
     let archive_path = args.file.as_deref();
     let reader: Box<dyn Read> = match archive_path {
         Some("-") | None => Box::new(io::stdin().lock()),
-        Some(path) => Box::new(File::open(path)?),
+        Some(path) => Box::new(File::open(names::to_path(path))?),
     };
     let mut archive = Archive::new(reader);
     // Read just the first entry and only peek at its header — we don't
@@ -5249,7 +4409,7 @@ fn do_test_label(args: &Args) -> io::Result<()> {
     let label: Option<String> = archive.entries()?.next().transpose()?.and_then(|entry| {
         if entry.header().entry_type() == EntryType::new(b'V') {
             let raw = entry.path_bytes().into_owned();
-            let s = String::from_utf8_lossy(&raw).into_owned();
+            let s = names::decode(&raw);
             Some(s.trim_end_matches('\0').to_string())
         } else {
             None
@@ -5260,7 +4420,7 @@ fn do_test_label(args: &Args) -> io::Result<()> {
     if patterns.is_empty() {
         // Display label, exit 0.
         if let Some(l) = &label {
-            println!("{l}");
+            println!("{}", output::listed(l));
         }
         return Ok(());
     }
@@ -5268,8 +4428,8 @@ fn do_test_label(args: &Args) -> io::Result<()> {
     let label_str = label.as_deref().unwrap_or("");
     let use_wildcards = args.explicit_wildcards;
     let matched = patterns.iter().any(|p| {
-        if use_wildcards && (p.contains('*') || p.contains('?')) {
-            glob_match(p, label_str, true, false)
+        if use_wildcards {
+            Rules::WHOLE.matches(p, &label_str)
         } else {
             *p == label_str
         }
@@ -5278,13 +4438,13 @@ fn do_test_label(args: &Args) -> io::Result<()> {
         if args.verbose
             && let Some(l) = &label
         {
-            println!("{l}");
+            println!("{}", output::listed(l));
         }
         Ok(())
     } else {
         if args.verbose {
             if let Some(l) = &label {
-                println!("{l}");
+                println!("{}", output::listed(l));
             }
             eprintln!("tar: Archive label mismatch");
         }
@@ -5292,155 +4452,10 @@ fn do_test_label(args: &Args) -> io::Result<()> {
     }
 }
 
-fn do_diff(args: &Args) -> io::Result<()> {
-    let archive_path = args.file.as_deref();
-    let reader: Box<dyn Read> = match archive_path {
-        Some("-") | None => Box::new(io::stdin().lock()),
-        Some(path) => Box::new(File::open(path)?),
-    };
-    let reader: Box<dyn Read> = if let Some(n) = args.checkpoint_interval
-        && !args.checkpoint_actions.is_empty()
-    {
-        Box::new(CheckpointStream::new(
-            reader,
-            n,
-            args.checkpoint_actions.clone(),
-            args.blocking_factor,
-        ))
-    } else {
-        reader
-    };
-    let mut archive = Archive::new(reader);
-    let mut differ = false;
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?.to_path_buf();
-        let path_str = path.to_string_lossy().into_owned();
-        if args.verbose {
-            if args.verbose_level >= 2 {
-                let line = format_verbose_entry(
-                    entry.header(),
-                    &path_str,
-                    entry.link_name()?.as_deref(),
-                    args,
-                );
-                println!("{line}");
-            } else {
-                println!("{path_str}");
-            }
-        }
-        if !path.exists() {
-            println!("{}: Not found in filesystem", path.display());
-            differ = true;
-            continue;
-        }
-        // Compare size + mode + mtime + bytes. Directory, symlink and
-        // hard-link mtimes are intentionally skipped — GNU tar's diff
-        // compares them by entry type, not by lstat.
-        let entry_kind = entry.header().entry_type();
-        if entry_kind == EntryType::Symlink {
-            let archived_link = entry.link_name()?.map(|p| p.into_owned());
-            let disk_link = fs::read_link(&path).ok();
-            match (archived_link, disk_link) {
-                (Some(a), Some(b)) if a == b => {}
-                _ => {
-                    println!("{}: Symlink differs", path.display());
-                    differ = true;
-                }
-            }
-            continue;
-        }
-        if entry_kind == EntryType::Link {
-            // Archive claims this is a hard link to another member. If
-            // disk has a symlink instead, report mismatch.
-            let archived_target = entry.link_name()?.map(|p| p.into_owned());
-            if let Some(target) = archived_target.as_ref()
-                && fs::symlink_metadata(&path)
-                    .map(|m| m.file_type().is_symlink())
-                    .unwrap_or(false)
-            {
-                println!("{}: Not linked to {}", path.display(), target.display());
-                differ = true;
-                continue;
-            }
-        }
-        let disk_meta = fs::metadata(&path)?;
-        let archived_mtime = entry.header().mtime().unwrap_or(0);
-        #[cfg(unix)]
-        if !matches!(
-            entry_kind,
-            EntryType::Directory | EntryType::Symlink | EntryType::Link
-        ) {
-            use std::os::unix::fs::MetadataExt;
-            let disk_mtime = disk_meta.mtime() as u64;
-            if archived_mtime != disk_mtime {
-                println!("{}: Mod time differs", path.display());
-                differ = true;
-            }
-        }
-        if matches!(
-            entry.header().entry_type(),
-            EntryType::Regular | EntryType::GNUSparse
-        ) {
-            // Use entry.size() — for sparse entries the tar crate sets
-            // this to the realsize after parsing the sparse header, so
-            // it matches the materialized stream length we read below.
-            let materialized_size = entry.size();
-            let mut archived = Vec::with_capacity(materialized_size as usize);
-            entry.read_to_end(&mut archived)?;
-            // Stream the disk side in record-sized chunks, firing
-            // checkpoint actions per chunk. This keeps the
-            // sptrdiff{00,01} timing intact even when the on-tape data
-            // is tiny (sparse) compared to the materialized realsize —
-            // genfile relies on enough checkpoints to fire its truncate
-            // signal mid-compare.
-            let mut disk_file = File::open(&path)?;
-            let record_size = (args.blocking_factor.max(1) * 512) as usize;
-            let interval = args.checkpoint_interval.unwrap_or(0);
-            let mut emitted_records: u64 = 0;
-            let mut next_checkpoint_at: u64 = interval;
-            let mut disk: Vec<u8> = Vec::with_capacity(materialized_size as usize);
-            let mut buf = vec![0u8; record_size];
-            loop {
-                let n = disk_file.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                disk.extend_from_slice(&buf[..n]);
-                emitted_records += 1;
-                if interval > 0
-                    && !args.checkpoint_actions.is_empty()
-                    && emitted_records >= next_checkpoint_at
-                {
-                    fire_checkpoint_actions(&args.checkpoint_actions, emitted_records);
-                    next_checkpoint_at += interval;
-                }
-            }
-            // Re-stat after the read so a mid-compare truncate /
-            // extension shows up in the size compare.
-            let disk_len_after = fs::metadata(&path)
-                .map(|m| m.len())
-                .unwrap_or(disk_meta.len());
-            let _ = disk_len_after;
-            if archived.len() != disk.len() {
-                println!("{}: Size differs", path.display());
-                differ = true;
-            } else if archived != disk {
-                println!("{}: Contents differ", path.display());
-                differ = true;
-            }
-        }
-    }
-    if differ {
-        process::exit(1);
-    }
-    Ok(())
-}
-
 /// Format a header for `tar -tv` listing. Mirrors GNU tar's format:
 ///   -rw-r--r-- user/group    size yyyy-mm-dd hh:mm name
 /// `link` is not taken from the header, which only has the first 100 bytes of it.
-fn format_verbose_entry(header: &Header, name: &str, link: Option<&Path>, args: &Args) -> String {
+fn format_verbose_entry(header: &Stored, name: &str, link: Option<&Path>, args: &Args) -> String {
     use tar::EntryType as ET;
     let entry_type = header.entry_type();
     let type_char = match entry_type {
@@ -5491,18 +4506,14 @@ fn format_verbose_entry(header: &Header, name: &str, link: Option<&Path>, args: 
         format!("{uid}/{gid}")
     } else {
         let user = header
-            .username()
-            .ok()
-            .flatten()
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
+            .username_bytes()
+            .filter(|name| !name.is_empty())
+            .map(names::decode)
             .unwrap_or_else(|| uid.to_string());
         let group = header
-            .groupname()
-            .ok()
-            .flatten()
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
+            .groupname_bytes()
+            .filter(|name| !name.is_empty())
+            .map(names::decode)
             .unwrap_or_else(|| gid.to_string());
         format!("{user}/{group}")
     };
@@ -5515,15 +4526,19 @@ fn format_verbose_entry(header: &Header, name: &str, link: Option<&Path>, args: 
         ),
         _ => header.size().unwrap_or(0).to_string(),
     };
-    let mtime_secs = header.mtime().unwrap_or(0);
-    let mut mtime_str = format_mtime(mtime_secs as i64, args.utc);
+    let mtime_secs = header.seconds();
+    let mut mtime_str = format_mtime(mtime_secs, args.utc);
     if args.full_time {
-        mtime_str.push_str(&format!(":{:02}", mtime_secs % 60));
+        mtime_str.push_str(&format!(":{:02}", mtime_secs.rem_euclid(60)));
+        if let Some(nanoseconds) = header.nanoseconds.filter(|nanoseconds| *nanoseconds > 0) {
+            mtime_str += format!(".{nanoseconds:09}").trim_end_matches('0');
+        }
     }
 
-    let link = link
-        .map(Path::display)
-        .map_or(String::new(), |l| l.to_string());
+    let name = output::listed(name);
+    let link = link.map_or(String::new(), |link| {
+        output::listed(&names::from_os(&*link))
+    });
     let name_display = if let ET::Symlink = entry_type {
         format!("{name} -> {link}")
     } else if let ET::Link = entry_type {
@@ -5540,50 +4555,12 @@ fn format_verbose_entry(header: &Header, name: &str, link: Option<&Path>, args: 
     format!("{perms} {owner_str} {size:>size_width$} {mtime_str} {name_display}")
 }
 
-/// Parse GNU tar's `--mtime=VAL` argument. Accepts `@<seconds>` or
-/// an ISO-ish date like `2023-04-01 12:00:00`. Returns None if we
-/// can't interpret the value.
-fn parse_mtime_arg(val: &str) -> Option<i64> {
-    if let Some(rest) = val.strip_prefix('@') {
-        return rest.parse().ok();
-    }
-    // Try ISO yyyy-mm-dd[ hh:mm[:ss]].
-    let re = Regex::new(r"^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?").ok()?;
-    let caps = re.captures(val)?;
-    let y: i32 = caps[1].parse().ok()?;
-    let m: i32 = caps[2].parse().ok()?;
-    let d: i32 = caps[3].parse().ok()?;
-    let h: i64 = caps
-        .get(4)
-        .and_then(|s| s.as_str().parse().ok())
-        .unwrap_or(0);
-    let mi: i64 = caps
-        .get(5)
-        .and_then(|s| s.as_str().parse().ok())
-        .unwrap_or(0);
-    let s: i64 = caps
-        .get(6)
-        .and_then(|s| s.as_str().parse().ok())
-        .unwrap_or(0);
-    // Howard Hinnant days-from-civil
-    let (ys, ms) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
-    let era = (if ys >= 0 { ys } else { ys - 399 }) / 400;
-    let yoe = (ys - era * 400) as u32;
-    let doy = ((153 * ms + 2) / 5) as u32 + d as u32 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era as i64 * 146097 + doe as i64 - 719468;
-    Some(days * 86400 + h * 3600 + mi * 60 + s)
-}
-
 /// Render a unix timestamp as `YYYY-MM-DD HH:MM` UTC (matching GNU tar).
 fn format_mtime(secs: i64, utc: bool) -> String {
     let offset = if utc {
         0
     } else {
-        let time = secs as libc::time_t;
-        let mut local: libc::tm = unsafe { std::mem::zeroed() };
-        unsafe { libc::localtime_r(&time, &mut local) };
-        local.tm_gmtoff
+        metadata::local_time(secs).tm_gmtoff
     };
     let secs = secs + offset;
     // Days from civil (Howard Hinnant algorithm, simplified for post-1970).
@@ -5603,42 +4580,6 @@ fn format_mtime(secs: i64, utc: bool) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let yy = if m <= 2 { y + 1 } else { y };
     format!("{yy:04}-{m:02}-{d:02} {hh:02}:{mm:02}")
-}
-
-fn set_owner_group(header: &mut Header, args: &Args) {
-    if let Some(owner) = &args.owner {
-        // Accept "NAME", "NAME:UID", or plain numeric UID.
-        let (name_part, uid_part) = match owner.split_once(':') {
-            Some((n, u)) => (n.to_string(), Some(u.to_string())),
-            None => (owner.clone(), None),
-        };
-        if let Some(u) = uid_part.as_ref() {
-            if let Ok(uid) = u.parse::<u64>() {
-                header.set_uid(uid);
-            }
-        } else if let Ok(uid) = name_part.parse::<u64>() {
-            header.set_uid(uid);
-        }
-        if !name_part.is_empty() && name_part.parse::<u64>().is_err() {
-            header.set_username(&name_part).ok();
-        }
-    }
-    if let Some(group) = &args.group {
-        let (name_part, gid_part) = match group.split_once(':') {
-            Some((n, u)) => (n.to_string(), Some(u.to_string())),
-            None => (group.clone(), None),
-        };
-        if let Some(u) = gid_part.as_ref() {
-            if let Ok(gid) = u.parse::<u64>() {
-                header.set_gid(gid);
-            }
-        } else if let Ok(gid) = name_part.parse::<u64>() {
-            header.set_gid(gid);
-        }
-        if !name_part.is_empty() && name_part.parse::<u64>().is_err() {
-            header.set_groupname(&name_part).ok();
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -5681,24 +4622,39 @@ fn mode_to_restore(mode: u32, args: &Args) -> u32 {
     if keeps_modes(args) {
         return mode & 0o7777;
     }
-    let umask = unsafe {
-        let umask = libc::umask(0);
-        libc::umask(umask);
-        umask
+    mode & 0o777 & !metadata::umask()
+}
+
+/// By the names in the header, if there are any and this system knows them.
+fn owner_of(header: &Stored, args: &Args) -> io::Result<(u32, u32)> {
+    let name = |name: Option<&[u8]>| {
+        let name = name.filter(|name| !args.numeric_owner && !name.is_empty())?;
+        Some(OsStr::from_bytes(name).to_owned())
     };
-    mode & 0o777 & !umask
+    let user = name(header.username_bytes()).and_then(|name| uzers::get_user_by_name(&name));
+    let group = name(header.groupname_bytes()).and_then(|name| uzers::get_group_by_name(&name));
+    Ok((
+        user.map_or(header.uid()? as u32, |user| user.uid()),
+        group.map_or(header.gid()? as u32, |group| group.gid()),
+    ))
+}
+
+/// Whether what is there is at least as new as this member.
+fn is_newer(path: &Path, header: &Stored) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(path).is_ok_and(|there| there.mtime() >= header.seconds())
 }
 
 /// Gives a member that was just extracted the owner, mode and time from the archive, in this order: a change of the owner takes
 /// the setuid bit away. False if something of it failed, about which there is a message then.
-fn restore_metadata(path: &Path, header: &Header, args: &Args) -> bool {
+fn restore_metadata(path: &Path, header: &Stored, args: &Args) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let mut complete = true;
     let mut check = |what: &str, result: io::Result<()>| {
         if let Err(e) = result {
             eprintln!(
                 "tar: {}: Cannot {what}: {}",
-                path.display(),
+                names::from_os(&path),
                 describe_open_error(&e)
             );
             complete = false;
@@ -5706,23 +4662,10 @@ fn restore_metadata(path: &Path, header: &Header, args: &Args) -> bool {
     };
     let root = unsafe { libc::geteuid() } == 0;
     if !args.no_same_owner && (root || args.same_owner) {
-        let name = |name: Result<Option<&str>, ()>| match name {
-            Ok(Some(name)) if !args.numeric_owner && !name.is_empty() => Some(name.to_string()),
-            _ => None,
-        };
-        let ids = || -> io::Result<(u32, u32)> {
-            let user = name(header.username().map_err(drop))
-                .and_then(|name| uzers::get_user_by_name(&name));
-            let group = name(header.groupname().map_err(drop))
-                .and_then(|name| uzers::get_group_by_name(&name));
-            Ok((
-                user.map_or(header.uid()? as u32, |user| user.uid()),
-                group.map_or(header.gid()? as u32, |group| group.gid()),
-            ))
-        };
         check(
             "change ownership",
-            ids().and_then(|(uid, gid)| std::os::unix::fs::lchown(path, Some(uid), Some(gid))),
+            owner_of(header, args)
+                .and_then(|(uid, gid)| std::os::unix::fs::lchown(path, Some(uid), Some(gid))),
         );
     }
     if header.entry_type() != EntryType::Symlink {
@@ -5737,43 +4680,204 @@ fn restore_metadata(path: &Path, header: &Header, args: &Args) -> bool {
         );
     }
     if !args.touch {
-        check("utime", header.mtime().map(|time| set_mtime(path, time)));
+        check(
+            "utime",
+            set_mtime(path, header.seconds(), header.nanoseconds),
+        );
     }
     complete
 }
 
 /// Of the link itself, if it is one.
-fn set_mtime(path: &Path, seconds: u64) {
+fn set_mtime(path: &Path, seconds: i64, nanoseconds: Option<u32>) -> io::Result<()> {
     let time = libc::timespec {
-        tv_sec: seconds as libc::time_t,
-        tv_nsec: 0,
+        tv_sec: seconds,
+        tv_nsec: nanoseconds.unwrap_or(0).into(),
     };
     let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap_or_default();
-    unsafe {
+    let status = unsafe {
         libc::utimensat(
             libc::AT_FDCWD,
             path.as_ptr(),
             [time, time].as_ptr(),
             libc::AT_SYMLINK_NOFOLLOW,
-        );
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
-/// Makes room for a member that is neither a file nor a directory. False if it is not to be extracted.
+/// The names that `--backup` gives to files that are in the way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Backup {
+    None,
+    Simple,
+    Numbered,
+    /// Numbered if there is a numbered one already.
+    Existing,
+}
+
+impl Backup {
+    fn parse(control: &str) -> Option<Self> {
+        let default = || std::env::var("VERSION_CONTROL").unwrap_or_default();
+        let control = if control.is_empty() {
+            &default()
+        } else {
+            control
+        };
+        Some(match control {
+            "none" | "off" => Self::None,
+            "simple" | "never" => Self::Simple,
+            "numbered" | "t" => Self::Numbered,
+            "" | "existing" | "nil" => Self::Existing,
+            _ => return None,
+        })
+    }
+
+    fn name(self, path: &Path, args: &Args) -> Option<PathBuf> {
+        let base = names::from_os(path);
+        let highest = || {
+            let directory = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty());
+            let files = fs::read_dir(directory.unwrap_or(Path::new(".")))
+                .into_iter()
+                .flatten();
+            let prefix = format!("{}.~", names::from_os(path.file_name().unwrap_or_default()));
+            files
+                .flatten()
+                .filter_map(|file| {
+                    let name = names::from_os(file.file_name());
+                    let number = name.strip_prefix(&prefix)?.strip_suffix('~')?;
+                    number.parse::<u64>().ok()
+                })
+                .max()
+        };
+        let number = match self {
+            Self::None => return None,
+            Self::Simple => None,
+            Self::Numbered => Some(highest().unwrap_or(0) + 1),
+            Self::Existing => highest().map(|number| number + 1),
+        };
+        let name = match number {
+            Some(number) => format!("{base}.~{number}~"),
+            None => {
+                let from_environment = || std::env::var("SIMPLE_BACKUP_SUFFIX").ok();
+                let suffix = args.backup_suffix.clone().or_else(from_environment);
+                format!("{base}{}", suffix.as_deref().unwrap_or("~"))
+            }
+        };
+        Some(names::to_path(&name))
+    }
+}
+
+/// Whether a member gets into the file that is there, so that its other names have the new content too.
+fn is_overwritten(path: &Path, args: &Args) -> bool {
+    let is_in_place = args.overwrite || args.dereference && path.is_symlink();
+    let is_file = match args.dereference {
+        true => path.is_file(),
+        false => fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()),
+    };
+    let is_moved = args.backup.is_some_and(|backup| backup != Backup::None);
+    is_in_place && is_file && !is_moved && !args.keep_old_files && !args.skip_old_files
+}
+
+/// Makes room for a member that is not a directory. False if it is not to be extracted.
 fn make_room(path: &Path, name: &str, args: &Args, had_error: &mut bool) -> bool {
-    let result = match fs::symlink_metadata(path) {
-        Ok(_) if args.skip_old_files => return false,
-        Ok(_) if args.keep_old_files => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
-        Ok(existing) if existing.is_dir() => fs::remove_dir(path),
-        Ok(_) => fs::remove_file(path),
-        Err(_) => path.parent().map_or(Ok(()), fs::create_dir_all),
+    let Ok(existing) = fs::symlink_metadata(path) else {
+        let result = path.parent().map_or(Ok(()), fs::create_dir_all);
+        if let Err(e) = &result {
+            eprintln!("tar: {name}: Cannot create: {}", describe_open_error(e));
+            *had_error = true;
+        }
+        return result.is_ok();
+    };
+    if args.skip_old_files {
+        return false;
+    }
+    if !args.keep_old_files
+        && let Some(backup) = args.backup.and_then(|backup| backup.name(path, args))
+    {
+        if let Err(e) = fs::rename(path, &backup) {
+            eprintln!(
+                "tar: {name}: Cannot rename to {}: {}",
+                names::from_os(&backup),
+                describe_open_error(&e)
+            );
+            *had_error = true;
+            return false;
+        }
+        if args.verbose {
+            let [old, new] = [path, &backup].map(|name| output::quoted(&names::from_os(name)));
+            println!("Renaming {old} to {new}");
+        }
+        return true;
+    }
+    let result = if args.keep_old_files {
+        Err(io::Error::from(io::ErrorKind::AlreadyExists))
+    } else if !existing.is_dir() {
+        fs::remove_file(path)
+    } else if args.recursive_unlink {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_dir(path)
     };
     if let Err(e) = result {
-        eprintln!("tar: {name}: Cannot create: {}", describe_open_error(&e));
+        let call = if args.unlink_first { "unlink" } else { "open" };
+        eprintln!("tar: {name}: Cannot {call}: {}", describe_open_error(&e));
         *had_error = true;
         return false;
     }
     true
+}
+
+/// Directories always are.
+fn is_new(path: &Path, oldest: i64, checks_status: bool, args: &Args) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = match args.dereference {
+        true => fs::metadata(path),
+        false => fs::symlink_metadata(path),
+    };
+    metadata.is_ok_and(|metadata| {
+        metadata.is_dir()
+            || metadata.mtime() >= oldest
+            || checks_status && metadata.ctime() >= oldest
+    })
+}
+
+/// The files of each directory stay together, since a directory comes before what is in it.
+fn sort_by_inode(entries: &mut [PathBuf]) {
+    use std::os::unix::fs::MetadataExt;
+    let mut inodes = std::collections::HashMap::new();
+    let mut keys = |path: &Path| -> Vec<u64> {
+        let parts: Vec<&Path> = path.ancestors().collect();
+        let mut inode = |path: &Path| {
+            *inodes
+                .entry(path.to_path_buf())
+                .or_insert_with(|| fs::symlink_metadata(path).map_or(0, |metadata| metadata.ino()))
+        };
+        parts.into_iter().rev().map(&mut inode).collect()
+    };
+    entries.sort_by_cached_key(|path| keys(path));
+}
+
+fn open_to_pack(path: &Path, args: &Args) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if args.atime_preserve == Some(AtimePreserve::System) {
+        return fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOATIME)
+            .open(path);
+    }
+    File::open(path)
+}
+
+fn restore_atime(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+    let times = fs::FileTimes::new().set_accessed(metadata.accessed()?);
+    File::open(path)?.set_times(times)
 }
 
 /// A link that leads out of the directory is only made after all members are there. Otherwise a later member could be written
@@ -5782,7 +4886,7 @@ struct DelayedLink {
     /// More than one if there are hard links to it.
     paths: Vec<PathBuf>,
     target: PathBuf,
-    header: Header,
+    header: Stored,
     placeholder: (u64, u64),
 }
 
@@ -5795,12 +4899,12 @@ impl DelayedLink {
                     .any(|part| part == std::path::Component::ParentDir))
     }
 
-    fn new(path: PathBuf, target: PathBuf, header: Header) -> io::Result<Self> {
+    fn new(path: PathBuf, target: PathBuf, header: Stored) -> io::Result<Self> {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0)
+            .mode(0o0)
             .open(&path)?;
         let metadata = file.metadata()?;
         Ok(Self {
@@ -5839,14 +4943,18 @@ impl DelayedLink {
 fn read_header_name(header: &[u8; 512]) -> String {
     let name_bytes = &header[..100];
     let end = name_bytes.iter().position(|&b| b == 0).unwrap_or(100);
-    String::from_utf8_lossy(&name_bytes[..end]).into_owned()
+    names::decode(&name_bytes[..end])
 }
 
 /// Read a tar header's prefix field (bytes 345..500), NUL-terminated.
 fn read_header_prefix(header: &[u8; 512]) -> String {
+    // In the format of GNU tar there are times in the same place.
+    if &header[257..263] != b"ustar\0" {
+        return String::new();
+    }
     let prefix_bytes = &header[345..500];
     let end = prefix_bytes.iter().position(|&b| b == 0).unwrap_or(155);
-    String::from_utf8_lossy(&prefix_bytes[..end]).into_owned()
+    names::decode(&prefix_bytes[..end])
 }
 
 /// Read the full path from a tar header (prefix + name for ustar).
@@ -5914,7 +5022,7 @@ fn stitch_multivolume_archive(args: &Args) -> io::Result<Vec<u8>> {
             let mut buf = Vec::new();
             io::stdin().lock().read_to_end(&mut buf).map(|_| buf)
         } else {
-            fs::read(path)
+            fs::read(names::to_path(path))
         };
         match res {
             Ok(mut d) => {
@@ -6107,7 +5215,7 @@ fn do_multivolume_list(args: &Args) -> io::Result<()> {
     let mut pending_longname: Option<String> = None;
 
     for vol_path in &args.volume_files {
-        let vol_data = fs::read(vol_path)?;
+        let vol_data = fs::read(names::to_path(vol_path))?;
         let vol_blocks = vol_data.len() / 512;
         let mut bi: usize = 0;
 
@@ -6149,8 +5257,7 @@ fn do_multivolume_list(args: &Args) -> io::Result<()> {
                         .iter()
                         .position(|&b| b == 0)
                         .unwrap_or(name_bytes.len());
-                    pending_longname =
-                        Some(String::from_utf8_lossy(&name_bytes[..end]).into_owned());
+                    pending_longname = Some(names::decode(&name_bytes[..end]));
                     block_pos += 1 + actual_data as u64;
                     bi += 1 + actual_data;
                 }
@@ -6162,6 +5269,12 @@ fn do_multivolume_list(args: &Args) -> io::Result<()> {
                 b'x' | b'g' => {
                     // PAX extended header — consume but don't list.
                     let actual_data = std::cmp::min(data_blocks, blocks_remaining_in_vol);
+                    let end = (off + 512 + size as usize).min(vol_data.len());
+                    for record in PaxExtensions::new(&vol_data[off + 512..end]).flatten() {
+                        if let Ok("path" | "GNU.sparse.name") = record.key() {
+                            pending_longname = Some(names::decode(record.value_bytes()));
+                        }
+                    }
                     block_pos += 1 + actual_data as u64;
                     bi += 1 + actual_data;
                 }
@@ -6182,7 +5295,7 @@ fn do_multivolume_list(args: &Args) -> io::Result<()> {
                     } else {
                         String::new()
                     };
-                    println!("{block_prefix}{name}");
+                    println!("{block_prefix}{}", output::listed(&name));
                     block_pos += 1;
                     bi += 1;
                 }
@@ -6197,9 +5310,9 @@ fn do_multivolume_list(args: &Args) -> io::Result<()> {
                         String::new()
                     };
                     if args.verbose {
-                        println!("{block_prefix}{}", gnu_escape_path(&name));
+                        println!("{block_prefix}{}", output::listed(&name));
                     } else {
-                        println!("{block_prefix}{}", gnu_escape_path(&name));
+                        println!("{block_prefix}{}", output::listed(&name));
                     }
                     found_any_entry = true;
 
@@ -6250,7 +5363,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
 
     let decompressor = args.use_compress_program.clone().or_else(|| {
         let mut start = [0u8; 6];
-        let mut file = File::open(args.file.as_deref()?).ok()?;
+        let mut file = File::open(names::to_path(args.file.as_deref()?)).ok()?;
         // Of a pipe or a tape the first bytes would be gone.
         if !file.metadata().is_ok_and(|m| m.is_file()) {
             return None;
@@ -6265,11 +5378,11 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
     } else if let Some(command) = &decompressor {
         let input = match args.file.as_deref() {
             Some("-") | None => process::Stdio::inherit(),
-            Some(path) => process::Stdio::from(File::open(path)?),
+            Some(path) => process::Stdio::from(File::open(names::to_path(path))?),
         };
         let mut words = command.split_whitespace();
         let program = words.next().unwrap_or_default();
-        let mut started = process::Command::new(program)
+        let mut started = process::Command::new(names::to_path(program))
             .args(words)
             .arg("-d")
             .stdin(input)
@@ -6299,7 +5412,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                 (chain, magic_comp)
             }
             Some(path) => {
-                let file = File::open(path)?;
+                let file = File::open(names::to_path(path))?;
                 let mut buf = [0u8; 6];
                 let mut reader = BufReader::new(file);
                 let n = reader.read(&mut buf)?;
@@ -6321,10 +5434,26 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         Compression::Xz => Box::new(XzDecoder::new(reader)),
     };
 
-    let mut archive = Archive::new(decompressed);
+    let decompressed = args.checkpoints.watch(decompressed, false, args);
+
+    let read = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut decompressed = Counted {
+        inner: decompressed,
+        count: std::rc::Rc::clone(&read),
+    };
+    let mut start = Vec::new();
+    decompressed.by_ref().take(512).read_to_end(&mut start)?;
+    if start.is_empty() {
+        eprintln!("tar: This does not look like a tar archive");
+        eprintln!("tar: Exiting with failure status due to previous errors");
+        process::exit(2);
+    }
+
+    let mut archive = Archive::new(io::Cursor::new(start).chain(decompressed));
     archive.set_preserve_permissions(args.preserve_permissions && !args.no_same_permissions);
     archive.set_unpack_xattrs(false);
     archive.set_overwrite(true);
+    archive.set_ignore_zeros(args.ignore_zeros);
 
     let entries = archive.entries()?;
 
@@ -6332,14 +5461,15 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
     // extracted, so we can still write children into directories whose
     // final mode lacks write permission.
     #[cfg(unix)]
-    let mut deferred_dir_modes: Vec<(PathBuf, u32, Option<u64>)> = Vec::new();
+    let mut deferred_dir_modes: Vec<(PathBuf, u32, Option<i64>, Option<u32>)> = Vec::new();
     let mut delayed_links: Vec<DelayedLink> = Vec::new();
     let mut told = std::collections::HashSet::new();
     // Of `args.paths`.
-    let mut found = std::collections::HashSet::new();
+    let mut found = Found::new(args);
 
     let mut label_checked = args.label.is_none();
     let mut extract_had_error = false;
+    let mut differs = false;
 
     // Build a map of user path → effective chdir based on positional
     // -C entries. Sequentially walk args.paths; each -C sentinel
@@ -6348,7 +5478,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
     let base_dir: PathBuf = args
         .directory
         .as_ref()
-        .map(PathBuf::from)
+        .map(|dir| names::to_path(dir))
         .unwrap_or_default();
     let mut path_dirs: std::collections::HashMap<String, PathBuf> =
         std::collections::HashMap::new();
@@ -6356,7 +5486,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         let mut current = base_dir.clone();
         for raw in &args.paths {
             if let Some(dir) = raw.strip_prefix("\0-C\0") {
-                let d = Path::new(dir);
+                let d = names::to_path(dir);
                 current = if d.is_absolute() {
                     d.to_path_buf()
                 } else {
@@ -6365,6 +5495,23 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
             } else if !raw.starts_with('\0') {
                 path_dirs.insert(raw.clone(), current.clone());
             }
+        }
+    }
+
+    for directory in iter::once(&base_dir).chain(path_dirs.values()) {
+        let result = match fs::metadata(directory) {
+            Ok(metadata) if metadata.is_dir() => Ok(()),
+            Ok(_) => Err(io::ErrorKind::NotADirectory.into()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result
+            && !args.list
+            && !directory.as_os_str().is_empty()
+        {
+            let directory = names::from_os(directory);
+            eprintln!("tar: {directory}: Cannot open: {}", describe_open_error(&e));
+            eprintln!("tar: Error is not recoverable: exiting now");
+            process::exit(2);
         }
     }
 
@@ -6378,7 +5525,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         let name = args
             .file
             .as_deref()
-            .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()));
+            .and_then(|path| Path::new(path).file_name().and_then(OsStr::to_str));
         match name {
             Some(name) => {
                 let trimmed = name
@@ -6397,37 +5544,34 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         }
     });
 
+    let exclude_filter = ExcludeFilter::new(&args.excludes);
     let mut last_header_pos: u64 = 0;
     let mut last_entry_size: u64 = 0;
     for entry in entries {
-        let mut entry = entry?;
+        let mut entry = Member::open(entry?)?;
         // Use path_bytes() to bypass the `tar` crate's `..` / absolute-
         // path rejection. We re-enforce safety ourselves unless `-P` is
         // set (in which case the user asked for raw paths).
         // See `safer_name` and `DelayedLink`.
-        let path_bytes = entry.path_bytes().into_owned();
-        let path_str = String::from_utf8_lossy(&path_bytes).into_owned();
+        let path_str = names::decode(entry.path_bytes());
 
         // GNU volume label (entry type 'V'): compare against --label.
         if entry.header().entry_type() == EntryType::new(b'V') {
             let archive_label = path_str.trim_end_matches('\0').to_string();
             if let Some(expected) = &args.label {
-                if !glob_match(expected, &archive_label, true, false) {
+                if !Rules::WHOLE.matches(expected, &archive_label) {
                     eprintln!("tar: Volume '{archive_label}' does not match '{expected}'");
                     eprintln!("tar: Error is not recoverable: exiting now");
                     process::exit(2);
                 }
                 label_checked = true;
             }
-            if args.list {
-                if args.verbose {
-                    println!(
-                        "V--------- 0/0 {:>13} 1970-01-01 00:00 {archive_label}--Volume Header--",
-                        0
-                    );
-                } else {
-                    println!("{archive_label}");
-                }
+            let label = output::listed(&archive_label);
+            if args.list && args.verbose {
+                let time = format_mtime(entry.header().seconds(), args.utc);
+                println!("V--------- 0/0 {:>15} {time} {label}--Volume Header--", 0);
+            } else if args.list || args.verbose {
+                println!("{label}");
             }
             continue;
         } else if !label_checked {
@@ -6445,7 +5589,8 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         let name = if args.list { &path_str } else { safe_name };
 
         // Apply strip-components
-        let stripped = if args.strip_components > 0 {
+        let is_as_stored = args.list && !args.show_transformed;
+        let stripped = if args.strip_components > 0 && !is_as_stored {
             let components: Vec<&str> = name.split('/').collect();
             if components.len() <= args.strip_components {
                 continue;
@@ -6460,15 +5605,19 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         }
 
         // Apply transforms
-        let final_path = if !args.transforms.is_empty() {
-            apply_transforms(&stripped, &args.transforms)
+        let final_path = if !args.transforms.is_empty() && !is_as_stored {
+            let slash = if stripped.ends_with('/') { "/" } else { "" };
+            let name = stripped.trim_end_matches('/');
+            transform::apply(&args.transforms, Scope::Member, name) + slash
         } else {
             stripped
         };
 
         // Apply --one-top-level: wrap any path that isn't already under
         // the top-level directory.
-        let final_path = if let Some(top) = &one_top_level_dir {
+        let final_path = if let Some(top) = &one_top_level_dir
+            && !is_as_stored
+        {
             let needs_prefix = {
                 let prefix_eq = final_path == *top;
                 let prefix_slash = final_path.starts_with(&format!("{top}/"));
@@ -6484,7 +5633,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         };
 
         // Check excludes
-        if is_excluded(&final_path, &args.excludes) {
+        if exclude_filter.matches(&final_path) {
             continue;
         }
 
@@ -6518,37 +5667,10 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                 if p.starts_with('\0') {
                     continue;
                 }
-                let p_trim = p.trim_end_matches('/');
-                let unanchored = args.explicit_anchored == Some(false);
-                let candidates = [path_str.as_str(), final_path.as_str()];
-                let hit = candidates.iter().any(|cand| {
-                    let basename = Path::new(cand)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("");
-                    if args.explicit_wildcards && (p.contains('*') || p.contains('?')) {
-                        if cand.ends_with('/') && !p.ends_with('/') {
-                            return false;
-                        }
-                        let match_slash = args.match_slash_default;
-                        let ignore_case = args.ignore_case_default;
-                        glob_match(p, cand, match_slash, ignore_case)
-                            || glob_match(p, cand.trim_end_matches('/'), match_slash, ignore_case)
-                            || (unanchored && glob_match(p, basename, match_slash, ignore_case))
-                    } else {
-                        let ignore_case = args.ignore_case_default;
-                        let exact = eq_opt_ci(cand.trim_end_matches('/'), p_trim, ignore_case)
-                            || (unanchored && eq_opt_ci(basename, p.as_str(), ignore_case));
-                        if exact {
-                            return true;
-                        }
-                        // Prefix (descendant) match is only allowed when
-                        // --no-recursion isn't active for this user path.
-                        !current_no_recursion && eq_opt_ci_prefix(cand, p.as_str(), ignore_case)
-                    }
-                });
-                if hit {
-                    found.insert(p.clone());
+                let hit = [&path_str, &final_path]
+                    .iter()
+                    .any(|name| args.names_member(p, name, !current_no_recursion));
+                if hit && found.is_wanted(p) {
                     if matched_user_path.is_none() {
                         matched_user_path = Some(p.as_str());
                     }
@@ -6558,6 +5680,13 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
             if !matches_any {
                 continue;
             }
+        }
+
+        if args
+            .newer
+            .is_some_and(|(oldest, _)| entry.header().seconds() < oldest)
+        {
+            continue;
         }
 
         if args.list {
@@ -6578,7 +5707,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                     )
                 );
             } else {
-                println!("{block_prefix}{}", gnu_escape_path(&final_path));
+                println!("{block_prefix}{}", output::listed(&final_path));
             }
             last_header_pos = entry.raw_header_position();
             last_entry_size = entry.header().size().unwrap_or(0);
@@ -6589,6 +5718,9 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         if !args.absolute_names && path_str.split('/').any(|part| part == "..") {
             eprintln!("tar: {path_str}: Member name contains '..'");
             extract_had_error = true;
+            continue;
+        }
+        if args.extract && !confirm::is_wanted("extract", final_path.trim_end_matches('/'), args) {
             continue;
         }
         if args.verbose {
@@ -6611,7 +5743,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                     )
                 );
             } else {
-                println!("{verbose_name}");
+                println!("{}", output::listed(verbose_name));
             }
         }
 
@@ -6619,10 +5751,10 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         // when one is known, falling back to the global --directory.
         let dest_prefix: Option<PathBuf> = matched_user_path
             .and_then(|p| path_dirs.get(p).cloned())
-            .or_else(|| args.directory.as_ref().map(PathBuf::from));
+            .or_else(|| args.directory.as_deref().map(names::to_path));
         let dest = match &dest_prefix {
-            Some(dir) if !dir.as_os_str().is_empty() => dir.join(&final_path),
-            _ => PathBuf::from(&final_path),
+            Some(dir) if !dir.as_os_str().is_empty() => dir.join(names::to_path(&final_path)),
+            _ => names::to_path(&final_path),
         };
 
         let entry_type = entry.header().entry_type();
@@ -6636,9 +5768,45 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         } else {
             entry_type
         };
+        // A hard link has a name in the archive, and that member got another one here.
+        let link_target_here = |link: &str, told: &mut std::collections::HashSet<String>| {
+            let link = safer_name(link, "hard link targets", args, told);
+            let stripped: Vec<&str> = link.split('/').skip(args.strip_components).collect();
+            let mut link = transform::apply(&args.transforms, Scope::HardLink, &stripped.join("/"));
+            if let Some(top) = &one_top_level_dir
+                && !names::to_path(&link).starts_with(names::to_path(top))
+            {
+                link = format!("{top}/{link}");
+            }
+            match &dest_prefix {
+                Some(dir) => dir.join(names::to_path(&link)),
+                None => names::to_path(&link),
+            }
+        };
+        if args.diff {
+            let link = entry.link_name_bytes().map(|link| names::decode(&link));
+            let link = link.map(|link| link_target_here(&link, &mut told));
+            let dest = names::to_path(names::from_os(&dest).trim_end_matches('/'));
+            match diff::compare(&mut entry, &dest, &final_path, link.as_deref(), args)? {
+                diff::Outcome::Same => {}
+                diff::Outcome::Differs => differs = true,
+                diff::Outcome::Failed => extract_had_error = true,
+            }
+            continue;
+        }
+
+        let is_to_pipe = args.to_stdout || args.to_command.is_some();
+        let is_kept = args.keep_newer_files
+            && effective_type != EntryType::Directory
+            && !is_to_pipe
+            && is_newer(&dest, entry.header());
+        if is_kept {
+            eprintln!("tar: Current '{final_path}' is newer or same age");
+            continue;
+        }
         match effective_type {
             EntryType::Directory => {
-                if args.to_stdout {
+                if is_to_pipe {
                     continue;
                 }
                 // Handle pre-existing symlinks at the destination:
@@ -6652,8 +5820,8 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                 // `lstat("link/")` follows the symlink, which would miss
                 // the replace case.
                 let probe_buf: PathBuf = {
-                    let s = dest.as_os_str().to_string_lossy().into_owned();
-                    PathBuf::from(s.trim_end_matches('/').to_string())
+                    let s = names::from_os(dest.as_os_str());
+                    names::to_path(s.trim_end_matches('/'))
                 };
                 if let Ok(link_meta) = fs::symlink_metadata(&probe_buf)
                     && link_meta.file_type().is_symlink()
@@ -6697,11 +5865,12 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                         // so we restore the archive's value after all
                         // descendants land (common for incremental
                         // archives where dir entries precede files).
-                        let mtime = entry.header().mtime().ok().filter(|_| !args.touch);
-                        deferred_dir_modes.push((dest.clone(), final_mode, mtime));
+                        let mtime = Some(entry.header().seconds()).filter(|_| !args.touch);
+                        let nanoseconds = entry.header().nanoseconds;
+                        deferred_dir_modes.push((dest.clone(), final_mode, mtime, nanoseconds));
                     }
-                    if let Some(ref mode_str) = args.mode_override {
-                        let _ = apply_mode_to_path(&dest, mode_str);
+                    if let Some(changes) = &args.mode_override {
+                        let _ = apply_mode_to_path(&dest, changes);
                     }
                 }
                 // Listed-incremental dumpdir: compare disk children
@@ -6721,7 +5890,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                             continue;
                         }
                         let code = field[0];
-                        let name = String::from_utf8_lossy(&field[1..]).into_owned();
+                        let name = names::decode(&field[1..]);
                         entries.push((code, name));
                     }
                     // Execute R/T renames in two passes so chained /
@@ -6741,7 +5910,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                     }
                     let mut staged: Vec<(PathBuf, String)> = Vec::new();
                     for (idx, (from, to)) in pairs.iter().enumerate() {
-                        let src_path = dest.join(from);
+                        let src_path = dest.join(names::to_path(from));
                         if !src_path.exists() {
                             continue;
                         }
@@ -6752,7 +5921,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                         }
                     }
                     for (tmp_path, to_name) in staged {
-                        let to_path = dest.join(&to_name);
+                        let to_path = dest.join(names::to_path(&to_name));
                         if to_path.exists() {
                             let _ = if to_path.is_dir() {
                                 fs::remove_dir_all(&to_path)
@@ -6777,7 +5946,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                         .collect();
                     if let Ok(rd) = fs::read_dir(&dest) {
                         for child in rd.flatten() {
-                            let name = child.file_name().to_string_lossy().into_owned();
+                            let name = names::from_os(child.file_name());
                             if kept.contains(&name) {
                                 continue;
                             }
@@ -6802,6 +5971,12 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                 }
             }
             EntryType::Regular | EntryType::GNUSparse => {
+                if let Some(command) = &args.to_command {
+                    let is_content =
+                        child::pipe_to(command, &mut entry, &final_path, &path_str, args)?;
+                    extract_had_error |= !is_content;
+                    continue;
+                }
                 if args.to_stdout {
                     // -O / --to-stdout: write contents to stdout; no
                     // on-disk creation.
@@ -6819,7 +5994,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                     let reason = describe_open_error(&e);
                     let mut failed_abs = parent.to_path_buf();
                     let dest_dir = match &args.directory {
-                        Some(d) => PathBuf::from(d),
+                        Some(d) => names::to_path(d),
                         None => PathBuf::new(),
                     };
                     while let Some(pp) = failed_abs.parent() {
@@ -6835,41 +6010,26 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                         .strip_prefix(&dest_dir)
                         .unwrap_or(&failed_abs)
                         .to_path_buf();
-                    eprintln!("tar: {}: Cannot mkdir: {reason}", failed_rel.display());
+                    eprintln!(
+                        "tar: {}: Cannot mkdir: {reason}",
+                        names::from_os(&failed_rel)
+                    );
                     eprintln!("tar: {final_path}: Cannot open: No such file or directory");
                     extract_had_error = true;
                     continue;
                 }
-                if dest.exists() {
-                    if args.skip_old_files {
-                        continue;
-                    }
-                    if args.keep_old_files {
-                        // Report the archive-relative path (post-strip/
-                        // transform) rather than the on-disk dest. This
-                        // matches GNU tar's error format and stays
-                        // consistent when `-C DIR` shifts extraction
-                        // under an external prefix.
-                        eprintln!("tar: {final_path}: Cannot open: File exists");
-                        extract_had_error = true;
-                        continue;
-                    }
-                    if args.backup {
-                        let backup_path = PathBuf::from(format!("{}~", dest.display()));
-                        println!(
-                            "Renaming '{}' to '{}'",
-                            dest.display(),
-                            backup_path.display()
-                        );
-                        fs::rename(&dest, &backup_path)?;
-                    }
+                let is_same_file = is_overwritten(&dest, args);
+                if !is_same_file && !make_room(&dest, &final_path, args, &mut extract_had_error) {
+                    continue;
                 }
-                // A new file, not new contents for the old one: that may be a symlink, have other names, or be a program
-                // that runs. Only with -h a symlink is followed.
-                if !(args.dereference && dest.is_symlink()) {
-                    let _ = fs::remove_file(&dest);
+                let mut options = fs::OpenOptions::new();
+                options.write(true);
+                if is_same_file {
+                    options.truncate(true);
+                } else {
+                    options.create_new(true);
                 }
-                let mut file = match File::create(&dest) {
+                let mut file = match options.open(&dest) {
                     Ok(file) => file,
                     Err(e) => {
                         eprintln!(
@@ -6880,26 +6040,29 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                         continue;
                     }
                 };
-                io::copy(&mut entry, &mut file)?;
+                entry.copy_to(&mut file)?;
                 drop(file);
                 #[cfg(unix)]
                 {
                     extract_had_error |= !restore_metadata(&dest, entry.header(), args);
-                    if let Some(ref mode_str) = args.mode_override {
-                        let _ = apply_mode_to_path(&dest, mode_str);
+                    if let Some(changes) = &args.mode_override {
+                        let _ = apply_mode_to_path(&dest, changes);
                     }
                 }
             }
             EntryType::Symlink => {
-                if args.to_stdout || !make_room(&dest, &final_path, args, &mut extract_had_error) {
+                if is_to_pipe || !make_room(&dest, &final_path, args, &mut extract_had_error) {
                     continue;
                 }
-                if let Some(link) = entry.link_name()? {
+                if let Some(link) = entry.link_name_bytes() {
+                    let link = names::decode(&link);
+                    let link = transform::apply(&args.transforms, Scope::Symlink, &link);
+                    let link = names::to_path(&link);
                     let made = if DelayedLink::is_needed(&link, args) {
-                        DelayedLink::new(dest, link.into_owned(), entry.header().clone())
+                        DelayedLink::new(dest, link, entry.header().clone())
                             .map(|link| delayed_links.push(link))
                     } else {
-                        std::os::unix::fs::symlink(link.as_ref(), &dest).map(|()| {
+                        std::os::unix::fs::symlink(&link, &dest).map(|()| {
                             extract_had_error |= !restore_metadata(&dest, entry.header(), args);
                         })
                     };
@@ -6913,28 +6076,12 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                 }
             }
             EntryType::Link => {
-                if args.to_stdout {
+                if is_to_pipe {
                     continue;
                 }
                 if let Some(link) = entry.link_name()? {
-                    // It is a name in the archive, and that member got another one here.
-                    let link = link.to_string_lossy();
-                    let link = safer_name(&link, "hard link targets", args, &mut told);
-                    let stripped: Vec<&str> = link.split('/').skip(args.strip_components).collect();
-                    let mut link = apply_transforms_scoped(
-                        &stripped.join("/"),
-                        &args.transforms,
-                        TransformScope::HardLink,
-                    );
-                    if let Some(top) = &one_top_level_dir
-                        && !Path::new(&link).starts_with(top)
-                    {
-                        link = format!("{top}/{link}");
-                    }
-                    let link_target = match &dest_prefix {
-                        Some(dir) => dir.join(link),
-                        None => PathBuf::from(link),
-                    };
+                    let link = names::from_os(&*link);
+                    let link_target = link_target_here(&link, &mut told);
                     if link_target == dest {
                         // Same path archived twice: the target is this
                         // entry itself. Leave the existing regular file
@@ -6947,7 +6094,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                     if let Err(e) = fs::hard_link(&link_target, &dest) {
                         eprintln!(
                             "tar: {final_path}: Cannot hard link to '{}': {}",
-                            link_target.display(),
+                            names::from_os(&link_target),
                             describe_open_error(&e)
                         );
                         extract_had_error = true;
@@ -6962,7 +6109,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
                 }
             }
             EntryType::Char | EntryType::Block | EntryType::Fifo => {
-                if args.to_stdout || !make_room(&dest, &final_path, args, &mut extract_had_error) {
+                if is_to_pipe || !make_room(&dest, &final_path, args, &mut extract_had_error) {
                     continue;
                 }
                 let header = entry.header();
@@ -7008,7 +6155,7 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         let complete = link.make(args).unwrap_or_else(|e| {
             eprintln!(
                 "tar: {}: Cannot create symlink: {}",
-                link.paths[0].display(),
+                names::from_os(&link.paths[0]),
                 describe_open_error(&e)
             );
             false
@@ -7028,10 +6175,10 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         // Apply deferred directory modes in reverse so deeper directories
         // get their mode restored before their parents, then set each
         // dir's mtime last so child writes stop mutating it.
-        for (path, mode, mtime) in deferred_dir_modes.into_iter().rev() {
+        for (path, mode, mtime, nanoseconds) in deferred_dir_modes.into_iter().rev() {
             let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode));
             if let Some(secs) = mtime {
-                set_mtime(&path, secs);
+                let _ = set_mtime(&path, secs, nanoseconds);
             }
         }
     }
@@ -7042,16 +6189,20 @@ fn do_extract_or_list(args: &Args) -> io::Result<()> {
         extract_had_error = true;
     }
 
-    for path in &args.paths {
-        if !path.starts_with('\0') && !found.contains(path) {
-            eprintln!("tar: {path}: Not found in archive");
-            extract_had_error = true;
-        }
+    if let Some(start) = args.totals {
+        io::copy(&mut archive.into_inner(), &mut io::sink())?;
+        eprintln!("Total bytes read: {}", totals(read.get(), start));
     }
+
+    found.report_missing(args);
+    extract_had_error |= output::has_reported();
 
     if extract_had_error {
         eprintln!("tar: Exiting with failure status due to previous errors");
         process::exit(2);
+    }
+    if differs {
+        process::exit(1);
     }
 
     Ok(())
@@ -7088,12 +6239,12 @@ fn main() {
         eprintln!("Try 'tar --help' or 'tar --usage' for more information.");
         process::exit(2);
     }
-    if args.occurrence && (args.create || args.append || args.update) {
+    if args.occurrence.is_some() && (args.create || args.append || args.update) {
         eprintln!("tar: '--occurrence' cannot be used with '-c'");
         eprintln!("Try 'tar --help' or 'tar --usage' for more information.");
         process::exit(2);
     }
-    if args.occurrence && args.paths.iter().all(|p| p.starts_with('\0')) {
+    if args.occurrence.is_some() && args.paths.iter().all(|p| p.starts_with('\0')) {
         eprintln!("tar: --occurrence is meaningless without a file list");
         eprintln!("Try 'tar --help' or 'tar --usage' for more information.");
         process::exit(2);
@@ -7112,8 +6263,6 @@ fn main() {
         do_append(&args)
     } else if args.delete {
         do_delete(&args)
-    } else if args.diff {
-        do_diff(&args)
     } else if args.test_label {
         do_test_label(&args)
     } else {
@@ -7180,10 +6329,38 @@ fn main() {
     if !args.positional_warnings.is_empty() {
         emit_positional_warnings();
     }
+    if output::has_reported() {
+        eprintln!("tar: Exiting with failure status due to previous errors");
+        process::exit(2);
+    }
     if args.deferred_fatal {
         if args.positional_options_seen {
             eprintln!("tar: Exiting with failure status due to previous errors");
         }
         process::exit(2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_size, unquoted};
+
+    #[test]
+    fn reads_escapes_in_names() {
+        for (name, expected) in [
+            (r"pl\141in", "plain"),
+            (r"a\nb\\c", "a\nb\\c"),
+            (r"system\x2dtmp.slice", r"system\x2dtmp.slice"),
+            (r"\*\", r"\*\"),
+            (r"\1012", "A2"),
+        ] {
+            assert_eq!(unquoted(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn reads_sizes() {
+        let sizes = ["512", "1k", "2b", "x", "1Q", ""].map(parse_size);
+        assert_eq!(sizes, [Some(512), Some(1024), Some(1024), None, None, None]);
     }
 }

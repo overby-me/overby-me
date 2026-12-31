@@ -7,6 +7,26 @@ Trajectory: 92 → 172 → 182 → 187 → 191 → 195 → 200 → 206 → 209 �
 
 ## Unreleased
 
+### Compared with GNU tar, option by option
+
+- **`--remove-files` removed files that are not in the archive**: those of `--exclude`, those that could not be read, and the archive
+  itself if it was in the directory. Also when the compressor had failed. Now only what is in the archive goes, after it is complete.
+- **`--diff -C DIR` compared nothing** and said that all is the same. It knows types, owners, modes, times and links now.
+- **Files with holes from archives in the format `posix`** were unpacked with their map as content.
+- **`--mode=0600` did nothing**, `--owner=nobody` gave the files to root, and `--checkpoint DIR` took the directory for a number.
+- `-w` asks. It did nothing.
+- File names that are not UTF-8.
+- `--newer`, `--newer-mtime`, `--exclude-ignore`, `--exclude-vcs-ignores`, `--ignore-zeros`, `--hard-dereference`, `--occurrence=N`,
+  `--backup=CONTROL`, `--suffix`, `--overwrite`, `--unlink-first`, `--recursive-unlink`, `--atime-preserve`, `--keep-newer-files`,
+  `--one-file-system`, `--totals`, `--sort=inode`, `--level=0`, `--verbatim-files-from`, `--to-command`, and all of
+  `--checkpoint-action`.
+- The formats `v7`, `oldgnu` and `posix` as GNU tar writes them, `--pax-option`, times with fractions and before 1970.
+- `--transform` with the patterns of POSIX, `\U`, numbers and scopes.
+- Patterns of `--exclude` as in GNU tar: a `/` in them, `[!a]`, `\*`.
+- Names with `\n` or `\141`, on the command line and in lists. Options in lists.
+- `--xattrs`, `--acls` and `--selinux` say that they do nothing.
+- Archives that are packed by their suffix (`.zst`, `.lz`, `.Z`), and a message for `-r` with a packed archive.
+
 ### In a real system
 
 `compare.nu` packs and unpacks a tree with GNU tar and with this one, in 60 ways. It found what the suite does not look at:
