@@ -13,11 +13,11 @@
 > monorepo.
 <!-- publish:end -->
 
-A pure-Rust `xz(1)` CLI built on top of the `liblzma` crate (which
-itself bundles upstream `xz-utils` 5.8.x). Aims to be drop-in
+An `xz(1)` command line in Rust. **The compression itself is still the C library liblzma**, by way of
+the `liblzma` crate, which bundles upstream's `xz-utils` 5.8.x. Aims to be drop-in
 compatible with the upstream binary on the surface area exercised by
-xz's own test suite. Passes **117/117** Nix checks built from the
-upstream test artifacts plus four oxidized-xz–specific checks.
+xz's own test suite. Of 117 Nix checks 116 pass and one skips itself. 12 of them are unit tests
+of liblzma, so they say nothing about the code here, and four are not from upstream.
 
 ## Building
 
@@ -138,10 +138,8 @@ Strms  Blocks   Compressed Uncompressed  Ratio  Check   Filename
     1       1         80 B         24 B  3.333  CRC64   h.xz
 ```
 
-Counts streams by scanning for the xz header magic, decodes through
-`io::sink()` to compute the uncompressed size, and reads the
-integrity-check ID from the stream-flags byte. With `-lv` and
-multiple files, a totals line is appended.
+Reads the index at the end of each stream, as upstream does, so nothing is unpacked. With more than one
+file there is a line with the totals. Compared with xz 5.8.4 for all files of its test suite.
 
 ### `-dfc` passthrough
 
@@ -195,8 +193,7 @@ same liblzma C code.
 ## Known limitations / future work
 
 - Lzip compression (currently decode-only).
-- Per-block detail in `--list -v` (`-vv` upstream walks the index
-  records; we report one block per stream as a coarse approximation).
+- The details of `--list -v` and `-vv`: they print the same as without.
 - A `--robot` machine-readable list output.
 - True libFuzzer integration — the in-tree `oxidized-xz-fuzz` derivation
   only does corpus-replay + prefix-truncation + 1-byte-flip mutation.

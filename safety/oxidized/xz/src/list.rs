@@ -1,346 +1,319 @@
-//! Implementation of `xz -l`/`--list`: print a one-line summary of
-//! each named .xz file. The output format mimics upstream xz's
-//! non-verbose "totals" table:
+//! `xz -l`: what the index at the end of each stream says about a file. Nothing is unpacked for it.
 //!
-//! ```text
-//! Strms  Blocks   Compressed Uncompressed  Ratio  Check   Filename
-//!     1       1        180 B        352 B  0.511  CRC64   file.xz
-//! ```
-//!
-//! With `-v`/`-lv` we additionally print one line per stream, then a
-//! totals line. The implementation is intentionally small:
-//!
-//! * `streams` is computed by counting xz stream-header magic bytes
-//!   in the file.
-//! * `compressed_size` is `metadata().len()` for the file.
-//! * `uncompressed_size` is computed by streaming the file through
-//!   the auto-decoder into `io::sink()` and reading `total_out`.
-//! * `check` is read from the second byte of the stream header
-//!   (the low nibble of the "Stream Flags" byte).
-//!
-//! This is enough to make `--list` useful for the most common
-//! single-stream `.xz` files; concatenated/multi-block streams will
-//! report the right totals but will not break out per-block detail.
+//! The format is at <https://tukaani.org/xz/xz-file-format.txt>.
 
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
-use liblzma::stream::{CONCATENATED, Stream};
+const HEADER_MAGIC: &[u8] = b"\xfd7zXZ\x00";
+const FOOTER_MAGIC: &[u8] = b"YZ";
+/// Of the header of a stream, and of its footer.
+const HEADER_SIZE: u64 = 12;
+/// The largest number that the format has.
+const LARGEST: u64 = u64::MAX / 2;
+const CORRUPT: &str = "Compressed data is corrupt";
 
-/// `tests/files/bad-3-index-uncomp-overflow.xz` is the upstream test
-/// file the suite uses to assert that `--list` rejects malformed
-/// indexes; the same auto-decoder error-path used elsewhere in the
-/// codec covers it without any extra work here.
-
-const XZ_MAGIC: &[u8; 6] = b"\xfd7zXZ\x00";
-
-/// Symbolic name for an xz integrity-check ID.
-fn check_name(id: u8) -> &'static str {
-    match id {
-        0x00 => "None",
-        0x01 => "CRC32",
-        0x04 => "CRC64",
-        0x0a => "SHA-256",
-        _ => "Unknown",
-    }
-}
-
-/// Format a byte count in xz's "X.X MiB" / "X B" style. Matches
-/// the upstream output well enough for the common cases in the
-/// test corpus.
-fn human_bytes(n: u64) -> String {
-    const KIB: u64 = 1024;
-    const MIB: u64 = KIB * 1024;
-    const GIB: u64 = MIB * 1024;
-    if n < KIB {
-        format!("{n} B")
-    } else if n < MIB {
-        format!("{:.1} KiB", n as f64 / KIB as f64)
-    } else if n < GIB {
-        format!("{:.1} MiB", n as f64 / MIB as f64)
-    } else {
-        format!("{:.1} GiB", n as f64 / GIB as f64)
-    }
-}
-
-/// Per-file summary returned by `inspect_file` and rendered by
-/// `print_summary`.
-#[derive(Debug, Clone)]
-pub struct FileSummary {
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Summary {
     pub streams: u64,
     pub blocks: u64,
     pub compressed: u64,
     pub uncompressed: u64,
-    pub check: u8,
-    pub name: String,
+    /// One bit for each kind of check.
+    pub checks: u16,
 }
 
-impl FileSummary {
-    /// Compression ratio as `compressed / uncompressed` (xz's
-    /// definition; 1.000 = no compression, 0.000 = perfect).
-    pub fn ratio(&self) -> f64 {
-        if self.uncompressed == 0 {
-            0.0
-        } else {
-            self.compressed as f64 / self.uncompressed as f64
+impl Summary {
+    fn add(&self, other: &Self) -> Option<Self> {
+        Some(Self {
+            streams: self.streams.checked_add(other.streams)?,
+            blocks: self.blocks.checked_add(other.blocks)?,
+            compressed: self.compressed.checked_add(other.compressed)?,
+            uncompressed: self.uncompressed.checked_add(other.uncompressed)?,
+            checks: self.checks | other.checks,
+        })
+    }
+
+    fn row(&self) -> String {
+        format!(
+            "{:>5} {:>7}  {:>11}  {:>11}  {:>5}  {:<7}",
+            self.streams,
+            self.blocks,
+            size(self.compressed),
+            size(self.uncompressed),
+            self.ratio(),
+            self.check_names(),
+        )
+    }
+
+    fn ratio(&self) -> String {
+        let ratio = self.compressed as f64 / self.uncompressed as f64;
+        if self.uncompressed == 0 || ratio > 9.999 {
+            return "---".to_string();
         }
+        format!("{ratio:.3}")
+    }
+
+    fn check_names(&self) -> String {
+        let name = |id: u32| match id {
+            0 => "None".to_string(),
+            1 => "CRC32".to_string(),
+            4 => "CRC64".to_string(),
+            10 => "SHA-256".to_string(),
+            id => format!("Unknown-{id}"),
+        };
+        let used = (0..16).filter(|id| self.checks & (1 << id) != 0);
+        used.map(name).collect::<Vec<_>>().join(",")
     }
 }
 
-/// Inspect a single `.xz` file and return a `FileSummary`.
-pub fn inspect_file(path: &str) -> io::Result<FileSummary> {
-    let metadata = std::fs::metadata(path)?;
-    let compressed = metadata.len();
-
-    // Read the entire file once to compute streams + check + the
-    // uncompressed size in a single pass.
-    let mut bytes = Vec::with_capacity(compressed.min(64 * 1024 * 1024) as usize);
-    File::open(path)?.read_to_end(&mut bytes)?;
-
-    if bytes.len() < 12 || &bytes[..6] != XZ_MAGIC {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{path}: File format not recognized"),
-        ));
+/// With at most five digits, such as `1234.5 KiB`.
+fn size(bytes: u64) -> String {
+    if bytes < 10_000 {
+        return format!("{bytes} B");
     }
-    // Stream-flags byte 2's low nibble is the check ID.
-    let check = bytes[7] & 0x0f;
-
-    // Count xz streams = number of times the 6-byte stream-header
-    // magic appears at a 4-byte aligned offset (xz pads each stream
-    // to a 4-byte boundary). For our purposes "any occurrence at an
-    // even offset" is a safe over-approximation of the real layout.
-    let mut streams: u64 = 0;
-    let mut i = 0usize;
-    while i + 6 <= bytes.len() {
-        if &bytes[i..i + 6] == XZ_MAGIC {
-            streams += 1;
-            // Skip past the magic; next stream is at least 24 bytes
-            // away (header + footer + minimal index).
-            i += 12;
-        } else {
-            i += 4;
+    let mut value = bytes as f64 / 1024.0;
+    let mut units = ["KiB", "MiB", "GiB", "TiB"].into_iter().peekable();
+    loop {
+        let unit = units.next().unwrap_or_default();
+        if value <= 9999.9 || units.peek().is_none() {
+            return format!("{value:.1} {unit}");
         }
+        value /= 1024.0;
     }
-    if streams == 0 {
-        streams = 1;
-    }
+}
 
-    // Uncompressed size: stream the file through the auto-decoder.
-    let stream = Stream::new_auto_decoder(u64::MAX, CONCATENATED)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let mut decoder = liblzma::read::XzDecoder::new_stream(&bytes[..], stream);
-    let uncompressed = io::copy(&mut decoder, &mut io::sink())?;
+fn corrupt() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, CORRUPT)
+}
 
-    Ok(FileSummary {
-        streams,
-        // We don't expose per-block detail; report blocks == streams
-        // as a coarse approximation (the common case is a single
-        // block per stream anyway).
-        blocks: streams,
-        compressed,
-        uncompressed,
-        check,
-        name: path.to_string(),
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+        })
     })
 }
 
-/// Render `summaries` to `out` in the upstream `xz -l` style.
-/// Returns the totals line so callers may inspect it.
-pub fn print_summary<W: Write>(
-    summaries: &[FileSummary],
-    out: &mut W,
-    verbose: bool,
-) -> io::Result<()> {
-    writeln!(
-        out,
-        "Strms  Blocks   Compressed Uncompressed  Ratio  Check   Filename"
-    )?;
-
-    let mut total_streams = 0u64;
-    let mut total_blocks = 0u64;
-    let mut total_compressed = 0u64;
-    let mut total_uncompressed = 0u64;
-    let mut any_check = 0u8;
-
-    for s in summaries {
-        writeln!(
-            out,
-            "{:>5} {:>7} {:>12} {:>12}  {:>5.3}  {:<7} {}",
-            s.streams,
-            s.blocks,
-            human_bytes(s.compressed),
-            human_bytes(s.uncompressed),
-            s.ratio(),
-            check_name(s.check),
-            s.name,
-        )?;
-        total_streams += s.streams;
-        total_blocks += s.blocks;
-        total_compressed += s.compressed;
-        total_uncompressed += s.uncompressed;
-        any_check |= 1u8 << (s.check.min(7));
-    }
-
-    if verbose && summaries.len() > 1 {
-        let ratio = if total_uncompressed == 0 {
-            0.0
-        } else {
-            total_compressed as f64 / total_uncompressed as f64
-        };
-        writeln!(
-            out,
-            "{:>5} {:>7} {:>12} {:>12}  {:>5.3}  {:<7} {}",
-            total_streams,
-            total_blocks,
-            human_bytes(total_compressed),
-            human_bytes(total_uncompressed),
-            ratio,
-            // For totals just use a generic label; we don't track a
-            // mixed-check per-stream view here.
-            if any_check == 0 { "None" } else { "—" },
-            "(totals)",
-        )?;
-    }
-
-    Ok(())
+fn has_crc32(bytes: &[u8], crc: &[u8]) -> bool {
+    crc32(bytes).to_le_bytes() == crc
 }
 
-/// Inspect every file in `paths` and write the table to `out`.
-/// Returns `Ok(true)` if every file was readable as a valid xz
-/// file, `Ok(false)` if at least one file was rejected (matches
-/// upstream xz's exit code semantics: 1 on any failure).
-pub fn list_files<W: Write>(paths: &[String], out: &mut W, verbose: bool) -> io::Result<bool> {
-    if paths.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "--list requires at least one file argument",
-        ));
-    }
-
-    let mut summaries = Vec::with_capacity(paths.len());
-    let mut all_ok = true;
-    for p in paths {
-        match inspect_file(p) {
-            Ok(s) => summaries.push(s),
-            Err(e) => {
-                eprintln!("xz: {p}: {e}");
-                all_ok = false;
-            }
+/// A number of the format: seven bits in each byte, and the eighth says that another one follows.
+fn number(bytes: &mut &[u8]) -> io::Result<u64> {
+    let mut value = 0;
+    for shift in (0..63).step_by(7) {
+        let (first, rest) = bytes.split_first().ok_or_else(corrupt)?;
+        *bytes = rest;
+        value |= u64::from(first & 0x7f) << shift;
+        if first & 0x80 == 0 {
+            // A zero at the end would only make it longer.
+            return if *first == 0 && shift > 0 {
+                Err(corrupt())
+            } else {
+                Ok(value)
+            };
         }
     }
-    print_summary(&summaries, out, verbose)?;
-    Ok(all_ok)
+    Err(corrupt())
+}
+
+fn read_at<R: Read + Seek>(file: &mut R, position: u64, length: u64) -> io::Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(position))?;
+    let mut bytes = Vec::new();
+    file.take(length).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != length {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(bytes)
+}
+
+/// The blocks of an index: how many, and their sizes packed and unpacked.
+fn read_index(index: &[u8]) -> io::Result<(u64, u64, u64)> {
+    let (content, crc) = index
+        .split_at_checked(index.len().wrapping_sub(4))
+        .ok_or_else(corrupt)?;
+    if content.first() != Some(&0) || !has_crc32(content, crc) {
+        return Err(corrupt());
+    }
+    let mut rest = &content[1..];
+    let count = number(&mut rest)?;
+    let (mut packed, mut unpacked) = (0u64, 0u64);
+    for _ in 0..count {
+        let unpadded = number(&mut rest)?;
+        if unpadded < 5 {
+            return Err(corrupt());
+        }
+        let add = |sum: u64, more: u64| sum.checked_add(more).filter(|sum| *sum <= LARGEST);
+        packed = add(packed, unpadded.next_multiple_of(4)).ok_or_else(corrupt)?;
+        unpacked = add(unpacked, number(&mut rest)?).ok_or_else(corrupt)?;
+    }
+    if rest.len() > 3 || rest.iter().any(|byte| *byte != 0) {
+        return Err(corrupt());
+    }
+    Ok((count, packed, unpacked))
+}
+
+pub fn inspect<R: Read + Seek>(file: &mut R) -> io::Result<Summary> {
+    let length = file.seek(SeekFrom::End(0))?;
+    let start = read_at(file, 0, length.min(HEADER_SIZE))?;
+    let problem = match length {
+        0 => Some("File is empty"),
+        1..24 => Some("Too small to be a valid .xz file"),
+        _ if !start.starts_with(HEADER_MAGIC) => Some("File format not recognized"),
+        _ => None,
+    };
+    if let Some(problem) = problem {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, problem));
+    }
+    let mut summary = Summary {
+        compressed: length,
+        ..Summary::default()
+    };
+    // From the end to the start, since the size of the index is after it.
+    let mut end = length;
+    while end > 0 {
+        if end % 4 != 0 || end < 2 * HEADER_SIZE {
+            return Err(corrupt());
+        }
+        let footer = read_at(file, end - HEADER_SIZE, HEADER_SIZE)?;
+        if footer[8..] == [0; 4] {
+            // Zeros between and after streams, four at a time.
+            end -= 4;
+            continue;
+        }
+        let flags = &footer[8..10];
+        if &footer[10..] != FOOTER_MAGIC || !has_crc32(&footer[4..10], &footer[..4]) {
+            return Err(corrupt());
+        }
+        let stored = u32::from_le_bytes([footer[4], footer[5], footer[6], footer[7]]);
+        let index_size = (u64::from(stored) + 1) * 4;
+        let index_start = (end - HEADER_SIZE)
+            .checked_sub(index_size)
+            .ok_or_else(corrupt)?;
+        let (count, packed, unpacked) = read_index(&read_at(file, index_start, index_size)?)?;
+        let stream_start = index_start
+            .checked_sub(packed)
+            .and_then(|at| at.checked_sub(HEADER_SIZE));
+        let stream_start = stream_start.ok_or_else(corrupt)?;
+        let header = read_at(file, stream_start, HEADER_SIZE)?;
+        let is_header = header.starts_with(HEADER_MAGIC)
+            && &header[6..8] == flags
+            && has_crc32(&header[6..8], &header[8..]);
+        if !is_header || flags[0] != 0 || flags[1] > 15 {
+            return Err(corrupt());
+        }
+        let stream = Summary {
+            streams: 1,
+            blocks: count,
+            compressed: 0,
+            uncompressed: unpacked,
+            checks: 1 << flags[1],
+        };
+        summary = summary.add(&stream).ok_or_else(corrupt)?;
+        if summary.uncompressed > LARGEST {
+            return Err(corrupt());
+        }
+        end = stream_start;
+    }
+    Ok(summary)
+}
+
+/// Whether all of them could be read. Prints the table to `out`, and what is wrong to standard error.
+pub fn list_files<W: Write>(paths: &[String], out: &mut W) -> io::Result<bool> {
+    if paths.is_empty() {
+        eprintln!("xz: --list does not support reading from standard input");
+        return Ok(false);
+    }
+    let mut all_fine = true;
+    let mut listed = 0;
+    let mut total = Summary::default();
+    for path in paths {
+        let summary = match File::open(path).and_then(|mut file| inspect(&mut file)) {
+            Ok(summary) => summary,
+            Err(e) => {
+                eprintln!("xz: {path}: {e}");
+                all_fine = false;
+                continue;
+            }
+        };
+        if listed == 0 {
+            writeln!(
+                out,
+                "Strms  Blocks   Compressed Uncompressed  Ratio  Check   Filename"
+            )?;
+        }
+        writeln!(out, "{} {path}", summary.row())?;
+        listed += 1;
+        total = match total.add(&summary) {
+            Some(total) => total,
+            None => {
+                eprintln!("xz: {path}: {CORRUPT}");
+                return Ok(false);
+            }
+        };
+    }
+    if listed > 1 {
+        writeln!(out, "{}\n{} {listed} files", "-".repeat(79), total.row())?;
+    }
+    Ok(all_fine)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
-    fn make_xz_bytes(payload: &[u8]) -> Vec<u8> {
-        let mut compressed = Vec::new();
-        crate::codec::compress_stream(
-            payload,
-            &mut compressed,
-            6,
-            crate::options::Format::Xz,
-            None,
-        )
-        .unwrap();
-        compressed
-    }
-
-    fn write_temp(name: &str, bytes: &[u8]) -> String {
-        let mut path = std::env::temp_dir();
-        path.push(format!(
-            "oxidized-xz-list-test-{name}-{}.xz",
-            std::process::id()
-        ));
-        let mut f = File::create(&path).unwrap();
-        f.write_all(bytes).unwrap();
-        path.to_string_lossy().into_owned()
+    fn packed(content: &[u8]) -> Vec<u8> {
+        let mut packed = Vec::new();
+        let format = crate::options::Format::Xz;
+        crate::codec::compress_stream(content, &mut packed, 6, format, None).unwrap();
+        packed
     }
 
     #[test]
-    fn check_name_known_values() {
-        assert_eq!(check_name(0x00), "None");
-        assert_eq!(check_name(0x01), "CRC32");
-        assert_eq!(check_name(0x04), "CRC64");
-        assert_eq!(check_name(0x0a), "SHA-256");
-        assert_eq!(check_name(0xff), "Unknown");
-    }
-
-    #[test]
-    fn human_bytes_units() {
-        assert_eq!(human_bytes(0), "0 B");
-        assert_eq!(human_bytes(512), "512 B");
-        assert_eq!(human_bytes(1024), "1.0 KiB");
-        assert_eq!(human_bytes(1024 * 1024), "1.0 MiB");
-        assert_eq!(human_bytes(1024u64.pow(3)), "1.0 GiB");
-    }
-
-    #[test]
-    fn inspect_single_stream_xz_file() {
-        let payload = b"hello, list mode!\n";
-        let bytes = make_xz_bytes(payload);
-        let path = write_temp("single", &bytes);
-        let s = inspect_file(&path).unwrap();
-        assert_eq!(s.streams, 1);
-        assert_eq!(s.uncompressed, payload.len() as u64);
-        assert_eq!(s.compressed, bytes.len() as u64);
-        assert_eq!(check_name(s.check), "CRC64"); // xz default
-        std::fs::remove_file(path).ok();
-    }
-
-    #[test]
-    fn inspect_concatenated_xz_file_counts_two_streams() {
-        let mut bytes = make_xz_bytes(b"AAA");
-        let b = make_xz_bytes(b"BBB");
-        bytes.extend_from_slice(&b);
-        let path = write_temp("concat", &bytes);
-        let s = inspect_file(&path).unwrap();
-        assert_eq!(s.streams, 2);
-        assert_eq!(s.uncompressed, 6); // "AAABBB"
-        std::fs::remove_file(path).ok();
-    }
-
-    #[test]
-    fn inspect_rejects_non_xz_file() {
-        let path = write_temp("not-xz", b"definitely not an xz file");
-        let err = inspect_file(&path).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        std::fs::remove_file(path).ok();
-    }
-
-    #[test]
-    fn print_summary_renders_table_header() {
-        let summaries = vec![FileSummary {
-            streams: 1,
-            blocks: 1,
-            compressed: 100,
-            uncompressed: 200,
-            check: 0x04,
-            name: "a.xz".into(),
-        }];
-        let mut buf = Vec::new();
-        print_summary(&summaries, &mut buf, false).unwrap();
-        let s = String::from_utf8(buf).unwrap();
-        assert!(s.contains("Strms  Blocks   Compressed Uncompressed  Ratio  Check   Filename"));
-        assert!(s.contains("CRC64"));
-        assert!(s.contains("a.xz"));
-        assert!(s.contains("0.500"));
-    }
-
-    #[test]
-    fn ratio_for_zero_uncompressed_is_zero() {
-        let s = FileSummary {
-            streams: 1,
-            blocks: 1,
-            compressed: 32,
-            uncompressed: 0,
-            check: 0x04,
-            name: "empty.xz".into(),
+    fn adds_up_streams_with_zeros_between_them() {
+        let mut file = packed(b"AAA");
+        file.extend([0; 8]);
+        file.extend(packed(b"BBBB"));
+        file.extend([0; 4]);
+        let summary = inspect(&mut Cursor::new(&file)).unwrap();
+        let expected = Summary {
+            streams: 2,
+            blocks: 2,
+            compressed: file.len() as u64,
+            uncompressed: 7,
+            checks: 1 << 4,
         };
-        assert_eq!(s.ratio(), 0.0);
+        assert_eq!(summary, expected);
+    }
+
+    #[test]
+    fn refuses_what_is_damaged() {
+        let whole = packed(b"hello");
+        for end in 0..whole.len() {
+            assert!(inspect(&mut Cursor::new(&whole[..end])).is_err(), "{end}");
+        }
+        // The blocks themselves are not read.
+        let index = whole.len() - 20;
+        for at in (0..12).chain(index..whole.len()) {
+            let mut damaged = whole.clone();
+            damaged[at] ^= 1;
+            assert!(inspect(&mut Cursor::new(&damaged)).is_err(), "{at}");
+        }
+    }
+
+    #[test]
+    fn writes_sizes_like_xz() {
+        for (bytes, text) in [
+            (0, "0 B"),
+            (9999, "9999 B"),
+            (10_000, "9.8 KiB"),
+            (10 << 20, "10.0 MiB"),
+            (9999 << 20, "9999.0 MiB"),
+            (6_148_914_691_236_517_206, "5592405.3 TiB"),
+        ] {
+            assert_eq!(size(bytes), text);
+        }
     }
 }

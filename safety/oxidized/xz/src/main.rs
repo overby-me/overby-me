@@ -68,7 +68,7 @@ fn main() {
     let opts = parse_args();
 
     if opts.mode == Mode::List {
-        match list_files(&opts.files, &mut io::stdout().lock(), opts.verbose) {
+        match list_files(&opts.files, &mut io::stdout().lock()) {
             Ok(true) => {}
             Ok(false) => process::exit(1),
             Err(e) => {

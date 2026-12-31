@@ -6,6 +6,9 @@ All notable changes to `oxidized-xz`. Trajectory:
 
 ## Unreleased
 
+- `-l` reads the index of a file instead of unpacking it. The number of blocks is right, there is a line with the totals, and the table is
+  the one of xz 5.8.4.
+
 ### Round 5 — full upstream parity (and a Round-2 correction)
 
 Two real gaps remained before this round, both surfaced by repeated
