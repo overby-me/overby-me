@@ -27,8 +27,8 @@ pub struct ComsubParseResult {
 /// C bash's `parse_comsub`/`xparse_dolparen` which calls `yyparse()`.
 ///
 /// `input` is the text starting AFTER the `$(` — i.e. the first char is the
-/// beginning of the command.  `in_dquote` indicates whether the `$(` appeared
-/// inside double quotes (needed for `}` handling inside `${...}`).
+/// beginning of the command.  `in_brace_word` indicates whether the `$(` appeared
+/// in the word of a `${...}` in double quotes, which a `}` can end.
 ///
 /// `aliases` and flags are forwarded to the validation sub-parser.
 pub fn parse_comsub(
@@ -36,14 +36,14 @@ pub fn parse_comsub(
     aliases: HashMap<String, String>,
     _expand_aliases: bool,
     _posix_mode: bool,
-    in_dquote: bool,
+    in_brace_word: bool,
     line_offset: usize,
 ) -> ComsubParseResult {
     // Phase 1: character-level scan to find the comsub boundary.
     // This is the old proven approach that correctly handles quotes, case/esac,
     // heredocs, nested $(), `}` inside ${...}, etc.
     let chars: Vec<char> = input.chars().collect();
-    let boundary = find_comsub_boundary(&chars, in_dquote, &aliases, line_offset);
+    let boundary = find_comsub_boundary(&chars, in_brace_word, &aliases, line_offset);
 
     match boundary {
         ComsubBoundary::Closed {
@@ -113,6 +113,21 @@ enum ComsubBoundary {
     SilentClose { chars_scanned: usize },
 }
 
+/// Whether a command can start after this, or only an argument.
+fn is_command_position(before: &str) -> bool {
+    let before = before.trim_end_matches([' ', '\t']);
+    let last_word = before
+        .rsplit(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    before.is_empty()
+        || before.ends_with(['\n', ';', '&', '|', '(', ')', '{', '!', '`'])
+        || matches!(
+            last_word,
+            "then" | "do" | "else" | "elif" | "if" | "while" | "until" | "time"
+        )
+}
+
 /// Character-level scan to find the comsub boundary.  This is the battle-tested
 /// scanner that handles all the tricky edge cases (quotes, case/esac, heredocs,
 /// `}` inside `${...}`, nested `$()`, backticks, comments, etc.).
@@ -121,13 +136,15 @@ enum ComsubBoundary {
 /// so that heredoc warnings report correct line numbers relative to the script.
 fn find_comsub_boundary(
     chars: &[char],
-    in_dquote: bool,
+    in_brace_word: bool,
     aliases: &HashMap<String, String>,
     line_offset: usize,
 ) -> ComsubBoundary {
     let mut i = 0;
     let mut depth = 1i32;
     let mut brace_depth = 0i32;
+    // Those of groups and of `{a,b}`, not of `${a}`.
+    let mut open_braces = 0u32;
     let mut cmd = String::new();
     let mut case_depth = 0i32;
     let mut case_paren_depth = Vec::<i32>::new();
@@ -227,6 +244,25 @@ fn find_comsub_boundary(
                             let mut inner_depth = 1i32;
                             while i < chars.len() && inner_depth > 0 {
                                 match chars[i] {
+                                    // Braces in quotes are not counted.
+                                    '\\' | '"' => {
+                                        let is_quote = chars[i] == '"';
+                                        cmd.push(chars[i]);
+                                        i += 1;
+                                        while is_quote && i < chars.len() && chars[i] != '"' {
+                                            if chars[i] == '\\' && i + 1 < chars.len() {
+                                                cmd.push(chars[i]);
+                                                i += 1;
+                                            }
+                                            cmd.push(chars[i]);
+                                            i += 1;
+                                        }
+                                        if i < chars.len() {
+                                            cmd.push(chars[i]);
+                                            i += 1;
+                                        }
+                                        continue;
+                                    }
                                     '{' => inner_depth += 1,
                                     '}' => {
                                         inner_depth -= 1;
@@ -301,7 +337,9 @@ fn find_comsub_boundary(
             '}' if brace_depth > 0 => {
                 brace_depth -= 1;
             }
-            '}' if in_dquote && depth == 1 => {
+            '{' if depth == 1 => open_braces += 1,
+            '}' if depth == 1 && open_braces > 0 => open_braces -= 1,
+            '}' if in_brace_word && depth == 1 => {
                 return ComsubBoundary::SilentClose { chars_scanned: i };
             }
             '$' if i + 1 < chars.len() && chars[i + 1] == '{' => {
@@ -616,10 +654,18 @@ fn find_comsub_boundary(
                 word.push(chars[i]);
                 i += 1;
             }
+            let starts_word = cmd
+                .chars()
+                .last()
+                .is_none_or(|c| c.is_whitespace() || ";&|(){}`!".contains(c));
+            if !starts_word {
+                cmd.push_str(&word);
+                continue;
+            }
             // Resolve aliases so that e.g. `alias switch=case` is tracked
             let effective = aliases.get(word.as_str()).map(|v| v.trim().to_string());
             let kw = effective.as_deref().unwrap_or(word.as_str());
-            if kw == "case" {
+            if kw == "case" && is_command_position(&cmd) {
                 case_depth += 1;
                 case_paren_depth.push(depth);
                 case_action_stack.push(in_case_action);
@@ -823,7 +869,7 @@ impl Parser {
         std::mem::take(&mut self.lexer.heredoc_eof_warnings)
     }
 
-    fn skip_newlines(&mut self) {
+    pub fn skip_newlines(&mut self) {
         while self.current == Token::Newline {
             self.advance();
         }
@@ -1000,6 +1046,38 @@ impl Parser {
         }
     }
 
+    /// The commands up to the end of the line. A shell runs none of them before it has read them all, so with a syntax
+    /// error in the last one nothing has happened yet. Nothing is returned if no command starts here.
+    pub fn parse_line(&mut self) -> Result<Program, String> {
+        let mut commands = Vec::new();
+        self.skip_newlines();
+        loop {
+            let command = self.parse_complete_command_pub()?;
+            let start = &command.list.first;
+            if !start.negated && !start.timed && is_empty(&start.commands[0]) {
+                if commands.is_empty() {
+                    return Ok(commands);
+                }
+                return Err(self.unexpected_token());
+            }
+            commands.push(command);
+            self.eat(&Token::Semi);
+            if matches!(self.current, Token::Newline | Token::Eof) {
+                return Ok(commands);
+            }
+        }
+    }
+
+    fn unexpected_token(&self) -> String {
+        match self.current {
+            Token::Eof => "syntax error: unexpected end of file".to_string(),
+            _ => format!(
+                "syntax error near unexpected token `{}'",
+                self.current_token_str()
+            ),
+        }
+    }
+
     /// Parse a single complete command (public wrapper for incremental loop).
     /// Does NOT consume the trailing terminator, so the caller can sync aliases
     /// before the next token is read.
@@ -1132,14 +1210,17 @@ impl Parser {
                 false
             }
             _ => {
-                // Check for missing command separator: if the next token could start
-                // a new command (brace group, keyword, word) without a terminator,
-                // it's a syntax error
-                if self.is_keyword("{") || self.is_keyword("(") {
-                    return Err(format!(
-                        "syntax error near unexpected token `{}'",
-                        if self.is_keyword("{") { "{" } else { "(" }
-                    ));
+                // Without a separator only the end of what this command is in can follow, as in `if a; then (b) fi`.
+                let is_end = self.current == Token::Eof
+                    || consume_terminator
+                        && (matches!(
+                            self.current,
+                            Token::RParen | Token::DSemi | Token::SemiAmp | Token::DSemiAmp
+                        ) || ["}", "fi", "done", "esac", "then", "else", "elif", "do"]
+                            .iter()
+                            .any(|word| self.is_keyword(word)));
+                if !is_end {
+                    return Err(self.unexpected_token());
                 }
                 false
             }
@@ -1285,6 +1366,9 @@ impl Parser {
             };
             self.skip_newlines();
             let pipeline = self.parse_pipeline()?;
+            if !pipeline.negated && !pipeline.timed && is_empty(&pipeline.commands[0]) {
+                return Err(self.unexpected_token());
+            }
             rest.push((op, pipeline));
         }
 
@@ -1337,6 +1421,15 @@ impl Parser {
         }
 
         let first = self.parse_command()?;
+        let has_no_left_side = !negated && !timed && is_empty(&first);
+        if has_no_left_side
+            && matches!(
+                self.current,
+                Token::Pipe | Token::PipeAmp | Token::AndIf | Token::OrIf | Token::Amp
+            )
+        {
+            return Err(self.unexpected_token());
+        }
         let mut commands = vec![first];
         let mut pipe_stderr = Vec::new();
 
@@ -1345,7 +1438,11 @@ impl Parser {
             pipe_stderr.push(is_pipe_amp);
             self.advance();
             self.skip_newlines();
-            commands.push(self.parse_command()?);
+            let command = self.parse_command()?;
+            if is_empty(&command) {
+                return Err(self.unexpected_token());
+            }
+            commands.push(command);
         }
 
         Ok(Pipeline {
@@ -2048,14 +2145,22 @@ impl Parser {
     /// Read a regex pattern for `[[ x =~ pattern ]]`.
     /// Regex patterns can contain ( ) | which are normally special tokens,
     /// so we read raw text from the lexer until we hit ]], &&, or ||.
+    /// A space or a `)` ends it as well, unless there is a parenthesis open in it.
     fn read_cond_pattern(&mut self) -> Result<Word, String> {
         let mut parts: Word = Vec::new();
         // Consume tokens and raw text until ]], &&, ||
         // This handles extglob patterns like +(foo|bar) and regex patterns
         // Preserve word parts for proper variable expansion
         let mut first = true;
+        let mut depth = 0usize;
         loop {
             if self.is_keyword("]]") || self.current == Token::Eof {
+                break;
+            }
+            if depth == 0
+                && (self.current == Token::RParen
+                    || (!first && self.lexer.had_whitespace_before_token))
+            {
                 break;
             }
             if matches!(self.current, Token::AndIf | Token::OrIf) {
@@ -2073,10 +2178,12 @@ impl Parser {
                 }
                 Token::LParen => {
                     parts.push(WordPart::Literal("(".to_string()));
+                    depth += 1;
                     self.advance();
                 }
                 Token::RParen => {
                     parts.push(WordPart::Literal(")".to_string()));
+                    depth -= 1;
                     self.advance();
                 }
                 Token::Pipe => {
@@ -2095,7 +2202,10 @@ impl Parser {
             }
         }
         if parts.is_empty() {
-            return Err("expected pattern in conditional".to_string());
+            let token = self.current_token_desc();
+            return Err(self.cond_error(&format!(
+                "syntax error in conditional expression: unexpected token `{token}'"
+            )));
         }
         Ok(parts)
     }
@@ -3111,6 +3221,11 @@ impl Parser {
         }
 
         // Consume the closing )
+        if self.current == Token::Eof {
+            return Err(
+                "\x01RECOVERABLE\x01unexpected EOF while looking for matching `)'".to_string(),
+            );
+        }
         self.eat(&Token::RParen);
         Ok(elements)
     }
@@ -3355,4 +3470,9 @@ fn is_cond_binary_op(s: &str) -> bool {
             | "-ef"
             | "=~"
     )
+}
+
+fn is_empty(command: &Command) -> bool {
+    matches!(command, Command::Simple(simple)
+        if simple.words.is_empty() && simple.assignments.is_empty() && simple.redirections.is_empty())
 }

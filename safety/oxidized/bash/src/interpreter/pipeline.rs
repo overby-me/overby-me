@@ -468,14 +468,19 @@ impl Shell {
             }
             nix::unistd::close(pipe_r).ok();
 
-            let mut s = String::from_utf8_lossy(&output).to_string();
+            let mut s = crate::builtins::raw_bytes_to_string(&output);
             // Strip trailing newlines (same as regular comsub).
             while s.ends_with('\n') {
                 s.pop();
             }
-            // Re-encode raw bytes (control chars, DEL) as PUA so they
-            // match PUA-encoded $'\NNN' values in IFS and other variables.
-            reencode_raw_bytes_as_pua(&s)
+            // Control characters have to be the same as those of $'\NNN', in IFS for example.
+            s.chars()
+                .map(|c| match c {
+                    '\t' | '\n' => c,
+                    '\x01'..='\x1f' | '\x7f' => crate::builtins::raw_byte_char(c as u8),
+                    _ => c,
+                })
+                .collect()
         }
         #[cfg(not(unix))]
         {
@@ -545,6 +550,20 @@ impl Shell {
         result
     }
 
+    /// Runs `$(< file)`, and returns its status.
+    fn print_file(&mut self, redirection: Redirection, line: usize) -> i32 {
+        self.vars.insert("LINENO".to_string(), line.to_string());
+        if let Err(message) = self.setup_redirections(&[redirection]) {
+            if !message.is_empty() {
+                eprintln!("{}: {message}", self.error_prefix());
+            }
+            return 1;
+        }
+        // Like bash, no word about a file that can be opened but not read, such as a directory.
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::stdout().lock());
+        0
+    }
+
     pub fn capture_output(&mut self, cmd_str: &str) -> String {
         #[cfg(unix)]
         {
@@ -588,7 +607,10 @@ impl Shell {
                         .unwrap_or(1);
                     self.comsub_line_offset = lineno;
                     self.in_comsub = true;
-                    let status = self.run_string(cmd_str);
+                    let status = match file_to_print(cmd_str) {
+                        Some(redirection) => self.print_file(redirection, lineno),
+                        None => self.run_string(cmd_str),
+                    };
                     std::io::Write::flush(&mut std::io::stdout()).ok();
                     std::process::exit(status);
                 }
@@ -604,12 +626,25 @@ impl Shell {
                         }
                     }
                     nix::unistd::close(pipe_r_raw).ok();
-                    if let Ok(nix::sys::wait::WaitStatus::Exited(_, code)) =
-                        nix::sys::wait::waitpid(child, None)
-                    {
+                    let code = match nix::sys::wait::waitpid(child, None) {
+                        Ok(nix::sys::wait::WaitStatus::Exited(_, code)) => Some(code),
+                        Ok(nix::sys::wait::WaitStatus::Signaled(_, signal, _)) => {
+                            Some(128 + signal as i32)
+                        }
+                        _ => None,
+                    };
+                    if let Some(code) = code {
                         self.last_status = code;
+                        self.substitution_status = Some(code);
                     }
-                    let mut s = String::from_utf8_lossy(&output).to_string();
+                    if output.contains(&0) {
+                        eprintln!(
+                            "{}: warning: command substitution: ignored null byte in input",
+                            self.error_prefix()
+                        );
+                        output.retain(|byte| *byte != 0);
+                    }
+                    let mut s = crate::builtins::raw_bytes_to_string(&output);
                     while s.ends_with('\n') {
                         s.pop();
                     }
@@ -639,33 +674,24 @@ impl Shell {
     }
 }
 
-/// Re-encode raw byte characters from external command output into PUA form.
-///
-/// Characters in U+0001..U+001F (except TAB U+0009 and LF U+000A),
-/// U+007F (DEL), and U+0080..U+00FF (Latin-1 supplement) are mapped to
-/// PUA U+E001..U+E0FF so they match PUA-encoded `$'\NNN'` values used
-/// internally by the shell for IFS splitting and other operations.
-fn reencode_raw_bytes_as_pua(s: &str) -> String {
-    let needs_reencode = s.chars().any(|c| {
-        let cp = c as u32;
-        ((1..=0x1F).contains(&cp) && cp != 0x09 && cp != 0x0A)
-            || cp == 0x7F
-            || (0x80..=0xFF).contains(&cp)
-    });
-    if !needs_reencode {
-        return s.to_string();
+/// The redirection of `< file`, if that is all there is. In `$(...)` it stands for what is in the file.
+fn file_to_print(command: &str) -> Option<Redirection> {
+    if !command.trim_start().starts_with('<') {
+        return None;
     }
-    s.chars()
-        .map(|c| {
-            let cp = c as u32;
-            if ((1..=0x1F).contains(&cp) && cp != 0x09 && cp != 0x0A)
-                || cp == 0x7F
-                || (0x80..=0xFF).contains(&cp)
-            {
-                crate::builtins::raw_byte_char(cp as u8)
-            } else {
-                c
-            }
-        })
-        .collect()
+    let mut program = Parser::new(command).parse_program().ok()?;
+    let command = program.pop().filter(|_| program.is_empty())?;
+    let mut pipeline = command.list.first;
+    if command.background || pipeline.negated || pipeline.timed || !command.list.rest.is_empty() {
+        return None;
+    }
+    let Some(Command::Simple(mut simple)) = pipeline.commands.pop() else {
+        return None;
+    };
+    if !pipeline.commands.is_empty() || !simple.words.is_empty() || !simple.assignments.is_empty() {
+        return None;
+    }
+    let redirection = simple.redirections.pop()?;
+    let reads_input = matches!(redirection.kind, RedirectKind::Input) && redirection.fd.is_none();
+    (reads_input && simple.redirections.is_empty()).then_some(redirection)
 }

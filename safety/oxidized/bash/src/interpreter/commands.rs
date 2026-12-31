@@ -544,7 +544,6 @@ impl Shell {
         crate::expand::set_noglob(self.opt_noglob);
         crate::expand::set_nullglob(self.shopt_nullglob);
         crate::expand::set_nocasematch(self.shopt_nocasematch);
-        crate::expand::set_posix_mode(self.opt_posix);
         crate::expand::set_array_expand_once(
             self.shopt_options
                 .get("array_expand_once")
@@ -820,7 +819,6 @@ impl Shell {
         crate::expand::set_noglob(self.opt_noglob);
         crate::expand::set_nullglob(self.shopt_nullglob);
         crate::expand::set_nocasematch(self.shopt_nocasematch);
-        crate::expand::set_posix_mode(self.opt_posix);
         crate::expand::set_array_expand_once(
             self.shopt_options
                 .get("array_expand_once")
@@ -1397,6 +1395,7 @@ impl Shell {
     }
 
     fn run_simple_command(&mut self, cmd: &SimpleCommand) -> i32 {
+        self.substitution_status = None;
         // Set BASH_COMMAND to the source text before expansion
         // Don't overwrite during DEBUG or ERR trap execution
         if !self.in_debug_trap && self.in_trap_handler == 0 {
@@ -1789,7 +1788,9 @@ impl Shell {
             // command substitution (if any), not 0.
             // If no command substitution ran, last_status is unchanged from
             // before the assignment — return 0 for simple assignments.
-            return if self.last_status != saved_last_status {
+            let has_status =
+                self.substitution_status.is_some() || self.expansion_error_line.is_some();
+            return if has_status || self.last_status != saved_last_status {
                 self.last_status
             } else {
                 0
@@ -4946,6 +4947,10 @@ impl Shell {
     }
 
     fn run_external(&mut self, name: &str, args: &[String], assignments: &[Assignment]) -> i32 {
+        if name.is_empty() {
+            eprintln!("{}: : command not found", self.error_prefix());
+            return 127;
+        }
         #[cfg(unix)]
         {
             use std::ffi::CString;
@@ -5043,7 +5048,8 @@ impl Shell {
                         unsafe { std::env::set_var(&resolved, &value) };
                     }
 
-                    let c_prog = match CString::new(path.as_bytes()) {
+                    crate::builtins::export_raw_bytes();
+                    let c_prog = match CString::new(crate::builtins::string_to_raw_bytes(&path)) {
                         Ok(c) => c,
                         Err(_) => {
                             eprintln!("bash: {}: argument list contains NUL byte", name);
@@ -6259,88 +6265,12 @@ impl Shell {
     }
 
     fn eval_cond_unary(&self, op: &str, val: &str) -> bool {
+        if let Some(answer) = builtins::file_test(op, val) {
+            return answer;
+        }
         match op {
             "-n" => !val.is_empty(),
             "-z" => val.is_empty(),
-            "-e" | "-a" => std::path::Path::new(val).exists(),
-            "-f" => std::path::Path::new(val).is_file(),
-            "-d" => std::path::Path::new(val).is_dir(),
-            "-L" | "-h" => std::fs::symlink_metadata(val)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false),
-            "-r" => {
-                #[cfg(unix)]
-                {
-                    nix::unistd::access(val, nix::unistd::AccessFlags::R_OK).is_ok()
-                }
-                #[cfg(not(unix))]
-                std::path::Path::new(val).exists()
-            }
-            "-w" => {
-                #[cfg(unix)]
-                {
-                    nix::unistd::access(val, nix::unistd::AccessFlags::W_OK).is_ok()
-                }
-                #[cfg(not(unix))]
-                std::path::Path::new(val).exists()
-            }
-            "-x" => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::metadata(val)
-                        .map(|m| m.permissions().mode() & 0o111 != 0)
-                        .unwrap_or(false)
-                }
-                #[cfg(not(unix))]
-                false
-            }
-            "-s" => std::fs::metadata(val).map(|m| m.len() > 0).unwrap_or(false),
-            #[cfg(unix)]
-            "-b" => {
-                use std::os::unix::fs::FileTypeExt;
-                std::fs::metadata(val).is_ok_and(|m| m.file_type().is_block_device())
-            }
-            #[cfg(unix)]
-            "-c" => {
-                use std::os::unix::fs::FileTypeExt;
-                std::fs::metadata(val).is_ok_and(|m| m.file_type().is_char_device())
-            }
-            #[cfg(unix)]
-            "-p" => {
-                use std::os::unix::fs::FileTypeExt;
-                std::fs::metadata(val).is_ok_and(|m| m.file_type().is_fifo())
-            }
-            #[cfg(unix)]
-            "-S" => {
-                use std::os::unix::fs::FileTypeExt;
-                std::fs::metadata(val).is_ok_and(|m| m.file_type().is_socket())
-            }
-            #[cfg(unix)]
-            "-u" => {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::metadata(val).is_ok_and(|m| m.permissions().mode() & 0o4000 != 0)
-            }
-            #[cfg(unix)]
-            "-g" => {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::metadata(val).is_ok_and(|m| m.permissions().mode() & 0o2000 != 0)
-            }
-            #[cfg(unix)]
-            "-k" => {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::metadata(val).is_ok_and(|m| m.permissions().mode() & 0o1000 != 0)
-            }
-            #[cfg(unix)]
-            "-O" => {
-                use std::os::unix::fs::MetadataExt;
-                std::fs::metadata(val).is_ok_and(|m| m.uid() == unsafe { libc::getuid() })
-            }
-            #[cfg(unix)]
-            "-G" => {
-                use std::os::unix::fs::MetadataExt;
-                std::fs::metadata(val).is_ok_and(|m| m.gid() == unsafe { libc::getgid() })
-            }
             "-t" => {
                 if let Ok(fd) = val.parse::<i32>() {
                     #[cfg(unix)]
@@ -6356,7 +6286,6 @@ impl Shell {
                     false // Error already handled by caller
                 }
             }
-            "-N" => std::path::Path::new(val).exists(),
             "-v" => {
                 // Variable is set — handle name[@], name[*], name[n]
                 if let Some(bracket) = val.find('[') {
@@ -6525,8 +6454,8 @@ impl Shell {
                 Ok(case_pattern_match(left, right))
             }
             "!=" => Ok(!case_pattern_match(left, right)),
-            "<" => Ok(left < right),
-            ">" => Ok(left > right),
+            "<" => Ok(builtins::collate(left, right).is_lt()),
+            ">" => Ok(builtins::collate(left, right).is_gt()),
             "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" => {
                 fn parse_cond_int(s: &str) -> Option<i64> {
                     if s.is_empty() {
@@ -6569,30 +6498,7 @@ impl Shell {
                     _ => unreachable!(),
                 })
             }
-            "-nt" => {
-                let a = std::fs::metadata(left).and_then(|m| m.modified()).ok();
-                let b = std::fs::metadata(right).and_then(|m| m.modified()).ok();
-                Ok(matches!((a, b), (Some(a), Some(b)) if a > b))
-            }
-            "-ot" => {
-                let a = std::fs::metadata(left).and_then(|m| m.modified()).ok();
-                let b = std::fs::metadata(right).and_then(|m| m.modified()).ok();
-                Ok(matches!((a, b), (Some(a), Some(b)) if a < b))
-            }
-            "-ef" => {
-                // Same device and inode
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    let a = std::fs::metadata(left).ok();
-                    let b = std::fs::metadata(right).ok();
-                    Ok(
-                        matches!((a, b), (Some(a), Some(b)) if a.dev() == b.dev() && a.ino() == b.ino()),
-                    )
-                }
-                #[cfg(not(unix))]
-                Ok(false)
-            }
+            "-nt" | "-ot" | "-ef" => Ok(builtins::compare_files(left, op, right)),
             "=~" => {
                 // Regex matching with BASH_REMATCH capture groups
                 // Preprocess: convert \X (non-special escapes) to X for regex_lite
@@ -6789,7 +6695,7 @@ pub fn case_pattern_match(text: &str, pattern: &str) -> bool {
     shell_pattern_match(text, pattern)
 }
 
-/// Decode a PUA-encoded raw byte character (U+E000..U+E0FF) back to its
+/// Decode a PUA-encoded raw byte character back to its
 /// original byte value (U+0000..U+00FF).  Non-PUA characters are returned
 /// as-is.  This allows pattern matching to treat escape-derived bytes
 /// (e.g. `$'\001'` → PUA U+E001) the same as source-literal bytes
@@ -6797,8 +6703,8 @@ pub fn case_pattern_match(text: &str, pattern: &str) -> bool {
 #[inline]
 fn decode_pua(c: char) -> char {
     let v = c as u32;
-    if (0xE000..=0xE0FF).contains(&v) {
-        char::from_u32(v - 0xE000).unwrap_or(c)
+    if (1..0x80).contains(&v.wrapping_sub(crate::builtins::RAW_BYTE_BASE)) {
+        char::from_u32(v - crate::builtins::RAW_BYTE_BASE).unwrap_or(c)
     } else {
         c
     }

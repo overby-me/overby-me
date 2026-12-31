@@ -158,7 +158,17 @@ fn parse_dollar_inner(
             // Compute line offset: count newlines before the current position
             // so heredoc warnings report correct line numbers relative to the script.
             let line_offset = chars[..*i].iter().filter(|&&c| c == '\n').count();
-            let result = parse_comsub(&remaining, aliases, false, false, in_dquote, line_offset);
+            // What is in the substitution starts anew.
+            let in_brace_word = IN_BRACE_WORD.replace(false);
+            let result = parse_comsub(
+                &remaining,
+                aliases,
+                false,
+                false,
+                in_brace_word,
+                line_offset,
+            );
+            IN_BRACE_WORD.set(in_brace_word);
 
             // Advance past the consumed characters
             *i += result.chars_consumed;
@@ -827,10 +837,7 @@ fn parse_brace_param(chars: &[char], i: &mut usize, in_dquote: bool) -> WordPart
                     if *i < chars.len() {
                         *i += 1;
                     }
-                    return WordPart::SyntaxError(format!(
-                        "${{!{}{}}}: bad substitution",
-                        name, ch
-                    ));
+                    return WordPart::BadSubstitution(format!("${{!{}{}}}", name, ch));
                 }
                 *i += 1;
                 if *i < chars.len() && chars[*i] == '}' {
@@ -850,10 +857,7 @@ fn parse_brace_param(chars: &[char], i: &mut usize, in_dquote: bool) -> WordPart
                 if *i < chars.len() {
                     *i += 1; // skip }
                 }
-                return WordPart::SyntaxError(format!(
-                    "${{!{}{}{}}}: bad substitution",
-                    name, ch, trailing
-                ));
+                return WordPart::BadSubstitution(format!("${{!{}{}{}}}", name, ch, trailing));
             }
             // Check for operator after indirect name: ${!name+word}, ${!name-word}, etc.
             if *i < chars.len() && chars[*i] != '}' {
@@ -1078,6 +1082,10 @@ fn parse_brace_param(chars: &[char], i: &mut usize, in_dquote: bool) -> WordPart
             return WordPart::SyntaxError(
                 "unexpected EOF while looking for matching `}'".to_string(),
             );
+        }
+        if matches!(op, ParamOp::None) {
+            let rest: String = chars[start_i..*i].iter().collect();
+            return WordPart::BadSubstitution(format!("${{{name}{rest}"));
         }
     }
     WordPart::Param(ParamExpr { name, op })

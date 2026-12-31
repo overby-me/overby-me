@@ -1,4 +1,5 @@
 mod arithmetic;
+mod glob;
 mod params;
 mod pattern;
 pub(crate) mod transform_helpers;
@@ -88,8 +89,6 @@ thread_local! {
     static NULLGLOB_ENABLED: RefCell<bool> = const { RefCell::new(false) };
     /// Whether nocasematch shopt is enabled (case-insensitive pattern matching)
     static NOCASEMATCH_ENABLED: RefCell<bool> = const { RefCell::new(false) };
-    /// Whether POSIX mode is enabled (disables glob expansion in $(< file*) etc.)
-    static POSIX_MODE: RefCell<bool> = const { RefCell::new(false) };
     /// Whether array_expand_once (or assoc_expand_once) is enabled — suppresses
     /// $(...) expansion in array subscripts to prevent injection.
     static ARRAY_EXPAND_ONCE: RefCell<bool> = const { RefCell::new(false) };
@@ -229,14 +228,6 @@ pub fn set_nocasematch(enabled: bool) {
 
 pub fn get_nocasematch() -> bool {
     NOCASEMATCH_ENABLED.with(|d| *d.borrow())
-}
-
-pub fn set_posix_mode(enabled: bool) {
-    POSIX_MODE.with(|d| *d.borrow_mut() = enabled);
-}
-
-pub fn get_posix_mode() -> bool {
-    POSIX_MODE.with(|d| *d.borrow())
 }
 
 pub fn set_array_expand_once(enabled: bool) {
@@ -1576,91 +1567,8 @@ fn expand_part(part: &WordPart, ctx: &ExpCtx, out: &mut Vec<Segment>, cmd_sub: C
                             out.push(Segment::Unquoted(cmd.clone()));
                             continue;
                         }
-                        let trimmed = cmd.trim();
                         if nofork_prefix.is_empty() {
-                            if let Some(file) = trimmed
-                                .strip_prefix("< ")
-                                .or_else(|| trimmed.strip_prefix("<\t"))
-                            {
-                                let file = file.trim();
-                                // Parse the filename into word parts so $var,
-                                // ${var}, $(cmd), tilde etc. are expanded.
-                                let file_parts = crate::lexer::lex_compound_array_content(file);
-                                let expanded =
-                                    expand_word_nosplit_ctx(&file_parts, ctx, &mut |c| cmd_sub(c));
-                                let expanded = expanded.trim().to_string();
-                                // Glob expansion (unless posix mode)
-                                let resolved = if !get_posix_mode()
-                                    && (expanded.contains('*')
-                                        || expanded.contains('?')
-                                        || expanded.contains('['))
-                                {
-                                    match glob::glob(&expanded) {
-                                        Ok(mut paths) => {
-                                            if let Some(Ok(p)) = paths.next() {
-                                                if paths.next().is_none() {
-                                                    p.to_string_lossy().to_string()
-                                                } else {
-                                                    expanded.clone()
-                                                }
-                                            } else {
-                                                expanded.clone()
-                                            }
-                                        }
-                                        Err(_) => expanded.clone(),
-                                    }
-                                } else {
-                                    expanded.clone()
-                                };
-                                let content_result = (|| -> Result<String, std::io::Error> {
-                                    use std::io::Read;
-                                    let f = std::fs::File::open(&resolved)?;
-                                    let meta = f.metadata()?;
-                                    let len = meta.len();
-                                    if len > 1 << 30 {
-                                        return Err(std::io::Error::other(format!(
-                                            "file too large ({} bytes)",
-                                            len
-                                        )));
-                                    }
-                                    let mut buf = Vec::with_capacity(len as usize);
-                                    f.take(1 << 30).read_to_end(&mut buf)?;
-                                    String::from_utf8(buf).map_err(|e| {
-                                        std::io::Error::new(std::io::ErrorKind::InvalidData, e)
-                                    })
-                                })();
-                                match content_result {
-                                    Ok(content) => {
-                                        s.push_str(content.trim_end_matches('\n'));
-                                    }
-                                    Err(e) => {
-                                        let prefix = EXPAND_ERROR_PREFIX.with(|p| {
-                                            let p = p.borrow();
-                                            if p.is_empty() {
-                                                "bash".to_string()
-                                            } else {
-                                                p.clone()
-                                            }
-                                        });
-                                        let msg = if let Some(code) = e.raw_os_error() {
-                                            let c_msg = unsafe { libc::strerror(code) };
-                                            if c_msg.is_null() {
-                                                e.to_string()
-                                            } else {
-                                                unsafe { std::ffi::CStr::from_ptr(c_msg) }
-                                                    .to_string_lossy()
-                                                    .to_string()
-                                            }
-                                        } else {
-                                            e.to_string()
-                                        };
-                                        eprintln!("{}: {}: {}", prefix, resolved, msg);
-                                        set_arith_error();
-                                    }
-                                }
-                            } else {
-                                s.push_str(&cmd_sub(cmd));
-                            }
+                            s.push_str(&cmd_sub(cmd));
                         } else {
                             s.push_str(&cmd_sub(&format!("{}{}", nofork_prefix, cmd)));
                             // Funsub/valuesub may have modified shell state; pick up
@@ -2685,99 +2593,7 @@ fn expand_part(part: &WordPart, ctx: &ExpCtx, out: &mut Vec<Segment>, cmd_sub: C
                 WordPart::ValueSub(_) => "\x01VALUESUB:",
                 _ => "",
             };
-            // Optimize $(< file) — read file content directly (only for regular comsub)
-            let trimmed = cmd.trim();
-            let val = if nofork_prefix.is_empty()
-                && trimmed
-                    .strip_prefix("< ")
-                    .or_else(|| trimmed.strip_prefix("<\t"))
-                    .is_some()
-            {
-                let file = trimmed
-                    .strip_prefix("< ")
-                    .or_else(|| trimmed.strip_prefix("<\t"))
-                    .unwrap()
-                    .trim();
-                // Parse the filename into word parts so that $var, ${var},
-                // $(cmd), tilde, etc. are expanded properly.
-                let file_parts = crate::lexer::lex_compound_array_content(file);
-                let expanded = expand_word_nosplit_ctx(&file_parts, ctx, &mut |c| cmd_sub(c));
-                let expanded = expanded.trim().to_string();
-                // Handle glob expansion in the filename (like bash does for
-                // $(< $TMPDIR/bashtmp.x*)) — unless in posix mode where
-                // glob expansion in redirections is disabled.
-                let resolved = if !get_posix_mode()
-                    && (expanded.contains('*') || expanded.contains('?') || expanded.contains('['))
-                {
-                    match glob::glob(&expanded) {
-                        Ok(mut paths) => {
-                            if let Some(Ok(p)) = paths.next() {
-                                // Only use glob if exactly one match
-                                if paths.next().is_none() {
-                                    p.to_string_lossy().to_string()
-                                } else {
-                                    expanded.clone()
-                                }
-                            } else {
-                                expanded.clone()
-                            }
-                        }
-                        Err(_) => expanded.clone(),
-                    }
-                } else {
-                    expanded.clone()
-                };
-                let read_result = (|| -> Result<String, std::io::Error> {
-                    use std::io::Read;
-                    let f = std::fs::File::open(&resolved)?;
-                    let meta = f.metadata()?;
-                    let len = meta.len();
-                    if len > 1 << 30 {
-                        return Err(std::io::Error::other(format!(
-                            "file too large ({} bytes)",
-                            len
-                        )));
-                    }
-                    let mut buf = Vec::with_capacity(len as usize);
-                    f.take(1 << 30).read_to_end(&mut buf)?;
-                    String::from_utf8(buf)
-                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-                })();
-                match read_result {
-                    Ok(content) => {
-                        // Strip trailing newlines (like command substitution)
-                        content.trim_end_matches('\n').to_string()
-                    }
-                    Err(e) => {
-                        // Report error for non-existent files (bash does this).
-                        // Use strerror-style message matching bash (no "os error N").
-                        let prefix = EXPAND_ERROR_PREFIX.with(|p| {
-                            let p = p.borrow();
-                            if p.is_empty() {
-                                "bash".to_string()
-                            } else {
-                                p.clone()
-                            }
-                        });
-                        let msg = if let Some(code) = e.raw_os_error() {
-                            let c_msg = unsafe { libc::strerror(code) };
-                            if c_msg.is_null() {
-                                e.to_string()
-                            } else {
-                                unsafe { std::ffi::CStr::from_ptr(c_msg) }
-                                    .to_string_lossy()
-                                    .to_string()
-                            }
-                        } else {
-                            e.to_string()
-                        };
-                        eprintln!("{}: {}: {}", prefix, resolved, msg);
-                        // Signal failure so capture_output sees exit 1.
-                        set_arith_error();
-                        String::new()
-                    }
-                }
-            } else if nofork_prefix.is_empty() {
+            let val = if nofork_prefix.is_empty() {
                 cmd_sub(cmd)
             } else {
                 cmd_sub(&format!("{}{}", nofork_prefix, cmd))
@@ -3334,6 +3150,7 @@ fn remove_quotes(s: &str) -> String {
 fn has_glob_chars(s: &str) -> bool {
     let mut prev_null = false;
     let mut prev_backslash = false;
+    let mut in_brackets = false;
     let chars: Vec<char> = s.chars().collect();
     for (i, &ch) in chars.iter().enumerate() {
         if ch == '\x00' {
@@ -3341,8 +3158,12 @@ fn has_glob_chars(s: &str) -> bool {
             prev_backslash = false;
             continue;
         }
-        if matches!(ch, '*' | '?' | '[') && !prev_null && !prev_backslash {
-            return true;
+        if !prev_null && !prev_backslash {
+            // The command `[` is not a pattern.
+            if matches!(ch, '*' | '?') || (ch == ']' && in_brackets) {
+                return true;
+            }
+            in_brackets |= ch == '[';
         }
         // Check for extglob patterns: +(, @(, ?(, !(, *(
         if matches!(ch, '+' | '@' | '?' | '!' | '*')
@@ -3992,7 +3813,8 @@ fn globstar_expand(pattern: &str) -> Vec<String> {
             let mut dir_entries: Vec<_> = rd.flatten().collect();
             dir_entries.sort_by_key(|e| e.file_name());
             for entry in dir_entries {
-                let name = entry.file_name().to_string_lossy().to_string();
+                let name =
+                    crate::builtins::raw_bytes_to_string(entry.file_name().as_encoded_bytes());
                 if name == "." || name == ".." {
                     continue;
                 }
@@ -4044,7 +3866,7 @@ fn globstar_expand(pattern: &str) -> Vec<String> {
     };
 
     if !has_real_globstar {
-        return vec![pattern.to_string()];
+        return Vec::new();
     }
 
     // Normalize: collapse consecutive ** segments
@@ -4089,7 +3911,7 @@ fn globstar_expand(pattern: &str) -> Vec<String> {
     };
 
     if !base_dir.exists() {
-        return vec![pattern.to_string()];
+        return Vec::new();
     }
 
     let dir_only = pattern.ends_with('/');
@@ -4121,14 +3943,7 @@ fn globstar_expand(pattern: &str) -> Vec<String> {
             }
             total
         } else {
-            // Match single segment with glob pattern
-            let glob_opts = glob::MatchOptions {
-                require_literal_separator: true,
-                ..Default::default()
-            };
-            if let Ok(p) = glob::Pattern::new(pat_segs[si])
-                && p.matches_with(path_segs[pi], glob_opts)
-            {
+            if crate::interpreter::commands::case_pattern_match(path_segs[pi], pat_segs[si]) {
                 return count_matches(path_segs, pat_segs, pi + 1, si + 1);
             }
             0
@@ -4184,13 +3999,7 @@ fn globstar_expand(pattern: &str) -> Vec<String> {
         }
     }
 
-    apply_globignore(&mut results);
-    if results.is_empty() {
-        vec![remove_quotes(&pattern)]
-    } else {
-        results.sort();
-        results
-    }
+    results
 }
 
 /// Split GLOBIGNORE on colons, respecting bracket expressions [...]
@@ -4263,293 +4072,41 @@ fn apply_globignore(results: &mut Vec<String>) {
 }
 
 fn glob_expand(field: &str) -> Vec<String> {
-    // Only glob if there are unescaped (unquoted) glob metacharacters
-    if has_glob_chars(field) && !NOGLOB_ENABLED.with(|d| *d.borrow()) {
-        // Check if the original field starts with "./" (possibly with \x00 quote
-        // markers).  Bash preserves the "./" prefix in glob results when the user
-        // wrote it, but the `glob` crate normalises it away.
-        let field_starts_dot_slash = field.starts_with("./") || field.starts_with("\x00./") || {
-            let mut fi = field.chars().peekable();
-            let mut prefix = String::new();
-            while let Some(&c) = fi.peek() {
-                if c == '\x00' {
-                    fi.next();
-                    fi.next();
-                    continue;
-                }
-                prefix.push(c);
-                fi.next();
-                if prefix == "./" {
-                    break;
-                }
-                if prefix.len() >= 2 {
-                    break;
-                }
-            }
-            prefix == "./"
-        };
-        // Strip the \x00 escape markers before globbing — the quoted chars
-        // have already been accounted for by not reaching here if all were quoted.
-        // We need to build a glob pattern where quoted metacharacters are escaped
-        // with [] bracket quoting so the glob crate treats them literally.
-        let mut pattern = String::with_capacity(field.len());
-        let mut chars = field.chars().peekable();
-        while let Some(ch) = chars.next() {
-            if ch == '\x00' {
-                // Next char is a quoted glob char — escape it for glob
-                if let Some(next) = chars.next() {
-                    pattern.push('[');
-                    pattern.push(next);
-                    pattern.push(']');
-                }
-            } else {
-                pattern.push(ch);
-            }
-        }
-        // Check for globstar (**) — must be enabled and pattern contains **
-        let globstar = GLOBSTAR_ENABLED.with(|g| *g.borrow());
-        if globstar && pattern.contains("**") {
-            return globstar_expand(&pattern);
-        }
-
-        // Check if pattern has extglob chars that the glob crate can't handle
-        // Check if pattern needs our custom matcher (extglob or POSIX char classes)
-        let needs_custom_match = {
-            let pb = pattern.as_bytes();
-            let mut found = false;
-            // Check for balanced extglob patterns (parens AND brackets must be balanced)
-            for i in 0..pb.len().saturating_sub(1) {
-                if pb[i + 1] == b'(' && matches!(pb[i], b'+' | b'@' | b'?' | b'!' | b'*') {
-                    let mut depth = 1;
-                    let mut j = i + 2;
-                    let mut bracket_depth = 0i32;
-                    while j < pb.len() && depth > 0 {
-                        match pb[j] {
-                            b'(' => depth += 1,
-                            b')' if bracket_depth == 0 => depth -= 1,
-                            b'[' => bracket_depth += 1,
-                            b']' if bracket_depth > 0 => bracket_depth -= 1,
-                            _ => {}
-                        }
-                        j += 1;
-                    }
-                    // Only valid if both parens and brackets are balanced
-                    if depth == 0 && bracket_depth == 0 {
-                        found = true;
-                        break;
-                    }
-                }
-            }
-            // Check for POSIX character classes [[:class:]] or [^...] negation
-            if !found && pattern.contains("[[:") {
-                found = true;
-            }
-            if !found && pattern.contains("[^") {
-                found = true;
-            }
-            found
-        };
-        let has_extglob = needs_custom_match;
-        if has_extglob {
-            // Use our case_pattern_match for extglob support
-            // For simple (non-path) patterns, match against current directory entries
-            if !pattern.contains('/') {
-                let dir = std::env::current_dir().unwrap_or_default();
-                if let Ok(entries) = std::fs::read_dir(&dir) {
-                    let dotglob = DOTGLOB_ENABLED.with(|d| *d.borrow());
-                    let skipdots = GLOBSKIPDOTS_ENABLED.with(|d| *d.borrow());
-                    // Add . and .. when globskipdots is off and pattern explicitly matches
-                    // dot-only patterns (not negation or mixed patterns)
-                    let extra: Vec<String> = if !skipdots && !pattern.starts_with("!(") {
-                        let starts_dot_star = pattern.starts_with(".*")
-                            || pattern.starts_with("@(.*")
-                            || pattern.contains("|.*");
-                        let starts_dot_q = pattern.starts_with(".?")
-                            || pattern.starts_with("@(.?")
-                            || pattern.starts_with("*(.?")
-                            || pattern.starts_with("+(.?")
-                            || pattern.contains("|.?");
-                        if starts_dot_star {
-                            // .* matches both . and ..
-                            vec![".".to_string(), "..".to_string()]
-                        } else if starts_dot_q {
-                            // .? matches .. but not . (. is only 1 char)
-                            vec!["..".to_string()]
-                        } else {
-                            vec![]
-                        }
-                    } else {
-                        vec![]
-                    };
-                    let mut results: Vec<String> = extra
-                        .into_iter()
-                        .chain(
-                            entries
-                                .filter_map(|e| e.ok())
-                                .map(|e| e.file_name().to_string_lossy().to_string()),
-                        )
-                        .filter(|name| {
-                            // Negation patterns !(...)  never match dotfiles (without dotglob)
-                            if pattern.starts_with("!(") {
-                                if name == "." || name == ".." {
-                                    return false;
-                                }
-                                if name.starts_with('.') && !dotglob {
-                                    return false;
-                                }
-                            }
-                            // Skip dotfiles unless dotglob is set or pattern explicitly matches dots
-                            if name.starts_with('.') && !dotglob {
-                                let allows_dot = pattern.starts_with('.')
-                                    || (pattern.starts_with("*(") || pattern.starts_with("?("))
-                                        && pattern.contains(").");
-                                if !allows_dot {
-                                    // For extglob with dot alternatives, extract each dot alt
-                                    // and match against those specifically
-                                    // Use proper top-level splitting that respects nested parens
-                                    let inner_start = pattern.find('(').map(|p| p + 1);
-                                    let inner_end = pattern.rfind(')');
-                                    if let (Some(start), Some(end)) = (inner_start, inner_end) {
-                                        let inner = &pattern[start..end];
-                                        // Split on | at top level only (not inside nested parens)
-                                        let mut alts = Vec::new();
-                                        let mut depth = 0i32;
-                                        let mut current = String::new();
-                                        for ch in inner.chars() {
-                                            match ch {
-                                                '(' => {
-                                                    depth += 1;
-                                                    current.push(ch);
-                                                }
-                                                ')' => {
-                                                    depth -= 1;
-                                                    current.push(ch);
-                                                }
-                                                '|' if depth == 0 => {
-                                                    alts.push(std::mem::take(&mut current));
-                                                }
-                                                _ => current.push(ch),
-                                            }
-                                        }
-                                        alts.push(current);
-                                        for alt in &alts {
-                                            if alt.starts_with('.')
-                                                && crate::interpreter::commands::case_pattern_match(
-                                                    name, alt,
-                                                )
-                                            {
-                                                return true;
-                                            }
-                                        }
-                                    }
-                                    return false;
-                                }
-                            }
-                            crate::interpreter::commands::case_pattern_match(name, &pattern)
-                        })
-                        .collect();
-                    apply_globignore(&mut results);
-                    let nullglob = NULLGLOB_ENABLED.with(|d| *d.borrow());
-                    if results.is_empty() {
-                        if nullglob {
-                            vec![]
-                        } else {
-                            vec![remove_quotes(field)]
-                        }
-                    } else {
-                        results.sort();
-                        results
-                    }
-                } else {
-                    vec![remove_quotes(field)]
-                }
-            } else {
-                // For path patterns, fall back to glob crate (extglob in paths not supported yet)
-                match glob::glob(&pattern) {
-                    Ok(paths) => {
-                        let mut results: Vec<String> = paths
-                            .filter_map(|p| p.ok())
-                            .map(|p| p.to_string_lossy().to_string())
-                            .collect();
-                        let nullglob = NULLGLOB_ENABLED.with(|d| *d.borrow());
-                        if results.is_empty() {
-                            if nullglob {
-                                vec![]
-                            } else {
-                                vec![remove_quotes(field)]
-                            }
-                        } else {
-                            results.sort();
-                            results
-                        }
-                    }
-                    Err(_) => vec![remove_quotes(field)],
-                }
-            }
-        } else {
-            let dotglob = DOTGLOB_ENABLED.with(|d| *d.borrow());
-            // If pattern starts with '.', always allow dotfile matching
-            let pattern_starts_dot = pattern.starts_with('.');
-            let glob_opts = glob::MatchOptions {
-                require_literal_leading_dot: !dotglob && !pattern_starts_dot,
-                ..Default::default()
-            };
-            match glob::glob_with(&pattern, glob_opts) {
-                Ok(paths) => {
-                    let mut results: Vec<String> = paths
-                        .filter_map(|p| p.ok())
-                        .map(|p| p.to_string_lossy().to_string())
-                        // `*/` finds directories, and says so.
-                        .map(|s| {
-                            if pattern.ends_with('/') && !s.ends_with('/') {
-                                s + "/"
-                            } else {
-                                s
-                            }
-                        })
-                        // The glob crate normalises "./" away from results.
-                        // When the original pattern started with "./", re-add
-                        // the prefix so output matches bash behaviour.
-                        // When the pattern did NOT start with "./" but the
-                        // glob crate returned "./" (e.g. pattern "*/foo"),
-                        // strip it like before.
-                        .map(|s| {
-                            if field_starts_dot_slash && !s.starts_with("./") {
-                                format!("./{}", s)
-                            } else if !field_starts_dot_slash && s.starts_with("./") && s.len() > 2
-                            {
-                                s[2..].to_string()
-                            } else {
-                                s
-                            }
-                        })
-                        // Exclude . and .. when globskipdots is on (default)
-                        .filter(|s| {
-                            let skipdots = GLOBSKIPDOTS_ENABLED.with(|d| *d.borrow());
-                            if skipdots {
-                                s != "." && s != ".." && s != "./" && s != "../"
-                            } else {
-                                true
-                            }
-                        })
-                        .collect();
-                    apply_globignore(&mut results);
-                    let nullglob = NULLGLOB_ENABLED.with(|d| *d.borrow());
-                    if results.is_empty() {
-                        if nullglob {
-                            vec![]
-                        } else {
-                            vec![remove_quotes(field)]
-                        }
-                    } else {
-                        results.sort();
-                        results
-                    }
-                }
-                Err(_) => vec![remove_quotes(field)],
-            }
-        }
-    } else {
-        vec![remove_quotes(field)]
+    if !has_glob_chars(field) || NOGLOB_ENABLED.with(|d| *d.borrow()) {
+        return vec![remove_quotes(field)];
     }
+    // `nocasematch` is not for the names of files.
+    let nocasematch = get_nocasematch();
+    set_nocasematch(false);
+    let mut names = if GLOBSTAR_ENABLED.with(|g| *g.borrow()) && field.contains("**") {
+        globstar_expand(&quotes_to_brackets(field))
+    } else {
+        glob::names(
+            field,
+            glob::Options {
+                hidden: DOTGLOB_ENABLED.with(|d| *d.borrow()),
+                dots: !GLOBSKIPDOTS_ENABLED.with(|d| *d.borrow()),
+            },
+        )
+    };
+    set_nocasematch(nocasematch);
+    apply_globignore(&mut names);
+    if names.is_empty() && !NULLGLOB_ENABLED.with(|d| *d.borrow()) {
+        return vec![remove_quotes(field)];
+    }
+    names.sort_by(|left, right| crate::builtins::collate(left, right));
+    names
+}
+
+/// A quoted character of a pattern as `[c]`, which stands for `c` only.
+fn quotes_to_brackets(field: &str) -> String {
+    let mut pattern = String::with_capacity(field.len());
+    let mut chars = field.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\0' => pattern.extend(chars.next().map(|quoted| format!("[{quoted}]"))),
+            c => pattern.push(c),
+        }
+    }
+    pattern
 }

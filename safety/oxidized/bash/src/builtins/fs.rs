@@ -129,11 +129,11 @@ pub(super) fn builtin_pwd(shell: &mut Shell, args: &[String]) -> i32 {
 fn change_directory(shell: &mut Shell, target: &str, physical: bool) -> Result<i32, String> {
     let old = get_pwd(shell);
     let mut new = None;
-    if !physical {
-        let logical = normalized(&old, target);
-        if std::env::set_current_dir(&logical).is_ok() {
-            new = Some(logical);
-        }
+    if !physical
+        && let Some(logical) = normalized(&old, target)
+        && std::env::set_current_dir(&logical).is_ok()
+    {
+        new = Some(logical);
     }
     let new = match new {
         Some(new) => new,
@@ -145,9 +145,15 @@ fn change_directory(shell: &mut Shell, target: &str, physical: bool) -> Result<i
                 Some(libc::ELOOP) => "Too many levels of symbolic links".to_string(),
                 _ => "No such file or directory".to_string(),
             })?;
-            std::env::current_dir()
-                .map(|dir| dir.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| target.to_string())
+            match std::env::current_dir() {
+                Ok(dir) => dir.to_string_lossy().into_owned(),
+                Err(_) => {
+                    eprintln!(
+                        "cd: error retrieving current directory: getcwd: cannot access parent directories: No such file or directory"
+                    );
+                    format!("{old}/{target}")
+                }
+            }
         }
     };
     let status = shell.last_status;
@@ -164,20 +170,23 @@ fn change_directory(shell: &mut Shell, target: &str, physical: bool) -> Result<i
     Ok(std::mem::replace(&mut shell.last_status, status))
 }
 
-/// `path` as seen from `base`, without `.`, `..` and repeated slashes.
-fn normalized(base: &str, path: &str) -> String {
+/// `path` as seen from `base`, without `.`, `..` and repeated slashes. Only out of a directory that exists does `..` lead anywhere.
+fn normalized(base: &str, path: &str) -> Option<String> {
     let base = if path.starts_with('/') { "" } else { base };
     let mut parts: Vec<&str> = Vec::new();
     for part in base.split('/').chain(path.split('/')) {
         match part {
             "" | "." => {}
             ".." => {
+                if !std::path::Path::new(&format!("/{}", parts.join("/"))).is_dir() {
+                    return None;
+                }
                 parts.pop();
             }
             part => parts.push(part),
         }
     }
-    format!("/{}", parts.join("/"))
+    Some(format!("/{}", parts.join("/")))
 }
 
 // ── directory stack helpers ──────────────────────────────────────────────
@@ -194,9 +203,10 @@ pub(crate) fn get_pwd(shell: &Shell) -> String {
     {
         return pwd.clone();
     }
+    // Without a current directory, since somebody deleted it, the name it had is the best answer.
     std::env::current_dir()
         .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default()
+        .unwrap_or_else(|_| shell.vars.get("PWD").cloned().unwrap_or_default())
 }
 
 /// Contract a path: replace $HOME prefix with ~.

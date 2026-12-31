@@ -42,6 +42,7 @@ fn main() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
+    builtins::set_collation("");
 
     #[cfg(unix)]
     let sigpipe_was_ignored = SIGPIPE_WAS_IGNORED.load(std::sync::atomic::Ordering::Relaxed);

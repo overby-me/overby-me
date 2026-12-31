@@ -12,6 +12,13 @@ pub(super) fn read_param_word_impl(
     delim: char,
     in_dquote: bool,
 ) -> Word {
+    let outer = IN_BRACE_WORD.replace(in_dquote);
+    let word = read_param_word(chars, i, delim, in_dquote);
+    IN_BRACE_WORD.set(outer);
+    word
+}
+
+fn read_param_word(chars: &[char], i: &mut usize, delim: char, in_dquote: bool) -> Word {
     let mut parts = Vec::new();
     let mut literal = String::new();
     let mut depth = 0;

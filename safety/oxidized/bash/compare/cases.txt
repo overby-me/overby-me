@@ -367,3 +367,251 @@ trap 'echo n' 1 2 15; kill -15 $$; kill -HUP $$; kill -s INT $$; trap
 trap 'echo w' WINCH TTIN URG; kill -WINCH $$; kill -URG $$; kill -21 $$; echo e
 trap 'echo x' sigusr1 SigUsr2; kill -USR1 $$; kill -12 $$; trap - USR1 12; trap; trap foo NOSUCH; echo $?
 kill -l 37 143 HUP SIGKILL RTMAX; kill -l | wc -l; kill -NOSUCH $$; echo $?; kill -99 $$; echo $?
+# What the scripts of a real system found: files that are not there, statuses, bytes that are not UTF-8, names of files, syntax errors, substitutions in quotes.
+cd /nonesuch/../etc; echo $?; pwd
+cd /tmp; cd nonesuch/..; echo $?; pwd
+cd /etc/passwd/../; echo $?; pwd
+cd -P /nonesuch/../etc; echo $?; pwd
+cd /etc/./../etc//; pwd
+x=$(< /nonesuch); echo "$? [$x]"
+x=$(< /nonesuch); [ -n "$x" ]; echo $?
+echo "[$(< /nonesuch)]"; echo $?
+set -e; x=$(< /nonesuch); echo not here
+x=$(< /etc/hostname /nonesuch); echo $?
+$(< /nonesuch); echo $?
+nonesuch-command; echo $?
+PATH=/nonesuch; which nonexistent; echo $?
+PATH=/nonesuch; type which; echo $?
+command -v which >/dev/null; which nonexistent 2>/dev/null; echo $?
+CDPATH=/etc; cd nonesuch 2>/dev/null; echo $?
+cd ''; echo $?; pwd
+cd /tmp; mkdir -p gone; cd gone; rmdir ../gone; cd ..; echo $?; pwd
+cd /tmp; mkdir -p gone2; cd gone2; rmdir ../gone2; cd ../nonesuch; echo $?; cd .; echo $?
+printf 'one\n' > /tmp/f1; x=$(< /tmp/f1; echo hi); echo "$? [$x]"
+printf 'one\n' > /tmp/f1; x=$(< /tmp/f1 cat); echo "$? [$x]"
+printf 'one\n' > /tmp/f1; x=$(< /tmp/f1 | cat); echo "$? [$x]"
+printf 'one\n' > /tmp/f1; x=$(</tmp/f1); echo "$? [$x]"
+printf 'one\n' > /tmp/f1; x="$(< "/tmp/f1")"; echo "$? [$x]"
+printf 'one two\n' > '/tmp/f 1'; x="$(< '/tmp/f 1')"; echo "$? [$x]"
+printf 'one two\n' > '/tmp/f 1'; f='/tmp/f 1'; x="$(< "$f")"; echo "$? [$x]"
+printf 'one two\n' > '/tmp/f 1'; f='/tmp/f 1'; x="$(< $f)"; echo "$? [$x]"
+printf 'a\351b\n' > /tmp/f2; x=$(< /tmp/f2); echo "$?"; printf %s "$x" | od -An -tx1
+printf 'a\351b\n' > /tmp/f2; x=$(cat /tmp/f2); echo "$?"; printf %s "$x" | od -An -tx1
+printf 'a\0b\n' > /tmp/f2; x=$(< /tmp/f2) 2>/dev/null; echo "$? ${#x}"
+x=$(< /tmp); echo "$? [$x]"
+x=$(< /dev/null); echo "$? [$x]"
+x=$(< /proc/self/comm); echo "$?"; [ -n "$x" ]; echo $?
+false; x=$(< /dev/null); echo $?
+x=$(< /tmp/f1) y=$(< /nonesuch); echo $?
+echo $(< /nonesuch) after; echo $?
+if x=$(< /nonesuch); then echo yes; else echo no; fi
+for i in $(< /nonesuch) b; do echo $i; done
+[ -n "$(< /nonesuch)" ]; echo $?
+case $(< /nonesuch) in "") echo empty;; esac
+x=${y:-$(< /nonesuch)}; echo "$? [$x]"
+a=($(< /nonesuch)); echo "$? ${#a[@]}"
+f() { local x=$(< /nonesuch); echo "$?"; }; f; echo after
+x=$(< /nonesuch) || echo failed
+set -e; echo "$(< /nonesuch)"; echo here
+cat <<< "$(< /nonesuch)"; echo $?
+x=$(< $(echo /tmp/f1)); echo "$? [$x]"
+x=$(< ~/nonesuch-file) 2>/dev/null; echo $?
+x=$(< /tmp/f1 2>/dev/null); echo "$? [$x]"
+x=$( < /nonesuch 2>/dev/null); echo "$? [$x]"
+x=$'a\351b'; printf %s "$x" | od -An -tx1
+x=$'a\351b'; echo "$x" | od -An -tx1
+x=$'a\351b'; printf '%s\n' "$x" | cat | od -An -tx1
+x=$'a\351b'; /usr/bin/env printf %s "$x" | od -An -tx1
+x=$'a\351b'; echo "$x" > /tmp/f3; od -An -tx1 /tmp/f3
+x=$'a\351b'; cat <<< "$x" | od -An -tx1
+x=$(printf 'a\351b'); echo "$x" | od -An -tx1
+x=$(printf 'a\351b'); y="$x"; [ "$x" = "$y" ]; echo $?; [ "$x" = $'a\351b' ]; echo $?
+x=$(printf 'a\351b'); echo ${#x}
+x=$(printf 'a\351b'); export x; env | grep -a ^x= | od -An -tx1
+x=$(printf 'a\351b'); touch "/tmp/$x"; ls /tmp | grep -a '^a.b$' | od -An -tx1; rm "/tmp/$x"; echo $?
+x=`printf 'a\351b'`; printf %s "$x" | od -An -tx1
+printf 'a\351b\n' | { read x; printf %s "$x" | od -An -tx1; }
+printf 'a\351b\n' | while read -r x; do echo "$x"; done | od -An -tx1
+mapfile -t a < <(printf 'a\351b\n'); printf %s "${a[0]}" | od -An -tx1
+printf 'é\n' > /tmp/f4; x=$(< /tmp/f4); echo "$x ${#x}"
+x=$(printf 'a\001b\177'); printf %s "$x" | od -An -tx1; echo ${#x}
+$(false); echo $?
+$(exit 3); echo $?
+true $(false); echo $?
+false; x=$(false); echo $?
+false; x=$(true); echo $?
+false; x=1; echo $?
+(exit 5); x=$(exit 5); echo $?
+$(true); echo $?
+false; $(true); echo $?
+""; echo $?
+$nonesuch; echo $?
+false; $nonesuch; echo $?
+x=$(false) $(true); echo $?
+x=$(kill -9 $BASHPID); echo $?
+printf 'é ü\n' > /tmp/f5; mapfile -t a < /tmp/f5; echo "${a[0]} ${#a[0]}"
+printf 'é ü\n' > /tmp/f5; mapfile a < /tmp/f5; printf %s "${a[@]}"
+x=${ echo é; }; echo "$x ${#x}"
+x=${ printf 'a\351b'; }; printf %s "$x" | od -An -tx1
+echo "" | od -An -tx1
+x=''; printf '%s %5s|\n' "$x" "$x" | od -An -tx1
+printf -v y %s $'a\351'; printf %s "$y" | od -An -tx1
+x=$'/tmp/n\351'; echo t > "$x"; cat "$x"; ls /tmp | grep -ac '^n.$'; rm "$x"; echo $?
+x=$'/tmp/n\351'; [ -e "$x" ]; echo $?; : > "$x"; [ -e "$x" ]; echo $?; [ -f "$x" ] && echo f; rm "$x"
+exec printf %s $'a\351'
+x=$'\351'; case $x in $'\351') echo same;; esac; [[ $x == ? ]]; echo $?
+IFS=$'\001'; x=$'a\001b'; set -- $x; echo $#
+x=$(printf 'a\001b'); IFS=$'\001'; set -- $x; echo $#
+f() { return 4; }; x=$(f); echo $?; x=$(f) y=2; echo $?
+readonly r=1; x=$(false); r=$(true); echo $?
+x=$(false); y=$x; echo $?
+[ "$(false)" ]; echo $?
+cd /tmp; : > t1; for o in e a f d L h s b c p S u g k O G r w x; do for f in t1 /etc /etc/shadow /dev/null /etc/passwd /nonesuch ''; do test -$o "$f" && printf 1 || printf 0; done; done; echo
+cd /tmp; : > t1; f=t1; [[ -e $f && -f $f && ! -d $f && ! -s $f && -r $f && -w $f && ! -x $f && -O $f && -G $f ]]; echo $?
+for f in /etc /etc/shadow /dev/null /nonesuch /etc/passwd; do [[ -r $f ]] && printf r; [[ -w $f ]] && printf w; [[ -x $f ]] && printf x; [[ -c $f ]] && printf c; [[ -N $f ]] && printf N; echo; done
+cd /tmp; : > t1; touch -d 2001-01-01 t2; [[ t1 -nt t2 ]]; echo $?; [[ t1 -ot t2 ]]; echo $?; [[ t1 -nt /nonesuch ]]; echo $?; [[ /nonesuch -ot t1 ]]; echo $?; [[ /nonesuch -nt t1 ]]; echo $?; [[ t1 -ef t1 ]]; echo $?; [[ /nonesuch -ef /nonesuch ]]; echo $?
+cd /tmp; : > t1; touch -d 2001-01-01 t2; [ t1 -nt t2 ]; echo $?; [ t1 -ot t2 ]; echo $?; [ t1 -nt /nonesuch ]; echo $?; [ /nonesuch -ot t1 ]; echo $?; [ /nonesuch -nt t1 ]; echo $?; [ t1 -ef t1 ]; echo $?; [ /nonesuch -ef /nonesuch ]; echo $?
+[ -t 0 ]; echo $?; [ -t 99 ]; echo $?; [ -x /etc/passwd ]; echo $?; test -f; echo $?; [ -f ]; echo $?; test ! -e /nonesuch; echo $?
+[ -e /etc -a -d /etc ]; echo $?; [ -e /nonesuch -o -d /etc ]; echo $?; [ \( -e /etc \) ]; echo $?; [ -n x -a -f /etc/passwd ]; echo $?
+readonly r=1; false; r=2; echo $?
+readonly r=1; false; r=$(true); echo $?
+x=$?; echo $x; false; x=$?; echo $x $?
+cd /tmp; echo one > glob-one; cat < glob-o*; echo two > glob-o*; cat glob-one; x=$(< glob-*e); echo "$x"; rm glob-one
+cd /tmp; echo one > glob-one; echo two > glob-two; cat < glob-*; echo $?; rm glob-one glob-two
+cd /tmp; cat < nonesuch-*; echo $?; echo x > nonesuch-'*'; ls nonesuch-*; rm nonesuch-'*'
+cd /tmp; echo x > 'g*'; echo y > gg-y; cat < 'g*'; cat < "g*"; cat < g\*; rm 'g*' gg-y
+cat < $nonesuch; echo $?; cat < "$nonesuch"; echo $?; cat < ""; echo $?
+f='/tmp/two words'; echo a > "$f"; cat < "$f"; cat < $f; echo $?; rm "$f"
+i=0; echo a > /tmp/i$((++i)); echo $i; ls /tmp/i1; rm /tmp/i1
+echo a > $(echo /tmp/from-sub); cat /tmp/from-sub; rm /tmp/from-sub
+set -- /tmp/pa; echo a > $1; cat $1; echo b >> "$@"; cat /tmp/pa; rm /tmp/pa
+echo a > ~/../../tmp/tilde-x 2>/dev/null; echo $?
+set -o posix; cd /tmp; echo one > glob-one; cat < glob-o*; echo $?; rm glob-one
+cat < <(echo sub); echo x > >(cat); wait; sleep 0.2
+{ echo a; echo b >&2; } > /tmp/oa 2>&1; cat /tmp/oa; { echo a; echo b >&2; } &> /tmp/oa; cat /tmp/oa; rm /tmp/oa
+exec 5> /tmp/five; echo x >&5; exec 5>&-; cat /tmp/five; rm /tmp/five
+shopt -s nullglob; cat < /tmp/nonesuch-*; echo $?
+mkdir -p /tmp/gl/d1 /tmp/gl/.h /tmp/gl/d2/e; cd /tmp/gl; : > a; : > b.c; : > .x; : > d1/a; : > .h/a; : > d2/e/z; : > $'r\351'; ln -sf d1 l; ln -sf nowhere dead; for p in '*' './*' '*/' '*/a' '.*' '.*/a' '/tmp/gl/*' '/tmp/gl//*' '//tmp/gl/d*' 'd?' 'd[12]' 'd[!1]' 'd[^1]' '[[:alpha:]]' '*/*/*' '*/*' 'nonesuch*' 'nonesuch/*' 'd1/../*' '*/.' '*/..' './/d*' 'dea*' 'dea*/' 'r?' '.?' '[.]x' '\*' 'a*/' '../gl/*' '~' '[a' '[a-' '*]' 'd*/a' '*.c' '?.?' '**' '**/a'; do echo "$p: "$p | od -An -c; done; rm -r /tmp/gl
+shopt -s dotglob; mkdir -p /tmp/gl/d1 /tmp/gl/.h; cd /tmp/gl; : > .x; : > a; : > .h/a; echo *; echo */a; echo .*; echo ?x; shopt -u globskipdots; echo *; echo .*; echo .?; rm -r /tmp/gl
+shopt -s extglob; eval 'mkdir -p /tmp/gl/d1 /tmp/gl/d2; cd /tmp/gl; : > .x; : > a; : > ab; : > b.c; : > d1/a; : > d2/b; echo @(a|ab); echo !(a); echo +(a|b)*; echo ?(a)b; echo d1/@(a|b); echo d*/!(a); echo @(.x|a); echo @(d1|d2)/*; echo *(.)x; rm -r /tmp/gl'
+shopt -s globstar; mkdir -p /tmp/gl/d1/e; cd /tmp/gl; : > a; : > d1/a; : > d1/e/a; echo **; echo **/a; echo d1/**; echo **/; echo d1/**/a; echo /tmp/gl/**/a; echo nonesuch/**; echo "**"; rm -r /tmp/gl
+mkdir -p /tmp/gl; cd /tmp/gl; : > a; : > b; : > 'a*'; : > 'x y'; echo "a"*; echo 'a*'; echo a"*"; echo a\*; p='a*'; echo $p; echo "$p"; p='a\*'; echo $p; for f in *; do echo "[$f]"; done; GLOBIGNORE='a*:b'; echo *; rm -r /tmp/gl
+mkdir -p /tmp/gl; cd /tmp/gl; : > A; : > b; shopt -s nocasematch; echo a*; echo [[:upper:]]; shopt -u nocasematch; shopt -s nullglob; echo a* c*; set -f; echo *; rm -r /tmp/gl
+mkdir -p /tmp/gl; cd /tmp/gl; for f in B a C ä é e _ 1 -x; do : > "$f"; done; LC_ALL=C; echo *; ls ./* | wc -l; rm -r /tmp/gl
+for l in C C.UTF-8 en_US.UTF-8 da_DK.UTF-8; do LC_ALL=$l; for p in 'a B' 'B a' 'a A' 'A a' 'é f' 'z ø' 'ø z' '_a b' 'a-b ab' 'aa ab'; do set -- $p; [[ $1 < $2 ]] && printf 1 || printf 0; [[ $1 > $2 ]] && printf 1 || printf 0; done; echo; done 2>/dev/null
+mkdir -p /tmp/gl; cd /tmp/gl; for f in B a C ä é e _ 1 -x æ ø å z Aa; do : > "$f"; done; echo *; LC_ALL=C; echo *; LC_ALL=da_DK.UTF-8 2>/dev/null; echo *; unset LC_ALL; LC_COLLATE=C; echo *; rm -r /tmp/gl
+IFS=; ! true; echo $?
+IFS='!'; ! true; echo $?
+! ; echo $?
+! ! true; echo $?
+! x=1; echo $?
+! x=$(false); echo $?
+x=$(exit 3); ! x=$(exit 3); echo $?
+! $(false); echo $?
+! ""; echo $?
+"!" true; echo $?
+f=/tmp/tmpf6; [ ! -s "$f" ] && echo no; printf '%s' 2>$f; [ ! -s "$f" ] && echo no; rm -f $f
+f() { [ ! -s "$1" ] && echo no; }; f /nonesuch; if [ ! -s /nonesuch ]; then echo x; fi
+[ ! -s ]; echo $?; [ ! = x ]; echo $?; [ ! ]; echo $?; [ ! "" ]; echo $?; [ ! a = b ]; echo $?; test ! ! -s /nonesuch; echo $?
+shopt -s nullglob; [ a = a ]; echo $?; if [ ! -s /nonesuch ]; then echo yes; fi; echo [ ] [a [] ]b nonesuch[ab] nonesuch*
+cd /; for p in '[' '[a' 'a]' '[]' '[]]' 'e[t]c' 'e[t' '[e]tc' '\[' 'et\[c]' '[!a]tc' '[[]' '[[:alpha:]]tc' 'et[c-]' 'et[!]'; do echo $p; done
+m=/a; [[ ( $m =~ ^/a$ ) ]] && echo yes
+m=/a; [[ ($m =~ ^/a$) ]] && echo yes
+m=/a; [[ ( $m = b || $m =~ ^/a$ ) && $m != c ]] && echo yes
+m=/ab; [[ ( $m =~ ^/(a)b$ ) ]] && echo ${BASH_REMATCH[1]}
+m=a; [[ ! ( $m =~ b || $m =~ c ) ]] && echo yes
+m='a b'; [[ ( $m =~ a\ b ) ]] && echo yes
+m=')'; [[ ( $m =~ \) ) ]] && echo yes
+m=ab; [[ ( ( $m =~ ^a ) && ( $m =~ b$ ) ) ]] && echo yes
+m=ab; [[ ( $m =~ (a|c)b || x = y ) ]] && echo yes; [[ $m =~ (a|c)b || x = y ]] && echo yes; [[ $m =~ ^(a|c)(b)$ ]] && echo ${BASH_REMATCH[2]}
+m=ab; [[ (($m =~ a)) ]] && echo yes; [[ ($m =~ (a)b) ]] && echo yes; [[ ( $m =~ ( a|ab ) ) ]] && echo yes; [[ ( $m =~ [)a] ) ]] && echo yes; [[ ( $m =~ "a)" ) ]] || echo no
+m=ab; r='^(a)b$'; [[ ( $m =~ $r ) ]] && echo yes; [[ ($m =~ ${r}) && 1 ]] && echo yes; [[ ( a = a && $m =~ $r ) || b = c ]] && echo yes
+m='x)y'; [[ ( $m =~ x')'y ) ]] && echo yes; [[ ( $m =~ x\)y$ ) ]] && echo yes; [[ $m =~ x\)y ]] && echo yes
+[[ ( -n a ) ]] && echo 1; [[ ( ! -n a ) ]] || echo 2; [[ ( a < b ) ]] && echo 3; [[ ( a == a* ) ]] && echo 4; [[ ( ab == a@(b|c) ) ]] && echo 5; [[ (a == a) ]] && echo 6
+[[ a =~ ) ]]; echo $?
+[[ ( a =~ b ]]; echo $?
+alias x='echo hi' ;; shopt -s expand_aliases ;; alias y='echo ho'; y 2>/dev/null; echo $? ;; y
+eval 'echo a; echo b'; eval $'echo a\necho b; exit 3'; echo no
+f() { eval 'return 4'; echo no; }; f; echo $?; for i in 1 2; do eval 'continue'; echo no; done; for i in 1 2; do eval break; echo no; done; echo $i
+eval 'x=1; y=$x'; echo $y; eval "a=(1 2"; echo $?; eval 'cat <<E' $'\nbody\nE'; eval ''; echo $?; false; eval ' '; echo $?
+eval $'alias z="echo zz"\nz' 2>/dev/null; echo $?; shopt -s expand_aliases; eval $'alias z="echo zz"\nz'
+cat <<A; cat <<B; echo c ;; a ;; A ;; b ;; B ;; echo d
+cat <<A && echo x & wait; echo c ;; a ;; A ;; echo d
+echo ${x!y}; echo no ;; echo $?; x=5; echo "${x%%}" ${x:-a} ${#x} ;; echo ${x*}; echo no ;; echo ${1-a} ${@-b}
+cat <<E ;; a <(echo x) 'q >(cat) ;; E
+cat <<E ;; it's $(echo 'a)') `echo b` $((1+2)) ${HOME:+y} <(' ;; E
+a=x.y; echo "${a//./\\.}"
+a=x.y; echo "$( echo "${a//./\\.}" )"
+a=x.y; echo "$( echo "p${a//./\\.}-[0-9.]+\.${a}" <<<"$a" || true )"
+a=x.y; h=q; url="$( ;;     { echo "z${a//./\\.}-[0-9.]+\.${a}" <<<"$h" || true; } \ ;;       | sed -E "s|^.*-([0-9.]+)\.${a}\$|\1 &|" \ ;;       | sort -uV -k1,1 | tail -1 | cut -d' ' -f2 ;;   )"; echo "$url"
+a=x.y; echo "$(echo a | sed -E "s|a\$|\1b|" 2>&1)"; echo "$(echo "a\$" "b\"c" "d\\")"
+version=instantclient-basic-x-9; arch=x; echo "${version#"instantclient-basic-${arch}-"}"
+echo ${!1*} ;; echo $?
+echo ${!@*} ;; echo $?
+set -- a; echo ${!1*}
+x=$( true
+echo "$( true"
+; ; echo a
+; echo a
+echo a; ; echo b
+cat <<< a then b
+> /dev/null if true; then echo a; fi
+url="$( ;; { echo "z"; } \ ;; | sed -E "s|(z)|\1y|" ;; )"; echo "$url"
+url="$( ;; echo "z" \ ;; | sed -E "s|(z)|\1y|" ;; )"; echo "$url"
+url="$( ;; { echo "z"; } | sed -E "s|(z)|\1y|" ;; )"; echo "$url"
+url="$(echo "z" <<<"a" || true; echo "(b)")"; echo "$url"
+url="$(echo "z" <<<"a"; echo "(b)")"; echo "$url"
+url="$(cat <<<"a" | sed "s|(z)|x|")"; echo "$url"
+url="$(cat <<< "a" ;; echo "(z)")"; echo "$url"
+url="$(cat <<<a ;; echo "(z)")"; echo "$url"
+url=$(cat <<<"a" ;; echo "(z)"); echo "$url"
+url="$(cat <<<"a b" ;; cat <<E ;; x) ( ;; E ;; echo "(z)")"; echo "$url"
+echo "$(echo "a\$|(b)")" "$(echo 'a"(')" "$(echo "x${a:-"(y"}")"
+echo "$(echo a | sed "s|a\$|(b)|")"
+echo "$(echo "\$(" "b")"
+echo "$(echo "\${a}$|\"(" "b")"
+u="$({ echo z; } | sed "s|z|y|")"; echo "$u"
+u="$( { echo z; } | sed "s|z|y|")"; echo "$u"
+u="$( { echo z; }; echo "(z)")"; echo "$u"
+u="$( { echo z; }; echo "z")"; echo "$u"
+u="$( (echo z); echo "(z)")"; echo "$u"
+u="$( { echo "z"; } )"; echo "$u"
+u="$( { echo z; } ;; echo "z|" ;; )"; echo "$u"
+u="$( ;; { echo z; } ;; echo "z|" ;; )"; echo "$u"
+u="$( ;; echo "z|" ;; )"; echo "$u"
+u="$( ;; { echo "z"; } ;; )"; echo "$u"
+u="$(echo '"')"; echo "$u"
+u="$(echo '")')"; echo "$u"
+u="$(echo '"' x)"; echo "$u"
+u="$(echo 'a"b"c)' < /dev/null | cat)"; echo "$u"
+u="$(echo '\(\s*"?\K([^[:space:]")]+)' < "/dev/null" | head -n1)"; echo "$u"
+u="$(echo '[")]' < "/dev/null" | head -n1)"; echo "$u"
+u="$(echo '"' < "/dev/null" )"; echo "$u"
+u="$(echo '(' < "/dev/null" )"; echo "$u"
+u="$(echo '"a' "b" )"; echo "$u"
+u=$(echo '"a' "b" ); echo "$u"
+if [[ -z "$( echo '")' "b" )" ]]; then echo; fi; local x="$(echo '"a' "b" )"
+f() { local x="$(echo '"a' "b" )"; echo "$x"; }; f; declare y="$(echo '"a)' "b" )"; echo "$y"
+echo "$(echo {a,b})" "$(echo a})" "$(echo "}")" "$(echo '{"a": 1}' | cat)"; x=1; echo "$(echo ${x}})" "$(echo ${y:-{})" "$(echo }{)"
+echo "${y:-$(echo {a,b})}" "${y:-$( { echo z; } )}" "${y:-$(echo ${x:-q})}" "${y:-$(echo '}')}" "${y:-$(echo "}")}"
+f() { echo "$({ echo "$1"; } | sed "s|(|[|")"; }; f "a(b"; echo "$(f() { echo "in (f)"; }; f)"; echo "$(if true; then { echo "x)"; }; fi)"
+echo "a ${y:-"$(echo "b {c}")"} d" "$(awk 'BEGIN{print "{(\""}')" "$(printf '%s' "${x:+"{"}")"
+a="$(cat <<E ;; { ( " } ;; E ;; )"; echo "$a"
+; echo a ;; echo b
+echo a; ;; ;; echo b
+x='\bproject\s*\(\s*"?\K([^[:space:]")]+)'; echo "$x"
+f() { local x="$(echo --ignore-case '\bp\s*\(\s*"?\K([^[:space:]")]+)' < /dev/null | head -n1)"; echo "$x"; }; f
+echo "$(echo '\(\s*"?\K(")]+)' | cat)"
+echo "$(echo '("")]' | cat)"
+echo "$(echo '(")' | cat)"
+echo "$(echo ')"' | cat)"
+echo "$(echo '")' '"' | cat)"
+if true; then local y="${x}/a"; if [[ -f "/dev/null" ]]; then echo "$(echo 'a"b)' < "/dev/null" | head -n1)"; fi; fi
+if true; then echo "$(echo 'a"b)' | head -n1)"; fi
+{ echo "$(echo 'a"b)' | head -n1)"; }
+if true; then echo "$(echo 'a"b' | head -n1)"; fi
+if true; then x="$(echo 'a"b)')"; echo "$x"; fi; [[ -z "$(echo '")')" ]]; echo $?; case "$(echo '")')" in *) echo "c)";; esac
+echo "$(echo just in case)" $(echo in case) "$(echo --case a)" "$(echo x.case)"; echo $(echo in case; echo esac) "$(echo do then)"
+echo "$(case a in a) echo 1;; esac)" $(if true; then case b in (b) echo 2;; esac; fi) "$(echo x | case y in y) echo 3; esac)" "$( ;; case a in ;; b) echo no;; ;; a) case c in c) echo "4)";; esac;; ;; esac)"
+echo "$(for i in 1 2; do case $i in 1) echo a;; *) echo b; esac; done)" "$(! case a in a) false;; esac; echo $?)" "$({ case a in a) echo case; esac; })" "$(echo case; case a in a) echo b;; esac)"
+f() { case $1 in a) echo "$(case $2 in b) echo ab;; *) echo "a)"; esac)";; esac; }; f a b; f a c; x=$(case a in a|b) echo c;; esac); echo $x

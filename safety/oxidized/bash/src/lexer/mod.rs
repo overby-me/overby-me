@@ -158,6 +158,8 @@ thread_local! {
     /// checks this after returning from `parse_dollar` inside a dquote context
     /// so it can exit the dquote loop (the outer `"` was already closed).
     pub(super) static DQUOTE_TOGGLED: Cell<bool> = const { Cell::new(false) };
+    /// Whether this is the word of a `${name-word}` in double quotes, where a `}` can be the end of it.
+    pub(super) static IN_BRACE_WORD: Cell<bool> = const { Cell::new(false) };
     /// Aliases available for comsub keyword expansion
     static COMSUB_ALIASES: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
     /// Heredoc EOF warnings from comsub scanner (line, start_line, delimiter)

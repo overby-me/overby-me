@@ -17,11 +17,18 @@ A Bash-compatible shell written in Rust, targeting full compatibility with GNU B
 
 ## Status
 
-**@BASH@ of upstream's test suite pass**, against the bash of the nixpkgs that this repository uses. [`compare/`](compare) runs 368 small scripts with bash and with this one: all give the same. Scripts of NixOS run with it, see [`../nixos`](../nixos).
+**77 of the 86 tests of bash 5.3 are run, and all 77 pass**, against the bash of the nixpkgs that this repository uses. The other nine are not run: `complete`, `dbg-support`, `dbg-support2`, `histexpand`, `history`, `intl`, `invocation`, `jobs` and `rsh`.
+
+[`compare/`](compare) runs 615 small scripts with bash and with this one, and output and exit status are the same. Of 4,311 shell scripts of a NixOS system, none is refused here that bash accepts. Scripts of NixOS run with it, see [`../nixos`](../nixos).
 
 It is a shell for scripts. For people it lacks line editing, history, `/etc/profile`, `~/.bashrc` and job control.
 
-What is known to differ: it accepts some scripts with errors that bash refuses, runs the commands before an error on the same line, and takes `08` for a number.
+What is known to differ:
+
+- Extended patterns such as `@(a|b)` are always understood. bash refuses them without `shopt -s extglob`.
+- After a `$(` that is not closed, or has an error in it, the exit status can be another one.
+- `x=08; echo $((x + 1))` is 9, not an error.
+- `a|ab` in `[[ =~ ]]` fits the first alternative, not the longest.
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full fix history (300+ fixes across 117 phases).
 

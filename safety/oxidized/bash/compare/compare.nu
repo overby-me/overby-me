@@ -22,6 +22,7 @@ def main [
     --random: int = 0
     --seed: int = 1
 ] {
+    if (^$reference --version | str contains "oxidized") { error make {msg: $"($reference) is ours, not the original"} }
     let cases = (open --raw ($cases | default ($env.FILE_PWD | path join "cases.txt")) | lines | where {|line| $line != "" and not ($line starts-with "#")})
     let results = ($cases | each {|case|
         let script = ($case | str replace --all " ;; " "\n")

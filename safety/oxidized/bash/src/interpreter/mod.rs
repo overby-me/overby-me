@@ -451,6 +451,8 @@ pub struct Shell {
     pub jobs: Vec<Job>,
     pub positional: Vec<String>,
     pub last_status: i32,
+    /// Of the last `$(...)` in the command that is running. It is that of the command if nothing else is left of it.
+    pub substitution_status: Option<i32>,
     pub last_bg_pid: i32,
     /// PID of the top-level shell (for $$)
     pub top_level_pid: u32,
@@ -715,6 +717,7 @@ impl Shell {
             jobs: Vec::new(),
             positional: vec!["bash".to_string()],
             last_status: 0,
+            substitution_status: None,
             last_bg_pid: 0,
             top_level_pid: std::process::id(),
             returning: false,
@@ -1428,6 +1431,16 @@ impl Shell {
                     }
                 }
             }
+            let order = ["LC_ALL", "LC_COLLATE", "LANG"].map(|name| {
+                let value = if name == resolved {
+                    Some(&value)
+                } else {
+                    self.vars.get(name)
+                };
+                value.filter(|value| !value.is_empty())
+            });
+            let order = order.into_iter().flatten().next();
+            builtins::set_collation(order.map_or("C", String::as_str));
         }
         // BASH_ARGV0 updates $0
         if resolved == "BASH_ARGV0" && !self.positional.is_empty() {
@@ -1789,8 +1802,16 @@ impl Shell {
     }
 
     pub fn run_string(&mut self, input: &str) -> i32 {
-        let saved_execution_input = self.current_execution_input.take();
-        self.current_execution_input = Some(input.to_string());
+        let execution_input = self.current_execution_input.replace(input.to_string());
+        // It uses the position of the parser for LINENO.
+        let preparsed = std::mem::replace(&mut self.in_preparsed_program, false);
+        let status = self.run_commands_of(input);
+        self.in_preparsed_program = preparsed;
+        self.current_execution_input = execution_input;
+        status
+    }
+
+    fn run_commands_of(&mut self, input: &str) -> i32 {
         let mut parser = Parser::new_with_aliases(
             input,
             self.aliases.clone(),
@@ -1809,13 +1830,11 @@ impl Shell {
 
         // Incremental parse-execute loop (for both scripts and -c mode)
         // Parse one command at a time, execute it, then parse the next
-        // This allows scripts to continue after parse errors (like bash)
+        // What is before a syntax error has run then. Nothing after it does.
         let mut status = 0;
         let mut last_pos = usize::MAX;
-        let saved_preparsed = self.in_preparsed_program;
-        self.in_preparsed_program = false; // run_string uses parser position for LINENO
-        loop {
-            parser.skip_newlines_and_semis();
+        'lines: loop {
+            parser.skip_newlines();
             if parser.is_at_eof() {
                 break;
             }
@@ -1878,7 +1897,7 @@ impl Shell {
                         .nth(lineno.saturating_sub(1))
                         .unwrap_or(input.lines().next().unwrap_or(input));
                     eprintln!("{}: `{}'", self.syntax_error_prefix(), line.trim_end());
-                    status = 2;
+                    return 2;
                 }
                 parser.skip_to_next_command();
                 if parser.is_at_eof() {
@@ -1895,8 +1914,8 @@ impl Shell {
                     .insert("LINENO".to_string(), parser.current_line().to_string());
             }
 
-            match parser.parse_complete_command_pub() {
-                Ok(cmd) => {
+            match parser.parse_line() {
+                Ok(commands) => {
                     // Emit heredoc EOF warnings
                     for (eof_line, start_line, delim) in parser.take_heredoc_eof_warnings() {
                         let name = self
@@ -1936,58 +1955,57 @@ impl Shell {
                     if self.opt_noexec {
                         continue;
                     }
-                    // Skip commands on the same line as a prior expansion error
-                    // (matching bash's DISCARD behavior: `echo $(( bad )) ; echo skip`
-                    // skips everything after `;` on the same line).
-                    if let Some(err_line) = self.expansion_error_line {
-                        if cmd.line == err_line {
-                            // Still on the error line — skip this command
-                            continue;
-                        }
-                        // Moved to a new line — clear the flag
-                        self.expansion_error_line = None;
-                    }
-                    status = self.run_complete_command(&cmd);
-                    // Sync aliases back to parser (alias/unalias may have changed them)
-                    parser.update_aliases(
-                        self.aliases.clone(),
-                        self.shopt_expand_aliases,
-                        self.opt_posix,
-                    );
-                    self.check_failure(status);
-                    // Check if exec redirected fd 0 (stdin) — if so, read new
-                    // content from fd 0 and continue execution from there
-                    #[cfg(unix)]
-                    if self.script_fd.is_some() && !self.in_pipeline_child {
-                        let fd0_stat = nix::sys::stat::fstat(0).ok();
-                        let script_stat =
-                            self.script_fd.and_then(|fd| nix::sys::stat::fstat(fd).ok());
-                        let changed = match (fd0_stat, script_stat) {
-                            (Some(f0), Some(sf)) => {
-                                f0.st_dev != sf.st_dev || f0.st_ino != sf.st_ino
+                    for cmd in &commands {
+                        // Skip commands on the same line as a prior expansion error
+                        // (matching bash's DISCARD behavior: `echo $(( bad )) ; echo skip`
+                        // skips everything after `;` on the same line).
+                        if let Some(err_line) = self.expansion_error_line {
+                            if cmd.line == err_line {
+                                // Still on the error line: skip this command
+                                continue;
                             }
-                            _ => false,
-                        };
-                        if changed {
-                            use std::io::Read;
-                            let mut buf = Vec::new();
-                            std::io::stdin().take(1 << 30).read_to_end(&mut buf).ok();
-                            let new_content = String::from_utf8(buf).unwrap_or_else(|e| {
-                                String::from_utf8_lossy(e.as_bytes()).into_owned()
-                            });
-                            if !new_content.is_empty() {
-                                let saved_script_fd = self.script_fd.take();
-                                status = self.run_string(&new_content);
-                                self.script_fd = saved_script_fd;
-                            }
-                            self.in_preparsed_program = saved_preparsed;
-                            return status;
+                            // Moved to a new line: clear the flag
+                            self.expansion_error_line = None;
                         }
-                    }
-                    // Check for pending signals after each command
-                    self.check_pending_signals();
-                    if self.returning || self.breaking > 0 || self.continuing > 0 {
-                        break;
+                        status = self.run_complete_command(cmd);
+                        // Sync aliases back to parser (alias/unalias may have changed them)
+                        parser.update_aliases(
+                            self.aliases.clone(),
+                            self.shopt_expand_aliases,
+                            self.opt_posix,
+                        );
+                        self.check_failure(status);
+                        // Check if exec redirected fd 0 (stdin). If so, read new
+                        // content from fd 0 and continue execution from there
+                        #[cfg(unix)]
+                        if self.script_fd.is_some() && !self.in_pipeline_child {
+                            let fd0_stat = nix::sys::stat::fstat(0).ok();
+                            let script_stat =
+                                self.script_fd.and_then(|fd| nix::sys::stat::fstat(fd).ok());
+                            let changed = match (fd0_stat, script_stat) {
+                                (Some(f0), Some(sf)) => {
+                                    f0.st_dev != sf.st_dev || f0.st_ino != sf.st_ino
+                                }
+                                _ => false,
+                            };
+                            if changed {
+                                use std::io::Read;
+                                let mut buf = Vec::new();
+                                std::io::stdin().take(1 << 30).read_to_end(&mut buf).ok();
+                                let new_content = builtins::raw_bytes_to_string(&buf);
+                                if !new_content.is_empty() {
+                                    let saved_script_fd = self.script_fd.take();
+                                    status = self.run_string(&new_content);
+                                    self.script_fd = saved_script_fd;
+                                }
+                                return status;
+                            }
+                        }
+                        // Check for pending signals after each command
+                        self.check_pending_signals();
+                        if self.returning || self.breaking > 0 || self.continuing > 0 {
+                            break 'lines;
+                        }
                     }
                 }
                 Err(e) => {
@@ -2089,8 +2107,6 @@ impl Shell {
                             .nth(lineno.saturating_sub(1))
                             .unwrap_or(input.lines().next().unwrap_or(input));
                         eprintln!("{}: `{}'", self.syntax_error_prefix(), line.trim());
-                    } else if let Some(msg) = e.strip_prefix("RUNTIME:") {
-                        eprintln!("{}: {}", self.error_prefix(), msg);
                     } else if self.dash_c_mode {
                         // Strip COMSUB: prefix from errors originating in command
                         // substitutions parsed at parse time (like C bash's
@@ -2159,7 +2175,7 @@ impl Shell {
                                 eprintln!("{}: `{}'", self.syntax_error_prefix(), line);
                             }
                         }
-                        return 2;
+                        return if recoverable { 1 } else { 2 };
                     } else {
                         // Strip COMSUB: prefix and add comsub suffix in
                         // non -c mode too (e.g. script files with comsub
@@ -2210,21 +2226,16 @@ impl Shell {
                             }
                         }
                     }
-                    status = if recoverable { 1 } else { 2 };
-                    if recoverable {
-                        self.last_status = 1;
-                    }
-                    if e.contains("syntax error") && !recoverable {
-                        // Non-recoverable syntax errors in non-interactive shells cause exit
+                    if !recoverable {
                         return 2;
                     }
+                    status = 1;
+                    self.last_status = 1;
                     // Skip to the next newline to try to recover
                     parser.skip_to_next_command();
                 }
             }
         }
-        self.in_preparsed_program = saved_preparsed;
-        self.current_execution_input = saved_execution_input;
         status
     }
 
@@ -2248,7 +2259,7 @@ impl Shell {
                     Err(_) => break true,
                 }
             };
-            let commands = String::from_utf8_lossy(&text).into_owned();
+            let commands = builtins::raw_bytes_to_string(&text);
             let completeness = Parser::completeness(
                 &commands,
                 self.aliases.clone(),

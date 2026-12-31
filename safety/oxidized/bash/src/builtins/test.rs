@@ -43,6 +43,9 @@ pub(super) fn eval_test_expr(
     }
 
     if args.len() == 2 {
+        if let Some(answer) = file_test(&args[0], &args[1]) {
+            return if answer { 0 } else { 1 };
+        }
         match args[0].as_str() {
             "!" => {
                 return if eval_test_expr(&args[1..], shell, cmd_name, true) == 0 {
@@ -175,209 +178,6 @@ pub(super) fn eval_test_expr(
                     }
                 };
                 return if is_set { 0 } else { 1 };
-            }
-            "-e" | "-a" => {
-                return if !args[1].is_empty() && std::path::Path::new(&args[1]).exists() {
-                    0
-                } else {
-                    1
-                };
-            }
-            "-f" => {
-                return if !args[1].is_empty() && std::path::Path::new(&args[1]).is_file() {
-                    0
-                } else {
-                    1
-                };
-            }
-            "-d" => {
-                return if !args[1].is_empty() && std::path::Path::new(&args[1]).is_dir() {
-                    0
-                } else {
-                    1
-                };
-            }
-            "-L" | "-h" => {
-                return if !args[1].is_empty()
-                    && std::fs::symlink_metadata(&args[1])
-                        .map(|m| m.file_type().is_symlink())
-                        .unwrap_or(false)
-                {
-                    0
-                } else {
-                    1
-                };
-            }
-            "-N" => {
-                // File exists and has been modified since last read
-                // In a simplified implementation, check if mtime > atime
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    return if !args[1].is_empty()
-                        && std::fs::metadata(&args[1]).is_ok_and(|m| m.mtime() > m.atime())
-                    {
-                        0
-                    } else {
-                        1
-                    };
-                }
-                #[cfg(not(unix))]
-                {
-                    return 1;
-                }
-            }
-            #[cfg(unix)]
-            "-r" => {
-                return if !args[1].is_empty()
-                    && nix::unistd::access(args[1].as_str(), nix::unistd::AccessFlags::R_OK).is_ok()
-                {
-                    0
-                } else {
-                    1
-                };
-            }
-            #[cfg(unix)]
-            "-w" => {
-                return if !args[1].is_empty()
-                    && nix::unistd::access(args[1].as_str(), nix::unistd::AccessFlags::W_OK).is_ok()
-                {
-                    0
-                } else {
-                    1
-                };
-            }
-            "-x" => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    return if !args[1].is_empty()
-                        && std::fs::metadata(&args[1])
-                            .map(|m| m.permissions().mode() & 0o111 != 0)
-                            .unwrap_or(false)
-                    {
-                        0
-                    } else {
-                        1
-                    };
-                }
-                #[cfg(not(unix))]
-                return 1;
-            }
-            "-s" => {
-                return if !args[1].is_empty()
-                    && std::fs::metadata(&args[1])
-                        .map(|m| m.len() > 0)
-                        .unwrap_or(false)
-                {
-                    0
-                } else {
-                    1
-                };
-            }
-            #[cfg(unix)]
-            "-c" => {
-                use std::os::unix::fs::FileTypeExt;
-                return if !args[1].is_empty()
-                    && std::fs::metadata(&args[1]).is_ok_and(|m| m.file_type().is_char_device())
-                {
-                    0
-                } else {
-                    1
-                };
-            }
-            #[cfg(unix)]
-            "-b" => {
-                use std::os::unix::fs::FileTypeExt;
-                return if !args[1].is_empty()
-                    && std::fs::metadata(&args[1]).is_ok_and(|m| m.file_type().is_block_device())
-                {
-                    0
-                } else {
-                    1
-                };
-            }
-            #[cfg(unix)]
-            "-p" => {
-                use std::os::unix::fs::FileTypeExt;
-                return if !args[1].is_empty()
-                    && std::fs::metadata(&args[1]).is_ok_and(|m| m.file_type().is_fifo())
-                {
-                    0
-                } else {
-                    1
-                };
-            }
-            #[cfg(unix)]
-            "-S" => {
-                use std::os::unix::fs::FileTypeExt;
-                return if !args[1].is_empty()
-                    && std::fs::metadata(&args[1]).is_ok_and(|m| m.file_type().is_socket())
-                {
-                    0
-                } else {
-                    1
-                };
-            }
-            #[cfg(unix)]
-            "-u" => {
-                use std::os::unix::fs::PermissionsExt;
-                return if !args[1].is_empty()
-                    && std::fs::metadata(&args[1])
-                        .is_ok_and(|m| m.permissions().mode() & 0o4000 != 0)
-                {
-                    0
-                } else {
-                    1
-                };
-            }
-            #[cfg(unix)]
-            "-g" => {
-                use std::os::unix::fs::PermissionsExt;
-                return if !args[1].is_empty()
-                    && std::fs::metadata(&args[1])
-                        .is_ok_and(|m| m.permissions().mode() & 0o2000 != 0)
-                {
-                    0
-                } else {
-                    1
-                };
-            }
-            #[cfg(unix)]
-            "-k" => {
-                use std::os::unix::fs::PermissionsExt;
-                return if !args[1].is_empty()
-                    && std::fs::metadata(&args[1])
-                        .is_ok_and(|m| m.permissions().mode() & 0o1000 != 0)
-                {
-                    0
-                } else {
-                    1
-                };
-            }
-            #[cfg(unix)]
-            "-O" => {
-                use std::os::unix::fs::MetadataExt;
-                return if !args[1].is_empty()
-                    && std::fs::metadata(&args[1])
-                        .is_ok_and(|m| m.uid() == unsafe { libc::getuid() })
-                {
-                    0
-                } else {
-                    1
-                };
-            }
-            #[cfg(unix)]
-            "-G" => {
-                use std::os::unix::fs::MetadataExt;
-                return if !args[1].is_empty()
-                    && std::fs::metadata(&args[1])
-                        .is_ok_and(|m| m.gid() == unsafe { libc::getgid() })
-                {
-                    0
-                } else {
-                    1
-                };
             }
             "-t" => {
                 let fd: i32 = match args[1].parse() {
@@ -530,56 +330,11 @@ pub(super) fn eval_test_expr(
                     _ => unreachable!(),
                 };
             }
-            "-nt" => {
-                // Newer than — existing is newer than non-existent
-                let a_exists = std::path::Path::new(&args[0]).exists();
-                let b_exists = std::path::Path::new(&args[2]).exists();
-                let a = std::fs::metadata(&args[0]).and_then(|m| m.modified()).ok();
-                let b = std::fs::metadata(&args[2]).and_then(|m| m.modified()).ok();
-                return match (a, b) {
-                    (Some(a), Some(b)) => {
-                        if a > b {
-                            0
-                        } else {
-                            1
-                        }
-                    }
-                    (Some(_), None) if a_exists && !b_exists => 0,
-                    _ => 1,
-                };
-            }
-            "-ot" => {
-                let a_exists = std::path::Path::new(&args[0]).exists();
-                let b_exists = std::path::Path::new(&args[2]).exists();
-                let a = std::fs::metadata(&args[0]).and_then(|m| m.modified()).ok();
-                let b = std::fs::metadata(&args[2]).and_then(|m| m.modified()).ok();
-                return match (a, b) {
-                    (Some(a), Some(b)) => {
-                        if a < b {
-                            0
-                        } else {
-                            1
-                        }
-                    }
-                    // Non-existent file is older than existing
-                    (None, Some(_)) if !a_exists && b_exists => 0,
-                    _ => 1,
-                };
-            }
-            #[cfg(unix)]
-            "-ef" => {
-                use std::os::unix::fs::MetadataExt;
-                let a = std::fs::metadata(&args[0]).ok();
-                let b = std::fs::metadata(&args[2]).ok();
-                return match (a, b) {
-                    (Some(a), Some(b)) => {
-                        if a.dev() == b.dev() && a.ino() == b.ino() {
-                            0
-                        } else {
-                            1
-                        }
-                    }
-                    _ => 1,
+            "-nt" | "-ot" | "-ef" => {
+                return if compare_files(&args[0], &args[1], &args[2]) {
+                    0
+                } else {
+                    1
                 };
             }
             // -a and -o as binary (AND/OR) — fall through to general handler
@@ -837,4 +592,62 @@ pub(super) fn is_test_unop(s: &str) -> bool {
             | "-v"
             | "-o"
     )
+}
+
+/// What `test`, `[` and `[[` say about a file, or nothing if `op` is not about files.
+pub fn file_test(op: &str, name: &str) -> Option<bool> {
+    use nix::unistd::AccessFlags;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let path = super::to_os_string(name);
+    let may = |mode| {
+        // With the effective user, as is done when the file is opened.
+        nix::unistd::faccessat(
+            None,
+            path.as_os_str(),
+            mode,
+            nix::fcntl::AtFlags::AT_EACCESS,
+        )
+        .is_ok()
+    };
+    let is =
+        |check: fn(&std::fs::Metadata) -> bool| std::fs::metadata(&path).is_ok_and(|m| check(&m));
+    Some(match op {
+        "-e" | "-a" => is(|_| true),
+        "-f" => is(|m| m.is_file()),
+        "-d" => is(|m| m.is_dir()),
+        "-s" => is(|m| m.len() > 0),
+        "-b" => is(|m| m.file_type().is_block_device()),
+        "-c" => is(|m| m.file_type().is_char_device()),
+        "-p" => is(|m| m.file_type().is_fifo()),
+        "-S" => is(|m| m.file_type().is_socket()),
+        "-u" => is(|m| m.mode() & 0o4000 != 0),
+        "-g" => is(|m| m.mode() & 0o2000 != 0),
+        "-k" => is(|m| m.mode() & 0o1000 != 0),
+        "-O" => is(|m| m.uid() == unsafe { libc::geteuid() }),
+        "-G" => is(|m| m.gid() == unsafe { libc::getegid() }),
+        "-N" => is(|m| (m.mtime(), m.mtime_nsec()) > (m.atime(), m.atime_nsec())),
+        "-L" | "-h" => std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()),
+        "-r" => may(AccessFlags::R_OK),
+        "-w" => may(AccessFlags::W_OK),
+        "-x" => may(AccessFlags::X_OK),
+        _ => return None,
+    })
+}
+
+/// `-nt`, `-ot` and `-ef`. A file that exists is newer than one that does not.
+pub fn compare_files(left: &str, op: &str, right: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let [left, right] = [left, right].map(|name| std::fs::metadata(super::to_os_string(name)).ok());
+    if op == "-ef" {
+        let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+        return left.is_some() && left.map(id) == right.map(id);
+    }
+    let [left, right] = [left, right].map(|m| m.map(|m| (m.mtime(), m.mtime_nsec())));
+    if op == "-nt" {
+        left > right
+    } else {
+        left < right
+    }
 }

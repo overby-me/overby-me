@@ -11,6 +11,16 @@ impl Shell {
     }
 
     #[cfg(unix)]
+    /// The target is expanded like any other word, but has to become exactly one.
+    fn redirection_target(&mut self, target: &Word) -> Option<String> {
+        let ifs = self.vars.get("IFS").cloned();
+        let noglob = self.opt_noglob;
+        self.opt_noglob |= self.opt_posix;
+        let mut names = self.expand_word_fields(target, ifs.as_deref().unwrap_or(" \t\n"));
+        self.opt_noglob = noglob;
+        names.pop().filter(|_| names.is_empty())
+    }
+
     pub(super) fn setup_redirections(
         &mut self,
         redirections: &[Redirection],
@@ -23,8 +33,27 @@ impl Shell {
         for redir in redirections {
             // Get raw target text (before expansion) for error messages
             let raw_target = crate::ast::word_to_string(&redir.target);
-            // Expand redirect target without glob expansion
-            let target_str = self.expand_word_single(&redir.target);
+            let is_file = !matches!(
+                redir.kind,
+                RedirectKind::HereDoc(..)
+                    | RedirectKind::HereString
+                    | RedirectKind::DupInput
+                    | RedirectKind::DupOutput
+            ) && !redir
+                .target
+                .iter()
+                .any(|part| matches!(part, WordPart::ProcessSub(..)));
+            let target_str = if is_file {
+                match self.redirection_target(&redir.target) {
+                    Some(name) => name,
+                    None => {
+                        self.restore_redirections(saved);
+                        return Err(format!("{raw_target}: ambiguous redirect"));
+                    }
+                }
+            } else {
+                self.expand_word_single(&redir.target)
+            };
 
             // Check for expansion errors (bad substitution, etc.) during heredoc/here-string expansion
             if matches!(
@@ -35,45 +64,6 @@ impl Shell {
                 self.last_status = 1;
                 self.restore_redirections(saved);
                 return Err(String::new());
-            }
-
-            // Check for ambiguous redirect (expansion contains IFS chars from variable)
-            if !matches!(
-                redir.kind,
-                RedirectKind::HereDoc(_, _) | RedirectKind::HereString
-            ) {
-                let ifs = self
-                    .vars
-                    .get("IFS")
-                    .cloned()
-                    .unwrap_or_else(|| " \t\n".to_string());
-                // If target has IFS characters AND came from a variable expansion,
-                // it's an ambiguous redirect
-                let has_var = redir
-                    .target
-                    .iter()
-                    .any(|p| matches!(p, WordPart::Variable(_) | WordPart::Param(_)));
-                if has_var && target_str.chars().any(|c| ifs.contains(c)) {
-                    let raw = crate::ast::word_to_string(&redir.target);
-                    self.restore_redirections(saved);
-                    return Err(format!("{}: ambiguous redirect", raw));
-                }
-            }
-
-            // Check for empty target (unset variable)
-            if target_str.is_empty()
-                && !matches!(
-                    redir.kind,
-                    RedirectKind::HereDoc(_, _) | RedirectKind::HereString
-                )
-                && redir
-                    .target
-                    .iter()
-                    .any(|p| matches!(p, WordPart::Variable(_) | WordPart::Param(_)))
-            {
-                let raw = crate::ast::word_to_string(&redir.target);
-                self.restore_redirections(saved);
-                return Err(format!("{}: ambiguous redirect", raw));
             }
 
             match &redir.kind {
@@ -113,7 +103,7 @@ impl Shell {
                         {
                             return Err(format!("{}: cannot overwrite existing file", target_str));
                         }
-                        std::fs::File::create(&target_str)
+                        std::fs::File::create(crate::builtins::to_os_string(&target_str))
                             .map_err(|e| format!("{}: {}", target_str, Self::io_error_message(&e)))?
                             .into_raw_fd()
                     };
@@ -158,7 +148,7 @@ impl Shell {
                     let file = std::fs::OpenOptions::new()
                         .create(true)
                         .append(true)
-                        .open(&target_str)
+                        .open(crate::builtins::to_os_string(&target_str))
                         .map_err(|e| format!("{}: {}", target_str, Self::io_error_message(&e)))?;
                     let raw_fd = file.into_raw_fd();
                     if raw_fd != fd {
@@ -198,11 +188,11 @@ impl Shell {
                         std::fs::OpenOptions::new()
                             .create(true)
                             .append(true)
-                            .open(&target_str)
+                            .open(crate::builtins::to_os_string(&target_str))
                             .map_err(|e| format!("{}: {}", target_str, Self::io_error_message(&e)))?
                             .into_raw_fd()
                     } else {
-                        std::fs::File::create(&target_str)
+                        std::fs::File::create(crate::builtins::to_os_string(&target_str))
                             .map_err(|e| format!("{}: {}", target_str, Self::io_error_message(&e)))?
                             .into_raw_fd()
                     };
@@ -224,7 +214,7 @@ impl Shell {
                         saved.push((fd, saved_fd));
                     }
 
-                    let file = std::fs::File::open(&target_str)
+                    let file = std::fs::File::open(crate::builtins::to_os_string(&target_str))
                         .map_err(|e| format!("{}: {}", target_str, Self::io_error_message(&e)))?;
                     let raw_fd = file.into_raw_fd();
                     if raw_fd != fd {
@@ -328,9 +318,11 @@ impl Shell {
                         if let Ok(saved_fd2) = nix::unistd::dup(2) {
                             saved.push((2, saved_fd2));
                         }
-                        let file = std::fs::File::create(&target_str).map_err(|e| {
-                            format!("{}: {}", target_str, Self::io_error_message(&e))
-                        })?;
+                        let file =
+                            std::fs::File::create(crate::builtins::to_os_string(&target_str))
+                                .map_err(|e| {
+                                    format!("{}: {}", target_str, Self::io_error_message(&e))
+                                })?;
                         let raw = file.into_raw_fd();
                         nix::unistd::dup2(raw, 1).ok();
                         nix::unistd::dup2(raw, 2).ok();
@@ -508,7 +500,7 @@ impl Shell {
                         .write(true)
                         .create(true)
                         .truncate(false)
-                        .open(&target_str)
+                        .open(crate::builtins::to_os_string(&target_str))
                         .map_err(|e| format!("{}: {}", target_str, Self::io_error_message(&e)))?;
                     let raw_fd = file.into_raw_fd();
                     if raw_fd != fd {

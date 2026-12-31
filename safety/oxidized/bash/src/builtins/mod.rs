@@ -18,6 +18,7 @@ mod misc;
 mod set;
 pub use set::separate_option_names;
 mod test;
+pub use test::{compare_files, file_test};
 mod trap;
 mod vars;
 
@@ -175,17 +176,55 @@ fn list_all_signals() -> Vec<(i32, &'static str)> {
 /// Used by escape sequence processing ($'\xNN', echo -e '\xNN', printf '\xNN')
 /// so that `string_to_raw_bytes` can distinguish escape-derived bytes from
 /// normal Unicode characters.
-pub const RAW_BYTE_BASE: u32 = 0xE000;
+pub const RAW_BYTE_BASE: u32 = 0x10_FF00;
 
-/// Check if a Unicode codepoint is a PUA-encoded raw byte (U+E000–U+E0FF).
+/// Nobody writes text with these characters, unlike U+E0B0 and the like, which are the arrows in many prompts.
 pub fn is_pua_raw_byte(cp: u32) -> bool {
     (RAW_BYTE_BASE..=RAW_BYTE_BASE + 0xFF).contains(&cp)
 }
 
 pub fn raw_byte_char(byte: u8) -> char {
-    // U+E000-U+E0FF are valid Unicode PUA codepoints; byte ≤ 255
-    // so the sum is always in [0xE000, 0xE0FF] — always valid.
     char::from_u32(RAW_BYTE_BASE + byte as u32).unwrap_or('\u{FFFD}')
+}
+
+/// The opposite of `string_to_raw_bytes`: what is not UTF-8 keeps its bytes.
+pub fn raw_bytes_to_string(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|byte| raw_byte_char(*byte)));
+    }
+    text
+}
+
+/// The language whose order `collate` uses. An empty name stands for the one of the environment.
+pub fn set_collation(language: &str) {
+    if let Ok(language) = std::ffi::CString::new(language) {
+        unsafe { libc::setlocale(libc::LC_COLLATE, language.as_ptr()) };
+    }
+}
+
+pub fn collate(left: &str, right: &str) -> std::cmp::Ordering {
+    let [Ok(first), Ok(second)] =
+        [left, right].map(|text| std::ffi::CString::new(string_to_raw_bytes(text)))
+    else {
+        return left.cmp(right);
+    };
+    let order = unsafe { libc::strcoll(first.as_ptr(), second.as_ptr()) };
+    order.cmp(&0).then_with(|| first.cmp(&second))
+}
+
+pub fn to_os_string(text: &str) -> std::ffi::OsString {
+    std::os::unix::ffi::OsStringExt::from_vec(string_to_raw_bytes(text))
+}
+
+/// Another program knows nothing of the characters that stand for raw bytes here. So this is for right before `exec`.
+pub fn export_raw_bytes() {
+    for (name, value) in std::env::vars() {
+        if value.chars().any(|c| is_pua_raw_byte(c as u32)) {
+            unsafe { std::env::set_var(name, to_os_string(&value)) };
+        }
+    }
 }
 
 pub fn string_to_raw_bytes(s: &str) -> Vec<u8> {
@@ -1750,7 +1789,6 @@ pub fn builtins() -> HashMap<&'static str, BuiltinFn> {
     map.insert("type", exec::builtin_type);
     map.insert("builtin", exec::builtin_builtin);
     map.insert("command", exec::builtin_command);
-    map.insert("which", exec::builtin_which);
     map.insert("hash", exec::builtin_hash);
     // trap
     map.insert("trap", trap::builtin_trap);

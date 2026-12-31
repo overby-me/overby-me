@@ -1,5 +1,16 @@
 use super::*;
 
+/// `print!`, but raw bytes are written as such.
+macro_rules! put {
+    ($($text:tt)*) => {
+        write_raw(&format!($($text)*))
+    };
+}
+
+fn write_raw(text: &str) {
+    let _ = std::io::Write::write_all(&mut std::io::stdout(), &string_to_raw_bytes(text));
+}
+
 /// Re-encode a raw byte as a PUA character for bytes that need it
 /// (control chars U+0001-U+001F except TAB/LF, DEL U+007F, and
 /// U+0080-U+00FF).  This ensures bytes read from pipes/files match
@@ -275,7 +286,7 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
             }
         }
         nix::unistd::close(read_fd).ok();
-        let output_str = String::from_utf8_lossy(&output).to_string();
+        let output_str = super::raw_bytes_to_string(&output);
         // Handle array subscript syntax: arr[idx] or assoc[key]
         // When AEO is on and base is a known assoc array, use rfind(']')
         // so that ']' keys work. Otherwise use first-']' forward scan.
@@ -379,31 +390,31 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         bytes_written += 1;
                     }
                     Some('t') => {
-                        print!("\t");
+                        put!("\t");
                         bytes_written += 1;
                     }
                     Some('r') => {
-                        print!("\r");
+                        put!("\r");
                         bytes_written += 1;
                     }
                     Some('\\') => {
-                        print!("\\");
+                        put!("\\");
                         bytes_written += 1;
                     }
                     Some('a') => {
-                        print!("\x07");
+                        put!("\x07");
                         bytes_written += 1;
                     }
                     Some('b') => {
-                        print!("\x08");
+                        put!("\x08");
                         bytes_written += 1;
                     }
                     Some('f') => {
-                        print!("\x0c");
+                        put!("\x0c");
                         bytes_written += 1;
                     }
                     Some('v') => {
-                        print!("\x0b");
+                        put!("\x0b");
                         bytes_written += 1;
                     }
                     Some(c @ '0'..='7') => {
@@ -423,15 +434,15 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         bytes_written += 1;
                     }
                     Some('\'') => {
-                        print!("'");
+                        put!("'");
                         bytes_written += 1;
                     }
                     Some('"') => {
-                        print!("\"");
+                        put!("\"");
                         bytes_written += 1;
                     }
                     Some('?') => {
-                        print!("?");
+                        put!("?");
                         bytes_written += 1;
                     }
                     Some('x') => {
@@ -461,10 +472,10 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         }
                     }
                     Some(c) => {
-                        print!("\\{}", c);
+                        put!("\\{}", c);
                         bytes_written += 2;
                     }
-                    None => print!("\\"),
+                    None => put!("\\"),
                 }
             } else if ch == '%' {
                 // Parse optional flags, width, precision
@@ -628,7 +639,7 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                                 );
                                 chars.next();
                             }
-                            print!(
+                            put!(
                                 "%({}){}",
                                 fmt,
                                 if term_ch != '\0' {
@@ -679,13 +690,13 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                             // Apply width
                             if w > 0 {
                                 if left {
-                                    print!("{:<w$}", result);
+                                    put!("{:<w$}", result);
                                 } else {
-                                    print!("{:>w$}", result);
+                                    put!("{:>w$}", result);
                                 }
                                 bytes_written += w.max(result.len());
                             } else {
-                                print!("{}", result);
+                                put!("{}", result);
                                 bytes_written += result.len();
                             }
                         }
@@ -716,13 +727,13 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         if w > 0 {
                             let printed_len = w.max(truncated.len());
                             if left {
-                                print!("{:<w$}", truncated);
+                                put!("{:<w$}", truncated);
                             } else {
-                                print!("{:>w$}", truncated);
+                                put!("{:>w$}", truncated);
                             }
                             bytes_written += printed_len;
                         } else {
-                            print!("{}", truncated);
+                            put!("{}", truncated);
                             bytes_written += truncated.len();
                         }
                         arg_idx += 1;
@@ -788,26 +799,26 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         if effective_width > 0 {
                             if left {
                                 let ew = effective_width.min(4096);
-                                print!("{:<ew$}", formatted);
+                                put!("{:<ew$}", formatted);
                                 bytes_written += ew.max(formatted.len());
                             } else if use_zero_pad {
                                 // Zero-pad: sign first, then zeros
                                 let total_len = formatted.len();
                                 if total_len < effective_width {
                                     let pad = effective_width - total_len;
-                                    print!("{}{}{}", prefix, "0".repeat(pad), digits);
+                                    put!("{}{}{}", prefix, "0".repeat(pad), digits);
                                     bytes_written += effective_width;
                                 } else {
-                                    print!("{}", formatted);
+                                    put!("{}", formatted);
                                     bytes_written += formatted.len();
                                 }
                             } else {
                                 let ew = effective_width.min(4096);
-                                print!("{:>ew$}", formatted);
+                                put!("{:>ew$}", formatted);
                                 bytes_written += ew.max(formatted.len());
                             }
                         } else {
-                            print!("{}", formatted);
+                            put!("{}", formatted);
                             bytes_written += formatted.len();
                         }
                         arg_idx += 1;
@@ -865,15 +876,15 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         if w > 0 {
                             let printed_len = w.max(formatted.len());
                             if left {
-                                print!("{:<w$}", formatted);
+                                put!("{:<w$}", formatted);
                             } else if use_zero {
-                                print!("{:0>w$}", formatted);
+                                put!("{:0>w$}", formatted);
                             } else {
-                                print!("{:>w$}", formatted);
+                                put!("{:>w$}", formatted);
                             }
                             bytes_written += printed_len;
                         } else {
-                            print!("{}", formatted);
+                            put!("{}", formatted);
                             bytes_written += formatted.len();
                         }
                         arg_idx += 1;
@@ -914,15 +925,15 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         if w > 0 {
                             let printed_len = w.max(formatted.len());
                             if left {
-                                print!("{:<w$}", formatted);
+                                put!("{:<w$}", formatted);
                             } else if zero_pad {
-                                print!("{:0>w$}", formatted);
+                                put!("{:0>w$}", formatted);
                             } else {
-                                print!("{:>w$}", formatted);
+                                put!("{:>w$}", formatted);
                             }
                             bytes_written += printed_len;
                         } else {
-                            print!("{}", formatted);
+                            put!("{}", formatted);
                             bytes_written += formatted.len();
                         }
                         arg_idx += 1;
@@ -959,15 +970,15 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         if w > 0 {
                             let printed_len = w.max(formatted.len());
                             if left {
-                                print!("{:<w$}", formatted);
+                                put!("{:<w$}", formatted);
                             } else if zero_pad {
-                                print!("{:0>w$}", formatted);
+                                put!("{:0>w$}", formatted);
                             } else {
-                                print!("{:>w$}", formatted);
+                                put!("{:>w$}", formatted);
                             }
                             bytes_written += printed_len;
                         } else {
-                            print!("{}", formatted);
+                            put!("{}", formatted);
                             bytes_written += formatted.len();
                         }
                         arg_idx += 1;
@@ -1067,7 +1078,7 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         };
                         if w > 0 {
                             if left {
-                                print!("{:<w$}", display);
+                                put!("{:<w$}", display);
                                 bytes_written += w.max(display.len());
                             } else if zero_pad && !left {
                                 // Zero-pad: put sign first, then zeros, then number
@@ -1076,21 +1087,21 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                                     let pad_count = w - total_len;
                                     if display.starts_with('-') || display.starts_with('+') {
                                         let (sign, rest) = display.split_at(1);
-                                        print!("{}{}{}", sign, "0".repeat(pad_count), rest);
+                                        put!("{}{}{}", sign, "0".repeat(pad_count), rest);
                                     } else {
-                                        print!("{}{}", "0".repeat(pad_count), display);
+                                        put!("{}{}", "0".repeat(pad_count), display);
                                     }
                                     bytes_written += w;
                                 } else {
-                                    print!("{}", display);
+                                    put!("{}", display);
                                     bytes_written += display.len();
                                 }
                             } else {
-                                print!("{:>w$}", display);
+                                put!("{:>w$}", display);
                                 bytes_written += w.max(display.len());
                             }
                         } else {
-                            print!("{}", display);
+                            put!("{}", display);
                             bytes_written += display.len();
                         }
                         arg_idx += 1;
@@ -1116,11 +1127,11 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                                     if left {
                                         std::io::stdout().write_all(&[byte_val]).ok();
                                         for _ in 0..padding {
-                                            print!(" ");
+                                            put!(" ");
                                         }
                                     } else {
                                         for _ in 0..padding {
-                                            print!(" ");
+                                            put!(" ");
                                         }
                                         std::io::stdout().write_all(&[byte_val]).ok();
                                     }
@@ -1134,13 +1145,13 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                                 if w > 0 {
                                     let printed_len = w.max(ch_str.len());
                                     if left {
-                                        print!("{:<w$}", ch_str);
+                                        put!("{:<w$}", ch_str);
                                     } else {
-                                        print!("{:>w$}", ch_str);
+                                        put!("{:>w$}", ch_str);
                                     }
                                     bytes_written += printed_len;
                                 } else {
-                                    print!("{}", ch_str);
+                                    put!("{}", ch_str);
                                     bytes_written += ch_str.len();
                                 }
                             }
@@ -1206,9 +1217,9 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         if w > 0 {
                             let printed_len = w.max(truncated.len());
                             if left {
-                                print!("{:<w$}", truncated);
+                                put!("{:<w$}", truncated);
                             } else {
-                                print!("{:>w$}", truncated);
+                                put!("{:>w$}", truncated);
                             }
                             bytes_written += printed_len;
                         } else {
@@ -1253,13 +1264,13 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         if w > 0 {
                             let printed_len = w.max(quoted.len());
                             if left {
-                                print!("{:<w$}", quoted);
+                                put!("{:<w$}", quoted);
                             } else {
-                                print!("{:>w$}", quoted);
+                                put!("{:>w$}", quoted);
                             }
                             bytes_written += printed_len;
                         } else {
-                            print!("{}", quoted);
+                            put!("{}", quoted);
                             bytes_written += quoted.len();
                         }
                         arg_idx += 1;
@@ -1289,13 +1300,13 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         if w > 0 {
                             let printed_len = w.max(quoted.len());
                             if left {
-                                print!("{:<w$}", quoted);
+                                put!("{:<w$}", quoted);
                             } else {
-                                print!("{:>w$}", quoted);
+                                put!("{:>w$}", quoted);
                             }
                             bytes_written += printed_len;
                         } else {
-                            print!("{}", quoted);
+                            put!("{}", quoted);
                             bytes_written += quoted.len();
                         }
                         arg_idx += 1;
@@ -1319,7 +1330,7 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                         }
                         arg_idx += 1;
                     }
-                    Some('%') => print!("%"),
+                    Some('%') => put!("%"),
                     Some(c) => {
                         // Invalid format character — do NOT flush stdout here;
                         // bash lets the error (stderr, unbuffered) appear before
@@ -1345,7 +1356,7 @@ pub(super) fn builtin_printf(shell: &mut Shell, args: &[String]) -> i32 {
                     }
                 }
             } else {
-                print!("{}", ch);
+                put!("{}", ch);
                 bytes_written += ch.len_utf8();
             }
         }
@@ -2621,20 +2632,13 @@ pub(super) fn builtin_mapfile(shell: &mut Shell, args: &[String]) -> i32 {
     for pos in 0..input_data.len() {
         if input_data[pos] == delim {
             // Include delimiter in the line (will be stripped by -t if needed)
-            let segment = &input_data[start..pos];
-            // Convert bytes to string, treating each byte as a Latin-1 character
-            // to preserve non-UTF-8 bytes (like bash does)
-            let mut line: String = segment.iter().map(|&b| b as char).collect();
-            line.push(delim as char);
-            lines.push(line);
+            lines.push(super::raw_bytes_to_string(&input_data[start..=pos]));
             start = pos + 1;
         }
     }
     // Remaining data (no trailing delimiter)
     if start < input_data.len() {
-        let segment = &input_data[start..];
-        let line: String = segment.iter().map(|&b| b as char).collect();
-        lines.push(line);
+        lines.push(super::raw_bytes_to_string(&input_data[start..]));
     }
 
     // Apply skip
@@ -2651,9 +2655,9 @@ pub(super) fn builtin_mapfile(shell: &mut Shell, args: &[String]) -> i32 {
 
     // Strip trailing delimiter if -t
     if strip_trailing {
-        let delim_char = delim as char;
+        let end = super::raw_bytes_to_string(&[delim]);
         for line in &mut lines {
-            if line.ends_with(delim_char) {
+            if line.ends_with(&end) {
                 line.pop();
             }
         }

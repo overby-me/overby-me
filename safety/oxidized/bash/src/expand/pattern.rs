@@ -1,6 +1,6 @@
 use super::{get_nocasematch, get_patsub_replacement};
 
-/// Decode a PUA-encoded raw byte character (U+E000..U+E0FF) back to its
+/// Decode a PUA-encoded raw byte character back to its
 /// original byte value (U+0000..U+00FF).  Non-PUA characters are returned
 /// as-is.  This allows pattern matching to treat escape-derived bytes
 /// (e.g. `$'\001'` → PUA U+E001) the same as source-literal bytes
@@ -8,9 +8,8 @@ use super::{get_nocasematch, get_patsub_replacement};
 #[inline]
 fn decode_pua(c: char) -> char {
     let v = c as u32;
-    if (0xE000..=0xE0FF).contains(&v) {
-        // Safety: v - 0xE000 is in 0..=0xFF, always a valid char
-        char::from_u32(v - 0xE000).unwrap_or(c)
+    if (1..0x80).contains(&v.wrapping_sub(crate::builtins::RAW_BYTE_BASE)) {
+        char::from_u32(v - crate::builtins::RAW_BYTE_BASE).unwrap_or(c)
     } else {
         c
     }

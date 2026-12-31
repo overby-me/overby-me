@@ -33,104 +33,121 @@ pub(super) fn builtin_eval(shell: &mut Shell, args: &[String]) -> i32 {
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
     parser.set_line_offset(lineno_offset.saturating_sub(1));
-    let result = match parser.parse_program() {
-        Ok(program) => {
-            if !parser.is_at_eof() {
-                let token_desc = parser.current_token_str();
-                let name = shell
-                    .positional
-                    .first()
-                    .map(|s| s.as_str())
-                    .unwrap_or("bash");
-                let lineno = shell
-                    .vars
-                    .get("LINENO")
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(0);
-                eprintln!(
-                    "{}: eval: line {}: syntax error near unexpected token `{}'",
-                    name, lineno, token_desc
-                );
-                eprintln!("{}: eval: line {}: `{}'", name, lineno, command.trim());
-                2
-            } else {
-                // Check for incomplete funsub in the AST
-                let has_incomplete = program_has_incomplete_funsub(&program);
-                if has_incomplete {
+    let mut status = 0;
+    let result = loop {
+        break match parser.parse_line() {
+            Ok(program) if program.is_empty() && parser.is_at_eof() => status,
+            Ok(program) => {
+                if program.is_empty() {
+                    let token_desc = parser.current_token_str();
                     let name = shell
                         .positional
                         .first()
                         .map(|s| s.as_str())
                         .unwrap_or("bash");
                     let lineno = shell
-                        .cmd_end_line
-                        .or_else(|| {
-                            shell
-                                .vars
-                                .get("LINENO")
-                                .and_then(|s| s.parse::<usize>().ok())
-                        })
+                        .vars
+                        .get("LINENO")
+                        .and_then(|s| s.parse::<usize>().ok())
                         .unwrap_or(0);
                     eprintln!(
-                        "{}: eval: line {}: unexpected EOF while looking for matching `}}'",
-                        name, lineno
+                        "{}: eval: line {}: syntax error near unexpected token `{}'",
+                        name, lineno, token_desc
                     );
+                    eprintln!("{}: eval: line {}: `{}'", name, lineno, command.trim());
                     2
                 } else {
-                    shell.run_program(&program)
+                    // Check for incomplete funsub in the AST
+                    let has_incomplete = program_has_incomplete_funsub(&program);
+                    if has_incomplete {
+                        let name = shell
+                            .positional
+                            .first()
+                            .map(|s| s.as_str())
+                            .unwrap_or("bash");
+                        let lineno = shell
+                            .cmd_end_line
+                            .or_else(|| {
+                                shell
+                                    .vars
+                                    .get("LINENO")
+                                    .and_then(|s| s.parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        eprintln!(
+                            "{}: eval: line {}: unexpected EOF while looking for matching `}}'",
+                            name, lineno
+                        );
+                        2
+                    } else {
+                        status = shell.run_program(&program);
+                        if shell.returning || shell.breaking > 0 || shell.continuing > 0 {
+                            break status;
+                        }
+                        parser.update_aliases(
+                            shell.aliases.clone(),
+                            shell.shopt_expand_aliases,
+                            shell.opt_posix,
+                        );
+                        continue;
+                    }
                 }
             }
-        }
-        Err(e) => {
-            // Check for compound command context in the eval parse error
-            if let Some((cmd, cmd_line)) = parser.compound_cmd_context() {
+            Err(e) => {
+                let (e, status) = match e.strip_prefix("\x01RECOVERABLE\x01") {
+                    Some(message) => (message.to_string(), 1),
+                    None => (e, 2),
+                };
+                // Check for compound command context in the eval parse error
+                if let Some((cmd, cmd_line)) = parser.compound_cmd_context() {
+                    let name = shell
+                        .positional
+                        .first()
+                        .map(|s| s.as_str())
+                        .unwrap_or("bash");
+                    // Use cmd_end_line + 1 for eval error position
+                    // (bash reports eval errors at the post-parse position)
+                    let eval_line = shell
+                        .cmd_end_line
+                        .map(|end| end + 2)
+                        .unwrap_or_else(|| parser.current_line());
+                    eprintln!(
+                        "{}: eval: line {}: syntax error: unexpected end of file from `{}' command on line {}",
+                        name, eval_line, cmd, cmd_line
+                    );
+                    return 2;
+                }
                 let name = shell
                     .positional
                     .first()
                     .map(|s| s.as_str())
                     .unwrap_or("bash");
-                // Use cmd_end_line + 1 for eval error position
-                // (bash reports eval errors at the post-parse position)
-                let eval_line = shell
-                    .cmd_end_line
-                    .map(|end| end + 2)
-                    .unwrap_or_else(|| parser.current_line());
-                eprintln!(
-                    "{}: eval: line {}: syntax error: unexpected end of file from `{}' command on line {}",
-                    name, eval_line, cmd, cmd_line
-                );
-                return 2;
-            }
-            let name = shell
-                .positional
-                .first()
-                .map(|s| s.as_str())
-                .unwrap_or("bash");
-            let lineno: usize = shell
-                .vars
-                .get("LINENO")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            if name == "bash" || name.is_empty() {
-                eprintln!("{}: eval: {}", shell.error_prefix(), e);
-            } else {
-                eprintln!("{}: eval: line {}: {}", name, lineno, e);
-            }
-            if e.contains("syntax error") {
-                let cmd = &command;
+                let lineno: usize = shell
+                    .vars
+                    .get("LINENO")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
                 if name == "bash" || name.is_empty() {
-                    eprintln!(
-                        "{}: eval: line {}: `{}'",
-                        shell.error_prefix(),
-                        lineno,
-                        cmd.trim()
-                    );
+                    eprintln!("{}: eval: {}", shell.error_prefix(), e);
                 } else {
-                    eprintln!("{}: eval: line {}: `{}'", name, lineno, cmd.trim());
+                    eprintln!("{}: eval: line {}: {}", name, lineno, e);
                 }
+                if e.contains("syntax error") {
+                    let cmd = &command;
+                    if name == "bash" || name.is_empty() {
+                        eprintln!(
+                            "{}: eval: line {}: `{}'",
+                            shell.error_prefix(),
+                            lineno,
+                            cmd.trim()
+                        );
+                    } else {
+                        eprintln!("{}: eval: line {}: `{}'", name, lineno, cmd.trim());
+                    }
+                }
+                status
             }
-            2
-        }
+        };
     };
 
     // Restore saved fds (they'll be closed by the caller)
@@ -217,12 +234,13 @@ pub(super) fn builtin_exec(shell: &mut Shell, args: &[String]) -> i32 {
         use std::ffi::CString;
 
         let path = resolved_path;
-        let c_prog = CString::new(path.as_bytes()).unwrap();
+        let c_prog = CString::new(string_to_raw_bytes(&path)).unwrap();
         let c_args: Vec<CString> = cmd_args
             .iter()
-            .map(|a| CString::new(a.as_bytes()).unwrap())
+            .map(|a| CString::new(string_to_raw_bytes(a)).unwrap())
             .collect();
 
+        super::export_raw_bytes();
         nix::unistd::execvp(&c_prog, &c_args).ok();
         let err = std::io::Error::last_os_error();
         let code = if err.kind() == std::io::ErrorKind::NotFound {
@@ -1247,19 +1265,6 @@ pub(super) fn builtin_command(shell: &mut Shell, args: &[String]) -> i32 {
             127
         }
     }
-}
-
-pub(super) fn builtin_which(_shell: &mut Shell, args: &[String]) -> i32 {
-    let mut status = 0;
-    for arg in args {
-        if let Some(path) = find_in_path_opt(arg) {
-            println!("{}", path);
-        } else {
-            eprintln!("which: no {} in (PATH)", arg);
-            status = 1;
-        }
-    }
-    status
 }
 
 pub(super) fn builtin_hash(shell: &mut Shell, args: &[String]) -> i32 {

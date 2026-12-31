@@ -4,8 +4,19 @@ All notable fixes to the bash test suite are documented here, grouped by phase.
 
 ## In a real system
 
-Scripts of NixOS run with this shell since then. `compare/` runs 368 small scripts with bash and with this one, and random ones that are only parsed.
+Scripts of NixOS run with this shell since then. `compare/` runs 615 small scripts with bash and with this one, and random ones that are only parsed.
 
+- **After a syntax error nothing more is executed**, not even what is before it on the same line. Before, the rest of the script ran after some errors.
+- **`"$(echo {a,b})"`, `"$( { a; } )"` and `"$(echo in case)"`** ended the script, as a `}` or the word `case` in a substitution was taken for something else.
+- **`$(< file)`** was empty if there was no space before the name, and ended the script if the file was not there. A command, a pipe or a redirection can follow.
+- **One file name that is not UTF-8 made every `*` in that directory a crash.** Names, variables, arguments and what commands print keep their bytes. Extended patterns work in paths, and names have the order of the language.
+- **`x=$(false)` succeeded** if the command before it had failed. `$(false)` has the status of the substitution, and so has one that a signal ended.
+- `[[ ( a =~ b ) ]]`: the `)` belonged to the pattern.
+- `[[ new -nt missing ]]` is true. `-x`, `-r` and `-w` are about this user, `-N` about the times.
+- `cat < name*`, and `> $two_words` is an error. `eval` runs the lines before an error.
+- `cd missing/..` fails, and `cd ..` out of a directory that was deleted does not lead to `/`.
+- Symbols of prompts such as U+E0B0 are printed as they are. `mapfile` reads UTF-8.
+- `<(` in a here-document is text. `a | | b` is an error. There is no builtin `which`.
 - **`kill -0` asked with SIGTERM.** It only asks whether a process is there. All signals by name and number, for `trap` as well.
 - **`set -e`** looked at compound commands, not at the commands in them, and not at all in loops. `EXIT` traps changed the exit status to 0. The `ERR` trap ran twice.
 - **`set -euo pipefail`** was an error, and `set -f` did nothing. `set -E`, `set -T` and the options of the command line as in bash.
