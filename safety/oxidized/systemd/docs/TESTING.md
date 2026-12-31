@@ -530,7 +530,7 @@ refuses to allocate a user namespace, with upstream's programs and with ours: `O
 another configuration and executes PID 1 again. `oxidized-nixos-rung1` keeps upstream's PID 1 and replaces five services.
 `oxidized-nixos-rung2` starts ours from the boot menu, and changes from upstream's PID 1 to ours and back while a service runs on.
 
-nixpkgs has 87 tests for its systemd package. All of them passed with ours on 2026-12-29, in about an hour, one after the other. They
+nixpkgs has 87 tests for its systemd package. All of them passed with ours on 2026-12-31, in about an hour, one after the other. They
 are `nixosTests` of our package too. In those of the boot loader, `systemd-boot-*`, that one is ours too.
 
 Two of them fail now and then, whichever systemd they get:
@@ -542,7 +542,7 @@ Two of them fail now and then, whichever systemd they get:
 - `systemd`, with "Detected first boot". It starts the machine again as soon as `first-boot-complete.target` is there, while systemd-machine-id-commit still waits for the disk. On one that writes
   150 kB in a second it fails with upstream's and with ours.
 
-Checks of the flake are only those in `nixos/tests.txt`: 12 of the 87, `login`, `containers-imperative`, whose containers run
+Checks of the flake are only those in `nixos/tests.txt`: 13 of the 87, `login`, `containers-imperative`, whose containers run
 upstream's systemd under our nspawn, and `systemd-machinectl`, where vmspawn boots two NixOS systems and nspawn others. Each one more
 costs everybody who checks the flake the evaluation of a whole NixOS. All 87 in one process take 15 GB, which is why `run.nu` starts a
 process for each.

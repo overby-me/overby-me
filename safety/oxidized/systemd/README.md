@@ -22,21 +22,22 @@ others are C. Units, rules, configuration files and the like are upstream's, unc
 
 ## State
 
-On 2026-12-29, with all programs of the port and its shared library installed together, as the package does it:
+On 2026-12-31, with all programs of the port and its shared library installed together, as the package does it:
 
 | Upstream's integration suite, unmodified | C 262.2 | This port |
 |-|-|-|
 | Tests registered by upstream | 106 | 106 |
 | Skip themselves, with C as well | 1 | 1 |
-| Pass | 105 | 105 |
-| Fail | 0 | 0 |
+| Pass | 105 | 104 |
+| Fail | 0 | 1 |
 
-All passed at the first attempt. TEST-06-SELINUX and TEST-88-UPGRADE ran in Fedora 45, with packages made of our programs, the others in
-an image of our own. The one that skips itself is TEST-94-COCO, which wants a processor with SEV-SNP or TDX.
+TEST-65-ANALYZE fails, and will as long as this port does without libmount: it wants libsystemd-shared to declare that it loads that library. With
+[one word of it changed](docs/TEST-OVERRIDES.md#tests-that-are-changed) all of it passes. The others passed at the first attempt. TEST-06-SELINUX and TEST-88-UPGRADE ran in
+Fedora 45, with packages made of our programs, the others in an image of our own. The one that skips itself is TEST-94-COCO, which wants a processor with SEV-SNP or TDX.
 
-17 of the 105 tests consist of 246 subtests. They passed in one piece, as upstream runs them, and with each subtest in a boot of its
-own, which makes 334 units. Passing means that upstream's own script says so in a virtual machine, with nothing in it patched, whose
-systemd is our package. No test is overridden, and each leaves out what it leaves out with C. What a pass does not say is in
+17 of the tests consist of 246 subtests. They passed in one piece, as upstream runs them, and on 2026-12-29 with each subtest in a boot of its
+own as well, which makes 334 units. Passing means that upstream's own script says so in a virtual machine, with nothing in it patched, whose
+systemd is our package. Each leaves out what it leaves out with C. What a pass does not say is in
 [docs/TEST-OVERRIDES.md](docs/TEST-OVERRIDES.md): some tests leave parts out, and TEST-02-UNITTESTS mostly runs upstream's compiled unit
 tests, which test C code.
 
@@ -45,7 +46,7 @@ On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daem
 - All 87 tests that nixpkgs has for its systemd (`systemd.nixosTests`), unmodified, and three more of nixpkgs. 21 of them are about
   the boot loader, which is ours as well.
 - A test of our own that boots, logs in, starts a container, switches to another configuration and executes PID 1 again.
-- Fifteen more of our own for what the others do not reach, with hardware that QEMU and the kernel emulate: sleep, graphical sessions, wifi,
+- Nineteen more of our own for what the others do not reach, with hardware that QEMU and the kernel emulate: sleep, graphical sessions, wifi,
   security tokens, questions at a terminal, disks and more: [docs/TESTING.md](docs/TESTING.md#on-nixos). Upstream's systemd passes the same.
 - One with upstream's PID 1 and five of our programs: networkd, resolved, timesyncd, sysusers and tmpfiles.
 
@@ -57,9 +58,9 @@ On NixOS, with the [package](#on-nixos) as PID 1, in the initrd and for all daem
 
 In numbers:
 
-- 183 crates with about 850,000 lines, unit tests and generated tables included
-- About 3,990 unit tests, and 367 more that need privileges, a TPM, upstream's programs or time and are ignored by `cargo test`. A Nix check
-  runs all of them in a virtual machine
+- 203 crates with about 1,030,000 lines, unit tests and generated tables included
+- 4,216 unit tests, and 441 more that need privileges, a TPM, upstream's programs or time and are ignored by `cargo test`. A Nix check
+  runs all of them in a virtual machine, where they passed on 2026-12-31, the 4,216 as root and as another user
 - All 43 of upstream's fuzz corpora are among them, each with input that is made from it
 - The programs were compared with C directly as well, over tens of thousands of command lines and calls. A Nix check does that with the
   parsers of the command line tools, unit files, journals and the network's configuration, the rest does not run by itself, see
@@ -86,7 +87,7 @@ All code in this repository is. There are four things to know:
 - Libraries that are not reimplemented are loaded when they are needed, as upstream does it: OpenSSL, libcryptsetup,
   PAM and others. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#libraries-loaded-at-run-time) has the list.
   What they do with data from outside is as safe as they are.
-- System calls and these libraries take `unsafe` blocks, about 2,900 of them. Each has a comment that says why it is sound.
+- System calls and these libraries take `unsafe` blocks, about 3,000 of them. Each has a comment that says why it is sound.
 
 ## Build
 

@@ -11,5 +11,6 @@ systemd-initrd-simple
 systemd-machinectl
 systemd-networkd
 systemd-nspawn
+systemd-shutdown
 systemd-timesyncd
 systemd-userdbd

@@ -21,11 +21,11 @@ No program is missing. The boot loader and the stubs were only built for x86-64.
 
 ### 100 % Rust
 
-All programs are, but they load C libraries. `tools/check-pure.nu PACKAGE` lists what is left. On 2026-12-30 that were 13 things in the package for
+All programs are, but they load C libraries. `tools/check-pure.nu PACKAGE` lists what is left. On 2026-12-31 that were 13 things in the package for
 NixOS: four libraries, four parts of the C library, the start files of GCC, `ring`, which contains C and assembly, and the interfaces to modules that others
 write in C, for PAM, for PKCS#11 and for TPMs. No script is left.
 
-With all options in Rust and the C library of point 3 below it still names nine, but in another number of files. **173 of 176 programs are in three files in which there is no object
+With all options in Rust it names eight: no library is loaded then but glibc, and by systemd-driver-host the drivers of others. With the C library of point 3 below these are the same eight, but in another number of files. **173 of 176 programs are in three files in which there is no object
 file of a C compiler, no C library, no libgcc_s, no dynamic linker and no start file of anybody else**: `systemd`, `systemd-executor`, `systemd-programs`. What is not Rust in them is
 assembly inside of Rust: some 60 instructions in the C library, for starting, system calls and threads, and single ones in the crate `cmov`, in `zeroize`, in the standard library
 and in our `sd_basic::dlopen_note` and probes of udev. What is left in the other 18 files:
