@@ -1,7 +1,6 @@
 #![allow(dead_code)]
 
 mod ast;
-mod classes;
 mod format;
 mod interpreter;
 mod lexer;
@@ -9,7 +8,9 @@ mod long_options;
 mod output;
 mod parser;
 mod pattern;
+mod posix;
 mod records;
+mod regex;
 mod sigpipe;
 mod text;
 mod time;
@@ -89,11 +90,11 @@ fn main() {
             "-F" => {
                 i += 1;
                 if i < args.len() {
-                    field_sep = Some(args[i].clone());
+                    field_sep = Some(interpreter::unescape(&args[i]));
                 }
             }
             s if s.starts_with("-F") => {
-                field_sep = Some(s[2..].to_string());
+                field_sep = Some(interpreter::unescape(&s[2..]));
             }
             "-v" => {
                 i += 1;
@@ -247,12 +248,6 @@ fn main() {
         interp.set_array("ARGV", &(i + 1).to_string(), Value::Str(file.clone()));
     }
     interp.set_var("ARGC", Value::Num((input_files.len() + 1) as f64));
-
-    // Seed RNG
-    interp.rng_state = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(12345);
 
     // Run
     interp.run(&program);

@@ -17,24 +17,24 @@ A GNU awk-compatible text-processing tool written in Rust.
 
 ## Status
 
-**268 of the 303 `BASIC_TESTS` of gawk 5.4.1 pass.** Each runs both oxidized-awk and gawk
-with the same script and input in a sandbox, and their output has to be the same byte for byte.
-Of the others
+**Of the 458 tests of gawk 5.4.1 that are a script with or without an input, 313 pass**: 248 of 259 in `BASIC_TESTS`, and 65 of 199
+in the other groups, which are about extensions of GNU awk. Each runs both oxidized-awk and gawk in a sandbox, in the locale that
+upstream uses, and their output has to be the same byte for byte.
 
-- 26 fail and are not among the checks: `argarray`, `argcasfile`, `arynocls`, `assignnumfield3`,
-  `case-check`, `compare`, `defref`, `elemnew5`, `elemnew6`, `fieldindex`, `fmtmix`, `greek-equiv`,
-  `greek-utf`, `hex3`, `litoct`, `longwrds`, `matchbadarg1`, `matchbadarg2`, `messages`,
-  `paramasfunc1`, `paramasfunc2`, `posix2008sub`, `posix-inf`, `printf0`, `shortest-match`,
-  `splitany`. They are about messages, `IGNORECASE`, `x+?`, and numbers like `+0x1` and `1e` in fields
-- 9 are not run, as they need more than a script and its input
-
-gawk's other tests (extensions of GNU, the network, shared libraries) are not run either.
+- 21 more are run too, but without the option that upstream gives them, such as `--lint` or `--posix`. This port has none of these.
+- The 11 of `BASIC_TESTS` that fail: `assignnumfield3`, `elemnew5`, `elemnew6`, `fieldindex`, `fmtmix`, `greek-equiv`, `greek-utf`,
+  `hex3`, `matchbadarg1`, `matchbadarg2`, `shortest-match`. They are about messages, `IGNORECASE`, `x+?`, and numbers like `1e` in fields.
+- Not run: about 180 that need a program of their own, the debugger, the profiler, the network or shared libraries.
 
 [`../nixos/compare`](../nixos/compare) compares everyday command lines with gawk as well.
 
-`a|ab` fits the first alternative and not the longest: `sub(/a|ab/, "x")` makes `xb` of `ab`. `[[=a=]]` fits only `a`.
+What is missing of GNU awk:
 
-It takes several times as long as gawk for large files. An output format with too few arguments is not an error here.
+- arrays of arrays (`a[1][2]`), `@include`, `@load`, `@namespace`, calls such as `@f()`, patterns as values (`@/x/`),
+- `BEGINFILE` and `ENDFILE`, `IGNORECASE`, `FPAT`, `FIELDWIDTHS`, `patsplit`, `SYMTAB`, `FUNCTAB`, two-way pipes (`|&`),
+- `--csv`, `--lint`, `--posix`, `--traditional`, `--non-decimal-data`, `--pretty-print` and `--debug`.
+
+`[[=a=]]` fits only `a`. It takes several times as long as gawk for large files.
 
 ## Usage
 
@@ -73,6 +73,7 @@ Source modules:
   comparison and coercion rules.
 - `format` — printf/sprintf engine: width, precision, flags, all
   conversion specifiers, `OFMT`/`CONVFMT`, char-count `%s` width.
+- `regex`, `posix`, `pattern`: see [below](#regex).
 - `interpreter` — execution engine: rules, statements, builtins, I/O,
   array-aliasing call frames, record splitting, BSD random port.
 - `main` — argv parsing, source loading, pipeline wiring.
@@ -103,17 +104,10 @@ Source modules:
 
 ### Regex
 
-- awk-style literal lexing: `/` inside `[...]` doesn't terminate; a
-  leading `]` (or `]` after `^`) stays literal; `/=` ambiguous-case
-  look-ahead picks regex vs compound-assign based on surrounding
-  tokens.
-- Compatibility fixups for the Rust regex crate: octal `\ddd` → hex,
-  `\xHH` pre-expansion, `[` inside a class auto-escaped (unless
-  introducing `[[:class:]]`), POSIX collating `[.c.]` rewritten,
-  leading-`-` range preserved via hex, quantifier-after-anchor treated
-  as literal.
-- POSIX named character classes (`[:alpha:]`, etc.).
-- Used by `~`/`!~`, `match`, `sub`/`gsub`/`gensub`, `split`, `FS`/`RS`.
+- `regex` turns the escapes of awk (`\y`, `\052`, a backslash in brackets) into those of POSIX, and `posix` those into patterns for the
+  `regex` crate, whose automata find the longest match. The ports of grep, sed, tar and bash have the same `posix`.
+- An error for what is no pattern, before anything runs, with the messages of gawk.
+- awk-style literal lexing: `/` inside `[...]` doesn't terminate; a leading `]` (or `]` after `^`) stays literal; `/=` looks ahead.
 
 ### Record and field handling
 

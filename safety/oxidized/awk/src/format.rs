@@ -1,12 +1,13 @@
 use crate::value::Value;
 
-pub fn sprintf_impl(vals: &[Value]) -> String {
-    sprintf_impl_with_convfmt(vals, "%.6g")
+pub fn format_number(n: f64, format: &str) -> String {
+    sprintf(&[Value::Str(format.to_string()), Value::Num(n)], "%.6g").unwrap_or_default()
 }
 
-pub fn sprintf_impl_with_convfmt(vals: &[Value], convfmt: &str) -> String {
+/// An error if the format wants more values than there are.
+pub fn sprintf(vals: &[Value], convfmt: &str) -> Result<String, String> {
     if vals.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
     let fmt = vals[0].to_string_val();
     let mut result = String::new();
@@ -46,7 +47,7 @@ pub fn sprintf_impl_with_convfmt(vals: &[Value], convfmt: &str) -> String {
 
             // Parse format spec
             let mut flags = String::new();
-            while i < chars.len() && "-+ #0".contains(chars[i]) {
+            while i < chars.len() && "-+ #0'".contains(chars[i]) {
                 flags.push(chars[i]);
                 i += 1;
             }
@@ -170,8 +171,11 @@ pub fn sprintf_impl_with_convfmt(vals: &[Value], convfmt: &str) -> String {
                 arg_idx += 1;
                 v
             } else {
-                arg_idx += 1;
-                &Value::Uninitialized
+                let format: String = chars.iter().collect();
+                let indent = " ".repeat(i);
+                return Err(format!(
+                    "not enough arguments to satisfy format string\n\t`{format}'\n\t{indent}^ ran out for this one"
+                ));
             };
 
             let width_val: i64 = width.parse().unwrap_or(0);
@@ -193,37 +197,25 @@ pub fn sprintf_impl_with_convfmt(vals: &[Value], convfmt: &str) -> String {
 
             let formatted = match conv {
                 'd' | 'i' => {
-                    let n = val.to_num() as i64;
-                    // Handle precision: %.0d with 0 produces empty string (or just sign)
-                    if has_precision && prec_num == 0 && n == 0 {
-                        if plus_sign {
-                            "+".to_string()
-                        } else if space_sign {
-                            " ".to_string()
-                        } else {
-                            String::new()
-                        }
+                    // Not as an integer, which would be too small for some.
+                    let n = val.to_num().trunc();
+                    let digits = match () {
+                        () if !n.is_finite() => "0".to_string(),
+                        () if has_precision && prec_num == 0 && n == 0.0 => String::new(),
+                        () => format!("{:.0}", n.abs()),
+                    };
+                    let digits = if has_precision {
+                        format!("{digits:0>prec_num$}")
                     } else {
-                        let abs_str = if has_precision {
-                            let s = format!("{}", n.unsigned_abs());
-                            if s.len() < prec_num {
-                                format!("{:0>width$}", s, width = prec_num)
-                            } else {
-                                s
-                            }
-                        } else {
-                            format!("{}", n.unsigned_abs())
-                        };
-                        if n < 0 {
-                            format!("-{abs_str}")
-                        } else if plus_sign {
-                            format!("+{abs_str}")
-                        } else if space_sign {
-                            format!(" {abs_str}")
-                        } else {
-                            abs_str
-                        }
-                    }
+                        digits
+                    };
+                    let sign = match () {
+                        () if n < 0.0 => "-",
+                        () if plus_sign => "+",
+                        () if space_sign => " ",
+                        () => "",
+                    };
+                    format!("{sign}{digits}")
                 }
                 'o' => {
                     let n = val.to_num() as u64;
@@ -485,53 +477,38 @@ pub fn sprintf_impl_with_convfmt(vals: &[Value], convfmt: &str) -> String {
             i += 1;
         }
     }
-    result
+    Ok(result)
 }
 
 /// Replacement for sub/gsub: only & and \\ and \& are special
+/// `&` is the match, `\&` an `&`, `\\&` a backslash and the match, `\\\&` a backslash and an `&`, and four backslashes are two.
+/// Any other backslash stays.
 pub fn awk_replace(replacement: &str, matched: &str) -> String {
-    // Gawk-compatible replacement processing for sub/gsub:
-    // Only \ before & is special (\& → literal &)
-    // \\ before & is also special (\\& → literal \ + matched text)
-    // All other characters including \ pass through literally.
     let mut result = String::new();
-    let chars: Vec<char> = replacement.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '\\' {
-            if i + 2 < chars.len() && chars[i + 2] == '&' {
-                // \\& → literal \ + matched text
-                result.push('\\');
-                result.push_str(matched);
-                i += 3;
-            } else if i + 2 < chars.len() {
-                // \\ followed by more chars → literal \ (consume pair)
-                result.push('\\');
-                i += 2;
-            } else {
-                // \\ at end of replacement → keep both (gawk compat)
-                result.push('\\');
-                result.push('\\');
-                i += 2;
-            }
-        } else if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '&' {
-            // \& → literal &
-            result.push('&');
-            i += 2;
-        } else if chars[i] == '&' {
-            // & → matched text
-            result.push_str(matched);
-            i += 1;
+    let mut rest = replacement;
+    while let Some(c) = rest.chars().next() {
+        let (text, length) = if rest.starts_with(r"\\\&") {
+            (r"\&", 4)
+        } else if rest.starts_with(r"\\\\") {
+            (r"\\", 4)
+        } else if rest.starts_with(r"\\&") {
+            result.push('\\');
+            (matched, 3)
+        } else if rest.starts_with(r"\&") {
+            ("&", 2)
+        } else if c == '&' {
+            (matched, 1)
         } else {
-            result.push(chars[i]);
-            i += 1;
-        }
+            (&rest[..c.len_utf8()], c.len_utf8())
+        };
+        result += text;
+        rest = &rest[length..];
     }
     result
 }
 
 /// Replacement for gensub: supports & \\ \& and \1..\9 backreferences
-pub fn gensub_replace(replacement: &str, caps: &regex::Captures) -> String {
+pub fn gensub_replace<'t>(replacement: &str, group: impl Fn(usize) -> &'t str) -> String {
     let mut result = String::new();
     let chars: Vec<char> = replacement.chars().collect();
     let mut i = 0;
@@ -545,17 +522,14 @@ pub fn gensub_replace(replacement: &str, caps: &regex::Captures) -> String {
                     result.push('\\');
                 } else if chars[i].is_ascii_digit() {
                     let n = (chars[i] as u32 - '0' as u32) as usize;
-                    if let Some(m) = caps.get(n) {
-                        result.push_str(m.as_str());
-                    }
+                    result.push_str(group(n));
                 } else {
-                    result.push('\\');
                     result.push(chars[i]);
                 }
             }
             i += 1;
         } else if chars[i] == '&' {
-            result.push_str(&caps[0]);
+            result.push_str(group(0));
             i += 1;
         } else {
             result.push(chars[i]);
@@ -619,28 +593,22 @@ pub fn format_g(n: f64, prec: usize, upper: bool) -> String {
     if n == 0.0 {
         return "0".to_string();
     }
-    let exp = n.abs().log10().floor() as i32;
-    if exp >= -(prec as i32) && exp < prec as i32 {
-        // Use fixed notation
-        let decimal_places = if prec as i32 - 1 - exp > 0 {
-            (prec as i32 - 1 - exp) as usize
-        } else {
-            0
-        };
-        let s = format!("{n:.prec$}", prec = decimal_places);
-        // Trim trailing zeros
-        if s.contains('.') {
-            let s = s.trim_end_matches('0');
-            let s = s.trim_end_matches('.');
-            s.to_string()
-        } else {
-            s
-        }
-    } else {
-        // Use scientific notation
-        let p = if prec > 0 { prec - 1 } else { 0 };
-        format_scientific(n, p, upper)
+    let digits = prec.max(1);
+    // Rounded first, since that can make the number longer.
+    let scientific = format!("{n:.*e}", digits - 1);
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let without_zeros = |text: &str| match text.contains('.') {
+        true => text.trim_end_matches('0').trim_end_matches('.').to_string(),
+        false => text.to_string(),
+    };
+    if exponent >= -4 && exponent < digits as i32 {
+        let decimals = (digits as i32 - 1 - exponent) as usize;
+        return without_zeros(&format!("{n:.decimals$}"));
     }
+    let sign = if exponent < 0 { '-' } else { '+' };
+    let e = if upper { 'E' } else { 'e' };
+    format!("{}{e}{sign}{:02}", without_zeros(mantissa), exponent.abs())
 }
 
 /// Like format_g but with # flag: don't strip trailing zeros, always show decimal point

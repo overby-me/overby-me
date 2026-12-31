@@ -51,11 +51,11 @@ impl Value {
                     };
                 }
                 // If it's an integer, print as integer (no OFMT needed)
-                if n.fract() == 0.0 && n.abs() < 1e16 {
-                    format!("{}", n as i64)
+                if n.fract() == 0.0 {
+                    // Without the sign of a zero.
+                    format!("{:.0}", n + 0.0)
                 } else {
-                    use crate::format::sprintf_impl;
-                    sprintf_impl(&[Value::Str(fmt.to_string()), Value::Num(n)])
+                    crate::format::format_number(n, fmt)
                 }
             }
             Value::Str(s) | Value::StrNum(s) => s.clone(),
@@ -172,8 +172,9 @@ pub fn format_number(n: f64) -> String {
             "-inf".to_string()
         };
     }
-    if n.fract() == 0.0 && n.abs() < 1e16 {
-        format!("{}", n as i64)
+    if n.fract() == 0.0 {
+        // Without the sign of a zero.
+        format!("{:.0}", n + 0.0)
     } else {
         // Use %.6g style formatting like awk
         let s = format!("{n:.6}");

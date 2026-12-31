@@ -1,15 +1,14 @@
-use regex::Regex;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 
 use crate::ast::*;
-use crate::classes::with_unicode_classes;
-use crate::format::{awk_replace, gensub_replace, is_number_format, sprintf_impl_with_convfmt};
+use crate::format::{awk_replace, gensub_replace, is_number_format, sprintf};
 use crate::pattern;
 use crate::records::Records;
+use crate::regex::{self, Regex};
 use crate::text::{encode, raw_char, to_os};
 use crate::value::{ControlFlow, Value, compare_values};
 
@@ -127,21 +126,6 @@ fn write_awk<W: Write>(w: &mut W, s: &str) -> io::Result<()> {
     w.write_all(&encode(s))
 }
 
-/// Compiled once: most patterns are used for each record.
-fn cached_regex(pattern: &str) -> Result<Regex, regex::Error> {
-    thread_local! {
-        static COMPILED: RefCell<HashMap<String, Regex>> = RefCell::default();
-    }
-    COMPILED.with_borrow_mut(|compiled| {
-        if let Some(regex) = compiled.get(pattern) {
-            return Ok(regex.clone());
-        }
-        let regex = Regex::new(&with_unicode_classes(pattern))?;
-        compiled.insert(pattern.to_string(), regex.clone());
-        Ok(regex)
-    })
-}
-
 /// `name=value`, as an operand.
 fn as_assignment(operand: &str) -> Option<(&str, &str)> {
     let (name, value) = operand.split_once('=')?;
@@ -202,7 +186,7 @@ pub struct Interpreter {
     open_read_pipes: HashMap<String, Records>,
     /// Child processes for pipes, keyed by command string
     pipe_children: HashMap<String, std::process::Child>,
-    pub rng_state: u64,
+    rng_state: u64,
     /// gawk-compatible RNG (port of `support/random.c`). Used so rand/srand
     /// produce the same sequence as gawk for a given seed. Lazily
     /// initialized on first use.
@@ -262,7 +246,7 @@ impl Interpreter {
             open_read_files: HashMap::new(),
             open_pipes: HashMap::new(),
             open_read_pipes: HashMap::new(),
-            rng_state: 0,
+            rng_state: 1,
             rng: GawkRng::new(),
             range_active: HashMap::new(),
             nr: 0,
@@ -297,18 +281,7 @@ impl Interpreter {
             .map(|v| v.to_string_val())
             .unwrap_or(" ".to_string());
         self.fields = vec![Value::StrNum(line.to_string())];
-        let parts: Vec<String> = if fs == " " {
-            line.split_whitespace().map(|s| s.to_string()).collect()
-        } else if fs.len() == 1 {
-            line.split(fs.chars().next().unwrap())
-                .map(|s| s.to_string())
-                .collect()
-        } else {
-            match self.compile_regex(&fs) {
-                Some(re) => re.split(line).map(|s| s.to_string()).collect(),
-                None => vec![line.to_string()],
-            }
-        };
+        let (parts, _) = self.or_fatal(&fs, regex::split(line, &fs, false));
         // Fields from input splitting are StrNum
         self.fields.extend(parts.into_iter().map(Value::StrNum));
         let nf = (self.fields.len() - 1) as f64;
@@ -651,15 +624,15 @@ impl Interpreter {
                 pairs.push((all_buf[start..].to_string(), String::new()));
             }
         } else if rs.is_empty() {
-            let blank = Regex::new(r"\n\n+").unwrap();
+            let blank = Regex::new("\n\n+").expect("a fixed pattern");
             let leading_nl = all_buf.bytes().take_while(|&b| b == b'\n').count();
             let mut last_end = leading_nl;
-            for m in blank.find_iter(&all_buf[leading_nl..]) {
-                let abs_start = leading_nl + m.start();
-                let abs_end = leading_nl + m.end();
+            for (from, to) in blank.matches(&all_buf[leading_nl..]) {
+                let abs_start = leading_nl + from;
+                let abs_end = leading_nl + to;
                 let para = &all_buf[last_end..abs_start];
                 if !para.is_empty() {
-                    pairs.push((para.to_string(), m.as_str().to_string()));
+                    pairs.push((para.to_string(), all_buf[abs_start..abs_end].to_string()));
                 }
                 last_end = abs_end;
             }
@@ -674,25 +647,15 @@ impl Interpreter {
         } else {
             match Self::translate_regex(rs) {
                 Ok(re) => {
-                    let mut last_end = 0usize;
-                    let mut any_non_empty = false;
-                    for m in re.find_iter(&all_buf) {
-                        if m.end() == m.start() {
-                            continue;
-                        }
-                        any_non_empty = true;
-                        pairs.push((
-                            all_buf[last_end..m.start()].to_string(),
-                            m.as_str().to_string(),
-                        ));
-                        last_end = m.end();
-                    }
-                    if any_non_empty {
-                        if last_end < all_buf.len() {
-                            pairs.push((all_buf[last_end..].to_string(), String::new()));
-                        }
-                    } else {
-                        pairs.push((all_buf.clone(), String::new()));
+                    let (records, separators) = re.split(&all_buf);
+                    let separators = separators.into_iter().chain([""]);
+                    let owned = |(record, separator): (&str, &str)| {
+                        (record.to_string(), separator.to_string())
+                    };
+                    pairs.extend(records.into_iter().zip(separators).map(owned));
+                    // The end of the last record is no record of its own.
+                    if pairs.len() > 1 {
+                        pairs.pop_if(|(record, _)| record.is_empty());
                     }
                 }
                 Err(_) => {
@@ -902,15 +865,7 @@ impl Interpreter {
                 if args.is_empty() {
                     return ControlFlow::None;
                 }
-                let vals: Vec<Value> = args.iter().map(|a| self.eval_expr(a)).collect();
-                let output = sprintf_impl_with_convfmt(
-                    &vals,
-                    &self
-                        .globals
-                        .get("CONVFMT")
-                        .map(|v| v.to_string_val())
-                        .unwrap_or("%.6g".to_string()),
-                );
+                let output = self.sprintf(args);
                 self.write_output(&output, dest);
             }
             Stmt::If(cond, then_branch, else_branch) => {
@@ -933,6 +888,37 @@ impl Interpreter {
                     cf => return cf,
                 }
             },
+            Stmt::Switch(value, cases) => {
+                let value = self.eval_expr(value);
+                let is_case = |interpreter: &mut Self, label: &Expr| match label {
+                    Expr::Regex(pattern) => interpreter
+                        .compile_regex(pattern)
+                        .is_match(&value.to_string_val()),
+                    label => {
+                        let label = interpreter.eval_expr(label);
+                        // A number is never the same as a string here.
+                        label.is_numeric_string() == value.is_numeric_string()
+                            && compare_values(&value, &label).is_eq()
+                    }
+                };
+                let mut start = None;
+                for (index, (label, _)) in cases.iter().enumerate() {
+                    if let Some(label) = label
+                        && is_case(self, label)
+                    {
+                        start = Some(index);
+                        break;
+                    }
+                }
+                let start = start.or_else(|| cases.iter().position(|(label, _)| label.is_none()));
+                for (_, body) in cases.iter().skip(start.unwrap_or(cases.len())) {
+                    match self.exec_stmts(body) {
+                        ControlFlow::None => {}
+                        ControlFlow::Break => break,
+                        flow => return flow,
+                    }
+                }
+            }
             Stmt::DoWhile(body, cond) => loop {
                 match self.exec_stmt(body) {
                     ControlFlow::Break => break,
@@ -995,13 +981,19 @@ impl Interpreter {
                     eprintln!("awk: fatal: attempt to use scalar `{array}' as an array");
                     crate::output::exit(2);
                 }
-                let mut keys: Vec<String> = self
+                let order = self
+                    .arrays
+                    .get("PROCINFO")
+                    .and_then(|info| info.get("sorted_in"));
+                let order = order.map_or("@ind_str_asc".to_string(), Value::to_string_val);
+                let items = self
                     .arrays
                     .get(&array_resolved)
-                    .map(|a| a.keys().cloned().collect())
+                    .cloned()
                     .unwrap_or_default();
-                // Sort keys for deterministic for-in ordering
-                keys.sort();
+                let mut items: Vec<(String, Value)> = items.into_iter().collect();
+                sort_items(&mut items, &order);
+                let keys = items.into_iter().map(|(key, _)| key);
                 for key in keys {
                     self.set_var(var, Value::Str(key));
                     match self.exec_stmt(body) {
@@ -1077,6 +1069,11 @@ impl Interpreter {
             }
             Some(OutputDest::File(expr)) => {
                 let filename = self.eval_expr(expr).to_string_val();
+                if matches!(&filename[..], "/dev/stdout" | "-") {
+                    // The same stream, so that the order stays.
+                    crate::output::write(&encode(output));
+                    return;
+                }
                 if !self.open_files.contains_key(&filename) {
                     match fs::File::create(to_os(&filename)) {
                         Ok(f) => {
@@ -1252,6 +1249,13 @@ impl Interpreter {
         }))
     }
 
+    fn sprintf(&mut self, args: &[Expr]) -> String {
+        let values: Vec<Value> = args.iter().map(|arg| self.eval_expr(arg)).collect();
+        let format = self.globals.get("CONVFMT").map(Value::to_string_val);
+        sprintf(&values, format.as_deref().unwrap_or("%.6g"))
+            .unwrap_or_else(|problem| self.fatal(&problem))
+    }
+
     /// Ends with an error of the kind that gawk calls fatal.
     fn fatal(&self, message: &str) -> ! {
         let place = if self.fnr > 0 {
@@ -1268,19 +1272,17 @@ impl Interpreter {
     }
 
     /// The parser has checked the literal ones already, so an error is one of a pattern made at run time.
-    fn compile_regex(&self, pattern: &str) -> Option<Regex> {
-        match Self::translate_regex(pattern) {
-            Ok(regex) => Some(regex),
-            Err(cause) => self.fatal(&format!("invalid regexp: {cause}: /{pattern}/")),
-        }
+    fn compile_regex(&self, pattern: &str) -> Rc<Regex> {
+        self.or_fatal(pattern, Self::translate_regex(pattern))
     }
 
-    fn translate_regex(pattern: &str) -> Result<Regex, &'static str> {
-        let expanded = pattern::prepare(pattern)?;
-        let fixed = Self::fix_awk_regex_warn(&expanded);
-        cached_regex(&fixed)
-            .or_else(|_| cached_regex(&Self::fix_char_classes(&fixed)))
-            .map_err(|_| "not supported")
+    fn or_fatal<T>(&self, pattern: &str, result: Result<T, &'static str>) -> T {
+        result.unwrap_or_else(|cause| self.fatal(&format!("invalid regexp: {cause}: /{pattern}/")))
+    }
+
+    fn translate_regex(pattern: &str) -> Result<Rc<Regex>, &'static str> {
+        Self::warn_of_escapes(&pattern::prepare(pattern)?);
+        Regex::new(pattern)
     }
 
     fn quotient(&self, left: f64, right: f64, operator: &str) -> f64 {
@@ -1298,64 +1300,7 @@ impl Interpreter {
         }
     }
 
-    /// Fix problematic character class patterns (e.g., [---] → [\-])
-    fn fix_char_classes(pattern: &str) -> String {
-        let chars: Vec<char> = pattern.chars().collect();
-        let mut result = String::new();
-        let mut i = 0;
-        while i < chars.len() {
-            if chars[i] == '[' {
-                result.push('[');
-                i += 1;
-                // Handle negation
-                if i < chars.len() && chars[i] == '^' {
-                    result.push('^');
-                    i += 1;
-                }
-                // Handle ] as first char
-                if i < chars.len() && chars[i] == ']' {
-                    result.push(']');
-                    i += 1;
-                }
-                // Process character class contents
-                while i < chars.len() && chars[i] != ']' {
-                    if chars[i] == '-' {
-                        // Check if dash can be a range operator
-                        let is_start = result.ends_with('[') || result.ends_with('^');
-                        let is_end = i + 1 < chars.len() && chars[i + 1] == ']';
-                        let is_consecutive = i + 1 < chars.len() && chars[i + 1] == '-';
-                        if is_start || is_end || is_consecutive {
-                            result.push_str("\\-");
-                        } else {
-                            result.push('-');
-                        }
-                    } else if chars[i] == '\\' && i + 1 < chars.len() {
-                        result.push(chars[i]);
-                        i += 1;
-                        result.push(chars[i]);
-                    } else {
-                        result.push(chars[i]);
-                    }
-                    i += 1;
-                }
-                if i < chars.len() {
-                    result.push(']');
-                    i += 1;
-                }
-            } else if chars[i] == '\\' && i + 1 < chars.len() {
-                result.push(chars[i]);
-                i += 1;
-                result.push(chars[i]);
-                i += 1;
-            } else {
-                result.push(chars[i]);
-                i += 1;
-            }
-        }
-        result
-    }
-
-    fn fix_awk_regex_warn(pattern: &str) -> String {
+    fn warn_of_escapes(pattern: &str) {
         use std::sync::Mutex;
         static WARNED: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
         let mut warned = WARNED.lock().unwrap();
@@ -1404,196 +1349,6 @@ impl Interpreter {
                 i += 1;
             }
         }
-        Self::fix_awk_regex(pattern)
-    }
-
-    fn fix_awk_regex(pattern: &str) -> String {
-        let chars: Vec<char> = pattern.chars().collect();
-        let mut result = String::new();
-        let mut groups = 0usize;
-        let mut i = 0;
-        while i < chars.len() {
-            if chars[i] == '\\' && i + 1 < chars.len() {
-                let next = chars[i + 1];
-                // Octal escape: \d, \dd, \ddd where each d is 0..=7. Rust's
-                // regex crate doesn't parse these; emit \x{HEX} instead so the
-                // same byte/char is matched.
-                if next.is_ascii_digit() && next <= '7' {
-                    let mut j = i + 1;
-                    let mut octal = 0u32;
-                    while j < chars.len()
-                        && j - i <= 3
-                        && chars[j].is_ascii_digit()
-                        && chars[j] <= '7'
-                    {
-                        octal = octal * 8 + (chars[j] as u32 - '0' as u32);
-                        j += 1;
-                    }
-                    result.push_str(&format!("\\x{{{octal:X}}}"));
-                    i = j;
-                    continue;
-                }
-                let anchor = match next {
-                    'y' => "\\b",
-                    '<' => "\\<",
-                    '>' => "\\>",
-                    '`' => "\\A",
-                    '\'' => "\\z",
-                    _ => "",
-                };
-                if !anchor.is_empty() {
-                    result.push_str(anchor);
-                    i += 2;
-                    continue;
-                }
-                // Known regex escapes — pass through
-                if "dDwWsSbBtbnrfax.^$*+?()[]{}|\\/".contains(next) {
-                    result.push(chars[i]);
-                    i += 1;
-                    result.push(chars[i]);
-                    i += 1;
-                } else {
-                    // Unknown escape (like \8, \@, etc.) — treat as literal char
-                    i += 1; // skip backslash
-                    result.push(chars[i]);
-                    i += 1;
-                }
-            } else if chars[i] == '[' {
-                // Character class — pass through until closing ]
-                result.push(chars[i]);
-                i += 1;
-                if i < chars.len() && chars[i] == '^' {
-                    result.push(chars[i]);
-                    i += 1;
-                }
-                // Record class_start now (position right after `[` or `[^`)
-                // so the at-start check used by dash handling reflects logical
-                // class content, not the escaped form of a leading `]`.
-                let class_start = result.len();
-                // `]` as the first character in a bracket class is literal in
-                // POSIX/awk (the class isn't empty, it matches `]`). Rust's
-                // regex crate reads `[]` as an empty class and errors, so
-                // escape the `]` explicitly.
-                if i < chars.len() && chars[i] == ']' {
-                    result.push('\\');
-                    result.push(']');
-                    i += 1;
-                }
-                while i < chars.len() && chars[i] != ']' {
-                    if chars[i] == '\\' && i + 1 < chars.len() {
-                        let next = chars[i + 1];
-                        // Octal escape inside a character class: convert to
-                        // \x{HEX} so the Rust regex crate accepts the class.
-                        if next.is_ascii_digit() && next <= '7' {
-                            let mut j = i + 1;
-                            let mut octal = 0u32;
-                            while j < chars.len()
-                                && j - i <= 3
-                                && chars[j].is_ascii_digit()
-                                && chars[j] <= '7'
-                            {
-                                octal = octal * 8 + (chars[j] as u32 - '0' as u32);
-                                j += 1;
-                            }
-                            result.push_str(&format!("\\x{{{octal:X}}}"));
-                            i = j;
-                            continue;
-                        }
-                        result.push(chars[i]);
-                        i += 1;
-                        result.push(chars[i]);
-                        i += 1;
-                    } else if chars[i] == '-' {
-                        // Check context: escape dashes that would create ambiguous ranges
-                        let at_start = result.len() == class_start;
-                        let at_end = i + 1 < chars.len() && chars[i + 1] == ']';
-                        let after_dash = result.ends_with('-') || result.ends_with("\\-");
-                        let before_dash = i + 1 < chars.len() && chars[i + 1] == '-';
-                        // `[-X...]` or `[--X...]`: gawk treats a leading `-`
-                        // followed by another `-` and a non-`]` as the start
-                        // of a range whose low endpoint is `-` itself. Emit
-                        // the hex form so Rust's regex crate sees a plain
-                        // character (not an ambiguous/escaped `-`) and can
-                        // interpret the following `-X` as a range.
-                        if at_start && before_dash && i + 2 < chars.len() && chars[i + 2] != ']' {
-                            result.push_str("\\x{2D}");
-                            i += 1;
-                        } else if at_start || at_end || after_dash || before_dash {
-                            result.push('\\');
-                            result.push('-');
-                            i += 1;
-                        } else {
-                            result.push(chars[i]);
-                            i += 1;
-                        }
-                    } else if chars[i] == '[' {
-                        // `[` inside a bracket class: literal in awk/POSIX.
-                        // Rust's regex crate requires it escaped — except when
-                        // it introduces a POSIX named class like `[:upper:]`,
-                        // in which case pass the whole class through verbatim.
-                        if chars.get(i + 1) == Some(&':') {
-                            // POSIX class: copy until `:]`
-                            result.push('[');
-                            i += 1;
-                            while i < chars.len() {
-                                result.push(chars[i]);
-                                if chars[i] == ']'
-                                    && result.len() >= 2
-                                    && result.as_bytes()[result.len() - 2] == b':'
-                                {
-                                    i += 1;
-                                    break;
-                                }
-                                i += 1;
-                            }
-                        } else if let ['[', open @ ('.' | '='), c, close, ']', ..] = &chars[i..]
-                            && open == close
-                        {
-                            result.push_str(&regex::escape(&c.to_string()));
-                            i += 5;
-                        } else {
-                            result.push('\\');
-                            result.push('[');
-                            i += 1;
-                        }
-                    } else if matches!(chars[i], '&' | '~') {
-                        // `&&` and `~~` are operators in a class of `regex`.
-                        result.push('\\');
-                        result.push(chars[i]);
-                        i += 1;
-                    } else {
-                        result.push(chars[i]);
-                        i += 1;
-                    }
-                }
-                if i < chars.len() {
-                    result.push(chars[i]); // ]
-                    i += 1;
-                }
-            } else if chars[i] == '^'
-                && (matches!(chars.get(i + 1), Some('*' | '+' | '?'))
-                    || pattern::is_interval(&chars[i + 1..]))
-            {
-                // What is repeated is the start of the line itself.
-                result.push_str("(?:^)");
-                i += 1;
-            } else if chars[i] == '{' && !pattern::is_interval(&chars[i..]) {
-                result.push_str("\\{");
-                i += 1;
-            } else if chars[i] == ')' && groups == 0 {
-                result.push_str("\\)");
-                i += 1;
-            } else {
-                match chars[i] {
-                    '(' => groups += 1,
-                    ')' => groups -= 1,
-                    _ => {}
-                }
-                result.push(chars[i]);
-                i += 1;
-            }
-        }
-        result
     }
 
     /// Extract a regex pattern from an expression.
@@ -1994,10 +1749,11 @@ impl Interpreter {
                 } else {
                     self.eval_expr(right).to_string_val()
                 };
-                match self.compile_regex(&pattern) {
-                    Some(re) => Value::Num(if re.is_match(&s) { 1.0 } else { 0.0 }),
-                    None => Value::Num(0.0),
-                }
+                Value::Num(if self.compile_regex(&pattern).is_match(&s) {
+                    1.0
+                } else {
+                    0.0
+                })
             }
             Expr::NotMatch(left, right) => {
                 let s = self.eval_expr(left).to_string_val();
@@ -2006,10 +1762,11 @@ impl Interpreter {
                 } else {
                     self.eval_expr(right).to_string_val()
                 };
-                match self.compile_regex(&pattern) {
-                    Some(re) => Value::Num(if re.is_match(&s) { 0.0 } else { 1.0 }),
-                    None => Value::Num(1.0),
-                }
+                Value::Num(if self.compile_regex(&pattern).is_match(&s) {
+                    0.0
+                } else {
+                    1.0
+                })
             }
             Expr::Ternary(cond, then_expr, else_expr) => {
                 let val = self.eval_expr(cond);
@@ -2058,6 +1815,11 @@ impl Interpreter {
                     .is_some_and(|a| a.contains_key(&key));
                 Value::Num(if exists { 1.0 } else { 0.0 })
             }
+            // The parser lets only `print` have one, and there it is taken apart.
+            Expr::List(list) => {
+                let values = list.iter().map(|value| self.eval_expr(value));
+                values.last().unwrap_or(Value::Uninitialized)
+            }
             Expr::MultiIn(indices, array) => {
                 let vals: Vec<Value> = indices.iter().map(|i| self.eval_expr(i)).collect();
                 let key = self.array_key(&vals);
@@ -2074,17 +1836,7 @@ impl Interpreter {
                 file.as_ref().map(|e| e.as_ref()),
                 source,
             ),
-            Expr::Sprintf(args) => {
-                let vals: Vec<Value> = args.iter().map(|a| self.eval_expr(a)).collect();
-                Value::Str(sprintf_impl_with_convfmt(
-                    &vals,
-                    &self
-                        .globals
-                        .get("CONVFMT")
-                        .map(|v| v.to_string_val())
-                        .unwrap_or("%.6g".to_string()),
-                ))
-            }
+            Expr::Sprintf(args) => Value::Str(self.sprintf(args)),
             Expr::Pipe(cmd, getline_expr) => {
                 // cmd | getline [var]
                 let cmd_str = self.eval_expr(cmd).to_string_val();
@@ -2181,33 +1933,16 @@ impl Interpreter {
                 let arr_resolved = self.resolve_array_name(&arr_name);
                 self.arrays.remove(&arr_resolved);
 
-                let parts: Vec<String> = if !is_regex && fs == " " {
-                    s.split_whitespace().map(|p| p.to_string()).collect()
-                } else if !is_regex && fs.len() == 1 {
-                    s.split(fs.chars().next().unwrap())
-                        .map(|p| p.to_string())
-                        .collect()
-                } else {
-                    match self.compile_regex(&fs) {
-                        Some(re) => {
-                            let mut parts: Vec<String> =
-                                re.split(&s).map(|p| p.to_string()).collect();
-                            // Remove leading/trailing empty strings from anchor matches
-                            if parts.first().is_some_and(|p| p.is_empty()) && parts.len() > 1 {
-                                parts.remove(0);
-                            }
-                            if parts.last().is_some_and(|p| p.is_empty()) && parts.len() > 1 {
-                                parts.pop();
-                            }
-                            parts
-                        }
-                        None => s.split(&fs).map(|p| p.to_string()).collect(),
-                    }
-                };
-
+                let (parts, separators) = self.or_fatal(&fs, regex::split(&s, &fs, is_regex));
                 let count = parts.len();
                 for (i, part) in parts.into_iter().enumerate() {
                     self.set_array(&arr_name, &(i + 1).to_string(), Value::StrNum(part));
+                }
+                if let Some(Expr::Var(name)) = args.get(3) {
+                    let resolved = self.resolve_array_name(name);
+                    let numbered = separators.into_iter().enumerate();
+                    let numbered = numbered.map(|(i, s)| ((i + 1).to_string(), Value::Str(s)));
+                    self.arrays.insert(resolved, numbered.collect());
                 }
                 Value::Num(count as f64)
             }
@@ -2244,31 +1979,21 @@ impl Interpreter {
                 let target_val = self.eval_expr(&target_expr).to_string_val();
                 let is_global = name == "gsub";
 
-                match self.compile_regex(&pattern) {
-                    Some(re) => {
-                        let mut count = 0;
-                        let result = if is_global {
-                            let r = re.replace_all(&target_val, |caps: &regex::Captures| {
-                                count += 1;
-                                awk_replace(&replacement, &caps[0])
-                            });
-                            r.to_string()
-                        } else {
-                            let r = re.replace(&target_val, |caps: &regex::Captures| {
-                                count += 1;
-                                awk_replace(&replacement, &caps[0])
-                            });
-                            r.to_string()
-                        };
-                        // Always assign for vars (marks type), skip for field refs when no match
-                        // to avoid unnecessary $0 rebuild
-                        if count > 0 || !matches!(target_expr, Expr::FieldRef(_)) {
-                            self.assign_to(&target_expr, Value::Str(result));
-                        }
-                        Value::Num(count as f64)
-                    }
-                    None => Value::Num(0.0),
+                let count = std::cell::Cell::new(0);
+                let result =
+                    self.compile_regex(&pattern)
+                        .replace(&target_val, |number, (from, to)| {
+                            (is_global || number == 1).then(|| {
+                                count.set(count.get() + 1);
+                                awk_replace(&replacement, &target_val[from..to])
+                            })
+                        });
+                // Always assign for vars (marks type), skip for field refs when no match
+                // to avoid unnecessary $0 rebuild
+                if count.get() > 0 || !matches!(target_expr, Expr::FieldRef(_)) {
+                    self.assign_to(&target_expr, Value::Str(result));
                 }
+                Value::Num(count.get() as f64)
             }
             "gensub" => {
                 if args.len() < 3 {
@@ -2288,32 +2013,20 @@ impl Interpreter {
                     self.get_field(0).to_string_val()
                 };
 
-                let is_global = how == "g" || how == "G";
-
-                match self.compile_regex(&pattern) {
-                    Some(re) => {
-                        let result = if is_global {
-                            re.replace_all(&target, |caps: &regex::Captures| {
-                                gensub_replace(&replacement, caps)
-                            })
-                            .to_string()
-                        } else {
-                            let n = how.parse::<usize>().unwrap_or(1);
-                            let mut count = 0;
-                            re.replace_all(&target, |caps: &regex::Captures| {
-                                count += 1;
-                                if count == n {
-                                    gensub_replace(&replacement, caps)
-                                } else {
-                                    caps[0].to_string()
-                                }
-                            })
-                            .to_string()
+                let is_global = how.starts_with(['g', 'G']);
+                let wanted = Value::Str(how).to_num().max(1.0) as usize;
+                let regex = self.compile_regex(&pattern);
+                let result = regex.replace(&target, |number, found| {
+                    (is_global || number == wanted).then(|| {
+                        let groups = regex.groups(&target, found);
+                        let text = |n: usize| {
+                            let range = groups.get(n).copied().flatten();
+                            range.map_or("", |(from, to)| &target[from..to])
                         };
-                        Value::Str(result)
-                    }
-                    None => Value::Str(target),
-                }
+                        gensub_replace(&replacement, text)
+                    })
+                });
+                Value::Str(result)
             }
             "match" => {
                 if args.len() < 2 {
@@ -2334,60 +2047,31 @@ impl Interpreter {
                 } else {
                     None
                 };
-                match self.compile_regex(&pattern) {
-                    Some(re) => {
-                        if let Some(caps) = re.captures(&s) {
-                            let m = caps.get(0).unwrap();
-                            let start = s[..m.start()].chars().count() + 1;
-                            let length = m.as_str().chars().count();
-                            self.set_var("RSTART", Value::Num(start as f64));
-                            self.set_var("RLENGTH", Value::Num(length as f64));
-                            // Populate capture array if provided
-                            if let Some(ref arr) = arr_name {
-                                let arr_resolved = self.resolve_array_name(arr);
-                                self.arrays.remove(&arr_resolved);
-                                // arr[0] = entire match
-                                self.set_array(arr, "0", Value::Str(m.as_str().to_string()));
-                                // arr[1..n] = capture groups
-                                for i in 1..caps.len() {
-                                    if let Some(g) = caps.get(i) {
-                                        self.set_array(
-                                            arr,
-                                            &i.to_string(),
-                                            Value::Str(g.as_str().to_string()),
-                                        );
-                                    }
-                                }
-                            }
-                            Value::Num(start as f64)
-                        } else {
-                            self.set_var("RSTART", Value::Num(0.0));
-                            self.set_var("RLENGTH", Value::Num(-1.0));
-                            if let Some(ref arr) = arr_name {
-                                let arr_resolved = self.resolve_array_name(arr);
-                                self.arrays.remove(&arr_resolved);
-                            }
-                            Value::Num(0.0)
-                        }
-                    }
-                    None => {
-                        self.set_var("RSTART", Value::Num(0.0));
-                        self.set_var("RLENGTH", Value::Num(-1.0));
-                        Value::Num(0.0)
+                let regex = self.compile_regex(&pattern);
+                let found = regex.find(&s);
+                let place = |(from, to): (usize, usize)| {
+                    let start = s[..from].chars().count() + 1;
+                    (start as f64, s[from..to].chars().count() as f64)
+                };
+                let (start, length) = found.map_or((0.0, -1.0), place);
+                self.set_var("RSTART", Value::Num(start));
+                self.set_var("RLENGTH", Value::Num(length));
+                if let Some(name) = arr_name {
+                    let resolved = self.resolve_array_name(&name);
+                    self.arrays.insert(resolved, HashMap::new());
+                    let groups = found.map_or(Vec::new(), |found| regex.groups(&s, found));
+                    for (n, range) in groups.into_iter().enumerate() {
+                        let Some(range) = range else { continue };
+                        let (start, length) = place(range);
+                        let text = Value::StrNum(s[range.0..range.1].to_string());
+                        self.set_array(&name, &n.to_string(), text);
+                        self.set_array(&name, &format!("{n}\x1cstart"), Value::Num(start));
+                        self.set_array(&name, &format!("{n}\x1clength"), Value::Num(length));
                     }
                 }
+                Value::Num(start)
             }
-            "sprintf" => {
-                let vals: Vec<Value> = args.iter().map(|a| self.eval_expr(a)).collect();
-                Value::Str(sprintf_impl_with_convfmt(
-                    &vals,
-                    &self
-                        .globals
-                        .get("CONVFMT")
-                        .map(|v| v.to_string_val())
-                        .unwrap_or("%.6g".to_string()),
-                ))
-            }
+            "sprintf" => Value::Str(self.sprintf(args)),
             "tolower" => {
                 if args.is_empty() {
                     return Value::Str(String::new());
@@ -2465,7 +2149,7 @@ impl Interpreter {
                 let new_seed = if args.is_empty() {
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_nanos() as u64)
+                        .map(|d| d.as_secs())
                         .unwrap_or(0)
                 } else {
                     self.eval_expr(&args[0]).to_num() as u64
@@ -2604,7 +2288,7 @@ impl Interpreter {
             }
             "typeof" => {
                 if args.is_empty() {
-                    return Value::Str("uninitialized".to_string());
+                    return Value::Str("untyped".to_string());
                 }
                 // Check if arg is an array name
                 if let Expr::Var(name) = &args[0] {
@@ -2613,12 +2297,16 @@ impl Interpreter {
                         return Value::Str("array".to_string());
                     }
                 }
+                let is_field = matches!(args[0], Expr::FieldRef(_));
                 let val = self.eval_expr(&args[0]);
                 let t = match &val {
                     Value::Num(_) => "number",
                     Value::Str(_) => "string",
-                    Value::StrNum(_) => "strnum",
-                    Value::Uninitialized => "uninitialized",
+                    Value::StrNum(text) if text.is_empty() && is_field => "unassigned",
+                    Value::Uninitialized if is_field => "unassigned",
+                    Value::Uninitialized => "untyped",
+                    Value::StrNum(_) if val.is_numeric_string() => "strnum",
+                    Value::StrNum(_) => "string",
                 };
                 Value::Str(t.to_string())
             }
@@ -2646,16 +2334,15 @@ impl Interpreter {
                 };
 
                 let mut items: Vec<(String, Value)> = arr.into_iter().collect();
-                if name == "asort" {
-                    items.sort_by(|a, b| {
-                        let sa = a.1.to_string_val();
-                        let sb = b.1.to_string_val();
-                        sa.cmp(&sb)
-                    });
+                let default = if name == "asort" {
+                    "@val_type_asc"
                 } else {
-                    // asorti: sort by indices
-                    items.sort_by(|a, b| a.0.cmp(&b.0));
-                }
+                    "@ind_str_asc"
+                };
+                let order = args
+                    .get(2)
+                    .map(|order| self.eval_expr(order).to_string_val());
+                sort_items(&mut items, order.as_deref().unwrap_or(default));
 
                 let count = items.len();
                 let mut new_arr = HashMap::new();
@@ -2837,5 +2524,36 @@ impl Interpreter {
                 }
             }
         }
+    }
+}
+
+/// In the order of `PROCINFO["sorted_in"]`. A name that is unknown leaves them as they are.
+fn sort_items(items: &mut [(String, Value)], order: &str) {
+    use std::cmp::Ordering;
+    let numbers = |a: f64, b: f64| a.partial_cmp(&b).unwrap_or(Ordering::Equal);
+    let index_number = |key: &str| Value::Str(key.to_string()).to_num();
+    let texts = |a: &Value, b: &Value| a.to_string_val().cmp(&b.to_string_val());
+    items.sort_by(|a, b| {
+        let by_index = a.0.cmp(&b.0);
+        match order.trim_end_matches("_desc").trim_end_matches("_asc") {
+            "@ind_str" => by_index,
+            "@ind_num" => numbers(index_number(&a.0), index_number(&b.0)).then(by_index),
+            "@val_str" => texts(&a.1, &b.1).then(by_index),
+            "@val_num" => {
+                let by_number = numbers(a.1.to_num(), b.1.to_num());
+                by_number.then_with(|| texts(&a.1, &b.1)).then(by_index)
+            }
+            // Numbers come before texts.
+            "@val_type" => {
+                let kinds = b.1.is_numeric_string().cmp(&a.1.is_numeric_string());
+                kinds
+                    .then_with(|| compare_values(&a.1, &b.1))
+                    .then(by_index)
+            }
+            _ => Ordering::Equal,
+        }
+    });
+    if order.ends_with("_desc") {
+        items.reverse();
     }
 }

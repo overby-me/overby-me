@@ -18,6 +18,8 @@ pub enum Expr {
     Concat(Box<Expr>, Box<Expr>),
     In(Box<Expr>, String),
     MultiIn(Vec<Expr>, String),
+    /// `(a, b)`, which only `print` takes.
+    List(Vec<Expr>),
     FuncCall(String, Vec<Expr>),
     Getline(Option<Box<Expr>>, Option<Box<Expr>>, GetlineSource),
     Sprintf(Vec<Expr>),
@@ -73,6 +75,8 @@ pub enum Stmt {
     ),
     ForIn(String, String, Box<Stmt>),
     Block(Vec<Stmt>),
+    /// The value of a case is None for `default`.
+    Switch(Expr, Vec<(Option<Expr>, Vec<Stmt>)>),
     Next,
     NextFile,
     Exit(Option<Expr>),

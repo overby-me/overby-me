@@ -4,6 +4,20 @@ All notable changes to oxidized-awk.
 
 ## [Unreleased]
 
+### Compared with gawk, program by program
+
+- **`print (a > b)`, `print (1, 2) in x` and `if (a &&` with a line break were syntax errors.** `-2^2` was 4.
+- **Whole numbers above 10^16 are printed in full**, as `fact(20)`. `%g` and `print 1e-7` have the form of C. `%d` has no largest number.
+- `switch`, `**`, `**=`, `\u20ac`, octal numbers such as `011`, a string that goes on in the next line.
+- **The longest match**: `sub(/a|ab/, "x")` makes `x` of `ab`. `.` fits a line break.
+- **`split`** with a pattern keeps empty parts at the ends, an empty text has none, and the separators go to a fourth array.
+- `gsub(/x*/, "-")` where gawk puts them, `gensub` with a number, `&` and `\\` in replacements, `m[1, "start"]` of `match`.
+- `print > (directory "/" name)`, and `> "/dev/stdout"` in the right order.
+- `asort` sorts numbers from the input as numbers, with an order as third argument. `PROCINFO["sorted_in"]`.
+- `-F` with escapes. `-F ''` splits into characters.
+- `^*a` and `a{}` as in gawk: 2,126 pairs of a pattern and a text give the same with both, but for one with `[=a=]`.
+- An error if `printf` has too few arguments. `srand()` gives the last seed.
+
 ### gawk 5.4
 
 - Patterns are checked as gawk 5.4 does it, before anything runs, and with its messages: `+a`, `[a-c-e]`, `[z-a]`, `a{2` and `[[:foo:]]` are
@@ -25,8 +39,8 @@ All notable changes to oxidized-awk.
 
 ### Test suite compatibility
 
-Passes 268 of the 303 BASIC_TESTS of gawk 5.4.1. Up from
-104/242 at the start of tracked development.
+Of the 458 tests of gawk 5.4.1 that are a script with or without an input, 313 pass. Until 2026-12-31 this counted 268 of the 303
+`BASIC_TESTS`, 21 of them without the option that they are about, and none of the other groups.
 
 ### Encoding and I/O
 

@@ -28,6 +28,9 @@ pub enum Token {
     Return,
     Break,
     Continue,
+    Switch,
+    Case,
+    Default,
 
     // Operators
     Plus,
@@ -174,6 +177,20 @@ impl Lexer {
                         'f' => s.push('\x0C'),
                         'v' => s.push('\x0B'),
                         '/' => s.push('/'),
+                        // The string goes on in the next line.
+                        '\n' => {}
+                        // A character by its number, with up to eight digits.
+                        'u' if self.peek().is_some_and(|c| c.is_ascii_hexdigit()) => {
+                            let mut number = 0u32;
+                            for _ in 0..8 {
+                                let Some(digit) = self.peek().and_then(|c| c.to_digit(16)) else {
+                                    break;
+                                };
+                                number = number.wrapping_mul(16).wrapping_add(digit);
+                                self.advance();
+                            }
+                            s.push(char::from_u32(number).unwrap_or('?'));
+                        }
                         // Hex escape: \xNN
                         'x' => {
                             let mut hex = 0u32;
@@ -469,6 +486,11 @@ impl Lexer {
                 break;
             }
         }
+        let is_octal = s.len() > 1 && s.starts_with('0') && s.chars().all(|c| c.is_digit(8));
+        if is_octal {
+            let digit = |value, c: char| value * 8.0 + f64::from(c.to_digit(8).unwrap_or(0));
+            return s.chars().fold(0.0, digit);
+        }
         s.parse().unwrap_or(0.0)
     }
 
@@ -518,6 +540,7 @@ impl Lexer {
                     | Token::Minus
                     | Token::Star
                     | Token::Percent
+                    | Token::Case
             )
         } else {
             true // beginning of input
@@ -569,6 +592,9 @@ impl Lexer {
                         "getline" => Token::Getline,
                         "next" => Token::Next,
                         "nextfile" => Token::NextFile,
+                        "switch" => Token::Switch,
+                        "case" => Token::Case,
+                        "default" => Token::Default,
                         "exit" => Token::Exit,
                         "function" => Token::Function,
                         "return" => Token::Return,
@@ -606,6 +632,14 @@ impl Lexer {
                     if self.peek() == Some('=') {
                         self.advance();
                         Token::StarAssign
+                    } else if self.peek() == Some('*') {
+                        self.advance();
+                        if self.peek() == Some('=') {
+                            self.advance();
+                            Token::CaretAssign
+                        } else {
+                            Token::Caret
+                        }
                     } else {
                         Token::Star
                     }

@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 libc = "0.2"
 regex = "1"
+regex-automata = "0.4"
 
 [profile.release]
 strip = true

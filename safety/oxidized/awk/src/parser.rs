@@ -115,6 +115,12 @@ impl Parser {
         }
     }
 
+    fn skip_newlines(&mut self) {
+        while matches!(self.peek(), Token::Newline) {
+            self.advance();
+        }
+    }
+
     fn skip_terminators(&mut self) {
         while matches!(self.peek(), Token::Newline | Token::Semicolon) {
             self.advance();
@@ -315,6 +321,7 @@ impl Parser {
             Token::While => self.parse_while(),
             Token::For => self.parse_for(),
             Token::Do => self.parse_do_while(),
+            Token::Switch => self.parse_switch(),
             Token::LBrace => {
                 let stmts = self.parse_action();
                 Stmt::Block(stmts)
@@ -474,21 +481,82 @@ impl Parser {
         Stmt::DoWhile(Box::new(body), cond)
     }
 
+    fn parse_switch(&mut self) -> Stmt {
+        self.advance(); // switch
+        self.expect(&Token::LParen);
+        let value = self.parse_expr();
+        self.expect(&Token::RParen);
+        self.skip_terminators();
+        self.expect(&Token::LBrace);
+        let mut cases = Vec::new();
+        loop {
+            self.skip_terminators();
+            let label = match self.peek() {
+                Token::RBrace => {
+                    self.advance();
+                    return Stmt::Switch(value, cases);
+                }
+                Token::Default => {
+                    self.advance();
+                    None
+                }
+                Token::Case => {
+                    self.advance();
+                    // A pattern is not compared with $0 here.
+                    Some(match self.peek().clone() {
+                        Token::Regex(pattern) => {
+                            self.advance();
+                            Expr::Regex(pattern)
+                        }
+                        _ => self.parse_unary(),
+                    })
+                }
+                _ => self.syntax_error_at_current(),
+            };
+            self.expect(&Token::Colon);
+            let mut body = Vec::new();
+            loop {
+                self.skip_terminators();
+                if matches!(self.peek(), Token::Case | Token::Default | Token::RBrace) {
+                    break;
+                }
+                body.push(self.parse_stmt());
+            }
+            cases.push((label, body));
+        }
+    }
+
     fn parse_output_dest(&mut self) -> Option<OutputDest> {
         match self.peek() {
             Token::Gt => {
                 self.advance();
-                Some(OutputDest::File(self.parse_primary()))
+                Some(OutputDest::File(self.parse_destination()))
             }
             Token::Append => {
                 self.advance();
-                Some(OutputDest::Append(self.parse_primary()))
+                Some(OutputDest::Append(self.parse_destination()))
             }
             Token::Pipe => {
                 self.advance();
-                Some(OutputDest::Pipe(self.parse_primary()))
+                Some(OutputDest::Pipe(self.parse_destination()))
             }
             _ => None,
+        }
+    }
+
+    /// Such as `directory "/" name`.
+    fn parse_destination(&mut self) -> Expr {
+        self.parse_concatenation()
+    }
+
+    /// `print (a, b)` is the same as `print a, b`.
+    fn without_parentheses(mut args: Vec<Expr>) -> Vec<Expr> {
+        match args.pop() {
+            Some(Expr::List(list)) if args.is_empty() => list,
+            last => {
+                args.extend(last);
+                args
+            }
         }
     }
 
@@ -515,7 +583,7 @@ impl Parser {
         }
 
         let dest = self.parse_output_dest();
-        Stmt::Print(args, dest)
+        Stmt::Print(Self::without_parentheses(args), dest)
     }
 
     fn parse_printf(&mut self) -> Stmt {
@@ -562,13 +630,17 @@ impl Parser {
         }
 
         let dest = self.parse_output_dest();
-        Stmt::Printf(args, dest)
+        Stmt::Printf(Self::without_parentheses(args), dest)
     }
 
     // Expression parsing with precedence climbing
 
+    /// In parentheses and brackets a `>` compares, also in what `print` prints.
     fn parse_expr(&mut self) -> Expr {
-        self.parse_assignment()
+        let in_print = std::mem::replace(&mut self.in_print_context, false);
+        let result = self.parse_assignment();
+        self.in_print_context = in_print;
+        result
     }
 
     fn parse_non_assign_expr(&mut self) -> Expr {
@@ -656,6 +728,7 @@ impl Parser {
         let mut left = self.parse_and();
         while matches!(self.peek(), Token::Or) {
             self.advance();
+            self.skip_newlines();
             // Right operand of || allows assignment (e.g., expr || $0 = $1)
             let right = self.parse_assignment();
             left = Expr::Binop(Box::new(left), BinOp::Or, Box::new(right));
@@ -667,6 +740,7 @@ impl Parser {
         let mut left = self.parse_in_expr();
         while matches!(self.peek(), Token::And) {
             self.advance();
+            self.skip_newlines();
             // Right operand of && allows assignment (e.g., gsub() && $0 = $1)
             let right = self.parse_assignment();
             left = Expr::Binop(Box::new(left), BinOp::And, Box::new(right));
@@ -903,6 +977,16 @@ impl Parser {
     }
 
     fn parse_power(&mut self) -> Expr {
+        // Weaker than `^`: `-2^2` is -4.
+        if matches!(self.peek(), Token::Plus | Token::Minus | Token::Not) {
+            let operator = self.advance();
+            let operand = Box::new(self.parse_power());
+            return match operator {
+                Token::Plus => Expr::Binop(operand, BinOp::Add, Box::new(Expr::Number(0.0))),
+                Token::Minus => Expr::Unop(UnOp::Neg, operand),
+                _ => Expr::Unop(UnOp::Not, operand),
+            };
+        }
         let base = self.parse_unary();
         if matches!(self.peek(), Token::Caret) {
             self.advance();
@@ -1053,9 +1137,34 @@ impl Parser {
                     }
                     expr
                 } else {
-                    // This shouldn't normally happen
+                    let mut list = vec![expr];
+                    while matches!(self.peek(), Token::Comma) {
+                        self.advance();
+                        self.skip_terminators();
+                        list.push(self.parse_expr());
+                    }
                     self.expect(&Token::RParen);
-                    expr
+                    if matches!(self.peek(), Token::In) {
+                        self.advance();
+                        if let Token::Ident(arr) = self.advance() {
+                            return Expr::MultiIn(list, arr);
+                        }
+                    }
+                    let is_whole = matches!(
+                        self.peek(),
+                        Token::Newline
+                            | Token::Semicolon
+                            | Token::RBrace
+                            | Token::Eof
+                            | Token::Gt
+                            | Token::Append
+                            | Token::Pipe
+                            | Token::PipeBoth
+                    );
+                    if !self.in_print_context || !is_whole {
+                        self.syntax_error_at_current();
+                    }
+                    Expr::List(list)
                 }
             }
             Token::Getline => {
