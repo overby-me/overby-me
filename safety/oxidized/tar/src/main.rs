@@ -3,6 +3,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use regex::Regex;
 
@@ -1252,6 +1253,7 @@ struct Args {
     auto_compress: bool,
     /// `--utc`: list times in UTC, not in local time.
     utc: bool,
+    full_time: bool,
     no_same_permissions: bool,
     preserve_permissions: bool,
     mode_override: Option<String>,
@@ -1916,6 +1918,7 @@ fn parse_args() -> Args {
             "--same-owner" => args.same_owner = true,
             "-m" | "--touch" => args.touch = true,
             "--utc" => args.utc = true,
+            "--full-time" => args.full_time = true,
             "-a" | "--auto-compress" => args.auto_compress = true,
             "--no-auto-compress" => args.auto_compress = false,
             "--zstd" | "--lzma" | "--lzip" | "--lzop" => {
@@ -2309,7 +2312,6 @@ fn parse_args() -> Args {
                     || other == "-W"
                     || other == "--read-full-records"
                     || other == "-B"
-                    || other == "--full-time"
                     || other == "--posix"
                     || other == "--old-archive"
                     || other == "--portability"
@@ -5551,10 +5553,11 @@ fn format_verbose_entry(header: &Header, name: &str, link: Option<&Path>, args: 
         _ => header.size().unwrap_or(0).to_string(),
     };
     let mtime_secs = header.mtime().unwrap_or(0);
-    let mtime_str = format_mtime(mtime_secs as i64, args.utc);
+    let mut mtime_str = format_mtime(mtime_secs as i64, args.utc);
+    if args.full_time {
+        mtime_str.push_str(&format!(":{:02}", mtime_secs % 60));
+    }
 
-    // Follow GNU's column widths: owner/group field is left-padded to
-    // a minimum width and size right-padded.
     let link = link
         .map(Path::display)
         .map_or(String::new(), |l| l.to_string());
@@ -5566,10 +5569,12 @@ fn format_verbose_entry(header: &Header, name: &str, link: Option<&Path>, args: 
         name.to_string()
     };
 
-    // GNU's format: mode, owner/group padded to min 17, size (not
-    // right-aligned on its own), date, time, name. When owner/group is
-    // wider than 17 it's left alone.
-    format!("{perms} {owner_str:<17} {size} {mtime_str} {name_display}")
+    // Owner and size share a column. An entry that needs more room makes it wider for all that follow.
+    static WIDTH: AtomicUsize = AtomicUsize::new(19);
+    let needed = owner_str.chars().count() + 1 + size.len();
+    let width = WIDTH.fetch_max(needed, Ordering::Relaxed).max(needed);
+    let size_width = width - needed + size.len();
+    format!("{perms} {owner_str} {size:>size_width$} {mtime_str} {name_display}")
 }
 
 /// Parse GNU tar's `--mtime=VAL` argument. Accepts `@<seconds>` or

@@ -8,19 +8,24 @@
 
 const OPTIONS = [[] [-p] [--no-same-permissions] [-m] [--no-same-owner] [--numeric-owner] [-k] [--skip-old-files] [-h] [--strip-components=1]]
 
+# A build of Nix may not set the setuid and setgid bits. The virtual machine has files with them.
+def set-mode [mode: string, path: path] {
+    if (^chmod $mode $path | complete).exit_code != 0 { ^chmod ($mode | str substring (-3)..) $path }
+}
+
 def make-tree [tree: path] {
     let long = ("n" | fill -c "n" -w 120)
     mkdir ($tree | path join "d/deep")
     for file in [[name content mode]; ["a" "a" "644"] ["suid" "suid" "4755"] ["ro" "ro" "444"] ["open" "open" "666"] [$long "long" "600"]] {
         let path = ($tree | path join $file.name)
         $file.content | save $path
-        ^chmod $file.mode $path
+        set-mode $file.mode $path
     }
     for link in [["a" "link"] ["../a" "d/up"] ["/etc/passwd" "d/abs"] ["nowhere" "d/broken"] [$long "to-long"]] { ^ln -s $link.0 ($tree | path join $link.1) }
     ^ln ($tree | path join "a") ($tree | path join "d/hard")
     ^ln -P ($tree | path join "d/up") ($tree | path join "d/up-too")
     ^mkfifo ($tree | path join "fifo")
-    ^chmod 2775 ($tree | path join "d")
+    set-mode "2775" ($tree | path join "d")
     if (is-admin) {
         ^mknod ($tree | path join "null") c 1 3
         ^mknod ($tree | path join "loop") b 7 0
@@ -50,6 +55,7 @@ def unpack [tar: path, archive: path, options: list<string>, umask: string, time
 }
 
 def main [gnu: path, ours: path] {
+    if (^$gnu --version | str contains "oxidized") { error make {msg: $"($gnu) is ours, not the original"} }
     let directory = (^mktemp -d | str trim)
     let tree = ($directory | path join "tree")
     make-tree $tree
@@ -61,7 +67,15 @@ def main [gnu: path, ours: path] {
     })
     mut different = []
     if (open --raw $archives.0) != (open --raw $archives.1) { $different ++= ["the archives"] }
-    if (^$gnu -tvf $archives.0) != (^$ours -tvf $archives.0) { $different ++= ["the list of an archive"] }
+    for list in [[-tvf] [--numeric-owner -tvf] [--full-time -tvf]] {
+        let theirs = (^$gnu ...$list $archives.0 | lines)
+        let mine = (^$ours ...$list $archives.0 | lines)
+        if $theirs != $mine {
+            $different ++= [$"the list of an archive with ($list | str join ' ')"]
+            for line in ($theirs | where {|line| $line not-in $mine }) { print $"    GNU  ($line)" }
+            for line in ($mine | where {|line| $line not-in $theirs }) { print $"    ours ($line)" }
+        }
+    }
     for options in $OPTIONS { for umask in ["022" "077" "002"] { for times in [1 2] {
         let what = $"unpacked ($times) times with ($options | str join ' ') and umask ($umask)"
         let theirs = (unpack $gnu $archives.0 $options $umask $times)
