@@ -17,6 +17,7 @@ Trajectory: 92 → 172 → 182 → 187 → 191 → 195 → 200 → 206 → 209 �
 - Devices and named pipes are packed and unpacked. They were left out without a message.
 - Archives are the same as GNU tar's, byte for byte.
 - `--directory=DIR` after a file name is only for what follows it. `--exclude=` after a file name, and `--pax-option=`, have the messages of GNU tar.
+- `--checkpoint-action=wait=SIGNAL` waited for ever if the signal came just before it.
 - `-tv` has the columns of GNU tar, which get wider when an owner or a size needs it. `--full-time` prints the seconds.
 - `-a`, `-m`, `--same-owner`, `--utc`, `--zstd`, `--lzma`, `--lzip`, and any `--use-compress-program` for unpacking.
 - An excluded directory takes with it what is in it.

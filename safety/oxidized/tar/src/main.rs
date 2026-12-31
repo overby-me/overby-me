@@ -327,7 +327,7 @@ fn parse_checkpoint_action(spec: &str) -> Option<CheckpointAction> {
         };
         // Install the signal handler now, before any checkpoint
         // message we might emit can race with genfile's reply.
-        install_checkpoint_signal(signo);
+        hold_back_signal(signo);
         return Some(CheckpointAction::Wait(signo));
     }
     // Unrecognised actions are accepted as no-ops to stay compatible
@@ -335,41 +335,23 @@ fn parse_checkpoint_action(spec: &str) -> Option<CheckpointAction> {
     None
 }
 
-static CHECKPOINT_SIG_FIRED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-static CHECKPOINT_SIG_HANDLERS_INSTALLED: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
-
-extern "C" fn checkpoint_signal_handler(_sig: libc::c_int) {
-    CHECKPOINT_SIG_FIRED.store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-fn install_checkpoint_signal(signo: libc::c_int) {
-    use std::sync::atomic::Ordering;
-    let mask = 1u32 << (signo as u32 & 31);
-    let installed = CHECKPOINT_SIG_HANDLERS_INSTALLED.load(Ordering::SeqCst);
-    if installed & mask != 0 {
-        return;
-    }
+fn only(signal: libc::c_int) -> libc::sigset_t {
     unsafe {
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = checkpoint_signal_handler as usize;
-        sa.sa_flags = 0;
-        libc::sigemptyset(&mut sa.sa_mask);
-        libc::sigaction(signo, &sa, std::ptr::null_mut());
+        let mut set = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, signal);
+        set
     }
-    CHECKPOINT_SIG_HANDLERS_INSTALLED.fetch_or(mask, Ordering::SeqCst);
 }
 
-fn wait_for_checkpoint_signal() {
-    use std::sync::atomic::Ordering;
-    while !CHECKPOINT_SIG_FIRED.swap(false, Ordering::SeqCst) {
-        // pause() returns -1 with errno=EINTR on any signal. We loop
-        // until the handler has set the flag.
-        unsafe {
-            libc::pause();
-        }
-    }
+/// From now on the signal stays until `wait_for_signal`, so it does not matter which of the two is first.
+fn hold_back_signal(signal: libc::c_int) {
+    unsafe { libc::sigprocmask(libc::SIG_BLOCK, &only(signal), std::ptr::null_mut()) };
+}
+
+fn wait_for_signal(signal: libc::c_int) {
+    let mut received = 0;
+    unsafe { libc::sigwait(&only(signal), &mut received) };
 }
 
 fn fire_checkpoint_actions(actions: &[CheckpointAction], number: u64) {
@@ -379,10 +361,7 @@ fn fire_checkpoint_actions(actions: &[CheckpointAction], number: u64) {
                 let msg = fmt.replace("%u", &number.to_string());
                 eprintln!("tar: {msg}");
             }
-            CheckpointAction::Wait(signo) => {
-                install_checkpoint_signal(*signo);
-                wait_for_checkpoint_signal();
-            }
+            CheckpointAction::Wait(signo) => wait_for_signal(*signo),
         }
     }
 }
@@ -3243,7 +3222,7 @@ fn split_archive_into_volumes(archive: &[u8], tape_length: u64, record_size: u64
                     let sz_bytes = &blk[124..136];
                     let sz_str = std::str::from_utf8(sz_bytes)
                         .unwrap_or("")
-                        .trim_matches(' ')
+                        .trim_matches('\0')
                         .trim();
                     let sz: u64 = u64::from_str_radix(sz_str, 8).unwrap_or(0);
                     let payload_blocks = ((sz + 511) / 512) as usize;
